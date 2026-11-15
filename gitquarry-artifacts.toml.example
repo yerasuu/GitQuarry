@@ -1,0 +1,33 @@
+## Config for gitquarry-artifacts, the optional package registry and
+## CI-artifact binary. Copy to gitquarry-artifacts.toml (project root, or
+## point GITQUARRY_ARTIFACTS_CONFIG at it) and edit.
+##
+## The storage keys below are the same ones gitquarry.toml uses for the bucket
+## core serves; artifacts owns its own key prefix inside it.
+driver = "s3"
+bucket = "gitquarry-test"
+endpoint_url = "http://localhost:9090"
+region = "us-east-1"
+access_key_id = "gitquarry"
+secret_access_key = "gitquarry-test-only"
+path_style = true
+
+## Required, non-empty: must match the bucket's own passphrase in
+## gitquarry.toml, artifacts never picks its own.
+passphrase = "local-test-passphrase-not-secret"
+
+## This process's own bind. Must be an ip:port in the loopback range
+## (127.0.0.1 or [::1]); anything else stops startup.
+listen = "127.0.0.1:9092"
+
+## Where core's /_internal/* API listens, including the /_internal segment.
+core_internal_url = "http://127.0.0.1:8091/_internal"
+
+## Required, non-empty: must match core's [artifacts].internal_token.
+internal_token = "local-test-internal-token-not-secret"
+
+## Limits. Defaults shown; a value outside its range stops startup.
+# max_blob_bytes = 268435456         # largest single blob (1 MiB to 4 GiB)
+# quota_bytes = 10737418240          # total stored bytes (1 MiB to 1 PiB)
+# core_timeout_secs = 10             # per call to core (1 to 300)
+# core_connect_timeout_secs = 3      # connecting to core (1 to 60)

@@ -133,6 +133,13 @@ To run federation alongside, add a `[federation]` section with
 `deploy/gitquarry.minio-test.toml.example`); without it, the federation routes
 answer 503.
 
+The optional `gitquarry-artifacts` binary (package registry and CI artifacts)
+reads its own `gitquarry-artifacts.toml`, found as `GITQUARRY_ARTIFACTS_CONFIG`
+> cwd > git root > user config dir. It needs `passphrase` (the bucket's own),
+a loopback `listen`, `core_internal_url` and a non-empty `internal_token`;
+`max_blob_bytes`, `quota_bytes` and the core timeouts are optional and checked
+against a range at startup. See `gitquarry-artifacts.toml.example`.
+
 Passkeys stay off until the instance's public URL is set in
 `/_settings/network`: they are bound to that origin, never to whatever `Host`
 a request carries.
@@ -199,12 +206,14 @@ that is not localhost.
 | `gitquarry-mirror-external` | External mirror sync engine |
 | `gitquarry-forge-clients` | GitHub, GitLab and Codeberg API clients |
 | `gitquarry-federation` | The optional `gitquarry-federation` binary and its library |
+| `gitquarry-artifacts` | The optional `gitquarry-artifacts` binary and its library |
 | `gitquarry-test-support` | Shared fixtures for the integration tests (dev-only) |
 
 The storage engine is [`s3db`](https://git.yerasuu.com/yerasuu/s3db), a
 separate project consumed as a tag-pinned git dependency.
 
-`develop` and `master` carry the core, external mirroring and federation.
+`develop` and `master` carry the core, external mirroring and federation;
+`feat/artifacts` adds the `gitquarry-artifacts` crate.
 The other optional modules live on their own branches, each a snapshot of the
 last state where the module built, to be reintegrated one at a time:
 `feature/cicd` (CI/CD runner and SDKs), `feature/artifacts` (package
