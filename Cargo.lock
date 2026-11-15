@@ -1728,7 +1728,6 @@ dependencies = [
  "anyhow",
  "axum",
  "dirs",
- "gitquarry-artifacts",
  "gitquarry-wire",
  "reqwest 0.13.5",
  "s3db",

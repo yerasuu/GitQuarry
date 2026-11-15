@@ -17,9 +17,6 @@ use s3db::BackendConfig;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-#[cfg(any(test, feature = "test-util"))]
-pub const CONFIG_NAME: &str = "gitquarry-artifacts.toml";
-#[cfg(not(any(test, feature = "test-util")))]
 const CONFIG_NAME: &str = "gitquarry-artifacts.toml";
 
 #[derive(Debug, Deserialize)]

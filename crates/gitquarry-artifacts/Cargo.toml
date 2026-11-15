@@ -24,16 +24,7 @@ dirs = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
 
-[features]
-# Un-gates this crate's own #[cfg(test)] items for its tests/*.rs — see
-# gitquarry-core's Cargo.toml for why plain #[cfg(test)] isn't enough
-# across the crate boundary that external integration tests are.
-test-util = []
-
 [dev-dependencies]
-# Self-dependency so `cargo test` enables this crate's own `test-util`
-# automatically for its tests/*.rs.
-gitquarry-artifacts = { path = ".", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 
 [lints.rust]
