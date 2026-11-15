@@ -1,10 +1,12 @@
 //! Plain serde DTOs shared across 2+ of the boundaries a gitquarry
-//! deployment can have (core-internal IPC with federation or tracker,
-//! federation's public API, peer-to-peer gossip) — deliberately minimal, no business logic. Anything that
+//! deployment can have (core-internal IPC with federation, tracker or
+//! artifacts, federation's public API, peer-to-peer gossip) — deliberately minimal, no business logic. Anything that
 //! stays single-sourced in one binary (`Permission`, `User`, `OwnerRef`,
 //! `Peer`, `AccessToken`, `PeerOrigin`, ...) does not belong here; the other
-//! side reaches it only through an explicit IPC call.
+//! side reaches it only through an explicit IPC call, whose request shape
+//! may live here ([`artifacts`]).
 
+pub mod artifacts;
 mod instance;
 pub mod ipc;
 mod merge_request;
