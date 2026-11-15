@@ -186,11 +186,11 @@ pub async fn put_tags(
 /// never garbage-collected here, same tradeoff LFS already has (see
 /// `docs/artifacts-concept.md`'s own "explicitly still out of scope" list).
 pub async fn delete_package(backend: &dyn Backend, cipher: &Cipher, format: &str, name: &str) -> Result<()> {
-    package_meta_collection(format).delete(backend, cipher, name).await;
-    package_tags_collection(format).delete(backend, cipher, name).await;
+    package_meta_collection(format).delete(backend, cipher, name).await?;
+    package_tags_collection(format).delete(backend, cipher, name).await?;
     let versions_collection = package_versions_collection(format, name);
     for version in versions_collection.list_names(backend).await? {
-        versions_collection.delete(backend, cipher, &version).await;
+        versions_collection.delete(backend, cipher, &version).await?;
     }
     Ok(())
 }

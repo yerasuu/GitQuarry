@@ -10,6 +10,7 @@ members = [
     "crates/gitquarry-server",
     "crates/gitquarry-federation",
     "crates/gitquarry-tracker",
+    "crates/gitquarry-artifacts",
     "crates/gitquarry-forge-clients",
     "crates/gitquarry-mirror-external",
     "crates/gitquarry-test-support",

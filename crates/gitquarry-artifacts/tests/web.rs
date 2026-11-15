@@ -7,7 +7,7 @@ use std::sync::Arc;
 fn test_state(root: &std::path::Path) -> Arc<ArtifactsState> {
     let backend = LocalBackend::new(&LocalParams {
         bucket: root.to_string_lossy().to_string(),
-        engine: LocalEngine::Files,
+        engine: LocalEngine::Redb,
     });
     let cipher = s3db_crypto::Cipher::derive("test passphrase", &[101u8; s3db_crypto::SALT_LEN]).unwrap();
     Arc::new(ArtifactsState {

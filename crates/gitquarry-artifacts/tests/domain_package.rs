@@ -6,7 +6,7 @@ use std::sync::Arc;
 fn test_backend_and_cipher(root: &std::path::Path) -> (Arc<dyn s3db::Backend>, s3db_crypto::Cipher) {
     let backend: Arc<dyn s3db::Backend> = Arc::new(LocalBackend::new(&LocalParams {
         bucket: root.to_string_lossy().to_string(),
-        engine: LocalEngine::Files,
+        engine: LocalEngine::Redb,
     }));
     let cipher = s3db_crypto::Cipher::derive("test passphrase", &[97u8; s3db_crypto::SALT_LEN]).unwrap();
     (backend, cipher)
