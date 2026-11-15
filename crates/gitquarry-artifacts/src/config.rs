@@ -15,9 +15,36 @@
 use anyhow::{Context, Result, bail};
 use s3db::BackendConfig;
 use serde::Deserialize;
+use std::net::SocketAddr;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 const CONFIG_NAME: &str = "gitquarry-artifacts.toml";
+
+/// Largest single blob accepted: 1 MiB to 4 GiB, default 256 MiB.
+pub const MAX_BLOB_BYTES_RANGE: RangeInclusive<u64> = (1 << 20)..=(4 << 30);
+/// Total stored bytes across the registry: 1 MiB to 1 PiB, default 10 GiB.
+pub const QUOTA_BYTES_RANGE: RangeInclusive<u64> = (1 << 20)..=(1 << 50);
+/// Seconds one call to core's `/_internal/*` may take: 1 to 300, default 10.
+pub const CORE_TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 1..=300;
+/// Seconds to establish the connection to core: 1 to 60, default 3.
+pub const CORE_CONNECT_TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 1..=60;
+
+fn default_max_blob_bytes() -> u64 {
+    256 << 20
+}
+
+fn default_quota_bytes() -> u64 {
+    10 << 30
+}
+
+fn default_core_timeout_secs() -> u64 {
+    10
+}
+
+fn default_core_connect_timeout_secs() -> u64 {
+    3
+}
 
 #[derive(Debug, Deserialize)]
 pub struct Config {
@@ -27,6 +54,14 @@ pub struct Config {
     pub listen: String,
     pub core_internal_url: String,
     pub internal_token: String,
+    #[serde(default = "default_max_blob_bytes")]
+    pub max_blob_bytes: u64,
+    #[serde(default = "default_quota_bytes")]
+    pub quota_bytes: u64,
+    #[serde(default = "default_core_timeout_secs")]
+    pub core_timeout_secs: u64,
+    #[serde(default = "default_core_connect_timeout_secs")]
+    pub core_connect_timeout_secs: u64,
 }
 
 impl Config {
@@ -50,7 +85,46 @@ impl Config {
                 path.display()
             );
         }
+        config.check_listen(path)?;
+        let limits = [
+            ("max_blob_bytes", config.max_blob_bytes, &MAX_BLOB_BYTES_RANGE),
+            ("quota_bytes", config.quota_bytes, &QUOTA_BYTES_RANGE),
+            ("core_timeout_secs", config.core_timeout_secs, &CORE_TIMEOUT_SECS_RANGE),
+            (
+                "core_connect_timeout_secs",
+                config.core_connect_timeout_secs,
+                &CORE_CONNECT_TIMEOUT_SECS_RANGE,
+            ),
+        ];
+        for (key, value, range) in limits {
+            if !range.contains(&value) {
+                bail!(
+                    "{key} = {value} in {} is out of range (use {} to {})",
+                    path.display(),
+                    range.start(),
+                    range.end()
+                );
+            }
+        }
         Ok(config)
+    }
+
+    /// The listener has no authentication beyond the shared token, so it must
+    /// never be reachable from outside the host: an IP literal in the
+    /// loopback range, not a hostname that could resolve elsewhere.
+    fn check_listen(&self, path: &Path) -> Result<()> {
+        let addr: SocketAddr = self
+            .listen
+            .parse()
+            .with_context(|| format!("`listen` = {:?} in {} is not an ip:port", self.listen, path.display()))?;
+        if !addr.ip().is_loopback() {
+            bail!(
+                "`listen` = {} in {} is not a loopback address (use 127.0.0.1 or [::1])",
+                self.listen,
+                path.display()
+            );
+        }
+        Ok(())
     }
 
     /// Same resolution order as `gitquarry-core`'s own config: explicit env
@@ -73,6 +147,8 @@ fn absolutize(path: PathBuf) -> PathBuf {
     }
     match std::env::current_dir() {
         Ok(cwd) => cwd.join(path),
+        // Left relative since an unreadable cwd leaves nothing to anchor it
+        // to; whatever opens the path next reports the real failure.
         Err(_) => path,
     }
 }

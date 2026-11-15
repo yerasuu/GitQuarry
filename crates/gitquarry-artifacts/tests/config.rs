@@ -6,6 +6,61 @@ fn write_config(dir: &std::path::Path, contents: &str) -> std::path::PathBuf {
     path
 }
 
+const VALID: &str = r#"
+    driver = "local"
+    bucket = "test"
+    passphrase = "secret"
+    listen = "127.0.0.1:9092"
+    core_internal_url = "http://127.0.0.1:9090/_internal"
+    internal_token = "shared-secret"
+"#;
+
+fn load(contents: &str) -> anyhow::Result<Config> {
+    let dir = tempfile::tempdir().unwrap();
+    Config::load_from(&write_config(dir.path(), contents))
+}
+
+#[test]
+fn load_from_rejects_a_missing_key() {
+    let without_listen = VALID.replace("listen = \"127.0.0.1:9092\"", "");
+    assert!(load(&without_listen).is_err());
+}
+
+#[test]
+fn load_from_rejects_a_non_loopback_listen() {
+    for listen in ["0.0.0.0:9092", "192.168.1.5:9092", "localhost:9092"] {
+        let text = VALID.replace("127.0.0.1:9092", listen);
+        assert!(load(&text).is_err(), "{listen} was accepted");
+    }
+    assert!(load(&VALID.replace("127.0.0.1:9092", "[::1]:9092")).is_ok());
+}
+
+#[test]
+fn load_from_rejects_a_limit_out_of_range() {
+    for extra in [
+        "max_blob_bytes = 0",
+        "max_blob_bytes = 99999999999999",
+        "quota_bytes = 0",
+        "core_timeout_secs = 0",
+        "core_timeout_secs = 3600",
+        "core_connect_timeout_secs = 0",
+    ] {
+        let text = format!("{VALID}\n{extra}\n");
+        assert!(load(&text).is_err(), "{extra} was accepted");
+    }
+}
+
+#[test]
+fn load_from_applies_limit_defaults_and_overrides() {
+    let config = load(VALID).unwrap();
+    assert_eq!(config.max_blob_bytes, 256 << 20);
+    assert_eq!(config.quota_bytes, 10 << 30);
+    assert_eq!(config.core_timeout_secs, 10);
+    assert_eq!(config.core_connect_timeout_secs, 3);
+    let config = load(&format!("{VALID}\nmax_blob_bytes = 1048576\n")).unwrap();
+    assert_eq!(config.max_blob_bytes, 1 << 20);
+}
+
 #[test]
 fn load_from_rejects_a_missing_passphrase() {
     let dir = tempfile::tempdir().unwrap();
