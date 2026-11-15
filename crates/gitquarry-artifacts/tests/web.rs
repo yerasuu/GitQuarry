@@ -13,7 +13,7 @@ fn test_state(root: &std::path::Path) -> Arc<ArtifactsState> {
     Arc::new(ArtifactsState {
         backend: Arc::new(backend),
         cipher: Arc::new(cipher),
-        core: CoreClient::new("http://127.0.0.1:1".to_string(), "unused".to_string()),
+        core: CoreClient::new("http://127.0.0.1:1".to_string(), "unused".to_string()).unwrap(),
     })
 }
 
