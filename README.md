@@ -140,6 +140,20 @@ a loopback `listen`, `core_internal_url` and a non-empty `internal_token`;
 `max_blob_bytes`, `quota_bytes` and the core timeouts are optional and checked
 against a range at startup. See `gitquarry-artifacts.toml.example`.
 
+To run it alongside, add an `[artifacts]` section to `gitquarry.toml`:
+
+```toml
+[artifacts]
+internal_bind = "127.0.0.1:8093"           # core's loopback API for artifacts
+internal_token = "..."                     # non-empty, same as gitquarry-artifacts.toml's
+artifacts_url = "http://127.0.0.1:9092"    # gitquarry-artifacts' own listen
+```
+
+`core_internal_url` in `gitquarry-artifacts.toml` then points at
+`http://<internal_bind>/_internal`. Core answers there whether a user holds a
+given tier over a user or group namespace; without the section nothing listens
+and artifacts refuses every publish.
+
 Passkeys stay off until the instance's public URL is set in
 `/_settings/network`: they are bound to that origin, never to whatever `Host`
 a request carries.
