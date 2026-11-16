@@ -106,6 +106,8 @@ async fn every_selected_object_lands_at_the_same_key() {
     put(&src, "repos/r1/.conf/config.json", b"{}").await;
     put(&src, ".conf/users/alice.json", b"alice").await;
     put(&src, "avatars/alice", b"png").await;
+    put(&src, "artifacts/blobs/0123abcd", b"tarball").await;
+    put(&src, "artifacts/pkg/npm/left-pad/versions/1.0.0", b"{}").await;
 
     let mut run = fresh_run();
     replica::sync(&src, &dest, Selection::default(), 4, &mut run)
@@ -120,11 +122,14 @@ async fn every_selected_object_lands_at_the_same_key() {
         "repos/r1/.conf/config.json",
         ".conf/users/alice.json",
         "avatars/alice",
+        "artifacts/blobs/0123abcd",
+        "artifacts/pkg/npm/left-pad/versions/1.0.0",
     ] {
         assert!(read(&dest, key).await.is_some(), "{key} should have been replicated");
     }
     assert_eq!(run.failures_total, 0);
-    assert!(run.totals().copied >= 6, "copied {} objects", run.totals().copied);
+    assert!(run.totals().copied >= 8, "copied {} objects", run.totals().copied);
+    assert!(run.unknown_keys.is_empty(), "unclassified: {:?}", run.unknown_keys);
     // The only thing skipped is the encryption config: `ensure_same_data_key`
     // already installed it before the walk started, so the walk finds it
     // byte-identical.

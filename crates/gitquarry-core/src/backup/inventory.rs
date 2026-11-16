@@ -29,7 +29,12 @@ pub enum Class {
     Bootstrap,
     /// `refs.json` plus `objects/pack/*` — a repo's git data.
     Git,
-    /// `lfs/<oid>` — content-addressed, so never rewritten.
+    /// `lfs/<oid>` and `gitquarry-artifacts`' `artifacts/blobs/<sha256>` —
+    /// content-addressed, so never rewritten. Artifact blobs share the LFS
+    /// toggle rather than getting a class of their own because they are the
+    /// same kind of object (large, sha256-named, deduplicated, referenced
+    /// from small mutable metadata elsewhere) and a class of its own would
+    /// mean a new `Selection` field and `backup_include_*` setting.
     Lfs,
     /// `releases/<tag>/**` — assets immutable under a fixed tag, `meta.json`
     /// mutable.
@@ -38,8 +43,9 @@ pub enum Class {
     /// sibling of `repos/`, not nested under any repo.
     Avatars,
     /// Small mutable JSON: server settings, host/signing keys, users,
-    /// groups, PATs, repo configs, MR threads, mirror configs, and every
-    /// index with no rebuild path (see [`classify_index`]).
+    /// groups, PATs, repo configs, MR threads, mirror configs, artifact
+    /// package metadata (`artifacts/pkg/**`), and every index with no
+    /// rebuild path (see [`classify_index`]).
     Entities,
     /// `.conf/audit/<month>/*` — append-only and unbounded, which is why it
     /// gets its own retention instead of the replica's never-prune rule.
@@ -129,6 +135,25 @@ pub fn classify(key: &str) -> Class {
     }
     if key.strip_prefix("avatars/").is_some_and(|rest| !rest.is_empty()) {
         return Class::Avatars;
+    }
+    if let Some(rest) = key.strip_prefix("artifacts/") {
+        return classify_artifacts(rest);
+    }
+    Class::Unknown
+}
+
+/// `rest` is everything after `artifacts/`, the `gitquarry-artifacts`
+/// namespace (`storage::{blob, package}` there).
+fn classify_artifacts(rest: &str) -> Class {
+    if rest.strip_prefix("blobs/").is_some_and(|sha| !sha.is_empty()) {
+        return Class::Lfs;
+    }
+    // Package, tag and version records under `pkg/<format>/…`, and any
+    // `<collection>.index/` sibling s3db mints beside them. Nothing rebuilds
+    // them: they are the only record of which blob belongs to which
+    // version, so losing them orphans every blob.
+    if rest.starts_with("pkg/") {
+        return Class::Entities;
     }
     Class::Unknown
 }
@@ -280,6 +305,12 @@ pub fn is_immutable(key: &str) -> bool {
         return tail.starts_with("objects/pack/")
             || tail.starts_with("lfs/")
             || (tail.starts_with("releases/") && !tail.ends_with("/meta.json"));
+    }
+    // Named by the sha256 of their plaintext, and
+    // `gitquarry_artifacts::storage::blob::upload_blob` skips the write when
+    // the key already exists.
+    if key.starts_with("artifacts/blobs/") {
+        return true;
     }
     // Audit entries are create-only, one key per event
     // (`storage::audit::record`) — never read-modify-written like every

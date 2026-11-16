@@ -12,7 +12,7 @@
 //! carries — a failure nothing else in the suite can see, because the new
 //! collection works perfectly well on its own.
 
-use gitquarry_core::backup::inventory::{Class, Selection, classify};
+use gitquarry_core::backup::inventory::{Class, Selection, classify, is_immutable};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -73,6 +73,24 @@ fn search_index_classifies_as_derived() {
 #[test]
 fn avatars_are_their_own_class() {
     assert_eq!(classify("avatars/alice"), Class::Avatars);
+}
+
+#[test]
+fn artifact_blobs_ride_with_lfs_and_package_records_are_entities() {
+    let blob = format!("artifacts/blobs/{}", "ab".repeat(32));
+    assert_eq!(classify(&blob), Class::Lfs);
+    assert!(is_immutable(&blob));
+    for key in [
+        "artifacts/pkg/npm/meta/left-pad",
+        "artifacts/pkg/npm/tags/left-pad",
+        "artifacts/pkg/npm/left-pad/versions/1.0.0",
+        "artifacts/pkg/npm/@scope/name/versions/1.0.0",
+        "artifacts/pkg/raw/meta.index/name/x.json",
+    ] {
+        assert_eq!(classify(key), Class::Entities, "{key}");
+        assert!(!is_immutable(key), "{key} is rewritten in place");
+    }
+    assert_eq!(classify("artifacts/brand-new/x"), Class::Unknown);
 }
 
 #[test]
@@ -196,6 +214,8 @@ fn placeholder_samples() -> BTreeMap<&'static str, &'static str> {
         ("number", "1"),
         ("month", "2026-08"),
         ("kind", "user"),
+        ("format", "npm"),
+        ("name", "samplepkg"),
     ])
 }
 
