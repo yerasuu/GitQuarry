@@ -3,11 +3,16 @@ use gitquarry_artifacts::domain::package::{self, NewPackageFile, NewPackageVersi
 use gitquarry_artifacts::error::Refused;
 use gitquarry_artifacts::storage::blob;
 use gitquarry_artifacts::storage::package as storage_package;
+use gitquarry_wire::Uid;
+use gitquarry_wire::artifacts::NamespaceOwner;
 use s3db::{LocalBackend, LocalEngine, LocalParams};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+static OWNER: LazyLock<NamespaceOwner> = LazyLock::new(|| NamespaceOwner::User(Uid::from("a".repeat(32))));
 
 const LIMITS: Limits = Limits {
     max_blob_bytes: 1 << 20,
+    quota_bytes: 1 << 20,
 };
 
 fn test_backend_and_cipher(root: &std::path::Path) -> (Arc<dyn s3db::Backend>, s3db_crypto::Cipher) {
@@ -33,6 +38,7 @@ async fn publish_version_stores_files_as_content_addressed_blobs() {
         "npm",
         "left-pad",
         NewPackageVersion {
+            owner: &OWNER,
             version: "1.0.0",
             files: vec![NewPackageFile {
                 filename: "left-pad-1.0.0.tgz",
@@ -65,6 +71,7 @@ async fn publish_version_rejects_republishing_the_same_version() {
 
     fn new(tarball: &std::path::Path) -> NewPackageVersion<'_> {
         NewPackageVersion {
+            owner: &OWNER,
             version: "1.0.0",
             files: vec![NewPackageFile {
                 filename: "pkg.tgz",
@@ -109,6 +116,7 @@ async fn of_concurrent_publishes_of_one_version_exactly_one_wins() {
                 "npm",
                 "pkg",
                 NewPackageVersion {
+                    owner: &OWNER,
                     version: "1.0.0",
                     files: vec![NewPackageFile {
                         filename: "pkg.tgz",
@@ -158,6 +166,7 @@ async fn delete_package_keeps_a_blob_another_package_still_references() {
     let tarball = dir.path().join("shared.tgz");
     tokio::fs::write(&tarball, b"same bytes").await.unwrap();
     let new = |tarball| NewPackageVersion {
+        owner: &OWNER,
         version: "1.0.0",
         files: vec![NewPackageFile {
             filename: "shared.tgz",
@@ -211,6 +220,7 @@ async fn publishing_into_an_existing_package_keeps_its_entry() {
         "npm",
         "pkg",
         NewPackageVersion {
+            owner: &OWNER,
             version: "2.0.0",
             files: vec![NewPackageFile {
                 filename: "pkg.tgz",
@@ -238,7 +248,10 @@ async fn a_file_over_max_blob_bytes_is_refused_and_nothing_is_stored() {
     let big = dir.path().join("big.tgz");
     tokio::fs::write(&small, b"ok").await.unwrap();
     tokio::fs::write(&big, b"too large").await.unwrap();
-    let limits = Limits { max_blob_bytes: 4 };
+    let limits = Limits {
+        max_blob_bytes: 4,
+        quota_bytes: 1 << 20,
+    };
 
     let err = package::publish_version(
         backend.as_ref(),
@@ -247,6 +260,7 @@ async fn a_file_over_max_blob_bytes_is_refused_and_nothing_is_stored() {
         "npm",
         "pkg",
         NewPackageVersion {
+            owner: &OWNER,
             version: "1.0.0",
             files: vec![
                 NewPackageFile {

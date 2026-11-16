@@ -5,10 +5,12 @@
 
 use crate::config::Limits;
 use crate::error::Refused;
-use crate::storage::blob;
+use crate::storage::blob::{self, HashedSource};
 use crate::storage::package::{self, PackageFile, PackageMeta, PackageVersionMeta};
+use crate::storage::quota;
 use crate::validate::validate_filename;
 use anyhow::Result;
+use gitquarry_wire::artifacts::NamespaceOwner;
 use s3db::{Backend, Cas, Cipher};
 use std::path::Path;
 
@@ -21,6 +23,9 @@ pub struct NewPackageFile<'a> {
 }
 
 pub struct NewPackageVersion<'a> {
+    /// The namespace the package is published under, whose quota pays for
+    /// the new bytes.
+    pub owner: &'a NamespaceOwner,
     pub version: &'a str,
     pub files: Vec<NewPackageFile<'a>>,
     pub format_metadata: serde_json::Value,
@@ -53,12 +58,19 @@ fn now_stamp() -> String {
 /// always listed by `storage::package::list_packages`; a publish that fails
 /// in between leaves a package with no new version, which a retry completes.
 ///
+/// The owner's quota is charged only for blobs it hasn't paid for already
+/// (see [`quota`]), so republishing identical bytes is free even at the
+/// limit. A publish that loses the race for its version keeps its charges:
+/// its blobs are stored all the same, and the next publish of them is free.
+///
 /// # Errors
 ///
 /// [`Refused::BlobTooLarge`] for a file over `limits.max_blob_bytes`;
+/// [`Refused::QuotaExceeded`] if the owner's new bytes don't fit in
+/// `limits.quota_bytes`, before any blob is stored;
 /// [`Refused::VersionExists`] if the version is already published, found
 /// before any upload or by losing the create-only write; an invalid
-/// identifier; or a storage failure.
+/// identifier or owner uid; or a storage failure.
 pub async fn publish_version(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -85,15 +97,41 @@ pub async fn publish_version(
     for f in &new.files {
         hashed.push(blob::hash_source(f.source, f.sha256, limits.max_blob_bytes).await?);
     }
-    let mut files = Vec::with_capacity(new.files.len());
-    for (f, source) in new.files.iter().zip(&hashed) {
-        blob::upload_blob(backend, cipher, source).await?;
-        files.push(PackageFile {
+    let mut blobs: Vec<(&HashedSource, bool)> = Vec::with_capacity(hashed.len());
+    let mut needed = 0u64;
+    for source in &hashed {
+        if blobs.iter().any(|(stored, _)| stored.sha256() == source.sha256()) {
+            continue;
+        }
+        let owed = !quota::is_charged(backend, cipher, new.owner, source.sha256()).await?;
+        if owed {
+            needed += source.size();
+        }
+        blobs.push((source, owed));
+    }
+    quota::reserve(backend, cipher, new.owner, needed, limits.quota_bytes).await?;
+    let mut charged = 0;
+    let stored = store_blobs(backend, cipher, new.owner, &blobs, &mut charged).await;
+    let unused = needed.saturating_sub(charged);
+    match (stored, quota::release(backend, cipher, new.owner, unused).await) {
+        (Ok(()), Ok(())) => {}
+        (Err(err), Ok(())) | (Ok(()), Err(err)) => return Err(err),
+        (Err(err), Err(release_err)) => {
+            return Err(err.context(format!(
+                "releasing {unused} reserved quota bytes also failed: {release_err:#}"
+            )));
+        }
+    }
+    let files = new
+        .files
+        .iter()
+        .zip(&hashed)
+        .map(|(f, source)| PackageFile {
             filename: f.filename.to_string(),
             sha256: source.sha256().to_string(),
             size: source.size(),
-        });
-    }
+        })
+        .collect();
     let stamp = now_stamp();
     let meta = PackageMeta {
         name: name.to_string(),
@@ -111,6 +149,25 @@ pub async fn publish_version(
         Cas::Ok => Ok(version_meta),
         Cas::Conflict => Err(Refused::VersionExists.into()),
     }
+}
+
+/// Uploads each distinct blob and charges the ones marked owed, adding to
+/// `charged` as it goes so the caller knows how much of its reservation was
+/// used even when this stops part-way.
+async fn store_blobs(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    owner: &NamespaceOwner,
+    blobs: &[(&HashedSource<'_>, bool)],
+    charged: &mut u64,
+) -> Result<()> {
+    for (source, owed) in blobs {
+        blob::upload_blob(backend, cipher, source).await?;
+        if *owed && quota::charge(backend, cipher, owner, source.sha256(), source.size()).await? {
+            *charged += source.size();
+        }
+    }
+    Ok(())
 }
 
 pub async fn fetch_version(

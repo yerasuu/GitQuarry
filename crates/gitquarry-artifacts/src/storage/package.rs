@@ -287,6 +287,8 @@ pub async fn put_tags(
 /// version (of any package) that uploaded the same bytes, and nothing
 /// counts those references yet, so removing one here could break another
 /// package. Reclaiming unreferenced blobs is a garbage collector's job.
+/// For the same reason the owner's quota usage is left as it is: the bytes
+/// are still stored (see `storage::quota`).
 ///
 /// # Errors
 ///

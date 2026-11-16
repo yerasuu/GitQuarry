@@ -2,11 +2,16 @@ use gitquarry_artifacts::config::Limits;
 use gitquarry_artifacts::domain::package::{self as domain, NewPackageFile, NewPackageVersion};
 use gitquarry_artifacts::storage::blob;
 use gitquarry_artifacts::storage::package::{self, PackageFile, PackageMeta, PackageVersionMeta};
+use gitquarry_wire::Uid;
+use gitquarry_wire::artifacts::NamespaceOwner;
 use s3db::{Cas, LocalBackend, LocalEngine, LocalParams};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+static OWNER: LazyLock<NamespaceOwner> = LazyLock::new(|| NamespaceOwner::User(Uid::from("a".repeat(32))));
 
 const LIMITS: Limits = Limits {
     max_blob_bytes: 1 << 20,
+    quota_bytes: 1 << 20,
 };
 
 fn test_backend_and_cipher(root: &std::path::Path) -> (Arc<dyn s3db::Backend>, Arc<s3db_crypto::Cipher>) {
@@ -255,6 +260,7 @@ async fn publish_refuses_a_bad_filename_before_uploading_any_blob() {
     let source = dir.path().join("payload.bin");
     tokio::fs::write(&source, b"payload").await.unwrap();
     let new = NewPackageVersion {
+        owner: &OWNER,
         version: "1.0.0",
         files: vec![
             NewPackageFile {

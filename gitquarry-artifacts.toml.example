@@ -28,6 +28,6 @@ internal_token = "local-test-internal-token-not-secret"
 
 ## Limits. Defaults shown; a value outside its range stops startup.
 # max_blob_bytes = 268435456         # largest single blob (1 MiB to 4 GiB)
-# quota_bytes = 10737418240          # total stored bytes (1 MiB to 1 PiB)
+# quota_bytes = 10737418240          # unique stored bytes per owner (1 MiB to 1 PiB)
 # core_timeout_secs = 10             # per call to core (1 to 300)
 # core_connect_timeout_secs = 3      # connecting to core (1 to 60)

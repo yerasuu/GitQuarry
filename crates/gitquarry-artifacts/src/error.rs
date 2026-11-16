@@ -15,12 +15,23 @@ pub enum Refused {
     /// The version is already published; versions are immutable, so a
     /// retry gets the same answer.
     VersionExists,
+    /// Storing the publish's new bytes would take the owner past
+    /// `quota_bytes`. `needed_bytes` counts only what isn't already charged
+    /// to the owner.
+    QuotaExceeded {
+        used_bytes: u64,
+        needed_bytes: u64,
+        quota_bytes: u64,
+    },
 }
 
 impl Refused {
+    /// 413 for the quota too, not core's 403 for an LFS upload over quota:
+    /// the request is refused for its size against what the owner has left,
+    /// and a 403 would read as a permission denial.
     pub fn status(&self) -> StatusCode {
         match self {
-            Refused::BlobTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            Refused::BlobTooLarge { .. } | Refused::QuotaExceeded { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             Refused::VersionExists => StatusCode::CONFLICT,
         }
     }
@@ -31,6 +42,14 @@ impl fmt::Display for Refused {
         match self {
             Refused::BlobTooLarge { max_bytes } => write!(f, "file is larger than the {max_bytes}-byte limit"),
             Refused::VersionExists => f.write_str("this version is already published, and versions are immutable"),
+            Refused::QuotaExceeded {
+                used_bytes,
+                needed_bytes,
+                quota_bytes,
+            } => write!(
+                f,
+                "storage quota exceeded: {used_bytes} of {quota_bytes} bytes used, this publish needs {needed_bytes} more"
+            ),
         }
     }
 }

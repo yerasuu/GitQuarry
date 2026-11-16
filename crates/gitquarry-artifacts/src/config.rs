@@ -23,7 +23,8 @@ const CONFIG_NAME: &str = "gitquarry-artifacts.toml";
 
 /// Largest single blob accepted: 1 MiB to 4 GiB, default 256 MiB.
 pub const MAX_BLOB_BYTES_RANGE: RangeInclusive<u64> = (1 << 20)..=(4 << 30);
-/// Total stored bytes across the registry: 1 MiB to 1 PiB, default 10 GiB.
+/// Unique bytes stored for each package owner (see `storage::quota`): 1 MiB
+/// to 1 PiB, default 10 GiB.
 pub const QUOTA_BYTES_RANGE: RangeInclusive<u64> = (1 << 20)..=(1 << 50);
 /// Seconds one call to core's `/_internal/*` may take: 1 to 300, default 10.
 pub const CORE_TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 1..=300;
@@ -70,6 +71,7 @@ pub struct Config {
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub max_blob_bytes: u64,
+    pub quota_bytes: u64,
 }
 
 impl Limits {
@@ -90,6 +92,7 @@ impl Config {
     pub fn limits(&self) -> Limits {
         Limits {
             max_blob_bytes: self.max_blob_bytes,
+            quota_bytes: self.quota_bytes,
         }
     }
 

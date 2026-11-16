@@ -15,6 +15,7 @@ const MAX_NAME_LEN: usize = 214;
 const MAX_VERSION_LEN: usize = 128;
 const MAX_FILENAME_LEN: usize = 255;
 const SHA256_HEX_LEN: usize = 64;
+const OWNER_UID_LEN: usize = 32;
 
 /// `artifacts/pkg/<format>/meta` and `artifacts/pkg/<format>/tags` sit next
 /// to every `artifacts/pkg/<format>/<name>/versions`, so a package named
@@ -88,6 +89,15 @@ pub(crate) fn validate_filename(filename: &str) -> Result<()> {
 pub(crate) fn validate_sha256(sha256_hex: &str) -> Result<()> {
     if sha256_hex.len() != SHA256_HEX_LEN || !sha256_hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         bail!("invalid sha256 (expected {SHA256_HEX_LEN} lowercase hex digits)");
+    }
+    Ok(())
+}
+
+/// The shape `gitquarry_wire::Uid::new` mints. `Uid` itself takes any
+/// string, and an owner's uid becomes part of its quota records' keys.
+pub(crate) fn validate_owner_uid(uid: &str) -> Result<()> {
+    if uid.len() != OWNER_UID_LEN || !uid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        bail!("invalid owner uid (expected {OWNER_UID_LEN} lowercase hex digits)");
     }
     Ok(())
 }
