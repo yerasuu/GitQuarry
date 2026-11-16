@@ -63,7 +63,10 @@ async fn list_packages_only_lists_the_given_format() {
         .await
         .unwrap();
 
-    let npm_packages = package::list_packages(&backend, &cipher, "npm").await.unwrap();
+    let npm_packages = package::list_packages(backend.as_ref(), &cipher, "npm", None, package::MAX_PAGE_LEN)
+        .await
+        .unwrap()
+        .items;
     let mut names: Vec<_> = npm_packages.iter().map(|p| p.name.as_str()).collect();
     names.sort_unstable();
     assert_eq!(names, vec!["a", "b"]);
@@ -96,9 +99,17 @@ async fn put_then_get_package_version_roundtrips_and_lists_only_that_package() {
     assert_eq!(fetched.unwrap().uploaded_by, "alice");
     assert!(etag.is_some());
 
-    let versions = package::list_package_versions(&backend, &cipher, "npm", "left-pad")
-        .await
-        .unwrap();
+    let versions = package::list_package_versions(
+        backend.as_ref(),
+        &cipher,
+        "npm",
+        "left-pad",
+        None,
+        package::MAX_PAGE_LEN,
+    )
+    .await
+    .unwrap()
+    .items;
     let mut vs: Vec<_> = versions.iter().map(|v| v.version.as_str()).collect();
     vs.sort_unstable();
     assert_eq!(vs, vec!["1.0.0", "1.0.1"]);
@@ -124,4 +135,127 @@ async fn tags_default_to_empty_and_roundtrip_once_set() {
         .await
         .unwrap();
     assert_eq!(fetched.0.get("latest"), Some(&"1.0.1".to_string()));
+}
+
+#[tokio::test]
+async fn list_packages_pages_by_cursor_in_name_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let names = ["@babel/core", "a", "b", "c", "d"];
+    for name in names {
+        let meta = PackageMeta {
+            name: name.to_string(),
+            created_at: "123".to_string(),
+        };
+        package::put_package(backend.as_ref(), &cipher, "npm", name, &meta, None)
+            .await
+            .unwrap();
+    }
+
+    let mut seen = Vec::new();
+    let mut after = None;
+    loop {
+        let page = package::list_packages(backend.as_ref(), &cipher, "npm", after.as_deref(), 2)
+            .await
+            .unwrap();
+        assert!(page.items.len() <= 2);
+        seen.extend(page.items.into_iter().map(|p| p.name));
+        match page.next_after {
+            Some(cursor) => after = Some(cursor),
+            None => break,
+        }
+    }
+    assert_eq!(seen, names);
+}
+
+#[tokio::test]
+async fn list_packages_clamps_the_page_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    for i in 0..package::MAX_PAGE_LEN + 1 {
+        let name = format!("p{i:03}");
+        let meta = PackageMeta {
+            name: name.clone(),
+            created_at: "123".to_string(),
+        };
+        package::put_package(backend.as_ref(), &cipher, "raw", &name, &meta, None)
+            .await
+            .unwrap();
+    }
+
+    let first = package::list_packages(backend.as_ref(), &cipher, "raw", None, 0)
+        .await
+        .unwrap();
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.next_after.as_deref(), Some("p000"));
+
+    let capped = package::list_packages(backend.as_ref(), &cipher, "raw", None, usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(capped.items.len(), package::MAX_PAGE_LEN);
+    let rest = package::list_packages(
+        backend.as_ref(),
+        &cipher,
+        "raw",
+        capped.next_after.as_deref(),
+        usize::MAX,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rest.items.len(), 1);
+    assert!(rest.next_after.is_none());
+}
+
+#[tokio::test]
+async fn list_package_versions_pages_by_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    for v in ["1.0.0", "1.0.1", "2.0.0"] {
+        let version = PackageVersionMeta {
+            version: v.to_string(),
+            ..PackageVersionMeta::default()
+        };
+        package::put_package_version(backend.as_ref(), &cipher, "npm", "left-pad", &version, None)
+            .await
+            .unwrap();
+    }
+
+    let first = package::list_package_versions(backend.as_ref(), &cipher, "npm", "left-pad", None, 2)
+        .await
+        .unwrap();
+    let first_versions: Vec<_> = first.items.iter().map(|v| v.version.as_str()).collect();
+    assert_eq!(first_versions, ["1.0.0", "1.0.1"]);
+    let rest = package::list_package_versions(
+        backend.as_ref(),
+        &cipher,
+        "npm",
+        "left-pad",
+        first.next_after.as_deref(),
+        2,
+    )
+    .await
+    .unwrap();
+    let rest_versions: Vec<_> = rest.items.iter().map(|v| v.version.as_str()).collect();
+    assert_eq!(rest_versions, ["2.0.0"]);
+    assert!(rest.next_after.is_none());
+}
+
+#[tokio::test]
+async fn a_cursor_that_would_escape_the_collection_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    for after in ["../raw/meta/x", ".history", "a/b"] {
+        assert!(
+            package::list_packages(backend.as_ref(), &cipher, "npm", Some(after), 10)
+                .await
+                .is_err(),
+            "accepted cursor {after:?}"
+        );
+        assert!(
+            package::list_package_versions(backend.as_ref(), &cipher, "npm", "pkg", Some(after), 10)
+                .await
+                .is_err(),
+            "accepted version cursor {after:?}"
+        );
+    }
 }

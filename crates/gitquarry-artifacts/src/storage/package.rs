@@ -2,22 +2,24 @@
 //! here (see [`PackageFile`]); the blobs themselves are
 //! [`super::blob`]'s own concern. Two `Collection` granularities, on
 //! purpose: [`package_meta_collection`]/[`package_tags_collection`] scoped
-//! per-*format* (so `list_names` naturally lists every package name in that
+//! per-*format* (so paging that collection lists every package name in that
 //! format, for [`list_packages`]), [`package_versions_collection`] scoped
-//! per-*package* (so `list_names` naturally lists just that package's
-//! versions, for [`list_package_versions`]) — a deliberate reordering of
+//! per-*package* (so paging it lists just that package's versions, for
+//! [`list_package_versions`]) — a deliberate reordering of
 //! `docs/artifacts-concept.md`'s original `pkg/<format>/<name>/meta.json`
-//! sketch (this crate uses `pkg/<format>/meta/<name>` instead) so
-//! `Collection::list_names` (which only ever lists one flat level) lands on
-//! exactly the right scope for each list operation without a second filter
-//! pass.
+//! sketch (this crate uses `pkg/<format>/meta/<name>` instead) so a
+//! collection's prefix scan never reaches another collection's entries and
+//! needs no second filter pass.
+//!
+//! The scopes are runtime values, so these are `Collection::new_owned`
+//! rather than `#[derive(Entity)]`, whose collection name must be a literal.
 
 use crate::validate::{validate_filename, validate_format, validate_package_name, validate_sha256, validate_version};
 use anyhow::Result;
 use s3db::{Backend, Cas, Cipher, Collection};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct PackageMeta {
@@ -99,20 +101,41 @@ pub async fn put_package(
         .await
 }
 
-/// Every package currently published under `format`, unordered.
-pub async fn list_packages(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, format: &str) -> Result<Vec<PackageMeta>> {
-    let collection = package_meta_collection(format)?;
-    let names = collection.list_names(backend.as_ref()).await?;
-    let mut out = Vec::with_capacity(names.len());
-    for name in names {
-        if let (Some(meta), _etag) = collection
-            .get::<PackageMeta>(backend.as_ref(), cipher.as_ref(), &name)
-            .await?
-        {
-            out.push(meta);
-        }
+/// One page of [`list_packages`]/[`list_package_versions`]. `next_after` is
+/// the cursor for the next call, `None` once the listing is exhausted; a
+/// page can hold fewer than the requested items while more remain (an entry
+/// deleted between the listing and its read is skipped), so only
+/// `next_after` decides whether to continue.
+#[derive(Debug)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub next_after: Option<String>,
+}
+
+/// Ceiling on one page's length, whatever the caller asks for: every item
+/// costs one read, so an unbounded `limit` would be a whole-collection load
+/// under another name.
+pub const MAX_PAGE_LEN: usize = 100;
+
+/// Packages published under `format`, in ascending name order, starting
+/// after the package named `after`. `limit` is clamped to
+/// `1..=`[`MAX_PAGE_LEN`].
+///
+/// # Errors
+///
+/// An invalid `format` or `after`, a failed listing or read, or an entry
+/// that doesn't decrypt.
+pub async fn list_packages(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    format: &str,
+    after: Option<&str>,
+    limit: usize,
+) -> Result<Page<PackageMeta>> {
+    if let Some(after) = after {
+        validate_package_name(format, after)?;
     }
-    Ok(out)
+    read_page(backend, cipher, &package_meta_collection(format)?, after, limit).await
 }
 
 pub async fn get_package_version(
@@ -146,27 +169,53 @@ pub async fn put_package_version(
         .await
 }
 
-/// Every version currently published for `name` under `format`, unordered —
-/// callers sort by whatever ordering their format cares about (semver for
-/// npm, lexical for raw, ...), not this generic layer's job.
+/// Versions of `name` under `format`, in ascending lexical order of the
+/// version string, starting after `after`; callers that need semver or
+/// another format-specific order sort the page themselves. `limit` is
+/// clamped to `1..=`[`MAX_PAGE_LEN`].
+///
+/// # Errors
+///
+/// Same as [`list_packages`].
 pub async fn list_package_versions(
-    backend: &Arc<dyn Backend>,
-    cipher: &Arc<Cipher>,
+    backend: &dyn Backend,
+    cipher: &Cipher,
     format: &str,
     name: &str,
-) -> Result<Vec<PackageVersionMeta>> {
-    let collection = package_versions_collection(format, name)?;
-    let versions = collection.list_names(backend.as_ref()).await?;
-    let mut out = Vec::with_capacity(versions.len());
-    for version in versions {
-        if let (Some(meta), _etag) = collection
-            .get::<PackageVersionMeta>(backend.as_ref(), cipher.as_ref(), &version)
-            .await?
-        {
-            out.push(meta);
+    after: Option<&str>,
+    limit: usize,
+) -> Result<Page<PackageVersionMeta>> {
+    if let Some(after) = after {
+        validate_version(after)?;
+    }
+    read_page(
+        backend,
+        cipher,
+        &package_versions_collection(format, name)?,
+        after,
+        limit,
+    )
+    .await
+}
+
+async fn read_page<T: DeserializeOwned + Default>(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    collection: &Collection,
+    after: Option<&str>,
+    limit: usize,
+) -> Result<Page<T>> {
+    // `list_names_page` indexes `limit - 1`, so 0 must never reach it.
+    let (names, next_after) = collection
+        .list_names_page(backend, after, limit.clamp(1, MAX_PAGE_LEN))
+        .await?;
+    let mut items = Vec::with_capacity(names.len());
+    for name in &names {
+        if let (Some(item), _etag) = collection.get(backend, cipher, name).await? {
+            items.push(item);
         }
     }
-    Ok(out)
+    Ok(Page { items, next_after })
 }
 
 pub async fn get_tags(

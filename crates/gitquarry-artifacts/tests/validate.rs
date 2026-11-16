@@ -86,9 +86,10 @@ async fn package_names_that_would_escape_their_collection_are_rejected_before_an
         );
     }
     assert!(
-        package::list_packages(&backend, &cipher, "npm")
+        package::list_packages(backend.as_ref(), &cipher, "npm", None, package::MAX_PAGE_LEN)
             .await
             .unwrap()
+            .items
             .is_empty()
     );
 }
@@ -104,7 +105,11 @@ async fn formats_outside_the_closed_list_are_rejected() {
                 .is_err(),
             "accepted format {format:?}"
         );
-        assert!(package::list_packages(&backend, &cipher, format).await.is_err());
+        assert!(
+            package::list_packages(backend.as_ref(), &cipher, format, None, 1)
+                .await
+                .is_err()
+        );
     }
 }
 
@@ -141,7 +146,10 @@ async fn normal_names_including_npm_scopes_are_accepted_and_listed() {
             .unwrap(),
         Cas::Ok
     );
-    let listed = package::list_packages(&backend, &cipher, "npm").await.unwrap();
+    let listed = package::list_packages(backend.as_ref(), &cipher, "npm", None, package::MAX_PAGE_LEN)
+        .await
+        .unwrap()
+        .items;
     assert!(listed.iter().any(|p| p.name == "@babel/core"));
     assert_eq!(listed.len(), 5);
 }
@@ -195,9 +203,10 @@ async fn versions_filenames_and_hashes_are_checked_before_the_version_is_stored(
         );
     }
     assert!(
-        package::list_package_versions(&backend, &cipher, "npm", "pkg")
+        package::list_package_versions(backend.as_ref(), &cipher, "npm", "pkg", None, package::MAX_PAGE_LEN)
             .await
             .unwrap()
+            .items
             .is_empty()
     );
 
