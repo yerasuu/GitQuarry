@@ -82,9 +82,9 @@ pub(crate) fn validate_filename(filename: &str) -> Result<()> {
     Ok(())
 }
 
-/// Exactly the shape `blob::upload_blob` produces. A shorter value would
-/// otherwise turn `blob_exists`'s prefix listing into a match on any blob
-/// sharing that prefix.
+/// Exactly the shape `blob::upload_blob` produces, since a blob's key is
+/// compared byte for byte with the hash of its content: an uppercase or
+/// truncated value names no blob that could ever verify.
 pub(crate) fn validate_sha256(sha256_hex: &str) -> Result<()> {
     if sha256_hex.len() != SHA256_HEX_LEN || !sha256_hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         bail!("invalid sha256 (expected {SHA256_HEX_LEN} lowercase hex digits)");

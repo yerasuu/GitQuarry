@@ -216,7 +216,9 @@ async fn blob_hashes_must_be_exactly_64_lowercase_hex() {
     let (backend, cipher) = test_backend_and_cipher(dir.path());
     let source = dir.path().join("source.bin");
     tokio::fs::write(&source, b"hello world").await.unwrap();
-    let (digest, _) = blob::upload_blob(backend.as_ref(), &cipher, &source).await.unwrap();
+    let (digest, _) = blob::upload_blob(backend.as_ref(), &cipher, &source, None)
+        .await
+        .unwrap();
 
     let dest = dir.path().join("dest.bin");
     let short = &digest[..8];
@@ -248,10 +250,12 @@ async fn publish_refuses_a_bad_filename_before_uploading_any_blob() {
             NewPackageFile {
                 filename: "ok.tgz",
                 source: &source,
+                sha256: None,
             },
             NewPackageFile {
                 filename: "../evil.tgz",
                 source: &source,
+                sha256: None,
             },
         ],
         format_metadata: serde_json::json!({}),

@@ -13,6 +13,9 @@ use std::path::Path;
 pub struct NewPackageFile<'a> {
     pub filename: &'a str,
     pub source: &'a Path,
+    /// The client's own hex sha256 for `source`, checked by
+    /// `blob::upload_blob` before anything is stored.
+    pub sha256: Option<&'a str>,
 }
 
 pub struct NewPackageVersion<'a> {
@@ -64,7 +67,7 @@ pub async fn publish_version(
     }
     let mut files = Vec::with_capacity(new.files.len());
     for f in &new.files {
-        let (sha256, size) = blob::upload_blob(backend, cipher, f.source).await?;
+        let (sha256, size) = blob::upload_blob(backend, cipher, f.source, f.sha256).await?;
         files.push(PackageFile {
             filename: f.filename.to_string(),
             sha256,

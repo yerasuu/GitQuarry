@@ -29,6 +29,7 @@ async fn publish_version_stores_files_as_content_addressed_blobs() {
             files: vec![NewPackageFile {
                 filename: "left-pad-1.0.0.tgz",
                 source: &tarball,
+                sha256: None,
             }],
             format_metadata: serde_json::json!({"name": "left-pad"}),
             uploaded_by: "alice",
@@ -60,6 +61,7 @@ async fn publish_version_rejects_republishing_the_same_version() {
             files: vec![NewPackageFile {
                 filename: "pkg.tgz",
                 source: tarball,
+                sha256: None,
             }],
             format_metadata: serde_json::json!({}),
             uploaded_by: "alice",
