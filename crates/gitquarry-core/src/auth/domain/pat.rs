@@ -37,19 +37,23 @@ pub async fn create(
     scopes: BTreeMap<Uid, Permission>,
     expires_in_days: Option<u32>,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
+    if scopes.is_empty() {
+        bail!("a token needs at least one repo scope");
+    }
     insert(ctx, owner_uid, label, scopes, None, expires_in_days).await
 }
 
-/// [`create`] for a `/_api/v1` token, which git-smart-HTTP refuses. `grant`
-/// needs at least one scope, and each of its path lists has to name a repo
-/// in `scopes` and hold only non-root paths `validate::validate_tree_path`
-/// accepts: a path is matched against request paths by whole segments, so
+/// [`create`] for a `/_api/v1` and `/_packages/*` token, which git-smart-HTTP
+/// refuses. `grant` needs at least one scope, `scopes` at least one repo
+/// unless every scope is a `packages:*` one (those cap a namespace, not a
+/// repo), and each of its path lists has to name a repo in `scopes` and
+/// hold only non-root paths `validate::validate_tree_path` accepts: a path is matched against request paths by whole segments, so
 /// anything else would either never match or match more than it says.
 ///
 /// # Errors
 ///
-/// An invalid label, no repo, no scope, or a path list breaking the rules
-/// above; storage failures.
+/// An invalid label, no scope, no repo for a repo-bound scope, or a path
+/// list breaking the rules above; storage failures.
 pub async fn create_api(
     ctx: &AppContext,
     owner_uid: &Uid,
@@ -60,6 +64,9 @@ pub async fn create_api(
 ) -> Result<Option<(PersonalAccessToken, String)>> {
     if grant.scopes.is_empty() {
         bail!("an API token needs at least one scope");
+    }
+    if scopes.is_empty() && grant.scopes.iter().any(|scope| scope.is_repo_bound()) {
+        bail!("a token with repo or tracker scopes needs at least one repo");
     }
     for (repo_uid, paths) in &grant.paths {
         if !scopes.contains_key(repo_uid) {
@@ -87,9 +94,6 @@ async fn insert(
     expires_in_days: Option<u32>,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
     access::validate_pat_label(label)?;
-    if scopes.is_empty() {
-        bail!("a token needs at least one repo scope");
-    }
 
     let secret = access::generate_secret();
     let now = access::now_secs();

@@ -108,9 +108,6 @@ async fn resolve_scopes(
     entry_list: &str,
 ) -> Result<BTreeMap<Uid, Permission>, String> {
     let entries = parse_scopes_field(entry_list)?;
-    if entries.is_empty() {
-        return Err("a token needs at least one repo scope".to_string());
-    }
     let mut scopes = BTreeMap::new();
     for (repo, perm) in entries {
         let uid = settings::resolve_repo_name(ctx.backend().as_ref(), &ctx.cipher, &repo)
@@ -176,6 +173,10 @@ pub(crate) struct PatForm {
     tracker_read: Option<String>,
     #[serde(default, rename = "tracker:write")]
     tracker_write: Option<String>,
+    #[serde(default, rename = "packages:read")]
+    packages_read: Option<String>,
+    #[serde(default, rename = "packages:write")]
+    packages_write: Option<String>,
     #[serde(default)]
     paths: String,
 }
@@ -189,6 +190,8 @@ impl PatForm {
             (ApiScope::RepoAdmin, &self.repo_admin),
             (ApiScope::TrackerRead, &self.tracker_read),
             (ApiScope::TrackerWrite, &self.tracker_write),
+            (ApiScope::PackagesRead, &self.packages_read),
+            (ApiScope::PackagesWrite, &self.packages_write),
         ]
         .into_iter()
         .filter(|(_, checked)| checked.is_some())

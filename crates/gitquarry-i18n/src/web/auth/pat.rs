@@ -1,8 +1,8 @@
 use super::super::super::{Locale, msg};
 
 msg!(page_intro() {
-    Locale::Es => "Tokens de larga duración con scopes explícitos por repositorio: los de git clonan y hacen push por HTTPS, los de API valen solo en /_api/v1. Ninguno vale en el otro, y son distintos de los tokens de federación.",
-    Locale::En => "Long-lived tokens with explicit per-repo scopes: git tokens clone and push over HTTPS, API tokens work only on /_api/v1. Neither works on the other, and both are separate from federation's own tokens.",
+    Locale::Es => "Tokens de larga duración con scopes explícitos por repositorio: los de git clonan y hacen push por HTTPS, los de API valen solo en /_api/v1 y en el registro de paquetes (/_packages). Ninguno vale en el otro, y son distintos de los tokens de federación.",
+    Locale::En => "Long-lived tokens with explicit per-repo scopes: git tokens clone and push over HTTPS, API tokens work only on /_api/v1 and the package registry (/_packages). Neither works on the other, and both are separate from federation's own tokens.",
 });
 msg!(secret_reveal_warning() {
     Locale::Es => "Copia este token ahora: no se puede volver a ver.",
@@ -35,8 +35,8 @@ msg!(kind_git() { Locale::Es => "git (HTTPS)", Locale::En => "git (HTTPS)" });
 msg!(kind_api() { Locale::Es => "API", Locale::En => "API" });
 msg!(api_scopes_label() { Locale::Es => "scopes de la API", Locale::En => "API scopes" });
 msg!(api_scopes_hint() {
-    Locale::Es => "Solo para tokens de API. Nunca dan más de lo que tú puedes hacer ni más que el permiso puesto a cada repositorio.",
-    Locale::En => "API tokens only. They never give more than you can do, nor more than the permission set on each repo.",
+    Locale::Es => "Solo para tokens de API. Nunca dan más de lo que tú puedes hacer ni más que el permiso puesto a cada repositorio. packages:read y packages:write valen para los paquetes de los namespaces donde tienes permiso, no para repositorios: un token solo con ellos no necesita repositorio.",
+    Locale::En => "API tokens only. They never give more than you can do, nor more than the permission set on each repo. packages:read and packages:write cover the packages of the namespaces you have access to, not repos: a token with only those needs no repo.",
 });
 msg!(paths_label() { Locale::Es => "rutas (opcional)", Locale::En => "paths (optional)" });
 msg!(paths_placeholder() {

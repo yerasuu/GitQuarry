@@ -302,6 +302,63 @@ async fn a_git_token_is_refused_by_the_api() {
     assert_eq!(err.code(), ErrorCode::InvalidToken);
 }
 
+/// Decision #197: package scopes cap a namespace, so they need no repo,
+/// while a token holding any repo-bound scope still has to name one.
+#[tokio::test]
+async fn a_packages_only_token_needs_no_repo_and_a_repo_scope_still_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let alice = account(&ctx, "alice").await;
+    let packages = grant(&[ApiScope::PackagesRead, ApiScope::PackagesWrite]);
+    let created = domain::pat::create_api(&ctx, &alice.uid, "npm", BTreeMap::new(), packages, None).await;
+    assert!(created.unwrap().is_some());
+
+    for scopes in [
+        &[ApiScope::RepoRead][..],
+        &[ApiScope::TrackerRead, ApiScope::PackagesWrite],
+    ] {
+        let refused = domain::pat::create_api(&ctx, &alice.uid, "agent", BTreeMap::new(), grant(scopes), None).await;
+        assert!(refused.is_err(), "{scopes:?}");
+    }
+    let git = domain::pat::create(&ctx, &alice.uid, "laptop", BTreeMap::new(), None).await;
+    assert!(git.is_err());
+}
+
+#[tokio::test]
+async fn the_packages_ceiling_follows_the_packages_scopes_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let alice = account(&ctx, "alice").await;
+    let proj = repo(&ctx, "alice/proj").await;
+    let cases = [
+        (&[ApiScope::PackagesRead][..], Some(Permission::Reporter)),
+        (&[ApiScope::PackagesWrite], Some(Permission::Developer)),
+        (
+            &[ApiScope::PackagesRead, ApiScope::PackagesWrite],
+            Some(Permission::Developer),
+        ),
+        (&[ApiScope::RepoAdmin, ApiScope::TrackerWrite], None),
+    ];
+    for (scopes, expected) in cases {
+        let secret = api_token(&ctx, &alice.uid, &proj, Permission::Owner, grant(scopes)).await;
+        let alice = principal(&ctx, &secret).await.unwrap();
+        assert_eq!(alice.packages_ceiling(), expected, "{scopes:?}");
+    }
+
+    let secret = api_token(
+        &ctx,
+        &alice.uid,
+        &proj,
+        Permission::Owner,
+        grant(&[ApiScope::PackagesWrite]),
+    )
+    .await;
+    let alice = principal(&ctx, &secret).await.unwrap();
+    for area in [Area::Repo, Area::Tracker] {
+        assert_eq!(alice.ceiling(area, &proj), None, "{area:?}");
+    }
+}
+
 async fn account(ctx: &AppContext, username: &str) -> User {
     gitquarry_test_support::account(ctx, username, None).await
 }

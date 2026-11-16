@@ -238,3 +238,36 @@ async fn bad_paths_and_paths_on_a_git_token_are_refused() {
     assert!(html.contains("paths apply only to API tokens"), "{html}");
     assert!(pat_page(&app, &session).await.contains("no tokens yet"));
 }
+
+/// A token for the package registry names no repo (decision #197); a git
+/// token, or an API one with a repo scope, still has to.
+#[tokio::test]
+async fn a_packages_token_is_created_without_a_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session) = app_with_alice(dir.path()).await;
+
+    let packages = [
+        ("pat_action", "create"),
+        ("label", "npm"),
+        ("kind", "api"),
+        ("scopes", ""),
+        ("packages:write", "1"),
+    ];
+    let html = session.post(&app, "/_account/pat", &packages).await.body;
+    revealed_secret(&html);
+    assert!(html.contains("API <code>packages:write</code>"), "{html}");
+
+    for fields in [
+        &[("pat_action", "create"), ("label", "laptop"), ("scopes", "")][..],
+        &[
+            ("pat_action", "create"),
+            ("label", "agent"),
+            ("kind", "api"),
+            ("scopes", ""),
+            ("repo:read", "1"),
+        ],
+    ] {
+        let html = session.post(&app, "/_account/pat", fields).await.body;
+        assert!(html.contains("needs at least one repo"), "{fields:?}: {html}");
+    }
+}

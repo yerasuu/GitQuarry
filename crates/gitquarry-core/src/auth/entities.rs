@@ -269,7 +269,8 @@ impl User {
 /// `gitquarry-federation`, resolved via loopback): this one lives
 /// entirely in core, so it works with no `[federation]` config at all.
 /// `scopes` is never empty — same "explicit repos only, never all" rule
-/// federation's tokens follow — but carries a full [`Permission`] ceiling
+/// federation's tokens follow — except on an API token whose only scopes
+/// are `packages:*`, which name no repo. It carries a full [`Permission`] ceiling
 /// per repo instead of a single read/write bool, since core already has
 /// [`Permission`]'s 5 tiers and [`User::repos`] already uses this exact map
 /// shape. The ceiling never grants more than `owner_uid`'s real, current
@@ -298,7 +299,8 @@ pub struct PersonalAccessToken {
     #[serde(default)]
     #[entity(index)]
     pub token_hash: String,
-    /// Never empty. Repo uid → the `Permission` ceiling this token grants on
+    /// Never empty, but for a packages-only API token (see the type's doc).
+    /// Repo uid → the `Permission` ceiling this token grants on
     /// that repo — the actual enforcement (never exceeding `owner_uid`'s own
     /// current permission) happens in `git::http::authorize_impl`.
     #[serde(default)]
@@ -351,16 +353,32 @@ pub enum ApiScope {
     TrackerRead,
     #[serde(rename = "tracker:write")]
     TrackerWrite,
+    /// Downloads from `/_packages/*` (decision #197). Package scopes cap the
+    /// owner's permission over a user or group namespace, not over a repo,
+    /// so they ignore [`PersonalAccessToken::scopes`].
+    #[serde(rename = "packages:read")]
+    PackagesRead,
+    /// Publishes to `/_packages/*`; implies [`Self::PackagesRead`].
+    #[serde(rename = "packages:write")]
+    PackagesWrite,
 }
 
 impl ApiScope {
-    pub const ALL: [ApiScope; 5] = [
+    pub const ALL: [ApiScope; 7] = [
         ApiScope::RepoRead,
         ApiScope::RepoWrite,
         ApiScope::RepoAdmin,
         ApiScope::TrackerRead,
         ApiScope::TrackerWrite,
+        ApiScope::PackagesRead,
+        ApiScope::PackagesWrite,
     ];
+
+    /// Whether the scope is about repos (and so needs the token to name at
+    /// least one), as opposed to package namespaces.
+    pub fn is_repo_bound(self) -> bool {
+        !matches!(self, ApiScope::PackagesRead | ApiScope::PackagesWrite)
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -369,6 +387,8 @@ impl ApiScope {
             ApiScope::RepoAdmin => "repo:admin",
             ApiScope::TrackerRead => "tracker:read",
             ApiScope::TrackerWrite => "tracker:write",
+            ApiScope::PackagesRead => "packages:read",
+            ApiScope::PackagesWrite => "packages:write",
         }
     }
 }

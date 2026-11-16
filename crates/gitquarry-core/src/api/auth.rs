@@ -83,6 +83,20 @@ fn scope_ceiling(scopes: &BTreeSet<ApiScope>, area: Area) -> Option<Permission> 
             (ApiScope::TrackerRead, Permission::Reporter),
         ],
     };
+    highest_tier(scopes, tiers)
+}
+
+/// `packages:write` is what pushing to the namespace's repos needs and
+/// `packages:read` what cloning them needs, the tiers `gitquarry-artifacts`
+/// asks core for when it publishes and downloads.
+const PACKAGE_TIERS: &[(ApiScope, Permission)] = &[
+    (ApiScope::PackagesWrite, Permission::Developer),
+    (ApiScope::PackagesRead, Permission::Reporter),
+];
+
+/// The tier of the first scope in `tiers` (highest first) that `scopes`
+/// holds.
+fn highest_tier(scopes: &BTreeSet<ApiScope>, tiers: &[(ApiScope, Permission)]) -> Option<Permission> {
     tiers
         .iter()
         .find(|(scope, _)| scopes.contains(scope))
@@ -117,6 +131,15 @@ impl ApiPrincipal {
         let repo = self.token.scopes.get(repo_uid).copied()?;
         let scopes = &self.token.api.as_ref()?.scopes;
         scope_ceiling(scopes, area).map(|scope| scope.min(repo))
+    }
+
+    /// The most this token allows over any package namespace by itself
+    /// (decision #197); `None` without a `packages:*` scope. Not tied to the
+    /// repos the token names: a package belongs to a user or group. The
+    /// caller still needs the owner's own permission over the namespace,
+    /// and acts on the lower of the two.
+    pub fn packages_ceiling(&self) -> Option<Permission> {
+        highest_tier(&self.token.api.as_ref()?.scopes, PACKAGE_TIERS)
     }
 
     /// What this request may do in `area` on the repo: the owner's current
