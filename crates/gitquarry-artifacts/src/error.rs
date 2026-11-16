@@ -15,6 +15,9 @@ pub enum Refused {
     /// The version is already published; versions are immutable, so a
     /// retry gets the same answer.
     VersionExists,
+    /// The package name is already taken by another namespace (or by an
+    /// entry that records no owner): names are unique per format.
+    PackageOwnedElsewhere,
     /// Storing the publish's new bytes would take the owner past
     /// `quota_bytes`. `needed_bytes` counts only what isn't already charged
     /// to the owner.
@@ -32,7 +35,7 @@ impl Refused {
     pub fn status(&self) -> StatusCode {
         match self {
             Refused::BlobTooLarge { .. } | Refused::QuotaExceeded { .. } => StatusCode::PAYLOAD_TOO_LARGE,
-            Refused::VersionExists => StatusCode::CONFLICT,
+            Refused::VersionExists | Refused::PackageOwnedElsewhere => StatusCode::CONFLICT,
         }
     }
 }
@@ -42,6 +45,7 @@ impl fmt::Display for Refused {
         match self {
             Refused::BlobTooLarge { max_bytes } => write!(f, "file is larger than the {max_bytes}-byte limit"),
             Refused::VersionExists => f.write_str("this version is already published, and versions are immutable"),
+            Refused::PackageOwnedElsewhere => f.write_str("this package name is already taken by another namespace"),
             Refused::QuotaExceeded {
                 used_bytes,
                 needed_bytes,

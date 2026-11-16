@@ -16,6 +16,7 @@
 
 use crate::validate::{validate_filename, validate_format, validate_package_name, validate_sha256, validate_version};
 use anyhow::{Result, bail};
+use gitquarry_wire::artifacts::NamespaceOwner;
 use s3db::{Backend, Cas, Cipher, Collection, Update, delete_prefix};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,14 @@ pub struct PackageMeta {
     pub name: String,
     #[serde(default)]
     pub created_at: String,
+    /// The namespace that first published the package. Package names are
+    /// unique per format across every namespace (the keys carry no owner),
+    /// so this is what keeps one namespace from publishing into, or reading
+    /// through its own URL, another namespace's package. `None` only on an
+    /// entry written before owners were recorded, which belongs to no
+    /// namespace.
+    #[serde(default)]
+    pub owner: Option<NamespaceOwner>,
 }
 
 /// One content-addressed file belonging to a [`PackageVersionMeta`] — a

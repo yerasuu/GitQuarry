@@ -18,6 +18,7 @@ async fn put_then_get_package_roundtrips() {
     let meta = PackageMeta {
         name: "left-pad".to_string(),
         created_at: "123".to_string(),
+        ..Default::default()
     };
     assert_eq!(
         package::put_package(backend.as_ref(), &cipher, "npm", "left-pad", &meta, None)
@@ -52,6 +53,7 @@ async fn list_packages_only_lists_the_given_format() {
     let meta = |name: &str| PackageMeta {
         name: name.to_string(),
         created_at: "123".to_string(),
+        ..Default::default()
     };
     package::put_package(backend.as_ref(), &cipher, "npm", "a", &meta("a"), None)
         .await
@@ -146,6 +148,7 @@ async fn list_packages_pages_by_cursor_in_name_order() {
         let meta = PackageMeta {
             name: name.to_string(),
             created_at: "123".to_string(),
+            ..Default::default()
         };
         package::put_package(backend.as_ref(), &cipher, "npm", name, &meta, None)
             .await
@@ -177,6 +180,7 @@ async fn list_packages_clamps_the_page_length() {
         let meta = PackageMeta {
             name: name.clone(),
             created_at: "123".to_string(),
+            ..Default::default()
         };
         package::put_package(backend.as_ref(), &cipher, "raw", &name, &meta, None)
             .await
@@ -268,6 +272,7 @@ async fn delete_package_leaves_nothing_of_it_in_the_bucket_and_can_be_repeated()
         let meta = PackageMeta {
             name: name.to_string(),
             created_at: "123".to_string(),
+            ..Default::default()
         };
         package::put_package(backend.as_ref(), &cipher, "npm", name, &meta, None)
             .await

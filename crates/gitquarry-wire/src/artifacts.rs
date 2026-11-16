@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 /// The namespace a package is published under. Same JSON as core's
 /// `storage::entities::OwnerRef` (`{"kind":"user","uid":"..."}`), so core can
 /// read it straight into that type.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "uid", rename_all = "lowercase")]
 pub enum NamespaceOwner {
     User(Uid),

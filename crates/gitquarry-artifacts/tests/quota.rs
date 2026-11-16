@@ -42,6 +42,18 @@ async fn publish(
     version: &str,
     sources: &[&Path],
 ) -> anyhow::Result<()> {
+    publish_package(backend, cipher, limits, owner, "pkg", version, sources).await
+}
+
+async fn publish_package(
+    backend: &dyn Backend,
+    cipher: &s3db_crypto::Cipher,
+    limits: &Limits,
+    owner: &NamespaceOwner,
+    name: &str,
+    version: &str,
+    sources: &[&Path],
+) -> anyhow::Result<()> {
     let filenames: Vec<String> = (0..sources.len()).map(|i| format!("file-{i}.tgz")).collect();
     let files = sources
         .iter()
@@ -57,7 +69,7 @@ async fn publish(
         cipher,
         limits,
         "npm",
-        "pkg",
+        name,
         NewPackageVersion {
             owner,
             version,
@@ -162,9 +174,17 @@ async fn each_owner_pays_for_a_blob_another_owner_already_stored() {
     publish(backend.as_ref(), &cipher, &limits, &alice, "1.0.0", &[&tarball])
         .await
         .unwrap();
-    publish(backend.as_ref(), &cipher, &limits, &bob, "2.0.0", &[&tarball])
-        .await
-        .unwrap();
+    publish_package(
+        backend.as_ref(),
+        &cipher,
+        &limits,
+        &bob,
+        "other-pkg",
+        "2.0.0",
+        &[&tarball],
+    )
+    .await
+    .unwrap();
 
     assert_eq!(quota::used_bytes(backend.as_ref(), &cipher, &alice).await.unwrap(), 12);
     assert_eq!(quota::used_bytes(backend.as_ref(), &cipher, &bob).await.unwrap(), 12);

@@ -58,6 +58,11 @@ fn now_stamp() -> String {
 /// always listed by `storage::package::list_packages`; a publish that fails
 /// in between leaves a package with no new version, which a retry completes.
 ///
+/// The package belongs to the namespace that first published it
+/// (`PackageMeta::owner`); a publish under any other owner is refused
+/// before anything is stored, and the one that loses a race to create the
+/// package is refused before its version is written.
+///
 /// The owner's quota is charged only for blobs it hasn't paid for already
 /// (see [`quota`]), so republishing identical bytes is free even at the
 /// limit. A publish that loses the race for its version keeps its charges:
@@ -69,7 +74,9 @@ fn now_stamp() -> String {
 /// [`Refused::QuotaExceeded`] if the owner's new bytes don't fit in
 /// `limits.quota_bytes`, before any blob is stored;
 /// [`Refused::VersionExists`] if the version is already published, found
-/// before any upload or by losing the create-only write; an invalid
+/// before any upload or by losing the create-only write;
+/// [`Refused::PackageOwnedElsewhere`] if another namespace owns the name;
+/// an invalid
 /// identifier or owner uid; or a storage failure.
 pub async fn publish_version(
     backend: &dyn Backend,
@@ -79,6 +86,13 @@ pub async fn publish_version(
     name: &str,
     new: NewPackageVersion<'_>,
 ) -> Result<PackageVersionMeta> {
+    // Like the version check below, this only spares the uploads; the
+    // owner `ensure_package` returns is what decides.
+    if let (Some(stored), _) = package::get_package(backend, cipher, format, name).await?
+        && stored.owner.as_ref() != Some(new.owner)
+    {
+        return Err(Refused::PackageOwnedElsewhere.into());
+    }
     // Only spares the uploads for a version that is plainly taken; the
     // create-only write below is what decides.
     if package::get_package_version(backend, cipher, format, name, new.version)
@@ -136,8 +150,15 @@ pub async fn publish_version(
     let meta = PackageMeta {
         name: name.to_string(),
         created_at: stamp.clone(),
+        owner: Some(new.owner.clone()),
     };
-    package::ensure_package(backend, cipher, format, name, &meta).await?;
+    if package::ensure_package(backend, cipher, format, name, &meta)
+        .await?
+        .owner
+        != meta.owner
+    {
+        return Err(Refused::PackageOwnedElsewhere.into());
+    }
     let version_meta = PackageVersionMeta {
         version: new.version.to_string(),
         files,

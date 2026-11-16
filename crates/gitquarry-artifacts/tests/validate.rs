@@ -27,6 +27,7 @@ fn meta(name: &str) -> PackageMeta {
     PackageMeta {
         name: name.to_string(),
         created_at: "123".to_string(),
+        ..Default::default()
     }
 }
 

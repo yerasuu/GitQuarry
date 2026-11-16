@@ -206,6 +206,7 @@ async fn publishing_into_an_existing_package_keeps_its_entry() {
     let existing = storage_package::PackageMeta {
         name: "pkg".to_string(),
         created_at: "1".to_string(),
+        owner: Some(OWNER.clone()),
     };
     storage_package::put_package(backend.as_ref(), &cipher, "npm", "pkg", &existing, None)
         .await
@@ -238,6 +239,43 @@ async fn publishing_into_an_existing_package_keeps_its_entry() {
         .await
         .unwrap();
     assert_eq!(meta.unwrap().created_at, "1");
+}
+
+#[tokio::test]
+async fn publishing_into_another_namespaces_package_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let tarball = dir.path().join("pkg.tgz");
+    tokio::fs::write(&tarball, b"v1").await.unwrap();
+    let other = NamespaceOwner::Group(Uid::from("b".repeat(32)));
+    let publish = |owner, version| {
+        package::publish_version(
+            backend.as_ref(),
+            &cipher,
+            &LIMITS,
+            "npm",
+            "pkg",
+            NewPackageVersion {
+                owner,
+                version,
+                files: vec![NewPackageFile {
+                    filename: "pkg.tgz",
+                    source: &tarball,
+                    sha256: None,
+                }],
+                format_metadata: serde_json::json!({}),
+                uploaded_by: "alice",
+            },
+        )
+    };
+    publish(&OWNER, "1.0.0").await.unwrap();
+
+    let err = publish(&other, "2.0.0").await.unwrap_err();
+    assert_eq!(err.downcast_ref::<Refused>(), Some(&Refused::PackageOwnedElsewhere));
+    let (stored, _) = storage_package::get_package_version(backend.as_ref(), &cipher, "npm", "pkg", "2.0.0")
+        .await
+        .unwrap();
+    assert!(stored.is_none());
 }
 
 #[tokio::test]
