@@ -314,8 +314,23 @@ pub fn validate_backup_id(id: &str) -> Result<String> {
 /// repo — `""` is every repo, `a/b` reaches into another one's subtree.
 pub fn validate_repo_uid(uid: &str) -> Result<crate::storage::uid::Uid> {
     let uid = uid.trim();
-    if uid.len() != 32 || !uid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if !is_minted_uid(uid) {
         bail!("invalid repo uid (expected 32 lowercase hex digits): {uid}");
     }
     Ok(crate::storage::uid::Uid::from(uid.to_string()))
+}
+
+/// Validates the user or group uid a `gitquarry-artifacts` request names as a
+/// package's owner, before it becomes an index key lookup. Same shape as
+/// [`validate_repo_uid`]; unlike it, nothing is trimmed, since the value
+/// comes from a program that read it back from core and must match exactly.
+pub fn validate_owner_uid(uid: &str) -> Result<()> {
+    if !is_minted_uid(uid) {
+        bail!("invalid owner uid (expected 32 lowercase hex digits)");
+    }
+    Ok(())
+}
+
+fn is_minted_uid(uid: &str) -> bool {
+    uid.len() == 32 && uid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }

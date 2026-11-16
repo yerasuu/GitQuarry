@@ -8,6 +8,7 @@
 
 pub mod api;
 pub mod app;
+pub mod artifacts_api;
 pub mod auth;
 pub mod backup;
 pub mod config;

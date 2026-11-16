@@ -1,0 +1,120 @@
+//! Loopback-only `/_internal/artifacts/*` API — what a `gitquarry-artifacts`
+//! process calls into core for (`docs/artifacts-concept.md`). Its own
+//! listener, apart from [`crate::tracker_api`] and federation's
+//! [`crate::internal_api`], so each optional module keeps its own
+//! `internal_bind`/`internal_token` pair and never reaches another's routes.
+//! Registered only when `[artifacts]` is present in `gitquarry.toml`
+//! (`config::ArtifactsSection`); bound to `internal_bind` (keeping that
+//! loopback-only is the operator's job) and, defense in depth, every request
+//! must also carry `internal_token` in `X-Internal-Token`, compared in
+//! constant time by [`gitquarry_wire::ipc::require_internal_token`].
+//!
+//! Artifacts never receives a [`Permission`] or a `User` over this API: core
+//! makes every access decision and answers only yes or no.
+
+use crate::app::AppContext;
+use crate::auth::access;
+use crate::auth::entities::Permission;
+use crate::storage::entities::OwnerRef;
+use crate::validate;
+use anyhow::{Context, Result};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use gitquarry_wire::artifacts::{
+    NamespaceOwner, NamespacePermissionRequest, NamespacePermissionResponse, PermissionLevel,
+};
+use std::sync::Arc;
+
+/// Serves the artifacts routes on `bind` until the listener fails.
+///
+/// # Errors
+///
+/// When `bind` can't be bound, or the server stops with an I/O error.
+pub async fn run_server(bind: &str, ctx: Arc<AppContext>, internal_token: String) -> Result<()> {
+    let app = router(ctx).layer(axum::middleware::from_fn(move |req, next| {
+        let token = internal_token.clone();
+        async move { gitquarry_wire::ipc::require_internal_token(&token, req, next).await }
+    }));
+    let listener = tokio::net::TcpListener::bind(bind)
+        .await
+        .with_context(|| format!("binding the artifacts internal API to {bind}"))?;
+    axum::serve(listener, app)
+        .await
+        .context("the artifacts internal API server failed")
+}
+
+fn router(ctx: Arc<AppContext>) -> Router {
+    Router::new()
+        .route(
+            "/_internal/artifacts/namespace-permission",
+            post(handler_namespace_permission),
+        )
+        .with_state(ctx)
+}
+
+fn json_error(status: StatusCode, message: &str) -> Response {
+    gitquarry_wire::ipc::json_error(status, message)
+}
+
+/// A read that failed is a 500, never `ok: false`: a denial would hide the
+/// fault behind a refused publish. The cause stays in core's log.
+fn storage_failure(what: &str, error: &anyhow::Error) -> Response {
+    tracing::error!(target: "gitquarry_core::artifacts_api", error = %format!("{error:#}"), "{what} failed");
+    json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{what} failed"))
+}
+
+fn owner_ref(owner: NamespaceOwner) -> OwnerRef {
+    match owner {
+        NamespaceOwner::User(uid) => OwnerRef::User(uid),
+        NamespaceOwner::Group(uid) => OwnerRef::Group(uid),
+    }
+}
+
+fn permission(level: PermissionLevel) -> Permission {
+    match level {
+        PermissionLevel::Guest => Permission::Guest,
+        PermissionLevel::Reporter => Permission::Reporter,
+        PermissionLevel::Developer => Permission::Developer,
+        PermissionLevel::Maintainer => Permission::Maintainer,
+        PermissionLevel::Owner => Permission::Owner,
+    }
+}
+
+fn decision(ok: bool) -> Response {
+    let body = serde_json::to_vec(&NamespacePermissionResponse { ok }).unwrap_or_else(|_| b"{}".to_vec());
+    (StatusCode::OK, [(header::CONTENT_TYPE, "application/json")], body).into_response()
+}
+
+/// `POST /_internal/artifacts/namespace-permission` — does `username` hold at
+/// least `require` over `owner`? Decided by
+/// [`access::effective_namespace_permission_for_user`].
+///
+/// A user or group that doesn't exist is `ok: false`, not a 404: artifacts
+/// treats every non-2xx as core being unavailable, and a missing account
+/// holds no permission anywhere. A malformed request is a 400.
+async fn handler_namespace_permission(State(ctx): State<Arc<AppContext>>, body: Bytes) -> Response {
+    let Ok(request) = serde_json::from_slice::<NamespacePermissionRequest>(&body) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
+    };
+    if let Err(e) = access::validate_username(&request.username) {
+        return json_error(StatusCode::BAD_REQUEST, &e.to_string());
+    }
+    let (NamespaceOwner::User(uid) | NamespaceOwner::Group(uid)) = &request.owner;
+    if let Err(e) = validate::validate_owner_uid(uid.as_str()) {
+        return json_error(StatusCode::BAD_REQUEST, &e.to_string());
+    }
+    let user = match access::get_user(ctx.backend().as_ref(), &ctx.cipher, &request.username).await {
+        Ok((Some(user), _)) => user,
+        Ok((None, _)) => return decision(false),
+        Err(e) => return storage_failure("reading the user", &e),
+    };
+    let owner = owner_ref(request.owner);
+    match access::effective_namespace_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, &user, &owner).await {
+        Ok(effective) => decision(effective >= Some(permission(request.require))),
+        Err(e) => storage_failure("resolving the namespace permission", &e),
+    }
+}
