@@ -213,6 +213,50 @@ fn rejects_a_tracker_section_with_a_blank_internal_token() {
 }
 
 #[test]
+fn rejects_an_artifacts_section_with_a_blank_internal_token() {
+    for token in ["", "   "] {
+        let toml = format!(
+            r#"
+            [buckets.main]
+            driver = "s3"
+            bucket = "my-bucket"
+            access_key_id = "AKIA"
+            secret_access_key = "secret"
+            passphrase = "hunter2"
+
+            [artifacts]
+            internal_bind = "127.0.0.1:8093"
+            internal_token = "{token}"
+            artifacts_url = "http://127.0.0.1:9092"
+            "#
+        );
+        let err = load(&toml).unwrap_err();
+        assert!(err.to_string().contains("[artifacts]"), "{err}");
+    }
+}
+
+#[test]
+fn reads_an_artifacts_section() {
+    let toml = r#"
+        [buckets.main]
+        driver = "s3"
+        bucket = "my-bucket"
+        access_key_id = "AKIA"
+        secret_access_key = "secret"
+        passphrase = "hunter2"
+
+        [artifacts]
+        internal_bind = "127.0.0.1:8093"
+        internal_token = "t"
+        artifacts_url = "http://127.0.0.1:9092"
+    "#;
+    let config = load(toml).unwrap();
+    let artifacts = config.artifacts().unwrap();
+    assert_eq!(artifacts.internal_bind, "127.0.0.1:8093");
+    assert_eq!(artifacts.artifacts_url, "http://127.0.0.1:9092");
+}
+
+#[test]
 fn rejects_a_federation_section_with_a_blank_internal_token() {
     for token in ["", "   "] {
         let toml = format!(

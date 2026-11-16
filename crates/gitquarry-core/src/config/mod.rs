@@ -89,6 +89,24 @@ pub struct TrackerSection {
     pub tracker_url: String,
 }
 
+/// `[artifacts]` in `gitquarry.toml` — optional, same "`None` = feature
+/// fully off" pattern as [`TrackerSection`]. Absent means core never mounts
+/// `/_internal/artifacts/*`, so a `gitquarry-artifacts` process pointed at it
+/// gets no permission answer and refuses every publish. See
+/// `docs/artifacts-concept.md`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ArtifactsSection {
+    /// Loopback address core's artifacts-only `/_internal/*` server binds
+    /// to: what `gitquarry-artifacts.toml`'s `core_internal_url` points at.
+    pub internal_bind: String,
+    /// Shared secret gating that server, manually kept identical to
+    /// `gitquarry-artifacts.toml`'s own `internal_token`.
+    pub internal_token: String,
+    /// `gitquarry-artifacts`'s own loopback address (its `listen`), as a full
+    /// `http://host:port` base URL.
+    pub artifacts_url: String,
+}
+
 /// `[api]` in `gitquarry.toml`: how much one client may ask of `/_api/v1`
 /// (see [`crate::api::limits`]). Optional, as is every key in it; a missing
 /// one keeps its default. Each value can be lowered, never raised past the
@@ -182,6 +200,8 @@ struct RawConfig {
     #[serde(default)]
     tracker: Option<TrackerSection>,
     #[serde(default)]
+    artifacts: Option<ArtifactsSection>,
+    #[serde(default)]
     api: ApiSection,
     /// Which bucket this instance serves when no `--bucket` is passed. Only
     /// meaningful with several sections configured, which is the normal
@@ -225,6 +245,7 @@ pub struct Config {
     buckets: BTreeMap<String, BucketConfig>,
     federation: Option<FederationSection>,
     tracker: Option<TrackerSection>,
+    artifacts: Option<ArtifactsSection>,
     api: ApiSection,
     default_bucket: Option<String>,
     allow_push_create: bool,
@@ -278,6 +299,14 @@ impl Config {
                 path.display()
             );
         }
+        if let Some(artifacts) = &raw.artifacts
+            && artifacts.internal_token.trim().is_empty()
+        {
+            bail!(
+                "[artifacts] in {} has an empty `internal_token` (mandatory: must match gitquarry-artifacts.toml's)",
+                path.display()
+            );
+        }
         if let Some(name) = &raw.default_bucket
             && !raw.buckets.contains_key(name)
         {
@@ -292,6 +321,7 @@ impl Config {
             buckets: raw.buckets,
             federation: raw.federation,
             tracker: raw.tracker,
+            artifacts: raw.artifacts,
             api: raw.api,
             default_bucket: raw.default_bucket,
             allow_push_create: raw.allow_push_create,
@@ -310,6 +340,12 @@ impl Config {
     /// [`TrackerSection`]'s own doc comment.
     pub fn tracker(&self) -> Option<&TrackerSection> {
         self.tracker.as_ref()
+    }
+
+    /// `None` unless `[artifacts]` is present in `gitquarry.toml` — see
+    /// [`ArtifactsSection`]'s own doc comment.
+    pub fn artifacts(&self) -> Option<&ArtifactsSection> {
+        self.artifacts.as_ref()
     }
 
     /// `[api]`, or its defaults when the section is absent.
