@@ -95,6 +95,8 @@ pub struct AppContext {
     /// `oidc: Option<OidcClient>` already establishes:
     /// `docs/tracker-binary-split-concept.md`.
     pub tracker: Option<TrackerLink>,
+    /// `None` unless `[artifacts]` is configured — see [`ArtifactsLink`].
+    pub artifacts: Option<ArtifactsLink>,
     /// anything, same "`None` = feature fully off" pattern
     /// `federation` already establishes:
     /// `config::Config::allow_push_create` — gates the ssh:// receive-pack
@@ -151,6 +153,23 @@ pub struct TrackerLink {
     /// Shared secret sent as `X-Internal-Token` — must equal
     /// `gitquarry-tracker`'s own `internal_token`.
     pub internal_token: String,
+    pub http: reqwest::Client,
+}
+
+/// What core needs to reach `gitquarry-artifacts`'s own loopback API — the
+/// outbound half; the inbound half, artifacts asking core for a permission
+/// decision, is [`crate::artifacts_api::run_server`]. See
+/// `docs/artifacts-concept.md`.
+#[derive(Debug, Clone)]
+pub struct ArtifactsLink {
+    /// `gitquarry-artifacts.toml`'s `listen` address, as a full
+    /// `http://host:port` base URL — `config::ArtifactsSection::artifacts_url`.
+    pub base_url: String,
+    /// Shared secret sent as `X-Internal-Token` — must equal
+    /// `gitquarry-artifacts`'s own `internal_token`.
+    pub internal_token: String,
+    /// Built by [`gitquarry_wire::ipc::loopback_client`], so a hung artifacts
+    /// process can't hold a request past its timeouts.
     pub http: reqwest::Client,
 }
 

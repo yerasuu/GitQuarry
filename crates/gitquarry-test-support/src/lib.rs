@@ -62,6 +62,7 @@ pub fn ctx(root: &Path) -> AppContext {
         api_limits: Default::default(),
         federation: None,
         tracker: None,
+        artifacts: None,
         allow_push_create: false,
         trust_forwarded_for: false,
         events: Default::default(),

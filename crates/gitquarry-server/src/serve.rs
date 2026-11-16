@@ -137,6 +137,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         cipher,
         federation_cfg,
         tracker_cfg,
+        artifacts_cfg,
         allow_push_create,
         trust_forwarded_for,
         api_cfg,
@@ -144,6 +145,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let conf = config::Config::load_from(&config_path)?;
         let federation_cfg = conf.federation().cloned();
         let tracker_cfg = conf.tracker().cloned();
+        let artifacts_cfg = conf.artifacts().cloned();
         let allow_push_create = conf.allow_push_create();
         let trust_forwarded_for = conf.trust_forwarded_for();
         let api_cfg = conf.api().clone();
@@ -202,6 +204,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 outcome.cipher,
                 federation_cfg,
                 tracker_cfg,
+                artifacts_cfg,
                 allow_push_create,
                 trust_forwarded_for,
                 api_cfg,
@@ -215,13 +218,14 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 cipher,
                 federation_cfg,
                 tracker_cfg,
+                artifacts_cfg,
                 allow_push_create,
                 trust_forwarded_for,
                 api_cfg,
             )
         }
     } else {
-        // First run, no `gitquarry.toml` at all yet — `[federation]`/`[tracker]` can't
+        // First run, no `gitquarry.toml` at all yet — `[federation]`/`[tracker]`/`[artifacts]` can't
         // exist either, and the setup wizard writes a bucket-only config, so
         // `allow_push_create`/`trust_forwarded_for` are both off too until an
         // operator opts in by hand, and `[api]` keeps its defaults.
@@ -233,6 +237,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             outcome.backend,
             outcome.spool,
             outcome.cipher,
+            None,
             None,
             None,
             false,
@@ -397,6 +402,16 @@ pub async fn run(rest: &[String]) -> Result<()> {
             })
         })
         .transpose()?;
+    let artifacts_link = artifacts_cfg
+        .as_ref()
+        .map(|a| -> Result<_> {
+            Ok(gitquarry_core::app::ArtifactsLink {
+                base_url: a.artifacts_url.clone(),
+                internal_token: a.internal_token.clone(),
+                http: gitquarry_wire::ipc::loopback_client().context("building the HTTP client for artifacts")?,
+            })
+        })
+        .transpose()?;
 
     let ctx = Arc::new(AppContext {
         bucket,
@@ -416,6 +431,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         api_limits: gitquarry_core::api::limits::ApiLimits::new(&api_cfg),
         federation: federation_link,
         tracker: tracker_link,
+        artifacts: artifacts_link,
         allow_push_create,
         trust_forwarded_for,
         events: Default::default(),
@@ -522,6 +538,18 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 gitquarry_core::tracker_api::run_server(&internal_bind, internal_ctx, tracker.internal_token).await
             {
                 tracing::error!(error = %format!("{e:#}"), "fatal: internal API server (tracker) failed");
+                std::process::exit(1);
+            }
+        });
+    }
+    if let Some(artifacts) = artifacts_cfg {
+        let internal_ctx = Arc::clone(&ctx);
+        let internal_bind = artifacts.internal_bind.clone();
+        tokio::spawn(async move {
+            if let Err(e) =
+                gitquarry_core::artifacts_api::run_server(&internal_bind, internal_ctx, artifacts.internal_token).await
+            {
+                tracing::error!(error = %format!("{e:#}"), "fatal: internal API server (artifacts) failed");
                 std::process::exit(1);
             }
         });
