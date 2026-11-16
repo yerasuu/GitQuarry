@@ -12,6 +12,7 @@
 //! exactly the right scope for each list operation without a second filter
 //! pass.
 
+use crate::validate::{validate_filename, validate_format, validate_package_name, validate_sha256, validate_version};
 use anyhow::Result;
 use s3db::{Backend, Cas, Cipher, Collection};
 use serde::{Deserialize, Serialize};
@@ -59,16 +60,19 @@ pub struct PackageVersionMeta {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct PackageTags(pub BTreeMap<String, String>);
 
-fn package_meta_collection(format: &str) -> Collection {
-    Collection::new_owned(format!("artifacts/pkg/{format}/meta"))
+fn package_meta_collection(format: &str) -> Result<Collection> {
+    validate_format(format)?;
+    Ok(Collection::new_owned(format!("artifacts/pkg/{format}/meta")))
 }
 
-fn package_tags_collection(format: &str) -> Collection {
-    Collection::new_owned(format!("artifacts/pkg/{format}/tags"))
+fn package_tags_collection(format: &str) -> Result<Collection> {
+    validate_format(format)?;
+    Ok(Collection::new_owned(format!("artifacts/pkg/{format}/tags")))
 }
 
-fn package_versions_collection(format: &str, name: &str) -> Collection {
-    Collection::new_owned(format!("artifacts/pkg/{format}/{name}/versions"))
+fn package_versions_collection(format: &str, name: &str) -> Result<Collection> {
+    validate_package_name(format, name)?;
+    Ok(Collection::new_owned(format!("artifacts/pkg/{format}/{name}/versions")))
 }
 
 pub async fn get_package(
@@ -77,7 +81,8 @@ pub async fn get_package(
     format: &str,
     name: &str,
 ) -> Result<(Option<PackageMeta>, Option<String>)> {
-    package_meta_collection(format).get(backend, cipher, name).await
+    validate_package_name(format, name)?;
+    package_meta_collection(format)?.get(backend, cipher, name).await
 }
 
 pub async fn put_package(
@@ -88,14 +93,15 @@ pub async fn put_package(
     meta: &PackageMeta,
     expected_etag: Option<&str>,
 ) -> Result<Cas> {
-    package_meta_collection(format)
+    validate_package_name(format, name)?;
+    package_meta_collection(format)?
         .put(backend, cipher, name, meta, expected_etag)
         .await
 }
 
 /// Every package currently published under `format`, unordered.
 pub async fn list_packages(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, format: &str) -> Result<Vec<PackageMeta>> {
-    let collection = package_meta_collection(format);
+    let collection = package_meta_collection(format)?;
     let names = collection.list_names(backend.as_ref()).await?;
     let mut out = Vec::with_capacity(names.len());
     for name in names {
@@ -116,7 +122,8 @@ pub async fn get_package_version(
     name: &str,
     version: &str,
 ) -> Result<(Option<PackageVersionMeta>, Option<String>)> {
-    package_versions_collection(format, name)
+    validate_version(version)?;
+    package_versions_collection(format, name)?
         .get(backend, cipher, version)
         .await
 }
@@ -129,7 +136,12 @@ pub async fn put_package_version(
     version_meta: &PackageVersionMeta,
     expected_etag: Option<&str>,
 ) -> Result<Cas> {
-    package_versions_collection(format, name)
+    validate_version(&version_meta.version)?;
+    for file in &version_meta.files {
+        validate_filename(&file.filename)?;
+        validate_sha256(&file.sha256)?;
+    }
+    package_versions_collection(format, name)?
         .put(backend, cipher, &version_meta.version, version_meta, expected_etag)
         .await
 }
@@ -143,7 +155,7 @@ pub async fn list_package_versions(
     format: &str,
     name: &str,
 ) -> Result<Vec<PackageVersionMeta>> {
-    let collection = package_versions_collection(format, name);
+    let collection = package_versions_collection(format, name)?;
     let versions = collection.list_names(backend.as_ref()).await?;
     let mut out = Vec::with_capacity(versions.len());
     for version in versions {
@@ -163,7 +175,8 @@ pub async fn get_tags(
     format: &str,
     name: &str,
 ) -> Result<(PackageTags, Option<String>)> {
-    package_tags_collection(format)
+    validate_package_name(format, name)?;
+    package_tags_collection(format)?
         .get_or_default(backend, cipher, name)
         .await
 }
@@ -176,7 +189,8 @@ pub async fn put_tags(
     tags: &PackageTags,
     expected_etag: Option<&str>,
 ) -> Result<Cas> {
-    package_tags_collection(format)
+    validate_package_name(format, name)?;
+    package_tags_collection(format)?
         .put(backend, cipher, name, tags, expected_etag)
         .await
 }
@@ -186,9 +200,9 @@ pub async fn put_tags(
 /// never garbage-collected here, same tradeoff LFS already has (see
 /// `docs/artifacts-concept.md`'s own "explicitly still out of scope" list).
 pub async fn delete_package(backend: &dyn Backend, cipher: &Cipher, format: &str, name: &str) -> Result<()> {
-    package_meta_collection(format).delete(backend, cipher, name).await?;
-    package_tags_collection(format).delete(backend, cipher, name).await?;
-    let versions_collection = package_versions_collection(format, name);
+    let versions_collection = package_versions_collection(format, name)?;
+    package_meta_collection(format)?.delete(backend, cipher, name).await?;
+    package_tags_collection(format)?.delete(backend, cipher, name).await?;
     for version in versions_collection.list_names(backend).await? {
         versions_collection.delete(backend, cipher, &version).await?;
     }

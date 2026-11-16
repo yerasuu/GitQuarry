@@ -16,4 +16,5 @@ pub mod core_client;
 pub mod domain;
 pub mod state;
 pub mod storage;
+mod validate;
 pub mod web;

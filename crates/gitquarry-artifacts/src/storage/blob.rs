@@ -7,6 +7,7 @@
 //! discipline `gitquarry-core`'s own LFS object storage already proves
 //! (`git::lfs::upload_object_impl`/`storage::remote::seal_and_upload`).
 
+use crate::validate::validate_sha256;
 use anyhow::{Context, Result};
 use s3db::{Backend, Cipher};
 use sha2::{Digest, Sha256};
@@ -14,8 +15,9 @@ use std::path::Path;
 
 const BLOBS_PREFIX: &str = "artifacts/blobs";
 
-fn blob_key(sha256_hex: &str) -> String {
-    format!("{BLOBS_PREFIX}/{sha256_hex}")
+fn blob_key(sha256_hex: &str) -> Result<String> {
+    validate_sha256(sha256_hex)?;
+    Ok(format!("{BLOBS_PREFIX}/{sha256_hex}"))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -24,7 +26,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// `true` if a blob with this hash is already stored.
 pub async fn blob_exists(backend: &dyn Backend, sha256_hex: &str) -> Result<bool> {
-    Ok(!backend.list_prefix(&blob_key(sha256_hex)).await?.is_empty())
+    Ok(!backend.list_prefix(&blob_key(sha256_hex)?).await?.is_empty())
 }
 
 /// Streams `source`'s bytes into the content-addressed store, hashing while
@@ -49,7 +51,7 @@ pub async fn upload_blob(backend: &dyn Backend, cipher: &Cipher, source: &Path) 
         len += n as u64;
     }
     let digest = hex(&hasher.finalize());
-    let key = blob_key(&digest);
+    let key = blob_key(&digest)?;
     if !backend.list_prefix(&key).await?.is_empty() {
         return Ok((digest, len));
     }
@@ -67,7 +69,7 @@ pub async fn upload_blob(backend: &dyn Backend, cipher: &Cipher, source: &Path) 
 
 /// Downloads and decrypts the blob keyed by `sha256_hex` to `dest`.
 pub async fn download_blob(backend: &dyn Backend, cipher: &Cipher, sha256_hex: &str, dest: &Path) -> Result<()> {
-    let key = blob_key(sha256_hex);
+    let key = blob_key(sha256_hex)?;
     let sealed = tempfile::NamedTempFile::new().context("creating scratch tempfile")?;
     backend
         .get_stream(&key, sealed.path())

@@ -5,6 +5,7 @@
 
 use crate::storage::blob;
 use crate::storage::package::{self, PackageFile, PackageMeta, PackageVersionMeta};
+use crate::validate::validate_filename;
 use anyhow::{Result, bail};
 use s3db::{Backend, Cas, Cipher};
 use std::path::Path;
@@ -55,6 +56,11 @@ pub async fn publish_version(
             "version {} of {name} already exists — versions are immutable",
             new.version
         );
+    }
+    // `put_package_version` checks these too, but only after every blob is
+    // uploaded; a bad filename is refused here before any bytes are stored.
+    for f in &new.files {
+        validate_filename(f.filename)?;
     }
     let mut files = Vec::with_capacity(new.files.len());
     for f in &new.files {
