@@ -16,7 +16,7 @@
 
 use crate::validate::{validate_filename, validate_format, validate_package_name, validate_sha256, validate_version};
 use anyhow::{Result, bail};
-use s3db::{Backend, Cas, Cipher, Collection, delete_prefix};
+use s3db::{Backend, Cas, Cipher, Collection, Update, delete_prefix};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -98,6 +98,35 @@ pub async fn put_package(
     validate_package_name(format, name)?;
     package_meta_collection(format)?
         .put(backend, cipher, name, meta, expected_etag)
+        .await
+}
+
+/// Writes `meta` for `name` unless the package already exists, in which
+/// case the stored entry is kept as it is (a second first-publish racing
+/// this one loses quietly instead of failing). Returns the entry as stored.
+///
+/// # Errors
+///
+/// An invalid `format` or `name`, a stored entry that doesn't decrypt, or a
+/// write that keeps losing the compare-and-swap.
+pub async fn ensure_package(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    format: &str,
+    name: &str,
+    meta: &PackageMeta,
+) -> Result<PackageMeta> {
+    validate_package_name(format, name)?;
+    package_meta_collection(format)?
+        .update(backend, cipher, name, |stored: &mut PackageMeta| {
+            // A missing entry reads back as `PackageMeta::default()`, and a
+            // stored one always carries its name.
+            if !stored.name.is_empty() {
+                return Ok(Update::Keep);
+            }
+            stored.clone_from(meta);
+            Ok(Update::Write)
+        })
         .await
 }
 

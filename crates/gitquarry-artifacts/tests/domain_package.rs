@@ -128,3 +128,41 @@ async fn delete_package_keeps_a_blob_another_package_still_references() {
         .unwrap();
     assert_eq!(tokio::fs::read(&downloaded).await.unwrap(), b"same bytes");
 }
+
+#[tokio::test]
+async fn publishing_into_an_existing_package_keeps_its_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let existing = storage_package::PackageMeta {
+        name: "pkg".to_string(),
+        created_at: "1".to_string(),
+    };
+    storage_package::put_package(backend.as_ref(), &cipher, "npm", "pkg", &existing, None)
+        .await
+        .unwrap();
+    let tarball = dir.path().join("pkg.tgz");
+    tokio::fs::write(&tarball, b"v2").await.unwrap();
+
+    package::publish_version(
+        backend.as_ref(),
+        &cipher,
+        "npm",
+        "pkg",
+        NewPackageVersion {
+            version: "2.0.0",
+            files: vec![NewPackageFile {
+                filename: "pkg.tgz",
+                source: &tarball,
+            }],
+            format_metadata: serde_json::json!({}),
+            uploaded_by: "alice",
+        },
+    )
+    .await
+    .unwrap();
+
+    let (meta, _etag) = storage_package::get_package(backend.as_ref(), &cipher, "npm", "pkg")
+        .await
+        .unwrap();
+    assert_eq!(meta.unwrap().created_at, "1");
+}

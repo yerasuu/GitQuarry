@@ -88,18 +88,11 @@ pub async fn publish_version(
             new.version
         );
     }
-    // Best-effort, tolerating a concurrent first-publish for this package
-    // name as a harmless race — whichever write wins, the package now
-    // exists either way. Same "tolerate conflict" shape
-    // `docs/package-registry-concept.md`'s own `publish_version` design
-    // decision describes.
-    if package::get_package(backend, cipher, format, name).await?.0.is_none() {
-        let meta = PackageMeta {
-            name: name.to_string(),
-            created_at: stamp,
-        };
-        let _ = package::put_package(backend, cipher, format, name, &meta, None).await;
-    }
+    let meta = PackageMeta {
+        name: name.to_string(),
+        created_at: stamp,
+    };
+    package::ensure_package(backend, cipher, format, name, &meta).await?;
     Ok(version_meta)
 }
 
