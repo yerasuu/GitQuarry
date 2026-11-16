@@ -338,8 +338,6 @@ async fn read_stream_sealed(b: &Arc<dyn Backend>, c: &Cipher, key: &str) -> Vec<
 }
 
 #[tokio::test]
-#[ignore = "needs backup::inventory to classify artifacts/* (218a0d9b, on feat/artifacts only): \
-            on develop those keys are Class::Unknown and no snapshot captures them"]
 async fn artifact_blobs_and_their_package_records_survive_a_snapshot_restore() {
     let src_dir = tempfile::tempdir().unwrap();
     let dest_dir = tempfile::tempdir().unwrap();
