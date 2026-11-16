@@ -1957,6 +1957,8 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.23.1",
+ "brotli",
+ "flate2",
  "form_urlencoded",
  "futures",
  "gitquarry-auth-crypto",

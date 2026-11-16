@@ -52,6 +52,21 @@ async fn record(State(tx): State<UnboundedSender<Received>>, request: axum::extr
         headers: parts.headers,
         body,
     });
+    let path = parts.uri.path();
+    if path.starts_with("/_packages/npm/pkg/") {
+        let (content_type, body) = if path.ends_with(".tgz") {
+            ("application/octet-stream", tarball())
+        } else {
+            ("application/json", packument())
+        };
+        let chunks: Vec<Result<Bytes, std::io::Error>> =
+            body.chunks(8 << 10).map(|c| Ok(Bytes::copy_from_slice(c))).collect();
+        return (
+            [("content-type", content_type)],
+            Body::from_stream(futures::stream::iter(chunks)),
+        )
+            .into_response();
+    }
     let chunks = futures::stream::iter([Ok::<_, std::io::Error>("from "), Ok("artifacts")]);
     (
         StatusCode::CREATED,
@@ -63,6 +78,15 @@ async fn record(State(tx): State<UnboundedSender<Received>>, request: axum::extr
         Body::from_stream(chunks),
     )
         .into_response()
+}
+
+fn packument() -> Vec<u8> {
+    let versions: Vec<String> = (0..200).map(|i| format!(r#""1.0.{i}":{{"name":"pkg"}}"#)).collect();
+    format!(r#"{{"name":"pkg","versions":{{{}}}}}"#, versions.join(",")).into_bytes()
+}
+
+fn tarball() -> Vec<u8> {
+    (0..200_000u32).map(|i| (i % 251) as u8).collect()
 }
 
 async fn spawn_fake_artifacts() -> (String, UnboundedReceiver<Received>) {
@@ -453,4 +477,60 @@ async fn a_nested_group_namespace_resolves_to_its_group() {
         got.only("x-gitquarry-owner"),
         Some(format!("group:{}", sub.uid).as_str())
     );
+}
+
+/// `CompressionLayer` polls a finished body once more; the relayed stream
+/// has to survive that, or the connection drops with no reply (npm sends
+/// `Accept-Encoding` on every request).
+#[tokio::test]
+async fn a_client_accepting_compression_gets_whole_bodies_over_a_real_connection() {
+    use std::io::Read;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, _rx) = wired(dir.path(), 8 << 20).await;
+    let secret = token(&ctx, &[ApiScope::PackagesRead]).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+        axum::serve(listener, service).await.unwrap()
+    });
+    let client = reqwest::Client::builder()
+        .no_gzip()
+        .no_brotli()
+        .no_zstd()
+        .build()
+        .unwrap();
+
+    for (path, expected) in [("packument", packument()), ("-/pkg-1.0.0.tgz", tarball())] {
+        for encoding in ["gzip", "br"] {
+            let response = client
+                .get(format!("http://{addr}/_packages/alice/npm/pkg/{path}"))
+                .header(header::AUTHORIZATION, bearer(&secret))
+                .header(header::ACCEPT_ENCODING, encoding)
+                .send()
+                .await
+                .unwrap_or_else(|e| panic!("{path} with {encoding}: {e}"));
+            assert_eq!(response.status(), StatusCode::OK, "{path} with {encoding}");
+            let sent_encoding = response.headers().get(header::CONTENT_ENCODING).cloned();
+            let raw = response
+                .bytes()
+                .await
+                .unwrap_or_else(|e| panic!("{path} with {encoding}: {e}"));
+            let mut body = Vec::new();
+            match sent_encoding.as_ref().and_then(|v| v.to_str().ok()) {
+                Some("gzip") => {
+                    flate2::read::GzDecoder::new(&raw[..]).read_to_end(&mut body).unwrap();
+                }
+                Some("br") => {
+                    brotli::Decompressor::new(&raw[..], 4096)
+                        .read_to_end(&mut body)
+                        .unwrap();
+                }
+                None => body = raw.to_vec(),
+                Some(other) => panic!("unexpected content-encoding {other}"),
+            }
+            assert_eq!(body, expected, "{path} with {encoding}");
+        }
+    }
 }

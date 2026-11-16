@@ -77,6 +77,10 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 # issues/board/milestones tests; never a production dependency (see
 # [dependencies] above).
 gitquarry-tracker = { path = "../gitquarry-tracker" }
+# Decode the gzip/br bodies `CompressionLayer` sends back through the
+# `/_packages/*` proxy; both are already in the tree via tower-http.
+flate2 = "1.1.10"
+brotli = "9.0.0"
 
 [lints.rust]
 unsafe_code = "forbid"

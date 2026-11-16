@@ -310,6 +310,9 @@ fn capped_body(
 /// The response body, ended with an error if artifacts goes quiet for
 /// [`IDLE_TIMEOUT`] in the middle of it, which drops the client's
 /// connection rather than leaving it waiting on a stalled download.
+///
+/// Fused because `CompressionLayer` polls the body again after its end, and
+/// a bare `unfold` panics when polled past `Ready(None)`.
 fn idle_bounded(
     upstream: impl Stream<Item = reqwest::Result<axum::body::Bytes>> + Send + 'static,
 ) -> impl Stream<Item = std::io::Result<axum::body::Bytes>> {
@@ -322,6 +325,7 @@ fn idle_bounded(
             Err(elapsed) => Some((Err(std::io::Error::new(std::io::ErrorKind::TimedOut, elapsed)), None)),
         }
     })
+    .fuse()
 }
 
 /// Every `/_packages/*` request. See the module doc for the URL shape and
