@@ -84,8 +84,9 @@ impl HashedSource<'_> {
 ///
 /// # Errors
 ///
-/// [`Refused::BlobTooLarge`] over `max_bytes`; `declared_sha256` is
-/// malformed or does not match `source`; or reading `source` fails.
+/// [`Refused::BlobTooLarge`] over `max_bytes`; [`Refused::DigestMismatch`]
+/// when `declared_sha256` does not match `source`; `declared_sha256` is
+/// malformed; or reading `source` fails.
 pub async fn hash_source<'a>(
     source: &'a Path,
     declared_sha256: Option<&str>,
@@ -101,10 +102,8 @@ pub async fn hash_source<'a>(
         return Err(Refused::BlobTooLarge { max_bytes }.into());
     }
     let (sha256, size) = sha256_file(source, max_bytes).await?;
-    if let Some(declared) = declared_sha256
-        && declared != sha256
-    {
-        bail!("upload does not match its declared sha256 {declared}: its content hashes to {sha256}");
+    if declared_sha256.is_some_and(|declared| declared != sha256) {
+        return Err(Refused::DigestMismatch.into());
     }
     Ok(HashedSource {
         path: source,

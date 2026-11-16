@@ -137,7 +137,10 @@ async fn upload_with_a_wrong_declared_sha256_is_rejected_and_stores_nothing() {
     tokio::fs::write(&source, b"actual bytes").await.unwrap();
 
     let wrong = sha256_hex(b"other bytes");
-    assert!(upload(backend.as_ref(), &cipher, &source, Some(&wrong)).await.is_err());
+    let err = upload(backend.as_ref(), &cipher, &source, Some(&wrong))
+        .await
+        .unwrap_err();
+    assert_eq!(err.downcast_ref::<Refused>(), Some(&Refused::DigestMismatch));
     assert!(upload(backend.as_ref(), &cipher, &source, Some("abc")).await.is_err());
     assert!(backend.list_prefix("artifacts/blobs/").await.unwrap().is_empty());
 }

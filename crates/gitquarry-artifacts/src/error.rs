@@ -18,6 +18,8 @@ pub enum Refused {
     /// The package name is already taken by another namespace (or by an
     /// entry that records no owner): names are unique per format.
     PackageOwnedElsewhere,
+    /// A file's content does not hash to the digest its client declared.
+    DigestMismatch,
     /// Storing the publish's new bytes would take the owner past
     /// `quota_bytes`. `needed_bytes` counts only what isn't already charged
     /// to the owner.
@@ -36,6 +38,7 @@ impl Refused {
         match self {
             Refused::BlobTooLarge { .. } | Refused::QuotaExceeded { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             Refused::VersionExists | Refused::PackageOwnedElsewhere => StatusCode::CONFLICT,
+            Refused::DigestMismatch => StatusCode::BAD_REQUEST,
         }
     }
 }
@@ -46,6 +49,7 @@ impl fmt::Display for Refused {
             Refused::BlobTooLarge { max_bytes } => write!(f, "file is larger than the {max_bytes}-byte limit"),
             Refused::VersionExists => f.write_str("this version is already published, and versions are immutable"),
             Refused::PackageOwnedElsewhere => f.write_str("this package name is already taken by another namespace"),
+            Refused::DigestMismatch => f.write_str("the uploaded content does not match its declared digest"),
             Refused::QuotaExceeded {
                 used_bytes,
                 needed_bytes,
