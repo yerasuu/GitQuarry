@@ -12,12 +12,16 @@ use std::fmt;
 pub enum Refused {
     /// One file is over `max_blob_bytes`.
     BlobTooLarge { max_bytes: u64 },
+    /// The version is already published; versions are immutable, so a
+    /// retry gets the same answer.
+    VersionExists,
 }
 
 impl Refused {
     pub fn status(&self) -> StatusCode {
         match self {
             Refused::BlobTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            Refused::VersionExists => StatusCode::CONFLICT,
         }
     }
 }
@@ -26,6 +30,7 @@ impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Refused::BlobTooLarge { max_bytes } => write!(f, "file is larger than the {max_bytes}-byte limit"),
+            Refused::VersionExists => f.write_str("this version is already published, and versions are immutable"),
         }
     }
 }

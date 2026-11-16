@@ -79,11 +79,64 @@ async fn publish_version_rejects_republishing_the_same_version() {
         .await
         .unwrap();
 
-    assert!(
-        package::publish_version(backend.as_ref(), &cipher, &LIMITS, "npm", "pkg", new(&tarball))
+    let err = package::publish_version(backend.as_ref(), &cipher, &LIMITS, "npm", "pkg", new(&tarball))
+        .await
+        .unwrap_err();
+    let refused = err.downcast_ref::<Refused>().unwrap();
+    assert_eq!(refused, &Refused::VersionExists);
+    assert_eq!(refused.status(), axum::http::StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn of_concurrent_publishes_of_one_version_exactly_one_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let cipher = Arc::new(cipher);
+    const RACERS: usize = 4;
+
+    let mut tasks = Vec::with_capacity(RACERS);
+    for racer in 0..RACERS {
+        let source = dir.path().join(format!("racer-{racer}.tgz"));
+        tokio::fs::write(&source, format!("content of racer {racer}"))
             .await
-            .is_err()
-    );
+            .unwrap();
+        let (backend, cipher) = (Arc::clone(&backend), Arc::clone(&cipher));
+        tasks.push(tokio::spawn(async move {
+            let published = package::publish_version(
+                backend.as_ref(),
+                &cipher,
+                &LIMITS,
+                "npm",
+                "pkg",
+                NewPackageVersion {
+                    version: "1.0.0",
+                    files: vec![NewPackageFile {
+                        filename: "pkg.tgz",
+                        source: &source,
+                        sha256: None,
+                    }],
+                    format_metadata: serde_json::json!({}),
+                    uploaded_by: "alice",
+                },
+            )
+            .await;
+            published.map_err(|err| err.downcast::<Refused>().unwrap())
+        }));
+    }
+    let mut winners = Vec::new();
+    for task in tasks {
+        match task.await.unwrap() {
+            Ok(published) => winners.push(published),
+            Err(refused) => assert_eq!(refused, Refused::VersionExists),
+        }
+    }
+
+    assert_eq!(winners.len(), 1);
+    let stored = package::fetch_version(backend.as_ref(), &cipher, "npm", "pkg", "1.0.0")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.files[0].sha256, winners[0].files[0].sha256);
 }
 
 #[tokio::test]

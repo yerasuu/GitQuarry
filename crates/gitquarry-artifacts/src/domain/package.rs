@@ -4,10 +4,11 @@
 //! Phase 1).
 
 use crate::config::Limits;
+use crate::error::Refused;
 use crate::storage::blob;
 use crate::storage::package::{self, PackageFile, PackageMeta, PackageVersionMeta};
 use crate::validate::validate_filename;
-use anyhow::{Result, bail};
+use anyhow::Result;
 use s3db::{Backend, Cas, Cipher};
 use std::path::Path;
 
@@ -38,20 +39,26 @@ fn now_stamp() -> String {
         .to_string()
 }
 
-/// Publishes a new version — `Err` if `version` already exists (versions
-/// are immutable, mirroring the blob store's own "an existing key is
-/// already correct content" discipline one layer down). Each file's blob is
+/// Publishes a new version. Versions are immutable: the version entry is
+/// written create-only, so of two publishes of one version racing each
+/// other exactly one succeeds and the other gets
+/// [`Refused::VersionExists`], whatever they uploaded. Each file's blob is
 /// uploaded content-addressed and deduplicated automatically
 /// (`blob::upload_blob`'s own existence check) — republishing identical
 /// bytes under a new version costs no extra storage.
 ///
 /// Every file is hashed, and checked against `limits.max_blob_bytes`, before
-/// any of them is stored, so an oversized file leaves nothing behind.
+/// any of them is stored, so an oversized file leaves nothing behind. The
+/// package entry is created before the version, so a version that exists is
+/// always listed by `storage::package::list_packages`; a publish that fails
+/// in between leaves a package with no new version, which a retry completes.
 ///
 /// # Errors
 ///
-/// [`crate::error::Refused::BlobTooLarge`] for a file over
-/// `limits.max_blob_bytes`; an invalid identifier; or a storage failure.
+/// [`Refused::BlobTooLarge`] for a file over `limits.max_blob_bytes`;
+/// [`Refused::VersionExists`] if the version is already published, found
+/// before any upload or by losing the create-only write; an invalid
+/// identifier; or a storage failure.
 pub async fn publish_version(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -60,15 +67,14 @@ pub async fn publish_version(
     name: &str,
     new: NewPackageVersion<'_>,
 ) -> Result<PackageVersionMeta> {
+    // Only spares the uploads for a version that is plainly taken; the
+    // create-only write below is what decides.
     if package::get_package_version(backend, cipher, format, name, new.version)
         .await?
         .0
         .is_some()
     {
-        bail!(
-            "version {} of {name} already exists — versions are immutable",
-            new.version
-        );
+        return Err(Refused::VersionExists.into());
     }
     // `put_package_version` checks these too, but only after every blob is
     // uploaded; a bad filename is refused here before any bytes are stored.
@@ -89,25 +95,22 @@ pub async fn publish_version(
         });
     }
     let stamp = now_stamp();
+    let meta = PackageMeta {
+        name: name.to_string(),
+        created_at: stamp.clone(),
+    };
+    package::ensure_package(backend, cipher, format, name, &meta).await?;
     let version_meta = PackageVersionMeta {
         version: new.version.to_string(),
         files,
         format_metadata: new.format_metadata,
         uploaded_by: new.uploaded_by.to_string(),
-        uploaded_at: stamp.clone(),
+        uploaded_at: stamp,
     };
-    if package::put_package_version(backend, cipher, format, name, &version_meta, None).await? != Cas::Ok {
-        bail!(
-            "concurrent publish of the same version {} of {name} — retry",
-            new.version
-        );
+    match package::put_package_version(backend, cipher, format, name, &version_meta, None).await? {
+        Cas::Ok => Ok(version_meta),
+        Cas::Conflict => Err(Refused::VersionExists.into()),
     }
-    let meta = PackageMeta {
-        name: name.to_string(),
-        created_at: stamp,
-    };
-    package::ensure_package(backend, cipher, format, name, &meta).await?;
-    Ok(version_meta)
 }
 
 pub async fn fetch_version(
