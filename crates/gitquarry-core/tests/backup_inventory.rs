@@ -86,6 +86,10 @@ fn artifact_blobs_ride_with_lfs_and_package_records_are_entities() {
         "artifacts/pkg/npm/left-pad/versions/1.0.0",
         "artifacts/pkg/npm/@scope/name/versions/1.0.0",
         "artifacts/pkg/raw/meta.index/name/x.json",
+        "artifacts/quota/usage/user-1.json",
+        "artifacts/quota/usage/group-2.json",
+        "artifacts/quota/usage.index/x.json",
+        "artifacts/quota/charges/abcd/user-1.json",
     ] {
         assert_eq!(classify(key), Class::Entities, "{key}");
         assert!(!is_immutable(key), "{key} is rewritten in place");
@@ -216,6 +220,7 @@ fn placeholder_samples() -> BTreeMap<&'static str, &'static str> {
         ("kind", "user"),
         ("format", "npm"),
         ("name", "samplepkg"),
+        ("sha256_hex", "abcd"),
     ])
 }
 

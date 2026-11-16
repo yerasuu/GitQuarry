@@ -44,7 +44,8 @@ pub enum Class {
     Avatars,
     /// Small mutable JSON: server settings, host/signing keys, users,
     /// groups, PATs, repo configs, MR threads, mirror configs, artifact
-    /// package metadata (`artifacts/pkg/**`), and every index with no
+    /// package metadata (`artifacts/pkg/**`), artifact quota
+    /// accounting (`artifacts/quota/**`), and every index with no
     /// rebuild path (see [`classify_index`]).
     Entities,
     /// `.conf/audit/<month>/*` — append-only and unbounded, which is why it
@@ -153,6 +154,13 @@ fn classify_artifacts(rest: &str) -> Class {
     // them: they are the only record of which blob belongs to which
     // version, so losing them orphans every blob.
     if rest.starts_with("pkg/") {
+        return Class::Entities;
+    }
+    // Per-owner usage counters and per-blob charge records, and any `.index/` sibling s3db mints
+    // (`gitquarry_artifacts::storage::quota`): small and rewritten in place,
+    // and nothing recomputes them, so a restore without them resets every
+    // owner's quota accounting.
+    if rest.starts_with("quota/") {
         return Class::Entities;
     }
     Class::Unknown
