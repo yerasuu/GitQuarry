@@ -154,6 +154,35 @@ artifacts_url = "http://127.0.0.1:9092"    # gitquarry-artifacts' own listen
 given tier over a user or group namespace; without the section nothing listens
 and artifacts refuses every publish.
 
+Clients reach the registry through core's own port, at
+`/_packages/<namespace>/<format>/...`; without `[artifacts]` those routes
+answer 503 `artifacts_unavailable`. `<namespace>` is a username or group (a
+nested group's `/` written `%2F`) and `<format>` is `raw` or `npm`:
+
+| Route | Methods |
+| --- | --- |
+| `/_packages/<namespace>/raw/<name>/<version>/<filename>` | `GET`, `HEAD`, `PUT` (upload, optional `x-checksum-sha256`) |
+| `/_packages/<namespace>/npm/<name>` | `GET` (packument), `PUT` (`npm publish`) |
+| `/_packages/<namespace>/npm/<name>/-/<filename>` | `GET`, `HEAD` (tarball) |
+
+Authenticate with an API personal access token from `/_account/pat` holding
+`packages:read` (download) or `packages:write` (publish), sent as
+`Authorization: Bearer`; such a token needs no repo. What it may do is the
+lower of its scope and your own permission over the namespace (reporter to
+download, developer to publish). A logged-in browser session works too, with
+your own permission. Anonymous requests get 401, public packages included,
+until packages have a visibility of their own. For npm:
+
+```ini
+@scope:registry=https://git.example.com/_packages/alice/npm/
+//git.example.com/_packages/alice/npm/:_authToken=gqpat_...
+```
+
+Tarball URLs are built from the public URL set in `/_settings/network`, or
+from the request's host when it is unset. Bodies stream through core both
+ways; a transfer that moves no byte for 5 minutes is cut, and errors are JSON
+`{"code", "message", "hint"}`.
+
 Passkeys stay off until the instance's public URL is set in
 `/_settings/network`: they are bound to that origin, never to whatever `Host`
 a request carries.
