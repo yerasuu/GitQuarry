@@ -99,7 +99,7 @@ impl ApiError {
         ApiError::new(ErrorCode::NotFound, what)
     }
 
-    fn refused(refused: &Refused) -> Self {
+    pub(crate) fn refused(refused: &Refused) -> Self {
         let code = match refused {
             Refused::BlobTooLarge { .. } => ErrorCode::RequestTooLarge,
             Refused::QuotaExceeded { .. } => ErrorCode::QuotaExceeded,

@@ -42,6 +42,7 @@
 mod caller;
 mod error;
 mod files;
+mod npm;
 mod raw;
 
 use crate::state::ArtifactsState;
@@ -64,6 +65,14 @@ pub fn router(state: Arc<ArtifactsState>) -> Router {
         .route(
             "/_packages/raw/{name}/{version}/{filename}",
             get(raw::handler_get).head(raw::handler_head).put(raw::handler_put),
+        )
+        .route(
+            "/_packages/npm/{name}",
+            get(npm::handler_packument).put(npm::handler_publish),
+        )
+        .route(
+            "/_packages/npm/{name}/-/{filename}",
+            get(npm::handler_tarball).head(npm::handler_tarball_head),
         )
         .with_state(state)
         .layer(axum::middleware::from_fn(move |req, next| {

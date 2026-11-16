@@ -421,3 +421,259 @@ async fn core_unreachable_is_502() {
     assert_eq!(answer.status, StatusCode::BAD_GATEWAY);
     assert_eq!(answer.code(), "core_unavailable");
 }
+
+mod npm {
+    use super::*;
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use gitquarry_wire::artifacts::NPM_REGISTRY_URL_HEADER;
+    use serde_json::{Value, json};
+    use sha1::Sha1;
+    use sha2::Sha512;
+
+    const WIDGET: &str = "/_packages/npm/@acme%2fwidget";
+    const REGISTRY: &str = "https://git.example/_packages/acme/npm/";
+
+    fn shasum(bytes: &[u8]) -> String {
+        Sha1::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn integrity(bytes: &[u8]) -> String {
+        format!("sha512-{}", STANDARD.encode(Sha512::digest(bytes)))
+    }
+
+    /// What `npm publish` sends.
+    fn publish_body(name: &str, version: &str, tag: &str, tarball: &[u8]) -> Value {
+        json!({
+            "_id": name,
+            "name": name,
+            "dist-tags": { tag: version },
+            "versions": {
+                version: {
+                    "name": name,
+                    "version": version,
+                    "dist": {
+                        "shasum": shasum(tarball),
+                        "integrity": integrity(tarball),
+                        "tarball": "http://localhost/ignored.tgz",
+                    },
+                },
+            },
+            "access": null,
+            "_attachments": {
+                format!("{name}-{version}.tgz"): {
+                    "content_type": "application/octet-stream",
+                    "data": STANDARD.encode(tarball),
+                    "length": tarball.len(),
+                },
+            },
+        })
+    }
+
+    async fn publish(env: &Env, uri: &str, user: &str, owner: &str, body: &Value) -> Answer {
+        let request = forwarded(Method::PUT, uri, Some(user), owner)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(body).unwrap()))
+            .unwrap();
+        send(env, request).await
+    }
+
+    async fn packument(env: &Env, uri: &str, user: Option<&str>, owner: &str) -> Answer {
+        let request = forwarded(Method::GET, uri, user, owner)
+            .header(NPM_REGISTRY_URL_HEADER, REGISTRY)
+            .body(Body::empty())
+            .unwrap();
+        send(env, request).await
+    }
+
+    #[tokio::test]
+    async fn publish_then_install_round_trips_a_scoped_package() {
+        let env = env().await;
+        let tarball = b"widget tarball";
+        let published = publish(
+            &env,
+            WIDGET,
+            "alice",
+            &acme_ns(),
+            &publish_body("@acme/widget", "1.0.0", "latest", tarball),
+        )
+        .await;
+        assert_eq!(published.status, StatusCode::CREATED, "{:?}", published.body);
+
+        let doc = packument(&env, WIDGET, Some("alice"), &acme_ns()).await;
+        assert_eq!(doc.status, StatusCode::OK);
+        let doc = doc.json();
+        assert_eq!(doc["name"], "@acme/widget");
+        assert_eq!(doc["dist-tags"]["latest"], "1.0.0");
+        let dist = &doc["versions"]["1.0.0"]["dist"];
+        assert_eq!(
+            dist["tarball"],
+            "https://git.example/_packages/acme/npm/@acme%2fwidget/-/widget-1.0.0.tgz"
+        );
+        assert_eq!(dist["shasum"], shasum(tarball));
+        assert_eq!(dist["integrity"], integrity(tarball));
+
+        let uri = format!("{WIDGET}/-/widget-1.0.0.tgz");
+        let downloaded = get_as(&env, Method::GET, &uri, Some("alice"), &acme_ns()).await;
+        assert_eq!(downloaded.status, StatusCode::OK);
+        assert_eq!(&downloaded.body[..], tarball);
+        assert_eq!(downloaded.headers[header::CONTENT_TYPE], "application/gzip");
+        assert_eq!(downloaded.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(
+            downloaded.headers[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"widget-1.0.0.tgz\""
+        );
+        let head = get_as(&env, Method::HEAD, &uri, Some("alice"), &acme_ns()).await;
+        assert_eq!(head.status, StatusCode::OK);
+        assert!(head.body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn republishing_a_version_is_409_and_a_tagged_publish_keeps_latest() {
+        let env = env().await;
+        let body = publish_body("left-pad", "1.0.0", "latest", b"v1");
+        let uri = "/_packages/npm/left-pad";
+        assert_eq!(
+            publish(&env, uri, "alice", &alice_ns(), &body).await.status,
+            StatusCode::CREATED
+        );
+        let again = publish(&env, uri, "alice", &alice_ns(), &body).await;
+        assert_eq!(again.status, StatusCode::CONFLICT);
+        assert_eq!(again.code(), "version_exists");
+
+        let beta = publish_body("left-pad", "1.1.0-beta.1", "beta", b"v1");
+        assert_eq!(
+            publish(&env, uri, "alice", &alice_ns(), &beta).await.status,
+            StatusCode::CREATED
+        );
+        let doc = packument(&env, uri, Some("reader"), &alice_ns()).await.json();
+        assert_eq!(doc["dist-tags"], json!({ "latest": "1.0.0", "beta": "1.1.0-beta.1" }));
+        assert_eq!(doc["versions"].as_object().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_declared_hash_that_does_not_match_the_tarball_is_400() {
+        let env = env().await;
+        let uri = "/_packages/npm/left-pad";
+        let mut body = publish_body("left-pad", "1.0.0", "latest", b"real");
+        body["versions"]["1.0.0"]["dist"]["shasum"] = json!(shasum(b"forged"));
+        let answer = publish(&env, uri, "alice", &alice_ns(), &body).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert_eq!(answer.code(), "integrity_mismatch");
+
+        let mut body = publish_body("left-pad", "1.0.0", "latest", b"real");
+        body["versions"]["1.0.0"]["dist"]["integrity"] = json!(integrity(b"forged"));
+        assert_eq!(
+            publish(&env, uri, "alice", &alice_ns(), &body).await.code(),
+            "integrity_mismatch"
+        );
+
+        let mut body = publish_body("left-pad", "1.0.0", "latest", b"real");
+        body["versions"]["1.0.0"]["dist"] = json!({});
+        assert_eq!(
+            publish(&env, uri, "alice", &alice_ns(), &body).await.code(),
+            "invalid_parameter"
+        );
+
+        let doc = packument(&env, uri, Some("alice"), &alice_ns()).await;
+        assert_eq!(doc.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn an_oversized_tarball_is_413_before_it_is_decoded() {
+        let env = env().await;
+        let uri = "/_packages/npm/left-pad";
+        let big = vec![1u8; MAX_BLOB_BYTES as usize * 2];
+        let answer = publish(
+            &env,
+            uri,
+            "alice",
+            &alice_ns(),
+            &publish_body("left-pad", "1.0.0", "latest", &big),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(answer.code(), "request_too_large");
+
+        let just_over = vec![1u8; MAX_BLOB_BYTES as usize + 1];
+        let body = publish_body("left-pad", "1.0.0", "latest", &just_over);
+        assert_eq!(
+            publish(&env, uri, "alice", &alice_ns(), &body).await.status,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+
+        let flood = forwarded(Method::PUT, uri, Some("alice"), &alice_ns())
+            .body(Body::from(vec![b' '; 2 << 20]))
+            .unwrap();
+        let answer = send(&env, flood).await;
+        assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(answer.code(), "request_too_large");
+    }
+
+    #[tokio::test]
+    async fn bad_names_and_mismatched_bodies_are_400() {
+        let env = env().await;
+        for uri in [
+            "/_packages/npm/Upper",
+            "/_packages/npm/%2e%2e%2fx",
+            "/_packages/npm/@a%2f..%2fb",
+        ] {
+            let answer = packument(&env, uri, Some("alice"), &alice_ns()).await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uri}");
+            assert_eq!(answer.code(), "invalid_parameter");
+        }
+        let other_name = publish_body("right-pad", "1.0.0", "latest", b"x");
+        let answer = publish(&env, "/_packages/npm/left-pad", "alice", &alice_ns(), &other_name).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        let not_json = forwarded(Method::PUT, "/_packages/npm/left-pad", Some("alice"), &alice_ns())
+            .body(Body::from("{"))
+            .unwrap();
+        assert_eq!(send(&env, not_json).await.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn npm_routes_check_identity_permission_and_namespace() {
+        let env = env().await;
+        let uri = "/_packages/npm/left-pad";
+        let body = publish_body("left-pad", "1.0.0", "latest", b"x");
+        assert_eq!(
+            publish(&env, uri, "reader", &alice_ns(), &body).await.status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            publish(&env, uri, "alice", &alice_ns(), &body).await.status,
+            StatusCode::CREATED
+        );
+
+        assert_eq!(
+            packument(&env, uri, None, &alice_ns()).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            packument(&env, uri, Some("mallory"), &alice_ns()).await.status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            packument(&env, uri, Some("alice"), &acme_ns()).await.status,
+            StatusCode::NOT_FOUND
+        );
+        let missing = get_as(
+            &env,
+            Method::GET,
+            "/_packages/npm/left-pad/-/left-pad-9.0.0.tgz",
+            Some("alice"),
+            &alice_ns(),
+        )
+        .await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND);
+        let unrelated = get_as(
+            &env,
+            Method::GET,
+            "/_packages/npm/left-pad/-/other-1.0.0.tgz",
+            Some("alice"),
+            &alice_ns(),
+        )
+        .await;
+        assert_eq!(unrelated.status, StatusCode::NOT_FOUND);
+    }
+}
