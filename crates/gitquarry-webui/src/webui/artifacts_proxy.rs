@@ -1,0 +1,459 @@
+//! The public package registry, `/_packages/*`: core authenticates the
+//! client and forwards the request to `gitquarry-artifacts`' loopback
+//! listener (`docs/artifacts-concept.md`), which serves the routes.
+//!
+//! # Public URL shape
+//!
+//! `/_packages/<namespace>/<format>/<rest>` maps onto artifacts'
+//! `/_packages/<format>/<rest>`, with `<namespace>` sent as the owner:
+//!
+//! - raw: `/_packages/<namespace>/raw/<name>/<version>/<filename>` (`GET`,
+//!   `HEAD`, `PUT`).
+//! - npm: `/_packages/<namespace>/npm/<name>` (packument `GET`, publish
+//!   `PUT`) and `/_packages/<namespace>/npm/<name>/-/<filename>` (tarball).
+//!   The registry an npm client is configured with is
+//!   `<public url>/_packages/<namespace>/npm/`.
+//!
+//! `<namespace>` is one segment: a username or a group, with a nested
+//! group's `/` written `%2F`. `<rest>` is forwarded with its
+//! percent-encoding untouched, so a scoped npm name (`@scope%2fname`) stays
+//! one segment, and any `.`/`..` segment in it is refused before reqwest
+//! could resolve it.
+//!
+//! # Who the caller is
+//!
+//! A request with `Authorization` must carry an API personal access token
+//! as a bearer, resolved, rate limited and counted against failed
+//! credentials exactly as `/_api/v1` does
+//! ([`gitquarry_core::api::auth::ApiPrincipal`]). Downloading needs
+//! `packages:read` and publishing `packages:write`; without them the answer
+//! is a 403. The permission that applies is the lower of the token's and
+//! the owner's (decision #197): the token's is checked here, the owner's
+//! by artifacts, which asks core about the namespace. Basic credentials are
+//! not taken: a password sent on every package request would sit in
+//! `.npmrc` files, which is what tokens are for.
+//!
+//! Without `Authorization` the browser session counts, with the user's own
+//! permission. Publishing with a cookie can't be driven cross-site: it is a
+//! `PUT`, which a browser only sends cross-origin after a CORS preflight
+//! this server never answers, and the cookie is `SameSite=Lax`.
+//!
+//! Anonymous requests get a 401, downloads of public packages included,
+//! until packages have a visibility of their own.
+//!
+//! # What reaches artifacts
+//!
+//! Artifacts trusts the identity headers of any request carrying the
+//! internal token (its `web` module doc), so every client copy of them, of
+//! `X-Internal-Token`, of any other `x-gitquarry-*` header and of the
+//! forwarding and hop-by-hop headers is dropped before core sets its own.
+//! The client's `Authorization` and `Cookie` never leave core either.
+//!
+//! Errors are `{"code", "message", "hint"}` JSON, as artifacts' own and
+//! `/_api/v1`'s are, so a client parses one shape whichever side refused.
+
+use crate::auth::web::login;
+use crate::validate::validate_package_namespace;
+use crate::webui::State_;
+use crate::webui::federation_proxy::traversal_free;
+use axum::body::Body;
+use axum::extract::{FromRequestParts, Request};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
+use axum::response::{IntoResponse, Response};
+use futures::{Stream, StreamExt};
+use gitquarry_core::api::auth::ApiPrincipal;
+use gitquarry_core::api::error::{ApiError, ErrorCode};
+use gitquarry_core::app::{AppContext, ArtifactsLink};
+use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::storage::entities::OwnerRef;
+use gitquarry_wire::artifacts::{CALLER_HEADER, NPM_REGISTRY_URL_HEADER, NamespaceOwner, OWNER_HEADER};
+use gitquarry_wire::ipc::SignedRequestBuilderExt;
+use percent_encoding::percent_decode_str;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+use tokio::time::Instant;
+use tracing::warn;
+
+const PREFIX: &str = "/_packages/";
+
+/// How long a forwarded request may go without a byte moving: none of the
+/// client's body pulled, no response headers, no response chunk. Not a
+/// total timeout, which would cut a large blob still in transit. Long
+/// because the quiet spell after an upload's last byte is artifacts
+/// verifying the blob and writing it to the bucket, which for a blob at its
+/// 4 GiB ceiling takes minutes; a wedged artifacts holds a request this
+/// long at most.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// What downloading and publishing need, the same tiers artifacts asks core
+/// for (`gitquarry_artifacts::web::caller`).
+const READ: Permission = Permission::Reporter;
+const PUBLISH: Permission = Permission::Developer;
+
+/// `Connection`-scoped headers (RFC 9110 section 7.6.1), plus `host` and
+/// `content-length`, which reqwest sets for its own hop, and `expect`, which
+/// hyper already answered on the client's.
+fn is_hop_by_hop(name: &HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "connection"
+            | "keep-alive"
+            | "proxy-connection"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+            | "host"
+            | "content-length"
+            | "expect"
+    )
+}
+
+/// A client header artifacts could take as core's word, or one that carries
+/// the client's credentials. `x-gitquarry-*` covers the identity headers and
+/// the wire version, today's and any added later.
+fn is_reserved(name: &HeaderName) -> bool {
+    let name = name.as_str();
+    name == gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER
+        || name.starts_with("x-gitquarry-")
+        || name == "forwarded"
+        || name.starts_with("x-forwarded-")
+        || name == "authorization"
+        || name == "cookie"
+}
+
+/// Header names the client's `Connection` header lists, which RFC 9110
+/// section 7.6.1 makes hop-by-hop too.
+fn connection_listed(headers: &HeaderMap) -> impl Iterator<Item = String> + '_ {
+    headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|name| name.trim().to_ascii_lowercase())
+}
+
+fn forwarded_headers(client: &HeaderMap) -> HeaderMap {
+    let listed: Vec<String> = connection_listed(client).collect();
+    let mut out = HeaderMap::with_capacity(client.len());
+    for (name, value) in client {
+        if !is_hop_by_hop(name) && !is_reserved(name) && !listed.iter().any(|l| l == name.as_str()) {
+            out.append(name, value.clone());
+        }
+    }
+    out
+}
+
+/// A `/_packages/<namespace>/<format>/<rest>` URL, split from the raw URI
+/// so the client's percent-encoding survives where it has to.
+struct PackageUrl<'a> {
+    /// As the client wrote it, for the npm registry URL.
+    namespace_segment: &'a str,
+    /// The `<format>/<rest>` artifacts serves the request at, with the query.
+    upstream: String,
+    is_npm: bool,
+}
+
+/// `None` for an unknown format, an empty `<rest>` or one that could climb
+/// out of it.
+fn package_url(uri: &axum::http::Uri) -> Option<PackageUrl<'_>> {
+    let path = uri.path().strip_prefix(PREFIX)?;
+    let (namespace_segment, rest) = path.split_once('/')?;
+    let (format, tail) = rest.split_once('/')?;
+    if !matches!(format, "raw" | "npm") || tail.is_empty() || !traversal_free(tail) {
+        return None;
+    }
+    let upstream = match uri.query() {
+        Some(query) => format!("{PREFIX}{format}/{tail}?{query}"),
+        None => format!("{PREFIX}{format}/{tail}"),
+    };
+    Some(PackageUrl {
+        namespace_segment,
+        upstream,
+        is_npm: format == "npm",
+    })
+}
+
+fn unavailable() -> Response {
+    ApiError::new(
+        ErrorCode::ArtifactsUnavailable,
+        "the package registry is not configured on this instance",
+    )
+    .with_hint("an operator enables it with an [artifacts] section in gitquarry.toml")
+    .into_response()
+}
+
+fn unreachable() -> Response {
+    ApiError::new(ErrorCode::ArtifactsUnreachable, "the package registry did not answer")
+        .with_hint("retry later; if it persists, an operator should check gitquarry-artifacts")
+        .into_response()
+}
+
+fn not_found() -> ApiError {
+    ApiError::new(ErrorCode::NotFound, "no such package route")
+        .with_hint("package URLs are /_packages/<namespace>/raw/... or /_packages/<namespace>/npm/...")
+}
+
+fn too_large(max: u64) -> Response {
+    ApiError::new(
+        ErrorCode::RequestTooLarge,
+        format!("the request body is over {max} bytes"),
+    )
+    .into_response()
+}
+
+/// The highest tier the caller's credential lets it use, before the
+/// owner's own permission over the namespace applies.
+enum Ceiling {
+    /// A browser session: only the user's permission applies.
+    Session,
+    /// An API token: its `packages:*` scopes, `None` without one.
+    Token(Option<Permission>),
+}
+
+/// A session is consulted only without `Authorization`, so a token sent by
+/// a client that also holds a cookie is what the request acts as. Anything
+/// else goes through [`ApiPrincipal`], which answers a missing credential
+/// with the 401 a client needs and counts it as a failed one.
+async fn authenticate(ctx: &Arc<AppContext>, parts: &mut Parts) -> Result<(String, Ceiling), ApiError> {
+    if !parts.headers.contains_key(header::AUTHORIZATION)
+        && let Some(user) = login::current_user(ctx, &parts.headers).await
+    {
+        return Ok((user.username, Ceiling::Session));
+    }
+    let principal = ApiPrincipal::from_request_parts(parts, ctx).await?;
+    let ceiling = principal.packages_ceiling();
+    Ok((principal.user().username.clone(), Ceiling::Token(ceiling)))
+}
+
+/// The registry URL npm clients use for this namespace, which artifacts
+/// writes tarball URLs under: the instance's public URL when it is set,
+/// else the scheme and host this request came in on.
+async fn npm_registry_url(ctx: &AppContext, parts: &Parts, namespace_segment: &str) -> Option<HeaderValue> {
+    let public = match gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await {
+        Ok((settings, _)) => settings.public_url,
+        Err(e) => {
+            warn!(target: "webui::artifacts_proxy", error = %e, "couldn't read settings; npm registry URL from Host");
+            None
+        }
+    };
+    let base = match public {
+        Some(url) => url.trim_end_matches('/').to_string(),
+        None => {
+            // HTTP/2 carries the host in `:authority`, which lands in the URI.
+            let host = match parts.headers.get(header::HOST) {
+                Some(host) => host.to_str().ok()?,
+                None => parts.uri.authority()?.as_str(),
+            };
+            let https = parts
+                .headers
+                .get("x-forwarded-proto")
+                .is_some_and(|proto| proto.as_bytes().eq_ignore_ascii_case(b"https"));
+            format!("{}://{host}", if https { "https" } else { "http" })
+        }
+    };
+    HeaderValue::from_str(&format!("{base}{PREFIX}{namespace_segment}/npm")).ok()
+}
+
+/// When a byte last moved through a forwarded request, so one idle timer
+/// spans the upload and the wait for the response headers.
+struct Activity {
+    start: Instant,
+    last_millis: AtomicU64,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Activity {
+            start: Instant::now(),
+            last_millis: AtomicU64::new(0),
+        }
+    }
+
+    fn touch(&self) {
+        let millis = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last_millis.store(millis, Ordering::Relaxed);
+    }
+
+    fn idle_deadline(&self) -> Instant {
+        self.start + Duration::from_millis(self.last_millis.load(Ordering::Relaxed)) + IDLE_TIMEOUT
+    }
+}
+
+/// The client's body as a stream reqwest can send, ending in an error once
+/// it passes `max` bytes (and flagging `over` so the 413 can be told apart
+/// from a transport failure). Never buffered: each chunk goes on as it
+/// arrives.
+fn capped_body(
+    body: Body,
+    max: u64,
+    over: Arc<AtomicBool>,
+    activity: Arc<Activity>,
+) -> impl Stream<Item = std::io::Result<axum::body::Bytes>> {
+    let mut sent = 0u64;
+    body.into_data_stream().map(move |chunk| {
+        let chunk = chunk.map_err(std::io::Error::other)?;
+        sent = sent.saturating_add(chunk.len() as u64);
+        if sent > max {
+            over.store(true, Ordering::Relaxed);
+            return Err(std::io::Error::other("request body over the proxy's cap"));
+        }
+        activity.touch();
+        Ok(chunk)
+    })
+}
+
+/// The response body, ended with an error if artifacts goes quiet for
+/// [`IDLE_TIMEOUT`] in the middle of it, which drops the client's
+/// connection rather than leaving it waiting on a stalled download.
+fn idle_bounded(
+    upstream: impl Stream<Item = reqwest::Result<axum::body::Bytes>> + Send + 'static,
+) -> impl Stream<Item = std::io::Result<axum::body::Bytes>> {
+    futures::stream::unfold(Some(Box::pin(upstream)), |state| async move {
+        let mut upstream = state?;
+        match tokio::time::timeout(IDLE_TIMEOUT, upstream.next()).await {
+            Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(upstream))),
+            Ok(Some(Err(e))) => Some((Err(std::io::Error::other(e)), None)),
+            Ok(None) => None,
+            Err(elapsed) => Some((Err(std::io::Error::new(std::io::ErrorKind::TimedOut, elapsed)), None)),
+        }
+    })
+}
+
+/// Every `/_packages/*` request. See the module doc for the URL shape and
+/// what is checked before anything is forwarded.
+pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Response {
+    let Some(artifacts) = &ctx.artifacts else {
+        return unavailable();
+    };
+    let (mut parts, body) = req.into_parts();
+    let needed = match parts.method {
+        Method::GET | Method::HEAD => READ,
+        Method::PUT => PUBLISH,
+        _ => {
+            return ApiError::new(ErrorCode::MethodNotAllowed, "package routes take GET, HEAD and PUT").into_response();
+        }
+    };
+    let uri = parts.uri.clone();
+    let Some(url) = package_url(&uri) else {
+        return not_found().into_response();
+    };
+    let Ok(namespace) = percent_decode_str(url.namespace_segment).decode_utf8() else {
+        return ApiError::new(ErrorCode::InvalidParameter, "the namespace is not valid UTF-8").into_response();
+    };
+    if let Err(e) = validate_package_namespace(&namespace) {
+        return ApiError::new(ErrorCode::InvalidParameter, e.to_string()).into_response();
+    }
+    let declared_len = parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared_len.is_some_and(|len| len > artifacts.max_request_bytes) {
+        return too_large(artifacts.max_request_bytes);
+    }
+
+    let (username, ceiling) = match authenticate(&ctx, &mut parts).await {
+        Ok(caller) => caller,
+        Err(e) => return e.into_response(),
+    };
+    if let Ceiling::Token(ceiling) = ceiling
+        && ceiling.is_none_or(|c| c < needed)
+    {
+        let scope = if needed == PUBLISH {
+            "packages:write"
+        } else {
+            "packages:read"
+        };
+        return ApiError::new(ErrorCode::Forbidden, format!("this token lacks the {scope} scope"))
+            .with_hint("create an API token with the packages scope this request needs")
+            .into_response();
+    }
+    let owner = match gitquarry_core::domain::repo::resolve_owner_ref(&ctx, &namespace).await {
+        Ok(Some(OwnerRef::User(uid))) => NamespaceOwner::User(uid),
+        Ok(Some(OwnerRef::Group(uid))) => NamespaceOwner::Group(uid),
+        Ok(None) => return ApiError::new(ErrorCode::NotFound, "no such namespace").into_response(),
+        Err(e) => return ApiError::internal(&e).into_response(),
+    };
+
+    let mut headers = forwarded_headers(&parts.headers);
+    let (Ok(caller), Ok(owner)) = (
+        HeaderValue::from_str(&username),
+        HeaderValue::from_str(&owner.to_string()),
+    ) else {
+        return ApiError::new(ErrorCode::InvalidParameter, "the caller can't be named in a header").into_response();
+    };
+    headers.insert(CALLER_HEADER, caller);
+    headers.insert(OWNER_HEADER, owner);
+    if url.is_npm {
+        let Some(registry) = npm_registry_url(&ctx, &parts, url.namespace_segment).await else {
+            return ApiError::new(ErrorCode::InvalidParameter, "the request names no host")
+                .with_hint("an operator can set the instance's public URL in /_settings/network")
+                .into_response();
+        };
+        headers.insert(NPM_REGISTRY_URL_HEADER, registry);
+    }
+    forward(artifacts, parts.method, &url.upstream, headers, body).await
+}
+
+async fn forward(
+    artifacts: &ArtifactsLink,
+    method: Method,
+    upstream: &str,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let url = format!("{}{upstream}", artifacts.base_url.trim_end_matches('/'));
+    let activity = Arc::new(Activity::new());
+    let over = Arc::new(AtomicBool::new(false));
+    let mut request = artifacts
+        .http
+        .request(method.clone(), &url)
+        .headers(headers)
+        .signed(&artifacts.internal_token);
+    if method == Method::PUT {
+        let stream = capped_body(
+            body,
+            artifacts.max_request_bytes,
+            Arc::clone(&over),
+            Arc::clone(&activity),
+        );
+        request = request.body(reqwest::Body::wrap_stream(stream));
+    }
+
+    let send = request.send();
+    tokio::pin!(send);
+    let sent = loop {
+        tokio::select! {
+            sent = &mut send => break sent,
+            () = tokio::time::sleep_until(activity.idle_deadline()) => {
+                if Instant::now() >= activity.idle_deadline() {
+                    warn!(target: "webui::artifacts_proxy", url, "gitquarry-artifacts stalled before answering");
+                    return unreachable();
+                }
+            }
+        }
+    };
+    let upstream_response = match sent {
+        Ok(response) => response,
+        Err(_) if over.load(Ordering::Relaxed) => return too_large(artifacts.max_request_bytes),
+        Err(e) => {
+            warn!(target: "webui::artifacts_proxy", url, error = %e, "couldn't reach gitquarry-artifacts");
+            return unreachable();
+        }
+    };
+
+    let mut response = Response::builder().status(upstream_response.status());
+    for (name, value) in upstream_response.headers() {
+        if !is_hop_by_hop(name) || name == header::CONTENT_LENGTH {
+            response = response.header(name, value);
+        }
+    }
+    response
+        .body(Body::from_stream(idle_bounded(upstream_response.bytes_stream())))
+        .unwrap_or_else(|_| unreachable())
+}

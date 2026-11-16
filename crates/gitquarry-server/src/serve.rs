@@ -408,7 +408,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
             Ok(gitquarry_core::app::ArtifactsLink {
                 base_url: a.artifacts_url.clone(),
                 internal_token: a.internal_token.clone(),
-                http: gitquarry_wire::ipc::loopback_client().context("building the HTTP client for artifacts")?,
+                http: gitquarry_wire::ipc::streaming_loopback_client()
+                    .context("building the HTTP client for artifacts")?,
+                max_request_bytes: gitquarry_core::app::ARTIFACTS_MAX_REQUEST_BYTES,
             })
         })
         .transpose()?;

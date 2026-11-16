@@ -34,6 +34,11 @@ pub enum ErrorCode {
     /// The answer is over the instance's `[api] max_response_bytes`; a
     /// smaller `limit` or a narrower path asks for less.
     ResponseTooLarge,
+    /// `/_packages/*` on an instance without `[artifacts]`.
+    ArtifactsUnavailable,
+    /// `/_packages/*` couldn't reach `gitquarry-artifacts`, or it stalled
+    /// past the proxy's inactivity timeout.
+    ArtifactsUnreachable,
     Internal,
 }
 
@@ -52,6 +57,8 @@ impl ErrorCode {
             ErrorCode::IdempotencyKeyInUse => "idempotency_key_in_use",
             ErrorCode::RateLimited => "rate_limited",
             ErrorCode::ResponseTooLarge => "response_too_large",
+            ErrorCode::ArtifactsUnavailable => "artifacts_unavailable",
+            ErrorCode::ArtifactsUnreachable => "artifacts_unreachable",
             ErrorCode::Internal => "internal",
         }
     }
@@ -69,6 +76,8 @@ impl ErrorCode {
             ErrorCode::IdempotencyKeyReused => StatusCode::UNPROCESSABLE_ENTITY,
             ErrorCode::IdempotencyKeyInUse => StatusCode::CONFLICT,
             ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::ArtifactsUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::ArtifactsUnreachable => StatusCode::BAD_GATEWAY,
             ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

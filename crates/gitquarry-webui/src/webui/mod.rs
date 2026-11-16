@@ -125,6 +125,7 @@ pub(crate) mod repos;
 pub(crate) mod watch;
 
 mod actions;
+mod artifacts_proxy;
 mod compound_path;
 mod cookies;
 mod csrf;
@@ -774,6 +775,10 @@ pub fn router(ctx: Arc<AppContext>) -> Router {
         .route("/_raw/snapshot/{*repo}", get(raw::handler_raw_snapshot))
         .route("/_raw/atom/{*repo}", get(raw::handler_raw_atom))
         .route("/_raw/release_asset/{*repo}", get(raw::handler_raw_release_asset))
+        // Answers 503 itself without `[artifacts]`, as the federation routes
+        // below do without `[federation]`, and parses the path itself: the
+        // npm name in it must stay percent-encoded.
+        .route("/_packages/{*rest}", axum::routing::any(artifacts_proxy::proxy))
         .route(
             "/{*repo}",
             get(repo::handler_repo).post(repo_settings::handler_repo_conf_post),

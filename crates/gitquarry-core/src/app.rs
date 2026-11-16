@@ -96,9 +96,8 @@ pub struct AppContext {
     /// `docs/tracker-binary-split-concept.md`.
     pub tracker: Option<TrackerLink>,
     /// `None` unless `[artifacts]` is configured — see [`ArtifactsLink`].
+    /// The `/_packages/*` proxy in `webui` answers 503 without it.
     pub artifacts: Option<ArtifactsLink>,
-    /// anything, same "`None` = feature fully off" pattern
-    /// `federation` already establishes:
     /// `config::Config::allow_push_create` — gates the ssh:// receive-pack
     /// handler's implicit "first push creates the repo" branch. `false` by
     /// default (see that field's doc comment for why).
@@ -168,10 +167,21 @@ pub struct ArtifactsLink {
     /// Shared secret sent as `X-Internal-Token` — must equal
     /// `gitquarry-artifacts`'s own `internal_token`.
     pub internal_token: String,
-    /// Built by [`gitquarry_wire::ipc::loopback_client`], so a hung artifacts
-    /// process can't hold a request past its timeouts.
+    /// Built by [`gitquarry_wire::ipc::streaming_loopback_client`]: package
+    /// bodies run to gigabytes, so it has no total timeout, and the
+    /// `/_packages/*` proxy bounds inactivity itself.
     pub http: reqwest::Client,
+    /// Largest request body the proxy forwards; [`ARTIFACTS_MAX_REQUEST_BYTES`]
+    /// in production.
+    pub max_request_bytes: u64,
 }
+
+/// The biggest body `gitquarry-artifacts` can accept at its highest
+/// `max_blob_bytes` (4 GiB): an npm publish carries the tarball in base64
+/// plus up to 1 MiB of JSON around it. Artifacts enforces its own,
+/// usually far lower, configured limit; this only keeps the proxy from
+/// streaming an unbounded body at it.
+pub const ARTIFACTS_MAX_REQUEST_BYTES: u64 = (4u64 << 30).div_ceil(3) * 4 + (1 << 20);
 
 /// Backs [`AppContext::visible_repo_uids`]: the anonymous repo index (the
 /// site's highest-traffic page) lists every visible repo uid on every

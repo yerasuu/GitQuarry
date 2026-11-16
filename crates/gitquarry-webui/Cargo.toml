@@ -34,8 +34,9 @@ maud = { version = "0.27.0", features = ["axum"] }
 openidconnect = { workspace = true }
 pulldown-cmark = "0.13.4"
 # Outbound HTTP to gitquarry-federation's loopback API (peer browse
-# lookups, MR-proxy).
-reqwest = { workspace = true, features = ["query"] }
+# lookups, MR-proxy); `stream` for `/_packages/*`, whose bodies the artifacts
+# proxy streams both ways instead of buffering.
+reqwest = { workspace = true, features = ["query", "stream"] }
 
 # Serialization
 serde = { workspace = true }
@@ -44,6 +45,10 @@ serde_json = { workspace = true }
 # through to federation byte-for-byte -- see
 # `webui::federation_proxy::proxied_csrf`. Already in the tree via `url`.
 form_urlencoded = { workspace = true }
+# Decodes the `<namespace>` segment of `/_packages/<namespace>/...` alone,
+# leaving the rest of the path encoded as artifacts needs it -- see
+# `webui::artifacts_proxy`. Already in the tree via `url`.
+percent-encoding = "2.3.2"
 
 # General utilities
 anyhow = { workspace = true }

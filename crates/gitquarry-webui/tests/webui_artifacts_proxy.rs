@@ -1,0 +1,456 @@
+//! The `/_packages/*` proxy, driven through `router()` against a stand-in
+//! for `gitquarry-artifacts` on a real socket that records every request.
+//!
+//! Artifacts takes the caller and owner headers as core's word whenever the
+//! internal token comes with them, so what matters is what core sends in
+//! them, that a client's own copies never get through, and that nothing is
+//! forwarded at all for a request core refuses.
+
+use axum::body::{Body, Bytes};
+use axum::extract::State;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use gitquarry_core::app::{AppContext, ArtifactsLink};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
+use gitquarry_test_support::{Page, Session, ctx, send, user};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+const INTERNAL_TOKEN: &str = "core-to-artifacts-secret";
+
+struct Received {
+    method: String,
+    uri: String,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+impl Received {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
+    /// The one value of `name`, which must not have been sent twice.
+    fn only(&self, name: &str) -> Option<&str> {
+        assert!(self.headers.get_all(name).iter().count() <= 1, "{name} sent twice");
+        self.header(name)
+    }
+}
+
+/// Records the request, then answers in two chunks so the relayed body is
+/// a stream, with a header describing its own hop that must not come back.
+async fn record(State(tx): State<UnboundedSender<Received>>, request: axum::extract::Request) -> Response {
+    let (parts, body) = request.into_parts();
+    // A body the proxy cut short is not a request artifacts would act on.
+    let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let _ = tx.send(Received {
+        method: parts.method.to_string(),
+        uri: parts.uri.to_string(),
+        headers: parts.headers,
+        body,
+    });
+    let chunks = futures::stream::iter([Ok::<_, std::io::Error>("from "), Ok("artifacts")]);
+    (
+        StatusCode::CREATED,
+        [
+            ("x-artifacts-marker", "relayed"),
+            ("keep-alive", "timeout=5"),
+            ("content-type", "application/octet-stream"),
+        ],
+        Body::from_stream(chunks),
+    )
+        .into_response()
+}
+
+async fn spawn_fake_artifacts() -> (String, UnboundedReceiver<Received>) {
+    let (tx, rx) = unbounded_channel();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = axum::Router::new().fallback(record).with_state(tx);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), rx)
+}
+
+/// A core wired to a fresh fake artifacts with `max_request_bytes`, and the
+/// user `alice` who logs in with the test password.
+async fn wired(
+    root: &std::path::Path,
+    max_request_bytes: u64,
+) -> (Arc<AppContext>, axum::Router, UnboundedReceiver<Received>) {
+    let (base_url, rx) = spawn_fake_artifacts().await;
+    let ctx = AppContext {
+        artifacts: Some(ArtifactsLink {
+            base_url,
+            internal_token: INTERNAL_TOKEN.to_string(),
+            http: gitquarry_wire::ipc::streaming_loopback_client().unwrap(),
+            max_request_bytes,
+        }),
+        ..ctx(root)
+    };
+    user(&ctx, "alice", false).await;
+    let ctx = Arc::new(ctx);
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    (ctx, app, rx)
+}
+
+async fn alice(ctx: &AppContext) -> User {
+    gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap()
+        .0
+        .unwrap()
+}
+
+/// An API token of alice's with `scopes`, naming a new repo `alice/proj`
+/// when a repo-bound scope needs one, so at most once per test.
+async fn token(ctx: &AppContext, scopes: &[ApiScope]) -> String {
+    let alice = alice(ctx).await;
+    let mut repos = BTreeMap::new();
+    if scopes.iter().any(|scope| scope.is_repo_bound()) {
+        let public = gitquarry_core::storage::entities::Visibility::Public;
+        let repo = gitquarry_core::domain::repo::create(ctx, "alice/proj", None, None, None, public)
+            .await
+            .unwrap()
+            .unwrap()
+            .uid;
+        repos.insert(repo, Permission::Owner);
+    }
+    let grant = ApiGrant {
+        scopes: scopes.iter().copied().collect(),
+        paths: BTreeMap::new(),
+    };
+    gitquarry_core::auth::domain::pat::create_api(ctx, &alice.uid, "npm", repos, grant, None)
+        .await
+        .unwrap()
+        .unwrap()
+        .1
+}
+
+fn bearer(secret: &str) -> String {
+    format!("Bearer {secret}")
+}
+
+fn code(page: &Page) -> String {
+    let body: serde_json::Value =
+        serde_json::from_str(&page.body).unwrap_or_else(|_| panic!("not JSON: {}", page.body));
+    body["code"].as_str().unwrap_or_default().to_string()
+}
+
+/// The one request artifacts received for the call just made.
+fn received(rx: &mut UnboundedReceiver<Received>) -> Received {
+    let got = rx.try_recv().expect("artifacts received nothing");
+    assert!(rx.try_recv().is_err(), "artifacts received more than one request");
+    got
+}
+
+fn assert_nothing_forwarded(rx: &mut UnboundedReceiver<Received>, what: &str) {
+    assert!(rx.try_recv().is_err(), "{what} reached artifacts");
+}
+
+#[tokio::test]
+async fn without_artifacts_configured_package_routes_answer_503() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = gitquarry_webui::webui::router(Arc::new(ctx(dir.path())));
+    for (method, path) in [
+        ("GET", "/_packages/alice/npm/left-pad"),
+        ("PUT", "/_packages/alice/raw/tool/1.0.0/tool.bin"),
+        ("GET", "/_packages/whatever"),
+    ] {
+        let request = Request::builder().method(method).uri(path).body(Body::empty()).unwrap();
+        let page = send(&app, request).await;
+        assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE, "{method} {path}");
+        assert_eq!(code(&page), "artifacts_unavailable");
+    }
+}
+
+/// A publish streams its body through whole and a download streams back,
+/// each signed and carrying the identity core settled on, the path's
+/// percent-encoding and query untouched.
+#[tokio::test]
+async fn a_publish_and_a_download_pass_through_with_core_s_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path(), 8 << 20).await;
+    let secret = token(&ctx, &[ApiScope::PackagesWrite]).await;
+    let alice = alice(&ctx).await;
+
+    // Over 2 MiB, the cap the buffering federation proxy puts on a body,
+    // and sent as a stream with no length.
+    let blob: Vec<u8> = (0..3 << 20).map(|i: u32| (i % 251) as u8).collect();
+    let chunks: Vec<Result<Bytes, std::io::Error>> =
+        blob.chunks(64 << 10).map(|c| Ok(Bytes::copy_from_slice(c))).collect();
+    let request = Request::put("/_packages/alice/raw/tool/1.0.0/tool.bin?note=a%2Bb")
+        .header(header::AUTHORIZATION, bearer(&secret))
+        .header("x-checksum-sha256", "abc")
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from_stream(futures::stream::iter(chunks)))
+        .unwrap();
+    let page = send(&app, request).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(page.body, "from artifacts");
+    assert_eq!(page.headers.get("x-artifacts-marker").unwrap(), "relayed");
+    assert!(page.headers.get("keep-alive").is_none());
+
+    let got = received(&mut rx);
+    assert_eq!(got.method, "PUT");
+    assert_eq!(got.uri, "/_packages/raw/tool/1.0.0/tool.bin?note=a%2Bb");
+    assert_eq!(&got.body[..], &blob[..]);
+    assert_eq!(got.only("x-internal-token"), Some(INTERNAL_TOKEN));
+    assert_eq!(
+        got.only(gitquarry_wire::WIRE_VERSION_HEADER),
+        Some(gitquarry_wire::WIRE_PROTOCOL_VERSION.to_string().as_str())
+    );
+    assert_eq!(got.only("x-gitquarry-caller"), Some("alice"));
+    assert_eq!(
+        got.only("x-gitquarry-owner"),
+        Some(format!("user:{}", alice.uid).as_str())
+    );
+    assert_eq!(got.only("x-checksum-sha256"), Some("abc"));
+    assert_eq!(got.only("content-type"), Some("application/octet-stream"));
+    assert!(got.headers.get("x-gitquarry-npm-registry-url").is_none());
+    assert!(got.headers.get("authorization").is_none());
+
+    let request = Request::get("/_packages/alice/npm/@scope%2fpkg")
+        .header(header::HOST, "packages.example:8080")
+        .header(header::AUTHORIZATION, bearer(&secret))
+        .body(Body::empty())
+        .unwrap();
+    let page = send(&app, request).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(page.body, "from artifacts");
+    let got = received(&mut rx);
+    assert_eq!(got.method, "GET");
+    assert_eq!(got.uri, "/_packages/npm/@scope%2fpkg");
+    assert_eq!(
+        got.only("x-gitquarry-npm-registry-url"),
+        Some("http://packages.example:8080/_packages/alice/npm")
+    );
+    assert!(got.body.is_empty());
+}
+
+#[tokio::test]
+async fn a_logged_in_session_reads_with_the_user_s_own_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+    let session = Session::login(&app, "alice").await;
+
+    let request = Request::get("/_packages/alice/npm/left-pad/-/left-pad-1.0.0.tgz")
+        .header(header::HOST, "packages.example")
+        .header(header::COOKIE, &session.cookie)
+        .body(Body::empty())
+        .unwrap();
+    let page = send(&app, request).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let got = received(&mut rx);
+    assert_eq!(got.uri, "/_packages/npm/left-pad/-/left-pad-1.0.0.tgz");
+    assert_eq!(got.only("x-gitquarry-caller"), Some("alice"));
+    assert!(got.headers.get("cookie").is_none());
+}
+
+/// Every header a client could use to speak for core, or that describes
+/// only the client's own hop, is dropped before core sets its own.
+#[tokio::test]
+async fn client_forged_identity_and_internal_headers_are_stripped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+    let secret = token(&ctx, &[ApiScope::PackagesRead]).await;
+    let alice = alice(&ctx).await;
+
+    let request = Request::get("/_packages/alice/npm/left-pad")
+        .header(header::HOST, "packages.example")
+        .header(header::AUTHORIZATION, bearer(&secret))
+        .header(header::COOKIE, "web-session=sealed-abc")
+        .header("x-gitquarry-caller", "mallory")
+        .header("x-gitquarry-owner", "group:forged")
+        .header("x-gitquarry-npm-registry-url", "https://evil.example/npm")
+        .header("x-gitquarry-wire-version", "999")
+        .header("x-gitquarry-future", "1")
+        .header("x-internal-token", "forged-token")
+        .header("x-forwarded-for", "198.51.100.1")
+        .header("forwarded", "for=198.51.100.1")
+        .header(header::CONNECTION, "x-hop-only")
+        .header("x-hop-only", "1")
+        .header("proxy-authorization", "Basic Zm9vOmJhcg==")
+        .header("x-client-extra", "kept")
+        .body(Body::empty())
+        .unwrap();
+    let page = send(&app, request).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+
+    let got = received(&mut rx);
+    assert_eq!(got.only("x-internal-token"), Some(INTERNAL_TOKEN));
+    assert_eq!(
+        got.only("x-gitquarry-wire-version"),
+        Some(gitquarry_wire::WIRE_PROTOCOL_VERSION.to_string().as_str())
+    );
+    assert_eq!(got.only("x-gitquarry-caller"), Some("alice"));
+    assert_eq!(
+        got.only("x-gitquarry-owner"),
+        Some(format!("user:{}", alice.uid).as_str())
+    );
+    assert_eq!(
+        got.only("x-gitquarry-npm-registry-url"),
+        Some("http://packages.example/_packages/alice/npm")
+    );
+    assert_eq!(got.only("x-client-extra"), Some("kept"));
+    for absent in [
+        "authorization",
+        "cookie",
+        "x-gitquarry-future",
+        "x-forwarded-for",
+        "forwarded",
+        "x-hop-only",
+        "proxy-authorization",
+    ] {
+        assert!(got.headers.get(absent).is_none(), "{absent} was forwarded to artifacts");
+    }
+}
+
+#[tokio::test]
+async fn a_token_without_the_packages_scope_it_needs_is_403() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+    let repo_only = token(&ctx, &[ApiScope::RepoAdmin, ApiScope::TrackerWrite]).await;
+    let read_only = token(&ctx, &[ApiScope::PackagesRead]).await;
+
+    let cases = [
+        ("GET", "/_packages/alice/npm/left-pad", &repo_only),
+        ("PUT", "/_packages/alice/raw/tool/1.0.0/tool.bin", &repo_only),
+        ("PUT", "/_packages/alice/npm/left-pad", &read_only),
+    ];
+    for (method, path, secret) in cases {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, bearer(secret))
+            .body(Body::from("x"))
+            .unwrap();
+        let page = send(&app, request).await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{method} {path}: {}", page.body);
+        assert_eq!(code(&page), "forbidden");
+        assert_nothing_forwarded(&mut rx, path);
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_namespace_is_404_and_a_bad_route_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+    let secret = token(&ctx, &[ApiScope::PackagesWrite]).await;
+
+    for path in [
+        "/_packages/nobody/npm/left-pad",
+        "/_packages/alice/pypi/left-pad",
+        "/_packages/alice/npm/",
+        "/_packages/alice/raw/../npm/x",
+        "/_packages/alice/raw/a/%2e%2e/b",
+    ] {
+        let request = Request::get(path)
+            .header(header::AUTHORIZATION, bearer(&secret))
+            .body(Body::empty())
+            .unwrap();
+        let page = send(&app, request).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{path}: {}", page.body);
+        assert_eq!(code(&page), "not_found", "{path}");
+        assert_nothing_forwarded(&mut rx, path);
+    }
+}
+
+/// Anonymous reads of public packages wait for package visibility.
+#[tokio::test]
+async fn an_anonymous_or_badly_authenticated_request_is_401() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+
+    for authorization in [
+        None,
+        Some("Bearer gqpat_0000000000000000000000000000000000000000"),
+        Some("Basic YTpi"),
+    ] {
+        let mut request = Request::get("/_packages/alice/npm/left-pad");
+        if let Some(value) = authorization {
+            request = request.header(header::AUTHORIZATION, value);
+        }
+        let page = send(&app, request.body(Body::empty()).unwrap()).await;
+        assert_eq!(
+            page.status,
+            StatusCode::UNAUTHORIZED,
+            "{authorization:?}: {}",
+            page.body
+        );
+        assert!(page.headers.get(header::WWW_AUTHENTICATE).is_some());
+        assert_nothing_forwarded(&mut rx, "an anonymous request");
+    }
+}
+
+#[tokio::test]
+async fn a_body_over_the_cap_is_413_declared_or_streamed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path(), 1024).await;
+    let secret = token(&ctx, &[ApiScope::PackagesWrite]).await;
+    let path = "/_packages/alice/raw/tool/1.0.0/tool.bin";
+
+    let declared = Request::put(path)
+        .header(header::AUTHORIZATION, bearer(&secret))
+        .header(header::CONTENT_LENGTH, "2048")
+        .body(Body::from(vec![0u8; 2048]))
+        .unwrap();
+    let page = send(&app, declared).await;
+    assert_eq!(page.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", page.body);
+    assert_eq!(code(&page), "request_too_large");
+    assert_nothing_forwarded(&mut rx, "a body declared over the cap");
+
+    let chunks = (0..4).map(|_| Ok::<_, std::io::Error>(Bytes::from(vec![0u8; 512])));
+    let streamed = Request::put(path)
+        .header(header::AUTHORIZATION, bearer(&secret))
+        .body(Body::from_stream(futures::stream::iter(chunks)))
+        .unwrap();
+    let page = send(&app, streamed).await;
+    assert_eq!(page.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", page.body);
+    assert_eq!(code(&page), "request_too_large");
+
+    let fits = Request::put(path)
+        .header(header::AUTHORIZATION, bearer(&secret))
+        .body(Body::from(vec![7u8; 1024]))
+        .unwrap();
+    assert_eq!(send(&app, fits).await.status, StatusCode::CREATED);
+}
+
+/// A nested group is one URL segment, its `/` written `%2F`, and goes to
+/// artifacts as the group's uid.
+#[tokio::test]
+async fn a_nested_group_namespace_resolves_to_its_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+    let secret = token(&ctx, &[ApiScope::PackagesRead]).await;
+    let alice = alice(&ctx).await;
+    let en = gitquarry_i18n::Locale::En;
+    let create = gitquarry_core::auth::domain::group::create;
+    create(&ctx, "team", None, alice.uid.clone(), None, en)
+        .await
+        .unwrap()
+        .unwrap();
+    let backend = ctx.backend();
+    let get = |name| gitquarry_core::auth::access::get_group(backend.as_ref(), &ctx.cipher, name);
+    let team = get("team").await.unwrap().0.unwrap();
+    create(&ctx, "sub", None, alice.uid.clone(), Some(&team), en)
+        .await
+        .unwrap()
+        .unwrap();
+    let sub = get("team/sub").await.unwrap().0.unwrap();
+
+    let request = Request::get("/_packages/team%2Fsub/raw/tool/1.0.0/tool.bin")
+        .header(header::AUTHORIZATION, bearer(&secret))
+        .body(Body::empty())
+        .unwrap();
+    let page = send(&app, request).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let got = received(&mut rx);
+    assert_eq!(got.uri, "/_packages/raw/tool/1.0.0/tool.bin");
+    assert_eq!(
+        got.only("x-gitquarry-owner"),
+        Some(format!("group:{}", sub.uid).as_str())
+    );
+}

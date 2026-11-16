@@ -63,6 +63,23 @@ pub fn loopback_client() -> reqwest::Result<reqwest::Client> {
         .build()
 }
 
+/// The HTTP client for a loopback leg whose bodies run to gigabytes
+/// (`gitquarry-artifacts`' packages), with only [`LOOPBACK_CONNECT_TIMEOUT`].
+/// A total timeout would cut a large transfer that is still moving, and
+/// reqwest's `read_timeout` can't stand in for an inactivity timeout: until
+/// the response headers arrive it is one fixed deadline from the start of
+/// the request, so it would cut a slow upload too. The caller must bound
+/// inactivity itself.
+///
+/// # Errors
+///
+/// When reqwest can't build its client (its TLS backend failing to load).
+pub fn streaming_loopback_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(LOOPBACK_CONNECT_TIMEOUT)
+        .build()
+}
+
 #[derive(Serialize)]
 struct ApiError<'a> {
     error: &'a str,
