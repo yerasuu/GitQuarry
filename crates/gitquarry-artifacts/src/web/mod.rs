@@ -1,8 +1,48 @@
 //! This process's own loopback HTTP server — `listen` in
-//! `gitquarry-artifacts.toml`. Phase 1 skeleton only (`docs/artifacts-concept.md`):
-//! no `/_packages/*` npm/raw routes yet (Phase 2/3) — just a guarded health
-//! check to prove the loopback IPC leg (core ↔ artifacts) actually works
-//! end to end before any real feature lands on top of it.
+//! `gitquarry-artifacts.toml` — serving the package routes core's public
+//! `/_packages/*` proxy forwards to (`docs/artifacts-concept.md`), plus a
+//! health check.
+//!
+//! # Identity contract with core's proxy
+//!
+//! Artifacts authenticates nobody itself: it has no sessions, passwords or
+//! tokens of its own, and it never reads an `Authorization` header. The
+//! proxy in core authenticates the client and forwards the request with:
+//!
+//! - `X-Internal-Token` (the shared `internal_token`) and the wire version
+//!   header, as [`gitquarry_wire::ipc::SignedRequestBuilderExt::signed`]
+//!   adds them. [`router`] refuses every request without them (401/409),
+//!   comparing the token in constant time, and `caller::Caller` checks the
+//!   token again before it reads any identity header, so the headers below
+//!   are trusted only on a request that came from core.
+//! - [`gitquarry_wire::artifacts::CALLER_HEADER`]: the username core
+//!   authenticated, or no header for an anonymous client.
+//! - [`gitquarry_wire::artifacts::OWNER_HEADER`]: the namespace the public
+//!   URL addresses (`/_packages/<namespace>/...`), resolved by core to
+//!   `user:<uid>` or `group:<uid>`. An unknown namespace is core's 404 to
+//!   answer; artifacts refuses a missing or malformed value with a 400.
+//! - [`gitquarry_wire::artifacts::NPM_REGISTRY_URL_HEADER`] on npm routes:
+//!   the public URL that maps to `/_packages/npm` here, for tarball URLs.
+//!
+//! The proxy must strip every client-sent copy of those headers (and of
+//! `X-Internal-Token`) before setting its own, and must forward the path's
+//! percent-encoding untouched: an npm scoped name arrives as
+//! `@scope%2fname` and must stay one segment.
+//!
+//! Every route then asks core, through
+//! [`crate::core_client::CoreClient::namespace_permission`], whether the
+//! caller holds the tier it needs over that namespace (`caller::READ` to
+//! download, `caller::PUBLISH` to publish); a username is never taken as
+//! permission by itself. A personal access token's `packages:*` scopes are
+//! core's to enforce before it forwards the request: artifacts sees only the
+//! identity core settled on.
+//!
+//! Errors are `{"code", "message", "hint"}` JSON (`error`).
+
+mod caller;
+mod error;
+mod files;
+mod raw;
 
 use crate::state::ArtifactsState;
 use anyhow::{Context, Result};
@@ -14,21 +54,34 @@ async fn handler_health() -> &'static str {
     "ok"
 }
 
+/// Every route, behind the internal-token check
+/// ([`gitquarry_wire::ipc::require_internal_token`]) against
+/// `state.internal_token`.
 pub fn router(state: Arc<ArtifactsState>) -> Router {
+    let token = state.internal_token.clone();
     Router::new()
         .route("/_internal/health", get(handler_health))
+        .route(
+            "/_packages/raw/{name}/{version}/{filename}",
+            get(raw::handler_get).head(raw::handler_head).put(raw::handler_put),
+        )
         .with_state(state)
+        .layer(axum::middleware::from_fn(move |req, next| {
+            let token = token.clone();
+            async move { gitquarry_wire::ipc::require_internal_token(&token, req, next).await }
+        }))
 }
 
-pub async fn run_server(bind: &str, state: Arc<ArtifactsState>, internal_token: String) -> Result<()> {
-    let app = router(state).layer(axum::middleware::from_fn(move |req, next| {
-        let token = internal_token.clone();
-        async move { gitquarry_wire::ipc::require_internal_token(&token, req, next).await }
-    }));
+/// Serves [`router`] on `bind` until the listener fails.
+///
+/// # Errors
+///
+/// When `bind` can't be bound, or the server stops with an I/O error.
+pub async fn run_server(bind: &str, state: Arc<ArtifactsState>) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding gitquarry-artifacts's own listener to {bind}"))?;
-    axum::serve(listener, app)
+    axum::serve(listener, router(state))
         .await
         .context("gitquarry-artifacts's web server failed")
 }

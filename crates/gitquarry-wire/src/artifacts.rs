@@ -6,6 +6,26 @@
 
 use crate::Uid;
 use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::str::FromStr;
+
+/// Username of the caller core authenticated (session, PAT or password),
+/// set by core's `/_packages/*` proxy on the request it forwards to
+/// artifacts; absent for an anonymous caller. Artifacts honours it only on
+/// a request that also carries the internal token, so the proxy must drop
+/// any copy the client sent. See `gitquarry_artifacts::web` for the whole
+/// contract.
+pub const CALLER_HEADER: &str = "x-gitquarry-caller";
+
+/// The namespace the request's URL addresses, resolved by core's proxy to
+/// a [`NamespaceOwner`] and sent in its [`fmt::Display`] form
+/// (`user:<uid>`, `group:<uid>`). Same trust rule as [`CALLER_HEADER`].
+pub const OWNER_HEADER: &str = "x-gitquarry-owner";
+
+/// The public URL clients reach artifacts' `/_packages/npm` through
+/// (scheme, host and path, no trailing slash), which npm needs to build
+/// absolute tarball URLs from. Same trust rule as [`CALLER_HEADER`].
+pub const NPM_REGISTRY_URL_HEADER: &str = "x-gitquarry-npm-registry-url";
 
 /// The namespace a package is published under. Same JSON as core's
 /// `storage::entities::OwnerRef` (`{"kind":"user","uid":"..."}`), so core can
@@ -15,6 +35,41 @@ use serde::{Deserialize, Serialize};
 pub enum NamespaceOwner {
     User(Uid),
     Group(Uid),
+}
+
+impl fmt::Display for NamespaceOwner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NamespaceOwner::User(uid) => write!(f, "user:{uid}"),
+            NamespaceOwner::Group(uid) => write!(f, "group:{uid}"),
+        }
+    }
+}
+
+/// The error of parsing a [`NamespaceOwner`] that isn't `user:<uid>` or
+/// `group:<uid>`. Says nothing about the uid's shape, which the receiving
+/// side validates.
+#[derive(Debug)]
+pub struct InvalidNamespaceOwner;
+
+impl fmt::Display for InvalidNamespaceOwner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid namespace owner (expected \"user:<uid>\" or \"group:<uid>\")")
+    }
+}
+
+impl std::error::Error for InvalidNamespaceOwner {}
+
+impl FromStr for NamespaceOwner {
+    type Err = InvalidNamespaceOwner;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.split_once(':') {
+            Some(("user", uid)) if !uid.is_empty() => Ok(NamespaceOwner::User(Uid::from(uid.to_string()))),
+            Some(("group", uid)) if !uid.is_empty() => Ok(NamespaceOwner::Group(Uid::from(uid.to_string()))),
+            _ => Err(InvalidNamespaceOwner),
+        }
+    }
 }
 
 /// The minimum tier the caller must hold. Same lowercase names as core's

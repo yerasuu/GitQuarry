@@ -1,0 +1,161 @@
+//! Every failure a `/_packages/*` route answers, as `{"code", "message",
+//! "hint"}` JSON: the shape core's `/_api/v1` uses, so core's proxy can pass
+//! the body through untouched. Clients branch on `code` only; `message` and
+//! `hint` may be reworded.
+
+use crate::core_client::CoreUnavailable;
+use crate::error::Refused;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::Serialize;
+use std::borrow::Cow;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ErrorCode {
+    /// No caller identity: the request reached artifacts anonymously.
+    Unauthenticated,
+    Forbidden,
+    NotFound,
+    InvalidParameter,
+    /// An upload whose bytes don't match its declared sha256, sha1 or
+    /// integrity.
+    IntegrityMismatch,
+    RequestTooLarge,
+    QuotaExceeded,
+    VersionExists,
+    /// The package name belongs to another namespace.
+    PackageNameTaken,
+    /// Core couldn't be asked for the permission decision.
+    CoreUnavailable,
+    Internal,
+}
+
+impl ErrorCode {
+    fn as_str(self) -> &'static str {
+        match self {
+            ErrorCode::Unauthenticated => "unauthenticated",
+            ErrorCode::Forbidden => "forbidden",
+            ErrorCode::NotFound => "not_found",
+            ErrorCode::InvalidParameter => "invalid_parameter",
+            ErrorCode::IntegrityMismatch => "integrity_mismatch",
+            ErrorCode::RequestTooLarge => "request_too_large",
+            ErrorCode::QuotaExceeded => "quota_exceeded",
+            ErrorCode::VersionExists => "version_exists",
+            ErrorCode::PackageNameTaken => "package_name_taken",
+            ErrorCode::CoreUnavailable => "core_unavailable",
+            ErrorCode::Internal => "internal",
+        }
+    }
+
+    fn status(self) -> StatusCode {
+        match self {
+            ErrorCode::Unauthenticated => StatusCode::UNAUTHORIZED,
+            ErrorCode::Forbidden => StatusCode::FORBIDDEN,
+            ErrorCode::NotFound => StatusCode::NOT_FOUND,
+            ErrorCode::InvalidParameter | ErrorCode::IntegrityMismatch => StatusCode::BAD_REQUEST,
+            ErrorCode::RequestTooLarge | ErrorCode::QuotaExceeded => StatusCode::PAYLOAD_TOO_LARGE,
+            ErrorCode::VersionExists | ErrorCode::PackageNameTaken => StatusCode::CONFLICT,
+            ErrorCode::CoreUnavailable => StatusCode::BAD_GATEWAY,
+            ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ApiError {
+    code: ErrorCode,
+    message: Cow<'static, str>,
+    hint: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct Body<'a> {
+    code: &'static str,
+    message: &'a str,
+    hint: Option<&'a str>,
+}
+
+impl ApiError {
+    pub(crate) fn new(code: ErrorCode, message: impl Into<Cow<'static, str>>) -> Self {
+        ApiError {
+            code,
+            message: message.into(),
+            hint: None,
+        }
+    }
+
+    pub(crate) fn with_hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
+        self
+    }
+
+    /// For an error from `crate::validate`, whose messages name the field
+    /// and the rule but never the value, so they are safe to send back.
+    pub(crate) fn invalid(err: &anyhow::Error) -> Self {
+        ApiError::new(ErrorCode::InvalidParameter, err.to_string())
+    }
+
+    pub(crate) fn not_found(what: &'static str) -> Self {
+        ApiError::new(ErrorCode::NotFound, what)
+    }
+
+    fn refused(refused: &Refused) -> Self {
+        let code = match refused {
+            Refused::BlobTooLarge { .. } => ErrorCode::RequestTooLarge,
+            Refused::QuotaExceeded { .. } => ErrorCode::QuotaExceeded,
+            Refused::VersionExists => ErrorCode::VersionExists,
+            Refused::PackageOwnedElsewhere => ErrorCode::PackageNameTaken,
+            Refused::DigestMismatch => ErrorCode::IntegrityMismatch,
+        };
+        let error = ApiError::new(code, refused.to_string());
+        match refused {
+            Refused::VersionExists => error.with_hint("publish it under a new version"),
+            Refused::QuotaExceeded { .. } => {
+                error.with_hint("delete unused packages or ask an operator for more quota")
+            }
+            _ => error,
+        }
+    }
+}
+
+/// A [`Refused`] is the client's to act on and says so; a [`CoreUnavailable`]
+/// is a 502. Anything else can quote an S3 key or core's URL, so it is
+/// logged in full and answered with a fixed sentence.
+impl From<anyhow::Error> for ApiError {
+    fn from(err: anyhow::Error) -> Self {
+        if let Some(refused) = err.downcast_ref::<Refused>() {
+            return ApiError::refused(refused);
+        }
+        if err.is::<CoreUnavailable>() {
+            tracing::error!(target: "gitquarry_artifacts::web", error = %format!("{err:#}"), "call to gitquarry-core failed");
+            return ApiError::new(ErrorCode::CoreUnavailable, "gitquarry-core request failed");
+        }
+        tracing::error!(target: "gitquarry_artifacts::web", error = %format!("{err:#}"), "package request failed");
+        ApiError::new(ErrorCode::Internal, "internal error")
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = Body {
+            code: self.code.as_str(),
+            message: &self.message,
+            hint: self.hint,
+        };
+        let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| br#"{"code":"internal"}"#.to_vec());
+        let mut response = (
+            self.code.status(),
+            [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+            bytes,
+        )
+            .into_response();
+        // RFC 9110 section 15.5.2: a 401 must carry a challenge.
+        if self.code == ErrorCode::Unauthenticated {
+            response.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static(r#"Bearer realm="gitquarry""#),
+            );
+        }
+        response
+    }
+}

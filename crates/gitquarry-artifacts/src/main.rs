@@ -2,8 +2,7 @@
 //! own storage backend + cipher against the *same* bucket `gitquarry-core`
 //! uses (different code, same passphrase/namespace — see
 //! `docs/artifacts-concept.md`'s IPC design decision), and serves its
-//! loopback API (`web::run_server`) until shutdown. Phase 1 skeleton: no
-//! npm/raw HTTP adapters yet.
+//! loopback API (`web::run_server`) until shutdown.
 
 use anyhow::{Context, Result};
 use gitquarry_artifacts::config::Config;
@@ -38,7 +37,9 @@ async fn run() -> Result<()> {
         backend,
         cipher: Arc::new(cipher),
         core: CoreClient::new(config.core_internal_url.clone(), config.internal_token.clone())?,
+        limits: config.limits(),
+        internal_token: config.internal_token,
     });
 
-    web::run_server(&config.listen, state, config.internal_token).await
+    web::run_server(&config.listen, state).await
 }
