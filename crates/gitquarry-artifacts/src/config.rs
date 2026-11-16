@@ -64,7 +64,35 @@ pub struct Config {
     pub core_connect_timeout_secs: u64,
 }
 
+/// The upload limits of a [`Config`], as
+/// [`crate::domain::package::publish_version`] and an upload route take
+/// them. Built by hand they skip [`Config::load_from`]'s range checks.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub max_blob_bytes: u64,
+}
+
+impl Limits {
+    /// The layer for a route that buffers its body through axum's `Bytes`,
+    /// `Json` or `Form` extractors, which then answer 413 once the body
+    /// passes `max_blob_bytes`, before the rest of it is read. It doesn't
+    /// reach a body consumed as a stream
+    /// ([axum: `DefaultBodyLimit`](https://docs.rs/axum/0.8.9/axum/extract/struct.DefaultBodyLimit.html));
+    /// that goes through [`crate::storage::blob::spool`]. A body that
+    /// encodes the blob (npm's base64 attachment) is larger than the blob,
+    /// and its route has to allow for that.
+    pub fn body_limit(&self) -> axum::extract::DefaultBodyLimit {
+        axum::extract::DefaultBodyLimit::max(usize::try_from(self.max_blob_bytes).unwrap_or(usize::MAX))
+    }
+}
+
 impl Config {
+    pub fn limits(&self) -> Limits {
+        Limits {
+            max_blob_bytes: self.max_blob_bytes,
+        }
+    }
+
     pub fn load_from(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).with_context(|| {
             format!(

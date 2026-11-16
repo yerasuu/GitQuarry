@@ -1,8 +1,13 @@
+use gitquarry_artifacts::config::Limits;
 use gitquarry_artifacts::domain::package::{self as domain, NewPackageFile, NewPackageVersion};
 use gitquarry_artifacts::storage::blob;
 use gitquarry_artifacts::storage::package::{self, PackageFile, PackageMeta, PackageVersionMeta};
 use s3db::{Cas, LocalBackend, LocalEngine, LocalParams};
 use std::sync::Arc;
+
+const LIMITS: Limits = Limits {
+    max_blob_bytes: 1 << 20,
+};
 
 fn test_backend_and_cipher(root: &std::path::Path) -> (Arc<dyn s3db::Backend>, Arc<s3db_crypto::Cipher>) {
     let backend: Arc<dyn s3db::Backend> = Arc::new(LocalBackend::new(&LocalParams {
@@ -221,9 +226,9 @@ async fn blob_hashes_must_be_exactly_64_lowercase_hex() {
     let (backend, cipher) = test_backend_and_cipher(dir.path());
     let source = dir.path().join("source.bin");
     tokio::fs::write(&source, b"hello world").await.unwrap();
-    let (digest, _) = blob::upload_blob(backend.as_ref(), &cipher, &source, None)
-        .await
-        .unwrap();
+    let hashed = blob::hash_source(&source, None, LIMITS.max_blob_bytes).await.unwrap();
+    blob::upload_blob(backend.as_ref(), &cipher, &hashed).await.unwrap();
+    let digest = hashed.sha256().to_string();
 
     let dest = dir.path().join("dest.bin");
     let short = &digest[..8];
@@ -267,7 +272,7 @@ async fn publish_refuses_a_bad_filename_before_uploading_any_blob() {
         uploaded_by: "alice",
     };
     assert!(
-        domain::publish_version(backend.as_ref(), &cipher, "npm", "pkg", new)
+        domain::publish_version(backend.as_ref(), &cipher, &LIMITS, "npm", "pkg", new)
             .await
             .is_err()
     );

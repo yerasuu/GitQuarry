@@ -1,8 +1,15 @@
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::http::{Request, StatusCode};
+use axum::routing::post;
+use gitquarry_artifacts::config::Limits;
+use gitquarry_artifacts::error::Refused;
 use gitquarry_artifacts::storage::blob;
 use s3db::{Backend, LocalBackend, LocalEngine, LocalParams};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::Arc;
+use tower::ServiceExt;
 
 fn test_backend_and_cipher(root: &Path) -> (Arc<dyn Backend>, s3db_crypto::Cipher) {
     let backend: Arc<dyn Backend> = Arc::new(LocalBackend::new(&LocalParams {
@@ -31,6 +38,62 @@ async fn plant_sealed(backend: &dyn Backend, cipher: &s3db_crypto::Cipher, dir: 
     backend.put_stream(key, &sealed).await.unwrap();
 }
 
+const MAX_BYTES: u64 = 1 << 20;
+
+async fn upload(
+    backend: &dyn Backend,
+    cipher: &s3db_crypto::Cipher,
+    source: &Path,
+    declared_sha256: Option<&str>,
+) -> anyhow::Result<(String, u64)> {
+    let hashed = blob::hash_source(source, declared_sha256, MAX_BYTES).await?;
+    blob::upload_blob(backend, cipher, &hashed).await?;
+    Ok((hashed.sha256().to_string(), hashed.size()))
+}
+
+fn refusal(err: &anyhow::Error) -> Option<&Refused> {
+    err.downcast_ref::<Refused>()
+}
+
+#[tokio::test]
+async fn a_file_over_the_limit_is_refused_with_413() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("big.bin");
+    tokio::fs::write(&source, b"12345").await.unwrap();
+
+    let err = blob::hash_source(&source, None, 4).await.unwrap_err();
+    assert_eq!(refusal(&err), Some(&Refused::BlobTooLarge { max_bytes: 4 }));
+    assert_eq!(refusal(&err).unwrap().status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    let exact = blob::hash_source(&source, None, 5).await.unwrap();
+    assert_eq!(exact.size(), 5);
+}
+
+#[tokio::test]
+async fn spool_stops_writing_at_the_limit() {
+    let body: &[u8] = b"0123456789";
+    let err = blob::spool(body, 4).await.unwrap_err();
+    assert_eq!(refusal(&err), Some(&Refused::BlobTooLarge { max_bytes: 4 }));
+
+    let spooled = blob::spool(body, 10).await.unwrap();
+    assert_eq!(tokio::fs::read(spooled.path()).await.unwrap(), body);
+}
+
+#[tokio::test]
+async fn a_body_over_the_route_limit_is_answered_with_413() {
+    let limits = Limits { max_blob_bytes: 4 };
+    let app = Router::new()
+        .route("/upload", post(|body: Bytes| async move { body.len().to_string() }))
+        .layer(limits.body_limit());
+    let send = |body: &'static [u8]| {
+        app.clone()
+            .oneshot(Request::post("/upload").body(Body::from(body)).unwrap())
+    };
+
+    assert_eq!(send(b"1234").await.unwrap().status(), StatusCode::OK);
+    assert_eq!(send(b"12345").await.unwrap().status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
 #[tokio::test]
 async fn upload_then_download_roundtrips_the_same_bytes() {
     let dir = tempfile::tempdir().unwrap();
@@ -39,9 +102,7 @@ async fn upload_then_download_roundtrips_the_same_bytes() {
     let source = dir.path().join("source.bin");
     tokio::fs::write(&source, b"hello world").await.unwrap();
 
-    let (digest, len) = blob::upload_blob(backend.as_ref(), &cipher, &source, None)
-        .await
-        .unwrap();
+    let (digest, len) = upload(backend.as_ref(), &cipher, &source, None).await.unwrap();
     assert_eq!(len, 11);
     assert!(blob::blob_exists(backend.as_ref(), &digest).await.unwrap());
 
@@ -60,9 +121,7 @@ async fn upload_with_the_matching_declared_sha256_is_stored() {
     tokio::fs::write(&source, b"declared").await.unwrap();
     let sha = sha256_hex(b"declared");
 
-    let (digest, _) = blob::upload_blob(backend.as_ref(), &cipher, &source, Some(&sha))
-        .await
-        .unwrap();
+    let (digest, _) = upload(backend.as_ref(), &cipher, &source, Some(&sha)).await.unwrap();
     assert_eq!(digest, sha);
     assert!(blob::blob_exists(backend.as_ref(), &sha).await.unwrap());
 }
@@ -75,16 +134,8 @@ async fn upload_with_a_wrong_declared_sha256_is_rejected_and_stores_nothing() {
     tokio::fs::write(&source, b"actual bytes").await.unwrap();
 
     let wrong = sha256_hex(b"other bytes");
-    assert!(
-        blob::upload_blob(backend.as_ref(), &cipher, &source, Some(&wrong))
-            .await
-            .is_err()
-    );
-    assert!(
-        blob::upload_blob(backend.as_ref(), &cipher, &source, Some("abc"))
-            .await
-            .is_err()
-    );
+    assert!(upload(backend.as_ref(), &cipher, &source, Some(&wrong)).await.is_err());
+    assert!(upload(backend.as_ref(), &cipher, &source, Some("abc")).await.is_err());
     assert!(backend.list_prefix("artifacts/blobs/").await.unwrap().is_empty());
 }
 
@@ -96,12 +147,8 @@ async fn uploading_identical_content_twice_stores_one_object() {
     let source = dir.path().join("source.bin");
     tokio::fs::write(&source, b"same content").await.unwrap();
 
-    let (digest1, _) = blob::upload_blob(backend.as_ref(), &cipher, &source, None)
-        .await
-        .unwrap();
-    let (digest2, _) = blob::upload_blob(backend.as_ref(), &cipher, &source, None)
-        .await
-        .unwrap();
+    let (digest1, _) = upload(backend.as_ref(), &cipher, &source, None).await.unwrap();
+    let (digest2, _) = upload(backend.as_ref(), &cipher, &source, None).await.unwrap();
     assert_eq!(digest1, digest2);
     let stored = backend.list_prefix("artifacts/blobs/").await.unwrap();
     assert_eq!(stored.len(), 1);
@@ -128,9 +175,7 @@ async fn a_longer_key_sharing_the_prefix_neither_exists_nor_dedups() {
 
     let source = dir.path().join("source.bin");
     tokio::fs::write(&source, content).await.unwrap();
-    blob::upload_blob(backend.as_ref(), &cipher, &source, None)
-        .await
-        .unwrap();
+    upload(backend.as_ref(), &cipher, &source, None).await.unwrap();
     assert!(blob::blob_exists(backend.as_ref(), &sha).await.unwrap());
 
     let dest = dir.path().join("dest.bin");
@@ -162,9 +207,7 @@ async fn download_rejects_a_blob_moved_from_another_key() {
     let (backend, cipher) = test_backend_and_cipher(dir.path());
     let source = dir.path().join("source.bin");
     tokio::fs::write(&source, b"original").await.unwrap();
-    let (digest, _) = blob::upload_blob(backend.as_ref(), &cipher, &source, None)
-        .await
-        .unwrap();
+    let (digest, _) = upload(backend.as_ref(), &cipher, &source, None).await.unwrap();
 
     let raw = dir.path().join("raw.sealed");
     backend.get_stream(&key_of(&digest), &raw).await.unwrap();
@@ -185,9 +228,7 @@ async fn download_rejects_a_corrupted_blob() {
     let (backend, cipher) = test_backend_and_cipher(dir.path());
     let source = dir.path().join("source.bin");
     tokio::fs::write(&source, b"will be corrupted").await.unwrap();
-    let (digest, _) = blob::upload_blob(backend.as_ref(), &cipher, &source, None)
-        .await
-        .unwrap();
+    let (digest, _) = upload(backend.as_ref(), &cipher, &source, None).await.unwrap();
 
     let raw = dir.path().join("raw.sealed");
     backend.get_stream(&key_of(&digest), &raw).await.unwrap();
@@ -216,9 +257,5 @@ async fn upload_refuses_to_reuse_a_stored_blob_that_does_not_verify() {
 
     let source = dir.path().join("source.bin");
     tokio::fs::write(&source, content).await.unwrap();
-    assert!(
-        blob::upload_blob(backend.as_ref(), &cipher, &source, None)
-            .await
-            .is_err()
-    );
+    assert!(upload(backend.as_ref(), &cipher, &source, None).await.is_err());
 }

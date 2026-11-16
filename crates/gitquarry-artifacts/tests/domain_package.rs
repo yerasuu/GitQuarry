@@ -1,8 +1,14 @@
+use gitquarry_artifacts::config::Limits;
 use gitquarry_artifacts::domain::package::{self, NewPackageFile, NewPackageVersion};
+use gitquarry_artifacts::error::Refused;
 use gitquarry_artifacts::storage::blob;
 use gitquarry_artifacts::storage::package as storage_package;
 use s3db::{LocalBackend, LocalEngine, LocalParams};
 use std::sync::Arc;
+
+const LIMITS: Limits = Limits {
+    max_blob_bytes: 1 << 20,
+};
 
 fn test_backend_and_cipher(root: &std::path::Path) -> (Arc<dyn s3db::Backend>, s3db_crypto::Cipher) {
     let backend: Arc<dyn s3db::Backend> = Arc::new(LocalBackend::new(&LocalParams {
@@ -23,6 +29,7 @@ async fn publish_version_stores_files_as_content_addressed_blobs() {
     let published = package::publish_version(
         backend.as_ref(),
         &cipher,
+        &LIMITS,
         "npm",
         "left-pad",
         NewPackageVersion {
@@ -68,12 +75,12 @@ async fn publish_version_rejects_republishing_the_same_version() {
             uploaded_by: "alice",
         }
     }
-    package::publish_version(backend.as_ref(), &cipher, "npm", "pkg", new(&tarball))
+    package::publish_version(backend.as_ref(), &cipher, &LIMITS, "npm", "pkg", new(&tarball))
         .await
         .unwrap();
 
     assert!(
-        package::publish_version(backend.as_ref(), &cipher, "npm", "pkg", new(&tarball))
+        package::publish_version(backend.as_ref(), &cipher, &LIMITS, "npm", "pkg", new(&tarball))
             .await
             .is_err()
     );
@@ -107,10 +114,10 @@ async fn delete_package_keeps_a_blob_another_package_still_references() {
         format_metadata: serde_json::json!({}),
         uploaded_by: "alice",
     };
-    let kept = package::publish_version(backend.as_ref(), &cipher, "npm", "kept", new(&tarball))
+    let kept = package::publish_version(backend.as_ref(), &cipher, &LIMITS, "npm", "kept", new(&tarball))
         .await
         .unwrap();
-    package::publish_version(backend.as_ref(), &cipher, "npm", "gone", new(&tarball))
+    package::publish_version(backend.as_ref(), &cipher, &LIMITS, "npm", "gone", new(&tarball))
         .await
         .unwrap();
 
@@ -147,6 +154,7 @@ async fn publishing_into_an_existing_package_keeps_its_entry() {
     package::publish_version(
         backend.as_ref(),
         &cipher,
+        &LIMITS,
         "npm",
         "pkg",
         NewPackageVersion {
@@ -167,4 +175,47 @@ async fn publishing_into_an_existing_package_keeps_its_entry() {
         .await
         .unwrap();
     assert_eq!(meta.unwrap().created_at, "1");
+}
+
+#[tokio::test]
+async fn a_file_over_max_blob_bytes_is_refused_and_nothing_is_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let small = dir.path().join("small.tgz");
+    let big = dir.path().join("big.tgz");
+    tokio::fs::write(&small, b"ok").await.unwrap();
+    tokio::fs::write(&big, b"too large").await.unwrap();
+    let limits = Limits { max_blob_bytes: 4 };
+
+    let err = package::publish_version(
+        backend.as_ref(),
+        &cipher,
+        &limits,
+        "npm",
+        "pkg",
+        NewPackageVersion {
+            version: "1.0.0",
+            files: vec![
+                NewPackageFile {
+                    filename: "small.tgz",
+                    source: &small,
+                    sha256: None,
+                },
+                NewPackageFile {
+                    filename: "big.tgz",
+                    source: &big,
+                    sha256: None,
+                },
+            ],
+            format_metadata: serde_json::json!({}),
+            uploaded_by: "alice",
+        },
+    )
+    .await
+    .unwrap_err();
+
+    let refused = err.downcast_ref::<Refused>().unwrap();
+    assert_eq!(refused, &Refused::BlobTooLarge { max_bytes: 4 });
+    assert_eq!(refused.status(), axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(backend.list_prefix("artifacts/").await.unwrap().is_empty());
 }

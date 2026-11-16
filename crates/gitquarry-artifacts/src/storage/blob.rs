@@ -12,12 +12,13 @@
 //! the cipher can seal other bytes under that key. So every path that hands
 //! out or reuses a blob re-hashes the plaintext against its key.
 
+use crate::error::Refused;
 use crate::validate::validate_sha256;
 use anyhow::{Context, Result, bail};
 use s3db::{Backend, Cipher};
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 const BLOBS_PREFIX: &str = "artifacts/blobs";
 
@@ -30,20 +31,117 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-async fn sha256_file(path: &Path) -> Result<(String, u64)> {
+const CHUNK_LEN: usize = 64 * 1024;
+
+/// Stops reading as soon as the content passes `max_bytes`, so an oversized
+/// file is refused without being read to its end.
+async fn sha256_file(path: &Path, max_bytes: u64) -> Result<(String, u64)> {
     let mut file = tokio::fs::File::open(path).await.context("opening file to hash")?;
     let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; CHUNK_LEN];
     let mut len = 0u64;
     loop {
         let n = file.read(&mut buf).await.context("reading file to hash")?;
         if n == 0 {
             break;
         }
-        hasher.update(&buf[..n]);
         len += n as u64;
+        if len > max_bytes {
+            return Err(Refused::BlobTooLarge { max_bytes }.into());
+        }
+        hasher.update(&buf[..n]);
     }
     Ok((hex(&hasher.finalize()), len))
+}
+
+/// A file whose sha256 and size [`hash_source`] computed. Only that function
+/// builds one, which is what lets [`upload_blob`] store the file under that
+/// hash without hashing it again.
+#[derive(Debug)]
+pub struct HashedSource<'a> {
+    path: &'a Path,
+    sha256: String,
+    size: u64,
+}
+
+impl HashedSource<'_> {
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+}
+
+/// Hashes `source` for [`upload_blob`], refusing it once it passes
+/// `max_bytes`: a file whose metadata already says so is not read at all,
+/// and one that grows while it is read stops at the first byte over.
+///
+/// `declared_sha256` is the client's own claim about the bytes (a raw
+/// upload's sha256, npm's `dist.shasum`/integrity once decoded to hex); when
+/// it is given and differs from the computed hash, the file is refused.
+///
+/// # Errors
+///
+/// [`Refused::BlobTooLarge`] over `max_bytes`; `declared_sha256` is
+/// malformed or does not match `source`; or reading `source` fails.
+pub async fn hash_source<'a>(
+    source: &'a Path,
+    declared_sha256: Option<&str>,
+    max_bytes: u64,
+) -> Result<HashedSource<'a>> {
+    if let Some(declared) = declared_sha256 {
+        validate_sha256(declared).context("declared sha256")?;
+    }
+    let metadata = tokio::fs::metadata(source)
+        .await
+        .context("reading upload source size")?;
+    if metadata.len() > max_bytes {
+        return Err(Refused::BlobTooLarge { max_bytes }.into());
+    }
+    let (sha256, size) = sha256_file(source, max_bytes).await?;
+    if let Some(declared) = declared_sha256
+        && declared != sha256
+    {
+        bail!("upload does not match its declared sha256 {declared}: its content hashes to {sha256}");
+    }
+    Ok(HashedSource {
+        path: source,
+        sha256,
+        size,
+    })
+}
+
+/// Copies a streamed upload body into a new tempfile, refusing it the moment
+/// it passes `max_bytes`: the chunk that would cross the limit is never
+/// written, so at most `max_bytes` bytes of it ever reach the disk. This is
+/// the limit for a body read as a stream, which axum's `DefaultBodyLimit`
+/// doesn't cover (see [`crate::config::Limits::body_limit`]). The tempfile is
+/// removed when the returned handle is dropped.
+///
+/// # Errors
+///
+/// [`Refused::BlobTooLarge`] over `max_bytes`, or reading `body` or writing
+/// the tempfile fails.
+pub async fn spool<R: AsyncRead + Unpin>(mut body: R, max_bytes: u64) -> Result<tempfile::NamedTempFile> {
+    let spooled = tempfile::NamedTempFile::new().context("creating upload tempfile")?;
+    let mut file = tokio::fs::File::from_std(spooled.reopen().context("opening upload tempfile")?);
+    let mut buf = vec![0u8; CHUNK_LEN];
+    let mut len = 0u64;
+    loop {
+        let n = body.read(&mut buf).await.context("reading upload body")?;
+        if n == 0 {
+            break;
+        }
+        len += n as u64;
+        if len > max_bytes {
+            return Err(Refused::BlobTooLarge { max_bytes }.into());
+        }
+        file.write_all(&buf[..n]).await.context("writing upload tempfile")?;
+    }
+    file.flush().await.context("writing upload tempfile")?;
+    Ok(spooled)
 }
 
 /// `list_prefix` alone would also match `<key>.part` or any longer key, so
@@ -72,7 +170,7 @@ async fn fetch_verified(
         .open_stream(key, sealed.path(), plaintext)
         .await
         .with_context(|| format!("blob {sha256_hex} failed to decrypt (corrupted, or moved from another key)"))?;
-    let (actual, _) = sha256_file(plaintext).await?;
+    let (actual, _) = sha256_file(plaintext, u64::MAX).await?;
     if actual != sha256_hex {
         bail!("blob {sha256_hex} failed its integrity check: its content hashes to {actual}");
     }
@@ -89,59 +187,40 @@ pub async fn blob_exists(backend: &dyn Backend, sha256_hex: &str) -> Result<bool
     key_exists(backend, &blob_key(sha256_hex)?).await
 }
 
-/// Streams `source`'s bytes into the content-addressed store, hashing while
-/// streaming rather than requiring the caller to have hashed it already —
-/// same discipline `git::lfs::upload_object_impl` uses. Returns the hex
-/// sha256 (the blob's own key) and its byte length.
+/// Stores a hashed file in the content-addressed store under its sha256 —
+/// same "hash, then seal, then commit" discipline
+/// `git::lfs::upload_object_impl` uses.
 ///
-/// `declared_sha256` is the client's own claim about the bytes (a raw
-/// upload's sha256, npm's `dist.shasum`/integrity once decoded to hex); when
-/// it is given and differs from the computed hash nothing is stored.
-///
-/// An object already under the computed key is reused only after it is
-/// downloaded and verified against that key, so identical content is never
-/// uploaded twice but a tampered object is never adopted either. `source`
-/// must not change while this runs: it is hashed and sealed in two reads.
+/// An object already under that key is reused only after it is downloaded
+/// and verified against the key, so identical content is never uploaded
+/// twice but a tampered object is never adopted either. The file must not
+/// change between [`hash_source`] and this call: it is hashed and sealed in
+/// two reads.
 ///
 /// # Errors
 ///
-/// `declared_sha256` is malformed or does not match `source`; an existing
-/// blob under the computed key fails to decrypt or to verify (a hard error,
-/// left for an operator: it is not overwritten); or I/O, sealing or the
-/// backend fail.
-pub async fn upload_blob(
-    backend: &dyn Backend,
-    cipher: &Cipher,
-    source: &Path,
-    declared_sha256: Option<&str>,
-) -> Result<(String, u64)> {
-    if let Some(declared) = declared_sha256 {
-        validate_sha256(declared).context("declared sha256")?;
-    }
-    let (digest, len) = sha256_file(source).await.context("hashing upload source")?;
-    if let Some(declared) = declared_sha256
-        && declared != digest
-    {
-        bail!("upload does not match its declared sha256 {declared}: its content hashes to {digest}");
-    }
-    let key = blob_key(&digest)?;
+/// An existing blob under the key fails to decrypt or to verify (a hard
+/// error, left for an operator: it is not overwritten); or I/O, sealing or
+/// the backend fail.
+pub async fn upload_blob(backend: &dyn Backend, cipher: &Cipher, source: &HashedSource<'_>) -> Result<()> {
+    let key = blob_key(&source.sha256)?;
     if key_exists(backend, &key).await? {
         let check = tempfile::NamedTempFile::new().context("creating scratch tempfile")?;
-        fetch_verified(backend, cipher, &key, &digest, check.path())
+        fetch_verified(backend, cipher, &key, &source.sha256, check.path())
             .await
             .context("refusing to reuse the stored blob")?;
-        return Ok((digest, len));
+        return Ok(());
     }
     let sealed = tempfile::NamedTempFile::new().context("creating scratch tempfile")?;
     cipher
-        .seal_stream(&key, source, sealed.path())
+        .seal_stream(&key, source.path, sealed.path())
         .await
         .context("sealing blob for upload")?;
     backend
         .put_stream(&key, sealed.path())
         .await
         .context("uploading blob")?;
-    Ok((digest, len))
+    Ok(())
 }
 
 /// Downloads and decrypts the blob keyed by `sha256_hex` to `dest`, which is

@@ -3,6 +3,7 @@
 //! are later phases' adapters on top of this (`docs/artifacts-concept.md`
 //! Phase 1).
 
+use crate::config::Limits;
 use crate::storage::blob;
 use crate::storage::package::{self, PackageFile, PackageMeta, PackageVersionMeta};
 use crate::validate::validate_filename;
@@ -43,9 +44,18 @@ fn now_stamp() -> String {
 /// uploaded content-addressed and deduplicated automatically
 /// (`blob::upload_blob`'s own existence check) — republishing identical
 /// bytes under a new version costs no extra storage.
+///
+/// Every file is hashed, and checked against `limits.max_blob_bytes`, before
+/// any of them is stored, so an oversized file leaves nothing behind.
+///
+/// # Errors
+///
+/// [`crate::error::Refused::BlobTooLarge`] for a file over
+/// `limits.max_blob_bytes`; an invalid identifier; or a storage failure.
 pub async fn publish_version(
     backend: &dyn Backend,
     cipher: &Cipher,
+    limits: &Limits,
     format: &str,
     name: &str,
     new: NewPackageVersion<'_>,
@@ -65,13 +75,17 @@ pub async fn publish_version(
     for f in &new.files {
         validate_filename(f.filename)?;
     }
-    let mut files = Vec::with_capacity(new.files.len());
+    let mut hashed = Vec::with_capacity(new.files.len());
     for f in &new.files {
-        let (sha256, size) = blob::upload_blob(backend, cipher, f.source, f.sha256).await?;
+        hashed.push(blob::hash_source(f.source, f.sha256, limits.max_blob_bytes).await?);
+    }
+    let mut files = Vec::with_capacity(new.files.len());
+    for (f, source) in new.files.iter().zip(&hashed) {
+        blob::upload_blob(backend, cipher, source).await?;
         files.push(PackageFile {
             filename: f.filename.to_string(),
-            sha256,
-            size,
+            sha256: source.sha256().to_string(),
+            size: source.size(),
         });
     }
     let stamp = now_stamp();

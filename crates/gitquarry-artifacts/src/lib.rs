@@ -14,6 +14,7 @@
 pub mod config;
 pub mod core_client;
 pub mod domain;
+pub mod error;
 pub mod state;
 pub mod storage;
 mod validate;
