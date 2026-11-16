@@ -120,6 +120,6 @@ pub async fn fetch_version(
 /// here — this domain layer itself has no permission concept, same
 /// transport-agnostic split every other `domain::*` module in this
 /// codebase already follows).
-pub async fn delete_package(backend: &dyn Backend, cipher: &Cipher, format: &str, name: &str) -> Result<()> {
-    package::delete_package(backend, cipher, format, name).await
+pub async fn delete_package(backend: &dyn Backend, format: &str, name: &str) -> Result<()> {
+    package::delete_package(backend, format, name).await
 }

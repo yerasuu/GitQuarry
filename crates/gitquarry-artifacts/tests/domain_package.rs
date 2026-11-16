@@ -1,4 +1,5 @@
 use gitquarry_artifacts::domain::package::{self, NewPackageFile, NewPackageVersion};
+use gitquarry_artifacts::storage::blob;
 use gitquarry_artifacts::storage::package as storage_package;
 use s3db::{LocalBackend, LocalEngine, LocalParams};
 use std::sync::Arc;
@@ -88,4 +89,42 @@ async fn fetch_version_returns_none_for_a_nonexistent_version() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn delete_package_keeps_a_blob_another_package_still_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let tarball = dir.path().join("shared.tgz");
+    tokio::fs::write(&tarball, b"same bytes").await.unwrap();
+    let new = |tarball| NewPackageVersion {
+        version: "1.0.0",
+        files: vec![NewPackageFile {
+            filename: "shared.tgz",
+            source: tarball,
+        }],
+        format_metadata: serde_json::json!({}),
+        uploaded_by: "alice",
+    };
+    let kept = package::publish_version(backend.as_ref(), &cipher, "npm", "kept", new(&tarball))
+        .await
+        .unwrap();
+    package::publish_version(backend.as_ref(), &cipher, "npm", "gone", new(&tarball))
+        .await
+        .unwrap();
+
+    package::delete_package(backend.as_ref(), "npm", "gone").await.unwrap();
+
+    assert!(
+        package::fetch_version(backend.as_ref(), &cipher, "npm", "gone", "1.0.0")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let sha256 = &kept.files[0].sha256;
+    let downloaded = dir.path().join("downloaded");
+    blob::download_blob(backend.as_ref(), &cipher, sha256, &downloaded)
+        .await
+        .unwrap();
+    assert_eq!(tokio::fs::read(&downloaded).await.unwrap(), b"same bytes");
 }

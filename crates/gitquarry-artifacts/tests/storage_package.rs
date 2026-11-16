@@ -259,3 +259,64 @@ async fn a_cursor_that_would_escape_the_collection_is_rejected() {
         );
     }
 }
+
+#[tokio::test]
+async fn delete_package_leaves_nothing_of_it_in_the_bucket_and_can_be_repeated() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    for name in ["left", "left-pad"] {
+        let meta = PackageMeta {
+            name: name.to_string(),
+            created_at: "123".to_string(),
+        };
+        package::put_package(backend.as_ref(), &cipher, "npm", name, &meta, None)
+            .await
+            .unwrap();
+        let mut tags = package::PackageTags::default();
+        tags.0.insert("latest".to_string(), "1.0.1".to_string());
+        package::put_tags(backend.as_ref(), &cipher, "npm", name, &tags, None)
+            .await
+            .unwrap();
+        for v in ["1.0.0", "1.0.1"] {
+            let version = PackageVersionMeta {
+                version: v.to_string(),
+                ..PackageVersionMeta::default()
+            };
+            package::put_package_version(backend.as_ref(), &cipher, "npm", name, &version, None)
+                .await
+                .unwrap();
+        }
+    }
+
+    package::delete_package(backend.as_ref(), "npm", "left").await.unwrap();
+
+    let mut remaining: Vec<_> = backend
+        .list_prefix("artifacts/pkg/")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(key, _size)| key)
+        .collect();
+    remaining.sort_unstable();
+    assert_eq!(
+        remaining,
+        [
+            "artifacts/pkg/npm/left-pad/versions/1.0.0.json",
+            "artifacts/pkg/npm/left-pad/versions/1.0.1.json",
+            "artifacts/pkg/npm/meta/left-pad.json",
+            "artifacts/pkg/npm/tags/left-pad.json",
+        ]
+    );
+    assert!(
+        package::get_package(backend.as_ref(), &cipher, "npm", "left")
+            .await
+            .unwrap()
+            .0
+            .is_none()
+    );
+
+    package::delete_package(backend.as_ref(), "npm", "left").await.unwrap();
+    package::delete_package(backend.as_ref(), "npm", "never-published")
+        .await
+        .unwrap();
+}

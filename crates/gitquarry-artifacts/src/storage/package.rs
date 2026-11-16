@@ -15,8 +15,8 @@
 //! rather than `#[derive(Entity)]`, whose collection name must be a literal.
 
 use crate::validate::{validate_filename, validate_format, validate_package_name, validate_sha256, validate_version};
-use anyhow::Result;
-use s3db::{Backend, Cas, Cipher, Collection};
+use anyhow::{Result, bail};
+use s3db::{Backend, Cas, Cipher, Collection, delete_prefix};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -244,16 +244,43 @@ pub async fn put_tags(
         .await
 }
 
-/// Deletes only this package's own metadata subtree (its `meta`/`tags`
-/// entries and every version under it) — blobs are namespace-shared and
-/// never garbage-collected here, same tradeoff LFS already has (see
-/// `docs/artifacts-concept.md`'s own "explicitly still out of scope" list).
-pub async fn delete_package(backend: &dyn Backend, cipher: &Cipher, format: &str, name: &str) -> Result<()> {
-    let versions_collection = package_versions_collection(format, name)?;
-    package_meta_collection(format)?.delete(backend, cipher, name).await?;
-    package_tags_collection(format)?.delete(backend, cipher, name).await?;
-    for version in versions_collection.list_names(backend).await? {
-        versions_collection.delete(backend, cipher, &version).await?;
+/// Removes this package's metadata for good: every object under its
+/// versions collection, then its tags, then its `meta` entry. Not
+/// `Collection::delete`, which keeps a re-encrypted copy under `.history/`
+/// and a tombstone under `.deleted/` with nothing that ever sweeps them, so
+/// a deleted package would stay readable in the bucket forever.
+///
+/// `meta` goes last so a delete that stops part-way leaves the package
+/// listed by [`list_packages`] and a retry finishes it; already-missing
+/// objects count as removed, so calling this again is harmless.
+///
+/// Blobs are left alone: they are content-addressed and shared by every
+/// version (of any package) that uploaded the same bytes, and nothing
+/// counts those references yet, so removing one here could break another
+/// package. Reclaiming unreferenced blobs is a garbage collector's job.
+///
+/// # Errors
+///
+/// An invalid `format` or `name`, or a backend that didn't confirm every
+/// removal; nothing after the failing step has been touched.
+pub async fn delete_package(backend: &dyn Backend, format: &str, name: &str) -> Result<()> {
+    let versions_prefix = format!("{}/", package_versions_collection(format, name)?.prefix);
+    let sweep = delete_prefix(backend, &versions_prefix).await?;
+    if !sweep.is_complete() {
+        bail!(
+            "deleting the versions of {name}: {} objects remain, retry the delete",
+            sweep.remaining
+        );
+    }
+    purge(backend, &package_tags_collection(format)?, name).await?;
+    purge(backend, &package_meta_collection(format)?, name).await
+}
+
+async fn purge(backend: &dyn Backend, collection: &Collection, name: &str) -> Result<()> {
+    let key = collection.key(name)?;
+    let outcome = backend.delete(&key).await?;
+    if outcome.confirmed != outcome.attempted {
+        bail!("deleting {key}: the backend didn't confirm it, retry the delete");
     }
     Ok(())
 }
