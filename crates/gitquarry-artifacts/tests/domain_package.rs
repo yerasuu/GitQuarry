@@ -102,6 +102,7 @@ async fn delete_package_keeps_a_blob_another_package_still_references() {
         files: vec![NewPackageFile {
             filename: "shared.tgz",
             source: tarball,
+            sha256: None,
         }],
         format_metadata: serde_json::json!({}),
         uploaded_by: "alice",
@@ -153,6 +154,7 @@ async fn publishing_into_an_existing_package_keeps_its_entry() {
             files: vec![NewPackageFile {
                 filename: "pkg.tgz",
                 source: &tarball,
+                sha256: None,
             }],
             format_metadata: serde_json::json!({}),
             uploaded_by: "alice",
