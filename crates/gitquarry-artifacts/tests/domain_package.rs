@@ -620,3 +620,45 @@ async fn a_package_stored_before_versions_were_counted_is_counted_by_listing() {
         .unwrap();
     assert_eq!(version_count(backend.as_ref(), &cipher).await, Some(3));
 }
+
+/// A herd far larger than the cap, all on one package and one owner: every
+/// publish writes the owner's usage counter at least once, so most of them
+/// lose its compare-and-swap many times over. Each loser still gets a clean
+/// refusal, never a storage error, and the cap and quota hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_herd_of_publishes_gets_clean_refusals_under_contention() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let cipher = Arc::new(cipher);
+    const RACERS: usize = 48;
+
+    let mut tasks = Vec::with_capacity(RACERS);
+    for racer in 0..RACERS {
+        let version = format!("1.0.{racer}");
+        let source = write_source(dir.path(), &format!("{racer:04}")).await;
+        let (backend, cipher) = (Arc::clone(&backend), Arc::clone(&cipher));
+        tasks.push(tokio::spawn(async move {
+            publish_capped(backend.as_ref(), &cipher, &capped(3), &source, &version).await
+        }));
+    }
+    let mut published = 0;
+    for task in tasks {
+        match task.await.unwrap() {
+            Ok(_) => published += 1,
+            Err(err) => assert_eq!(
+                err.downcast_ref::<Refused>(),
+                Some(&Refused::TooManyVersions { max_versions: 3 }),
+                "{err:#}"
+            ),
+        }
+    }
+
+    assert_eq!(published, 3);
+    assert_eq!(version_count(backend.as_ref(), &cipher).await, Some(3));
+    let stored = backend.list_prefix("artifacts/pkg/npm/pkg/versions/").await.unwrap();
+    let records: u64 = stored.iter().map(|(_key, size)| size).sum();
+    assert_eq!(
+        quota::used_bytes(backend.as_ref(), &cipher, &OWNER).await.unwrap(),
+        3 * 4 + records
+    );
+}

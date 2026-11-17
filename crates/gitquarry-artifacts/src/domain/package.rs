@@ -221,13 +221,22 @@ pub async fn publish_version(
         Err(_) if slot => package::release_version(backend, cipher, format, name, new.owner).await,
         _ => Ok(()),
     };
-    match (written, quota_released.and(slot_released)) {
-        (Ok(()), Ok(())) => Ok(version_meta),
-        (Err(err), Ok(())) | (Ok(()), Err(err)) => Err(err),
-        (Err(err), Err(release_err)) => Err(err.context(format!(
-            "giving back the {unused} quota bytes or the version slot it reserved also failed: {release_err:#}"
-        ))),
+    // Giving back is bookkeeping that may only err high, like a publish that
+    // dies before it: a failure here leaves usage or the version count above
+    // the truth, so it is logged and the publish answers with its own
+    // outcome. Failing a written version, or turning a clean refusal into a
+    // storage error, would tell the client something false.
+    if let Err(release_err) = quota_released.and(slot_released) {
+        tracing::warn!(
+            target: "gitquarry_artifacts::domain",
+            format,
+            name,
+            unused_bytes = unused,
+            error = %format!("{release_err:#}"),
+            "couldn't give back what a publish reserved; usage stays counted"
+        );
     }
+    written.map(|()| version_meta)
 }
 
 /// Uploads each distinct blob and charges the ones marked owed, adding to

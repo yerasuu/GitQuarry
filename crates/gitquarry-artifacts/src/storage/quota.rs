@@ -34,6 +34,7 @@
 //! the blob's size back.
 
 use crate::error::Refused;
+use crate::storage::cas;
 use crate::validate::{validate_owner_uid, validate_sha256};
 use anyhow::Result;
 use gitquarry_wire::artifacts::NamespaceOwner;
@@ -110,26 +111,25 @@ pub(crate) async fn reserve(
     if bytes == 0 {
         return Ok(());
     }
-    USAGE
-        .update(backend, cipher, &owner_name(owner)?, |usage: &mut Usage| {
-            match usage
-                .used_bytes
-                .checked_add(bytes)
-                .filter(|after| *after <= quota_bytes)
-            {
-                Some(after) => usage.used_bytes = after,
-                None => {
-                    return Err(Refused::QuotaExceeded {
-                        used_bytes: usage.used_bytes,
-                        needed_bytes: bytes,
-                        quota_bytes,
-                    }
-                    .into());
+    cas::update(&USAGE, backend, cipher, &owner_name(owner)?, |usage: &mut Usage| {
+        match usage
+            .used_bytes
+            .checked_add(bytes)
+            .filter(|after| *after <= quota_bytes)
+        {
+            Some(after) => usage.used_bytes = after,
+            None => {
+                return Err(Refused::QuotaExceeded {
+                    used_bytes: usage.used_bytes,
+                    needed_bytes: bytes,
+                    quota_bytes,
                 }
+                .into());
             }
-            Ok(Update::Write)
-        })
-        .await?;
+        }
+        Ok(Update::Write)
+    })
+    .await?;
     Ok(())
 }
 
@@ -138,12 +138,11 @@ pub(crate) async fn release(backend: &dyn Backend, cipher: &Cipher, owner: &Name
     if bytes == 0 {
         return Ok(());
     }
-    USAGE
-        .update(backend, cipher, &owner_name(owner)?, |usage: &mut Usage| {
-            usage.used_bytes = usage.used_bytes.saturating_sub(bytes);
-            Ok(Update::Write)
-        })
-        .await?;
+    cas::update(&USAGE, backend, cipher, &owner_name(owner)?, |usage: &mut Usage| {
+        usage.used_bytes = usage.used_bytes.saturating_sub(bytes);
+        Ok(Update::Write)
+    })
+    .await?;
     Ok(())
 }
 

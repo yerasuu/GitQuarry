@@ -5,6 +5,7 @@
 
 use crate::core_client::CoreUnavailable;
 use crate::error::Refused;
+use crate::storage::cas::Contended;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -29,6 +30,9 @@ pub(crate) enum ErrorCode {
     PackageNameTaken,
     /// Core couldn't be asked for the permission decision.
     CoreUnavailable,
+    /// Too many concurrent writes to one owner's or package's record; the
+    /// same request can simply be sent again.
+    Busy,
     Internal,
 }
 
@@ -46,6 +50,7 @@ impl ErrorCode {
             ErrorCode::TooManyVersions => "too_many_versions",
             ErrorCode::PackageNameTaken => "package_name_taken",
             ErrorCode::CoreUnavailable => "core_unavailable",
+            ErrorCode::Busy => "busy",
             ErrorCode::Internal => "internal",
         }
     }
@@ -59,6 +64,7 @@ impl ErrorCode {
             ErrorCode::RequestTooLarge | ErrorCode::QuotaExceeded => StatusCode::PAYLOAD_TOO_LARGE,
             ErrorCode::VersionExists | ErrorCode::TooManyVersions | ErrorCode::PackageNameTaken => StatusCode::CONFLICT,
             ErrorCode::CoreUnavailable => StatusCode::BAD_GATEWAY,
+            ErrorCode::Busy => StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -127,12 +133,16 @@ impl ApiError {
 }
 
 /// A [`Refused`] is the client's to act on and says so; a [`CoreUnavailable`]
-/// is a 502. Anything else can quote an S3 key or core's URL, so it is
+/// is a 502 and a [`Contended`] a 503 to retry. Anything else can quote an S3 key or core's URL, so it is
 /// logged in full and answered with a fixed sentence.
 impl From<anyhow::Error> for ApiError {
     fn from(err: anyhow::Error) -> Self {
         if let Some(refused) = err.downcast_ref::<Refused>() {
             return ApiError::refused(refused);
+        }
+        if err.is::<Contended>() {
+            tracing::warn!(target: "gitquarry_artifacts::web", error = %format!("{err:#}"), "package request lost to concurrent writes");
+            return ApiError::new(ErrorCode::Busy, Contended.to_string()).with_hint("retry the request");
         }
         if err.is::<CoreUnavailable>() {
             tracing::error!(target: "gitquarry_artifacts::web", error = %format!("{err:#}"), "call to gitquarry-core failed");

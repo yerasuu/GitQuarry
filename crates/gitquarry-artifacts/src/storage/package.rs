@@ -15,6 +15,7 @@
 //! rather than `#[derive(Entity)]`, whose collection name must be a literal.
 
 use crate::error::Refused;
+use crate::storage::cas;
 use crate::validate::{validate_filename, validate_format, validate_package_name, validate_sha256, validate_version};
 use anyhow::{Result, bail};
 use gitquarry_wire::artifacts::NamespaceOwner;
@@ -143,8 +144,12 @@ pub(crate) async fn reserve_version(
     uncounted: u64,
 ) -> Result<PackageMeta> {
     validate_package_name(format, name)?;
-    package_meta_collection(format)?
-        .update(backend, cipher, name, |stored: &mut PackageMeta| {
+    cas::update(
+        &package_meta_collection(format)?,
+        backend,
+        cipher,
+        name,
+        |stored: &mut PackageMeta| {
             // A missing entry reads back as `PackageMeta::default()`, and a
             // stored one always carries its name.
             if stored.name.is_empty() {
@@ -159,8 +164,9 @@ pub(crate) async fn reserve_version(
             }
             stored.version_count = Some(taken + 1);
             Ok(Update::Write)
-        })
-        .await
+        },
+    )
+    .await
 }
 
 /// Gives back the slot [`reserve_version`] took for a version that wasn't
@@ -174,17 +180,20 @@ pub(crate) async fn release_version(
     owner: &NamespaceOwner,
 ) -> Result<()> {
     validate_package_name(format, name)?;
-    package_meta_collection(format)?
-        .update(backend, cipher, name, |stored: &mut PackageMeta| {
-            match stored.version_count {
-                Some(taken) if !stored.name.is_empty() && stored.owner.as_ref() == Some(owner) => {
-                    stored.version_count = Some(taken.saturating_sub(1));
-                    Ok(Update::Write)
-                }
-                _ => Ok(Update::Keep),
+    cas::update(
+        &package_meta_collection(format)?,
+        backend,
+        cipher,
+        name,
+        |stored: &mut PackageMeta| match stored.version_count {
+            Some(taken) if !stored.name.is_empty() && stored.owner.as_ref() == Some(owner) => {
+                stored.version_count = Some(taken.saturating_sub(1));
+                Ok(Update::Write)
             }
-        })
-        .await?;
+            _ => Ok(Update::Keep),
+        },
+    )
+    .await?;
     Ok(())
 }
 
