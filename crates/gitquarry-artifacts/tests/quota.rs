@@ -26,6 +26,7 @@ fn limits(quota_bytes: u64) -> Limits {
         max_blob_bytes: 1 << 20,
         quota_bytes,
         max_versions_per_package: 1000,
+        max_packument_bytes: 64 << 20,
     }
 }
 

@@ -43,6 +43,8 @@ fn load_from_rejects_a_limit_out_of_range() {
         "quota_bytes = 0",
         "max_versions_per_package = 0",
         "max_versions_per_package = 10001",
+        "max_packument_bytes = 1048575",
+        "max_packument_bytes = 4294967297",
         "core_timeout_secs = 0",
         "core_timeout_secs = 3600",
         "core_connect_timeout_secs = 0",
@@ -59,6 +61,7 @@ fn load_from_applies_limit_defaults_and_overrides() {
     assert_eq!(config.quota_bytes, 10 << 30);
     assert_eq!(config.max_versions_per_package, 1000);
     assert_eq!(config.limits().max_versions_per_package, 1000);
+    assert_eq!(config.limits().max_packument_bytes, 64 << 20);
     assert_eq!(config.core_timeout_secs, 10);
     assert_eq!(config.core_connect_timeout_secs, 3);
     let config = load(&format!("{VALID}\nmax_blob_bytes = 1048576\n")).unwrap();

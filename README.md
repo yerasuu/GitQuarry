@@ -137,9 +137,9 @@ The optional `gitquarry-artifacts` binary (package registry and CI artifacts)
 reads its own `gitquarry-artifacts.toml`, found as `GITQUARRY_ARTIFACTS_CONFIG`
 > cwd > git root > user config dir. It needs `passphrase` (the bucket's own),
 a loopback `listen`, `core_internal_url` and a non-empty `internal_token`;
-`max_blob_bytes`, `quota_bytes`, `max_versions_per_package` and the core
-timeouts are optional and checked against a range at startup. See
-`gitquarry-artifacts.toml.example`.
+`max_blob_bytes`, `quota_bytes`, `max_versions_per_package`,
+`max_packument_bytes` and the core timeouts are optional and checked against a
+range at startup. See `gitquarry-artifacts.toml.example`.
 
 `quota_bytes` counts each owner's unique blobs and every version record (its
 manifest and file list, as stored), so a new version of an already-stored
@@ -150,6 +150,14 @@ anything is stored or charged.
 A package holding `max_versions_per_package` versions refuses the next with
 409 `too_many_versions`; versions can't be deleted one by one, so only deleting
 the package or raising the limit makes room.
+
+The packument (`GET .../npm/<name>`) is sent a version at a time, after a
+first pass that checks its size against `max_packument_bytes` (default 64 MiB)
+and that every version decrypts. A larger one is refused with 413
+`packument_too_large`; a version that can't be read is a 500 before anything is
+sent. A body that fails once it is streaming (a record that stops decrypting,
+or a publish in between that takes it past the cap) cuts the connection rather
+than end in a shorter document that still parses.
 
 To run it alongside, add an `[artifacts]` section to `gitquarry.toml`:
 

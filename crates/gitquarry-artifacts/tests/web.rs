@@ -21,6 +21,7 @@ const LIMITS: Limits = Limits {
     max_blob_bytes: MAX_BLOB_BYTES,
     quota_bytes: 1 << 20,
     max_versions_per_package: 1000,
+    max_packument_bytes: 64 << 20,
 };
 
 fn alice_ns() -> String {
@@ -355,6 +356,7 @@ async fn a_publish_past_the_quota_is_413() {
         // fits; a second doesn't.
         quota_bytes: 400,
         max_versions_per_package: 1000,
+        max_packument_bytes: 64 << 20,
     };
     let env = env_with(limits, fake_core().await).await;
     assert_eq!(
@@ -837,13 +839,22 @@ mod npm {
 
         let response = env.app.clone().oneshot(packument_request(None)).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+        corrupt_version(&env, "1.0.2").await;
+
+        let chunks = chunks(response).await;
+
+        assert!(chunks.last().unwrap().is_err());
+        assert!(serde_json::from_slice::<Value>(&joined(&chunks)).is_err());
+    }
+
+    async fn corrupt_version(env: &Env, version: &str) {
         let keys = env
             .state
             .backend
             .list_prefix("artifacts/pkg/npm/left-pad/versions/")
             .await
             .unwrap();
-        let (key, _) = keys.iter().find(|(key, _)| key.contains("1.0.2")).unwrap();
+        let (key, _) = keys.iter().find(|(key, _)| key.contains(version)).unwrap();
         let (_, etag) = env.state.backend.get(key).await.unwrap();
         let written = env
             .state
@@ -852,10 +863,40 @@ mod npm {
             .await
             .unwrap();
         assert!(matches!(written, s3db::Cas::Ok));
+    }
 
+    #[tokio::test]
+    async fn a_packument_over_max_packument_bytes_is_413_and_one_that_grows_past_it_is_cut_off() {
+        let limits = Limits {
+            max_packument_bytes: 8192,
+            ..LIMITS
+        };
+        let env = env_with(limits, fake_core().await).await;
+        publish_all(&env, &[rich_body("1.0.0", 3000), rich_body("1.0.1", 3000)]).await;
+        assert_eq!(send(&env, packument_request(None)).await.status, StatusCode::OK);
+
+        let response = env.app.clone().oneshot(packument_request(None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        publish_all(&env, &[rich_body("1.0.2", 3000)]).await;
         let chunks = chunks(response).await;
-
         assert!(chunks.last().unwrap().is_err());
         assert!(serde_json::from_slice::<Value>(&joined(&chunks)).is_err());
+
+        let refused = send(&env, packument_request(None)).await;
+        assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(refused.code(), "packument_too_large");
+        assert_eq!(refused.headers[header::CONTENT_TYPE], "application/json");
+    }
+
+    #[tokio::test]
+    async fn a_version_that_does_not_decrypt_is_500_before_any_of_the_packument_is_sent() {
+        let env = env().await;
+        publish_all(&env, &[rich_body("1.0.0", 16), rich_body("1.0.1", 16)]).await;
+        corrupt_version(&env, "1.0.1").await;
+
+        let answer = send(&env, packument_request(None)).await;
+
+        assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(answer.code(), "internal");
     }
 }

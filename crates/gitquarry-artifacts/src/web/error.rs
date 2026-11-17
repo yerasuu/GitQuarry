@@ -23,6 +23,8 @@ pub(crate) enum ErrorCode {
     IntegrityMismatch,
     RequestTooLarge,
     QuotaExceeded,
+    /// The packument is over `max_packument_bytes`.
+    PackumentTooLarge,
     VersionExists,
     /// The package has `max_versions_per_package` versions already.
     TooManyVersions,
@@ -46,6 +48,7 @@ impl ErrorCode {
             ErrorCode::IntegrityMismatch => "integrity_mismatch",
             ErrorCode::RequestTooLarge => "request_too_large",
             ErrorCode::QuotaExceeded => "quota_exceeded",
+            ErrorCode::PackumentTooLarge => "packument_too_large",
             ErrorCode::VersionExists => "version_exists",
             ErrorCode::TooManyVersions => "too_many_versions",
             ErrorCode::PackageNameTaken => "package_name_taken",
@@ -61,7 +64,9 @@ impl ErrorCode {
             ErrorCode::Forbidden => StatusCode::FORBIDDEN,
             ErrorCode::NotFound => StatusCode::NOT_FOUND,
             ErrorCode::InvalidParameter | ErrorCode::IntegrityMismatch => StatusCode::BAD_REQUEST,
-            ErrorCode::RequestTooLarge | ErrorCode::QuotaExceeded => StatusCode::PAYLOAD_TOO_LARGE,
+            ErrorCode::RequestTooLarge | ErrorCode::QuotaExceeded | ErrorCode::PackumentTooLarge => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
             ErrorCode::VersionExists | ErrorCode::TooManyVersions | ErrorCode::PackageNameTaken => StatusCode::CONFLICT,
             ErrorCode::CoreUnavailable => StatusCode::BAD_GATEWAY,
             ErrorCode::Busy => StatusCode::SERVICE_UNAVAILABLE,
@@ -112,6 +117,7 @@ impl ApiError {
         let code = match refused {
             Refused::BlobTooLarge { .. } | Refused::ManifestTooLarge { .. } => ErrorCode::RequestTooLarge,
             Refused::QuotaExceeded { .. } => ErrorCode::QuotaExceeded,
+            Refused::PackumentTooLarge { .. } => ErrorCode::PackumentTooLarge,
             Refused::VersionExists => ErrorCode::VersionExists,
             Refused::TooManyVersions { .. } => ErrorCode::TooManyVersions,
             Refused::PackageOwnedElsewhere => ErrorCode::PackageNameTaken,
@@ -127,6 +133,9 @@ impl ApiError {
             Refused::QuotaExceeded { .. } => {
                 error.with_hint("delete unused packages or ask an operator for more quota")
             }
+            Refused::PackumentTooLarge { .. } => error.with_hint(
+                "install with npm, which asks for the abbreviated metadata, or ask an operator to raise max_packument_bytes",
+            ),
             _ => error,
         }
     }

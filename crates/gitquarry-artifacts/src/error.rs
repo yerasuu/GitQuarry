@@ -26,6 +26,10 @@ pub enum Refused {
     /// The package name is already taken by another namespace (or by an
     /// entry that records no owner): names are unique per format.
     PackageOwnedElsewhere,
+    /// The package's packument would be larger than `max_bytes`
+    /// (`max_packument_bytes`). Only the full document carries every
+    /// manifest whole, so the abbreviated one npm installs from may still fit.
+    PackumentTooLarge { max_bytes: u64 },
     /// A file's content does not hash to the digest its client declared.
     DigestMismatch,
     /// Storing the publish's new bytes would take the owner past
@@ -39,6 +43,11 @@ pub enum Refused {
 }
 
 impl Refused {
+    /// 413 for an oversized packument as well, though it is the response that
+    /// is too large: the request is valid and the server sound, so not a
+    /// 5xx, which npm's fetch layer also retries, paying for the document
+    /// again each time.
+    ///
     /// 413 for the quota too, not core's 403 for an LFS upload over quota:
     /// the request is refused for its size against what the owner has left,
     /// and a 403 would read as a permission denial. The version cap is a 409
@@ -46,9 +55,10 @@ impl Refused {
     /// point, it conflicts with the package's state, as a taken version does.
     pub fn status(&self) -> StatusCode {
         match self {
-            Refused::BlobTooLarge { .. } | Refused::ManifestTooLarge { .. } | Refused::QuotaExceeded { .. } => {
-                StatusCode::PAYLOAD_TOO_LARGE
-            }
+            Refused::BlobTooLarge { .. }
+            | Refused::ManifestTooLarge { .. }
+            | Refused::QuotaExceeded { .. }
+            | Refused::PackumentTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             Refused::VersionExists | Refused::TooManyVersions { .. } | Refused::PackageOwnedElsewhere => {
                 StatusCode::CONFLICT
             }
@@ -70,6 +80,9 @@ impl fmt::Display for Refused {
                 write!(f, "this package already has the limit of {max_versions} versions")
             }
             Refused::PackageOwnedElsewhere => f.write_str("this package name is already taken by another namespace"),
+            Refused::PackumentTooLarge { max_bytes } => {
+                write!(f, "this package's metadata is larger than the {max_bytes}-byte limit")
+            }
             Refused::DigestMismatch => f.write_str("the uploaded content does not match its declared digest"),
             Refused::QuotaExceeded {
                 used_bytes,

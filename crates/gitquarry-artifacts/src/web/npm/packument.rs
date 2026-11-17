@@ -5,10 +5,20 @@
 //! response a version at a time: a request holds one version record and its
 //! JSON, never the document or a page of records.
 //!
+//! Its size is capped by `max_packument_bytes`. A refusal has to come before
+//! the status line, and the size is only known once every version has been
+//! read, so the document is produced twice: once counted and dropped, then
+//! sent. That doubles the reads of a packument that fits, in exchange for
+//! memory that doesn't grow with it, a 413 rather than a cut-off body for
+//! one that doesn't, and every record proven to decrypt before anything is
+//! sent. The first pass stops at the cap, so a refused request costs at
+//! most `max_packument_bytes` of output.
+//!
 //! The document's shape follows
 //! [npm/registry: package metadata](https://github.com/npm/registry/blob/main/docs/responses/package-metadata.md).
 
 use super::{DEFAULT_REGISTRY_URL, FORMAT};
+use crate::error::Refused;
 use crate::state::ArtifactsState;
 use crate::storage::package::{self, PackageFile, PackageTags};
 use crate::validate::validate_package_name;
@@ -88,6 +98,7 @@ struct Cursor {
     page: std::vec::IntoIter<String>,
     listing: Listing,
     wrote_version: bool,
+    written_bytes: u64,
 }
 
 impl Cursor {
@@ -98,7 +109,26 @@ impl Cursor {
             page: Vec::new().into_iter(),
             listing: Listing::Next(None),
             wrote_version: false,
+            written_bytes: 0,
         }
+    }
+
+    /// [`Self::next_piece`], held to `max_packument_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::PackumentTooLarge`] as soon as the document passes the
+    /// cap; any error of [`Self::next_piece`].
+    async fn next_chunk(&mut self) -> Result<Option<Bytes>> {
+        let chunk = self.next_piece().await?;
+        if let Some(chunk) = &chunk {
+            self.written_bytes = self.written_bytes.saturating_add(chunk.len() as u64);
+            let max_bytes = self.doc.state.limits.max_packument_bytes;
+            if self.written_bytes > max_bytes {
+                return Err(Refused::PackumentTooLarge { max_bytes }.into());
+            }
+        }
+        Ok(chunk)
     }
 
     /// The next piece of the document, `None` once all of it is out.
@@ -108,7 +138,7 @@ impl Cursor {
     /// A failed listing, or a version record that can't be read or doesn't
     /// decrypt: never skipped, since a packument missing a version reads
     /// as a valid one.
-    async fn next_chunk(&mut self) -> Result<Option<Bytes>> {
+    async fn next_piece(&mut self) -> Result<Option<Bytes>> {
         if let Some(head) = self.head.take() {
             return Ok(Some(head));
         }
@@ -166,8 +196,19 @@ impl Cursor {
     }
 }
 
+/// Produces the whole document and drops it, so that a packument over the
+/// cap, or with a record that doesn't decrypt, is refused before anything
+/// is sent.
+async fn check(doc: &Arc<Packument>) -> Result<()> {
+    let mut cursor = Cursor::new(Arc::clone(doc));
+    while cursor.next_chunk().await?.is_some() {}
+    Ok(())
+}
+
 /// The document as a response body, produced as it is sent.
 ///
+/// It is produced anew, so it can differ from the one [`check`] passed: a
+/// version published in between is listed, and may take it past the cap.
 /// A failure once the status line is out can't become an error response, so
 /// the stream ends with the error instead: hyper then drops the connection
 /// without the final chunk, the client sees a truncated transfer rather than
@@ -187,7 +228,8 @@ fn body(doc: Arc<Packument>) -> Body {
 }
 
 /// `GET /_packages/npm/{name}`: the full packument, with each version's
-/// `dist.tarball` built from [`NPM_REGISTRY_URL_HEADER`].
+/// `dist.tarball` built from [`NPM_REGISTRY_URL_HEADER`]. 413
+/// `packument_too_large` past `max_packument_bytes`.
 pub(crate) async fn handler_packument(
     State(state): State<Arc<ArtifactsState>>,
     Path(name): Path<String>,
@@ -203,6 +245,7 @@ pub(crate) async fn handler_packument(
         .map_or(DEFAULT_REGISTRY_URL, |url| url.trim_end_matches('/'));
     let (tags, _) = package::get_tags(state.backend.as_ref(), &state.cipher, FORMAT, &name).await?;
     let doc = Arc::new(Packument::new(state, name, registry, &tags)?);
+    check(&doc).await?;
     let content_type = [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))];
     Ok((content_type, body(doc)).into_response())
 }

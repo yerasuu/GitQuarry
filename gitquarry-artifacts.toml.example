@@ -30,5 +30,6 @@ internal_token = "local-test-internal-token-not-secret"
 # max_blob_bytes = 268435456         # largest single blob (1 MiB to 4 GiB)
 # quota_bytes = 10737418240          # per owner: unique blobs plus every version record (1 MiB to 1 PiB)
 # max_versions_per_package = 1000    # versions one package may hold (1 to 10000)
+# max_packument_bytes = 67108864     # one npm packument response (1 MiB to 4 GiB)
 # core_timeout_secs = 10             # per call to core (1 to 300)
 # core_connect_timeout_secs = 3      # connecting to core (1 to 60)
