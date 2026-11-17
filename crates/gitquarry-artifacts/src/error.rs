@@ -18,6 +18,11 @@ pub enum Refused {
     /// The version is already published; versions are immutable, so a
     /// retry gets the same answer.
     VersionExists,
+    /// The package already has `max_versions` versions
+    /// (`max_versions_per_package`), counting publishes still running.
+    /// Versions can't be deleted one by one, so only deleting the package or
+    /// a higher limit lets another in.
+    TooManyVersions { max_versions: u64 },
     /// The package name is already taken by another namespace (or by an
     /// entry that records no owner): names are unique per format.
     PackageOwnedElsewhere,
@@ -36,13 +41,17 @@ pub enum Refused {
 impl Refused {
     /// 413 for the quota too, not core's 403 for an LFS upload over quota:
     /// the request is refused for its size against what the owner has left,
-    /// and a 403 would read as a permission denial.
+    /// and a 403 would read as a permission denial. The version cap is a 409
+    /// instead: the request is fine in itself and its size is beside the
+    /// point, it conflicts with the package's state, as a taken version does.
     pub fn status(&self) -> StatusCode {
         match self {
             Refused::BlobTooLarge { .. } | Refused::ManifestTooLarge { .. } | Refused::QuotaExceeded { .. } => {
                 StatusCode::PAYLOAD_TOO_LARGE
             }
-            Refused::VersionExists | Refused::PackageOwnedElsewhere => StatusCode::CONFLICT,
+            Refused::VersionExists | Refused::TooManyVersions { .. } | Refused::PackageOwnedElsewhere => {
+                StatusCode::CONFLICT
+            }
             Refused::DigestMismatch => StatusCode::BAD_REQUEST,
         }
     }
@@ -57,6 +66,9 @@ impl fmt::Display for Refused {
                 "the version manifest takes {size_bytes} bytes stored, over the {max_bytes}-byte limit"
             ),
             Refused::VersionExists => f.write_str("this version is already published, and versions are immutable"),
+            Refused::TooManyVersions { max_versions } => {
+                write!(f, "this package already has the limit of {max_versions} versions")
+            }
             Refused::PackageOwnedElsewhere => f.write_str("this package name is already taken by another namespace"),
             Refused::DigestMismatch => f.write_str("the uploaded content does not match its declared digest"),
             Refused::QuotaExceeded {

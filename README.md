@@ -137,8 +137,13 @@ The optional `gitquarry-artifacts` binary (package registry and CI artifacts)
 reads its own `gitquarry-artifacts.toml`, found as `GITQUARRY_ARTIFACTS_CONFIG`
 > cwd > git root > user config dir. It needs `passphrase` (the bucket's own),
 a loopback `listen`, `core_internal_url` and a non-empty `internal_token`;
-`max_blob_bytes`, `quota_bytes` and the core timeouts are optional and checked
-against a range at startup. See `gitquarry-artifacts.toml.example`.
+`max_blob_bytes`, `quota_bytes`, `max_versions_per_package` and the core
+timeouts are optional and checked against a range at startup. See
+`gitquarry-artifacts.toml.example`.
+
+A package holding `max_versions_per_package` versions refuses the next with
+409 `too_many_versions`; versions can't be deleted one by one, so only deleting
+the package or raising the limit makes room.
 
 To run it alongside, add an `[artifacts]` section to `gitquarry.toml`:
 

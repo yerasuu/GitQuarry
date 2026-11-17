@@ -20,6 +20,7 @@ const MAX_BLOB_BYTES: u64 = 64;
 const LIMITS: Limits = Limits {
     max_blob_bytes: MAX_BLOB_BYTES,
     quota_bytes: 1 << 20,
+    max_versions_per_package: 1000,
 };
 
 fn alice_ns() -> String {
@@ -353,6 +354,7 @@ async fn a_publish_past_the_quota_is_413() {
         // One raw version, its 8 bytes and a record of a little over 200,
         // fits; a second doesn't.
         quota_bytes: 400,
+        max_versions_per_package: 1000,
     };
     let env = env_with(limits, fake_core().await).await;
     assert_eq!(
@@ -626,6 +628,27 @@ mod npm {
         assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(answer.code(), "request_too_large");
         assert!(env.state.backend.list_prefix("artifacts/").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_version_past_the_cap_is_409_too_many_versions() {
+        let limits = Limits {
+            max_versions_per_package: 1,
+            ..LIMITS
+        };
+        let env = env_with(limits, fake_core().await).await;
+        let uri = "/_packages/npm/left-pad";
+        let first = publish_body("left-pad", "1.0.0", "latest", b"v1");
+        assert_eq!(
+            publish(&env, uri, "alice", &alice_ns(), &first).await.status,
+            StatusCode::CREATED
+        );
+
+        let second = publish_body("left-pad", "1.0.1", "latest", b"v2");
+        let answer = publish(&env, uri, "alice", &alice_ns(), &second).await;
+
+        assert_eq!(answer.status, StatusCode::CONFLICT);
+        assert_eq!(answer.code(), "too_many_versions");
     }
 
     #[tokio::test]

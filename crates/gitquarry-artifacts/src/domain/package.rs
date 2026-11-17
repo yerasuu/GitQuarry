@@ -54,14 +54,20 @@ fn now_stamp() -> String {
 ///
 /// Every file is hashed, and checked against `limits.max_blob_bytes`, before
 /// any of them is stored, so an oversized file leaves nothing behind. The
-/// package entry is created before the version, so a version that exists is
-/// always listed by `storage::package::list_packages`; a publish that fails
-/// in between leaves a package with no new version, which a retry completes.
+/// package entry is created before any blob is stored, so a version that
+/// exists is always listed by `storage::package::list_packages`; a publish
+/// that fails after it leaves a package with no new version, which a retry
+/// completes.
 ///
 /// The package belongs to the namespace that first published it
-/// (`PackageMeta::owner`); a publish under any other owner is refused
-/// before anything is stored, and the one that loses a race to create the
-/// package is refused before its version is written.
+/// (`PackageMeta::owner`); a publish under any other owner, including the
+/// one that loses a race to create the package, is refused before any blob
+/// is stored.
+///
+/// A package holds at most `limits.max_versions_per_package` versions. Each
+/// publish takes a slot before it stores any blob and gives it back if its
+/// version isn't written, so concurrent publishes can't pass the limit
+/// together (see `PackageMeta::version_count`).
 ///
 /// The owner's quota is charged for the version record as stored and for
 /// the blobs it hasn't paid for already (see [`quota`]), so republishing
@@ -80,9 +86,10 @@ fn now_stamp() -> String {
 /// don't fit in `limits.quota_bytes`, before any blob is stored;
 /// [`Refused::VersionExists`] if the version is already published, found
 /// before any upload or by losing the create-only write;
+/// [`Refused::TooManyVersions`] if the package's slots are all taken,
+/// before any blob is stored;
 /// [`Refused::PackageOwnedElsewhere`] if another namespace owns the name;
-/// an invalid
-/// identifier or owner uid; or a storage failure.
+/// an invalid identifier or owner uid; or a storage failure.
 pub async fn publish_version(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -91,13 +98,27 @@ pub async fn publish_version(
     name: &str,
     new: NewPackageVersion<'_>,
 ) -> Result<PackageVersionMeta> {
-    // Like the version check below, this only spares the uploads; the
-    // owner `ensure_package` returns is what decides.
-    if let (Some(stored), _) = package::get_package(backend, cipher, format, name).await?
-        && stored.owner.as_ref() != Some(new.owner)
-    {
-        return Err(Refused::PackageOwnedElsewhere.into());
-    }
+    // Like the version check below, these only spare the uploads; the entry
+    // `reserve_version` returns is what decides.
+    let (stored, _) = package::get_package(backend, cipher, format, name).await?;
+    let uncounted = match &stored {
+        Some(stored) if stored.owner.as_ref() != Some(new.owner) => {
+            return Err(Refused::PackageOwnedElsewhere.into());
+        }
+        Some(PackageMeta {
+            version_count: Some(taken),
+            ..
+        }) if *taken >= limits.max_versions_per_package => {
+            return Err(Refused::TooManyVersions {
+                max_versions: limits.max_versions_per_package,
+            }
+            .into());
+        }
+        Some(PackageMeta {
+            version_count: None, ..
+        }) => package::count_package_versions(backend, format, name).await?,
+        _ => 0,
+    };
     // Only spares the uploads for a version that is plainly taken; the
     // create-only write below is what decides.
     if package::get_package_version(backend, cipher, format, name, new.version)
@@ -159,23 +180,32 @@ pub async fn publish_version(
     let record_cost = record_len + record::SEAL_OVERHEAD_BYTES;
     let reserved = needed.saturating_add(record_cost);
     quota::reserve(backend, cipher, new.owner, reserved, limits.quota_bytes).await?;
+    let meta = PackageMeta {
+        name: name.to_string(),
+        created_at: stamp,
+        owner: Some(new.owner.clone()),
+        version_count: None,
+    };
     let mut charged = 0;
-    // `Ok` only once the record is stored, which is when its reservation is
-    // used.
+    let mut slot = false;
+    // `Ok` only once the record is stored, which is when its reservation and
+    // its version slot are used.
     let written = async {
-        store_blobs(backend, cipher, new.owner, &blobs, &mut charged).await?;
-        let meta = PackageMeta {
-            name: name.to_string(),
-            created_at: stamp,
-            owner: Some(new.owner.clone()),
-        };
-        if package::ensure_package(backend, cipher, format, name, &meta)
-            .await?
-            .owner
-            != meta.owner
-        {
+        let stored = package::reserve_version(
+            backend,
+            cipher,
+            format,
+            name,
+            &meta,
+            limits.max_versions_per_package,
+            uncounted,
+        )
+        .await?;
+        if stored.owner != meta.owner {
             return Err(Refused::PackageOwnedElsewhere.into());
         }
+        slot = true;
+        store_blobs(backend, cipher, new.owner, &blobs, &mut charged).await?;
         match package::put_package_version(backend, cipher, format, name, &version_meta, None).await? {
             Cas::Ok => Ok(()),
             Cas::Conflict => Err(Refused::VersionExists.into()),
@@ -186,11 +216,16 @@ pub async fn publish_version(
         charged += record_cost;
     }
     let unused = reserved.saturating_sub(charged);
-    match (written, quota::release(backend, cipher, new.owner, unused).await) {
+    let quota_released = quota::release(backend, cipher, new.owner, unused).await;
+    let slot_released = match written {
+        Err(_) if slot => package::release_version(backend, cipher, format, name, new.owner).await,
+        _ => Ok(()),
+    };
+    match (written, quota_released.and(slot_released)) {
         (Ok(()), Ok(())) => Ok(version_meta),
         (Err(err), Ok(())) | (Ok(()), Err(err)) => Err(err),
         (Err(err), Err(release_err)) => Err(err.context(format!(
-            "releasing {unused} reserved quota bytes also failed: {release_err:#}"
+            "giving back the {unused} quota bytes or the version slot it reserved also failed: {release_err:#}"
         ))),
     }
 }

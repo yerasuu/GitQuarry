@@ -26,6 +26,10 @@ pub const MAX_BLOB_BYTES_RANGE: RangeInclusive<u64> = (1 << 20)..=(4 << 30);
 /// Unique bytes stored for each package owner (see `storage::quota`): 1 MiB
 /// to 1 PiB, default 10 GiB.
 pub const QUOTA_BYTES_RANGE: RangeInclusive<u64> = (1 << 20)..=(1 << 50);
+/// Versions one package may hold (see `storage::package::reserve_version`):
+/// 1 to 10000, default 1000. A packument lists every version, each up to
+/// `s3db::MAX_OBJECT_BYTES`, so this also bounds what one `GET` of it reads.
+pub const MAX_VERSIONS_PER_PACKAGE_RANGE: RangeInclusive<u64> = 1..=10_000;
 /// Seconds one call to core's `/_internal/*` may take: 1 to 300, default 10.
 pub const CORE_TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 1..=300;
 /// Seconds to establish the connection to core: 1 to 60, default 3.
@@ -37,6 +41,10 @@ fn default_max_blob_bytes() -> u64 {
 
 fn default_quota_bytes() -> u64 {
     10 << 30
+}
+
+fn default_max_versions_per_package() -> u64 {
+    1000
 }
 
 fn default_core_timeout_secs() -> u64 {
@@ -59,6 +67,8 @@ pub struct Config {
     pub max_blob_bytes: u64,
     #[serde(default = "default_quota_bytes")]
     pub quota_bytes: u64,
+    #[serde(default = "default_max_versions_per_package")]
+    pub max_versions_per_package: u64,
     #[serde(default = "default_core_timeout_secs")]
     pub core_timeout_secs: u64,
     #[serde(default = "default_core_connect_timeout_secs")]
@@ -72,6 +82,7 @@ pub struct Config {
 pub struct Limits {
     pub max_blob_bytes: u64,
     pub quota_bytes: u64,
+    pub max_versions_per_package: u64,
 }
 
 impl Limits {
@@ -93,6 +104,7 @@ impl Config {
         Limits {
             max_blob_bytes: self.max_blob_bytes,
             quota_bytes: self.quota_bytes,
+            max_versions_per_package: self.max_versions_per_package,
         }
     }
 
@@ -120,6 +132,11 @@ impl Config {
         let limits = [
             ("max_blob_bytes", config.max_blob_bytes, &MAX_BLOB_BYTES_RANGE),
             ("quota_bytes", config.quota_bytes, &QUOTA_BYTES_RANGE),
+            (
+                "max_versions_per_package",
+                config.max_versions_per_package,
+                &MAX_VERSIONS_PER_PACKAGE_RANGE,
+            ),
             ("core_timeout_secs", config.core_timeout_secs, &CORE_TIMEOUT_SECS_RANGE),
             (
                 "core_connect_timeout_secs",

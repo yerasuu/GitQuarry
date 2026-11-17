@@ -14,10 +14,11 @@
 //! The scopes are runtime values, so these are `Collection::new_owned`
 //! rather than `#[derive(Entity)]`, whose collection name must be a literal.
 
+use crate::error::Refused;
 use crate::validate::{validate_filename, validate_format, validate_package_name, validate_sha256, validate_version};
 use anyhow::{Result, bail};
 use gitquarry_wire::artifacts::NamespaceOwner;
-use s3db::{Backend, Cas, Cipher, Collection, Update, delete_prefix};
+use s3db::{Backend, Cas, Cipher, Collection, Update, count_prefix, delete_prefix};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -36,6 +37,14 @@ pub struct PackageMeta {
     /// namespace.
     #[serde(default)]
     pub owner: Option<NamespaceOwner>,
+    /// Versions published, or being published, under this entry, held
+    /// against `max_versions_per_package`. A publish takes its slot before it
+    /// uploads anything and gives it back if its version isn't written, so
+    /// after a crash this can be above the versions stored, never below.
+    /// `None` on an entry written before versions were counted, whose next
+    /// publish counts them (see [`reserve_version`]).
+    #[serde(default)]
+    pub version_count: Option<u64>,
 }
 
 /// One content-addressed file belonging to a [`PackageVersionMeta`] — a
@@ -110,33 +119,79 @@ pub async fn put_package(
         .await
 }
 
-/// Writes `meta` for `name` unless the package already exists, in which
-/// case the stored entry is kept as it is (a second first-publish racing
-/// this one loses quietly instead of failing). Returns the entry as stored.
+/// Takes a version slot of `name`, writing `meta` first if the package
+/// doesn't exist yet, and returns the entry as stored. An entry another
+/// owner holds is returned untouched and takes no slot: the caller refuses
+/// the publish. Concurrent publishes go through compare-and-swap, so
+/// together they never take more than `max_versions` slots.
+///
+/// `uncounted` stands in for [`PackageMeta::version_count`] on an entry that
+/// predates it: the versions stored, from [`count_package_versions`].
 ///
 /// # Errors
 ///
-/// An invalid `format` or `name`, a stored entry that doesn't decrypt, or a
-/// write that keeps losing the compare-and-swap.
-pub async fn ensure_package(
+/// [`Refused::TooManyVersions`] when every slot is taken, with nothing
+/// written; an invalid `format` or `name`, a stored entry that doesn't
+/// decrypt, or a write that keeps losing the compare-and-swap.
+pub(crate) async fn reserve_version(
     backend: &dyn Backend,
     cipher: &Cipher,
     format: &str,
     name: &str,
     meta: &PackageMeta,
+    max_versions: u64,
+    uncounted: u64,
 ) -> Result<PackageMeta> {
     validate_package_name(format, name)?;
     package_meta_collection(format)?
         .update(backend, cipher, name, |stored: &mut PackageMeta| {
             // A missing entry reads back as `PackageMeta::default()`, and a
             // stored one always carries its name.
-            if !stored.name.is_empty() {
+            if stored.name.is_empty() {
+                stored.clone_from(meta);
+                stored.version_count = Some(0);
+            } else if stored.owner != meta.owner {
                 return Ok(Update::Keep);
             }
-            stored.clone_from(meta);
+            let taken = stored.version_count.unwrap_or(uncounted);
+            if taken >= max_versions {
+                return Err(Refused::TooManyVersions { max_versions }.into());
+            }
+            stored.version_count = Some(taken + 1);
             Ok(Update::Write)
         })
         .await
+}
+
+/// Gives back the slot [`reserve_version`] took for a version that wasn't
+/// written. Leaves an entry alone once `owner` no longer holds it, or once
+/// it is deleted.
+pub(crate) async fn release_version(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    format: &str,
+    name: &str,
+    owner: &NamespaceOwner,
+) -> Result<()> {
+    validate_package_name(format, name)?;
+    package_meta_collection(format)?
+        .update(backend, cipher, name, |stored: &mut PackageMeta| {
+            match stored.version_count {
+                Some(taken) if !stored.name.is_empty() && stored.owner.as_ref() == Some(owner) => {
+                    stored.version_count = Some(taken.saturating_sub(1));
+                    Ok(Update::Write)
+                }
+                _ => Ok(Update::Keep),
+            }
+        })
+        .await?;
+    Ok(())
+}
+
+/// The versions of `name` stored, by listing their keys a page at a time.
+pub(crate) async fn count_package_versions(backend: &dyn Backend, format: &str, name: &str) -> Result<u64> {
+    let prefix = format!("{}/", package_versions_collection(format, name)?.prefix);
+    Ok(count_prefix(backend, &prefix).await?.0)
 }
 
 /// One page of [`list_packages`]/[`list_package_versions`]. `next_after` is

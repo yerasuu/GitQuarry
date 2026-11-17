@@ -23,6 +23,8 @@ pub(crate) enum ErrorCode {
     RequestTooLarge,
     QuotaExceeded,
     VersionExists,
+    /// The package has `max_versions_per_package` versions already.
+    TooManyVersions,
     /// The package name belongs to another namespace.
     PackageNameTaken,
     /// Core couldn't be asked for the permission decision.
@@ -41,6 +43,7 @@ impl ErrorCode {
             ErrorCode::RequestTooLarge => "request_too_large",
             ErrorCode::QuotaExceeded => "quota_exceeded",
             ErrorCode::VersionExists => "version_exists",
+            ErrorCode::TooManyVersions => "too_many_versions",
             ErrorCode::PackageNameTaken => "package_name_taken",
             ErrorCode::CoreUnavailable => "core_unavailable",
             ErrorCode::Internal => "internal",
@@ -54,7 +57,7 @@ impl ErrorCode {
             ErrorCode::NotFound => StatusCode::NOT_FOUND,
             ErrorCode::InvalidParameter | ErrorCode::IntegrityMismatch => StatusCode::BAD_REQUEST,
             ErrorCode::RequestTooLarge | ErrorCode::QuotaExceeded => StatusCode::PAYLOAD_TOO_LARGE,
-            ErrorCode::VersionExists | ErrorCode::PackageNameTaken => StatusCode::CONFLICT,
+            ErrorCode::VersionExists | ErrorCode::TooManyVersions | ErrorCode::PackageNameTaken => StatusCode::CONFLICT,
             ErrorCode::CoreUnavailable => StatusCode::BAD_GATEWAY,
             ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -104,12 +107,16 @@ impl ApiError {
             Refused::BlobTooLarge { .. } | Refused::ManifestTooLarge { .. } => ErrorCode::RequestTooLarge,
             Refused::QuotaExceeded { .. } => ErrorCode::QuotaExceeded,
             Refused::VersionExists => ErrorCode::VersionExists,
+            Refused::TooManyVersions { .. } => ErrorCode::TooManyVersions,
             Refused::PackageOwnedElsewhere => ErrorCode::PackageNameTaken,
             Refused::DigestMismatch => ErrorCode::IntegrityMismatch,
         };
         let error = ApiError::new(code, refused.to_string());
         match refused {
             Refused::VersionExists => error.with_hint("publish it under a new version"),
+            Refused::TooManyVersions { .. } => {
+                error.with_hint("delete the package or ask an operator to raise max_versions_per_package")
+            }
             Refused::ManifestTooLarge { .. } => error.with_hint("shorten the readme or other large manifest fields"),
             Refused::QuotaExceeded { .. } => {
                 error.with_hint("delete unused packages or ask an operator for more quota")

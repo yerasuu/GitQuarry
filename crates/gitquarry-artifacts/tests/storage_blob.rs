@@ -84,6 +84,7 @@ async fn a_body_over_the_route_limit_is_answered_with_413() {
     let limits = Limits {
         max_blob_bytes: 4,
         quota_bytes: 1 << 20,
+        max_versions_per_package: 1000,
     };
     let app = Router::new()
         .route("/upload", post(|body: Bytes| async move { body.len().to_string() }))

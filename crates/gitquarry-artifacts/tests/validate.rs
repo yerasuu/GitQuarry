@@ -12,6 +12,7 @@ static OWNER: LazyLock<NamespaceOwner> = LazyLock::new(|| NamespaceOwner::User(U
 const LIMITS: Limits = Limits {
     max_blob_bytes: 1 << 20,
     quota_bytes: 1 << 20,
+    max_versions_per_package: 1000,
 };
 
 fn test_backend_and_cipher(root: &std::path::Path) -> (Arc<dyn s3db::Backend>, Arc<s3db_crypto::Cipher>) {
