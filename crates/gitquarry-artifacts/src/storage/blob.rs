@@ -153,6 +153,12 @@ async fn key_exists(backend: &dyn Backend, key: &str) -> Result<bool> {
 
 /// Any failure leaves `plaintext` holding unverified bytes the caller must
 /// not use.
+///
+/// s3db opens a stream only from one file into another (`Cipher::open_stream`
+/// at v0.6.1 has no reader or writer form), so the sealed and the plaintext
+/// copy both exist while it decrypts: about twice the blob on disk. The
+/// sealed copy goes as soon as it is opened, so the hash pass and whatever
+/// the caller does next hold only the plaintext.
 async fn fetch_verified(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -169,6 +175,7 @@ async fn fetch_verified(
         .open_stream(key, sealed.path(), plaintext)
         .await
         .with_context(|| format!("blob {sha256_hex} failed to decrypt (corrupted, or moved from another key)"))?;
+    drop(sealed);
     let (actual, _) = sha256_file(plaintext, u64::MAX).await?;
     if actual != sha256_hex {
         bail!("blob {sha256_hex} failed its integrity check: its content hashes to {actual}");
