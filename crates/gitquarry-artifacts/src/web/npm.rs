@@ -26,7 +26,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use gitquarry_wire::artifacts::NPM_REGISTRY_URL_HEADER;
-use s3db::Cas;
+use s3db::{Cas, MAX_OBJECT_BYTES};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha1::Sha1;
@@ -37,9 +37,13 @@ use std::sync::Arc;
 
 const FORMAT: &str = "npm";
 
-/// Room in a publish body for everything but the tarball: the manifest,
-/// readme and the JSON around them.
-const METADATA_ALLOWANCE_BYTES: u64 = 1 << 20;
+/// Room in a publish body for everything but the tarball. The manifest is
+/// stored whole in one s3db object, so no more than [`MAX_OBJECT_BYTES`] of
+/// it can ever be published (see `domain::package::publish_version`); twice
+/// that leaves room for its JSON escaping and for the top-level fields npm
+/// repeats from it (`description`), without spooling and parsing a body
+/// that can't be stored.
+const METADATA_ALLOWANCE_BYTES: u64 = 2 * MAX_OBJECT_BYTES as u64;
 
 /// Where tarball URLs point when core's proxy sends no
 /// [`NPM_REGISTRY_URL_HEADER`]; npm itself needs the absolute URL.
