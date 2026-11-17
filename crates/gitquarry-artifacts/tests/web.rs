@@ -350,7 +350,9 @@ async fn a_body_over_max_blob_bytes_is_413() {
 async fn a_publish_past_the_quota_is_413() {
     let limits = Limits {
         max_blob_bytes: MAX_BLOB_BYTES,
-        quota_bytes: 10,
+        // One raw version, its 8 bytes and a record of a little over 200,
+        // fits; a second doesn't.
+        quota_bytes: 400,
     };
     let env = env_with(limits, fake_core().await).await;
     assert_eq!(

@@ -1,5 +1,11 @@
-//! Per-owner quota on the unique bytes an owner's publishes have stored,
-//! held against `quota_bytes`.
+//! Per-owner quota on the bytes an owner's publishes have stored, held
+//! against `quota_bytes`: every version record, and every unique blob.
+//!
+//! Each version record is charged its sealed size when it is written, so a
+//! new version costs something even when its files are all paid for already.
+//! Without that, a manifest of up to `s3db::MAX_OBJECT_BYTES` per version
+//! would be free, and an owner at its quota could still fill the bucket by
+//! publishing new versions of one small tarball.
 //!
 //! An owner pays for a blob once, the first time one of its publishes
 //! stores or reuses it: a charge record under
@@ -15,14 +21,15 @@
 //! lose an update. A publish reserves its bytes before it uploads anything,
 //! which is what keeps two publishes from passing the quota together, and
 //! releases whatever it didn't end up charging: a blob whose charge record a
-//! concurrent publish of the same owner wrote first, or one whose upload
-//! failed. A publish that dies between reserving and releasing leaves its
+//! concurrent publish of the same owner wrote first, one whose upload
+//! failed, or the record of a version it didn't get to write. A publish that dies between reserving and releasing leaves its
 //! reservation counted, so usage can err high, never low.
 //!
 //! Deleting a package refunds nothing. Blobs are never deleted (see
 //! `storage::package::delete_package`), so the bytes are still in the bucket,
 //! and the charge records stay too, which keeps a later republish of the
-//! same content free. Whatever comes to reclaim an unreferenced blob has to
+//! same content free. The version records are deleted, but what each cost is
+//! not kept anywhere, so their bytes stay counted: usage errs high there too. Whatever comes to reclaim an unreferenced blob has to
 //! remove the charge records under its sha256 and give each of those owners
 //! the blob's size back.
 

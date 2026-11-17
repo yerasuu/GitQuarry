@@ -63,10 +63,12 @@ fn now_stamp() -> String {
 /// before anything is stored, and the one that loses a race to create the
 /// package is refused before its version is written.
 ///
-/// The owner's quota is charged only for blobs it hasn't paid for already
-/// (see [`quota`]), so republishing identical bytes is free even at the
-/// limit. A publish that loses the race for its version keeps its charges:
-/// its blobs are stored all the same, and the next publish of them is free.
+/// The owner's quota is charged for the version record as stored and for
+/// the blobs it hasn't paid for already (see [`quota`]), so republishing
+/// identical bytes under a new version costs only its record. A publish
+/// that loses the race for its version gets the record's bytes back but
+/// keeps its blob charges: its blobs are stored all the same, and the next
+/// publish of them is free.
 ///
 /// # Errors
 ///
@@ -74,8 +76,8 @@ fn now_stamp() -> String {
 /// [`Refused::ManifestTooLarge`] for a version record (`format_metadata`
 /// and the file list) over what s3db stores in one object, before any blob
 /// is stored or charged;
-/// [`Refused::QuotaExceeded`] if the owner's new bytes don't fit in
-/// `limits.quota_bytes`, before any blob is stored;
+/// [`Refused::QuotaExceeded`] if the record and the owner's new blob bytes
+/// don't fit in `limits.quota_bytes`, before any blob is stored;
 /// [`Refused::VersionExists`] if the version is already published, found
 /// before any upload or by losing the create-only write;
 /// [`Refused::PackageOwnedElsewhere`] if another namespace owns the name;
@@ -152,34 +154,44 @@ pub async fn publish_version(
         }
         blobs.push((source, owed));
     }
-    quota::reserve(backend, cipher, new.owner, needed, limits.quota_bytes).await?;
+    // The record is charged as the bucket stores it, sealed; the blobs as
+    // their plaintext size, which is what `quota_bytes` has always counted.
+    let record_cost = record_len + record::SEAL_OVERHEAD_BYTES;
+    let reserved = needed.saturating_add(record_cost);
+    quota::reserve(backend, cipher, new.owner, reserved, limits.quota_bytes).await?;
     let mut charged = 0;
-    let stored = store_blobs(backend, cipher, new.owner, &blobs, &mut charged).await;
-    let unused = needed.saturating_sub(charged);
-    match (stored, quota::release(backend, cipher, new.owner, unused).await) {
-        (Ok(()), Ok(())) => {}
-        (Err(err), Ok(())) | (Ok(()), Err(err)) => return Err(err),
-        (Err(err), Err(release_err)) => {
-            return Err(err.context(format!(
-                "releasing {unused} reserved quota bytes also failed: {release_err:#}"
-            )));
+    // `Ok` only once the record is stored, which is when its reservation is
+    // used.
+    let written = async {
+        store_blobs(backend, cipher, new.owner, &blobs, &mut charged).await?;
+        let meta = PackageMeta {
+            name: name.to_string(),
+            created_at: stamp,
+            owner: Some(new.owner.clone()),
+        };
+        if package::ensure_package(backend, cipher, format, name, &meta)
+            .await?
+            .owner
+            != meta.owner
+        {
+            return Err(Refused::PackageOwnedElsewhere.into());
+        }
+        match package::put_package_version(backend, cipher, format, name, &version_meta, None).await? {
+            Cas::Ok => Ok(()),
+            Cas::Conflict => Err(Refused::VersionExists.into()),
         }
     }
-    let meta = PackageMeta {
-        name: name.to_string(),
-        created_at: stamp,
-        owner: Some(new.owner.clone()),
-    };
-    if package::ensure_package(backend, cipher, format, name, &meta)
-        .await?
-        .owner
-        != meta.owner
-    {
-        return Err(Refused::PackageOwnedElsewhere.into());
+    .await;
+    if written.is_ok() {
+        charged += record_cost;
     }
-    match package::put_package_version(backend, cipher, format, name, &version_meta, None).await? {
-        Cas::Ok => Ok(version_meta),
-        Cas::Conflict => Err(Refused::VersionExists.into()),
+    let unused = reserved.saturating_sub(charged);
+    match (written, quota::release(backend, cipher, new.owner, unused).await) {
+        (Ok(()), Ok(())) => Ok(version_meta),
+        (Err(err), Ok(())) | (Ok(()), Err(err)) => Err(err),
+        (Err(err), Err(release_err)) => Err(err.context(format!(
+            "releasing {unused} reserved quota bytes also failed: {release_err:#}"
+        ))),
     }
 }
 

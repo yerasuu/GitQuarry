@@ -20,6 +20,11 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 
+/// What sealing adds on top of the encoded record: a 24-byte nonce, the
+/// 1-byte header and the 16-byte Poly1305 tag (`s3db_crypto::Cipher::seal`).
+/// s3db's limit doesn't count it; the bucket stores it.
+pub(crate) const SEAL_OVERHEAD_BYTES: u64 = 24 + 1 + 16;
+
 /// The length of `value` as s3db encodes it, the figure its
 /// [`s3db::MAX_OBJECT_BYTES`] limit applies to.
 pub(crate) fn encoded_len<T: Serialize>(value: &T) -> Result<u64> {
