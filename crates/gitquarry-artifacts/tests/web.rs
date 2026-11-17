@@ -764,6 +764,25 @@ mod npm {
         })
     }
 
+    /// The full document cut down as npm/registry describes the abbreviated
+    /// one: no `_id`, and of each version only what installing needs, with
+    /// `hasInstallScript` standing for the `postinstall` script.
+    fn expected_abbreviated(bodies: &[Value]) -> Value {
+        let mut doc = expected_full(bodies);
+        doc.as_object_mut().unwrap().remove("_id");
+        for manifest in doc["versions"].as_object_mut().unwrap().values_mut() {
+            let manifest = manifest.as_object_mut().unwrap();
+            for heavy in ["description", "readme", "scripts"] {
+                assert!(manifest.remove(heavy).is_some(), "{heavy}");
+            }
+            manifest.insert("hasInstallScript".to_string(), json!(true));
+        }
+        doc
+    }
+
+    /// What npm sends for `npm install`.
+    const INSTALL_ACCEPT: &str = "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*";
+
     fn packument_request(accept: Option<&str>) -> Request<Body> {
         let builder =
             forwarded(Method::GET, LEFT_PAD, Some("reader"), &alice_ns()).header(NPM_REGISTRY_URL_HEADER, REGISTRY);
@@ -776,7 +795,7 @@ mod npm {
     }
 
     /// The body as the server hands it over, one item per chunk.
-    async fn chunks(response: axum::response::Response) -> Vec<Result<Bytes, axum::Error>> {
+    async fn body_chunks(response: axum::response::Response) -> Vec<Result<Bytes, axum::Error>> {
         use futures::StreamExt;
         response.into_body().into_data_stream().collect().await
     }
@@ -790,7 +809,7 @@ mod npm {
     }
 
     #[tokio::test]
-    async fn a_packument_past_one_listing_page_is_the_same_document_a_version_at_a_time() {
+    async fn a_packument_past_one_listing_page_is_the_same_document_a_version_at_a_time_in_both_forms() {
         let env = env().await;
         let bodies: Vec<_> = (0..120).map(|i| rich_body(&format!("1.0.{i}"), 16)).collect();
         publish_all(&env, &bodies).await;
@@ -799,11 +818,33 @@ mod npm {
 
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-        let chunks = chunks(response).await;
+        let chunks = body_chunks(response).await;
         assert!(chunks.iter().all(Result::is_ok));
         // The head, one chunk per version, the closing braces.
         assert_eq!(chunks.len(), 122);
         let doc: Value = serde_json::from_slice(&joined(&chunks)).unwrap();
+        assert_eq!(doc, expected_full(&bodies));
+
+        let full = send(&env, packument_request(Some("application/json"))).await;
+        assert_eq!(full.json(), expected_full(&bodies));
+        assert_eq!(full.headers[header::VARY], "accept");
+
+        let response = env
+            .app
+            .clone()
+            .oneshot(packument_request(Some(INSTALL_ACCEPT)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(response.headers()[header::VARY], "accept");
+        let chunks = body_chunks(response).await;
+        assert_eq!(chunks.len(), 122);
+        let doc: Value = serde_json::from_slice(&joined(&chunks)).unwrap();
+        assert_eq!(doc, expected_abbreviated(&bodies));
+
+        let refused_abbreviated = "application/vnd.npm.install-v1+json;q=0, application/json";
+        let doc = send(&env, packument_request(Some(refused_abbreviated))).await.json();
         assert_eq!(doc, expected_full(&bodies));
     }
 
@@ -822,7 +863,7 @@ mod npm {
 
         let response = env.app.clone().oneshot(packument_request(None)).await.unwrap();
 
-        let chunks = chunks(response).await;
+        let chunks = body_chunks(response).await;
         let largest = chunks.iter().map(|c| c.as_ref().unwrap().len()).max().unwrap();
         assert!(largest < s3db::MAX_OBJECT_BYTES, "{largest}");
         let total = joined(&chunks).len();
@@ -841,7 +882,7 @@ mod npm {
         assert_eq!(response.status(), StatusCode::OK);
         corrupt_version(&env, "1.0.2").await;
 
-        let chunks = chunks(response).await;
+        let chunks = body_chunks(response).await;
 
         assert!(chunks.last().unwrap().is_err());
         assert!(serde_json::from_slice::<Value>(&joined(&chunks)).is_err());
@@ -878,7 +919,7 @@ mod npm {
         let response = env.app.clone().oneshot(packument_request(None)).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         publish_all(&env, &[rich_body("1.0.2", 3000)]).await;
-        let chunks = chunks(response).await;
+        let chunks = body_chunks(response).await;
         assert!(chunks.last().unwrap().is_err());
         assert!(serde_json::from_slice::<Value>(&joined(&chunks)).is_err());
 
@@ -886,6 +927,10 @@ mod npm {
         assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(refused.code(), "packument_too_large");
         assert_eq!(refused.headers[header::CONTENT_TYPE], "application/json");
+        // Without the readmes, what npm install asks for still fits.
+        let abbreviated = send(&env, packument_request(Some(INSTALL_ACCEPT))).await;
+        assert_eq!(abbreviated.status, StatusCode::OK);
+        assert_eq!(abbreviated.json()["versions"].as_object().unwrap().len(), 3);
     }
 
     #[tokio::test]

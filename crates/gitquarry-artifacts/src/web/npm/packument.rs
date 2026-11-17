@@ -15,7 +15,11 @@
 //! most `max_packument_bytes` of output.
 //!
 //! The document's shape follows
-//! [npm/registry: package metadata](https://github.com/npm/registry/blob/main/docs/responses/package-metadata.md).
+//! [npm/registry: package metadata](https://github.com/npm/registry/blob/main/docs/responses/package-metadata.md),
+//! in both its forms: the full one (`npm view`, `npm publish`) and the
+//! abbreviated one `npm install` asks for with an `Accept` of
+//! [`ABBREVIATED`], which keeps only what installing needs and leaves out
+//! the readme and other heavy manifest fields.
 
 use super::{DEFAULT_REGISTRY_URL, FORMAT};
 use crate::error::Refused;
@@ -35,23 +39,110 @@ use gitquarry_wire::artifacts::NPM_REGISTRY_URL_HEADER;
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
+/// The media type of npm's abbreviated packument.
+const ABBREVIATED: &str = "application/vnd.npm.install-v1+json";
+
+/// The version fields the abbreviated form keeps, as npm/registry lists
+/// them; `name`, `version` and `dist` are always there.
+const ABBREVIATED_FIELDS: [&str; 19] = [
+    "name",
+    "version",
+    "deprecated",
+    "dependencies",
+    "acceptDependencies",
+    "optionalDependencies",
+    "devDependencies",
+    "bundleDependencies",
+    "peerDependencies",
+    "peerDependenciesMeta",
+    "bin",
+    "directories",
+    "dist",
+    "engines",
+    "_hasShrinkwrap",
+    "hasInstallScript",
+    "funding",
+    "cpu",
+    "os",
+];
+
+/// The scripts npm runs when it installs a package
+/// ([npm: scripts](https://docs.npmjs.com/cli/v11/using-npm/scripts#npm-install)),
+/// which the abbreviated form drops along with `scripts` and reports as
+/// `hasInstallScript`. A package whose only install step is the node-gyp
+/// build npm infers from a `binding.gyp` isn't flagged: that file is in the
+/// tarball, which a packument never reads.
+const INSTALL_SCRIPTS: [&str; 3] = ["preinstall", "install", "postinstall"];
+
+#[derive(Clone, Copy)]
+enum Form {
+    Full,
+    Abbreviated,
+}
+
+impl Form {
+    /// The abbreviated form when the client accepts it at least as much as
+    /// `application/json`, by the `q` weights of
+    /// [RFC 9110 section 12.5.1](https://www.rfc-editor.org/rfc/rfc9110#section-12.5.1).
+    /// npm's own `Accept` for an install is
+    /// `application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*`.
+    fn negotiate(headers: &HeaderMap) -> Form {
+        let mut abbreviated = 0.0f32;
+        let mut full = 0.0f32;
+        let ranges = headers
+            .get_all(header::ACCEPT)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','));
+        for range in ranges {
+            let mut parts = range.split(';');
+            let media = parts.next().unwrap_or_default().trim();
+            let q = parts
+                .filter_map(|p| p.split_once('='))
+                .find(|(key, _)| key.trim().eq_ignore_ascii_case("q"))
+                .and_then(|(_, value)| value.trim().parse::<f32>().ok())
+                .unwrap_or(1.0);
+            if media.eq_ignore_ascii_case(ABBREVIATED) {
+                abbreviated = abbreviated.max(q);
+            } else if media.eq_ignore_ascii_case("application/json") {
+                full = full.max(q);
+            }
+        }
+        if abbreviated > 0.0 && abbreviated >= full {
+            Form::Abbreviated
+        } else {
+            Form::Full
+        }
+    }
+}
+
 /// What every chunk of one packument is built from.
 struct Packument {
     state: Arc<ArtifactsState>,
     name: String,
+    form: Form,
     /// `{registry}/{escaped name}/-/`, which each `dist.tarball` extends with
     /// its filename.
     tarball_base: String,
-    /// Everything before the first version: `{"_id":…,"versions":{`.
+    /// Everything before the first version, `{"_id":…,"versions":{` in the
+    /// full form.
     head: Bytes,
 }
 
 impl Packument {
-    fn new(state: Arc<ArtifactsState>, name: String, registry: &str, tags: &PackageTags) -> Result<Self> {
+    /// The abbreviated form leaves out `modified`, which npm/registry lists
+    /// but never marks as always present: versions are stamped in Unix
+    /// seconds, not the ISO string it calls for, and nothing `npm install`
+    /// does needs it.
+    fn new(state: Arc<ArtifactsState>, name: String, form: Form, registry: &str, tags: &PackageTags) -> Result<Self> {
         let mut head = Vec::new();
-        head.extend_from_slice(br#"{"_id":"#);
-        serde_json::to_writer(&mut head, &name).context("writing the packument head")?;
-        head.extend_from_slice(br#","dist-tags":"#);
+        head.push(b'{');
+        if let Form::Full = form {
+            head.extend_from_slice(br#""_id":"#);
+            serde_json::to_writer(&mut head, &name).context("writing the packument head")?;
+            head.push(b',');
+        }
+        head.extend_from_slice(br#""dist-tags":"#);
         serde_json::to_writer(&mut head, &tags.0).context("writing the packument head")?;
         head.extend_from_slice(br#","name":"#);
         serde_json::to_writer(&mut head, &name).context("writing the packument head")?;
@@ -60,17 +151,29 @@ impl Packument {
             tarball_base: format!("{registry}/{}/-/", name.replace('/', "%2f")),
             state,
             name,
+            form,
             head: Bytes::from(head),
         })
     }
 
-    /// The manifest as published, with `dist.tarball` pointing at this
-    /// registry: the stored one was the publisher's and is never served.
+    /// The manifest as published, cut down to [`ABBREVIATED_FIELDS`] in that
+    /// form, with a `dist.tarball` the stored one never has: its URL is the
+    /// public one core's proxy sends with each request.
     fn manifest(&self, stored: Value, tarball: Option<&PackageFile>) -> Map<String, Value> {
         let mut manifest = match stored {
             Value::Object(manifest) => manifest,
             _ => Map::new(),
         };
+        if let Form::Abbreviated = self.form {
+            let installs = manifest
+                .get("scripts")
+                .and_then(Value::as_object)
+                .is_some_and(|scripts| INSTALL_SCRIPTS.iter().any(|script| scripts.contains_key(*script)));
+            manifest.retain(|field, _| ABBREVIATED_FIELDS.contains(&field.as_str()));
+            if installs && !manifest.contains_key("hasInstallScript") {
+                manifest.insert("hasInstallScript".to_string(), Value::Bool(true));
+            }
+        }
         if let Some(file) = tarball
             && let Some(Value::Object(dist)) = manifest.get_mut("dist")
         {
@@ -227,9 +330,12 @@ fn body(doc: Arc<Packument>) -> Body {
     Body::from_stream(chunks)
 }
 
-/// `GET /_packages/npm/{name}`: the full packument, with each version's
-/// `dist.tarball` built from [`NPM_REGISTRY_URL_HEADER`]. 413
-/// `packument_too_large` past `max_packument_bytes`.
+/// `GET /_packages/npm/{name}`: the packument, abbreviated when `Accept`
+/// asks for it, with each version's `dist.tarball` built from
+/// [`NPM_REGISTRY_URL_HEADER`]. 413 `packument_too_large` past
+/// `max_packument_bytes`. Both forms go out as `application/json`, since
+/// npm/registry's document names no response type for either, with
+/// `Vary: Accept` so a cache keeps them apart.
 pub(crate) async fn handler_packument(
     State(state): State<Arc<ArtifactsState>>,
     Path(name): Path<String>,
@@ -244,8 +350,12 @@ pub(crate) async fn handler_packument(
         .and_then(|v| v.to_str().ok())
         .map_or(DEFAULT_REGISTRY_URL, |url| url.trim_end_matches('/'));
     let (tags, _) = package::get_tags(state.backend.as_ref(), &state.cipher, FORMAT, &name).await?;
-    let doc = Arc::new(Packument::new(state, name, registry, &tags)?);
+    let form = Form::negotiate(&headers);
+    let doc = Arc::new(Packument::new(state, name, form, registry, &tags)?);
     check(&doc).await?;
-    let content_type = [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))];
-    Ok((content_type, body(doc)).into_response())
+    let headers = [
+        (header::CONTENT_TYPE, HeaderValue::from_static("application/json")),
+        (header::VARY, HeaderValue::from_static("accept")),
+    ];
+    Ok((headers, body(doc)).into_response())
 }

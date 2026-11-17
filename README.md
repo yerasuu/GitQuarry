@@ -158,6 +158,10 @@ and that every version decrypts. A larger one is refused with 413
 sent. A body that fails once it is streaming (a record that stops decrypting,
 or a publish in between that takes it past the cap) cuts the connection rather
 than end in a shorter document that still parses.
+An `Accept` of `application/vnd.npm.install-v1+json`, which `npm install`
+sends, gets npm's abbreviated form: of each version only what installing needs,
+without readmes or scripts, so it stays well under the cap that a full one
+(`npm view`) may reach.
 
 To run it alongside, add an `[artifacts]` section to `gitquarry.toml`:
 
