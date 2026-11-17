@@ -141,6 +141,12 @@ a loopback `listen`, `core_internal_url` and a non-empty `internal_token`;
 timeouts are optional and checked against a range at startup. See
 `gitquarry-artifacts.toml.example`.
 
+`quota_bytes` counts each owner's unique blobs and every version record (its
+manifest and file list, as stored), so a new version of an already-stored
+tarball still costs its record. A record has to fit in one storage object
+(256 KiB): a larger manifest is refused with 413 `request_too_large` before
+anything is stored or charged.
+
 A package holding `max_versions_per_package` versions refuses the next with
 409 `too_many_versions`; versions can't be deleted one by one, so only deleting
 the package or raising the limit makes room.
