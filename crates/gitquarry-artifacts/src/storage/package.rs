@@ -300,6 +300,30 @@ pub async fn list_package_versions(
     .await
 }
 
+/// The version strings of `name` under `format`, in the order and with the
+/// cursor of [`list_package_versions`], without reading any record: for a
+/// caller that reads them one at a time so it never holds a page of records.
+/// `limit` is clamped to `1..=`[`MAX_PAGE_LEN`].
+///
+/// # Errors
+///
+/// An invalid `format`, `name` or `after`, or a failed listing.
+pub(crate) async fn list_package_version_names(
+    backend: &dyn Backend,
+    format: &str,
+    name: &str,
+    after: Option<&str>,
+    limit: usize,
+) -> Result<Page<String>> {
+    if let Some(after) = after {
+        validate_version(after)?;
+    }
+    let (items, next_after) = package_versions_collection(format, name)?
+        .list_names_page(backend, after, limit.clamp(1, MAX_PAGE_LEN))
+        .await?;
+    Ok(Page { items, next_after })
+}
+
 async fn read_page<T: DeserializeOwned + Default>(
     backend: &dyn Backend,
     cipher: &Cipher,

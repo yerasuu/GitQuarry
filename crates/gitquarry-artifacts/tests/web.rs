@@ -717,4 +717,145 @@ mod npm {
         .await;
         assert_eq!(unrelated.status, StatusCode::NOT_FOUND);
     }
+
+    const LEFT_PAD: &str = "/_packages/npm/left-pad";
+
+    /// A publish carrying the fields a real `npm publish` adds beyond the
+    /// ones the registry needs, `readme` padded to `readme_len` bytes.
+    fn rich_body(version: &str, readme_len: usize) -> Value {
+        let tarball = format!("left-pad {version}");
+        let mut body = publish_body("left-pad", version, "latest", tarball.as_bytes());
+        let manifest = &mut body["versions"][version];
+        manifest["description"] = json!("pads strings");
+        manifest["readme"] = json!("r".repeat(readme_len));
+        manifest["dependencies"] = json!({ "right-pad": "^1.0.0" });
+        manifest["scripts"] = json!({ "test": "node test.js", "postinstall": "node setup.js" });
+        manifest["engines"] = json!({ "node": ">=18" });
+        body
+    }
+
+    async fn publish_all(env: &Env, bodies: &[Value]) {
+        for body in bodies {
+            let answer = publish(env, LEFT_PAD, "alice", &alice_ns(), body).await;
+            assert_eq!(answer.status, StatusCode::CREATED, "{:?}", answer.body);
+        }
+    }
+
+    /// The document the packument built in memory before it was streamed:
+    /// each manifest as published, its `dist` the verified hashes plus this
+    /// registry's tarball URL.
+    fn expected_full(bodies: &[Value]) -> Value {
+        let mut versions = serde_json::Map::new();
+        let mut latest = Value::Null;
+        for body in bodies {
+            let (version, manifest) = body["versions"].as_object().unwrap().iter().next().unwrap();
+            let mut manifest = manifest.clone();
+            manifest["dist"]["tarball"] = json!(format!("{REGISTRY}left-pad/-/left-pad-{version}.tgz"));
+            versions.insert(version.clone(), manifest);
+            latest = json!(version);
+        }
+        json!({
+            "_id": "left-pad",
+            "name": "left-pad",
+            "dist-tags": { "latest": latest },
+            "versions": versions,
+        })
+    }
+
+    fn packument_request(accept: Option<&str>) -> Request<Body> {
+        let builder =
+            forwarded(Method::GET, LEFT_PAD, Some("reader"), &alice_ns()).header(NPM_REGISTRY_URL_HEADER, REGISTRY);
+        match accept {
+            Some(accept) => builder.header(header::ACCEPT, accept),
+            None => builder,
+        }
+        .body(Body::empty())
+        .unwrap()
+    }
+
+    /// The body as the server hands it over, one item per chunk.
+    async fn chunks(response: axum::response::Response) -> Vec<Result<Bytes, axum::Error>> {
+        use futures::StreamExt;
+        response.into_body().into_data_stream().collect().await
+    }
+
+    fn joined(chunks: &[Result<Bytes, axum::Error>]) -> Vec<u8> {
+        chunks
+            .iter()
+            .filter_map(|c| c.as_ref().ok())
+            .flat_map(|c| c.iter().copied())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_packument_past_one_listing_page_is_the_same_document_a_version_at_a_time() {
+        let env = env().await;
+        let bodies: Vec<_> = (0..120).map(|i| rich_body(&format!("1.0.{i}"), 16)).collect();
+        publish_all(&env, &bodies).await;
+
+        let response = env.app.clone().oneshot(packument_request(None)).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        let chunks = chunks(response).await;
+        assert!(chunks.iter().all(Result::is_ok));
+        // The head, one chunk per version, the closing braces.
+        assert_eq!(chunks.len(), 122);
+        let doc: Value = serde_json::from_slice(&joined(&chunks)).unwrap();
+        assert_eq!(doc, expected_full(&bodies));
+    }
+
+    /// Memory can't be measured from here; what is asserted is that the body
+    /// leaves the handler in pieces no larger than one version's entry, so
+    /// the document is never handed over whole.
+    #[tokio::test]
+    async fn large_versions_are_sent_one_record_per_chunk() {
+        let limits = Limits {
+            quota_bytes: 1 << 30,
+            ..LIMITS
+        };
+        let env = env_with(limits, fake_core().await).await;
+        let bodies: Vec<_> = (0..12).map(|i| rich_body(&format!("2.0.{i}"), 200_000)).collect();
+        publish_all(&env, &bodies).await;
+
+        let response = env.app.clone().oneshot(packument_request(None)).await.unwrap();
+
+        let chunks = chunks(response).await;
+        let largest = chunks.iter().map(|c| c.as_ref().unwrap().len()).max().unwrap();
+        assert!(largest < s3db::MAX_OBJECT_BYTES, "{largest}");
+        let total = joined(&chunks).len();
+        assert!(total > 10 * largest, "{total} in chunks of up to {largest}");
+        let doc: Value = serde_json::from_slice(&joined(&chunks)).unwrap();
+        assert_eq!(doc, expected_full(&bodies));
+    }
+
+    #[tokio::test]
+    async fn a_version_that_stops_decrypting_after_the_headers_aborts_the_body() {
+        let env = env().await;
+        let bodies: Vec<_> = (0..3).map(|i| rich_body(&format!("1.0.{i}"), 16)).collect();
+        publish_all(&env, &bodies).await;
+
+        let response = env.app.clone().oneshot(packument_request(None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let keys = env
+            .state
+            .backend
+            .list_prefix("artifacts/pkg/npm/left-pad/versions/")
+            .await
+            .unwrap();
+        let (key, _) = keys.iter().find(|(key, _)| key.contains("1.0.2")).unwrap();
+        let (_, etag) = env.state.backend.get(key).await.unwrap();
+        let written = env
+            .state
+            .backend
+            .put_cas(key, b"not sealed".to_vec(), etag.as_deref())
+            .await
+            .unwrap();
+        assert!(matches!(written, s3db::Cas::Ok));
+
+        let chunks = chunks(response).await;
+
+        assert!(chunks.last().unwrap().is_err());
+        assert!(serde_json::from_slice::<Value>(&joined(&chunks)).is_err());
+    }
 }

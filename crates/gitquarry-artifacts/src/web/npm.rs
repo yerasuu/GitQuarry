@@ -15,7 +15,7 @@ use super::files;
 use crate::domain::package::{self as domain, NewPackageFile, NewPackageVersion};
 use crate::error::Refused;
 use crate::state::ArtifactsState;
-use crate::storage::package::{self, PackageFile, PackageTags, PackageVersionMeta};
+use crate::storage::package::{self, PackageFile, PackageTags};
 use crate::validate::{validate_filename, validate_package_name, validate_version};
 use anyhow::{Context, anyhow};
 use axum::Json;
@@ -25,7 +25,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use gitquarry_wire::artifacts::NPM_REGISTRY_URL_HEADER;
 use s3db::{Cas, MAX_OBJECT_BYTES};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -34,6 +33,10 @@ use sha2::{Digest, Sha256, Sha512};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::Arc;
+
+mod packument;
+
+pub(crate) use packument::handler_packument;
 
 const FORMAT: &str = "npm";
 
@@ -46,7 +49,7 @@ const FORMAT: &str = "npm";
 const METADATA_ALLOWANCE_BYTES: u64 = 2 * MAX_OBJECT_BYTES as u64;
 
 /// Where tarball URLs point when core's proxy sends no
-/// [`NPM_REGISTRY_URL_HEADER`]; npm itself needs the absolute URL.
+/// [`gitquarry_wire::artifacts::NPM_REGISTRY_URL_HEADER`]; npm itself needs the absolute URL.
 const DEFAULT_REGISTRY_URL: &str = "/_packages/npm";
 
 /// A dist-tag write loses its compare-and-swap only to another publish of
@@ -295,69 +298,6 @@ pub(crate) async fn handler_publish(
     .await?;
     tag_version(&state, &name, &prepared.version, &prepared.tags).await?;
     Ok((StatusCode::CREATED, Json(json!({ "ok": true, "id": name }))).into_response())
-}
-
-/// Every version of a package, a page at a time. A packument lists them
-/// all, so its cost grows with the version count, one read per version.
-async fn all_versions(state: &ArtifactsState, name: &str) -> anyhow::Result<Vec<PackageVersionMeta>> {
-    let mut versions = Vec::new();
-    let mut after = None;
-    loop {
-        let page = package::list_package_versions(
-            state.backend.as_ref(),
-            &state.cipher,
-            FORMAT,
-            name,
-            after.as_deref(),
-            package::MAX_PAGE_LEN,
-        )
-        .await?;
-        versions.extend(page.items);
-        match page.next_after {
-            Some(next) => after = Some(next),
-            None => return Ok(versions),
-        }
-    }
-}
-
-/// `GET /_packages/npm/{name}`: the full packument, with each version's
-/// `dist.tarball` built from [`NPM_REGISTRY_URL_HEADER`].
-pub(crate) async fn handler_packument(
-    State(state): State<Arc<ArtifactsState>>,
-    Path(name): Path<String>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    let caller = Caller::from_headers(&headers, &state)?;
-    validate_package_name(FORMAT, &name).map_err(|e| ApiError::invalid(&e))?;
-    caller.authorize(&state, READ).await?;
-    files::owned_package(&state, FORMAT, &name, &caller.owner).await?;
-    let registry = headers
-        .get(NPM_REGISTRY_URL_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .map_or(DEFAULT_REGISTRY_URL, |url| url.trim_end_matches('/'));
-    let escaped = name.replace('/', "%2f");
-    let mut versions = Map::new();
-    for meta in all_versions(&state, &name).await? {
-        let mut manifest = match meta.format_metadata {
-            Value::Object(manifest) => manifest,
-            _ => Map::new(),
-        };
-        if let Some(file) = meta.files.first() {
-            let tarball = format!("{registry}/{escaped}/-/{}", file.filename);
-            if let Some(Value::Object(dist)) = manifest.get_mut("dist") {
-                dist.insert("tarball".to_string(), Value::String(tarball));
-            }
-        }
-        versions.insert(meta.version, Value::Object(manifest));
-    }
-    let (PackageTags(tags), _) = package::get_tags(state.backend.as_ref(), &state.cipher, FORMAT, &name).await?;
-    let packument = json!({
-        "_id": name,
-        "name": name,
-        "dist-tags": tags,
-        "versions": versions,
-    });
-    Ok(Json(packument).into_response())
 }
 
 async fn find_tarball(

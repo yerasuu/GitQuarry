@@ -1,0 +1,208 @@
+//! The packument, `GET /_packages/npm/{name}`: one JSON document that lists
+//! every version of a package, each with its whole manifest. A package can
+//! hold `max_versions_per_package` versions of up to
+//! [`s3db::MAX_OBJECT_BYTES`] each, so the document is written to the
+//! response a version at a time: a request holds one version record and its
+//! JSON, never the document or a page of records.
+//!
+//! The document's shape follows
+//! [npm/registry: package metadata](https://github.com/npm/registry/blob/main/docs/responses/package-metadata.md).
+
+use super::{DEFAULT_REGISTRY_URL, FORMAT};
+use crate::state::ArtifactsState;
+use crate::storage::package::{self, PackageFile, PackageTags};
+use crate::validate::validate_package_name;
+use crate::web::caller::{Caller, READ};
+use crate::web::error::ApiError;
+use crate::web::files;
+use anyhow::{Context, Result};
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, header};
+use axum::response::{IntoResponse, Response};
+use futures::{StreamExt, TryStreamExt};
+use gitquarry_wire::artifacts::NPM_REGISTRY_URL_HEADER;
+use serde_json::{Map, Value};
+use std::sync::Arc;
+
+/// What every chunk of one packument is built from.
+struct Packument {
+    state: Arc<ArtifactsState>,
+    name: String,
+    /// `{registry}/{escaped name}/-/`, which each `dist.tarball` extends with
+    /// its filename.
+    tarball_base: String,
+    /// Everything before the first version: `{"_id":…,"versions":{`.
+    head: Bytes,
+}
+
+impl Packument {
+    fn new(state: Arc<ArtifactsState>, name: String, registry: &str, tags: &PackageTags) -> Result<Self> {
+        let mut head = Vec::new();
+        head.extend_from_slice(br#"{"_id":"#);
+        serde_json::to_writer(&mut head, &name).context("writing the packument head")?;
+        head.extend_from_slice(br#","dist-tags":"#);
+        serde_json::to_writer(&mut head, &tags.0).context("writing the packument head")?;
+        head.extend_from_slice(br#","name":"#);
+        serde_json::to_writer(&mut head, &name).context("writing the packument head")?;
+        head.extend_from_slice(br#","versions":{"#);
+        Ok(Packument {
+            tarball_base: format!("{registry}/{}/-/", name.replace('/', "%2f")),
+            state,
+            name,
+            head: Bytes::from(head),
+        })
+    }
+
+    /// The manifest as published, with `dist.tarball` pointing at this
+    /// registry: the stored one was the publisher's and is never served.
+    fn manifest(&self, stored: Value, tarball: Option<&PackageFile>) -> Map<String, Value> {
+        let mut manifest = match stored {
+            Value::Object(manifest) => manifest,
+            _ => Map::new(),
+        };
+        if let Some(file) = tarball
+            && let Some(Value::Object(dist)) = manifest.get_mut("dist")
+        {
+            let url = format!("{}{}", self.tarball_base, file.filename);
+            dist.insert("tarball".to_string(), Value::String(url));
+        }
+        manifest
+    }
+}
+
+/// Where the version listing stands between two chunks.
+enum Listing {
+    /// More names to list, after this one.
+    Next(Option<String>),
+    /// Every name listed; the closing braces are still to be written.
+    Exhausted,
+    Closed,
+}
+
+/// Walks one packument chunk by chunk: the head, one entry per version, the
+/// closing braces.
+struct Cursor {
+    doc: Arc<Packument>,
+    head: Option<Bytes>,
+    page: std::vec::IntoIter<String>,
+    listing: Listing,
+    wrote_version: bool,
+}
+
+impl Cursor {
+    fn new(doc: Arc<Packument>) -> Self {
+        Cursor {
+            head: Some(doc.head.clone()),
+            doc,
+            page: Vec::new().into_iter(),
+            listing: Listing::Next(None),
+            wrote_version: false,
+        }
+    }
+
+    /// The next piece of the document, `None` once all of it is out.
+    ///
+    /// # Errors
+    ///
+    /// A failed listing, or a version record that can't be read or doesn't
+    /// decrypt: never skipped, since a packument missing a version reads
+    /// as a valid one.
+    async fn next_chunk(&mut self) -> Result<Option<Bytes>> {
+        if let Some(head) = self.head.take() {
+            return Ok(Some(head));
+        }
+        loop {
+            if let Some(version) = self.page.next() {
+                match self.entry(&version).await? {
+                    Some(entry) => return Ok(Some(entry)),
+                    None => continue,
+                }
+            }
+            match std::mem::replace(&mut self.listing, Listing::Closed) {
+                Listing::Next(after) => {
+                    let page = package::list_package_version_names(
+                        self.doc.state.backend.as_ref(),
+                        FORMAT,
+                        &self.doc.name,
+                        after.as_deref(),
+                        package::MAX_PAGE_LEN,
+                    )
+                    .await?;
+                    self.page = page.items.into_iter();
+                    self.listing = match page.next_after {
+                        Some(next) => Listing::Next(Some(next)),
+                        None => Listing::Exhausted,
+                    };
+                }
+                Listing::Exhausted => return Ok(Some(Bytes::from_static(b"}}"))),
+                Listing::Closed => return Ok(None),
+            }
+        }
+    }
+
+    /// `"version":{manifest}`, after a comma unless it is the first.
+    async fn entry(&mut self, version: &str) -> Result<Option<Bytes>> {
+        let state = &self.doc.state;
+        let (meta, _) =
+            package::get_package_version(state.backend.as_ref(), &state.cipher, FORMAT, &self.doc.name, version)
+                .await?;
+        // Listed but gone by the time it is read: only a package delete
+        // removes versions, and the packument of a deleted package may as
+        // well stop listing them.
+        let Some(meta) = meta else {
+            return Ok(None);
+        };
+        let manifest = self.doc.manifest(meta.format_metadata, meta.files.first());
+        let mut entry = Vec::new();
+        if self.wrote_version {
+            entry.push(b',');
+        }
+        serde_json::to_writer(&mut entry, &meta.version).context("writing a packument entry")?;
+        entry.push(b':');
+        serde_json::to_writer(&mut entry, &manifest).context("writing a packument entry")?;
+        self.wrote_version = true;
+        Ok(Some(Bytes::from(entry)))
+    }
+}
+
+/// The document as a response body, produced as it is sent.
+///
+/// A failure once the status line is out can't become an error response, so
+/// the stream ends with the error instead: hyper then drops the connection
+/// without the final chunk, the client sees a truncated transfer rather than
+/// a shorter document that parses, and core's proxy passes the abort on.
+/// Fused because a body adapter in front of this one (core's compression)
+/// may poll once more after the end.
+fn body(doc: Arc<Packument>) -> Body {
+    let name = doc.name.clone();
+    let chunks = futures::stream::try_unfold(Cursor::new(doc), |mut cursor| async move {
+        Ok(cursor.next_chunk().await?.map(|chunk| (chunk, cursor)))
+    })
+    .inspect_err(move |err: &anyhow::Error| {
+        tracing::error!(target: "gitquarry_artifacts::web", package = %name, error = %format!("{err:#}"), "packument stopped part-way, connection aborted");
+    })
+    .fuse();
+    Body::from_stream(chunks)
+}
+
+/// `GET /_packages/npm/{name}`: the full packument, with each version's
+/// `dist.tarball` built from [`NPM_REGISTRY_URL_HEADER`].
+pub(crate) async fn handler_packument(
+    State(state): State<Arc<ArtifactsState>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let caller = Caller::from_headers(&headers, &state)?;
+    validate_package_name(FORMAT, &name).map_err(|e| ApiError::invalid(&e))?;
+    caller.authorize(&state, READ).await?;
+    files::owned_package(&state, FORMAT, &name, &caller.owner).await?;
+    let registry = headers
+        .get(NPM_REGISTRY_URL_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map_or(DEFAULT_REGISTRY_URL, |url| url.trim_end_matches('/'));
+    let (tags, _) = package::get_tags(state.backend.as_ref(), &state.cipher, FORMAT, &name).await?;
+    let doc = Arc::new(Packument::new(state, name, registry, &tags)?);
+    let content_type = [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))];
+    Ok((content_type, body(doc)).into_response())
+}
