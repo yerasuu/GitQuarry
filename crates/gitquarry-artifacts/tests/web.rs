@@ -736,6 +736,66 @@ mod npm {
         assert_eq!(answer.code(), "request_too_large");
     }
 
+    async fn publish_text(env: &Env, uri: &str, body: String) -> Answer {
+        let request = forwarded(Method::PUT, uri, Some("alice"), &alice_ns())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        send(env, request).await
+    }
+
+    #[tokio::test]
+    async fn an_attachment_with_escaped_slashes_decodes_to_the_same_tarball() {
+        let env = env().await;
+        let uri = "/_packages/npm/left-pad";
+        // All ones encode to nothing but `/`, which a JSON encoder may escape.
+        let tarball = [0xffu8; 30];
+        let body = serde_json::to_string(&publish_body("left-pad", "1.0.0", "latest", &tarball)).unwrap();
+        assert!(body.contains(&"/".repeat(40)));
+
+        let published = publish_text(&env, uri, body.replace('/', "\\/")).await;
+        assert_eq!(published.status, StatusCode::CREATED, "{:?}", published.body);
+        let downloaded = get_as(
+            &env,
+            Method::GET,
+            &format!("{uri}/-/left-pad-1.0.0.tgz"),
+            Some("alice"),
+            &alice_ns(),
+        )
+        .await;
+        assert_eq!(&downloaded.body[..], &tarball[..]);
+    }
+
+    #[tokio::test]
+    async fn a_second_or_repeated_attachment_or_bad_base64_is_400() {
+        let env = env().await;
+        let uri = "/_packages/npm/left-pad";
+        let mut two = publish_body("left-pad", "1.0.0", "latest", b"x");
+        two["_attachments"]["left-pad-1.0.1.tgz"] = json!({ "data": "eA==" });
+        let answer = publish(&env, uri, "alice", &alice_ns(), &two).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert_eq!(answer.code(), "invalid_parameter");
+
+        let one = serde_json::to_string(&publish_body("left-pad", "1.0.0", "latest", b"x")).unwrap();
+        let repeated = one.replacen(
+            r#""_attachments":{"#,
+            r#""_attachments":{"left-pad-1.0.0.tgz":{"data":"eQ=="},"#,
+            1,
+        );
+        assert_ne!(repeated, one);
+        let answer = publish_text(&env, uri, repeated).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert_eq!(answer.code(), "invalid_parameter");
+
+        let mut not_base64 = publish_body("left-pad", "1.0.0", "latest", b"x");
+        not_base64["_attachments"]["left-pad-1.0.0.tgz"]["data"] = json!("e!==");
+        let answer = publish(&env, uri, "alice", &alice_ns(), &not_base64).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert_eq!(answer.code(), "invalid_parameter");
+
+        assert!(env.state.backend.list_prefix("artifacts/").await.unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn a_manifest_too_large_to_store_is_413_before_its_tarball_is_stored() {
         let env = env().await;

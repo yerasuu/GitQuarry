@@ -23,17 +23,13 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use s3db::{Cas, MAX_OBJECT_BYTES};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sha1::Sha1;
-use sha2::{Digest, Sha256, Sha512};
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::sync::Arc;
 
+mod body;
 mod packument;
 
 pub(crate) use packument::handler_packument;
@@ -88,9 +84,10 @@ struct PublishBody {
     attachments: BTreeMap<String, Attachment>,
 }
 
+/// `data` is left out: [`body::scan`] has decoded it, and leaving it out is
+/// what lets `serde_json` step over it without building the string.
 #[derive(Deserialize)]
 struct Attachment {
-    data: String,
     length: Option<u64>,
 }
 
@@ -108,15 +105,11 @@ struct Prepared {
 /// bytes, and it must declare at least one npm checks (`dist.shasum`, or a
 /// `sha512`/`sha1` entry of `dist.integrity`,
 /// [SRI](https://www.w3.org/TR/SRI/#the-integrity-attribute)).
-fn verify_dist(manifest: &Map<String, Value>, tarball: &[u8]) -> Result<Map<String, Value>, ApiError> {
-    let sha1 = Sha1::digest(tarball);
-    let sha512 = Sha512::digest(tarball);
-    let shasum = hex(sha1.as_slice());
-    let integrity = format!("sha512-{}", STANDARD.encode(sha512.as_slice()));
+fn verify_dist(manifest: &Map<String, Value>, digests: &body::Digests) -> Result<Map<String, Value>, ApiError> {
     let dist = manifest.get("dist").and_then(Value::as_object);
     let mut checked = 0;
     if let Some(declared) = dist.and_then(|d| d.get("shasum")).and_then(Value::as_str) {
-        if !declared.eq_ignore_ascii_case(&shasum) {
+        if !declared.eq_ignore_ascii_case(&digests.shasum) {
             return Err(ApiError::refused(&Refused::DigestMismatch));
         }
         checked += 1;
@@ -124,8 +117,8 @@ fn verify_dist(manifest: &Map<String, Value>, tarball: &[u8]) -> Result<Map<Stri
     if let Some(declared) = dist.and_then(|d| d.get("integrity")).and_then(Value::as_str) {
         for entry in declared.split_whitespace() {
             let expected = match entry.split_once('-') {
-                Some(("sha512", _)) => integrity.clone(),
-                Some(("sha1", _)) => format!("sha1-{}", STANDARD.encode(sha1.as_slice())),
+                Some(("sha512", _)) => &digests.sha512_integrity,
+                Some(("sha1", _)) => &digests.sha1_integrity,
                 _ => continue,
             };
             // An SRI entry may carry `?options` after the digest.
@@ -141,16 +134,25 @@ fn verify_dist(manifest: &Map<String, Value>, tarball: &[u8]) -> Result<Map<Stri
         ));
     }
     let mut verified = Map::new();
-    verified.insert("shasum".to_string(), Value::String(shasum));
-    verified.insert("integrity".to_string(), Value::String(integrity));
+    verified.insert("shasum".to_string(), Value::String(digests.shasum.clone()));
+    verified.insert("integrity".to_string(), Value::String(digests.sha512_integrity.clone()));
     Ok(verified)
 }
 
-/// Blocking: parses, decodes and hashes the whole body, so it runs on
-/// `spawn_blocking`. The body was bounded on its way to disk, and each
-/// attachment is bounded again before it is decoded.
-fn prepare(body: &std::path::Path, name: &str, max_blob_bytes: u64) -> Result<Prepared, ApiError> {
-    let file = std::fs::File::open(body).context("opening the spooled publish body")?;
+/// Blocking: reads the body twice from disk, so it runs on `spawn_blocking`.
+/// [`body::scan`] decodes the tarball to a tempfile, bounded as it streams;
+/// only then is the rest, which must fit in [`METADATA_ALLOWANCE_BYTES`],
+/// parsed into memory. Neither the tarball nor its base64 is ever held
+/// whole.
+fn prepare(spooled: &std::path::Path, name: &str, max_blob_bytes: u64) -> Result<Prepared, ApiError> {
+    let scanned = body::scan(spooled, max_blob_bytes)?;
+    if scanned.metadata_bytes > METADATA_ALLOWANCE_BYTES {
+        return Err(ApiError::refused(&Refused::ManifestTooLarge {
+            size_bytes: scanned.metadata_bytes,
+            max_bytes: METADATA_ALLOWANCE_BYTES,
+        }));
+    }
+    let file = std::fs::File::open(spooled).context("opening the spooled publish body")?;
     let body: PublishBody = serde_json::from_reader(std::io::BufReader::new(file))
         .map_err(|_| invalid("the publish body is not an npm publish document"))?;
     if body.name != name {
@@ -179,18 +181,12 @@ fn prepare(body: &std::path::Path, name: &str, max_blob_bytes: u64) -> Result<Pr
     if attached != format!("{name}-{version}.tgz") {
         return Err(invalid("the attachment is not this version's tarball"));
     }
-    if attachment.data.len() as u64 > encoded_len(max_blob_bytes) {
-        return Err(ApiError::refused(&Refused::BlobTooLarge {
-            max_bytes: max_blob_bytes,
-        }));
-    }
-    let tarball = STANDARD
-        .decode(attachment.data.as_bytes())
-        .map_err(|_| invalid("the attachment is not valid base64"))?;
-    if attachment.length.is_some_and(|length| length != tarball.len() as u64) {
+    // `scan` refuses a body with any other entry, so this one is the one it
+    // decoded.
+    if attachment.length.is_some_and(|length| length != scanned.tarball_len) {
         return Err(invalid("the attachment's length does not match its data"));
     }
-    let dist = verify_dist(&manifest, &tarball)?;
+    let dist = verify_dist(&manifest, &scanned.digests)?;
     manifest.insert("dist".to_string(), Value::Object(dist));
     let mut tags = Vec::with_capacity(body.dist_tags.len().max(1));
     for (tag, tagged) in body.dist_tags {
@@ -205,16 +201,13 @@ fn prepare(body: &std::path::Path, name: &str, max_blob_bytes: u64) -> Result<Pr
     if tags.is_empty() {
         tags.push("latest".to_string());
     }
-    let mut spooled = tempfile::NamedTempFile::new().context("creating the tarball tempfile")?;
-    spooled.write_all(&tarball).context("writing the tarball tempfile")?;
-    spooled.flush().context("writing the tarball tempfile")?;
     Ok(Prepared {
         version,
         filename,
         manifest,
         tags,
-        sha256: hex(Sha256::digest(&tarball).as_slice()),
-        tarball: spooled,
+        sha256: scanned.digests.sha256,
+        tarball: scanned.tarball,
     })
 }
 
