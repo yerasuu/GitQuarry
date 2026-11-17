@@ -34,6 +34,14 @@ pub const MAX_VERSIONS_PER_PACKAGE_RANGE: RangeInclusive<u64> = 1..=10_000;
 /// default 64 MiB. Building one reads every version record, twice (it is
 /// measured before it is sent), so this also bounds what one `GET` reads.
 pub const MAX_PACKUMENT_BYTES_RANGE: RangeInclusive<u64> = (1 << 20)..=(4 << 30);
+/// Downloads served at once (see `web::files::download_response`): 1 to
+/// 1024, default 16. Each holds up to twice `max_blob_bytes` in `TMPDIR`
+/// while it decrypts, then the plaintext alone until its client has read it.
+pub const MAX_CONCURRENT_DOWNLOADS_RANGE: RangeInclusive<u64> = 1..=1024;
+/// Publishes (raw and npm) running at once: 1 to 1024, default 4. Each
+/// holds up to twice `max_blob_bytes` in `TMPDIR` (the file and its sealed
+/// copy), and an npm one briefly its base64 body beside the decoded tarball.
+pub const MAX_CONCURRENT_PUBLISHES_RANGE: RangeInclusive<u64> = 1..=1024;
 /// Seconds one call to core's `/_internal/*` may take: 1 to 300, default 10.
 pub const CORE_TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 1..=300;
 /// Seconds to establish the connection to core: 1 to 60, default 3.
@@ -53,6 +61,14 @@ fn default_max_versions_per_package() -> u64 {
 
 fn default_max_packument_bytes() -> u64 {
     64 << 20
+}
+
+fn default_max_concurrent_downloads() -> u64 {
+    16
+}
+
+fn default_max_concurrent_publishes() -> u64 {
+    4
 }
 
 fn default_core_timeout_secs() -> u64 {
@@ -79,20 +95,28 @@ pub struct Config {
     pub max_versions_per_package: u64,
     #[serde(default = "default_max_packument_bytes")]
     pub max_packument_bytes: u64,
+    #[serde(default = "default_max_concurrent_downloads")]
+    pub max_concurrent_downloads: u64,
+    #[serde(default = "default_max_concurrent_publishes")]
+    pub max_concurrent_publishes: u64,
     #[serde(default = "default_core_timeout_secs")]
     pub core_timeout_secs: u64,
     #[serde(default = "default_core_connect_timeout_secs")]
     pub core_connect_timeout_secs: u64,
 }
 
-/// The upload and response limits of a [`Config`], as
-/// [`crate::domain::package::publish_version`] and the routes take them. Built by hand they skip [`Config::load_from`]'s range checks.
+/// The upload, response and transfer limits of a [`Config`], as
+/// [`crate::domain::package::publish_version`], the routes and
+/// [`crate::state::ArtifactsState::new`] take them. Built by hand they skip
+/// [`Config::load_from`]'s range checks.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub max_blob_bytes: u64,
     pub quota_bytes: u64,
     pub max_versions_per_package: u64,
     pub max_packument_bytes: u64,
+    pub max_concurrent_downloads: u64,
+    pub max_concurrent_publishes: u64,
 }
 
 impl Limits {
@@ -116,6 +140,8 @@ impl Config {
             quota_bytes: self.quota_bytes,
             max_versions_per_package: self.max_versions_per_package,
             max_packument_bytes: self.max_packument_bytes,
+            max_concurrent_downloads: self.max_concurrent_downloads,
+            max_concurrent_publishes: self.max_concurrent_publishes,
         }
     }
 
@@ -152,6 +178,16 @@ impl Config {
                 "max_packument_bytes",
                 config.max_packument_bytes,
                 &MAX_PACKUMENT_BYTES_RANGE,
+            ),
+            (
+                "max_concurrent_downloads",
+                config.max_concurrent_downloads,
+                &MAX_CONCURRENT_DOWNLOADS_RANGE,
+            ),
+            (
+                "max_concurrent_publishes",
+                config.max_concurrent_publishes,
+                &MAX_CONCURRENT_PUBLISHES_RANGE,
             ),
             ("core_timeout_secs", config.core_timeout_secs, &CORE_TIMEOUT_SECS_RANGE),
             (

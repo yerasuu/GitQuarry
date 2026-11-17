@@ -41,6 +41,9 @@ struct Published<'a> {
     size: u64,
 }
 
+/// Everything from the first byte of the body on holds one of
+/// `max_concurrent_publishes` slots, including the re-download
+/// `storage::blob::upload_blob` makes to verify a file it already stores.
 pub(crate) async fn handler_put(
     State(state): State<Arc<ArtifactsState>>,
     Path((name, version, filename)): FilePath,
@@ -60,6 +63,7 @@ pub(crate) async fn handler_put(
         }
     };
     let username = caller.authorize(&state, PUBLISH).await?;
+    let _slot = state.publish_slot()?;
     let spooled = files::spool_body(body, state.limits.max_blob_bytes).await?;
     let published = domain::publish_version(
         state.backend.as_ref(),

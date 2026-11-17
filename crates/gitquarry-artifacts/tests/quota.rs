@@ -27,6 +27,8 @@ fn limits(quota_bytes: u64) -> Limits {
         quota_bytes,
         max_versions_per_package: 1000,
         max_packument_bytes: 64 << 20,
+        max_concurrent_downloads: 16,
+        max_concurrent_publishes: 4,
     }
 }
 

@@ -15,6 +15,8 @@ const LIMITS: Limits = Limits {
     quota_bytes: 1 << 20,
     max_versions_per_package: 1000,
     max_packument_bytes: 64 << 20,
+    max_concurrent_downloads: 16,
+    max_concurrent_publishes: 4,
 };
 
 fn test_backend_and_cipher(root: &std::path::Path) -> (Arc<dyn s3db::Backend>, s3db_crypto::Cipher) {
@@ -294,6 +296,8 @@ async fn a_file_over_max_blob_bytes_is_refused_and_nothing_is_stored() {
         quota_bytes: 1 << 20,
         max_versions_per_package: 1000,
         max_packument_bytes: 64 << 20,
+        max_concurrent_downloads: 16,
+        max_concurrent_publishes: 4,
     };
 
     let err = package::publish_version(

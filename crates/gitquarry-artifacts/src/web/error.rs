@@ -10,6 +10,13 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use std::borrow::Cow;
+use tokio::sync::TryAcquireError;
+
+/// What a `busy` answer tells the client to wait
+/// ([RFC 9110 section 10.2.3](https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3)).
+/// A lost compare-and-swap clears within milliseconds and a transfer slot
+/// whenever one finishes, so this is a floor, not a promise.
+const RETRY_AFTER_SECS: &str = "2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ErrorCode {
@@ -32,8 +39,9 @@ pub(crate) enum ErrorCode {
     PackageNameTaken,
     /// Core couldn't be asked for the permission decision.
     CoreUnavailable,
-    /// Too many concurrent writes to one owner's or package's record; the
-    /// same request can simply be sent again.
+    /// Too many concurrent writes to one owner's or package's record, or
+    /// every download or publish slot is taken; the same request can simply
+    /// be sent again, after the `Retry-After` the answer carries.
     Busy,
     Internal,
 }
@@ -141,6 +149,26 @@ impl ApiError {
     }
 }
 
+/// A full set of transfer slots (`max_concurrent_downloads`,
+/// `max_concurrent_publishes`) is load, the same answer as a [`Contended`]
+/// record.
+impl From<TryAcquireError> for ApiError {
+    fn from(err: TryAcquireError) -> Self {
+        match err {
+            TryAcquireError::NoPermits => ApiError::new(
+                ErrorCode::Busy,
+                "this server is running as many downloads or publishes as it allows",
+            )
+            .with_hint("retry the request"),
+            // Nothing closes the state's semaphores, so this would be a bug here.
+            TryAcquireError::Closed => {
+                tracing::error!(target: "gitquarry_artifacts::web", "transfer slots closed");
+                ApiError::new(ErrorCode::Internal, "internal error")
+            }
+        }
+    }
+}
+
 /// A [`Refused`] is the client's to act on and says so; a [`CoreUnavailable`]
 /// is a 502 and a [`Contended`] a 503 to retry. Anything else can quote an S3 key or core's URL, so it is
 /// logged in full and answered with a fixed sentence.
@@ -182,6 +210,11 @@ impl IntoResponse for ApiError {
                 header::WWW_AUTHENTICATE,
                 HeaderValue::from_static(r#"Bearer realm="gitquarry""#),
             );
+        }
+        if self.code == ErrorCode::Busy {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static(RETRY_AFTER_SECS));
         }
         response
     }

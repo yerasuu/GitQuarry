@@ -249,6 +249,10 @@ async fn tag_version(state: &ArtifactsState, name: &str, version: &str, tags: &[
 ///
 /// The version is stored before its dist-tags, so a publish that fails in
 /// between leaves a version that `latest` doesn't point at yet.
+///
+/// Everything from the first byte of the body on holds one of
+/// `max_concurrent_publishes` slots, including the re-download
+/// `storage::blob::upload_blob` makes to verify a tarball it already stores.
 pub(crate) async fn handler_publish(
     State(state): State<Arc<ArtifactsState>>,
     Path(name): Path<String>,
@@ -258,6 +262,7 @@ pub(crate) async fn handler_publish(
     let caller = Caller::from_headers(&headers, &state)?;
     validate_package_name(FORMAT, &name).map_err(|e| ApiError::invalid(&e))?;
     let username = caller.authorize(&state, PUBLISH).await?;
+    let slot = state.publish_slot()?;
     let max_blob_bytes = state.limits.max_blob_bytes;
     let body_limit = encoded_len(max_blob_bytes).saturating_add(METADATA_ALLOWANCE_BYTES);
     let spooled = files::spool_body(body, body_limit).await.map_err(|err| {
@@ -271,12 +276,15 @@ pub(crate) async fn handler_publish(
             err
         }
     })?;
-    let prepared = {
+    // A blocking task runs on after its handler is dropped with the
+    // connection, so it carries the slot until it is done with the disk.
+    let (prepared, _slot) = {
         let name = name.clone();
-        tokio::task::spawn_blocking(move || prepare(spooled.path(), &name, max_blob_bytes))
+        tokio::task::spawn_blocking(move || (prepare(spooled.path(), &name, max_blob_bytes), slot))
             .await
-            .context("the publish body parser stopped")??
+            .context("the publish body parser stopped")?
     };
+    let prepared = prepared?;
     domain::publish_version(
         state.backend.as_ref(),
         &state.cipher,

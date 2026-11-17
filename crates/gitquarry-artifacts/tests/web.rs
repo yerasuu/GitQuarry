@@ -22,6 +22,8 @@ const LIMITS: Limits = Limits {
     quota_bytes: 1 << 20,
     max_versions_per_package: 1000,
     max_packument_bytes: 64 << 20,
+    max_concurrent_downloads: 16,
+    max_concurrent_publishes: 4,
 };
 
 fn alice_ns() -> String {
@@ -87,13 +89,13 @@ async fn env_with(limits: Limits, core_url: String) -> Env {
         engine: LocalEngine::Redb,
     });
     let cipher = s3db_crypto::Cipher::derive("test passphrase", &[101u8; s3db_crypto::SALT_LEN]).unwrap();
-    let state = Arc::new(ArtifactsState {
-        backend: Arc::new(backend),
-        cipher: Arc::new(cipher),
-        core: CoreClient::new(core_url, TOKEN.to_string()).unwrap(),
+    let state = Arc::new(ArtifactsState::new(
+        Arc::new(backend),
+        Arc::new(cipher),
+        CoreClient::new(core_url, TOKEN.to_string()).unwrap(),
         limits,
-        internal_token: TOKEN.to_string(),
-    });
+        TOKEN.to_string(),
+    ));
     Env {
         app: router(Arc::clone(&state)),
         state,
@@ -139,12 +141,72 @@ impl Answer {
     }
 }
 
-async fn send(env: &Env, request: Request<Body>) -> Answer {
-    let response = env.app.clone().oneshot(request).await.unwrap();
+async fn read_answer(response: axum::response::Response) -> Answer {
     let status = response.status();
     let headers = response.headers().clone();
     let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
     Answer { status, headers, body }
+}
+
+async fn send(env: &Env, request: Request<Body>) -> Answer {
+    read_answer(env.app.clone().oneshot(request).await.unwrap()).await
+}
+
+fn assert_busy(answer: &Answer) {
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(answer.code(), "busy");
+    assert_eq!(answer.headers[header::RETRY_AFTER], "2");
+}
+
+/// A request body that sends `first`, then waits for the test to send the
+/// rest through the returned channel and to drop it. The second chunk only
+/// fits in the channel once the server has taken the first, which is how a
+/// test knows the handler is past its publish slot and reading.
+async fn slow_body(first: &'static [u8]) -> (tokio::sync::mpsc::Sender<Bytes>, Body) {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(1);
+    tx.send(Bytes::from_static(first)).await.unwrap();
+    let stream = futures::stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|chunk| (Ok::<_, std::convert::Infallible>(chunk), rx))
+    });
+    (tx, Body::from_stream(stream))
+}
+
+/// A publish whose body is still arriving, so it holds a publish slot until
+/// `tx` sends `rest` and is dropped, or its task is aborted.
+struct SlowPublish {
+    tx: tokio::sync::mpsc::Sender<Bytes>,
+    task: tokio::task::JoinHandle<Answer>,
+}
+
+impl SlowPublish {
+    /// Returns once the server has started reading the body.
+    async fn start(
+        env: &Env,
+        request: axum::http::request::Builder,
+        first: &'static [u8],
+        second: &'static [u8],
+    ) -> Self {
+        let (tx, body) = slow_body(first).await;
+        let app = env.app.clone();
+        let request = request.body(body).unwrap();
+        let task = tokio::spawn(async move { read_answer(app.oneshot(request).await.unwrap()).await });
+        tx.send(Bytes::from_static(second)).await.unwrap();
+        SlowPublish { tx, task }
+    }
+
+    async fn finish(self, rest: &'static [u8]) -> Answer {
+        self.tx.send(Bytes::from_static(rest)).await.unwrap();
+        drop(self.tx);
+        self.task.await.unwrap()
+    }
+
+    /// What hyper does to a handler whose client hangs up.
+    async fn abandon(self) {
+        self.task.abort();
+        assert!(self.task.await.is_err_and(|e| e.is_cancelled()));
+    }
 }
 
 async fn put_raw(env: &Env, uri: &str, user: &str, owner: &str, bytes: &[u8]) -> Answer {
@@ -357,6 +419,8 @@ async fn a_publish_past_the_quota_is_413() {
         quota_bytes: 400,
         max_versions_per_package: 1000,
         max_packument_bytes: 64 << 20,
+        max_concurrent_downloads: 16,
+        max_concurrent_publishes: 4,
     };
     let env = env_with(limits, fake_core().await).await;
     assert_eq!(
@@ -428,6 +492,60 @@ async fn core_unreachable_is_502() {
     let answer = put_raw(&env, TOOL, "alice", &alice_ns(), b"x").await;
     assert_eq!(answer.status, StatusCode::BAD_GATEWAY);
     assert_eq!(answer.code(), "core_unavailable");
+}
+
+#[tokio::test]
+async fn a_download_past_the_limit_is_503_until_one_finishes_or_its_client_drops() {
+    let limits = Limits {
+        max_blob_bytes: 1 << 20,
+        max_concurrent_downloads: 2,
+        ..LIMITS
+    };
+    let env = env_with(limits, fake_core().await).await;
+    // Several frames' worth, so a body can be dropped part-way through.
+    let content: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+    assert_eq!(
+        put_raw(&env, TOOL, "alice", &alice_ns(), &content).await.status,
+        StatusCode::CREATED
+    );
+    let open = || async {
+        let request = forwarded(Method::GET, TOOL, Some("reader"), &alice_ns())
+            .body(Body::empty())
+            .unwrap();
+        let response = env.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response
+    };
+
+    let first = open().await;
+    let second = open().await;
+    assert_busy(&get_as(&env, Method::GET, TOOL, Some("reader"), &alice_ns()).await);
+    assert_eq!(
+        get_as(&env, Method::HEAD, TOOL, Some("reader"), &alice_ns())
+            .await
+            .status,
+        StatusCode::OK,
+        "a HEAD fetches no blob and takes no slot"
+    );
+
+    let mut partial = first.into_body().into_data_stream();
+    assert!(
+        !futures::StreamExt::next(&mut partial)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    drop(partial);
+    let whole = get_as(&env, Method::GET, TOOL, Some("reader"), &alice_ns()).await;
+    assert_eq!(whole.status, StatusCode::OK);
+    assert_eq!(&whole.body[..], &content[..]);
+
+    let rest = axum::body::to_bytes(second.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&rest[..], &content[..]);
+    let _third = open().await;
+    let _fourth = open().await;
+    assert_busy(&get_as(&env, Method::GET, TOOL, Some("reader"), &alice_ns()).await);
 }
 
 mod npm {
@@ -943,5 +1061,45 @@ mod npm {
 
         assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(answer.code(), "internal");
+    }
+
+    fn slow_raw(version: &str) -> axum::http::request::Builder {
+        forwarded(
+            Method::PUT,
+            &format!("/_packages/raw/slow/{version}/slow.bin"),
+            Some("alice"),
+            &alice_ns(),
+        )
+    }
+
+    async fn probe(env: &Env, version: &str) -> Answer {
+        let body = publish_body("probe", version, "latest", b"probe");
+        publish(env, "/_packages/npm/probe", "alice", &alice_ns(), &body).await
+    }
+
+    #[tokio::test]
+    async fn a_publish_past_the_limit_is_503_while_slow_bodies_hold_their_slots() {
+        let limits = Limits {
+            max_concurrent_publishes: 2,
+            ..LIMITS
+        };
+        let env = env_with(limits, fake_core().await).await;
+
+        let first = SlowPublish::start(&env, slow_raw("1.0.0"), b"slow", b"-").await;
+        let second = SlowPublish::start(&env, slow_raw("2.0.0"), b"slow", b"-").await;
+        assert_busy(&probe(&env, "1.0.0").await);
+
+        assert_eq!(first.finish(b"1").await.status, StatusCode::CREATED);
+        assert_eq!(probe(&env, "1.0.0").await.status, StatusCode::CREATED);
+        second.abandon().await;
+
+        // Both start reading only if both slots came back: a leaked one
+        // would refuse one of them before it read its body.
+        let third = SlowPublish::start(&env, slow_raw("3.0.0"), b"slow", b"-").await;
+        let fourth = SlowPublish::start(&env, slow_raw("4.0.0"), b"slow", b"-").await;
+        assert_busy(&probe(&env, "1.0.1").await);
+        assert_eq!(third.finish(b"3").await.status, StatusCode::CREATED);
+        assert_eq!(fourth.finish(b"4").await.status, StatusCode::CREATED);
+        assert_eq!(probe(&env, "1.0.1").await.status, StatusCode::CREATED);
     }
 }

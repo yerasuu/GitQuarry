@@ -10,8 +10,11 @@ use anyhow::Context;
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
-use futures::TryStreamExt;
+use futures::{Stream, TryStreamExt};
 use gitquarry_wire::artifacts::NamespaceOwner;
+use std::pin::Pin;
+use std::task::{Context as TaskContext, Poll};
+use tokio::sync::OwnedSemaphorePermit;
 use tokio_util::io::{ReaderStream, StreamReader};
 
 /// The package `name` as `owner` sees it: one that belongs to another
@@ -72,9 +75,28 @@ pub(crate) fn head_response(file: &PackageFile) -> Result<Response, ApiError> {
     Ok(headers_for(file, StatusCode::OK, Body::empty())?)
 }
 
+/// A response body that holds a transfer slot for as long as hyper holds the
+/// body: until its last byte is sent, or until the connection drops and
+/// hyper drops the body with it.
+struct Holding<S> {
+    stream: S,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl<S: Stream + Unpin> Stream for Holding<S> {
+    type Item = S::Item;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<S::Item>> {
+        Pin::new(&mut self.stream).poll_next(cx)
+    }
+}
+
 /// Fetches and verifies `file`'s blob before the first byte is sent, so a
 /// blob that fails its integrity check is a 500, never a truncated download.
+/// The fetch and the whole transfer hold one of `max_concurrent_downloads`
+/// slots, so a full server answers 503 `busy` before it touches the disk.
 pub(crate) async fn download_response(state: &ArtifactsState, file: &PackageFile) -> Result<Response, ApiError> {
+    let slot = state.download_slot()?;
     let staging = tempfile::tempdir().context("creating the download staging directory")?;
     let path = staging.path().join("blob");
     blob::download_blob(state.backend.as_ref(), &state.cipher, &file.sha256, &path).await?;
@@ -88,6 +110,9 @@ pub(crate) async fn download_response(state: &ArtifactsState, file: &PackageFile
     Ok(headers_for(
         file,
         StatusCode::OK,
-        Body::from_stream(ReaderStream::new(opened)),
+        Body::from_stream(Holding {
+            stream: ReaderStream::new(opened),
+            _slot: slot,
+        }),
     )?)
 }
