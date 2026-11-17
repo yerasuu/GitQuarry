@@ -12,6 +12,9 @@ use std::fmt;
 pub enum Refused {
     /// One file is over `max_blob_bytes`.
     BlobTooLarge { max_bytes: u64 },
+    /// The version's record, its manifest and file list, encodes to more
+    /// than the `max_bytes` s3db stores in one object.
+    ManifestTooLarge { size_bytes: u64, max_bytes: u64 },
     /// The version is already published; versions are immutable, so a
     /// retry gets the same answer.
     VersionExists,
@@ -36,7 +39,9 @@ impl Refused {
     /// and a 403 would read as a permission denial.
     pub fn status(&self) -> StatusCode {
         match self {
-            Refused::BlobTooLarge { .. } | Refused::QuotaExceeded { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            Refused::BlobTooLarge { .. } | Refused::ManifestTooLarge { .. } | Refused::QuotaExceeded { .. } => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
             Refused::VersionExists | Refused::PackageOwnedElsewhere => StatusCode::CONFLICT,
             Refused::DigestMismatch => StatusCode::BAD_REQUEST,
         }
@@ -47,6 +52,10 @@ impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Refused::BlobTooLarge { max_bytes } => write!(f, "file is larger than the {max_bytes}-byte limit"),
+            Refused::ManifestTooLarge { size_bytes, max_bytes } => write!(
+                f,
+                "the version manifest takes {size_bytes} bytes stored, over the {max_bytes}-byte limit"
+            ),
             Refused::VersionExists => f.write_str("this version is already published, and versions are immutable"),
             Refused::PackageOwnedElsewhere => f.write_str("this package name is already taken by another namespace"),
             Refused::DigestMismatch => f.write_str("the uploaded content does not match its declared digest"),

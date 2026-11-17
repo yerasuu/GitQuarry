@@ -7,11 +7,11 @@ use crate::config::Limits;
 use crate::error::Refused;
 use crate::storage::blob::{self, HashedSource};
 use crate::storage::package::{self, PackageFile, PackageMeta, PackageVersionMeta};
-use crate::storage::quota;
+use crate::storage::{quota, record};
 use crate::validate::validate_filename;
 use anyhow::Result;
 use gitquarry_wire::artifacts::NamespaceOwner;
-use s3db::{Backend, Cas, Cipher};
+use s3db::{Backend, Cas, Cipher, MAX_OBJECT_BYTES};
 use std::path::Path;
 
 pub struct NewPackageFile<'a> {
@@ -71,6 +71,9 @@ fn now_stamp() -> String {
 /// # Errors
 ///
 /// [`Refused::BlobTooLarge`] for a file over `limits.max_blob_bytes`;
+/// [`Refused::ManifestTooLarge`] for a version record (`format_metadata`
+/// and the file list) over what s3db stores in one object, before any blob
+/// is stored or charged;
 /// [`Refused::QuotaExceeded`] if the owner's new bytes don't fit in
 /// `limits.quota_bytes`, before any blob is stored;
 /// [`Refused::VersionExists`] if the version is already published, found
@@ -111,6 +114,32 @@ pub async fn publish_version(
     for f in &new.files {
         hashed.push(blob::hash_source(f.source, f.sha256, limits.max_blob_bytes).await?);
     }
+    let stamp = now_stamp();
+    let version_meta = PackageVersionMeta {
+        version: new.version.to_string(),
+        files: new
+            .files
+            .iter()
+            .zip(&hashed)
+            .map(|(f, source)| PackageFile {
+                filename: f.filename.to_string(),
+                sha256: source.sha256().to_string(),
+                size: source.size(),
+            })
+            .collect(),
+        format_metadata: new.format_metadata,
+        uploaded_by: new.uploaded_by.to_string(),
+        uploaded_at: stamp.clone(),
+    };
+    let record_len = record::encoded_len(&version_meta)?;
+    let max_bytes = MAX_OBJECT_BYTES as u64;
+    if record_len > max_bytes {
+        return Err(Refused::ManifestTooLarge {
+            size_bytes: record_len,
+            max_bytes,
+        }
+        .into());
+    }
     let mut blobs: Vec<(&HashedSource, bool)> = Vec::with_capacity(hashed.len());
     let mut needed = 0u64;
     for source in &hashed {
@@ -136,20 +165,9 @@ pub async fn publish_version(
             )));
         }
     }
-    let files = new
-        .files
-        .iter()
-        .zip(&hashed)
-        .map(|(f, source)| PackageFile {
-            filename: f.filename.to_string(),
-            sha256: source.sha256().to_string(),
-            size: source.size(),
-        })
-        .collect();
-    let stamp = now_stamp();
     let meta = PackageMeta {
         name: name.to_string(),
-        created_at: stamp.clone(),
+        created_at: stamp,
         owner: Some(new.owner.clone()),
     };
     if package::ensure_package(backend, cipher, format, name, &meta)
@@ -159,13 +177,6 @@ pub async fn publish_version(
     {
         return Err(Refused::PackageOwnedElsewhere.into());
     }
-    let version_meta = PackageVersionMeta {
-        version: new.version.to_string(),
-        files,
-        format_metadata: new.format_metadata,
-        uploaded_by: new.uploaded_by.to_string(),
-        uploaded_at: stamp,
-    };
     match package::put_package_version(backend, cipher, format, name, &version_meta, None).await? {
         Cas::Ok => Ok(version_meta),
         Cas::Conflict => Err(Refused::VersionExists.into()),

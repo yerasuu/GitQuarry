@@ -74,6 +74,7 @@ async fn fake_core() -> String {
 
 struct Env {
     app: Router,
+    state: Arc<ArtifactsState>,
     _dir: tempfile::TempDir,
 }
 
@@ -92,7 +93,8 @@ async fn env_with(limits: Limits, core_url: String) -> Env {
         internal_token: TOKEN.to_string(),
     });
     Env {
-        app: router(state),
+        app: router(Arc::clone(&state)),
+        state,
         _dir: dir,
     }
 }
@@ -608,6 +610,20 @@ mod npm {
         let answer = send(&env, flood).await;
         assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(answer.code(), "request_too_large");
+    }
+
+    #[tokio::test]
+    async fn a_manifest_too_large_to_store_is_413_before_its_tarball_is_stored() {
+        let env = env().await;
+        let uri = "/_packages/npm/left-pad";
+        let mut body = publish_body("left-pad", "1.0.0", "latest", b"tarball");
+        body["versions"]["1.0.0"]["readme"] = json!("r".repeat(s3db::MAX_OBJECT_BYTES));
+
+        let answer = publish(&env, uri, "alice", &alice_ns(), &body).await;
+
+        assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(answer.code(), "request_too_large");
+        assert!(env.state.backend.list_prefix("artifacts/").await.unwrap().is_empty());
     }
 
     #[tokio::test]

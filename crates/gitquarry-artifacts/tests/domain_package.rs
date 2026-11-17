@@ -1,8 +1,8 @@
 use gitquarry_artifacts::config::Limits;
 use gitquarry_artifacts::domain::package::{self, NewPackageFile, NewPackageVersion};
 use gitquarry_artifacts::error::Refused;
-use gitquarry_artifacts::storage::blob;
 use gitquarry_artifacts::storage::package as storage_package;
+use gitquarry_artifacts::storage::{blob, quota};
 use gitquarry_wire::Uid;
 use gitquarry_wire::artifacts::NamespaceOwner;
 use s3db::{LocalBackend, LocalEngine, LocalParams};
@@ -323,4 +323,102 @@ async fn a_file_over_max_blob_bytes_is_refused_and_nothing_is_stored() {
     assert_eq!(refused, &Refused::BlobTooLarge { max_bytes: 4 });
     assert_eq!(refused.status(), axum::http::StatusCode::PAYLOAD_TOO_LARGE);
     assert!(backend.list_prefix("artifacts/").await.unwrap().is_empty());
+}
+
+/// Publishes `name` 1.0.0, one 4-byte file of `content`, with a manifest
+/// holding `padding` bytes. Names and contents of one length keep every
+/// other field of the record the same size, so only `padding` moves it.
+async fn publish_padded(
+    backend: &dyn s3db::Backend,
+    cipher: &s3db_crypto::Cipher,
+    dir: &std::path::Path,
+    name: &str,
+    content: &[u8; 4],
+    padding: usize,
+) -> anyhow::Result<storage_package::PackageVersionMeta> {
+    let source = dir.join(name);
+    tokio::fs::write(&source, content).await.unwrap();
+    package::publish_version(
+        backend,
+        cipher,
+        &LIMITS,
+        "npm",
+        name,
+        NewPackageVersion {
+            owner: &OWNER,
+            version: "1.0.0",
+            files: vec![NewPackageFile {
+                filename: "pkg.tgz",
+                source: &source,
+                sha256: None,
+            }],
+            format_metadata: serde_json::json!({ "readme": "r".repeat(padding) }),
+            uploaded_by: "alice",
+        },
+    )
+    .await
+}
+
+async fn stored_size(backend: &dyn s3db::Backend, prefix: &str) -> u64 {
+    let listed = backend.list_prefix(prefix).await.unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    listed[0].1
+}
+
+#[tokio::test]
+async fn a_manifest_over_the_object_limit_is_refused_before_any_blob_is_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    const PROBE: usize = 100_000;
+    const SEAL_OVERHEAD: u64 = 41;
+    let max = s3db::MAX_OBJECT_BYTES as u64;
+
+    publish_padded(backend.as_ref(), &cipher, dir.path(), "pkg-a", b"aaaa", PROBE)
+        .await
+        .unwrap();
+    let probe_len = stored_size(backend.as_ref(), "artifacts/pkg/npm/pkg-a/versions/").await - SEAL_OVERHEAD;
+    let exact = PROBE + usize::try_from(max - probe_len).unwrap();
+
+    publish_padded(backend.as_ref(), &cipher, dir.path(), "pkg-b", b"bbbb", exact)
+        .await
+        .unwrap();
+    assert_eq!(
+        stored_size(backend.as_ref(), "artifacts/pkg/npm/pkg-b/versions/").await,
+        max + SEAL_OVERHEAD
+    );
+    let blobs_before = backend.list_prefix("artifacts/blobs/").await.unwrap().len();
+    let used_before = quota::used_bytes(backend.as_ref(), &cipher, &OWNER).await.unwrap();
+
+    let err = publish_padded(backend.as_ref(), &cipher, dir.path(), "pkg-c", b"cccc", exact + 1)
+        .await
+        .unwrap_err();
+
+    let refused = err.downcast_ref::<Refused>().unwrap();
+    assert_eq!(
+        refused,
+        &Refused::ManifestTooLarge {
+            size_bytes: max + 1,
+            max_bytes: max
+        }
+    );
+    assert_eq!(refused.status(), axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        backend.list_prefix("artifacts/blobs/").await.unwrap().len(),
+        blobs_before
+    );
+    assert_eq!(
+        quota::used_bytes(backend.as_ref(), &cipher, &OWNER).await.unwrap(),
+        used_before
+    );
+    assert!(
+        backend
+            .list_prefix("artifacts/pkg/npm/pkg-c/")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let (meta, _) = storage_package::get_package(backend.as_ref(), &cipher, "npm", "pkg-c")
+        .await
+        .unwrap();
+    assert!(meta.is_none());
 }

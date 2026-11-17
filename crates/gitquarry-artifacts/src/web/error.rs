@@ -101,7 +101,7 @@ impl ApiError {
 
     pub(crate) fn refused(refused: &Refused) -> Self {
         let code = match refused {
-            Refused::BlobTooLarge { .. } => ErrorCode::RequestTooLarge,
+            Refused::BlobTooLarge { .. } | Refused::ManifestTooLarge { .. } => ErrorCode::RequestTooLarge,
             Refused::QuotaExceeded { .. } => ErrorCode::QuotaExceeded,
             Refused::VersionExists => ErrorCode::VersionExists,
             Refused::PackageOwnedElsewhere => ErrorCode::PackageNameTaken,
@@ -110,6 +110,7 @@ impl ApiError {
         let error = ApiError::new(code, refused.to_string());
         match refused {
             Refused::VersionExists => error.with_hint("publish it under a new version"),
+            Refused::ManifestTooLarge { .. } => error.with_hint("shorten the readme or other large manifest fields"),
             Refused::QuotaExceeded { .. } => {
                 error.with_hint("delete unused packages or ask an operator for more quota")
             }
