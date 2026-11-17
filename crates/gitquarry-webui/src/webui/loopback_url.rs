@@ -77,13 +77,48 @@ pub(crate) fn from_raw_tail(
     raw_tail: &str,
     query: Option<&str>,
 ) -> Result<Url, LoopbackUrlError> {
+    let segments = raw_segments(raw_tail).map(|raw| decode(raw).map(Cow::Owned));
+    build(base_url, prefix, segments, query)
+}
+
+/// [`from_raw_tail`] for an npm route, whose first segment is a package
+/// name that may be scoped: `@scope%2fname` decodes to `@scope/name` and is
+/// forwarded as that one segment, its `/` percent-encoded again, which is
+/// how the artifacts router expects to capture it. The scope and the bare
+/// name are each held to what any other segment is, so the `/` is the only
+/// separator let through, and only right after an `@`.
+///
+/// # Errors
+///
+/// As [`from_raw_tail`], and [`LoopbackUrlError::Segment`] for a first
+/// segment with a `/` that isn't `@<scope>/<name>`.
+pub(crate) fn from_raw_npm_tail(
+    base_url: &str,
+    prefix: &[&str],
+    raw_tail: &str,
+    query: Option<&str>,
+) -> Result<Url, LoopbackUrlError> {
+    let segments = raw_segments(raw_tail).enumerate().map(|(i, raw)| {
+        let decoded = percent_decode(raw)?;
+        if i == 0 {
+            check_npm_name(&decoded)?;
+        } else {
+            check_decoded(&decoded)?;
+        }
+        Ok(Cow::Owned(decoded))
+    });
+    build(base_url, prefix, segments, query)
+}
+
+/// A leading `/` is optional; an empty tail is no segment at all, while an
+/// empty segment inside one (`a//b`, `a/`) is kept for `check_decoded` to
+/// refuse.
+fn raw_segments(raw_tail: &str) -> impl Iterator<Item = &str> {
     let raw_tail = raw_tail.strip_prefix('/').unwrap_or(raw_tail);
-    let segments = (!raw_tail.is_empty())
+    (!raw_tail.is_empty())
         .then(|| raw_tail.split('/'))
         .into_iter()
         .flatten()
-        .map(|raw| decode(raw).map(Cow::Owned));
-    build(base_url, prefix, segments, query)
 }
 
 fn build<'a>(
@@ -138,10 +173,16 @@ fn stays_under(url: &Url, prefix_path: &str, expected_segments: usize) -> Result
     }
 }
 
-/// One raw segment of a request path, percent-decoded. A raw `\` (which the
-/// WHATWG parser would turn into `/`) or any other byte a client should
-/// have percent-encoded is refused before decoding.
 fn decode(raw: &str) -> Result<String, LoopbackUrlError> {
+    let decoded = percent_decode(raw)?;
+    check_decoded(&decoded)?;
+    Ok(decoded)
+}
+
+/// One raw segment of a request path, percent-decoded and not yet checked.
+/// A raw `\` (which the WHATWG parser would turn into `/`) or any other
+/// byte a client should have percent-encoded is refused before decoding.
+fn percent_decode(raw: &str) -> Result<String, LoopbackUrlError> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -160,9 +201,7 @@ fn decode(raw: &str) -> Result<String, LoopbackUrlError> {
             i += 1;
         }
     }
-    let decoded = String::from_utf8(out).map_err(|_| LoopbackUrlError::Segment)?;
-    check_decoded(&decoded)?;
-    Ok(decoded)
+    String::from_utf8(out).map_err(|_| LoopbackUrlError::Segment)
 }
 
 fn hex_value(digit: Option<&u8>) -> Option<u8> {
@@ -182,5 +221,13 @@ fn check_decoded(segment: &str) -> Result<&str, LoopbackUrlError> {
         Err(LoopbackUrlError::Segment)
     } else {
         Ok(segment)
+    }
+}
+
+/// `@scope/name` as two segments' worth of checks, anything else as one.
+fn check_npm_name(name: &str) -> Result<(), LoopbackUrlError> {
+    match name.strip_prefix('@').and_then(|scoped| scoped.split_once('/')) {
+        Some((scope, bare)) => check_decoded(scope).and(check_decoded(bare)).map(drop),
+        None => check_decoded(name).map(drop),
     }
 }

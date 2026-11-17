@@ -15,10 +15,11 @@
 //!   `<public url>/_packages/<namespace>/npm/`.
 //!
 //! `<namespace>` is one segment: a username or a group, with a nested
-//! group's `/` written `%2F`. `<rest>` is forwarded with its
-//! percent-encoding untouched, so a scoped npm name (`@scope%2fname`) stays
-//! one segment, and any `.`/`..` segment in it is refused before reqwest
-//! could resolve it.
+//! group's `/` written `%2F`. `<rest>` is split from the raw URI and
+//! rebuilt segment by segment ([`super::loopback_url`]), so a scoped npm
+//! name (`@scope%2fname`) stays one segment and a dot segment, a `\` or an
+//! encoded separator is refused with a 400 before reqwest could resolve it
+//! out of `/_packages/<format>/`.
 //!
 //! # Who the caller is
 //!
@@ -55,7 +56,7 @@
 use crate::auth::web::login;
 use crate::validate::validate_package_namespace;
 use crate::webui::State_;
-use crate::webui::federation_proxy::traversal_free;
+use crate::webui::loopback_url::{self, LoopbackUrlError};
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
@@ -70,6 +71,7 @@ use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_wire::artifacts::{CALLER_HEADER, NPM_REGISTRY_URL_HEADER, NamespaceOwner, OWNER_HEADER};
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use percent_encoding::percent_decode_str;
+use reqwest::Url;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -153,28 +155,42 @@ fn forwarded_headers(client: &HeaderMap) -> HeaderMap {
 struct PackageUrl<'a> {
     /// As the client wrote it, for the npm registry URL.
     namespace_segment: &'a str,
-    /// The `<format>/<rest>` artifacts serves the request at, with the query.
-    upstream: String,
+    /// Artifacts' `/_packages/<format>/<rest>`, with the query.
+    upstream: Url,
     is_npm: bool,
 }
 
-/// `None` for an unknown format, an empty `<rest>` or one that could climb
-/// out of it.
-fn package_url(uri: &axum::http::Uri) -> Option<PackageUrl<'_>> {
-    let path = uri.path().strip_prefix(PREFIX)?;
-    let (namespace_segment, rest) = path.split_once('/')?;
-    let (format, tail) = rest.split_once('/')?;
-    if !matches!(format, "raw" | "npm") || tail.is_empty() || !traversal_free(tail) {
-        return None;
-    }
-    let upstream = match uri.query() {
-        Some(query) => format!("{PREFIX}{format}/{tail}?{query}"),
-        None => format!("{PREFIX}{format}/{tail}"),
+/// A 404 for an unknown format or an empty `<rest>`, a 400 for a `<rest>`
+/// that could leave `/_packages/<format>/` at artifacts.
+fn package_url<'a>(base_url: &str, uri: &'a axum::http::Uri) -> Result<PackageUrl<'a>, ApiError> {
+    let (namespace_segment, format, tail) = uri
+        .path()
+        .strip_prefix(PREFIX)
+        .and_then(|path| path.split_once('/'))
+        .and_then(|(namespace, rest)| Some((namespace, rest.split_once('/')?)))
+        .map(|(namespace, (format, tail))| (namespace, format, tail))
+        .filter(|(_, format, tail)| matches!(*format, "raw" | "npm") && !tail.is_empty())
+        .ok_or_else(not_found)?;
+    let is_npm = format == "npm";
+    let prefix = ["_packages", format];
+    let upstream = if is_npm {
+        loopback_url::from_raw_npm_tail(base_url, &prefix, tail, uri.query())
+    } else {
+        loopback_url::from_raw_tail(base_url, &prefix, tail, uri.query())
     };
-    Some(PackageUrl {
+    let upstream = upstream.map_err(|e| match e {
+        LoopbackUrlError::Segment => ApiError::new(ErrorCode::InvalidParameter, "the package path can't be forwarded")
+            .with_hint("each path segment must be a plain name: no dot segments, backslashes or encoded separators"),
+        LoopbackUrlError::Base => {
+            warn!(target: "webui::artifacts_proxy", base_url, "the [artifacts] URL can't carry a path");
+            ApiError::new(ErrorCode::ArtifactsUnreachable, "the package registry's URL is invalid")
+                .with_hint("an operator should check the [artifacts] section of gitquarry.toml")
+        }
+    })?;
+    Ok(PackageUrl {
         namespace_segment,
         upstream,
-        is_npm: format == "npm",
+        is_npm,
     })
 }
 
@@ -343,8 +359,9 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
         }
     };
     let uri = parts.uri.clone();
-    let Some(url) = package_url(&uri) else {
-        return not_found().into_response();
+    let url = match package_url(&artifacts.base_url, &uri) {
+        Ok(url) => url,
+        Err(e) => return e.into_response(),
     };
     let Ok(namespace) = percent_decode_str(url.namespace_segment).decode_utf8() else {
         return ApiError::new(ErrorCode::InvalidParameter, "the namespace is not valid UTF-8").into_response();
@@ -401,22 +418,15 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
         };
         headers.insert(NPM_REGISTRY_URL_HEADER, registry);
     }
-    forward(artifacts, parts.method, &url.upstream, headers, body).await
+    forward(artifacts, parts.method, url.upstream, headers, body).await
 }
 
-async fn forward(
-    artifacts: &ArtifactsLink,
-    method: Method,
-    upstream: &str,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
-    let url = format!("{}{upstream}", artifacts.base_url.trim_end_matches('/'));
+async fn forward(artifacts: &ArtifactsLink, method: Method, url: Url, headers: HeaderMap, body: Body) -> Response {
     let activity = Arc::new(Activity::new());
     let over = Arc::new(AtomicBool::new(false));
     let mut request = artifacts
         .http
-        .request(method.clone(), &url)
+        .request(method.clone(), url.as_str())
         .headers(headers)
         .signed(&artifacts.internal_token);
     if method == Method::PUT {
@@ -436,7 +446,7 @@ async fn forward(
             sent = &mut send => break sent,
             () = tokio::time::sleep_until(activity.idle_deadline()) => {
                 if Instant::now() >= activity.idle_deadline() {
-                    warn!(target: "webui::artifacts_proxy", url, "gitquarry-artifacts stalled before answering");
+                    warn!(target: "webui::artifacts_proxy", %url, "gitquarry-artifacts stalled before answering");
                     return unreachable();
                 }
             }
@@ -446,7 +456,7 @@ async fn forward(
         Ok(response) => response,
         Err(_) if over.load(Ordering::Relaxed) => return too_large(artifacts.max_request_bytes),
         Err(e) => {
-            warn!(target: "webui::artifacts_proxy", url, error = %e, "couldn't reach gitquarry-artifacts");
+            warn!(target: "webui::artifacts_proxy", %url, error = %e, "couldn't reach gitquarry-artifacts");
             return unreachable();
         }
     };

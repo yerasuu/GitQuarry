@@ -191,8 +191,8 @@ async fn without_artifacts_configured_package_routes_answer_503() {
 }
 
 /// A publish streams its body through whole and a download streams back,
-/// each signed and carrying the identity core settled on, the path's
-/// percent-encoding and query untouched.
+/// each signed and carrying the identity core settled on, the query
+/// untouched and a scoped name still one segment.
 #[tokio::test]
 async fn a_publish_and_a_download_pass_through_with_core_s_identity() {
     let dir = tempfile::tempdir().unwrap();
@@ -246,7 +246,7 @@ async fn a_publish_and_a_download_pass_through_with_core_s_identity() {
     assert_eq!(page.body, "from artifacts");
     let got = received(&mut rx);
     assert_eq!(got.method, "GET");
-    assert_eq!(got.uri, "/_packages/npm/@scope%2fpkg");
+    assert_eq!(got.uri, "/_packages/npm/@scope%2Fpkg");
     assert_eq!(
         got.only("x-gitquarry-npm-registry-url"),
         Some("http://packages.example:8080/_packages/alice/npm")
@@ -368,8 +368,6 @@ async fn an_unknown_namespace_is_404_and_a_bad_route_too() {
         "/_packages/nobody/npm/left-pad",
         "/_packages/alice/pypi/left-pad",
         "/_packages/alice/npm/",
-        "/_packages/alice/raw/../npm/x",
-        "/_packages/alice/raw/a/%2e%2e/b",
     ] {
         let request = Request::get(path)
             .header(header::AUTHORIZATION, bearer(&secret))
@@ -379,6 +377,100 @@ async fn an_unknown_namespace_is_404_and_a_bad_route_too() {
         assert_eq!(page.status, StatusCode::NOT_FOUND, "{path}: {}", page.body);
         assert_eq!(code(&page), "not_found", "{path}");
         assert_nothing_forwarded(&mut rx, path);
+    }
+}
+
+/// The `url` parser under `reqwest` reads `\` as `/` in an http(s) path and
+/// then resolves the dot segments, so `x\..\..\..\_internal\health` would be
+/// `/_internal/health` at artifacts, behind core's internal token. Encoded
+/// separators, dot segments, a second layer of encoding and control
+/// characters are refused the same way, and a scoped npm name lets through
+/// one `/` after its `@` and nothing more.
+#[tokio::test]
+async fn a_path_that_could_leave_the_format_prefix_is_400_and_never_reaches_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+    let secret = token(&ctx, &[ApiScope::PackagesWrite]).await;
+
+    for path in [
+        r"/_packages/alice/npm/x\..\..\..\_internal\health",
+        r"/_packages/alice/raw/x\..\..\..\_internal\health",
+        "/_packages/alice/npm/x%5c..%5c..%5c..%5c_internal%5chealth",
+        "/_packages/alice/raw/x%5C..%5C..%5C..%5C_internal%5Chealth",
+        "/_packages/alice/npm/%2e%2e/%2e%2e/_internal/health",
+        "/_packages/alice/raw/a/%2E%2E/b",
+        "/_packages/alice/raw/../npm/x",
+        "/_packages/alice/npm/./x",
+        "/_packages/alice/raw/%252e%252e/%252e%252e/_internal/health",
+        "/_packages/alice/npm/x%2f..%2f..%2f_internal%2fhealth",
+        "/_packages/alice/raw/@scope%2fpkg/1.0.0/f.bin",
+        "/_packages/alice/npm/pkg/-/x%2f..%2f..%2f_internal",
+        "/_packages/alice/npm/@scope%2f..",
+        "/_packages/alice/npm/@%2e%2e%2fx",
+        "/_packages/alice/npm/@%2fpkg",
+        "/_packages/alice/npm/@scope%2fa%2fb",
+        "/_packages/alice/npm/@scope%2f%5c..",
+        "/_packages/alice/npm/x//-/x.tgz",
+        "/_packages/alice/npm/x/",
+        "/_packages/alice/raw/a%00/1.0.0/f.bin",
+        "/_packages/alice/npm/%ff",
+        "/_packages/alice/npm/x%zz",
+    ] {
+        let request = Request::get(path)
+            .header(header::AUTHORIZATION, bearer(&secret))
+            .body(Body::empty())
+            .unwrap();
+        let page = send(&app, request).await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{path}: {}", page.body);
+        assert_eq!(code(&page), "invalid_parameter", "{path}");
+        assert_nothing_forwarded(&mut rx, path);
+    }
+}
+
+/// npm sends a scoped name as one segment, `@scope%2fname`, in packument,
+/// publish and tarball URLs; artifacts' router captures it as one `{name}`.
+#[tokio::test]
+async fn npm_names_scoped_or_not_reach_artifacts_as_one_segment() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+    let secret = token(&ctx, &[ApiScope::PackagesWrite]).await;
+
+    for (method, sent, forwarded) in [
+        ("GET", "/_packages/alice/npm/left-pad", "/_packages/npm/left-pad"),
+        ("PUT", "/_packages/alice/npm/left-pad", "/_packages/npm/left-pad"),
+        (
+            "GET",
+            "/_packages/alice/npm/left-pad/-/left-pad-1.3.0.tgz",
+            "/_packages/npm/left-pad/-/left-pad-1.3.0.tgz",
+        ),
+        (
+            "PUT",
+            "/_packages/alice/npm/@scope%2Fpkg",
+            "/_packages/npm/@scope%2Fpkg",
+        ),
+        (
+            "HEAD",
+            "/_packages/alice/npm/@scope%2fpkg/-/pkg-1.0.0.tgz",
+            "/_packages/npm/@scope%2Fpkg/-/pkg-1.0.0.tgz",
+        ),
+        (
+            "GET",
+            "/_packages/alice/npm/@scope%2fpkg?write=true",
+            "/_packages/npm/@scope%2Fpkg?write=true",
+        ),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(sent)
+            .header(header::HOST, "packages.example")
+            .header(header::AUTHORIZATION, bearer(&secret))
+            .body(Body::from(if method == "PUT" { "{}" } else { "" }))
+            .unwrap();
+        let page = send(&app, request).await;
+        assert_eq!(page.status, StatusCode::CREATED, "{method} {sent}: {}", page.body);
+        let got = received(&mut rx);
+        assert_eq!(got.method, method);
+        assert_eq!(got.uri, forwarded, "{method} {sent}");
     }
 }
 
