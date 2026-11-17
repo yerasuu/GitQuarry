@@ -31,5 +31,7 @@ internal_token = "local-test-internal-token-not-secret"
 # quota_bytes = 10737418240          # per owner: unique blobs plus every version record (1 MiB to 1 PiB)
 # max_versions_per_package = 1000    # versions one package may hold (1 to 10000)
 # max_packument_bytes = 67108864     # one npm packument response (1 MiB to 4 GiB)
+# max_concurrent_downloads = 16      # downloads at once, each up to 2 x max_blob_bytes in TMPDIR (1 to 1024)
+# max_concurrent_publishes = 4       # raw and npm publishes at once, about as much each (1 to 1024)
 # core_timeout_secs = 10             # per call to core (1 to 300)
 # core_connect_timeout_secs = 3      # connecting to core (1 to 60)

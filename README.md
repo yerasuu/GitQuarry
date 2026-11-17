@@ -138,8 +138,9 @@ reads its own `gitquarry-artifacts.toml`, found as `GITQUARRY_ARTIFACTS_CONFIG`
 > cwd > git root > user config dir. It needs `passphrase` (the bucket's own),
 a loopback `listen`, `core_internal_url` and a non-empty `internal_token`;
 `max_blob_bytes`, `quota_bytes`, `max_versions_per_package`,
-`max_packument_bytes` and the core timeouts are optional and checked against a
-range at startup. See `gitquarry-artifacts.toml.example`.
+`max_packument_bytes`, `max_concurrent_downloads`, `max_concurrent_publishes`
+and the core timeouts are optional and checked against a range at startup. See
+`gitquarry-artifacts.toml.example`.
 
 `quota_bytes` counts each owner's unique blobs and every version record (its
 manifest and file list, as stored), so a new version of an already-stored
@@ -162,6 +163,13 @@ An `Accept` of `application/vnd.npm.install-v1+json`, which `npm install`
 sends, gets npm's abbreviated form: of each version only what installing needs,
 without readmes or scripts, so it stays well under the cap that a full one
 (`npm view`) may reach.
+
+Every download and publish works through files in `TMPDIR`, up to about twice
+`max_blob_bytes` each, so `max_concurrent_downloads` (default 16) and
+`max_concurrent_publishes` (default 4) bound that disk. A request past either
+is refused at once, not queued: 503 `busy` with `Retry-After`, the same answer
+as a publish that keeps losing to concurrent writes. A download keeps its slot
+until its client has read the whole file or hung up.
 
 To run it alongside, add an `[artifacts]` section to `gitquarry.toml`:
 
