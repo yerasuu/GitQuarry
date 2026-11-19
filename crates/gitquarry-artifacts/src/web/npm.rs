@@ -237,7 +237,7 @@ async fn tag_version(state: &ArtifactsState, name: &str, version: &str, tags: &[
 }
 
 /// An npm scope is the name of the one namespace that may publish under it
-/// (decision #229): `@acme/x` only through `/_packages/acme/npm/`, so no
+/// (the owner's rule, recorded in kb #229 and #233): `@acme/x` only through `/_packages/acme/npm/`, so no
 /// namespace can take another's scope before it publishes there. Unscoped
 /// names stay first-come across namespaces.
 ///

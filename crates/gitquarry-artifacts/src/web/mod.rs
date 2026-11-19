@@ -27,7 +27,7 @@
 //!   without it with a 400, so a proxy that predates it fails closed; reads
 //!   don't look at it. An npm publish of `@scope/name` goes through only
 //!   when the name is exactly `scope`, unless the package already belongs
-//!   to this namespace (`npm::check_scope`, decision #229).
+//!   to this namespace (`npm::check_scope`, the owner's rule in kb #229).
 //! - [`gitquarry_wire::artifacts::NPM_REGISTRY_URL_HEADER`] on npm routes:
 //!   the public URL that maps to `/_packages/npm` here, for tarball URLs.
 //!
