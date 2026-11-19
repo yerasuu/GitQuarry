@@ -11,6 +11,105 @@ modules, functions, constants, deploy steps — is in
 [`tag-changelog/vX.Y.Z.md`](tag-changelog/), which is also what `/_changelog`
 serves for the running version.
 
+## [0.7.0] — 2026-11-19
+
+Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
+
+### Breaking
+
+- A new repo visibility, `unlisted`, is stored in the repo's config. An
+  earlier version can't read such a repo at all (its config fails to
+  load), so set every unlisted repo to another visibility before
+  downgrading.
+- API tokens are now a kind of their own, with scopes (`repo:read`,
+  `repo:write`, `repo:admin`, `tracker:read`, `tracker:write`,
+  `packages:read`, `packages:write`). A token made before this version is a
+  git token: it still clones and pushes but `/_api/v1` refuses it, and an API
+  token is refused by git. Create API tokens on `/_account/pat` (kind
+  "API"). A token with only `packages:*` scopes needs no repo.
+- `gitquarry-artifacts` and `gitquarry` talk through a new loopback
+  contract (`/_internal/artifacts/namespace-permission` and the
+  `x-gitquarry-caller`, `-owner`, `-namespace` and `-npm-registry-url`
+  headers). Upgrade both together; a publish through a core that predates
+  the namespace header is refused.
+
+### Added
+
+- Package registry, an optional `gitquarry-artifacts` binary configured by
+  `gitquarry-artifacts.toml` (see `gitquarry-artifacts.toml.example`) and an
+  `[artifacts]` section in `gitquarry.toml`. Clients reach it through the
+  main port at `/_packages/<namespace>/raw/...` (upload and download any
+  file as a versioned package) and `/_packages/<namespace>/npm/` (a real
+  npm registry: `npm publish`, `npm install`, `npm view`). Without
+  `[artifacts]` those routes answer 503.
+- Limits for the registry, all set in `gitquarry-artifacts.toml`:
+  `max_blob_bytes` (256 MiB), `quota_bytes` per owner (10 GiB),
+  `max_versions_per_package` (1000), `max_packument_bytes` (64 MiB),
+  `max_concurrent_downloads` (16), `max_concurrent_publishes` (4) and
+  `download_idle_timeout_secs` (60). Refusals come back as JSON
+  `{"code", "message", "hint"}` (`quota_exceeded`, `too_many_versions`,
+  `request_too_large`, `package_name_taken`, `version_exists`,
+  `scope_mismatch`, `integrity_mismatch`, `busy` with `Retry-After`).
+- npm scopes belong to their namespace: `@alice/x` is published only
+  through `/_packages/alice/npm/`. Package names are first come, first
+  served across namespaces.
+- API tokens with scopes, optionally confined to paths of a repo, and
+  `packages:read` / `packages:write` for the registry. What a token may do
+  is the lower of its scope and its owner's own permission.
+- `/_api/v1` limits: requests per minute per token, failed authentications
+  per minute per address, page size and response size, set under `[api]` in
+  `gitquarry.toml` with `RateLimit-*` response headers; `?dry_run=true`,
+  `Idempotency-Key` replay and `?rev=` pinned to a commit are ready for the
+  endpoints that will use them.
+- Repo visibility `unlisted`: anyone with the URL reads and clones the
+  repo without signing in, but it is left out of the index, search,
+  profiles, group pages and federation, and every page carries `noindex`.
+  It is not a secret: a repo path can be guessed.
+- Backups: the "also put git, LFS and releases in the snapshot" setting
+  (`backup_snapshot_blobs`, off by default; `gitquarry backup
+  --snapshot-blobs` for one run) makes each snapshot self-contained, at the
+  cost of a full extra copy per kept snapshot. Package metadata and blobs
+  are part of backups.
+
+### Changed
+
+- Loopback calls between the server and its tracker, federation and
+  artifacts processes now have a 2 s connect and a 15 s request timeout.
+- The tracker caps what it stores and renders: issue and comment bodies
+  (64 KiB), labels (32), assignees (16), milestone fields, board columns
+  (16) and cards (200); at most 50 `#N` mentions per text are linked, and
+  bulk close/reopen takes at most 100 items.
+- `gitquarry restore` without `--apply` now opens every object it would
+  write and fails, naming them, if any does not open.
+- A federation `internal_token` that is empty is refused at startup.
+
+### Fixed
+
+- Backup snapshots and `restore` failed for stream-sealed objects (LFS,
+  packs, release files, package blobs); they are now re-sealed in the
+  envelope they were written in.
+- `restore --repo` authenticates each replica object before writing it, and
+  a snapshot restore keeps a repo's live `refs.json` if one of its packs
+  fails. Restoring into a bucket with no data key is refused before
+  anything is written.
+- A backup no longer carries `/_api/v1` idempotency records.
+- Boards and milestones answer 404, not 403, to outsiders; bulk
+  close/reopen of issues, milestones and merge requests no longer fails
+  with 422 on a real selection.
+- A push that deletes the branch HEAD points to is refused instead of
+  leaving the repo without its default branch.
+
+### Security
+
+- The federation proxy (and the new package proxy) could be walked out of its prefix
+  with a backslash or an encoded dot segment in the URL, reaching internal
+  routes with the internal token. Every path segment is now checked.
+- Restoring a backup authenticates the objects it copies, in a dry run too.
+- Registry quotas, version counts, metadata size, concurrent transfers and
+  slow downloads are all bounded, and a package name or npm scope can't be
+  reserved through another namespace.
+- API tokens can't be used for git, and git tokens can't be used on the API.
+
 ## [0.6.1] — 2026-11-06
 
 ### Added
