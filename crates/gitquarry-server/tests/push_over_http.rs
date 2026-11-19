@@ -151,3 +151,54 @@ async fn a_push_deleting_a_branch_other_than_head_still_works() {
     assert_eq!(head.as_deref(), Some("refs/heads/trunk"));
     assert_eq!(refs, ["refs/heads/trunk"]);
 }
+
+fn assert_clean_remote_output(stderr: &str, root: &Path) {
+    assert!(!stderr.contains('\x1b'), "ANSI codes reached the client:\n{stderr}");
+    assert!(
+        !stderr.contains(root.to_str().unwrap()),
+        "a server path reached the client:\n{stderr}"
+    );
+    for noise in ["WARN", "INFO", "ERROR", "s3db::"] {
+        assert!(!stderr.contains(noise), "tracing output reached the client:\n{stderr}");
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_push_shows_its_reason_to_the_client_without_colour_or_server_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_ctx, url, work) = repo_with_trunk_and_side(dir.path()).await;
+
+    let out = tokio::process::Command::new("git")
+        .current_dir(work.path())
+        .args(["push", &url, ":trunk"])
+        .output()
+        .await
+        .unwrap();
+
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("remote: push rejected: it deletes the branch HEAD points to"),
+        "reason missing:\n{stderr}"
+    );
+    assert_clean_remote_output(&stderr, dir.path());
+}
+
+#[tokio::test]
+async fn an_accepted_push_shows_no_tracing_output_to_the_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_ctx, url) = new_repo(dir.path()).await;
+    let work = Work::new().await;
+    work.commit(&[("a.txt", "one\n")], "first").await;
+    git(work.path(), &["branch", "-q", "-m", "trunk"]).await;
+
+    let out = tokio::process::Command::new("git")
+        .current_dir(work.path())
+        .args(["push", &url, "trunk"])
+        .output()
+        .await
+        .unwrap();
+
+    assert!(out.status.success());
+    assert_clean_remote_output(&String::from_utf8_lossy(&out.stderr), dir.path());
+}

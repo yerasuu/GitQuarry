@@ -14,7 +14,7 @@ mod hook;
 pub mod policy;
 pub mod recent;
 
-pub use hook::run_pre_receive_hook;
+pub use hook::{HOOK_CLIENT_TARGET, run_pre_receive_hook};
 
 use crate::app::{AppContext, Mirror, ResolvedRepo};
 use crate::git;

@@ -44,7 +44,10 @@ use gitquarry_core::mirror;
 use gitquarry_domain::commands;
 use std::process::ExitCode;
 use tracing::error;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{EnvFilter, Layer};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -53,23 +56,58 @@ async fn main() -> ExitCode {
     // process and this filter. `RUST_LOG` overrides; otherwise `info` — errors/warnings
     // plus the normal lifecycle events, not per-item debug noise.
     //
-    // Writer is stderr, not the crate default stdout: `pre-receive-hook`
-    // runs as a subprocess git spawns on every push, and only what it writes
-    // to stderr is guaranteed (across git versions) to reach the pushing
-    // client as a "remote: ..." line -- a rejection logged to stdout instead
-    // could go unseen by the very person who needs to read it.
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
-        .init();
+    if std::env::args().nth(1).as_deref() == Some("pre-receive-hook") {
+        init_hook_tracing();
+    } else {
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_env_filter(env_filter())
+            .init();
+    }
 
     match dispatch().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             error!("{e:#}");
+            if std::env::args().nth(1).as_deref() == Some("pre-receive-hook") {
+                error!(
+                    target: mirror::HOOK_CLIENT_TARGET,
+                    "push rejected: internal server error, ask the operator to check the server log"
+                );
+            }
             ExitCode::FAILURE
         }
     }
+}
+
+fn env_filter() -> EnvFilter {
+    EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
+}
+
+/// git forwards the hook's stderr to the pushing client as `remote:` lines,
+/// so stderr carries only the plain, uncoloured lines meant for the client
+/// ([`mirror::HOOK_CLIENT_TARGET`]). Everything else (bucket paths, internal
+/// errors) is appended to `gitquarry-hook.log` in the mirror's `GIT_DIR`, and
+/// dropped if that file can't be opened.
+fn init_hook_tracing() {
+    let client = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_level(false)
+        .with_filter(filter_fn(|meta| meta.target() == mirror::HOOK_CLIENT_TARGET));
+    let operator = std::env::var_os("GIT_DIR")
+        .map(|dir| std::path::Path::new(&dir).join("gitquarry-hook.log"))
+        .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok())
+        .map(|file| {
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::sync::Mutex::new(file))
+                .with_ansi(false)
+                .with_filter(env_filter())
+                .with_filter(filter_fn(|meta| meta.target() != mirror::HOOK_CLIENT_TARGET))
+        });
+    tracing_subscriber::registry().with(client).with(operator).init();
 }
 
 async fn dispatch() -> Result<()> {

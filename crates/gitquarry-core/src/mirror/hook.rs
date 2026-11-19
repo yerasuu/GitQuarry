@@ -18,6 +18,16 @@ use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 use tracing::warn;
 
+/// Tracing target of the lines meant for the pushing client. git forwards a
+/// hook's stderr to the client as `remote:` lines, so the hook's subscriber
+/// prints only this target there and sends every other event, which may carry
+/// bucket paths or internal errors, to a file the client never sees.
+pub const HOOK_CLIENT_TARGET: &str = "gitquarry::hook::client";
+
+fn tell_client(message: std::fmt::Arguments<'_>) {
+    warn!(target: HOOK_CLIENT_TARGET, "{message}");
+}
+
 /// Zero sha: git uses it in the hook for "this ref didn't exist" (creation)
 /// or "doesn't exist anymore" (deletion).
 const ZERO_SHA_LEN: [usize; 2] = [40, 64];
@@ -232,22 +242,20 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
 
     let (repo_config, _) = remote.get_repo_config().await?;
     if repo_config.deleted_at.is_some() {
-        warn!("repo is deleted, rejecting pushes");
+        tell_client(format_args!("repo is deleted, rejecting pushes"));
         return Ok(false);
     }
     if repo_config.archived {
-        warn!("repo is archived, rejecting pushes");
+        tell_client(format_args!("repo is archived, rejecting pushes"));
         return Ok(false);
     }
     if let Some((used, limit)) =
         crate::auth::access::check_quota(hook_ctx.backend.as_ref(), &hook_ctx.cipher, repo_config.owner.as_ref())
             .await?
     {
-        warn!(
-            used_bytes = used,
-            limit_bytes = limit,
-            "push rejected: owner is over their storage quota (free up space or ask an admin to raise the limit)"
-        );
+        tell_client(format_args!(
+            "push rejected: owner is over their storage quota ({used} of {limit} bytes used), free up space or ask an admin to raise the limit"
+        ));
         return Ok(false);
     }
 
@@ -287,11 +295,11 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
         )
         .await?
         {
-            warn!("{msg}");
+            tell_client(format_args!("{msg}"));
             return Ok(false);
         }
         if let Some(msg) = check_protected(Path::new(&git_dir), &tags_touched, allowed, false, "protected tag").await? {
-            warn!("{msg}");
+            tell_client(format_args!("{msg}"));
             return Ok(false);
         }
     }
@@ -303,7 +311,9 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
     if let Some(head) = manifest.head.as_deref()
         && updates.iter().any(|u| u.refname == head && is_zero_sha(&u.new))
     {
-        warn!(refname = %head, "push rejected: it deletes the branch HEAD points to, make another branch the default first");
+        tell_client(format_args!(
+            "push rejected: it deletes the branch HEAD points to ({head}), make another branch the default first"
+        ));
         return Ok(false);
     }
 
@@ -320,7 +330,7 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
         )
         .await?
         {
-            warn!("{msg}");
+            tell_client(format_args!("{msg}"));
             return Ok(false);
         }
     }
@@ -332,12 +342,10 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
             .cloned()
             .unwrap_or_else(|| zero_sha_like(&update.new));
         if manifest_sha != update.old {
-            warn!(
-                refname = %update.refname,
-                expected = %update.old,
-                current = %manifest_sha,
-                "ref changed in S3 since the last fetch, fetch and retry"
-            );
+            tell_client(format_args!(
+                "{} changed on the server since the last fetch (expected {}, now {manifest_sha}), fetch and retry",
+                update.refname, update.old
+            ));
             return Ok(false);
         }
     }
@@ -354,11 +362,15 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
             }
             let oversized = git::oversized_new_blobs(Path::new(&git_dir), &update.new, &check_tips, max_size).await?;
             if !oversized.is_empty() {
-                warn!(limit = %raw_limit, "push rejected, blob(s) over the limit without LFS");
+                tell_client(format_args!(
+                    "push rejected, blob(s) over the limit ({raw_limit}) without LFS"
+                ));
                 for (path, size) in &oversized {
-                    warn!(%path, size, "oversized blob");
+                    tell_client(format_args!("oversized blob: {path} ({size} bytes)"));
                 }
-                warn!("track these with `git lfs track` and re-commit before pushing");
+                tell_client(format_args!(
+                    "track these with `git lfs track` and re-commit before pushing"
+                ));
                 return Ok(false);
             }
             check_tips.push(update.new.clone());
@@ -468,7 +480,7 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
             Ok(true)
         }
         Cas::Conflict => {
-            warn!("conflict updating refs.json in S3 (another push won the race), retry");
+            tell_client(format_args!("another push won the race updating the repo, retry"));
             Ok(false)
         }
     }
