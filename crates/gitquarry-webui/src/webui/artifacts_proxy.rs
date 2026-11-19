@@ -15,7 +15,9 @@
 //!   `<public url>/_packages/<namespace>/npm/`.
 //!
 //! `<namespace>` is one segment: a username or a group, with a nested
-//! group's `/` written `%2F`. `<rest>` is split from the raw URI and
+//! group's `/` written `%2F`. Its decoded name also goes to artifacts,
+//! re-encoded canonically ([`NAMESPACE_ENCODE`]), because an npm scope must
+//! be exactly the name of the namespace it is published through. `<rest>` is split from the raw URI and
 //! rebuilt segment by segment ([`super::loopback_url`]), so a scoped npm
 //! name (`@scope%2fname`) stays one segment and a dot segment, a `\` or an
 //! encoded separator is refused with a 400 before reqwest could resolve it
@@ -68,9 +70,11 @@ use gitquarry_core::api::error::{ApiError, ErrorCode};
 use gitquarry_core::app::{AppContext, ArtifactsLink};
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::entities::OwnerRef;
-use gitquarry_wire::artifacts::{CALLER_HEADER, NPM_REGISTRY_URL_HEADER, NamespaceOwner, OWNER_HEADER};
+use gitquarry_wire::artifacts::{
+    CALLER_HEADER, NAMESPACE_HEADER, NPM_REGISTRY_URL_HEADER, NamespaceOwner, OWNER_HEADER,
+};
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
-use percent_encoding::percent_decode_str;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use reqwest::Url;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -79,6 +83,11 @@ use tokio::time::Instant;
 use tracing::warn;
 
 const PREFIX: &str = "/_packages/";
+
+/// Everything but RFC 3986's unreserved characters, the canonical form
+/// [`NAMESPACE_HEADER`] promises: the client's own spelling of the segment
+/// (`al%69ce`, `%2f` against `%2F`) never reaches artifacts.
+const NAMESPACE_ENCODE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 
 /// How long a forwarded request may go without a byte moving: none of the
 /// client's body pulled, no response headers, no response chunk. Not a
@@ -402,14 +411,16 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
     };
 
     let mut headers = forwarded_headers(&parts.headers);
-    let (Ok(caller), Ok(owner)) = (
+    let (Ok(caller), Ok(owner), Ok(namespace)) = (
         HeaderValue::from_str(&username),
         HeaderValue::from_str(&owner.to_string()),
+        HeaderValue::from_str(&utf8_percent_encode(&namespace, NAMESPACE_ENCODE).to_string()),
     ) else {
         return ApiError::new(ErrorCode::InvalidParameter, "the caller can't be named in a header").into_response();
     };
     headers.insert(CALLER_HEADER, caller);
     headers.insert(OWNER_HEADER, owner);
+    headers.insert(NAMESPACE_HEADER, namespace);
     if url.is_npm {
         let Some(registry) = npm_registry_url(&ctx, &parts, url.namespace_segment).await else {
             return ApiError::new(ErrorCode::InvalidParameter, "the request names no host")

@@ -231,6 +231,7 @@ async fn a_publish_and_a_download_pass_through_with_core_s_identity() {
         got.only("x-gitquarry-owner"),
         Some(format!("user:{}", alice.uid).as_str())
     );
+    assert_eq!(got.only("x-gitquarry-namespace"), Some("alice"));
     assert_eq!(got.only("x-checksum-sha256"), Some("abc"));
     assert_eq!(got.only("content-type"), Some("application/octet-stream"));
     assert!(got.headers.get("x-gitquarry-npm-registry-url").is_none());
@@ -251,6 +252,7 @@ async fn a_publish_and_a_download_pass_through_with_core_s_identity() {
         got.only("x-gitquarry-npm-registry-url"),
         Some("http://packages.example:8080/_packages/alice/npm")
     );
+    assert_eq!(got.only("x-gitquarry-namespace"), Some("alice"));
     assert!(got.body.is_empty());
 }
 
@@ -288,6 +290,7 @@ async fn client_forged_identity_and_internal_headers_are_stripped() {
         .header(header::COOKIE, "web-session=sealed-abc")
         .header("x-gitquarry-caller", "mallory")
         .header("x-gitquarry-owner", "group:forged")
+        .header("x-gitquarry-namespace", "bob")
         .header("x-gitquarry-npm-registry-url", "https://evil.example/npm")
         .header("x-gitquarry-wire-version", "999")
         .header("x-gitquarry-future", "1")
@@ -318,6 +321,7 @@ async fn client_forged_identity_and_internal_headers_are_stripped() {
         got.only("x-gitquarry-npm-registry-url"),
         Some("http://packages.example/_packages/alice/npm")
     );
+    assert_eq!(got.only("x-gitquarry-namespace"), Some("alice"));
     assert_eq!(got.only("x-client-extra"), Some("kept"));
     for absent in [
         "authorization",
@@ -557,7 +561,9 @@ async fn a_nested_group_namespace_resolves_to_its_group() {
         .unwrap();
     let sub = get("team/sub").await.unwrap().0.unwrap();
 
-    let request = Request::get("/_packages/team%2Fsub/raw/tool/1.0.0/tool.bin")
+    // A lowercase `%2f`, which still reaches artifacts in the one canonical
+    // spelling a scope check compares against.
+    let request = Request::get("/_packages/team%2fsub/raw/tool/1.0.0/tool.bin")
         .header(header::AUTHORIZATION, bearer(&secret))
         .body(Body::empty())
         .unwrap();
@@ -569,6 +575,7 @@ async fn a_nested_group_namespace_resolves_to_its_group() {
         got.only("x-gitquarry-owner"),
         Some(format!("group:{}", sub.uid).as_str())
     );
+    assert_eq!(got.only("x-gitquarry-namespace"), Some("team%2Fsub"));
 }
 
 /// `CompressionLayer` polls a finished body once more; the relayed stream
