@@ -210,9 +210,16 @@ your own permission. Anonymous requests get 401, public packages included,
 until packages have a visibility of their own. For npm:
 
 ```ini
-@scope:registry=https://git.example.com/_packages/alice/npm/
+@alice:registry=https://git.example.com/_packages/alice/npm/
 //git.example.com/_packages/alice/npm/:_authToken=gqpat_...
 ```
+
+A package name belongs to the first namespace that publishes it. An npm
+scope is bound to its namespace as well: `@alice/x` is published only through
+`/_packages/alice/npm/`, and any other namespace gets 403 `scope_mismatch`. The
+match is exact, so a nested group (`team/sub`) or a namespace with uppercase
+letters publishes only unscoped packages. A scoped package published under
+another namespace before this rule keeps its owner and takes new versions.
 
 Tarball URLs are built from the public URL set in `/_settings/network`, or
 from the request's host when it is unset. Bodies stream through core both
