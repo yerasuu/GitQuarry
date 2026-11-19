@@ -1,8 +1,7 @@
 //! Shared test fixtures: a `TrackerState` backed by a real `LocalBackend`
 //! plus a tiny in-memory stand-in for `gitquarry-core`'s own
-//! `/_internal/{repos/labels,users/exists,tracker/merge-request}` — same
-//! `fake_core` pattern `gitquarry-ci`'s own `tests/graph.rs` already
-//! establishes, adapted to what tracker's domain layer actually calls.
+//! `/_internal/{repos/labels,users/exists,tracker/merge-request}`, limited
+//! to what tracker's domain layer actually calls.
 
 use axum::Router;
 use axum::extract::{Query, State};

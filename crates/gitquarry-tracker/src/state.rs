@@ -1,7 +1,7 @@
 //! Shared state for every tracker web handler — this crate's own,
 //! deliberately unrelated to `gitquarry-core`'s `AppContext` (no shared type
 //! between the two processes beyond `gitquarry-wire`'s DTOs), same posture
-//! `gitquarry-ci`'s own `CiState` already establishes.
+//! `gitquarry-federation` already establishes.
 
 use crate::core_client::CoreClient;
 use s3db::Backend;

@@ -3,7 +3,7 @@
 //! resolution order, reimplemented locally against `s3db::BackendConfig`
 //! rather than depending on `gitquarry-core`'s config module (this crate
 //! never depends on that crate at all — same "talks to core only over
-//! loopback HTTP" posture `gitquarry-federation`/`gitquarry-ci` already
+//! loopback HTTP" posture `gitquarry-federation`/`gitquarry-tracker` already
 //! establish).
 //!
 //! `bucket`/`passphrase` (this instance's own storage, bootstrapped against

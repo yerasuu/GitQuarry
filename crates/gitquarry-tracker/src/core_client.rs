@@ -1,8 +1,8 @@
 //! Outbound calls to *this process's own* `gitquarry-core`'s loopback
 //! `/_internal/*` API — never to another instance. Every call carries the
 //! shared `internal_token` secret in the `X-Internal-Token` header, same
-//! shape `gitquarry-ci`/`gitquarry-federation`'s own `core_client.rs`
-//! already establish.
+//! shape `gitquarry-federation`'s own `core_client.rs` already
+//! establishes.
 
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::MergeRequestMeta;

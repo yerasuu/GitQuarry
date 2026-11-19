@@ -1,6 +1,6 @@
 //! Issue tracker + kanban board + milestones — its own binary, optional and
-//! separately deployed, same posture `gitquarry-ci`/`gitquarry-federation`
-//! already establish (`docs/tracker-binary-split-concept.md`). Core stays
+//! separately deployed, same posture `gitquarry-federation`
+//! already establishes (`docs/tracker-binary-split-concept.md`). Core stays
 //! fully usable without it: a deploy that doesn't configure `[tracker]`
 //! just loses the tracker tab.
 //!

@@ -2,7 +2,7 @@
 //! `blobs/<sha256>`. Built directly on `Backend::put_stream`/`get_stream` +
 //! `Cipher::seal_stream`/`open_stream` (this crate never depends on
 //! `gitquarry-core`, so there's no `storage::remote::Remote` to reuse — same
-//! "no dependency on core" posture `gitquarry-federation`/`gitquarry-ci`
+//! "no dependency on core" posture `gitquarry-federation`/`gitquarry-tracker`
 //! already establish), mirroring the exact "tempfile → hash → seal → commit"
 //! discipline `gitquarry-core`'s own LFS object storage already proves
 //! (`git::lfs::upload_object_impl`/`storage::remote::seal_and_upload`).
