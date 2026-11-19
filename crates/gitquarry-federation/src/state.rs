@@ -14,9 +14,7 @@ pub struct FederationState {
     pub backend: Arc<dyn Backend>,
     pub cipher: Arc<Cipher>,
     pub core: CoreClient,
-    /// Kept around only for `web::api::bucket_label` — this instance's
-    /// `/_api/instance` discovery `name`, same role
-    /// `gitquarry-core`'s own `AppContext::bucket` plays.
+    /// The storage config, kept for [`bucket_label`]. Never served on an anonymous route.
     pub backend_config: BackendConfig,
     /// Gossip candidates (section 5) — separate from the `Peer` collection
     /// in `backend`/`cipher`'s storage: this is in-memory-only, unverified
@@ -43,9 +41,9 @@ pub type State_ = axum::extract::State<Arc<FederationState>>;
 /// The physical storage identifier (`LocalParams`/`S3Params`/etc.'s own
 /// `bucket` field) — every driver's config shares that field name
 /// specifically so a caller doesn't need a driver-specific match beyond
-/// picking the field. Reused as this instance's discovery `name` in
-/// `/_api/instance` and as its gossip self-announce name, same role
-/// `gitquarry-core`'s own `AppContext::bucket` plays.
+/// picking the field. Used as the gossip self-announce name, which peers
+/// match against; it must never reach an anonymous response (a local
+/// bucket's value is the server's absolute path).
 pub fn bucket_label(cfg: &BackendConfig) -> &str {
     match cfg {
         BackendConfig::S3(p) => &p.bucket,

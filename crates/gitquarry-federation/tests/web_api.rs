@@ -2,9 +2,12 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use gitquarry_federation::access;
 use gitquarry_federation::entities::Peer;
+use gitquarry_federation::gossip::GossipCandidateWire;
+use gitquarry_federation::state::FederationState;
 use gitquarry_federation::web::router;
 use gitquarry_test_support::{Page, federation_state, send};
 use gitquarry_wire::InstanceInfo;
+use s3db::{BackendConfig, S3Params};
 use std::sync::Arc;
 
 fn get(uri: &str) -> Request<Body> {
@@ -86,4 +89,59 @@ async fn instance_get_reports_a_live_count_of_currently_banned_peers() {
     let body = send(&router(Arc::clone(&state)), get("/_api/instance")).await.body;
     let info: InstanceInfo = serde_json::from_str(&body).unwrap();
     assert_eq!(info.total_bans_issued, 2);
+}
+
+fn assert_name_hides(body: &str, secret: &str) -> InstanceInfo {
+    assert!(!body.contains(secret), "{body} leaks {secret}");
+    serde_json::from_str(body).unwrap()
+}
+
+#[tokio::test]
+async fn instance_get_does_not_expose_a_local_bucket_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let path = dir.path().to_string_lossy().to_string();
+
+    let body = send(&router(Arc::clone(&state)), get("/_api/instance")).await.body;
+    let info = assert_name_hides(&body, &path);
+    assert_eq!(info.name, "gitquarry");
+}
+
+#[tokio::test]
+async fn instance_get_does_not_expose_an_s3_bucket_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = federation_state(dir.path(), "http://127.0.0.1:1");
+    let state = Arc::new(FederationState {
+        backend_config: BackendConfig::S3(S3Params {
+            bucket: "internal-bucket-name".to_string(),
+            region: None,
+            endpoint_url: None,
+            access_key_id: "AKIA".to_string(),
+            secret_access_key: "s3cret".to_string().into(),
+            path_style: true,
+            allow_insecure_http: false,
+        }),
+        ..(*base).clone()
+    });
+
+    let body = send(&router(state), get("/_api/instance")).await.body;
+    assert_name_hides(&body, "internal-bucket-name");
+}
+
+#[tokio::test]
+async fn instance_get_names_the_instance_by_its_announced_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = federation_state(dir.path(), "http://127.0.0.1:1");
+    let state = Arc::new(FederationState {
+        self_announce: Some(GossipCandidateWire {
+            name: dir.path().to_string_lossy().to_string(),
+            web_base_url: "https://git.example.org/".to_string(),
+            git_base_url: "https://git.example.org/".to_string(),
+        }),
+        ..(*base).clone()
+    });
+
+    let body = send(&router(state), get("/_api/instance")).await.body;
+    let info = assert_name_hides(&body, &dir.path().to_string_lossy());
+    assert_eq!(info.name, "git.example.org");
 }
