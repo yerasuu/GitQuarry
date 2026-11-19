@@ -43,6 +43,9 @@ pub const MAX_CONCURRENT_DOWNLOADS_RANGE: RangeInclusive<u64> = 1..=1024;
 /// copy), and an npm one briefly its base64 body beside the decoded tarball.
 pub const MAX_CONCURRENT_PUBLISHES_RANGE: RangeInclusive<u64> = 1..=1024;
 /// Seconds one call to core's `/_internal/*` may take: 1 to 300, default 10.
+/// Seconds a download may go without its client taking a chunk.
+pub const DOWNLOAD_IDLE_TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 1..=3600;
+
 pub const CORE_TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 1..=300;
 /// Seconds to establish the connection to core: 1 to 60, default 3.
 pub const CORE_CONNECT_TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 1..=60;
@@ -69,6 +72,10 @@ fn default_max_concurrent_downloads() -> u64 {
 
 fn default_max_concurrent_publishes() -> u64 {
     4
+}
+
+fn default_download_idle_timeout_secs() -> u64 {
+    60
 }
 
 fn default_core_timeout_secs() -> u64 {
@@ -99,6 +106,8 @@ pub struct Config {
     pub max_concurrent_downloads: u64,
     #[serde(default = "default_max_concurrent_publishes")]
     pub max_concurrent_publishes: u64,
+    #[serde(default = "default_download_idle_timeout_secs")]
+    pub download_idle_timeout_secs: u64,
     #[serde(default = "default_core_timeout_secs")]
     pub core_timeout_secs: u64,
     #[serde(default = "default_core_connect_timeout_secs")]
@@ -117,6 +126,7 @@ pub struct Limits {
     pub max_packument_bytes: u64,
     pub max_concurrent_downloads: u64,
     pub max_concurrent_publishes: u64,
+    pub download_idle_timeout_secs: u64,
 }
 
 impl Limits {
@@ -142,6 +152,7 @@ impl Config {
             max_packument_bytes: self.max_packument_bytes,
             max_concurrent_downloads: self.max_concurrent_downloads,
             max_concurrent_publishes: self.max_concurrent_publishes,
+            download_idle_timeout_secs: self.download_idle_timeout_secs,
         }
     }
 
@@ -188,6 +199,11 @@ impl Config {
                 "max_concurrent_publishes",
                 config.max_concurrent_publishes,
                 &MAX_CONCURRENT_PUBLISHES_RANGE,
+            ),
+            (
+                "download_idle_timeout_secs",
+                config.download_idle_timeout_secs,
+                &DOWNLOAD_IDLE_TIMEOUT_SECS_RANGE,
             ),
             ("core_timeout_secs", config.core_timeout_secs, &CORE_TIMEOUT_SECS_RANGE),
             (

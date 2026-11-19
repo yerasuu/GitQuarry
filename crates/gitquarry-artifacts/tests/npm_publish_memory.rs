@@ -83,6 +83,7 @@ async fn a_large_publish_never_holds_its_tarball_in_memory() {
         max_packument_bytes: 1 << 20,
         max_concurrent_downloads: 1,
         max_concurrent_publishes: 1,
+        download_idle_timeout_secs: 60,
     };
     let state = Arc::new(ArtifactsState::new(
         Arc::new(backend),

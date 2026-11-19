@@ -24,6 +24,7 @@ const LIMITS: Limits = Limits {
     max_packument_bytes: 64 << 20,
     max_concurrent_downloads: 16,
     max_concurrent_publishes: 4,
+    download_idle_timeout_secs: 60,
 };
 
 fn alice_ns() -> String {
@@ -421,6 +422,7 @@ async fn a_publish_past_the_quota_is_413() {
         max_packument_bytes: 64 << 20,
         max_concurrent_downloads: 16,
         max_concurrent_publishes: 4,
+        download_idle_timeout_secs: 60,
     };
     let env = env_with(limits, fake_core().await).await;
     assert_eq!(
@@ -1141,6 +1143,7 @@ mod npm {
     async fn a_publish_past_the_limit_is_503_while_slow_bodies_hold_their_slots() {
         let limits = Limits {
             max_concurrent_publishes: 2,
+            download_idle_timeout_secs: 60,
             ..LIMITS
         };
         let env = env_with(limits, fake_core().await).await;

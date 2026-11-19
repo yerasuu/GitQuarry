@@ -49,6 +49,8 @@ fn load_from_rejects_a_limit_out_of_range() {
         "max_concurrent_downloads = 1025",
         "max_concurrent_publishes = 0",
         "max_concurrent_publishes = 1025",
+        "download_idle_timeout_secs = 0",
+        "download_idle_timeout_secs = 3601",
         "core_timeout_secs = 0",
         "core_timeout_secs = 3600",
         "core_connect_timeout_secs = 0",
@@ -68,15 +70,17 @@ fn load_from_applies_limit_defaults_and_overrides() {
     assert_eq!(config.limits().max_packument_bytes, 64 << 20);
     assert_eq!(config.limits().max_concurrent_downloads, 16);
     assert_eq!(config.limits().max_concurrent_publishes, 4);
+    assert_eq!(config.limits().download_idle_timeout_secs, 60);
     assert_eq!(config.core_timeout_secs, 10);
     assert_eq!(config.core_connect_timeout_secs, 3);
     let config = load(&format!(
-        "{VALID}\nmax_blob_bytes = 1048576\nmax_concurrent_downloads = 1\nmax_concurrent_publishes = 1024\n"
+        "{VALID}\nmax_blob_bytes = 1048576\nmax_concurrent_downloads = 1\nmax_concurrent_publishes = 1024\ndownload_idle_timeout_secs = 3600\n"
     ))
     .unwrap();
     assert_eq!(config.max_blob_bytes, 1 << 20);
     assert_eq!(config.limits().max_concurrent_downloads, 1);
     assert_eq!(config.limits().max_concurrent_publishes, 1024);
+    assert_eq!(config.limits().download_idle_timeout_secs, 3600);
 }
 
 #[test]

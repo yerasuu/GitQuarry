@@ -16,6 +16,7 @@ const LIMITS: Limits = Limits {
     max_packument_bytes: 64 << 20,
     max_concurrent_downloads: 16,
     max_concurrent_publishes: 4,
+    download_idle_timeout_secs: 60,
 };
 
 fn test_backend_and_cipher(root: &std::path::Path) -> (Arc<dyn s3db::Backend>, Arc<s3db_crypto::Cipher>) {

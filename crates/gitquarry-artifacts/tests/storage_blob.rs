@@ -88,6 +88,7 @@ async fn a_body_over_the_route_limit_is_answered_with_413() {
         max_packument_bytes: 64 << 20,
         max_concurrent_downloads: 16,
         max_concurrent_publishes: 4,
+        download_idle_timeout_secs: 60,
     };
     let app = Router::new()
         .route("/upload", post(|body: Bytes| async move { body.len().to_string() }))
