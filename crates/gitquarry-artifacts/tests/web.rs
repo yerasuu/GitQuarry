@@ -1075,6 +1075,15 @@ mod npm {
         doc
     }
 
+    /// The document without the publish times, which depend on the clock and
+    /// are checked on their own.
+    fn without_times(mut doc: Value) -> Value {
+        let doc_fields = doc.as_object_mut().unwrap();
+        doc_fields.remove("time");
+        doc_fields.remove("modified");
+        doc
+    }
+
     /// What npm sends for `npm install`.
     const INSTALL_ACCEPT: &str = "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*";
 
@@ -1118,10 +1127,11 @@ mod npm {
         // The head, one chunk per version, the closing braces.
         assert_eq!(chunks.len(), 122);
         let doc: Value = serde_json::from_slice(&joined(&chunks)).unwrap();
-        assert_eq!(doc, expected_full(&bodies));
+        assert_eq!(doc["time"].as_object().unwrap().len(), 122);
+        assert_eq!(without_times(doc), expected_full(&bodies));
 
         let full = send(&env, packument_request(Some("application/json"))).await;
-        assert_eq!(full.json(), expected_full(&bodies));
+        assert_eq!(without_times(full.json()), expected_full(&bodies));
         assert_eq!(full.headers[header::VARY], "accept");
 
         let response = env
@@ -1136,11 +1146,126 @@ mod npm {
         let chunks = body_chunks(response).await;
         assert_eq!(chunks.len(), 122);
         let doc: Value = serde_json::from_slice(&joined(&chunks)).unwrap();
-        assert_eq!(doc, expected_abbreviated(&bodies));
+        assert!(doc["modified"].is_string());
+        assert_eq!(without_times(doc), expected_abbreviated(&bodies));
 
         let refused_abbreviated = "application/vnd.npm.install-v1+json;q=0, application/json";
         let doc = send(&env, packument_request(Some(refused_abbreviated))).await.json();
-        assert_eq!(doc, expected_full(&bodies));
+        assert_eq!(without_times(doc), expected_full(&bodies));
+    }
+
+    /// Rewrites the publish time of `version` (and of the package, when
+    /// `created` is given) through the storage API, since the clock of a
+    /// publish can't be set.
+    async fn restamp(env: &Env, stamps: &[(&str, &str)], created: &str) {
+        use gitquarry_artifacts::storage::package as store;
+        let (backend, cipher) = (env.state.backend.as_ref(), &env.state.cipher);
+        for (version, stamp) in stamps {
+            let (meta, etag) = store::get_package_version(backend, cipher, "npm", "left-pad", version)
+                .await
+                .unwrap();
+            let mut meta = meta.unwrap();
+            meta.uploaded_at = (*stamp).to_string();
+            let written = store::put_package_version(backend, cipher, "npm", "left-pad", &meta, etag.as_deref())
+                .await
+                .unwrap();
+            assert!(matches!(written, s3db::Cas::Ok));
+        }
+        let (meta, etag) = store::get_package(backend, cipher, "npm", "left-pad").await.unwrap();
+        let mut meta = meta.unwrap();
+        meta.created_at = created.to_string();
+        let written = store::put_package(backend, cipher, "npm", "left-pad", &meta, etag.as_deref())
+            .await
+            .unwrap();
+        assert!(matches!(written, s3db::Cas::Ok));
+    }
+
+    #[tokio::test]
+    async fn the_packument_dates_every_version_so_npm_can_filter_by_age() {
+        let env = env().await;
+        let bodies: Vec<_> = ["1.0.0", "1.1.0", "2.0.0"].iter().map(|v| rich_body(v, 16)).collect();
+        publish_all(&env, &bodies).await;
+        // The epoch, a leap day, and a year-end second.
+        restamp(
+            &env,
+            &[("1.0.0", "1709210096"), ("1.1.0", "0"), ("2.0.0", "1767225599")],
+            "1709210000",
+        )
+        .await;
+
+        let full = send(&env, packument_request(None)).await.json();
+        assert_eq!(
+            full["time"],
+            json!({
+                "created": "2024-02-29T12:33:20Z",
+                "modified": "2025-12-31T23:59:59Z",
+                "1.0.0": "2024-02-29T12:34:56Z",
+                "1.1.0": "1970-01-01T00:00:00Z",
+                "2.0.0": "2025-12-31T23:59:59Z",
+            })
+        );
+        assert!(full.get("modified").is_none());
+
+        let abbreviated = send(&env, packument_request(Some(INSTALL_ACCEPT))).await.json();
+        assert_eq!(abbreviated["modified"], "2025-12-31T23:59:59Z");
+        assert!(abbreviated.get("time").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_publish_is_dated_with_the_moment_it_happened() {
+        let env = env().await;
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        publish_all(&env, &[rich_body("1.0.0", 16), rich_body("1.0.1", 16)]).await;
+        let after = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        let doc = send(&env, packument_request(None)).await.json();
+
+        let time = doc["time"].as_object().unwrap();
+        assert_eq!(time.len(), 4);
+        for key in ["created", "modified", "1.0.0", "1.0.1"] {
+            let stamp = time[key].as_str().unwrap();
+            assert_eq!(stamp.len(), 20, "{stamp}");
+            assert!(stamp.ends_with('Z') && stamp.as_bytes()[10] == b'T', "{stamp}");
+        }
+        let secs = |key: &str| -> u64 { iso_to_secs(time[key].as_str().unwrap()) };
+        for key in ["created", "modified", "1.0.0", "1.0.1"] {
+            assert!((before..=after).contains(&secs(key)), "{key}");
+        }
+        assert!(secs("1.0.0") <= secs("1.0.1"));
+        assert_eq!(secs("modified"), secs("1.0.1"));
+        let abbreviated = send(&env, packument_request(Some(INSTALL_ACCEPT))).await.json();
+        assert_eq!(abbreviated["modified"], time["modified"]);
+    }
+
+    /// Inverse of the formatting, written differently (a day count by
+    /// walking years) so the two don't share a mistake.
+    fn iso_to_secs(iso: &str) -> u64 {
+        let field = |range: std::ops::Range<usize>| iso[range].parse::<u64>().unwrap();
+        let (year, month, day) = (field(0..4), field(5..7), field(8..10));
+        let leap = |y: u64| (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400);
+        let mut days: u64 = (1970..year).map(|y| if leap(y) { 366 } else { 365 }).sum();
+        let lengths = [
+            31,
+            if leap(year) { 29 } else { 28 },
+            31,
+            30,
+            31,
+            30,
+            31,
+            31,
+            30,
+            31,
+            30,
+            31,
+        ];
+        days += lengths[..month as usize - 1].iter().sum::<u64>() + day - 1;
+        days * 86_400 + field(11..13) * 3600 + field(14..16) * 60 + field(17..19)
     }
 
     /// Memory can't be measured from here; what is asserted is that the body
@@ -1164,7 +1289,7 @@ mod npm {
         let total = joined(&chunks).len();
         assert!(total > 10 * largest, "{total} in chunks of up to {largest}");
         let doc: Value = serde_json::from_slice(&joined(&chunks)).unwrap();
-        assert_eq!(doc, expected_full(&bodies));
+        assert_eq!(without_times(doc), expected_full(&bodies));
     }
 
     #[tokio::test]

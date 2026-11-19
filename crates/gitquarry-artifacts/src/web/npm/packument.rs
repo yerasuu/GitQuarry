@@ -20,7 +20,16 @@
 //! abbreviated one `npm install` asks for with an `Accept` of
 //! [`ABBREVIATED`], which keeps only what installing needs and leaves out
 //! the readme and other heavy manifest fields.
+//!
+//! `time` (full form) and `modified` (both) come after `versions`: they are
+//! built from the publish time of every version, which the head can't know
+//! and which would otherwise need a second listing. The tail only holds one
+//! `(version, seconds)` pair per version, bounded by
+//! `max_versions_per_package`. npm's `--before` and `--min-release-age`
+//! read them, and ignore a version with no time, so a packument that left
+//! them out would let a version published a minute ago through.
 
+use super::iso::format_unix_secs;
 use super::{DEFAULT_REGISTRY_URL, FORMAT};
 use crate::error::Refused;
 use crate::state::ArtifactsState;
@@ -127,14 +136,20 @@ struct Packument {
     /// Everything before the first version, `{"_id":…,"versions":{` in the
     /// full form.
     head: Bytes,
+    /// When the package was first published, in Unix seconds; `None` for an
+    /// entry whose stamp doesn't parse.
+    created: Option<u64>,
 }
 
 impl Packument {
-    /// The abbreviated form leaves out `modified`, which npm/registry lists
-    /// but never marks as always present: versions are stamped in Unix
-    /// seconds, not the ISO string it calls for, and nothing `npm install`
-    /// does needs it.
-    fn new(state: Arc<ArtifactsState>, name: String, form: Form, registry: &str, tags: &PackageTags) -> Result<Self> {
+    fn new(
+        state: Arc<ArtifactsState>,
+        name: String,
+        form: Form,
+        registry: &str,
+        tags: &PackageTags,
+        created_at: &str,
+    ) -> Result<Self> {
         let mut head = Vec::new();
         head.push(b'{');
         if let Form::Full = form {
@@ -153,6 +168,7 @@ impl Packument {
             name,
             form,
             head: Bytes::from(head),
+            created: created_at.parse().ok(),
         })
     }
 
@@ -182,6 +198,47 @@ impl Packument {
         }
         manifest
     }
+
+    /// What follows the last version: the closing brace of `versions`, then
+    /// `time` or `modified`, then the closing brace of the document.
+    ///
+    /// Versions are stamped in Unix seconds and written as ISO 8601 UTC, as
+    /// npm expects. One whose stamp doesn't parse (a record from before
+    /// stamps were numbers) is left out of `time` rather than given an
+    /// invented date. `modified` is the latest publish time, there being no
+    /// stamp for a dist-tag change; `created` is the package's own stamp, or
+    /// the earliest version when that one is unusable. With no usable stamp
+    /// at all, both are omitted.
+    fn tail(&self, times: &[(String, u64)]) -> Result<Bytes> {
+        let latest = times.iter().map(|(_, secs)| *secs).chain(self.created).max();
+        let created = self.created.or_else(|| times.iter().map(|(_, secs)| *secs).min());
+        let mut tail = vec![b'}'];
+        match (self.form, latest, created) {
+            (Form::Full, Some(latest), Some(created)) => {
+                tail.extend_from_slice(br#","time":{"created":""#);
+                tail.extend_from_slice(format_unix_secs(created).as_bytes());
+                tail.extend_from_slice(br#"","modified":""#);
+                tail.extend_from_slice(format_unix_secs(latest).as_bytes());
+                tail.push(b'"');
+                for (version, secs) in times.iter().filter(|(v, _)| v != "created" && v != "modified") {
+                    tail.push(b',');
+                    serde_json::to_writer(&mut tail, version).context("writing the packument tail")?;
+                    tail.extend_from_slice(br#":""#);
+                    tail.extend_from_slice(format_unix_secs(*secs).as_bytes());
+                    tail.push(b'"');
+                }
+                tail.push(b'}');
+            }
+            (Form::Abbreviated, Some(latest), _) => {
+                tail.extend_from_slice(br#","modified":""#);
+                tail.extend_from_slice(format_unix_secs(latest).as_bytes());
+                tail.push(b'"');
+            }
+            _ => {}
+        }
+        tail.push(b'}');
+        Ok(Bytes::from(tail))
+    }
 }
 
 /// Where the version listing stands between two chunks.
@@ -201,6 +258,8 @@ struct Cursor {
     page: std::vec::IntoIter<String>,
     listing: Listing,
     wrote_version: bool,
+    /// Each version's publish time in Unix seconds, for the tail.
+    times: Vec<(String, u64)>,
     written_bytes: u64,
 }
 
@@ -212,6 +271,7 @@ impl Cursor {
             page: Vec::new().into_iter(),
             listing: Listing::Next(None),
             wrote_version: false,
+            times: Vec::new(),
             written_bytes: 0,
         }
     }
@@ -268,7 +328,7 @@ impl Cursor {
                         None => Listing::Exhausted,
                     };
                 }
-                Listing::Exhausted => return Ok(Some(Bytes::from_static(b"}}"))),
+                Listing::Exhausted => return Ok(Some(self.doc.tail(&self.times)?)),
                 Listing::Closed => return Ok(None),
             }
         }
@@ -295,6 +355,9 @@ impl Cursor {
         entry.push(b':');
         serde_json::to_writer(&mut entry, &manifest).context("writing a packument entry")?;
         self.wrote_version = true;
+        if let Ok(secs) = meta.uploaded_at.parse() {
+            self.times.push((meta.version, secs));
+        }
         Ok(Some(Bytes::from(entry)))
     }
 }
@@ -344,14 +407,14 @@ pub(crate) async fn handler_packument(
     let caller = Caller::from_headers(&headers, &state)?;
     validate_package_name(FORMAT, &name).map_err(|e| ApiError::invalid(&e))?;
     caller.authorize(&state, READ).await?;
-    files::owned_package(&state, FORMAT, &name, &caller.owner).await?;
+    let package = files::owned_package(&state, FORMAT, &name, &caller.owner).await?;
     let registry = headers
         .get(NPM_REGISTRY_URL_HEADER)
         .and_then(|v| v.to_str().ok())
         .map_or(DEFAULT_REGISTRY_URL, |url| url.trim_end_matches('/'));
     let (tags, _) = package::get_tags(state.backend.as_ref(), &state.cipher, FORMAT, &name).await?;
     let form = Form::negotiate(&headers);
-    let doc = Arc::new(Packument::new(state, name, form, registry, &tags)?);
+    let doc = Arc::new(Packument::new(state, name, form, registry, &tags, &package.created_at)?);
     check(&doc).await?;
     let headers = [
         (header::CONTENT_TYPE, HeaderValue::from_static("application/json")),
