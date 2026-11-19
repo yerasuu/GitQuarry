@@ -52,6 +52,11 @@ unencrypted.
 - **Federation (optional)** — a separate `gitquarry-federation` process for
   peer discovery, browsing and forking repos from other instances,
   cross-instance merge requests and fine-grained tokens.
+- **Issues, boards and milestones (optional)** — a separate
+  `gitquarry-tracker` process behind the repo pages, enabled by `[tracker]`.
+- **Package registry (optional)** — a separate `gitquarry-artifacts` process
+  serving raw files and an npm registry at `/_packages/<namespace>/...`, with
+  per-owner quotas and token scopes, enabled by `[artifacts]`.
 - **Ops** — audit log, `/_healthz` and `/_metrics`, server settings editable
   from the UI with conflict detection, scheduled backups (bucket replica plus
   config snapshots), automatic data migrations, idle- and size-based mirror
@@ -133,8 +138,12 @@ To run federation alongside, add a `[federation]` section with
 `deploy/gitquarry.minio-test.toml.example`); without it, the federation routes
 answer 503.
 
-The optional `gitquarry-artifacts` binary (package registry and CI artifacts)
-reads its own `gitquarry-artifacts.toml`, found as `GITQUARRY_ARTIFACTS_CONFIG`
+To run the issue tracker, add a `[tracker]` section with `internal_bind`,
+`internal_token` and `tracker_url`; the tracker reads its own
+`gitquarry-tracker.toml`.
+
+The optional `gitquarry-artifacts` binary (package registry; CI artifacts are
+not wired in yet) reads its own `gitquarry-artifacts.toml`, found as `GITQUARRY_ARTIFACTS_CONFIG`
 > cwd > git root > user config dir. It needs `passphrase` (the bucket's own),
 a loopback `listen`, `core_internal_url` and a non-empty `internal_token`;
 `max_blob_bytes`, `quota_bytes`, `max_versions_per_package`,
@@ -201,9 +210,13 @@ nested group's `/` written `%2F`) and `<format>` is `raw` or `npm`:
 | `/_packages/<namespace>/npm/<name>` | `GET` (packument), `PUT` (`npm publish`) |
 | `/_packages/<namespace>/npm/<name>/-/<filename>` | `GET`, `HEAD` (tarball) |
 
-Authenticate with an API personal access token from `/_account/pat` holding
-`packages:read` (download) or `packages:write` (publish), sent as
-`Authorization: Bearer`; such a token needs no repo. What it may do is the
+Authenticate with an API personal access token from `/_account/pat` (kind
+"API") holding `packages:read` (download) or `packages:write` (publish), sent
+as `Authorization: Bearer`; such a token needs no repo. API tokens carry
+scopes (`repo:read`, `repo:write`, `repo:admin`, `tracker:read`,
+`tracker:write`, `packages:read`, `packages:write`) and may confine a repo to
+paths; they work on `/_api/v1` and `/_packages/*` and are refused by git, and
+git tokens are refused by both. What it may do is the
 lower of its scope and your own permission over the namespace (reporter to
 download, developer to publish). A logged-in browser session works too, with
 your own permission. Anonymous requests get 401, public packages included,
@@ -292,18 +305,17 @@ that is not localhost.
 | `gitquarry-mirror-external` | External mirror sync engine |
 | `gitquarry-forge-clients` | GitHub, GitLab and Codeberg API clients |
 | `gitquarry-federation` | The optional `gitquarry-federation` binary and its library |
+| `gitquarry-tracker` | The optional `gitquarry-tracker` binary (issues, boards, milestones) and its library |
 | `gitquarry-artifacts` | The optional `gitquarry-artifacts` binary and its library |
 | `gitquarry-test-support` | Shared fixtures for the integration tests (dev-only) |
 
 The storage engine is [`s3db`](https://git.yerasuu.com/yerasuu/s3db), a
 separate project consumed as a tag-pinned git dependency.
 
-`develop` and `master` carry the core, external mirroring and federation;
-`feat/artifacts` adds the `gitquarry-artifacts` crate.
-The other optional modules live on their own branches, each a snapshot of the
-last state where the module built, to be reintegrated one at a time:
-`feature/cicd` (CI/CD runner and SDKs), `feature/artifacts` (package
-registry), `feature/tracker` (issues, boards, milestones).
+`develop` and `master` carry the core, external mirroring and the optional
+federation, tracker and artifacts modules. The remaining optional module
+lives on its own branch, a snapshot of the last state where it built:
+`feature/cicd` (CI/CD runner and SDKs).
 
 ## Learn more
 
