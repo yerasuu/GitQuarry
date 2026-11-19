@@ -550,6 +550,70 @@ async fn a_download_past_the_limit_is_503_until_one_finishes_or_its_client_drops
     assert_busy(&get_as(&env, Method::GET, TOOL, Some("reader"), &alice_ns()).await);
 }
 
+#[tokio::test]
+async fn a_download_nobody_reads_loses_its_slot_and_ends_in_an_error() {
+    let limits = Limits {
+        max_blob_bytes: 1 << 20,
+        max_concurrent_downloads: 1,
+        download_idle_timeout_secs: 1,
+        ..LIMITS
+    };
+    let env = env_with(limits, fake_core().await).await;
+    let content: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+    assert_eq!(
+        put_raw(&env, TOOL, "alice", &alice_ns(), &content).await.status,
+        StatusCode::CREATED
+    );
+    let request = forwarded(Method::GET, TOOL, Some("reader"), &alice_ns())
+        .body(Body::empty())
+        .unwrap();
+    let stalled = env.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(stalled.status(), StatusCode::OK);
+    assert_busy(&get_as(&env, Method::GET, TOOL, Some("reader"), &alice_ns()).await);
+
+    // `stalled` is kept and never polled, as hyper does with a client that has
+    // stopped reading.
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    let whole = get_as(&env, Method::GET, TOOL, Some("reader"), &alice_ns()).await;
+    assert_eq!(whole.status, StatusCode::OK);
+    assert_eq!(&whole.body[..], &content[..]);
+
+    let cut = axum::body::to_bytes(stalled.into_body(), usize::MAX).await;
+    assert!(cut.is_err(), "a download cut for idling must not look complete");
+}
+
+#[tokio::test]
+async fn a_slow_download_that_keeps_reading_is_not_cut() {
+    let limits = Limits {
+        max_blob_bytes: 1 << 20,
+        max_concurrent_downloads: 1,
+        download_idle_timeout_secs: 1,
+        ..LIMITS
+    };
+    let env = env_with(limits, fake_core().await).await;
+    let content: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+    assert_eq!(
+        put_raw(&env, TOOL, "alice", &alice_ns(), &content).await.status,
+        StatusCode::CREATED
+    );
+    let request = forwarded(Method::GET, TOOL, Some("reader"), &alice_ns())
+        .body(Body::empty())
+        .unwrap();
+    let response = env.app.clone().oneshot(request).await.unwrap();
+    let mut stream = response.into_body().into_data_stream();
+    let mut read = Vec::new();
+    let started = std::time::Instant::now();
+    while let Some(chunk) = futures::StreamExt::next(&mut stream).await {
+        read.extend_from_slice(&chunk.unwrap());
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    }
+    assert!(
+        started.elapsed() > std::time::Duration::from_secs(1),
+        "the transfer outlasted the limit"
+    );
+    assert_eq!(read, content);
+}
+
 mod npm {
     use super::*;
     use base64::Engine;

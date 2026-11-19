@@ -3,6 +3,7 @@
 //! answering a download.
 
 use super::error::ApiError;
+use super::idle_body::idle_limited;
 use crate::state::ArtifactsState;
 use crate::storage::blob;
 use crate::storage::package::{self, PackageFile, PackageMeta};
@@ -10,12 +11,10 @@ use anyhow::Context;
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
-use futures::{Stream, TryStreamExt};
+use futures::TryStreamExt;
 use gitquarry_wire::artifacts::NamespaceOwner;
-use std::pin::Pin;
-use std::task::{Context as TaskContext, Poll};
-use tokio::sync::OwnedSemaphorePermit;
-use tokio_util::io::{ReaderStream, StreamReader};
+use std::time::Duration;
+use tokio_util::io::StreamReader;
 
 /// The package `name` as `owner` sees it: one that belongs to another
 /// namespace is a 404, the same answer as one that doesn't exist, so a
@@ -75,26 +74,12 @@ pub(crate) fn head_response(file: &PackageFile) -> Result<Response, ApiError> {
     Ok(headers_for(file, StatusCode::OK, Body::empty())?)
 }
 
-/// A response body that holds a transfer slot for as long as hyper holds the
-/// body: until its last byte is sent, or until the connection drops and
-/// hyper drops the body with it.
-struct Holding<S> {
-    stream: S,
-    _slot: OwnedSemaphorePermit,
-}
-
-impl<S: Stream + Unpin> Stream for Holding<S> {
-    type Item = S::Item;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<S::Item>> {
-        Pin::new(&mut self.stream).poll_next(cx)
-    }
-}
-
 /// Fetches and verifies `file`'s blob before the first byte is sent, so a
 /// blob that fails its integrity check is a 500, never a truncated download.
 /// The fetch and the whole transfer hold one of `max_concurrent_downloads`
-/// slots, so a full server answers 503 `busy` before it touches the disk.
+/// slots, so a full server answers 503 `busy` before it touches the disk. A
+/// client that takes no chunk for `download_idle_timeout_secs` is cut off
+/// and its slot freed.
 pub(crate) async fn download_response(state: &ArtifactsState, file: &PackageFile) -> Result<Response, ApiError> {
     let slot = state.download_slot()?;
     let staging = tempfile::tempdir().context("creating the download staging directory")?;
@@ -110,9 +95,10 @@ pub(crate) async fn download_response(state: &ArtifactsState, file: &PackageFile
     Ok(headers_for(
         file,
         StatusCode::OK,
-        Body::from_stream(Holding {
-            stream: ReaderStream::new(opened),
-            _slot: slot,
-        }),
+        idle_limited(
+            opened,
+            slot,
+            Duration::from_secs(state.limits.download_idle_timeout_secs),
+        ),
     )?)
 }

@@ -42,6 +42,7 @@
 mod caller;
 mod error;
 mod files;
+mod idle_body;
 mod npm;
 mod raw;
 
