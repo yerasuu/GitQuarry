@@ -168,10 +168,15 @@ and that every version decrypts. A larger one is refused with 413
 sent. A body that fails once it is streaming (a record that stops decrypting,
 or a publish in between that takes it past the cap) cuts the connection rather
 than end in a shorter document that still parses.
-An `Accept` of `application/vnd.npm.install-v1+json`, which `npm install`
-sends, gets npm's abbreviated form: of each version only what installing needs,
-without readmes or scripts, so it stays well under the cap that a full one
-(`npm view`) may reach.
+An `Accept` of `application/vnd.npm.install-v1+json` gets npm's abbreviated
+form: of each version only what installing needs, without readmes or scripts,
+so it stays well under the cap that a full one may reach. npm 11 sends that
+`Accept` only when it inflates a lockfile; resolving a new dependency it asks
+for the full document (`application/json`). So that a package whose full
+document is over the cap still installs, a request with `npm-command: install`
+(or `ci`) that would get the 413 is answered with the abbreviated form
+instead; `npm view` and other clients still get the 413 and must raise
+`max_packument_bytes` or keep the package's version count down.
 
 Every download and publish works through files in `TMPDIR`, up to about twice
 `max_blob_bytes` each, so `max_concurrent_downloads` (default 16) and

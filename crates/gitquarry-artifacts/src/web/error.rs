@@ -145,7 +145,7 @@ impl ApiError {
                 error.with_hint("delete unused packages or ask an operator for more quota")
             }
             Refused::PackumentTooLarge { .. } => error.with_hint(
-                "install with npm, which asks for the abbreviated metadata, or ask an operator to raise max_packument_bytes",
+                "ask an operator to raise max_packument_bytes, or keep the package's version count down; npm install is sent the abbreviated metadata instead, other clients can ask for application/vnd.npm.install-v1+json",
             ),
             _ => error,
         }

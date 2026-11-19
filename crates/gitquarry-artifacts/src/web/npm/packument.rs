@@ -393,10 +393,25 @@ fn body(doc: Arc<Packument>) -> Body {
     Body::from_stream(chunks)
 }
 
+/// Whether npm says it is resolving an install. npm 11 asks for the full
+/// document (`Accept: application/json`) when it resolves a new dependency,
+/// and only the abbreviated one when it inflates a lockfile, so the header
+/// is the only sign that a client which can't take a 413 can still be
+/// served the abbreviated form. A client can send it by hand; all that buys
+/// it is the smaller document.
+fn is_npm_install(headers: &HeaderMap) -> bool {
+    headers
+        .get("npm-command")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|command| command.eq_ignore_ascii_case("install") || command.eq_ignore_ascii_case("ci"))
+}
+
 /// `GET /_packages/npm/{name}`: the packument, abbreviated when `Accept`
 /// asks for it, with each version's `dist.tarball` built from
 /// [`NPM_REGISTRY_URL_HEADER`]. 413 `packument_too_large` past
-/// `max_packument_bytes`. Both forms go out as `application/json`, since
+/// `max_packument_bytes`, unless the full form was asked for by `npm install`
+/// (`npm-command: install` or `ci`) and the abbreviated one fits: that is
+/// sent instead, without readmes, so the install works. Both forms go out as `application/json`, since
 /// npm/registry's document names no response type for either, with
 /// `Vary: Accept` so a cache keeps them apart.
 pub(crate) async fn handler_packument(
@@ -414,11 +429,39 @@ pub(crate) async fn handler_packument(
         .map_or(DEFAULT_REGISTRY_URL, |url| url.trim_end_matches('/'));
     let (tags, _) = package::get_tags(state.backend.as_ref(), &state.cipher, FORMAT, &name).await?;
     let form = Form::negotiate(&headers);
-    let doc = Arc::new(Packument::new(state, name, form, registry, &tags, &package.created_at)?);
-    check(&doc).await?;
+    let doc = Arc::new(Packument::new(
+        Arc::clone(&state),
+        name.clone(),
+        form,
+        registry,
+        &tags,
+        &package.created_at,
+    )?);
+    let doc = match check(&doc).await {
+        Err(err)
+            if matches!(form, Form::Full)
+                && is_npm_install(&headers)
+                && matches!(err.downcast_ref::<Refused>(), Some(Refused::PackumentTooLarge { .. })) =>
+        {
+            let doc = Arc::new(Packument::new(
+                state,
+                name,
+                Form::Abbreviated,
+                registry,
+                &tags,
+                &package.created_at,
+            )?);
+            check(&doc).await?;
+            doc
+        }
+        checked => {
+            checked?;
+            doc
+        }
+    };
     let headers = [
         (header::CONTENT_TYPE, HeaderValue::from_static("application/json")),
-        (header::VARY, HeaderValue::from_static("accept")),
+        (header::VARY, HeaderValue::from_static("accept, npm-command")),
     ];
     Ok((headers, body(doc)).into_response())
 }

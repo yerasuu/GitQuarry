@@ -28,7 +28,7 @@ pub enum Refused {
     PackageOwnedElsewhere,
     /// The package's packument would be larger than `max_bytes`
     /// (`max_packument_bytes`). Only the full document carries every
-    /// manifest whole, so the abbreviated one npm installs from may still fit.
+    /// manifest whole, so the abbreviated one may still fit.
     PackumentTooLarge { max_bytes: u64 },
     /// A file's content does not hash to the digest its client declared.
     DigestMismatch,

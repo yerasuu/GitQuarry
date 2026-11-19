@@ -1144,7 +1144,7 @@ mod npm {
 
         let full = send(&env, packument_request(Some("application/json"))).await;
         assert_eq!(without_times(full.json()), expected_full(&bodies));
-        assert_eq!(full.headers[header::VARY], "accept");
+        assert_eq!(full.headers[header::VARY], "accept, npm-command");
 
         let response = env
             .app
@@ -1154,7 +1154,7 @@ mod npm {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-        assert_eq!(response.headers()[header::VARY], "accept");
+        assert_eq!(response.headers()[header::VARY], "accept, npm-command");
         let chunks = body_chunks(response).await;
         assert_eq!(chunks.len(), 122);
         let doc: Value = serde_json::from_slice(&joined(&chunks)).unwrap();
@@ -1363,6 +1363,22 @@ mod npm {
         let abbreviated = send(&env, packument_request(Some(INSTALL_ACCEPT))).await;
         assert_eq!(abbreviated.status, StatusCode::OK);
         assert_eq!(abbreviated.json()["versions"].as_object().unwrap().len(), 3);
+
+        // npm 11 resolving a new dependency asks for the full form, and an
+        // install must not end in the 413.
+        for command in ["install", "ci"] {
+            let mut request = packument_request(Some("application/json"));
+            request.headers_mut().insert("npm-command", command.parse().unwrap());
+            let installed = send(&env, request).await;
+            assert_eq!(installed.status, StatusCode::OK, "npm-command: {command}");
+            assert_eq!(installed.headers[header::VARY], "accept, npm-command");
+            let versions = installed.json()["versions"].as_object().unwrap().clone();
+            assert_eq!(versions.len(), 3);
+            assert!(versions.values().all(|v| v.get("readme").is_none()));
+        }
+        let mut view = packument_request(None);
+        view.headers_mut().insert("npm-command", "view".parse().unwrap());
+        assert_eq!(send(&env, view).await.status, StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]
