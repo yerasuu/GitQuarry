@@ -18,7 +18,7 @@ use gitquarry_artifacts::config::Limits;
 use gitquarry_artifacts::core_client::CoreClient;
 use gitquarry_artifacts::state::ArtifactsState;
 use gitquarry_artifacts::web::router;
-use gitquarry_wire::artifacts::{CALLER_HEADER, OWNER_HEADER};
+use gitquarry_wire::artifacts::{CALLER_HEADER, NAMESPACE_HEADER, OWNER_HEADER};
 use gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER;
 use gitquarry_wire::{WIRE_PROTOCOL_VERSION, WIRE_VERSION_HEADER};
 use s3db::{LocalBackend, LocalEngine, LocalParams};
@@ -117,6 +117,7 @@ async fn a_large_publish_never_holds_its_tarball_in_memory() {
         .header(INTERNAL_TOKEN_HEADER, TOKEN)
         .header(WIRE_VERSION_HEADER, WIRE_PROTOCOL_VERSION)
         .header(OWNER_HEADER, format!("user:{}", "a".repeat(32)))
+        .header(NAMESPACE_HEADER, "alice")
         .header(CALLER_HEADER, "alice")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from_stream(futures::stream::iter(parts)))

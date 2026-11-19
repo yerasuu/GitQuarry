@@ -7,7 +7,9 @@ use gitquarry_artifacts::config::Limits;
 use gitquarry_artifacts::core_client::CoreClient;
 use gitquarry_artifacts::state::ArtifactsState;
 use gitquarry_artifacts::web::router;
-use gitquarry_wire::artifacts::{CALLER_HEADER, NamespacePermissionRequest, OWNER_HEADER, PermissionLevel};
+use gitquarry_wire::artifacts::{
+    CALLER_HEADER, NAMESPACE_HEADER, NamespaceOwner, NamespacePermissionRequest, OWNER_HEADER, PermissionLevel,
+};
 use gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER;
 use gitquarry_wire::{WIRE_PROTOCOL_VERSION, WIRE_VERSION_HEADER};
 use s3db::{LocalBackend, LocalEngine, LocalParams};
@@ -35,6 +37,26 @@ fn acme_ns() -> String {
     format!("group:{}", "b".repeat(32))
 }
 
+fn bob_ns() -> String {
+    format!("user:{}", "c".repeat(32))
+}
+
+/// The group `acme/sub`.
+fn acme_sub_ns() -> String {
+    format!("group:{}", "d".repeat(32))
+}
+
+/// The [`NAMESPACE_HEADER`] core's proxy sends with each owner above.
+fn namespace_name(owner: &str) -> &'static str {
+    match owner {
+        o if o == alice_ns() => "alice",
+        o if o == acme_ns() => "acme",
+        o if o == bob_ns() => "bob",
+        o if o == acme_sub_ns() => "acme%2Fsub",
+        _ => "other",
+    }
+}
+
 fn rank(level: PermissionLevel) -> u8 {
     match level {
         PermissionLevel::Guest => 1,
@@ -46,8 +68,8 @@ fn rank(level: PermissionLevel) -> u8 {
 }
 
 /// Core's decisions for these tests: alice owns her user namespace and is a
-/// developer in acme; reader can only read alice's namespace; anyone else
-/// holds nothing.
+/// developer in acme and acme/sub; bob owns his; reader can only read
+/// alice's namespace; anyone else holds nothing.
 async fn handler_namespace_permission(
     headers: HeaderMap,
     body: axum::Json<NamespacePermissionRequest>,
@@ -59,7 +81,8 @@ async fn handler_namespace_permission(
     let owner = request.owner.to_string();
     let held = match (request.username.as_str(), owner) {
         ("alice", o) if o == alice_ns() => 5,
-        ("alice", o) if o == acme_ns() => 3,
+        ("alice", o) if o == acme_ns() || o == acme_sub_ns() => 3,
+        ("bob", o) if o == bob_ns() => 5,
         ("reader", o) if o == alice_ns() => 2,
         _ => 0,
     };
@@ -108,15 +131,16 @@ async fn env() -> Env {
     env_with(LIMITS, fake_core().await).await
 }
 
-/// A request as core's proxy forwards it: signed, with the caller (if any)
-/// and the namespace core resolved.
+/// A request as core's proxy forwards it: signed, with the caller (if any),
+/// the namespace core resolved and its name.
 fn forwarded(method: Method, uri: &str, user: Option<&str>, owner: &str) -> axum::http::request::Builder {
     let builder = Request::builder()
         .method(method)
         .uri(uri)
         .header(INTERNAL_TOKEN_HEADER, TOKEN)
         .header(WIRE_VERSION_HEADER, WIRE_PROTOCOL_VERSION)
-        .header(OWNER_HEADER, owner);
+        .header(OWNER_HEADER, owner)
+        .header(NAMESPACE_HEADER, namespace_name(owner));
     match user {
         Some(user) => builder.header(CALLER_HEADER, user),
         None => builder,
@@ -465,6 +489,33 @@ async fn bad_names_are_400_before_any_key_is_formed() {
     assert_eq!(send(&env, no_owner).await.status, StatusCode::BAD_REQUEST);
     let bad_owner = put_raw(&env, TOOL, "alice", "user:../x", b"x").await;
     assert_eq!(bad_owner.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_publish_without_the_namespace_name_is_400_but_a_read_is_not() {
+    let env = env().await;
+    assert_eq!(
+        put_raw(&env, TOOL, "alice", &alice_ns(), b"x").await.status,
+        StatusCode::CREATED
+    );
+    let mut publish = forwarded(
+        Method::PUT,
+        "/_packages/raw/tool/2.0.0/tool.tgz",
+        Some("alice"),
+        &alice_ns(),
+    )
+    .body(Body::from("y"))
+    .unwrap();
+    publish.headers_mut().remove(NAMESPACE_HEADER);
+    let answer = send(&env, publish).await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer.code(), "invalid_parameter");
+
+    let mut read = forwarded(Method::GET, TOOL, Some("alice"), &alice_ns())
+        .body(Body::empty())
+        .unwrap();
+    read.headers_mut().remove(NAMESPACE_HEADER);
+    assert_eq!(send(&env, read).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -1228,5 +1279,135 @@ mod npm {
         assert_eq!(third.finish(b"3").await.status, StatusCode::CREATED);
         assert_eq!(fourth.finish(b"4").await.status, StatusCode::CREATED);
         assert_eq!(probe(&env, "1.0.1").await.status, StatusCode::CREATED);
+    }
+
+    mod scope {
+        use super::*;
+        use gitquarry_artifacts::domain::package::{self as domain, NewPackageFile, NewPackageVersion};
+        use gitquarry_artifacts::storage::{package, quota};
+
+        const SQUAT: &str = "/_packages/npm/@alice%2fsquat";
+
+        async fn charged(env: &Env, owner: &str) -> u64 {
+            let owner: NamespaceOwner = owner.parse().unwrap();
+            quota::used_bytes(env.state.backend.as_ref(), &env.state.cipher, &owner)
+                .await
+                .unwrap()
+        }
+
+        async fn stored(env: &Env, name: &str) -> bool {
+            package::get_package(env.state.backend.as_ref(), &env.state.cipher, "npm", name)
+                .await
+                .unwrap()
+                .0
+                .is_some()
+        }
+
+        #[tokio::test]
+        async fn another_namespace_cannot_take_a_scope_and_its_owner_still_can() {
+            let env = env().await;
+            let body = publish_body("@alice/squat", "1.0.0", "latest", b"squat");
+            let refused = publish(&env, SQUAT, "bob", &bob_ns(), &body).await;
+            assert_eq!(refused.status, StatusCode::FORBIDDEN);
+            assert_eq!(refused.code(), "scope_mismatch");
+            assert!(
+                refused.json()["hint"]
+                    .as_str()
+                    .unwrap()
+                    .contains("/_packages/alice/npm/")
+            );
+            assert!(!stored(&env, "@alice/squat").await);
+            assert_eq!(charged(&env, &bob_ns()).await, 0);
+
+            let mine = publish(&env, SQUAT, "alice", &alice_ns(), &body).await;
+            assert_eq!(mine.status, StatusCode::CREATED, "{:?}", mine.body);
+        }
+
+        #[tokio::test]
+        async fn unscoped_names_stay_first_come_across_namespaces() {
+            let env = env().await;
+            let uri = "/_packages/npm/left-pad";
+            let body = publish_body("left-pad", "1.0.0", "latest", b"v1");
+            assert_eq!(
+                publish(&env, uri, "bob", &bob_ns(), &body).await.status,
+                StatusCode::CREATED
+            );
+            let taken = publish(&env, uri, "alice", &alice_ns(), &body).await;
+            assert_eq!(taken.status, StatusCode::CONFLICT);
+            assert_eq!(taken.code(), "package_name_taken");
+        }
+
+        #[tokio::test]
+        async fn a_nested_group_publishes_no_scope_not_even_its_last_segment_or_parent() {
+            let env = env().await;
+            for (uri, name) in [
+                ("/_packages/npm/@sub%2fwidget", "@sub/widget"),
+                ("/_packages/npm/@acme%2fwidget", "@acme/widget"),
+            ] {
+                let body = publish_body(name, "1.0.0", "latest", b"nested");
+                let refused = publish(&env, uri, "alice", &acme_sub_ns(), &body).await;
+                assert_eq!(refused.status, StatusCode::FORBIDDEN, "{name}");
+                assert_eq!(refused.code(), "scope_mismatch");
+                assert!(!stored(&env, name).await);
+            }
+            assert_eq!(charged(&env, &acme_sub_ns()).await, 0);
+
+            let unscoped = publish_body("sub-widget", "1.0.0", "latest", b"nested");
+            let published = publish(&env, "/_packages/npm/sub-widget", "alice", &acme_sub_ns(), &unscoped).await;
+            assert_eq!(published.status, StatusCode::CREATED, "{:?}", published.body);
+        }
+
+        #[tokio::test]
+        async fn a_scoped_package_from_before_the_rule_stays_its_owner_s() {
+            let env = env().await;
+            let source = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(source.path(), b"legacy").unwrap();
+            let bob: NamespaceOwner = bob_ns().parse().unwrap();
+            domain::publish_version(
+                env.state.backend.as_ref(),
+                &env.state.cipher,
+                &LIMITS,
+                "npm",
+                "@alice/squat",
+                NewPackageVersion {
+                    owner: &bob,
+                    version: "1.0.0",
+                    files: vec![NewPackageFile {
+                        filename: "squat-1.0.0.tgz",
+                        source: source.path(),
+                        sha256: None,
+                    }],
+                    format_metadata: json!({ "name": "@alice/squat", "version": "1.0.0" }),
+                    uploaded_by: "bob",
+                },
+            )
+            .await
+            .unwrap();
+
+            let doc = packument(&env, SQUAT, Some("bob"), &bob_ns()).await;
+            assert_eq!(doc.status, StatusCode::OK);
+            let next = publish_body("@alice/squat", "1.1.0", "latest", b"legacy 2");
+            let answer = publish(&env, SQUAT, "bob", &bob_ns(), &next).await;
+            assert_eq!(answer.status, StatusCode::CREATED, "{:?}", answer.body);
+
+            let theirs = publish(&env, SQUAT, "alice", &alice_ns(), &next).await;
+            assert_eq!(theirs.status, StatusCode::CONFLICT);
+            assert_eq!(theirs.code(), "package_name_taken");
+        }
+
+        #[tokio::test]
+        async fn a_publish_without_the_namespace_name_is_400() {
+            let env = env().await;
+            let body = publish_body("@alice/squat", "1.0.0", "latest", b"squat");
+            let mut request = forwarded(Method::PUT, SQUAT, Some("alice"), &alice_ns())
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                .unwrap();
+            request.headers_mut().remove(NAMESPACE_HEADER);
+            let answer = send(&env, request).await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+            assert_eq!(answer.code(), "invalid_parameter");
+            assert!(!stored(&env, "@alice/squat").await);
+        }
     }
 }

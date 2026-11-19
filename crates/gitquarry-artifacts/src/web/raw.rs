@@ -51,6 +51,9 @@ pub(crate) async fn handler_put(
     body: Body,
 ) -> Result<Response, ApiError> {
     let caller = Caller::from_headers(&headers, &state)?;
+    // Raw names have no scope to check it against, but the contract is the
+    // same on every publish route.
+    caller.publish_namespace()?;
     validated(&name, &version, &filename)?;
     let declared = match headers.get(SHA256_HEADER) {
         None => None,

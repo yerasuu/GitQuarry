@@ -6,7 +6,7 @@ use crate::state::ArtifactsState;
 use crate::validate::validate_owner_uid;
 use axum::http::HeaderMap;
 use gitquarry_wire::artifacts::{
-    CALLER_HEADER, NamespaceOwner, NamespacePermissionRequest, OWNER_HEADER, PermissionLevel,
+    CALLER_HEADER, NAMESPACE_HEADER, NamespaceOwner, NamespacePermissionRequest, OWNER_HEADER, PermissionLevel,
 };
 use gitquarry_wire::ipc::token_matches;
 
@@ -20,6 +20,10 @@ pub(crate) struct Caller {
     /// The namespace the request addresses: the one a new package is
     /// published under, and the one an existing package must belong to.
     pub(crate) owner: NamespaceOwner,
+    /// [`NAMESPACE_HEADER`] as sent, still percent-encoded; `None` when the
+    /// header is missing, empty or not visible ASCII. Only publishes read it,
+    /// so reads behave as they did before the header existed.
+    namespace: Option<String>,
 }
 
 impl Caller {
@@ -53,7 +57,31 @@ impl Caller {
                     .to_string(),
             ),
         };
-        Ok(Caller { username, owner })
+        let namespace = headers
+            .get(NAMESPACE_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+        Ok(Caller {
+            username,
+            owner,
+            namespace,
+        })
+    }
+
+    /// The name of the namespace a publish goes through, in the canonical
+    /// percent-encoding [`NAMESPACE_HEADER`] documents. Every publish route
+    /// asks for it before reading the body, so a proxy that predates the
+    /// header fails closed instead of publishing past the scope rule.
+    ///
+    /// # Errors
+    ///
+    /// 400 when core's proxy sent no usable header.
+    pub(crate) fn publish_namespace(&self) -> Result<&str, ApiError> {
+        self.namespace.as_deref().ok_or_else(|| {
+            ApiError::new(ErrorCode::InvalidParameter, "missing package namespace name")
+                .with_hint("gitquarry-core and gitquarry-artifacts must run the same release")
+        })
     }
 
     /// Asks core whether the caller holds `level` over [`Self::owner`] and

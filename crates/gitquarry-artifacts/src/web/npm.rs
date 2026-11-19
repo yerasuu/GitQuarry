@@ -236,6 +236,45 @@ async fn tag_version(state: &ArtifactsState, name: &str, version: &str, tags: &[
     ))
 }
 
+/// An npm scope is the name of the one namespace that may publish under it
+/// (decision #229): `@acme/x` only through `/_packages/acme/npm/`, so no
+/// namespace can take another's scope before it publishes there. Unscoped
+/// names stay first-come across namespaces.
+///
+/// `namespace` is [`Caller::publish_namespace`]'s canonical encoding and a
+/// scope is `[a-z0-9._-]`, which that encoding leaves as is, so comparing
+/// the two bytewise compares the decoded names. A nested group's name holds
+/// a `/` (`%2F` here) that no scope can, and a name with uppercase letters
+/// can't match a lowercase scope: neither publishes scoped packages, and
+/// that is deliberate. Matching a nested group's last segment instead would
+/// let whoever creates `<own group>/acme` take `@acme`, and folding case
+/// would give `Acme` and `acme`, two namespaces, the same scope.
+///
+/// A package that already belongs to this namespace keeps taking versions,
+/// so a scoped name published before the rule existed stays its owner's;
+/// nothing is migrated.
+///
+/// Checked before the body is read, so a refused publish stores and charges
+/// nothing.
+async fn check_scope(state: &ArtifactsState, caller: &Caller, namespace: &str, name: &str) -> Result<(), ApiError> {
+    let Some((scope, _)) = name.strip_prefix('@').and_then(|scoped| scoped.split_once('/')) else {
+        return Ok(());
+    };
+    if scope == namespace {
+        return Ok(());
+    }
+    let (stored, _) = package::get_package(state.backend.as_ref(), &state.cipher, FORMAT, name).await?;
+    if stored.is_some_and(|meta| meta.owner.as_ref() == Some(&caller.owner)) {
+        return Ok(());
+    }
+    // `scope` passed `validate_package_name`, so it is safe to echo.
+    Err(ApiError::new(
+        ErrorCode::ScopeMismatch,
+        format!("the scope @{scope} is published only through the namespace {scope}"),
+    )
+    .with_hint(format!("publish it through /_packages/{scope}/npm/ instead")))
+}
+
 /// `PUT /_packages/npm/{name}`. The body is bounded by the base64 length of
 /// `max_blob_bytes` plus [`METADATA_ALLOWANCE_BYTES`] while it streams to
 /// disk, before any JSON is parsed or base64 decoded.
@@ -253,8 +292,10 @@ pub(crate) async fn handler_publish(
     body: Body,
 ) -> Result<Response, ApiError> {
     let caller = Caller::from_headers(&headers, &state)?;
+    let namespace = caller.publish_namespace()?;
     validate_package_name(FORMAT, &name).map_err(|e| ApiError::invalid(&e))?;
     let username = caller.authorize(&state, PUBLISH).await?;
+    check_scope(&state, &caller, namespace, &name).await?;
     let slot = state.publish_slot()?;
     let max_blob_bytes = state.limits.max_blob_bytes;
     let body_limit = encoded_len(max_blob_bytes).saturating_add(METADATA_ALLOWANCE_BYTES);

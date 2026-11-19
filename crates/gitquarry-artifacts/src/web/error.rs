@@ -37,6 +37,8 @@ pub(crate) enum ErrorCode {
     TooManyVersions,
     /// The package name belongs to another namespace.
     PackageNameTaken,
+    /// An npm scope published through a namespace of another name.
+    ScopeMismatch,
     /// Core couldn't be asked for the permission decision.
     CoreUnavailable,
     /// Too many concurrent writes to one owner's or package's record, or
@@ -60,6 +62,7 @@ impl ErrorCode {
             ErrorCode::VersionExists => "version_exists",
             ErrorCode::TooManyVersions => "too_many_versions",
             ErrorCode::PackageNameTaken => "package_name_taken",
+            ErrorCode::ScopeMismatch => "scope_mismatch",
             ErrorCode::CoreUnavailable => "core_unavailable",
             ErrorCode::Busy => "busy",
             ErrorCode::Internal => "internal",
@@ -69,7 +72,7 @@ impl ErrorCode {
     fn status(self) -> StatusCode {
         match self {
             ErrorCode::Unauthenticated => StatusCode::UNAUTHORIZED,
-            ErrorCode::Forbidden => StatusCode::FORBIDDEN,
+            ErrorCode::Forbidden | ErrorCode::ScopeMismatch => StatusCode::FORBIDDEN,
             ErrorCode::NotFound => StatusCode::NOT_FOUND,
             ErrorCode::InvalidParameter | ErrorCode::IntegrityMismatch => StatusCode::BAD_REQUEST,
             ErrorCode::RequestTooLarge | ErrorCode::QuotaExceeded | ErrorCode::PackumentTooLarge => {
@@ -87,7 +90,7 @@ impl ErrorCode {
 pub(crate) struct ApiError {
     code: ErrorCode,
     message: Cow<'static, str>,
-    hint: Option<&'static str>,
+    hint: Option<Cow<'static, str>>,
 }
 
 #[derive(Serialize)]
@@ -106,8 +109,8 @@ impl ApiError {
         }
     }
 
-    pub(crate) fn with_hint(mut self, hint: &'static str) -> Self {
-        self.hint = Some(hint);
+    pub(crate) fn with_hint(mut self, hint: impl Into<Cow<'static, str>>) -> Self {
+        self.hint = Some(hint.into());
         self
     }
 
@@ -195,7 +198,7 @@ impl IntoResponse for ApiError {
         let body = Body {
             code: self.code.as_str(),
             message: &self.message,
-            hint: self.hint,
+            hint: self.hint.as_deref(),
         };
         let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| br#"{"code":"internal"}"#.to_vec());
         let mut response = (
