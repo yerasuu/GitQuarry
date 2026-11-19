@@ -42,10 +42,10 @@ pub const MAX_CONCURRENT_DOWNLOADS_RANGE: RangeInclusive<u64> = 1..=1024;
 /// holds up to twice `max_blob_bytes` in `TMPDIR` (the file and its sealed
 /// copy), and an npm one briefly its base64 body beside the decoded tarball.
 pub const MAX_CONCURRENT_PUBLISHES_RANGE: RangeInclusive<u64> = 1..=1024;
-/// Seconds one call to core's `/_internal/*` may take: 1 to 300, default 10.
-/// Seconds a download may go without its client taking a chunk.
+/// Seconds a download may go without its client taking a chunk: 1 to 3600,
+/// default 60.
 pub const DOWNLOAD_IDLE_TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 1..=3600;
-
+/// Seconds one call to core's `/_internal/*` may take: 1 to 300, default 10.
 pub const CORE_TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 1..=300;
 /// Seconds to establish the connection to core: 1 to 60, default 3.
 pub const CORE_CONNECT_TIMEOUT_SECS_RANGE: RangeInclusive<u64> = 1..=60;
