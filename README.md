@@ -138,8 +138,8 @@ reads its own `gitquarry-artifacts.toml`, found as `GITQUARRY_ARTIFACTS_CONFIG`
 > cwd > git root > user config dir. It needs `passphrase` (the bucket's own),
 a loopback `listen`, `core_internal_url` and a non-empty `internal_token`;
 `max_blob_bytes`, `quota_bytes`, `max_versions_per_package`,
-`max_packument_bytes`, `max_concurrent_downloads`, `max_concurrent_publishes`
-and the core timeouts are optional and checked against a range at startup. See
+`max_packument_bytes`, `max_concurrent_downloads`, `max_concurrent_publishes`,
+`download_idle_timeout_secs` and the core timeouts are optional and checked against a range at startup. See
 `gitquarry-artifacts.toml.example`.
 
 `quota_bytes` counts each owner's unique blobs and every version record (its
@@ -169,7 +169,12 @@ Every download and publish works through files in `TMPDIR`, up to about twice
 `max_concurrent_publishes` (default 4) bound that disk. A request past either
 is refused at once, not queued: 503 `busy` with `Retry-After`, the same answer
 as a publish that keeps losing to concurrent writes. A download keeps its slot
-until its client has read the whole file or hung up.
+until its client has taken the whole file or hung up, or has taken no chunk
+for `download_idle_timeout_secs` (default 60, 1 to 3600): then the connection
+is cut with an error, never ended as if the file were complete, and the slot
+is free. The limit is on the wait for each chunk, not on the whole transfer,
+so a slow client that keeps reading is not cut. `gitquarry-core`'s proxy has
+its own 300 s idle timeout, so a value above that is bounded there first.
 
 To run it alongside, add an `[artifacts]` section to `gitquarry.toml`:
 
