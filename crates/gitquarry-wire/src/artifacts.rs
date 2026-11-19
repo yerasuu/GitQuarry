@@ -22,6 +22,16 @@ pub const CALLER_HEADER: &str = "x-gitquarry-caller";
 /// (`user:<uid>`, `group:<uid>`). Same trust rule as [`CALLER_HEADER`].
 pub const OWNER_HEADER: &str = "x-gitquarry-owner";
 
+/// The name of the namespace the request's URL addresses, the one
+/// [`OWNER_HEADER`] was resolved from: core's proxy decodes the URL segment,
+/// validates it and sends it again percent-encoded, every byte outside
+/// RFC 3986's unreserved set (`A-Z a-z 0-9 - . _ ~`) as `%XX`, so a nested
+/// group's `/` arrives as `%2F`. That encoding is canonical: one name has
+/// exactly one encoded form. Artifacts needs it on publish routes, where an
+/// npm scope must name the namespace it is published through, and refuses
+/// a publish without it. Same trust rule as [`CALLER_HEADER`].
+pub const NAMESPACE_HEADER: &str = "x-gitquarry-namespace";
+
 /// The public URL clients reach artifacts' `/_packages/npm` through
 /// (scheme, host and path, no trailing slash), which npm needs to build
 /// absolute tarball URLs from. Same trust rule as [`CALLER_HEADER`].
