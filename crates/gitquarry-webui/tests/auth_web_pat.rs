@@ -132,6 +132,33 @@ async fn a_wildcard_scope_is_refused() {
 }
 
 #[tokio::test]
+async fn a_refused_token_is_shown_as_an_error_and_a_created_one_as_a_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session) = app_with_alice(dir.path()).await;
+
+    let refused = [
+        ("pat_action", "create"),
+        ("label", "ci"),
+        ("kind", "api"),
+        ("repo:read", "1"),
+        ("scopes", ""),
+    ];
+    let html = session.post(&app, "/_account/pat", &refused).await.body;
+    assert!(html.contains("flash-err"), "{html}");
+    assert!(!html.contains("flash-ok"), "{html}");
+
+    let created = [
+        ("pat_action", "create"),
+        ("label", "pkgs"),
+        ("kind", "api"),
+        ("packages:read", "1"),
+    ];
+    let html = session.post(&app, "/_account/pat", &created).await.body;
+    assert!(html.contains("flash-ok"), "{html}");
+    assert!(!html.contains("flash-err"), "{html}");
+}
+
+#[tokio::test]
 async fn a_pat_post_without_the_session_csrf_token_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (app, session) = app_with_alice(dir.path()).await;

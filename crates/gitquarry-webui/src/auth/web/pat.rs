@@ -213,19 +213,16 @@ pub(crate) async fn handler_pat_post(
     let locale = effective_locale(&ctx, &headers).await;
 
     let mut pending_secret = None;
-    let message = match form.action.as_str() {
-        "create" => match create_token(&ctx, &me, &form).await {
-            Ok(secret) => {
-                pending_secret = Some(secret);
-                "token created.".to_string()
-            }
-            Err(e) => e,
-        },
-        "revoke" => {
-            domain::pat::revoke(&ctx, &me.uid, &form.uid, me.is_admin).await.ok();
-            "revoked.".to_string()
-        }
-        other => gitquarry_i18n::shared::unknown_action(locale, other),
+    let outcome = match form.action.as_str() {
+        "create" => create_token(&ctx, &me, &form).await.map(|secret| {
+            pending_secret = Some(secret);
+            "token created.".to_string()
+        }),
+        "revoke" => domain::pat::revoke(&ctx, &me.uid, &form.uid, me.is_admin)
+            .await
+            .map(|()| "revoked.".to_string())
+            .map_err(|e| e.to_string()),
+        other => Err(gitquarry_i18n::shared::unknown_action(locale, other)),
     };
 
     let tokens = access::list_tokens_for_owner(ctx.backend().as_ref(), &ctx.cipher, &me.uid).await?;
@@ -234,7 +231,10 @@ pub(crate) async fn handler_pat_post(
         &tokens,
         &repo_names,
         &csrf_field(&headers),
-        Some(Flash::Ok(&message)),
+        Some(match &outcome {
+            Ok(message) => Flash::Ok(message),
+            Err(message) => Flash::Err(message),
+        }),
         pending_secret.as_deref(),
         locale,
     );
