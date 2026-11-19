@@ -57,10 +57,20 @@ use crate::state::ArtifactsState;
 use anyhow::{Context, Result};
 use axum::Router;
 use axum::routing::get;
+use error::ApiError;
 use std::sync::Arc;
 
 async fn handler_health() -> &'static str {
     "ok"
+}
+
+/// Answers a path no route matches with the JSON error every other failure
+/// uses, not axum's empty 404. The usual miss is a scoped npm name written
+/// `@scope/name`: the route only matches the slash percent-encoded.
+async fn handler_unmatched() -> ApiError {
+    ApiError::not_found("no such route").with_hint(
+        "scoped npm names must be written @scope%2Fname in the path (npm clients encode the slash themselves)",
+    )
 }
 
 /// Every route, behind the internal-token check
@@ -82,6 +92,7 @@ pub fn router(state: Arc<ArtifactsState>) -> Router {
             "/_packages/npm/{name}/-/{filename}",
             get(npm::handler_tarball).head(npm::handler_tarball_head),
         )
+        .fallback(handler_unmatched)
         .with_state(state)
         .layer(axum::middleware::from_fn(move |req, next| {
             let token = token.clone();

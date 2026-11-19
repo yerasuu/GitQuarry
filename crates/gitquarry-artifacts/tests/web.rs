@@ -399,6 +399,18 @@ async fn a_missing_package_version_or_file_is_404() {
 }
 
 #[tokio::test]
+async fn a_scoped_npm_name_with_an_unencoded_slash_is_a_json_404_that_names_the_encoding() {
+    let env = env().await;
+    for uri in ["/_packages/npm/@alice/x", "/_packages/npm/@alice/x/-/x-1.0.0.tgz"] {
+        let answer = get_as(&env, Method::GET, uri, Some("alice"), &alice_ns()).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(answer.code(), "not_found");
+        assert_eq!(answer.headers[header::CONTENT_TYPE], "application/json");
+        assert!(answer.json()["hint"].as_str().unwrap().contains("@scope%2Fname"));
+    }
+}
+
+#[tokio::test]
 async fn another_namespaces_package_is_404_to_read_and_409_to_publish() {
     let env = env().await;
     assert_eq!(
