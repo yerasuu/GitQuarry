@@ -1,6 +1,7 @@
-## Config for gitquarry-artifacts, the optional package registry and
-## CI-artifact binary. Copy to gitquarry-artifacts.toml (project root, or
-## point GITQUARRY_ARTIFACTS_CONFIG at it) and edit.
+## Config for gitquarry-artifacts, the optional package registry binary (npm
+## and raw packages). The CI artifact handoff is not wired yet. Copy to
+## gitquarry-artifacts.toml (project root, or point GITQUARRY_ARTIFACTS_CONFIG
+## at it) and edit.
 ##
 ## The storage keys below are the same ones gitquarry.toml uses for the bucket
 ## core serves; artifacts owns its own key prefix inside it.
