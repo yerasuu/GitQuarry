@@ -2,7 +2,7 @@
 
 Git remote over S3, in Rust. Public surface: `ssh://` and git-smart-HTTP for push/pull, plus a read-only browsing UI on the same server. No `git://` daemon, no S3 remote helper — both were dropped, not kept opt-in.
 
-One binary, `gitquarry` (`crates/gitquarry-server`), over `gitquarry-core` (ssh, git-smart-HTTP, domain, storage), `gitquarry-webui` (browsing, login/settings/search), `gitquarry-mirror-external`, the optional `gitquarry-federation` (its own binary, enabled by `[federation]`) and the optional `gitquarry-tracker` (issues, board, milestones; its own binary over loopback HTTP, enabled by `[tracker]`). `develop`/`master` carry that and nothing else; the other optional modules sit on `feature/{cicd,artifacts}`, each a snapshot of where that module last built, and the commit that removed one is the recipe for putting it back.
+One binary, `gitquarry` (`crates/gitquarry-server`), over `gitquarry-core` (ssh, git-smart-HTTP, domain, storage), `gitquarry-webui` (browsing, login/settings/search), `gitquarry-mirror-external`, the optional `gitquarry-federation` (its own binary, enabled by `[federation]`), the optional `gitquarry-tracker` (issues, board, milestones; its own binary over loopback HTTP, enabled by `[tracker]`) and the optional `gitquarry-artifacts` (npm and raw package registry plus CI artifacts; its own binary over loopback HTTP, enabled by `[artifacts]`). `develop`/`master` carry that and nothing else; the other optional module sits on `feature/cicd`, a snapshot of where it last built, and the commit that removed it is the recipe for putting it back.
 
 ## Config
 
