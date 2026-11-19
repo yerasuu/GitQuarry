@@ -239,7 +239,7 @@ async fn bad_paths_and_paths_on_a_git_token_are_refused() {
     assert!(pat_page(&app, &session).await.contains("no tokens yet"));
 }
 
-/// A token for the package registry names no repo (decision #197); a git
+/// A token for the package registry names no repo (kb #197); a git
 /// token, or an API one with a repo scope, still has to.
 #[tokio::test]
 async fn a_packages_token_is_created_without_a_repo() {

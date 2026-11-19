@@ -31,7 +31,7 @@
 //! ([`gitquarry_core::api::auth::ApiPrincipal`]). Downloading needs
 //! `packages:read` and publishing `packages:write`; without them the answer
 //! is a 403. The permission that applies is the lower of the token's and
-//! the owner's (decision #197): the token's is checked here, the owner's
+//! the owner's (kb #197, #233): the token's is checked here, the owner's
 //! by artifacts, which asks core about the namespace. Basic credentials are
 //! not taken: a password sent on every package request would sit in
 //! `.npmrc` files, which is what tokens are for.

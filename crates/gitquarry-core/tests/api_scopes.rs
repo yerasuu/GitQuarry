@@ -302,8 +302,8 @@ async fn a_git_token_is_refused_by_the_api() {
     assert_eq!(err.code(), ErrorCode::InvalidToken);
 }
 
-/// Decision #197: package scopes cap a namespace, so they need no repo,
-/// while a token holding any repo-bound scope still has to name one.
+/// Package scopes (kb #197) cap a namespace, so they need no repo, while a
+/// token holding any repo-bound scope still has to name one.
 #[tokio::test]
 async fn a_packages_only_token_needs_no_repo_and_a_repo_scope_still_does() {
     let dir = tempfile::tempdir().unwrap();

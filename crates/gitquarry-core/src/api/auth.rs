@@ -134,7 +134,7 @@ impl ApiPrincipal {
     }
 
     /// The most this token allows over any package namespace by itself
-    /// (decision #197); `None` without a `packages:*` scope. Not tied to the
+    /// (`packages:*` scopes, see kb #197); `None` without a `packages:*` scope. Not tied to the
     /// repos the token names: a package belongs to a user or group. The
     /// caller still needs the owner's own permission over the namespace,
     /// and acts on the lower of the two.

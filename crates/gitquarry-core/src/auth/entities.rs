@@ -353,7 +353,7 @@ pub enum ApiScope {
     TrackerRead,
     #[serde(rename = "tracker:write")]
     TrackerWrite,
-    /// Downloads from `/_packages/*` (decision #197). Package scopes cap the
+    /// Downloads from `/_packages/*` (kb #197). Package scopes cap the
     /// owner's permission over a user or group namespace, not over a repo,
     /// so they ignore [`PersonalAccessToken::scopes`].
     #[serde(rename = "packages:read")]
