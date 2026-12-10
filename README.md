@@ -344,6 +344,41 @@ replica even when the snapshot has them.
 The web UI ships no TLS of its own. Put it behind a reverse proxy for anything
 that is not localhost.
 
+## External mirror settings
+
+Each external mirror is set up in the repo's mirrors tab and stored in the
+bucket, not in `gitquarry.toml`. Beside the URL, token, provider and
+direction, a mirror carries these settings; every one is off or empty unless
+set:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `branch_patterns` | empty (every branch) | Short branch names or globs (`main`, `release/*`) the mirror syncs. |
+| `tag_patterns` | empty (every tag) | Short tag names or globs (`v*`, `release/**`); a full `refs/...` name is refused. At most 64. |
+| `move_tags` | off | Move a tag on the other side when it moved on one side. Never a protected tag. |
+| `deletions` | `off` | `off` leaves a ref deleted on one side alone on the other; `confirm` queues each deletion for approval; `auto` applies it on the next sync. Valid with every direction: `push_only` only ever deletes on the forge, `pull_only` only here. |
+| `max_deletions_per_run` | unset: 5 or a tenth of the synced refs (rounded up), whichever is smaller | 1 to 1000. A run that would delete more applies none. |
+| `on_diverge` | `manual` for every class | What happens when an object changed on both sides, per class: `branches`, `tags`, `releases`, `assets`. `manual` touches neither side and marks it diverged. `local_wins` (needs a direction that pushes), `remote_wins` (needs one that pulls) and `newest_wins` (needs `bidirectional`) overwrite the losing side automatically. |
+| `sync_priority` | 50 | 0 to 100. Orders the mirrors of one repo within a sweep (highest first) and breaks ties when two mirrors disagree; it never overwrites anything by itself. |
+
+`newest_wins` compares, per class: the committer date of each branch tip; the
+tagger date of an annotated tag, or the committer date of the commit a
+lightweight tag points at; a release's creation date here against its
+publication date on the forge; an asset's upload date on each side. Equal or
+missing dates leave the object as `manual` would.
+
+These settings are stored and checked, but the sync doesn't act on
+`tag_patterns`, `move_tags`, `deletions`, `max_deletions_per_run`,
+`on_diverge` or `sync_priority` yet, and releases and assets don't sync. Once
+it does, deletions and automatic conflict levels never touch protected
+branches or tags or the default branch, are previewed and capped per run,
+and keep what they replaced restorable.
+
+Downgrading: an earlier version ignores these settings and drops them the
+next time it writes the mirror, which every sync does, so after a downgrade
+every mirror syncs all tags with deletions, tag moves and automatic conflict
+resolution off. Set them again after upgrading back.
+
 ## Object format (SHA-1 and SHA-256)
 
 A repo's hash algorithm is fixed when it is created, and a SHA-1 and a
