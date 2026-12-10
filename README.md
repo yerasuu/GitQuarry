@@ -399,7 +399,9 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | Command | What it does |
 | --- | --- |
 | `gitquarry fsck [--apply]` | Report (or remove) objects gitquarry never wrote inside a repo prefix |
-| `gitquarry repack <repo> [--max-pack-size BYTES] [--apply]` | Consolidate a repo's accumulated packs into as few as fit under the cap (1 GiB by default) |
+| `gitquarry repack <repo> [--max-pack-size BYTES] [--apply]` | Consolidate a repo's accumulated packs into as few as fit under the cap (1 GiB by default); keeps the objects of refs an external mirror deleted that can still be restored |
+| `gitquarry mirror deletions --repo OWNER/NAME [--mirror ID]` | List each external mirror's queued deletions and the records of those it applied (`restorable`, `restored`, `expired`) |
+| `gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side local\|remote [--apply]` | Recreate a branch or tag a mirror deleted, at its recorded sha, on the side it was deleted from; never over a ref that exists again. Without `--apply` it only says what it would do |
 | `gitquarry migrate [--apply]` | Report (or run) pending bucket data migrations; the server runs them itself at startup |
 | `gitquarry backup [--dest DEST] [--minimal \| --with-derived] [--snapshot-blobs]` | Replicate the bucket and snapshot its config to the backup destination |
 | `gitquarry restore --list` / `restore <snapshot-id> [--apply]` | List snapshots, or write one back over the live data |
@@ -439,6 +441,7 @@ set:
 | `move_tags` | off | Move a tag on the other side when it moved on one side. Never a protected tag. |
 | `deletions` | `off` | `off` leaves a ref deleted on one side alone on the other; `confirm` queues each deletion for approval; `auto` applies it on the next sync. Valid with every direction: `push_only` only ever deletes on the forge, `pull_only` only here. |
 | `max_deletions_per_run` | unset: 5 or a tenth of the synced refs (rounded up), whichever is smaller | 1 to 1000. A run that would delete more applies none. |
+| `applied_retention_days` | unset: 30 | 1 to 365. How long the record of a deletion the mirror applied is kept: until then `gitquarry mirror restore` can recreate the ref and `gitquarry repack` keeps its objects. Not in the mirrors tab yet. |
 | `on_diverge` | `manual` for every class | What happens when an object changed on both sides, per class: `branches`, `tags`, `releases`, `assets`. `manual` touches neither side and marks it diverged. `local_wins` (needs a direction that pushes), `remote_wins` (needs one that pulls) and `newest_wins` (needs `bidirectional`) overwrite the losing side automatically. |
 | `sync_priority` | 50 | 0 to 100. Orders the mirrors of one repo within a sweep (highest first) and breaks ties when two mirrors disagree; it never overwrites anything by itself. |
 
@@ -448,17 +451,18 @@ lightweight tag points at; a release's creation date here against its
 publication date on the forge; an asset's upload date on each side. Equal or
 missing dates leave the object as `manual` would.
 
-These settings are stored and checked, but the sync doesn't act on
-`tag_patterns`, `move_tags`, `deletions`, `max_deletions_per_run`,
-`on_diverge` or `sync_priority` yet, and releases and assets don't sync. Once
-it does, deletions and automatic conflict levels never touch protected
-branches or tags or the default branch, are previewed and capped per run,
-and keep what they replaced restorable.
+The sync doesn't act on `on_diverge` or `sync_priority` yet, and releases
+and assets don't sync. Deletions never touch protected branches or tags or
+the default branch, are capped per run, and stay restorable for
+`applied_retention_days`: restoring a ref here on a bidirectional mirror also
+pushes it back to the forge on the next sync (and one restored on the forge
+is pulled back here), since neither side then remembers it as deleted.
 
 Downgrading: an earlier version ignores these settings and drops them the
 next time it writes the mirror, which every sync does, so after a downgrade
 every mirror syncs all tags with deletions, tag moves and automatic conflict
-resolution off. Set them again after upgrading back.
+resolution off, and keeps deletion records for 30 days. Set them again after
+upgrading back.
 
 ## Object format (SHA-1 and SHA-256)
 

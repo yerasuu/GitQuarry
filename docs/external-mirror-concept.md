@@ -321,7 +321,7 @@ Purpose: a credential issued for one forge never reaches another.
 | Object | Today | Gap |
 |---|---|---|
 | Tags | own planning (§2.5, #257): patterns, moves with a lease, re-tags, tree/blob tags; deletions as for branches (§7.2) | conflict levels (#298) |
-| Deletions | refs: propagated in both directions under `Confirm`/`Auto`, recorded for a restore (§7.2, #258) | releases (#268); restoring a ref (#286); settings UI and preview in the tab (#261) |
+| Deletions | refs: propagated in both directions under `Confirm`/`Auto`, recorded, kept by `repack` and restorable by command (§7.2, §8.1, #258, #286) | releases (#268); settings UI, preview and a restore button in the tab (#261) |
 | Divergence | an `InSync`/`Diverged` badge | cannot see what differs; cannot force either side |
 | Releases | local only (`ReleaseMeta`, assets, `releases/<tag>/`) | no remote counterpart, no link, no API client |
 | Rate limits | none | a throttled forge fails every tick |
@@ -339,6 +339,7 @@ so an unchanged mirror behaves exactly as before.
 | `deletions` | enum `Off` / `Confirm` / `Auto` | `Off` | whether and how deletions are propagated (§7) |
 | `move_tags` | bool | false | allow moving an existing, unprotected tag with a lease (§6) |
 | `max_deletions_per_run` | number | 5 | per-run cap (§7); the effective cap is the smaller of this and 10 % of `last_synced` |
+| `applied_retention_days` | number, 1-365 | 30 | days the record of an applied deletion is kept, restorable, with its objects kept by `repack` (§8.1, #286) `[V]` |
 | `sync_releases` | bool | false | enables the release phase (§9; planned: task #266) |
 | conflict policy per class | `ConflictPolicy` for branches, tags, releases, assets | `Manual` | level of automatic resolution (§6.2; model in #256, behaviour planned: task #298) |
 | `sync_priority` | number | 0 | orders mirrors of one repo and breaks ties (§6.2) |
@@ -560,48 +561,131 @@ same.
 
 At most `deletion_cap()` deletions per run: the planner blocks above it, in
 both modes. A ref deleted on both sides is forgotten, so a second run does
-nothing. Every run that may delete also purges the applied records older than
-the retention (`purge_expired_applied`), whatever the mode.
+nothing. Every run that may delete also purges the applied and restored
+records older than the mirror's retention (`purge_expired_applied`), whatever
+the mode.
 
-## 8. Accepted design: recoverability (planned: tasks #286, #296)
+## 8. Accepted design: recoverability (refs built: task #286; planned: #268, #296)
 
 Owner's answer 2: every deletion or overwrite made by a mirror can be undone.
 
-### 8.1 Refs (record built in #258; restore planned: task #286)
+### 8.1 Refs (record built in #258; repack, restore and retention in #286) `[V]`
 
 Restoring a deleted tag or branch is recreating the ref at the sha it had when
-it was deleted, on the side it was deleted from. `[V]` Before any deletion the
-sync writes a `PendingDeletion` with status `Applied` in the mirror's
-`pending-deletions` collection, under its own name
-`applied-<side>-<hex of the ref>-<unix secs>` (so a ref deleted twice keeps
-both records and the queue's one entry per side and ref is never overwritten):
-`ref_name`, `side`, `class`, `expected_sha` (the `last_synced` sha the ref
-still had), `created_at` (when it was applied), `decided_by` (`mirror:<id>`
-for `Auto`, the approving user for `Confirm`) and `decided_at`.
-`record_pending` never touches an applied record. Records are kept for
-`deletion::APPLIED_RETENTION` (30 days) from `created_at` and purged by the
-first run that may delete after that; a record without a readable date is
-kept. #286 adds the restore command and button, and the retention setting.
+it was deleted, on the side it was deleted from.
 
-What holds the objects `[V]`: the repo's packs in the bucket
-(`repos/<uid>/packs/`). They are immutable and the sync never deletes or
-rewrites one, so a deleted ref's commit stays readable there whether or not
-another ref still reaches it. The bare repo under `mirrors_root` is a cache
-and holds nothing: `mirror::sync_bare_repo_from_s3` deletes every local ref
-the manifest lacks, including any hidden one, on the first `open_mirror` after
-the manifest changes (which the deletion itself does), and `mirror::gc`
-evicts the whole directory. A keep-ref such as `refs/gitquarry-trash/...` in
-the bare repo would therefore protect nothing, and none is created; one in the
-manifest would be served to clients. The one thing that drops the objects is
-an operator's `gitquarry repack <repo> --apply`
-(`gitquarry-domain/src/commands/repack.rs`): it rebuilds a throwaway mirror
-from the manifest's refs only, runs `git repack -a -d`, which leaves out every
-unreachable object ([git-repack](https://git-scm.com/docs/git-repack): `-a`
-with `-d` removes what `git prune` leaves behind), and deletes the old packs.
-Running it during the retention can make a restore impossible; making it keep
-the objects of unexpired applied records (or every unreachable object, with
-`--keep-unreachable`) is #286's. For a deletion on the forge the objects are
-in this repo's packs too, since the ref existed here at that sha.
+**The record.** Before any deletion the sync writes a `PendingDeletion` with
+status `Applied` in the mirror's `pending-deletions` collection, under its
+own name `applied-<side>-<hex of the ref>-<unix secs>` (so a ref deleted twice
+keeps both records and the queue's one entry per side and ref is never
+overwritten): `ref_name`, `side`, `class`, `expected_sha` (the `last_synced`
+sha the ref still had), `created_at` (when it was applied), `decided_by`
+(`mirror:<id>` for `Auto`, the approving user for `Confirm`) and
+`decided_at`. `record_pending` never touches an applied or restored record.
+
+**Retention.** `ExternalMirror::applied_retention_days` (1 to 365,
+`#[serde(default)]`, `None` = `DEFAULT_APPLIED_RETENTION_DAYS` = 30, checked
+by `validate_external_mirror`), read through
+`ExternalMirror::applied_retention`. Every run that may delete purges the
+`Applied` and `Restored` records whose `created_at` is older
+(`purge_expired_applied`); a record without a readable date is kept. A record
+is restorable (`deletion::restorable`) while it is `Applied` and within that
+retention. An older binary ignores the field and drops it on its next rewrite
+of the mirror, falling back to 30 days. There is no form field for it yet
+(#261).
+
+**What holds the objects.** The repo's packs in the bucket
+(`repos/<uid>/objects/pack/`). The sync never deletes or rewrites one, so a
+deleted ref's commit stays readable there whether or not another ref still
+reaches it. The bare repo under `mirrors_root` is a cache and holds nothing:
+`mirror::sync_bare_repo_from_s3` deletes every local ref the manifest lacks,
+including any hidden one, on the first `open_mirror` after the manifest
+changes, and `mirror::gc` evicts the whole directory. A keep-ref in the bare
+repo would therefore protect nothing, and one in the manifest would be served
+to clients. For a deletion on the forge the objects are in this repo's packs
+too, since the ref existed here at that sha.
+
+**`gitquarry repack` keeps them.** `repack --apply` rebuilds a throwaway
+mirror from the manifest's refs, runs `git repack -a -d`, which leaves out
+every unreachable object ([git-repack](https://git-scm.com/docs/git-repack):
+`-a` with `-d` drops what `git prune` would), and deletes the old packs. It
+now takes a callback for the objects it must keep (`repack::KeptObject`); the
+server wires it to `deletion::restore_points`, every `Applied` record within
+its mirror's retention, of every mirror of the repo. Read after the throwaway
+mirror holds the manifest's refs: a deletion is recorded before the ref leaves
+the manifest, so a ref deleted in between is in one of the two reads. Each
+kept sha gets a ref `refs/gitquarry-keep/<n>` in the throwaway mirror only,
+before `git repack`. Not `--keep-unreachable`: that keeps every unreachable
+object of the repo (force-pushed-away history included) and packs it into the
+new pack for good, so repacking would stop shrinking anything; a ref keeps
+exactly the history a restore needs, for as long as its record. A record
+whose sha or history is already missing (`git::objects_complete`) is logged
+and skipped, never fatal; a record that can't be read fails the repack before
+anything is deleted. Once the record expires (or is restored) the next repack
+drops what only it reached.
+
+Other paths that delete pack objects, checked for #286: `fsck --apply`
+deletes only zero-byte folder placeholders; `publish-gc` deletes packs of a
+publish mirror's own rewritten repo under `repos/<uid>/publish/`, never the
+repo's; `mirror::gc` evicts the local cache only; `domain::repo::purge`
+(`Remote::delete_all`) removes the whole repo, records included, after its
+soft-delete grace; a repo copy strips `mirrors/` from the copy only
+(`strip_uninheritable`); backup pruning deletes in the backup destination,
+never in the live bucket. None drops a restorable ref's objects.
+
+**Restore** (`deletion::restore_deleted_ref`, `preview_restore`; module
+`deletion/restore.rs`). The request names side and exact ref, and optionally
+the sha; without it the newest restorable record of that side and ref is
+used. Checks, all before writing, the same in the preview:
+
+1. A restorable record exists, else `RestoreRefused::NoRecord`.
+2. The side's current ref: the manifest here, one `ls-remote` on the forge
+   (under the instance's host allowlist). At the record's sha already: only
+   the record is marked. At another sha: `RefExists`, nothing overwritten.
+3. The sha and all it reaches are in the repo's packs (read through
+   `open_mirror`, whose lock is held until the restore is written), else
+   `ObjectsMissing`.
+4. Here only: the repo's push policy as for a creation
+   (`InboundGate::check` with no old sha: repo deleted or archived, owner
+   over quota, required signatures, blob ceiling; protection allows a
+   creation), else `Policy`.
+
+Then here: the manifest CAS adds the ref only while the name is still free
+(if `HEAD` is unset it points it at the ref, as a pull does), then
+`update-ref` in the bare repo, best effort. On the forge: `git push --atomic
+--force-with-lease=<ref>: <url> <sha>:<ref>`, whose empty lease means the
+forge must have no such ref
+([git-push](https://git-scm.com/docs/git-push#Documentation/git-push.txt---force-with-leaseltrefnamegtltexpectgt)),
+with the token through the environment as for every push and every error
+redacted; a ref created meanwhile makes the push fail and nothing is
+overwritten. Afterwards the record becomes `Restored` (CAS, with
+`restored_by`, `restored_at`), stays as history until its retention ends and
+no longer keeps objects in `repack`; an audit entry
+`mirror.deletion.restored` names the acting user, target the repo, detail
+`<mirror id>: <side> <ref> at <sha>`.
+
+**The tombstone after a restore.** The deletion already dropped the ref from
+`last_synced`. The restore records the restored sha there only when both
+sides then agree (checked for a remote-side restore against the manifest);
+otherwise it forgets the ref (`forget_ref`). Writing the sha with the other
+side still lacking the ref would make the next run plan the very deletion
+again. Forgotten, the next run sees a ref on one side with no `last_synced`
+entry: not a deletion but a ref new to the other side, which goes the way
+the direction allows. A tag deleted here because the forge deleted it and
+then restored here is pushed back to the forge by a bidirectional mirror and
+stays here only with a pull-only one; a branch restored on the forge is
+pulled back here by a bidirectional mirror and stays on the forge only with a
+push-only one. Either way no later run deletes it again
+(`tests/deletion_restore.rs`).
+
+**Commands.** `gitquarry mirror deletions --repo OWNER/NAME [--mirror ID]`
+lists each mirror's queue and records with their state (`pending`,
+`approved`, `cancelled`, `restorable`, `restored`, `expired`).
+`gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side
+local|remote [--apply]` restores; without `--apply` it runs the preview. Both
+open a throwaway local mirror, never the server's cache directory, refuse a
+bucket above their reader floor (`migrations::ensure_readable`) and audit as
+`operator`. The button in the mirrors tab is #261's.
 
 The record of who and why is the applied record plus the audit entries
 (§7.2).
@@ -779,7 +863,7 @@ mode the local deletion goes to the same queue and preview as refs.
 | 1 | #261 | settings UI for tags and deletions | #256, #258, #259 |
 | 1 | #262 | tag tests against bare repos | #257, #258, #259 |
 | 1 | #275 | orphan rule: reject deleting a tag with a release (§7.10) | #254 |
-| 1 | #286 | recoverable deletions: trash, restore from `last_synced` | #254, #256, #259 |
+| 1 | #286 | recoverable deletions: refs built (repack keeps, restore, retention, CLI); release trash with #268 | #254, #256, #259 |
 | 1 | #295 | diff view of a diverged ref | #256, #257 |
 | 1 | #296 | forced sync with preview, confirmation, recovery | #256, #257, #259, #295 |
 | 1 | #297 | CLI `mirror diff` and `mirror force` | #295, #296 |
@@ -851,8 +935,10 @@ dependency), then assets, then the other providers.
 Not decided:
 
 - Whether the trash counts against the owner's quota during retention (#286).
-- How `gitquarry repack` keeps the objects of an unexpired applied record
-  (§8.1), and the retention setting (#286, #296).
+- What becomes of the records of a removed mirror: `domain::delete` removes
+  the mirror object only, so its `pending-deletions` (and `mr-links`) stay in
+  the bucket, listed by no command, purged by no run and no longer kept by
+  `repack` (§8.1).
 - The exact "newest" date fields for releases and assets (#298).
 - Whether release deletion has its own switch separate from `sync_releases`
   (#269 says "if the owner separates it").

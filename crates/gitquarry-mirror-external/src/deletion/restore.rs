@@ -1,5 +1,5 @@
 //! Restoring a ref a mirror run deleted (#286, `docs/external-mirror-concept.md`
-//! §8.2): the ref is recreated, on the side it was deleted from, at the sha
+//! §8.1): the ref is recreated, on the side it was deleted from, at the sha
 //! its [`PendingStatus::Applied`] record names, and only where nothing holds
 //! that name now. Nothing is ever overwritten.
 //!
