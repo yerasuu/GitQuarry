@@ -24,8 +24,11 @@ pub mod browse;
 pub mod codeowners;
 pub mod http;
 mod lfs;
+mod object_format;
 pub mod signing;
 pub mod ssh;
+
+pub use object_format::{ObjectFormat, object_format, remote_object_format};
 
 use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, HashSet};
@@ -948,16 +951,20 @@ pub async fn repack(git_dir: &Path, max_pack_size_bytes: u64) -> Result<()> {
     Ok(())
 }
 
-pub async fn init_bare(path: &Path) -> Result<()> {
+/// `git init --bare` in `format`, never the server git's
+/// `init.defaultObjectFormat` (see [`ObjectFormat`]).
+pub async fn init_bare(path: &Path, format: ObjectFormat) -> Result<()> {
     tokio::fs::create_dir_all(path)
         .await
         .with_context(|| format!("creating {}", path.display()))?;
+    let format_arg = format!("--object-format={format}");
     run(
         None,
         &[
             OsStr::new("init"),
             OsStr::new("--bare"),
             OsStr::new("--quiet"),
+            OsStr::new(&format_arg),
             OsStr::new("--end-of-options"),
             path.as_os_str(),
         ],

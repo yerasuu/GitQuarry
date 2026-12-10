@@ -115,7 +115,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
 
     let tmp = tempfile::tempdir().context("creating temp directory")?;
     let mirror_path = tmp.path();
-    git::init_bare(mirror_path).await?;
+    git::init_bare(
+        mirror_path,
+        gitquarry_core::mirror::stored_object_format(&remote).await?,
+    )
+    .await?;
     gitquarry_core::mirror::sync_bare_repo_from_s3(&remote, mirror_path).await?;
     info!("gitquarry: running git repack...");
     git::repack(mirror_path, max_pack_size_bytes).await?;

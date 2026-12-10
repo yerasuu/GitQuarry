@@ -155,12 +155,16 @@ pub async fn run(rest: &[String]) -> Result<()> {
     };
 
     let private = gitquarry_core::git::scratch_dir(&std::env::temp_dir())?;
-    gitquarry_core::git::init_bare(private.path()).await?;
     let remote = Remote::new(
         Arc::clone(&backend),
         format!("{}/{uid}", storage::REPOS_PREFIX),
         Arc::clone(&cipher),
     );
+    gitquarry_core::git::init_bare(
+        private.path(),
+        gitquarry_core::mirror::stored_object_format(&remote).await?,
+    )
+    .await?;
     gitquarry_core::mirror::sync_bare_repo_from_s3(&remote, private.path()).await?;
     let dry_run = super::dry_run(
         backend.as_ref(),

@@ -609,7 +609,7 @@ impl AppContext {
     ) -> Result<(PathBuf, OwnedRwLockWriteGuard<()>)> {
         let path = self.mirror_path(key)?;
         let guard = self.locks.lock(key).await;
-        crate::mirror::ensure_bare_repo(&path, &self.exe_path).await?;
+        crate::mirror::ensure_bare_repo(&path, &self.exe_path, sync.object_format()).await?;
         // Best-effort: without it, commits this instance signed show as
         // unsigned rather than verified. That's a worse-looking page, never
         // a broken repository, and must not stop a clone or a push.

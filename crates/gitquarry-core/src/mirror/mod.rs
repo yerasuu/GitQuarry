@@ -95,9 +95,18 @@ pub async fn sync_external_before_serving(ctx: &AppContext, resolved: &ResolvedR
 /// Creates the local bare mirror if missing and installs the `pre-receive`
 /// hook that syncs every push against S3 (with `exe_path` pointed to by
 /// absolute path, so the hook doesn't depend on the binary being in PATH).
-pub async fn ensure_bare_repo(bare_repo: &Path, exe_path: &Path) -> Result<()> {
+///
+/// `format` is awaited only when the mirror has to be created, so a caller
+/// can hand over a lookup that costs a bucket round trip
+/// ([`stored_object_format`]) without paying it on every open. A mirror
+/// already on disk keeps the format it was created in.
+pub async fn ensure_bare_repo(
+    bare_repo: &Path,
+    exe_path: &Path,
+    format: impl Future<Output = Result<git::ObjectFormat>>,
+) -> Result<()> {
     if !bare_repo.join("HEAD").is_file() {
-        git::init_bare(bare_repo).await?;
+        git::init_bare(bare_repo, format.await?).await?;
     }
 
     let hooks_dir = bare_repo.join("hooks");
@@ -131,6 +140,43 @@ pub async fn ensure_bare_repo(bare_repo: &Path, exe_path: &Path) -> Result<()> {
 /// script without a `'` or a space breaking (or injecting into) the command.
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// The format the bucket's copy of a repo is in, read off its data: the
+/// ids `refs.json` points at, or failing those (every ref deleted) the name
+/// of a stored pack, which git derives from the pack's own hash. A repo with
+/// neither has nothing a format could conflict with and gets SHA-1.
+///
+/// Derived rather than stored next to the refs: every object id in the
+/// manifest already records it, and a separate field would be dropped by
+/// any older binary that rewrites `refs.json` on a push, leaving a SHA-256
+/// repo to be materialised as SHA-1 after its next eviction.
+///
+/// # Errors
+///
+/// The bucket can't be read, or holds ids of mixed or unknown length: a
+/// repository holds one format only, so that is damage, not a format to
+/// pick between.
+pub async fn stored_object_format(remote: &crate::storage::remote::Remote) -> Result<git::ObjectFormat> {
+    let (manifest, _etag) = remote.get_manifest().await?;
+    let mut formats = manifest.refs.values().map(|oid| {
+        git::ObjectFormat::of_oid(oid).with_context(|| format!("refs.json holds an object id of unknown length: {oid}"))
+    });
+    if let Some(first) = formats.next() {
+        let first = first?;
+        for format in formats {
+            if format? != first {
+                anyhow::bail!("refs.json mixes {first} and other object ids");
+            }
+        }
+        return Ok(first);
+    }
+    let Some(pack) = remote.list_pack_names().await?.into_iter().next() else {
+        return Ok(git::ObjectFormat::Sha1);
+    };
+    pack.strip_prefix("pack-")
+        .and_then(git::ObjectFormat::of_oid)
+        .with_context(|| format!("stored pack {pack} has a name of unknown length"))
 }
 
 /// Name of the marker file inside a mirror recording the manifest etag it
@@ -300,6 +346,10 @@ pub async fn sync_bare_repo_from_remote_url(bare_repo: &Path, url: &str) -> Resu
 /// runtime from `ExternalMirror.provider`).
 pub(crate) trait SyncStrategy {
     async fn sync(&self, bare_repo: &Path) -> Result<()>;
+
+    /// The format a mirror created for this source must have: `sync` can
+    /// only bring objects into a repository of the same one.
+    async fn object_format(&self) -> Result<git::ObjectFormat>;
 }
 
 /// [`AppContext::open_mirror`]'s strategy: this bucket's own S3 manifest.
@@ -310,6 +360,10 @@ pub(crate) struct FromBucket<'a> {
 impl SyncStrategy for FromBucket<'_> {
     async fn sync(&self, bare_repo: &Path) -> Result<()> {
         sync_bare_repo_from_s3(self.remote, bare_repo).await
+    }
+
+    async fn object_format(&self) -> Result<git::ObjectFormat> {
+        stored_object_format(self.remote).await
     }
 }
 
@@ -322,6 +376,10 @@ pub(crate) struct FromRemoteUrl<'a> {
 impl SyncStrategy for FromRemoteUrl<'_> {
     async fn sync(&self, bare_repo: &Path) -> Result<()> {
         sync_bare_repo_from_remote_url(bare_repo, self.url).await
+    }
+
+    async fn object_format(&self) -> Result<git::ObjectFormat> {
+        git::remote_object_format(self.url).await
     }
 }
 

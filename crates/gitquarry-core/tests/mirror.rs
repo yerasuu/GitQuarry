@@ -1,3 +1,4 @@
+use gitquarry_core::git::ObjectFormat;
 use gitquarry_core::mirror::ensure_bare_repo;
 
 // The hook script embeds the binary's absolute path; a space or a `'` in it
@@ -16,7 +17,9 @@ async fn pre_receive_hook_runs_an_exe_whose_path_has_spaces_and_quotes() {
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
     let bare = dir.path().join("repo.git");
 
-    ensure_bare_repo(&bare, &exe).await.unwrap();
+    ensure_bare_repo(&bare, &exe, async { Ok(ObjectFormat::Sha1) })
+        .await
+        .unwrap();
 
     let hook = bare.join("hooks/pre-receive");
     assert_eq!(std::fs::metadata(&hook).unwrap().permissions().mode() & 0o777, 0o700);
