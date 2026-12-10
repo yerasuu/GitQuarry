@@ -1712,6 +1712,7 @@ dependencies = [
  "gitquarry-webui",
  "gitquarry-wire",
  "reqwest 0.13.5",
+ "rustls",
  "s3db",
  "serde",
  "subtle",
