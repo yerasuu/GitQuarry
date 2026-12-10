@@ -152,8 +152,8 @@ Inputs per ref: `local` sha, `remote` sha (each `None` if absent) and
 
 | local | remote | last_synced | Action |
 |---|---|---|---|
-| present | absent | set | `DeletedOneSide`: nothing is touched |
-| absent | present | set | `DeletedOneSide`: nothing is touched |
+| present | absent | set | `DeletedOneSide`: left alone by the ref loop; the deletion phase that runs before it (§7.2) may propagate it |
+| absent | present | set | `DeletedOneSide`: the same |
 | present | absent | none | `Push` if the direction allows it |
 | absent | present | none | `Pull` if the direction allows it |
 | absent | absent | any | forget the entry in `last_synced` |
@@ -168,7 +168,9 @@ Two properties of the last row matter for branches:
 - `last_synced` is a tombstone in the table's first two rows: a ref missing on
   one side with a recorded sha once existed on both, so it was deleted.
   Re-creating it from the surviving side would undo the deletion on the next
-  tick, forever, so nothing happens. **Deletions are never propagated today.**
+  tick, forever, so the ref loop never does. Propagating the deletion is the
+  deletion phase's (§7.2, #258), and only under `deletions` `Confirm` or
+  `Auto`.
 
 After a successful `Push` or `Pull` the engine records the sha with
 `update_last_synced` (CAS retry). A failure to record is only logged: it costs a
@@ -197,8 +199,8 @@ redundant `Record` next tick.
 
 Tags have their own planning once both sides hold the tag at different
 objects. A new tag (one side only, no `last_synced` entry) is pushed or pulled
-as before, and one with a `last_synced` entry missing on one side is still a
-deletion left alone (§2.3; propagating it is #258). Tags are compared by the
+as before, and one with a `last_synced` entry missing on one side is a
+deletion, propagated or not by §7.2. Tags are compared by the
 sha each side advertises (`for-each-ref` locally, `ls-remote --refs` on the
 forge), so an annotated tag is compared by its tag object, never by the commit
 it peels to. They are never ordered by ancestry.
@@ -318,12 +320,12 @@ Purpose: a credential issued for one forge never reaches another.
 
 | Object | Today | Gap |
 |---|---|---|
-| Tags | own planning (§2.5, #257): patterns, moves with a lease, re-tags, tree/blob tags | deletions (#258), conflict levels (#298) |
-| Deletions | never propagated (`DeletedOneSide`) | none propagate, in either direction, for refs or releases |
+| Tags | own planning (§2.5, #257): patterns, moves with a lease, re-tags, tree/blob tags; deletions as for branches (§7.2) | conflict levels (#298) |
+| Deletions | refs: propagated in both directions under `Confirm`/`Auto`, recorded for a restore (§7.2, #258) | releases (#268); restoring a ref (#286); settings UI and preview in the tab (#261) |
 | Divergence | an `InSync`/`Diverged` badge | cannot see what differs; cannot force either side |
 | Releases | local only (`ReleaseMeta`, assets, `releases/<tag>/`) | no remote counterpart, no link, no API client |
 | Rate limits | none | a throttled forge fails every tick |
-| Audit | only `mirror.add/edit/delete` from the settings UI | a sync leaves no trace |
+| Audit | `mirror.add/edit/delete` from the settings UI; `mirror.deletion.*` for ref deletions (§7.2) | tag moves leave no trace (#260) |
 | Orphan releases | deleting a tag leaves `releases/<tag>/` | the release stays listed without a tag; a new tag with that name inherits it (#275) |
 
 ## 4. Accepted design: data model (planned: task #256)
@@ -373,7 +375,7 @@ are added (planned: task #276). They use `Collection::new_owned(prefix)`, the
 same way `mr_links_collection` does, because a per-repo collection cannot use
 the literal that `#[entity(collection = "...")]` needs.
 
-## 5. Accepted design: the three-way algorithm with tombstones (planned: tasks #257, #258)
+## 5. Accepted design: the three-way algorithm with tombstones (built: tasks #257, #258)
 
 `last_synced` already is a tombstone: a ref with an entry that is missing on one
 side was deleted there (§2.3). The change is to read it instead of only
@@ -387,8 +389,8 @@ refusing to act on it, and to give tags their own planning. Cases, with
 | only one side moved and it is a branch rewrite | `Diverged`, as today (ancestry decides) |
 | tag, only one side moved | built (§2.5): with `move_tags` and the tag unprotected: move the other side with `--force-with-lease=<ref>:<S>` remote, or by CAS of the manifest local; otherwise `Diverged` with a reason |
 | tag, both moved, or the surviving side differs from `S` | built for "both moved" (§2.5): `Diverged` with a reason; never forced by the sweep |
-| deleted on one side, surviving side `== S` | deletion (§7), if the mode allows and the direction allows that side |
-| deleted on one side, surviving side `!= S` | conflict (deleted versus modified): nothing is deleted |
+| deleted on one side, surviving side `== S` | built (§7.2): deletion, if the mode allows and the direction allows that side |
+| deleted on one side, surviving side `!= S` | built (§7.2): conflict (deleted versus modified), reason `DeleteConflict`; nothing is deleted |
 | tag pointing at a non-commit | built (§2.5): compare by object id only, no `merge-base` |
 | never in `last_synced` | new: create on the other side |
 
@@ -439,7 +441,7 @@ applied, the per-run cap and circuit breaker of §7, never on a protected ref or
 - What level resolved each divergence and what it overwrote is visible in the
   mirror's tab and in the audit log.
 
-## 7. Accepted design: deletion safety (planned: tasks #258, #259, #260)
+## 7. Accepted design: deletion safety (built: tasks #258, #259; audit of moves: #260)
 
 Deletion mode per mirror (`deletions`): `Off` (default, today's behaviour),
 `Confirm`, `Auto`. Nothing is deleted unless the owner turned it on.
@@ -478,10 +480,10 @@ Deletion mode per mirror (`deletions`): `Off` (default, today's behaviour),
     does not touch `releases/` today) and the mirror path alike. A remote tag
     deletion that would orphan a release is therefore a conflict, not a delete.
 
-### 7.1 Built so far (#259) `[V]` (`deletion/`)
+### 7.1 The library (#259) `[V]` (`deletion/`)
 
-Points 3 (the queue), 5, 6, 7 and 8 exist as a library; the sync does not
-call them yet, so nothing is deleted until #258 wires them in.
+Points 3 (the queue), 5, 6, 7 and 8 as a library, which the sync calls since
+#258 (§7.2).
 
 - `deletion::plan_deletions` is pure: from the mirror, each side's refs,
   `RepoConfig` protection and the manifest's `HEAD` it returns the candidates
@@ -504,17 +506,105 @@ call them yet, so nothing is deleted until #258 wires them in.
 - `deletion::preview_deletions` reads the manifest, one `ls-remote` and the
   queue, and writes nothing.
 
+### 7.2 Propagation in the sync (#258) `[V]` (`deletion/apply.rs`, `engine::sync_mirror_once`)
+
+`deletion::run_deletions` runs once per run, before the ref loop, and only
+when the trigger may delete (`SyncTrigger::Sweep` and `Manual`; never
+`PreServe`) and `deletions` is not `Off`. With `Off` the phase doesn't run:
+no extra read, no reason, the behaviour from before. Manual and Sweep do the
+same.
+
+1. Read the repo config (protected refs) and the manifest (`HEAD`), and plan
+   with the refs the run already listed (`plan_deletions`).
+2. `Blocked(RemoteEmpty | Capped)`: nothing is applied or queued. The run's
+   `SyncReport::deletions_blocked` names the breaker, what to do and every
+   candidate (`<side> <ref>`); `failure_summary` returns it after any per-ref
+   error, so it becomes `last_error`. One audit entry
+   `mirror.deletion.blocked` per such run, actor `mirror:<id>`.
+3. Otherwise `record_pending` reconciles the queue; each newly queued entry is
+   audited `mirror.deletion.pending`, actor `mirror:<id>`.
+4. Which candidates are applied:
+   - a candidate whose queue entry a user cancelled: none, in any mode
+     (reason `DeletedOneSide`) until it is planned at another sha;
+   - `Auto` (`Apply`): every other candidate, decided by `mirror:<id>`;
+   - `Confirm` (`Queue`): only those whose entry is `Approved` at the same
+     side, ref and sha, decided by the approving user; the rest stay pending
+     (reason `DeletionPending`, `SyncReport::deletions_pending`). An approval
+     for another sha never applies: `record_pending` re-queues that entry as
+     pending first.
+5. Each, in ref order, one at a time:
+   1. Write the applied record (§8.1). If that fails, the ref is not deleted.
+   2. Remote side (needs `allows_push`): `git push --atomic
+      --force-with-lease=<ref>:<last_synced> <url> :<ref>`
+      ([git-push](https://git-scm.com/docs/git-push#Documentation/git-push.txt---force-with-leaseltrefnamegtltexpectgt)).
+      Local side (needs `allows_pull`): `InboundGate::check_delete` (repo
+      deleted or archived, protected branch or tag, `HEAD`), a tag with a
+      release is refused (decision #278, #275), then the manifest CAS removes
+      the ref only while it is still at `last_synced` and is not `HEAD` (8
+      retries), then `update-ref -d` in the bare repo (best effort: the next
+      `open_mirror` drops any ref the manifest lacks).
+   3. Landed: `forget_ref`, the queue entry is removed, and an audit entry
+      `mirror.deletion.applied` with actor `mirror:<id>` (`Auto`) or the
+      approving user (`Confirm`), target the repo's `full_name`, detail
+      `<mirror id>: <side> <ref> at <sha>`.
+   4. Not landed: the applied record is taken back. A lost lease (git's
+      `stale info`, or the forge's ref transaction failing because the ref
+      moved during the push) or a manifest no longer at the sha leaves the ref
+      `Diverged` with reason `DeleteConflict`; the next run sees the conflict.
+      A refusal or other failure is a per-ref `Error`; the other deletions go
+      on. A failure with no per-ref answer from git (the forge unreachable)
+      also stops every later remote deletion of the run.
+6. The ref loop skips the refs the phase deleted or failed, and writes the
+   phase's reason for every other ref deleted on one side. A pre-serve run
+   keeps the reason the last planning run stored.
+
+At most `deletion_cap()` deletions per run: the planner blocks above it, in
+both modes. A ref deleted on both sides is forgotten, so a second run does
+nothing. Every run that may delete also purges the applied records older than
+the retention (`purge_expired_applied`), whatever the mode.
+
 ## 8. Accepted design: recoverability (planned: tasks #286, #296)
 
 Owner's answer 2: every deletion or overwrite made by a mirror can be undone.
 
-### 8.1 Refs
+### 8.1 Refs (record built in #258; restore planned: task #286)
 
-Restoring a deleted tag or branch is recreating the ref from the sha in
-`last_synced` at the moment of deletion, while the object is still in the packs.
-That depends on `repack` and pack cleanup not removing it: **the retention
-needed is not yet determined** `[?]` and is part of #286. The record of who and
-why is the pending queue (§7.3) plus the audit entry.
+Restoring a deleted tag or branch is recreating the ref at the sha it had when
+it was deleted, on the side it was deleted from. `[V]` Before any deletion the
+sync writes a `PendingDeletion` with status `Applied` in the mirror's
+`pending-deletions` collection, under its own name
+`applied-<side>-<hex of the ref>-<unix secs>` (so a ref deleted twice keeps
+both records and the queue's one entry per side and ref is never overwritten):
+`ref_name`, `side`, `class`, `expected_sha` (the `last_synced` sha the ref
+still had), `created_at` (when it was applied), `decided_by` (`mirror:<id>`
+for `Auto`, the approving user for `Confirm`) and `decided_at`.
+`record_pending` never touches an applied record. Records are kept for
+`deletion::APPLIED_RETENTION` (30 days) from `created_at` and purged by the
+first run that may delete after that; a record without a readable date is
+kept. #286 adds the restore command and button, and the retention setting.
+
+What holds the objects `[V]`: the repo's packs in the bucket
+(`repos/<uid>/packs/`). They are immutable and the sync never deletes or
+rewrites one, so a deleted ref's commit stays readable there whether or not
+another ref still reaches it. The bare repo under `mirrors_root` is a cache
+and holds nothing: `mirror::sync_bare_repo_from_s3` deletes every local ref
+the manifest lacks, including any hidden one, on the first `open_mirror` after
+the manifest changes (which the deletion itself does), and `mirror::gc`
+evicts the whole directory. A keep-ref such as `refs/gitquarry-trash/...` in
+the bare repo would therefore protect nothing, and none is created; one in the
+manifest would be served to clients. The one thing that drops the objects is
+an operator's `gitquarry repack <repo> --apply`
+(`gitquarry-domain/src/commands/repack.rs`): it rebuilds a throwaway mirror
+from the manifest's refs only, runs `git repack -a -d`, which leaves out every
+unreachable object ([git-repack](https://git-scm.com/docs/git-repack): `-a`
+with `-d` removes what `git prune` leaves behind), and deletes the old packs.
+Running it during the retention can make a restore impossible; making it keep
+the objects of unexpired applied records (or every unreachable object, with
+`--keep-unreachable`) is #286's. For a deletion on the forge the objects are
+in this repo's packs too, since the ref existed here at that sha.
+
+The record of who and why is the applied record plus the audit entries
+(§7.2).
 
 ### 8.2 Releases and assets
 
@@ -761,8 +851,8 @@ dependency), then assets, then the other providers.
 Not decided:
 
 - Whether the trash counts against the owner's quota during retention (#286).
-- The retention that keeps a deleted ref's objects reachable through `repack`
-  and pack cleanup (#286, #296).
+- How `gitquarry repack` keeps the objects of an unexpired applied record
+  (§8.1), and the retention setting (#286, #296).
 - The exact "newest" date fields for releases and assets (#298).
 - Whether release deletion has its own switch separate from `sync_releases`
   (#269 says "if the owner separates it").
@@ -810,6 +900,7 @@ rebuilt from the tasks and the code):
 - [GitHub: about releases (limits)](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
 - [GitHub: immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases)
 - [git-push](https://git-scm.com/docs/git-push)
+- [git-repack](https://git-scm.com/docs/git-repack)
 - [GitLab releases API](https://docs.gitlab.com/api/releases/)
 - [Gitea API 1.22](https://docs.gitea.com/api/1.22/)
 - [Bitbucket Cloud downloads](https://developer.atlassian.com/cloud/bitbucket/rest/api-group-downloads/)
