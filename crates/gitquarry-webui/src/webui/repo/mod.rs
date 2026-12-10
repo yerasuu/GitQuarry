@@ -838,7 +838,6 @@ pub(crate) async fn handler_repo(
             repo_settings::PageChrome {
                 csrf: &crate::webui::csrf_field(&headers),
                 message: None,
-                pending_mirror_token: None,
                 publish_preview: None,
                 retry: None,
                 locale,

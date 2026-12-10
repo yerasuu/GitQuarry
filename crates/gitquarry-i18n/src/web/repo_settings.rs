@@ -245,13 +245,13 @@ msg!(delete_mirror_confirm(label: &str) {
 });
 msg!(add_mirror_button() { Locale::Es => "agregar espejo", Locale::En => "add mirror" });
 msg!(save_mirror_button() { Locale::Es => "guardar espejo", Locale::En => "save mirror" });
-msg!(mirror_token_shown_once_prefix() {
-    Locale::Es => "Token guardado para \"",
-    Locale::En => "Token saved for \"",
+msg!(mirror_added_token_saved() {
+    Locale::Es => "espejo agregado; token guardado.",
+    Locale::En => "mirror added; token saved.",
 });
-msg!(mirror_token_shown_once_suffix() {
-    Locale::Es => "\" — se muestra una sola vez, guardalo ahora:",
-    Locale::En => "\" — shown only once, save it now:",
+msg!(mirror_updated_token_saved() {
+    Locale::Es => "espejo actualizado; token guardado.",
+    Locale::En => "mirror updated; token saved.",
 });
 msg!(mirror_field_label_sync_merge_requests() {
     Locale::Es => "sincronizar merge requests",

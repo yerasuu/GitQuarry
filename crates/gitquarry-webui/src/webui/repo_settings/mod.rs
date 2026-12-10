@@ -204,12 +204,9 @@ pub(crate) async fn handler_repo_conf_post(
         .unwrap_or_default();
 
     let mut shown_preview = None;
-    let (outcome, pending_mirror_token) = match form.action.as_str() {
-        "delete_repo" if form.confirm_name.trim() != name => (
-            FlashOutcome::Invalid(gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(
-                locale, &name,
-            )),
-            None,
+    let outcome = match form.action.as_str() {
+        "delete_repo" if form.confirm_name.trim() != name => FlashOutcome::Invalid(
+            gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(locale, &name),
         ),
         "delete_repo" => {
             gitquarry_core::domain::repo::delete(&ctx, &resolved, &name).await?;
@@ -224,11 +221,8 @@ pub(crate) async fn handler_repo_conf_post(
             .await;
             return Ok(Redirect::to("/").into_response());
         }
-        "purge_repo" if form.confirm_name.trim() != name => (
-            FlashOutcome::Invalid(gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(
-                locale, &name,
-            )),
-            None,
+        "purge_repo" if form.confirm_name.trim() != name => FlashOutcome::Invalid(
+            gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(locale, &name),
         ),
         "purge_repo" => {
             gitquarry_core::domain::repo::purge(&ctx, &resolved, &name).await?;
@@ -257,7 +251,7 @@ pub(crate) async fn handler_repo_conf_post(
             return Ok(Redirect::to(&repo_link(&name, "settings", "").to_string()).into_response());
         }
         "move_repo" => match move_repo::move_repo(&ctx, &resolved, &name, &form, locale).await? {
-            Err(msg) => (FlashOutcome::Invalid(msg), None),
+            Err(msg) => FlashOutcome::Invalid(msg),
             Ok(new_name) => {
                 gitquarry_core::storage::audit::record(
                     ctx.backend().as_ref(),
@@ -271,36 +265,25 @@ pub(crate) async fn handler_repo_conf_post(
                 return Ok(Redirect::to(&format!("/{}", url_encode(&new_name))).into_response());
             }
         },
-        "set_perm" => (
-            permissions::save_perm(&ctx, &resolved, &name, &form, &actor, locale).await?,
-            None,
-        ),
-        "set_default_branch" => (
-            default_branch::save_default_branch(&ctx, &resolved, &name, &form, &actor, locale).await?,
-            None,
-        ),
-        "set_protected_branches" => (
-            protected_branches::save_protected_branches(&ctx, &resolved, &name, &form, &actor, locale).await?,
-            None,
-        ),
-        "set_protected_tags" => (
-            protected_tags::save_protected_tags(&ctx, &resolved, &name, &form, &actor, locale).await?,
-            None,
-        ),
-        "set_require_signed_commits" => (
-            require_signed_commits::save_require_signed_commits(&ctx, &resolved, &name, &form, &actor, locale).await?,
-            None,
-        ),
-        "set_topics" => (topics::save_topics(&ctx, &resolved, &name, &form, &actor).await?, None),
-        "set_required_reviewers" => (
-            required_reviewers::save_required_reviewers(&ctx, &resolved, &name, &form, &actor, locale).await?,
-            None,
-        ),
-        "set_labels" => (labels::save_labels(&ctx, &resolved, &name, &form, &actor).await?, None),
-        "set_lfs_max_blob_size" => (
-            lfs_limit::save_lfs_max_blob_size(&ctx, &resolved, &name, &form, &actor).await?,
-            None,
-        ),
+        "set_perm" => permissions::save_perm(&ctx, &resolved, &name, &form, &actor, locale).await?,
+        "set_default_branch" => {
+            default_branch::save_default_branch(&ctx, &resolved, &name, &form, &actor, locale).await?
+        }
+        "set_protected_branches" => {
+            protected_branches::save_protected_branches(&ctx, &resolved, &name, &form, &actor, locale).await?
+        }
+        "set_protected_tags" => {
+            protected_tags::save_protected_tags(&ctx, &resolved, &name, &form, &actor, locale).await?
+        }
+        "set_require_signed_commits" => {
+            require_signed_commits::save_require_signed_commits(&ctx, &resolved, &name, &form, &actor, locale).await?
+        }
+        "set_topics" => topics::save_topics(&ctx, &resolved, &name, &form, &actor).await?,
+        "set_required_reviewers" => {
+            required_reviewers::save_required_reviewers(&ctx, &resolved, &name, &form, &actor, locale).await?
+        }
+        "set_labels" => labels::save_labels(&ctx, &resolved, &name, &form, &actor).await?,
+        "set_lfs_max_blob_size" => lfs_limit::save_lfs_max_blob_size(&ctx, &resolved, &name, &form, &actor).await?,
         "add_mirror" | "edit_mirror" | "delete_mirror" | "sync_mirror_now" => {
             mirrors::save_mirror(&ctx, &resolved, &name, &form, &actor, locale).await?
         }
@@ -312,9 +295,9 @@ pub(crate) async fn handler_repo_conf_post(
             let (outcome, preview) =
                 publish_mirrors::save_publish_mirror(&ctx, &resolved, &name, &form, &actor, locale).await?;
             shown_preview = preview;
-            (outcome, None)
+            outcome
         }
-        _ => (general::save_conf(&ctx, &resolved, &name, &form, &actor).await?, None),
+        _ => general::save_conf(&ctx, &resolved, &name, &form, &actor).await?,
     };
     let is_async = headers.contains_key(super::ASYNC_HEADER);
     let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
@@ -366,15 +349,8 @@ pub(crate) async fn handler_repo_conf_post(
     // query for this path.
     if is_async && matches!(form.action.as_str(), "sync_mirror_now" | "delete_mirror") {
         return Ok(axum::response::Html(
-            mirrors::render_mirrors_section(
-                &name,
-                &mirrors_list,
-                &mr_links_by_mirror,
-                &csrf_field(&headers),
-                pending_mirror_token.as_ref(),
-                locale,
-            )
-            .into_string(),
+            mirrors::render_mirrors_section(&name, &mirrors_list, &mr_links_by_mirror, &csrf_field(&headers), locale)
+                .into_string(),
         )
         .into_response());
     }
@@ -416,7 +392,6 @@ pub(crate) async fn handler_repo_conf_post(
                 PageChrome {
                     csrf: &csrf_field(&headers),
                     message: Some(flash),
-                    pending_mirror_token: pending_mirror_token.as_ref(),
                     publish_preview: shown_preview.as_ref(),
                     retry: retry_form,
                     locale,
@@ -464,7 +439,6 @@ pub(crate) async fn handler_repo_conf_post(
         PageChrome {
             csrf: &csrf_field(&headers),
             message: Some(flash),
-            pending_mirror_token: pending_mirror_token.as_ref(),
             publish_preview: shown_preview.as_ref(),
             retry: retry_form,
             locale,
@@ -688,12 +662,6 @@ pub(crate) struct RepoState<'a> {
 pub(crate) struct PageChrome<'a> {
     pub csrf: &'a str,
     pub(crate) message: Option<Flash<'a>>,
-    /// `Some((mirror_id, token))` for exactly one response: right after
-    /// `add_mirror`/`edit_mirror` sets a token, never on a later page load
-    /// (that would mean fetching a real, live, reversible secret back out
-    /// of storage just to redisplay it) — same "shown once" discipline
-    /// `auth::web::security`'s `pending_totp_secret` already established.
-    pub pending_mirror_token: Option<&'a (String, String)>,
     /// The preview a `preview_publish_mirror` click just computed, shown in
     /// that one response only: it is never stored.
     pub(crate) publish_preview: Option<&'a publish_mirrors::ShownPreview>,
@@ -838,7 +806,6 @@ pub(crate) fn render_settings_section(
     let PageChrome {
         csrf,
         message,
-        pending_mirror_token,
         publish_preview,
         retry,
         locale,
@@ -913,9 +880,7 @@ pub(crate) fn render_settings_section(
             None,
             permissions::render_perm_grid(repo_name, granted, csrf, locale),
         ),
-        "settings_mirrors" => {
-            mirrors::render_mirrors_section(repo_name, mirrors, mr_links, csrf, pending_mirror_token, locale)
-        }
+        "settings_mirrors" => mirrors::render_mirrors_section(repo_name, mirrors, mr_links, csrf, locale),
         "settings_publish" => publish_mirrors::render_publish_mirrors_section(
             repo_name,
             publish_mirrors,

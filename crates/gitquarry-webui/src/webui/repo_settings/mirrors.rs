@@ -78,10 +78,9 @@ fn direction_label(d: SyncDirection, locale: gitquarry_i18n::Locale) -> String {
 
 /// Dispatches `add_mirror`/`edit_mirror`/`delete_mirror`/`sync_mirror_now` —
 /// [`super::handler_repo_conf_post`]'s single entry point for this tab.
-/// Returns the just-set `(mirror_id, token)` alongside the flash outcome
-/// only for `add_mirror`/an `edit_mirror` that actually rotated the token —
-/// see [`super::PageChrome::pending_mirror_token`] for why that's never
-/// re-derived from storage on a later render.
+///
+/// No response ever carries the mirror's token back: it is the user's own
+/// forge credential, already theirs, so a flash only says it was saved.
 pub(super) async fn save_mirror(
     ctx: &gitquarry_core::app::AppContext,
     resolved: &gitquarry_core::app::ResolvedRepo,
@@ -89,7 +88,8 @@ pub(super) async fn save_mirror(
     form: &RepoConfForm,
     actor: &str,
     locale: gitquarry_i18n::Locale,
-) -> Result<(FlashOutcome, Option<(String, String)>), AppError> {
+) -> Result<FlashOutcome, AppError> {
+    use gitquarry_i18n::web::repo_settings as t;
     match form.action.as_str() {
         "add_mirror" => {
             let mirror = ExternalMirror {
@@ -105,7 +105,7 @@ pub(super) async fn save_mirror(
             };
             let created = match domain::create(ctx, &resolved.uid, mirror).await {
                 Ok(created) => created,
-                Err(e) => return Ok((FlashOutcome::Invalid(e.to_string()), None)),
+                Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
             };
             gitquarry_core::storage::audit::record(
                 ctx.backend().as_ref(),
@@ -116,8 +116,7 @@ pub(super) async fn save_mirror(
                 non_empty(created.label.clone()),
             )
             .await;
-            let pending = Some((created.id.clone(), created.token.clone()));
-            Ok((FlashOutcome::Ok("mirror added.".to_string()), pending))
+            Ok(FlashOutcome::Ok(t::mirror_added_token_saved(locale)))
         }
         "edit_mirror" => {
             // The CAS guard is `form.mirror_etag` — what the browser last
@@ -145,7 +144,7 @@ pub(super) async fn save_mirror(
             mirror.branch_patterns = gitquarry_core::domain::repo::parse_csv_field(&form.branch_patterns);
             let cas = match domain::update(ctx, &resolved.uid, &mirror, &form.mirror_etag).await {
                 Ok(cas) => cas,
-                Err(e) => return Ok((FlashOutcome::Invalid(e.to_string()), None)),
+                Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
             };
             Ok(match cas {
                 Cas::Ok => {
@@ -158,10 +157,13 @@ pub(super) async fn save_mirror(
                         non_empty(mirror.label.clone()),
                     )
                     .await;
-                    let pending = rotated_token.then(|| (mirror.id.clone(), mirror.token.clone()));
-                    (FlashOutcome::Ok("mirror updated.".to_string()), pending)
+                    FlashOutcome::Ok(if rotated_token {
+                        t::mirror_updated_token_saved(locale)
+                    } else {
+                        "mirror updated.".to_string()
+                    })
                 }
-                Cas::Conflict => (FlashOutcome::Conflict, None),
+                Cas::Conflict => FlashOutcome::Conflict,
             })
         }
         "delete_mirror" => {
@@ -187,7 +189,7 @@ pub(super) async fn save_mirror(
                 non_empty(form.mirror_id.clone()),
             )
             .await;
-            Ok((FlashOutcome::Ok("mirror removed.".to_string()), None))
+            Ok(FlashOutcome::Ok("mirror removed.".to_string()))
         }
         _ => {
             // "sync_mirror_now" — the only other action this dispatcher is
@@ -213,7 +215,7 @@ pub(super) async fn save_mirror(
                 return Err(AppError::not_found(anyhow::anyhow!("no such mirror")));
             };
             if let Err(e) = gitquarry_mirror_external::engine::sync_one_mirror_now(ctx, resolved, &mirror).await {
-                return Ok((FlashOutcome::Invalid(e.to_string()), None));
+                return Ok(FlashOutcome::Invalid(e.to_string()));
             }
             // Recorded like every other mirror action on this tab: this one
             // pushes the repo's refs to a third party on demand, which is
@@ -227,8 +229,7 @@ pub(super) async fn save_mirror(
                 non_empty(mirror.label.clone()),
             )
             .await;
-            let _ = locale;
-            Ok((FlashOutcome::Ok("sync triggered.".to_string()), None))
+            Ok(FlashOutcome::Ok("sync triggered.".to_string()))
         }
     }
 }
@@ -384,7 +385,6 @@ pub fn render_mirrors_section(
     mirrors: &[(ExternalMirror, String)],
     mr_links: &HashMap<String, Vec<ExternalPrLink>>,
     csrf: &str,
-    pending_token: Option<&(String, String)>,
     locale: gitquarry_i18n::Locale,
 ) -> Markup {
     use gitquarry_i18n::web::repo_settings as t;
@@ -395,13 +395,6 @@ pub fn render_mirrors_section(
     html! {
         div id="mirrors-section" {
         (settings_section(&t::mirrors_heading(locale), Some(&t::mirrors_prose(locale)), html! {
-        @if let Some((mirror_id, token)) = pending_token {
-            @let label = mirrors.iter().find(|(m, _)| &m.id == mirror_id).map_or("", |(m, _)| m.label.as_str());
-            p class="flash flash-ok" {
-                (t::mirror_token_shown_once_prefix(locale)) (label) (t::mirror_token_shown_once_suffix(locale))
-            }
-            p { code { (token) } }
-        }
         @if mirrors.is_empty() {
             p { em { (t::no_mirrors_hint(locale)) } }
         } @else {
