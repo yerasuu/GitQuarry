@@ -13,8 +13,8 @@ use gitquarry_mirror_external::access::{
     self, ExternalMirror, RefDeletionMode, RefStatusReason, RefSyncStatus, SyncDirection,
 };
 use gitquarry_mirror_external::deletion::{
-    AUDIT_DELETION_APPLIED, AUDIT_DELETION_PENDING, DeletionClass, DeletionSide, PendingDeletion, PendingRef,
-    PendingStatus, approve, cancel, list_pending,
+    AUDIT_DELETION_APPLIED, AUDIT_DELETION_BLOCKED, AUDIT_DELETION_PENDING, DeletionClass, DeletionSide,
+    PendingDeletion, PendingRef, PendingStatus, approve, cancel, list_pending,
 };
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once};
@@ -561,6 +561,54 @@ async fn protected_refs_and_head_are_never_deleted() {
     for name in ["refs/heads/keep", "refs/tags/v1", MAIN] {
         assert_eq!(f.state(name).await.1, Some(RefStatusReason::Protected), "{name}");
     }
+}
+
+/// A forge that lists no ref at all looks exactly like one where everything
+/// was deleted: nothing is, and the mirror says why, once per run.
+#[tokio::test]
+async fn an_empty_forge_deletes_nothing_and_says_so() {
+    let h = history().await;
+    let mut case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_THERE, &h.b, Some(&h.b), None);
+    case.remote.clear();
+    case.max_deletions_per_run = Some(5);
+    let f = Fixture::new(&h, case).await;
+
+    let report = f.sync().await;
+
+    assert!(report.deletions_applied.is_empty());
+    let summary = report.failure_summary().unwrap();
+    assert!(
+        summary.contains("deletions blocked") && summary.contains("local refs/heads/deleted-there"),
+        "{summary}"
+    );
+    assert_eq!(f.local(DELETED_THERE).await, Some(h.b.clone()));
+    assert_eq!(f.state(DELETED_THERE).await.1, Some(RefStatusReason::RemoteEmpty));
+    let blocked = f.audited(AUDIT_DELETION_BLOCKED).await;
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked[0].actor, f.actor());
+    assert!(f.applied().await.is_empty());
+}
+
+/// More deletions than the per-run cap: none is applied, all are listed.
+#[tokio::test]
+async fn deletions_over_the_cap_are_all_held_back() {
+    let h = history().await;
+    // Three synced refs: the default cap is a tenth of them rounded up, 1.
+    let case = Case::new(&h, RefDeletionMode::Auto)
+        .with(DELETED_THERE, &h.b, Some(&h.b), None)
+        .with(TAG, &h.c, Some(&h.c), None);
+    let f = Fixture::new(&h, case).await;
+
+    let report = f.sync().await;
+
+    assert!(report.deletions_applied.is_empty());
+    let summary = report.failure_summary().unwrap();
+    assert!(summary.contains("cap of 1"), "{summary}");
+    assert!(summary.contains(DELETED_THERE) && summary.contains(TAG), "{summary}");
+    assert_eq!(f.local(DELETED_THERE).await, Some(h.b.clone()));
+    assert_eq!(f.local(TAG).await, Some(h.c.clone()));
+    assert_eq!(f.state(TAG).await.1, Some(RefStatusReason::DeletionCapped));
+    assert_eq!(f.audited(AUDIT_DELETION_BLOCKED).await.len(), 1);
 }
 
 /// The pre-serve path has a timeout that could cut a deletion half way, so

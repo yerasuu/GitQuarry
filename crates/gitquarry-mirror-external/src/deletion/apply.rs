@@ -7,16 +7,17 @@
 //! on the forge, a manifest compare-and-swap here.
 
 use super::pending::{
-    AUDIT_DELETION_APPLIED, AUDIT_DELETION_PENDING, PendingStatus, discard_applied, list_pending, record_applied,
-    record_pending, remove_queued,
+    AUDIT_DELETION_APPLIED, AUDIT_DELETION_BLOCKED, AUDIT_DELETION_PENDING, PendingStatus, discard_applied,
+    list_pending, record_applied, record_pending, remove_queued,
 };
-use super::plan::{DeletionCandidate, DeletionDecision, DeletionSide, ProtectedRefs, plan_deletions};
+use super::plan::{DeletionBlock, DeletionCandidate, DeletionDecision, DeletionSide, ProtectedRefs, plan_deletions};
 use crate::access::{self, ExternalMirror, RefStatusReason};
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::mirror::policy::InboundGate;
 use gitquarry_core::storage::Cas;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write;
 use std::path::Path;
 use tracing::warn;
 
@@ -103,7 +104,17 @@ pub(crate) async fn run_deletions(
         reasons: plan.reasons(),
         ..Default::default()
     };
-    if let DeletionDecision::Blocked(_) = plan.decision {
+    if let DeletionDecision::Blocked(block) = plan.decision {
+        let message = blocked_message(block, &plan.candidates, mirror.last_synced.len());
+        audit(
+            ctx,
+            &actor,
+            AUDIT_DELETION_BLOCKED,
+            repo,
+            format!("{}: {message}", mirror.id),
+        )
+        .await;
+        run.blocked = Some(message);
         return Ok(run);
     }
 
@@ -372,4 +383,26 @@ fn detail(mirror: &ExternalMirror, candidate: &DeletionCandidate) -> String {
 async fn audit(ctx: &AppContext, actor: &str, action: &str, repo: &str, detail: String) {
     gitquarry_core::storage::audit::record(ctx.backend().as_ref(), &ctx.cipher, actor, action, repo, Some(detail))
         .await;
+}
+
+/// The mirror's `last_error` for a run a breaker stopped: what tripped, what
+/// to do about it, and every deletion it held back.
+fn blocked_message(block: DeletionBlock, candidates: &[DeletionCandidate], synced: usize) -> String {
+    let mut list = String::new();
+    for (i, c) in candidates.iter().enumerate() {
+        let separator = if i == 0 { "" } else { ", " };
+        let _ = write!(list, "{separator}{} {}", c.side.as_str(), c.ref_name);
+    }
+    match block {
+        DeletionBlock::RemoteEmpty => format!(
+            "deletions blocked: the forge lists no branch or tag while {synced} ref(s) were synced, which a wrong \
+             URL, an empty repository or a token that sees nothing look like too; nothing was deleted. Held back: \
+             {list}"
+        ),
+        DeletionBlock::Capped { cap } => format!(
+            "deletions blocked: {} ref(s) to delete is over this mirror's cap of {cap} per run; nothing was \
+             deleted. Raise max_deletions_per_run or delete them by hand. Held back: {list}",
+            candidates.len()
+        ),
+    }
 }
