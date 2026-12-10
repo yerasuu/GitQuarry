@@ -1,0 +1,275 @@
+//! The tag and deletion fields of `ExternalMirror` (#256): their defaults,
+//! and how they read across binaries that do and don't know them.
+
+use gitquarry_core::crypto::Cipher;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Backend, REPOS_PREFIX};
+use gitquarry_mirror_external::access::*;
+use gitquarry_test_support::{backend, cipher};
+use s3db::Collection;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// `ExternalMirror` as the 0.7.0 binary stores and reads it, before any of
+/// the tag and deletion fields existed.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct MirrorV070 {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    remote_url: String,
+    #[serde(default)]
+    token: String,
+    #[serde(default)]
+    provider: ExternalMirrorProvider,
+    #[serde(default)]
+    direction: SyncDirection,
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    branch_patterns: BTreeSet<String>,
+    #[serde(default)]
+    last_synced: BTreeMap<String, String>,
+    #[serde(default)]
+    ref_status: BTreeMap<String, RefSyncStatus>,
+    #[serde(default)]
+    last_error: Option<String>,
+    #[serde(default)]
+    sync_merge_requests: bool,
+    #[serde(default)]
+    mr_export_failures: BTreeMap<u64, u32>,
+    #[serde(default)]
+    mr_discovery_cursor: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    updated_at: String,
+}
+
+/// A later binary's mirror, carrying values this one has no variant for.
+#[derive(Serialize)]
+struct MirrorFromTheFuture {
+    id: String,
+    remote_url: String,
+    token: String,
+    deletions: String,
+    on_diverge: BTreeMap<String, String>,
+    ref_status: BTreeMap<String, RefSyncStatus>,
+    ref_status_reasons: BTreeMap<String, String>,
+}
+
+fn uid() -> Uid {
+    Uid::from("team/proj".to_string())
+}
+
+fn mirrors(uid: &Uid) -> Collection {
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors"))
+}
+
+fn sample_mirror(id: &str) -> ExternalMirror {
+    ExternalMirror {
+        id: id.to_string(),
+        remote_url: "https://github.com/acme/demo.git".to_string(),
+        token: "ghp_secret".to_string(),
+        enabled: true,
+        label: "backup".to_string(),
+        ..Default::default()
+    }
+}
+
+fn configured_mirror(id: &str) -> ExternalMirror {
+    ExternalMirror {
+        tag_patterns: BTreeSet::from(["v*".to_string(), "release/**".to_string()]),
+        deletions: RefDeletionMode::Confirm,
+        move_tags: true,
+        max_deletions_per_run: Some(3),
+        on_diverge: ConflictPolicy {
+            branches: OnDiverge::LocalWins,
+            tags: OnDiverge::RemoteWins,
+            releases: OnDiverge::NewestWins,
+            assets: OnDiverge::Manual,
+        },
+        sync_priority: SyncPriority(90),
+        ref_status: BTreeMap::from([("refs/tags/v1".to_string(), RefSyncStatus::Diverged)]),
+        ref_status_reasons: BTreeMap::from([("refs/tags/v1".to_string(), RefStatusReason::TagMoved)]),
+        ..sample_mirror(id)
+    }
+}
+
+async fn read(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, id: &str) -> ExternalMirror {
+    get_external_mirror(backend, cipher, uid, id)
+        .await
+        .unwrap()
+        .0
+        .expect("mirror stored")
+}
+
+#[test]
+fn every_new_field_defaults_to_off_or_empty() {
+    let mirror = ExternalMirror::default();
+    for (class, level) in mirror.on_diverge.classes() {
+        assert_eq!(level, OnDiverge::Manual, "{class}");
+    }
+    assert!(mirror.tag_patterns.is_empty());
+    assert_eq!(mirror.deletions, RefDeletionMode::Off);
+    assert!(!mirror.move_tags);
+    assert_eq!(mirror.max_deletions_per_run, None);
+    assert_eq!(mirror.on_diverge, ConflictPolicy::default());
+    assert_eq!(mirror.sync_priority, SyncPriority(50));
+    assert!(mirror.ref_status_reasons.is_empty());
+}
+
+#[test]
+fn the_default_cap_is_five_or_a_tenth_of_the_synced_refs_whichever_is_smaller() {
+    let with_synced = |n: usize| ExternalMirror {
+        last_synced: (0..n).map(|i| (format!("refs/tags/v{i}"), "a".repeat(40))).collect(),
+        ..Default::default()
+    };
+    assert_eq!(with_synced(0).deletion_cap(), 0);
+    assert_eq!(with_synced(3).deletion_cap(), 1);
+    assert_eq!(with_synced(20).deletion_cap(), 2);
+    assert_eq!(with_synced(41).deletion_cap(), 5);
+    assert_eq!(with_synced(500).deletion_cap(), 5);
+    let explicit = ExternalMirror {
+        max_deletions_per_run: Some(40),
+        ..with_synced(500)
+    };
+    assert_eq!(explicit.deletion_cap(), 40);
+}
+
+#[tokio::test]
+async fn the_new_fields_round_trip_through_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let (backend, cipher, uid) = (backend.as_ref(), cipher(), uid());
+    let mirror = configured_mirror("m1");
+    set_external_mirror(backend, &cipher, &uid, &mirror, None)
+        .await
+        .unwrap();
+
+    let stored = read(backend, &cipher, &uid, "m1").await;
+    assert_eq!(stored.tag_patterns, mirror.tag_patterns);
+    assert_eq!(stored.deletions, RefDeletionMode::Confirm);
+    assert!(stored.move_tags);
+    assert_eq!(stored.max_deletions_per_run, Some(3));
+    assert_eq!(stored.on_diverge, mirror.on_diverge);
+    assert_eq!(stored.sync_priority, SyncPriority(90));
+    assert_eq!(stored.ref_status_reasons, mirror.ref_status_reasons);
+}
+
+#[tokio::test]
+async fn a_mirror_saved_by_0_7_0_reads_with_every_new_field_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let (backend, cipher, uid) = (backend.as_ref(), cipher(), uid());
+    let old = MirrorV070 {
+        id: "m1".to_string(),
+        remote_url: "https://github.com/acme/demo.git".to_string(),
+        token: "ghp_secret".to_string(),
+        enabled: true,
+        last_synced: BTreeMap::from([("refs/tags/v1".to_string(), "a".repeat(40))]),
+        ..Default::default()
+    };
+    mirrors(&uid).put(backend, &cipher, "m1", &old, None).await.unwrap();
+
+    let mirror = read(backend, &cipher, &uid, "m1").await;
+    assert_eq!(mirror.remote_url, old.remote_url);
+    assert_eq!(mirror.last_synced, old.last_synced);
+    assert!(mirror.tag_patterns.is_empty());
+    assert_eq!(mirror.deletions, RefDeletionMode::Off);
+    assert!(!mirror.move_tags);
+    assert_eq!(mirror.max_deletions_per_run, None);
+    assert_eq!(mirror.on_diverge, ConflictPolicy::default());
+    assert_eq!(mirror.sync_priority, SyncPriority(50));
+    assert!(mirror.ref_status_reasons.is_empty());
+}
+
+/// A downgrade: 0.7.0 reads the mirror, and its next rewrite (any sync
+/// tick) leaves nothing of the new settings behind, so the upgraded binary
+/// finds them all off again.
+#[tokio::test]
+async fn a_0_7_0_rewrite_drops_the_new_fields_back_to_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let (backend, cipher, uid) = (backend.as_ref(), cipher(), uid());
+    set_external_mirror(backend, &cipher, &uid, &configured_mirror("m1"), None)
+        .await
+        .unwrap();
+
+    let (old, etag) = mirrors(&uid).get::<MirrorV070>(backend, &cipher, "m1").await.unwrap();
+    let old = old.expect("0.7.0 reads a mirror with fields it doesn't know");
+    assert_eq!(old.remote_url, "https://github.com/acme/demo.git");
+    mirrors(&uid)
+        .put(backend, &cipher, "m1", &old, etag.as_deref())
+        .await
+        .unwrap();
+
+    let mirror = read(backend, &cipher, &uid, "m1").await;
+    assert!(mirror.tag_patterns.is_empty());
+    assert_eq!(mirror.deletions, RefDeletionMode::Off);
+    assert!(!mirror.move_tags);
+    assert_eq!(mirror.max_deletions_per_run, None);
+    assert_eq!(mirror.on_diverge, ConflictPolicy::default());
+    assert_eq!(mirror.sync_priority, SyncPriority(50));
+    assert!(mirror.ref_status_reasons.is_empty());
+}
+
+#[tokio::test]
+async fn values_from_a_later_binary_read_as_off_and_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let (backend, cipher, uid) = (backend.as_ref(), cipher(), uid());
+    let later = MirrorFromTheFuture {
+        id: "m1".to_string(),
+        remote_url: "https://github.com/acme/demo.git".to_string(),
+        token: "ghp_secret".to_string(),
+        deletions: "purge".to_string(),
+        on_diverge: BTreeMap::from([("tags".to_string(), "coin_flip".to_string())]),
+        ref_status: BTreeMap::from([("refs/tags/v1".to_string(), RefSyncStatus::Diverged)]),
+        ref_status_reasons: BTreeMap::from([("refs/tags/v1".to_string(), "signed_by_a_stranger".to_string())]),
+    };
+    mirrors(&uid).put(backend, &cipher, "m1", &later, None).await.unwrap();
+
+    let mirror = read(backend, &cipher, &uid, "m1").await;
+    assert_eq!(mirror.deletions, RefDeletionMode::Off);
+    assert_eq!(mirror.on_diverge, ConflictPolicy::default());
+    assert_eq!(
+        mirror.ref_status_reasons.get("refs/tags/v1"),
+        Some(&RefStatusReason::Unknown)
+    );
+}
+
+/// A reason only ever explains the status it was written with: each write
+/// that replaces a ref's status takes the reason with it.
+#[tokio::test]
+async fn replacing_a_refs_status_drops_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let (backend, cipher, uid) = (backend.as_ref(), cipher(), uid());
+    let mut mirror = configured_mirror("m1");
+    for tag in ["refs/tags/a", "refs/tags/b", "refs/tags/c"] {
+        mirror.ref_status.insert(tag.to_string(), RefSyncStatus::Diverged);
+        mirror
+            .ref_status_reasons
+            .insert(tag.to_string(), RefStatusReason::DeletedOneSide);
+    }
+    set_external_mirror(backend, &cipher, &uid, &mirror, None)
+        .await
+        .unwrap();
+
+    set_ref_status(backend, &cipher, &uid, "m1", "refs/tags/a", RefSyncStatus::Diverged)
+        .await
+        .unwrap();
+    update_last_synced(backend, &cipher, &uid, "m1", "refs/tags/b", &"b".repeat(40))
+        .await
+        .unwrap();
+    forget_ref(backend, &cipher, &uid, "m1", "refs/tags/c").await.unwrap();
+
+    let reasons = read(backend, &cipher, &uid, "m1").await.ref_status_reasons;
+    assert_eq!(
+        reasons,
+        BTreeMap::from([("refs/tags/v1".to_string(), RefStatusReason::TagMoved)])
+    );
+}

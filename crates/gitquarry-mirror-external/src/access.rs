@@ -95,10 +95,189 @@ impl SyncDirection {
     }
 }
 
+/// Whether a ref deleted on one side of a mirror is deleted on the other
+/// (decision #278). The direction still decides which way a deletion may
+/// travel: `PushOnly` only ever deletes on the forge, `PullOnly` only here.
+///
+/// Its own enum, never a new variant of [`SyncDirection`]: an older binary
+/// ignores the unknown `deletions` field instead of failing to read the
+/// whole mirror. An unknown value written by a later binary reads as
+/// [`Self::Off`], the side that deletes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RefDeletionMode {
+    /// A deletion is queued for a user to approve before it is applied.
+    Confirm,
+    /// A deletion is applied on the next sync, within
+    /// [`ExternalMirror::deletion_cap`]. One applied here must stay
+    /// recoverable (#286).
+    Auto,
+    /// A deletion is reported and left alone, the only behaviour before this
+    /// field existed.
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+/// What a sync does with an object that changed on both sides since it was
+/// last synced, where neither side contains the other.
+///
+/// Every level but [`Self::Manual`] is an automatic overwrite: the losing
+/// side's version is replaced, so it is only allowed when the mirror's
+/// direction can write the side that loses ([`validate_external_mirror`]),
+/// it never applies to a protected ref or the default branch, it counts
+/// against the same per-run cap as deletions, and what it replaces must stay
+/// recoverable (#286). An unknown value written by a later binary reads as
+/// `Manual`.
+///
+/// TODO: stored and validated only; the sync resolves nothing by it yet.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnDiverge {
+    /// This repo's version replaces the forge's. Needs a direction that
+    /// pushes.
+    LocalWins,
+    /// The forge's version replaces this repo's. Needs a direction that
+    /// pulls.
+    RemoteWins,
+    /// The version with the later date wins, so either side may be
+    /// overwritten and the direction must be bidirectional. The date
+    /// compared per class:
+    ///
+    /// - branches: the committer date of each side's tip commit;
+    /// - tags: the tagger date of an annotated tag, or the committer date
+    ///   of the commit a lightweight tag points at;
+    /// - releases: `ReleaseMeta::created_at` here against the forge's
+    ///   publication date (its creation date for a draft);
+    /// - release assets: `AssetMeta::uploaded_at` here against the forge's
+    ///   upload date.
+    ///
+    /// Equal dates, or a date missing on either side, decide nothing: the
+    /// object is left as under `Manual`.
+    NewestWins,
+    /// Neither side is touched: the object is marked diverged and the owner
+    /// resolves it by hand.
+    #[default]
+    #[serde(other)]
+    Manual,
+}
+
+/// One [`OnDiverge`] level per class of object a mirror syncs. A struct
+/// rather than a map so each class is named in code, and so a class added
+/// later is one more `#[serde(default)]` field that older records read as
+/// `Manual`.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct ConflictPolicy {
+    #[serde(default)]
+    pub branches: OnDiverge,
+    #[serde(default)]
+    pub tags: OnDiverge,
+    /// Release metadata (title, notes, draft and prerelease flags). Reserved
+    /// until releases sync (#266).
+    #[serde(default)]
+    pub releases: OnDiverge,
+    /// Release assets. Reserved until assets sync (#271).
+    #[serde(default)]
+    pub assets: OnDiverge,
+}
+
+impl ConflictPolicy {
+    /// Each class with its level, in a fixed order, for validation and the
+    /// settings form.
+    pub fn classes(&self) -> [(&'static str, OnDiverge); 4] {
+        [
+            ("branches", self.branches),
+            ("tags", self.tags),
+            ("releases", self.releases),
+            ("assets", self.assets),
+        ]
+    }
+}
+
+/// Orders the mirrors of one repo against each other, 0 to
+/// [`SyncPriority::MAX`], higher first; 50 when unset.
+///
+/// Ordering and tie-break only: within one sweep the mirrors of a repo sync
+/// in descending priority (equal priorities by id), so when two mirrors
+/// disagree about a ref, the higher one's view is applied first and the
+/// lower one is then compared against that result. It never makes one
+/// mirror overwrite what another wrote; that is [`ConflictPolicy`]'s job.
+///
+/// A newtype so a mirror stored without it reads as 50 rather than 0.
+///
+/// TODO: stored and validated only; the sweep doesn't order by it yet.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SyncPriority(pub u8);
+
+impl SyncPriority {
+    pub const MAX: u8 = 100;
+}
+
+impl Default for SyncPriority {
+    fn default() -> Self {
+        SyncPriority(50)
+    }
+}
+
+/// Why a ref sits in the [`RefSyncStatus`] it does, for the cases the bare
+/// status can't tell apart (a moved tag and a real divergence are both
+/// `Diverged`). Kept in [`ExternalMirror::ref_status_reasons`] beside the
+/// status rather than as new [`RefSyncStatus`] variants, which an older
+/// binary could not deserialize. A reason this binary doesn't know reads as
+/// [`Self::Unknown`], so a later binary adding one can't break it either.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefStatusReason {
+    /// A tag points somewhere else on one side and `move_tags` is off.
+    TagMoved,
+    /// The ref is a protected branch or tag, or the default branch: it is
+    /// never moved or deleted by a mirror.
+    Protected,
+    /// A tag names a tree or a blob, which no ancestry check can order.
+    NotACommit,
+    /// Deleted on one side and left alone on the other: deletions are `Off`.
+    DeletedOneSide,
+    /// Deleted on one side and changed since `last_synced` on the other.
+    DeleteConflict,
+    /// A deletion waits in the `Confirm` queue.
+    DeletionPending,
+    /// More deletions than [`ExternalMirror::deletion_cap`] in one run, so
+    /// none was applied.
+    DeletionCapped,
+    /// The remote listed no refs at all while `last_synced` had some, so no
+    /// deletion was applied in either direction.
+    RemoteEmpty,
+    #[serde(other)]
+    Unknown,
+}
+
 /// One push/pull mirror linking a gitquarry repo to a ref on an external
 /// forge. `remote_url` never carries a token (unlike the credentialed URL
 /// built at sync time from `remote_url` + `token`) — same separation as
 /// `Peer::git_base_url`/`PeerCredential::secret`.
+///
+/// # Compatibility
+///
+/// Every field is `#[serde(default)]` and the object is read without
+/// `deny_unknown_fields`, so binaries on either side of a field's arrival
+/// read each other's mirrors:
+///
+/// - A newer binary reading a mirror saved by an older one gets each missing
+///   field's default: `tag_patterns` empty (every tag), `deletions` `Off`,
+///   `move_tags` off, `max_deletions_per_run` `None`, every `on_diverge`
+///   class `Manual`, `sync_priority` 50, no reasons — exactly what the
+///   older binary did.
+/// - An older binary reading a mirror saved by a newer one ignores the
+///   fields it doesn't know, and drops them the next time it rewrites the
+///   mirror, which every sync tick does (`update_mirror`). After a
+///   downgrade every mirror therefore falls back to syncing all tags with
+///   deletions, tag moves and automatic conflict resolution off, the side
+///   that overwrites nothing; the settings have to be set again after
+///   upgrading back.
+/// - A value a later binary adds to [`RefDeletionMode`], [`OnDiverge`] or
+///   [`RefStatusReason`] reads as `Off`, `Manual` or `Unknown`, never as a
+///   failure to read the mirror.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExternalMirror {
     #[serde(default)]
@@ -116,11 +295,40 @@ pub struct ExternalMirror {
     #[serde(default)]
     pub label: String,
     /// Glob patterns (`gitquarry_core::git::codeowners::segments_match`
-    /// syntax) restricting which branches this mirror syncs — tags are
-    /// never filtered. Empty means every branch, the same as before this
+    /// syntax) restricting which branches this mirror syncs — tags go by
+    /// `tag_patterns`. Empty means every branch, the same as before this
     /// field existed.
     #[serde(default)]
     pub branch_patterns: BTreeSet<String>,
+    /// Short tag names or globs (`v*`, `release/**`), same matcher as
+    /// `branch_patterns`, restricting which tags this mirror syncs. Empty
+    /// means every tag.
+    ///
+    /// TODO: the sync doesn't read this, `deletions`, `move_tags` or
+    /// `max_deletions_per_run` yet; the tag planner (#257), deletion
+    /// propagation (#258) and its breaker and queue (#259) do.
+    #[serde(default)]
+    pub tag_patterns: BTreeSet<String>,
+    #[serde(default)]
+    pub deletions: RefDeletionMode,
+    /// Lets a sync move a tag on the other side when it moved on one side
+    /// since `last_synced`, with a lease on the old sha. Never applies to a
+    /// protected tag. Off, a moved tag is left alone and reported.
+    #[serde(default)]
+    pub move_tags: bool,
+    /// Most deletions one sync run may apply; see [`Self::deletion_cap`]
+    /// for `None`.
+    #[serde(default)]
+    pub max_deletions_per_run: Option<u32>,
+    #[serde(default)]
+    pub on_diverge: ConflictPolicy,
+    #[serde(default)]
+    pub sync_priority: SyncPriority,
+    /// ref name -> why its `ref_status` entry is what it is. Only ever holds
+    /// refs that also have a `ref_status` entry: every write that replaces a
+    /// ref's status drops its reason.
+    #[serde(default)]
+    pub ref_status_reasons: BTreeMap<String, RefStatusReason>,
     /// ref name -> last sha this mirror successfully synced for it — the
     /// three-way comparison's memory. Never cleared on a diverged/error ref:
     /// see [`RefSyncStatus`] for why that's tracked separately.
@@ -167,6 +375,26 @@ pub struct ExternalMirror {
 
 /// See [`ExternalMirror::mr_export_failures`].
 pub const MAX_MR_EXPORT_ATTEMPTS: u32 = 5;
+
+/// The absolute half of the default deletion cap (decision #278).
+pub const DEFAULT_MAX_DELETIONS_PER_RUN: u32 = 5;
+
+impl ExternalMirror {
+    /// Most deletions one sync run may apply: `max_deletions_per_run` when
+    /// set, otherwise [`DEFAULT_MAX_DELETIONS_PER_RUN`] or a tenth of the
+    /// refs in `last_synced`, whichever is smaller (decision #278).
+    ///
+    /// The tenth rounds up, so a mirror with only a few synced refs can
+    /// still delete one per run instead of none; with nothing synced there
+    /// is nothing a deletion could be detected against, and the cap is 0.
+    pub fn deletion_cap(&self) -> u32 {
+        if let Some(cap) = self.max_deletions_per_run {
+            return cap;
+        }
+        let tenth = u32::try_from(self.last_synced.len().div_ceil(10)).unwrap_or(u32::MAX);
+        tenth.min(DEFAULT_MAX_DELETIONS_PER_RUN)
+    }
+}
 
 pub fn validate_external_mirror(mirror: &ExternalMirror) -> Result<()> {
     validate_mirror_url(&mirror.remote_url)?;
@@ -395,6 +623,7 @@ pub async fn update_last_synced(
 ) -> Result<()> {
     update_mirror(backend, cipher, uid, mirror_id, ref_name, |mirror| {
         mirror.ref_status.insert(ref_name.to_string(), RefSyncStatus::InSync);
+        mirror.ref_status_reasons.remove(ref_name);
         mirror.last_synced.insert(ref_name.to_string(), sha.to_string());
     })
     .await
@@ -414,6 +643,7 @@ pub async fn forget_ref(
     update_mirror(backend, cipher, uid, mirror_id, ref_name, |mirror| {
         mirror.last_synced.remove(ref_name);
         mirror.ref_status.remove(ref_name);
+        mirror.ref_status_reasons.remove(ref_name);
     })
     .await
 }
@@ -440,6 +670,7 @@ pub async fn set_ref_status(
             other => other.clone(),
         };
         mirror.ref_status.insert(ref_name.to_string(), status);
+        mirror.ref_status_reasons.remove(ref_name);
     })
     .await
 }
