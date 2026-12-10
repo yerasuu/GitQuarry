@@ -3,9 +3,9 @@
 //! see `main::run_hook`) inside the mirror's own process, not part of the
 //! `ssh://`/http network servers. Checks that the repo isn't archived, that
 //! no protected branch/tag is force-pushed, moved, or deleted by a
-//! non-owner, that no ref moved in S3 since the last sync (avoids stomping
-//! a concurrent push from another host), uploads new packs, and updates
-//! `refs.json` with CAS.
+//! non-owner, that no tag with a release is deleted, that no ref moved in S3
+//! since the last sync (avoids stomping a concurrent push from another
+//! host), uploads new packs, and updates `refs.json` with CAS.
 
 use crate::auth::access;
 use crate::crypto::Cipher;
@@ -315,6 +315,23 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
             "push rejected: it deletes the branch HEAD points to ({head}), make another branch the default first"
         ));
         return Ok(false);
+    }
+
+    // Decision #278, same rule `domain::repo::delete_tag` applies to the web UI.
+    for update in updates.iter().filter(|u| is_zero_sha(&u.new)) {
+        let Some(tag) = update.refname.strip_prefix("refs/tags/") else {
+            continue;
+        };
+        let (_release, release_etag) = remote
+            .get_release(tag)
+            .await
+            .with_context(|| format!("reading the release of tag {tag} before deleting the tag"))?;
+        if release_etag.is_some() {
+            tell_client(format_args!(
+                "push rejected: tag '{tag}' has a release, delete the release first"
+            ));
+            return Ok(false);
+        }
     }
 
     let signed_required_touched = touched_refs(&updates, "refs/heads/", &repo_config.require_signed_commits);
