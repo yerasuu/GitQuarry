@@ -550,10 +550,8 @@ async fn a_body_that_does_not_match_its_declared_sha256_is_400() {
 
 #[tokio::test]
 async fn core_unreachable_is_502() {
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = closed.local_addr().unwrap();
-    drop(closed);
-    let env = env_with(LIMITS, format!("http://{addr}/_internal")).await;
+    // Port 1 is outside the ephemeral range, so no parallel test's fake core can bind it and the connect is refused.
+    let env = env_with(LIMITS, "http://127.0.0.1:1/_internal".to_string()).await;
     let answer = put_raw(&env, TOOL, "alice", &alice_ns(), b"x").await;
     assert_eq!(answer.status, StatusCode::BAD_GATEWAY);
     assert_eq!(answer.code(), "core_unavailable");
