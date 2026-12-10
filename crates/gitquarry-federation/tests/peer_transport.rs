@@ -10,7 +10,7 @@ use gitquarry_federation::gossip::{GossipCandidateWire, GossipTable, bootstrap_s
 use gitquarry_federation::state::FederationState;
 use gitquarry_federation::validate::PeerTransport::{self, AllowInsecure, SecureOnly};
 use gitquarry_federation::web::router;
-use gitquarry_federation::{access, domain, sister};
+use gitquarry_federation::{access, domain, instance_client, sister};
 use gitquarry_test_support::{federation_state, send};
 use gitquarry_wire::Uid;
 use std::sync::Arc;
@@ -359,4 +359,23 @@ async fn the_peers_page_does_not_mark_an_https_peer() {
     store_peer(&state, "tls", "https://tls.example").await;
 
     assert!(!peers_page(&state).await.contains("insecure peers are not allowed"));
+}
+
+#[tokio::test]
+async fn a_redirect_to_http_is_not_followed_even_with_the_opt_in() {
+    let sink = spawn_fake_peer(None).await;
+    let redirector = spawn_fake_peer(Some(format!("{}/_api/pulls/comment", sink.url))).await;
+
+    assert!(
+        instance_client::verify_instance(&redirector.url, AllowInsecure)
+            .await
+            .is_err()
+    );
+    let err = instance_client::post_comment(&redirector.url, "acme/demo", 1, "hi", "token_secret", AllowInsecure)
+        .await
+        .unwrap_err();
+
+    assert!(format!("{err:#}").contains("redirect"), "{err:#}");
+    assert_eq!(redirector.hits(), 2);
+    assert_eq!(sink.hits(), 0);
 }

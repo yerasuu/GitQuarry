@@ -28,9 +28,26 @@ use std::time::Duration;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// reqwest's default limit, which a custom policy has to enforce itself.
+const MAX_REDIRECTS: usize = 10;
+
+/// Redirects are followed only to `https://`: the request may carry the
+/// viewer's peer credential, and reqwest keeps `Authorization` across a
+/// redirect that changes only the scheme (`https://h:8443` ->
+/// `http://h:8443`). Same rule as `gitquarry-federation::instance_client`.
 fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.url().scheme() != "https" {
+                let refused = format!("refusing to follow a peer redirect to {}", attempt.url());
+                attempt.error(refused)
+            } else if attempt.previous().len() >= MAX_REDIRECTS {
+                attempt.error("too many peer redirects")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
         .context("building the remote-pulls HTTP client")
 }

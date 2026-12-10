@@ -17,12 +17,30 @@ use std::time::Duration;
 /// form, or a gossip tick, indefinitely.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Redirects are followed only to `https://`, whatever `allow_insecure_peers`
+/// says: the opt-in covers URLs an operator registered, not ones a peer points
+/// us at. reqwest only strips `Authorization` when the host or port changes, so
+/// `https://h:8443` -> `http://h:8443` would keep the bearer, and a 307/308
+/// resends the body, which carries the sister-handshake secret.
 fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.url().scheme() != "https" {
+                let refused = format!("refusing to follow a peer redirect to {}", attempt.url());
+                attempt.error(refused)
+            } else if attempt.previous().len() >= MAX_REDIRECTS {
+                attempt.error("too many peer redirects")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
         .context("building the federation HTTP client")
 }
+
+/// reqwest's default limit, which a custom policy has to enforce itself.
+const MAX_REDIRECTS: usize = 10;
 
 /// `<web_base_url><path>`, refused before anything is sent when the peer's
 /// scheme isn't allowed — the one gate every call below passes through.
