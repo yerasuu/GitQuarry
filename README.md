@@ -352,6 +352,9 @@ preferred, never required. Inbound TLS is the reverse proxy's, so whether
 browsers and git clients get a hybrid key exchange is the operator's choice
 there.
 
+The threat model, what to configure in the proxy and how to verify each hop are in
+[docs/post-quantum.md](docs/post-quantum.md).
+
 ## Project layout
 
 | Crate | Role |
