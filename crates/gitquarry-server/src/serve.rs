@@ -14,6 +14,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::backup;
 use gitquarry_core::events::RepoEvent;
 use gitquarry_core::git::ssh;
+use gitquarry_core::migrations::{CONTRACT_COMMAND, Step, awaiting_contract, run_pending};
 use gitquarry_core::mirror::{deleted_repo_sweep, gc};
 use gitquarry_core::shutdown::{Grace, Unready};
 use gitquarry_core::{config, storage};
@@ -417,7 +418,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // edit won a CAS) is not fatal: the pre-migration data still grants
     // exactly what it did before, so the server starts and the next
     // startup, or `gitquarry migrate --apply`, picks up the rest.
-    for (migration, outcome) in gitquarry_core::migrations::run_pending(&backend, &cipher).await? {
+    //
+    // Only the rolling step: the previous release may still be serving this
+    // bucket, and a contract migration applied under it would be undone
+    // behind its stamp. Those wait for the operator and don't stop the start.
+    for (migration, outcome) in run_pending(&backend, &cipher, Step::Rolling).await? {
         let summary = match outcome.summary.as_str() {
             "" => "nothing to change",
             summary => summary,
@@ -433,6 +438,16 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 migration.version, outcome.incomplete
             );
         }
+    }
+    let waiting = awaiting_contract(backend.as_ref(), &cipher).await?;
+    if !waiting.is_empty() {
+        let names: Vec<_> = waiting.iter().map(|m| format!("{} ({})", m.version, m.name)).collect();
+        warn!(
+            migrations = names.join(", "),
+            "{} contract migration(s) pending: run `{CONTRACT_COMMAND}` once no process of the previous release \
+             remains",
+            waiting.len()
+        );
     }
 
     // Built before `ctx` (its `federation` field isn't behind interior

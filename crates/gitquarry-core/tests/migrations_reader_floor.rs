@@ -114,8 +114,21 @@ async fn a_floor_above_this_binary_is_refused_without_writing() {
 
     let cipher = cipher();
     for err in [
-        migrations::plan(&backend, &cipher).await.unwrap_err(),
-        migrations::run_pending(&backend, &cipher).await.unwrap_err(),
+        migrations::plan(&backend, &cipher, migrations::Step::Rolling)
+            .await
+            .unwrap_err(),
+        migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+            .await
+            .unwrap_err(),
+        migrations::plan(&backend, &cipher, migrations::Step::Contract)
+            .await
+            .unwrap_err(),
+        migrations::run_pending(&backend, &cipher, migrations::Step::Contract)
+            .await
+            .unwrap_err(),
+        migrations::awaiting_contract(backend.as_ref(), &cipher)
+            .await
+            .unwrap_err(),
     ] {
         assert!(err.downcast_ref::<ReaderFloorError>().is_some(), "{err:#}");
     }
@@ -140,7 +153,12 @@ async fn a_newer_version_under_an_admitting_floor_still_opens() {
         .unwrap();
 
     migrations::ensure_readable(backend.as_ref(), &cipher()).await.unwrap();
-    assert!(migrations::run_pending(&backend, &cipher()).await.unwrap().is_empty());
+    assert!(
+        migrations::run_pending(&backend, &cipher(), migrations::Step::Rolling)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -217,12 +235,16 @@ async fn the_reader_floor_migration_covers_unlisted_repos_written_before_it() {
     let backend = &ctx.backend();
     write_floor(backend, 0).await;
 
-    let planned = migrations::plan(backend, &cipher()).await.unwrap();
+    let planned = migrations::plan(backend, &cipher(), migrations::Step::Rolling)
+        .await
+        .unwrap();
     let pass = planned.iter().find(|(m, _)| m.name == "reader-floor").unwrap();
     assert_eq!(pass.1.changed, 1);
     assert_eq!(floor(backend).await, 0);
 
-    migrations::run_pending(backend, &cipher()).await.unwrap();
+    migrations::run_pending(backend, &cipher(), migrations::Step::Rolling)
+        .await
+        .unwrap();
     let stored = migrations::stored_version(backend.as_ref(), &cipher()).await.unwrap();
     assert_eq!(
         (stored.version, stored.min_reader),
@@ -238,7 +260,9 @@ async fn the_reader_floor_migration_leaves_a_bucket_without_unlisted_repos_alone
         .await
         .unwrap()
         .unwrap();
-    migrations::run_pending(&ctx.backend(), &cipher()).await.unwrap();
+    migrations::run_pending(&ctx.backend(), &cipher(), migrations::Step::Rolling)
+        .await
+        .unwrap();
     let stored = migrations::stored_version(ctx.backend().as_ref(), &cipher())
         .await
         .unwrap();

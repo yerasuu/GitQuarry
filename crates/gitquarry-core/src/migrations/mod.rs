@@ -1,4 +1,6 @@
-//! Bucket-wide data migrations, applied automatically at server startup.
+//! Bucket-wide data migrations: the expand ones applied automatically at
+//! server startup, the contract ones by `gitquarry migrate --contract` once
+//! the previous release is gone (see [Expand and contract](#expand-and-contract)).
 //!
 //! `s3db::migrate` already versions and rewrites *one collection* — but its
 //! transform is synchronous and per-entry, so it can't express a change that
@@ -28,6 +30,42 @@
 //! keep granting), so the honest answer is to leave the version alone and
 //! let the next startup retry, rather than declare the bucket migrated with
 //! entries left behind.
+//!
+//! # Expand and contract
+//!
+//! During a rolling update the previous release keeps serving the same
+//! bucket after the new one started and stamped its migrations. A migration
+//! that changes or removes what that release uses ([`Phase::Contract`]) would
+//! then be undone behind the stamp: the old process keeps writing the old
+//! shape and nothing runs the pass again. So:
+//!
+//! - The server at startup and `gitquarry migrate [--apply]` run
+//!   [`Step::Rolling`]: the pending migrations up to the first one that
+//!   [waits for the contract step](Migration::runs_at_startup), and stop
+//!   there. The ones after it wait too, expand ones included, because
+//!   migrations are ordered and a later pass may rely on an earlier one.
+//!   The server starts anyway and logs what waits ([`awaiting_contract`]).
+//! - `gitquarry migrate --contract --apply --previous-release-retired` runs
+//!   [`Step::Contract`]: every pending migration, in order. Nothing in the
+//!   bucket says which processes are alive, so the flag is the operator's
+//!   statement that none of the previous release is left; the command
+//!   refuses without it.
+//! - A contract migration at or below [`PREVIOUS_RELEASE_REVISION`] runs at
+//!   startup like an expand one: the previous release applied it at its own
+//!   startup and never writes the shape it removes, so only a release older
+//!   than that could undo it, and a rolling update never runs one. That is
+//!   also what keeps a fresh bucket from waiting on a contract step for
+//!   `group-members`, which has nothing to fold there.
+//! - [`DataVersion::version`] keeps its meaning (every migration up to it is
+//!   applied), so it stops below the first migration that waits.
+//!   `applied` is still only an audit trail.
+//! - A contract migration that shuts out older readers raises the floor
+//!   through [`raise_reader_floor`] before writing the new shape, like any
+//!   other writer; a floor above `PREVIOUS_RELEASE_REVISION` is a contract
+//!   change in itself, since a previous release that enforces the floor
+//!   would refuse to start.
+//!
+//! `docs/release-compat.md` has the release-level rule this serves.
 //!
 //! # Reader floor
 //!
@@ -113,6 +151,16 @@ pub const CURRENT_DATA_VERSION: u32 = 3;
 /// have coped, never admit one that wouldn't.
 pub const READER_FLOOR: u32 = 3;
 const _: () = assert!(READER_FLOOR <= CURRENT_DATA_VERSION);
+
+/// The data revision of the release before this one (0.7.0), the only one
+/// a rolling update runs this binary alongside. Raise it to the previous
+/// release's revision when cutting a release. Left behind it is only
+/// conservative: an older contract migration waits for the contract step
+/// although the startup could have run it. Never set it above that
+/// revision, which would apply this release's own contract migrations while
+/// the previous one still serves.
+pub const PREVIOUS_RELEASE_REVISION: u32 = 2;
+const _: () = assert!(PREVIOUS_RELEASE_REVISION <= CURRENT_DATA_VERSION);
 
 /// Bound on [`raise_reader_floor`]'s CAS retries. Every conflict means
 /// another writer landed first; this many in a row is a bucket under a write
@@ -292,6 +340,41 @@ pub struct Migration {
     pub phase: Phase,
 }
 
+impl Migration {
+    /// Whether a server may apply it while a process of the previous
+    /// release may still be serving the bucket: an expand migration, or a
+    /// contract one that release already applies itself (module docs).
+    pub fn runs_at_startup(&self) -> bool {
+        self.phase == Phase::Expand || self.version <= PREVIOUS_RELEASE_REVISION
+    }
+}
+
+/// How many of `pending` (in the order they must run) [`Step::Rolling`]
+/// applies: everything before the first migration that doesn't
+/// [run at startup](Migration::runs_at_startup).
+pub fn rolling_len(pending: &[&Migration]) -> usize {
+    pending
+        .iter()
+        .position(|m| !m.runs_at_startup())
+        .unwrap_or(pending.len())
+}
+
+/// The command that runs [`Step::Contract`], quoted verbatim by every
+/// message that reports migrations waiting for it.
+pub const CONTRACT_COMMAND: &str = "gitquarry migrate --contract --apply --previous-release-retired";
+
+/// Which pending migrations a run covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Safe while the previous release still serves: the server's startup
+    /// and `gitquarry migrate`. See [`rolling_len`].
+    Rolling,
+    /// Every pending migration, contract ones included. Only once no
+    /// process of the previous release is left; the caller is the one who
+    /// knows that (`gitquarry migrate --contract`).
+    Contract,
+}
+
 /// In ascending version order — the runner applies them in exactly this
 /// sequence and stamps after each one, so a partially-migrated bucket
 /// resumes at the first version it hasn't reached.
@@ -376,18 +459,43 @@ pub async fn pending(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<&'sta
     Ok(MIGRATIONS.iter().filter(|m| m.version > stored.version).collect())
 }
 
-/// What [`run_pending`] would do, without writing anything — each pending
-/// migration's own report pass.
-pub async fn plan(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>) -> Result<Vec<(&'static Migration, Outcome)>> {
+/// The pending migrations `step` covers, in order.
+async fn pending_for(backend: &dyn Backend, cipher: &Cipher, step: Step) -> Result<Vec<&'static Migration>> {
+    let mut pending = pending(backend, cipher).await?;
+    if step == Step::Rolling {
+        pending.truncate(rolling_len(&pending));
+    }
+    Ok(pending)
+}
+
+/// The pending migrations [`Step::Rolling`] leaves for the contract step,
+/// in order: what the server logs at startup and `gitquarry migrate` reports.
+///
+/// # Errors
+///
+/// As [`pending`].
+pub async fn awaiting_contract(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<&'static Migration>> {
+    let mut pending = pending(backend, cipher).await?;
+    Ok(pending.split_off(rolling_len(&pending)))
+}
+
+/// What [`run_pending`] would do for `step`, without writing anything —
+/// each covered migration's own report pass.
+pub async fn plan(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    step: Step,
+) -> Result<Vec<(&'static Migration, Outcome)>> {
     let mut out = Vec::new();
-    for migration in pending(backend.as_ref(), cipher).await? {
+    for migration in pending_for(backend.as_ref(), cipher, step).await? {
         out.push((migration, run_one(backend, cipher, migration, Mode::Report).await?));
     }
     Ok(out)
 }
 
-/// Applies every pending migration in order, stamping the version after each
-/// one that finishes cleanly.
+/// Applies the pending migrations `step` covers in order, stamping the
+/// version after each one that finishes cleanly. Idempotent per step: a
+/// second run finds them stamped and does nothing.
 ///
 /// `Err` only for a real failure (backend unreachable, decrypt failure) —
 /// that's a startup-stopping condition, same as a wrong passphrase. A pass
@@ -398,9 +506,10 @@ pub async fn plan(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>) -> Result<Ve
 pub async fn run_pending(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
+    step: Step,
 ) -> Result<Vec<(&'static Migration, Outcome)>> {
     let mut applied = Vec::new();
-    for migration in pending(backend.as_ref(), cipher).await? {
+    for migration in pending_for(backend.as_ref(), cipher, step).await? {
         let outcome = run_one(backend, cipher, migration, Mode::Apply)
             .await
             .with_context(|| format!("data migration {} ({})", migration.version, migration.name))?;

@@ -24,7 +24,8 @@
 //!   that existed before the owner/visibility/permission indexes did — see
 //!   [`gitquarry_domain::commands::backfill_repo_index`].
 //! - `migrate`: human-run, reports (and with `--apply` runs) the bucket data
-//!   migrations the server otherwise applies itself at startup — see
+//!   migrations the server otherwise applies itself at startup, and with
+//!   `--contract` the ones it leaves for after the previous release — see
 //!   [`gitquarry_domain::commands::migrate`] and
 //!   [`gitquarry_core::migrations`].
 //! - `backup`: human-run (or cron-run), one backup now — see
