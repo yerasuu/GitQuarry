@@ -73,6 +73,11 @@ rand = "0.10.3"
 # `json` (`query`, `form`) are its own to add: nothing else in the graph
 # enables them for us since s3db dropped its Azure/GCS drivers.
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+# Only for `gitquarry_wire::tls`, which installs aws-lc-rs as the process
+# default provider. aws-lc-rs is already the SDK's and reqwest 0.13's backend,
+# so this adds no second TLS stack; `prefer-post-quantum` is named here so
+# X25519MLKEM768 stays first even if the SDK stops enabling it for us.
+rustls = { version = "0.23.46", default-features = false, features = ["std", "aws-lc-rs", "prefer-post-quantum"] }
 # Its own project: pinned by tag, never a floating branch, so a rebuild
 # always resolves the exact same engine. Public repo over plain https.
 s3db = { git = "https://git.yerasuu.com/yerasuu/s3db", tag = "v0.6.1" }

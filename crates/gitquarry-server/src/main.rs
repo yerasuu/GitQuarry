@@ -64,6 +64,7 @@ async fn main() -> ExitCode {
             .with_env_filter(env_filter())
             .init();
     }
+    gitquarry_wire::tls::install_crypto_provider();
 
     match dispatch().await {
         Ok(()) => ExitCode::SUCCESS,

@@ -13,6 +13,8 @@ rand = { workspace = true }
 axum = { workspace = true }
 reqwest = { workspace = true }
 subtle = { workspace = true }
+rustls = { workspace = true }
+tracing = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

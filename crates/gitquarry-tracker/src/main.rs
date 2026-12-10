@@ -20,6 +20,7 @@ async fn main() {
         .with_writer(std::io::stderr)
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
+    gitquarry_wire::tls::install_crypto_provider();
     if let Err(e) = run().await {
         tracing::error!(target: "gitquarry_tracker", error = %format!("{e:#}"), "fatal");
         std::process::exit(1);
