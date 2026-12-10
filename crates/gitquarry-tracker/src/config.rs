@@ -14,6 +14,7 @@
 //! specifically the `tracker`-scoped instance of it).
 
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::shutdown::Grace;
 use s3db::BackendConfig;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,10 @@ pub struct Config {
     pub listen: String,
     pub core_internal_url: String,
     pub internal_token: String,
+    /// How long a SIGTERM or SIGINT lets in-flight requests finish before the
+    /// process exits (`shutdown_grace_secs`, 1 to 3600, default 120).
+    #[serde(rename = "shutdown_grace_secs", default)]
+    pub shutdown_grace: Grace,
 }
 
 impl Config {

@@ -9,6 +9,7 @@ use gitquarry_tracker::config::Config;
 use gitquarry_tracker::core_client::CoreClient;
 use gitquarry_tracker::state::TrackerState;
 use gitquarry_tracker::web;
+use gitquarry_wire::shutdown::ModuleShutdown;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
@@ -21,15 +22,22 @@ async fn main() {
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
     gitquarry_wire::tls::install_crypto_provider();
-    if let Err(e) = run().await {
-        tracing::error!(target: "gitquarry_tracker", error = %format!("{e:#}"), "fatal");
-        std::process::exit(1);
+    match run().await {
+        // Past the grace the drain leaves work running; exiting here, not returning from
+        // `main`, keeps the runtime from waiting on it (blocking tasks are waited for on drop).
+        Ok(()) => std::process::exit(0),
+        Err(e) => {
+            tracing::error!(target: "gitquarry_tracker", error = %format!("{e:#}"), "fatal");
+            std::process::exit(1);
+        }
     }
 }
 
 async fn run() -> Result<()> {
     let config_path = Config::resolve_path()?;
     let config = Config::load_from(&config_path).with_context(|| format!("loading {}", config_path.display()))?;
+
+    let shutdown = ModuleShutdown::install()?;
 
     let backend = s3db::build_backend(&config.backend)?;
     let cipher = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), &config.passphrase).await?;
@@ -40,5 +48,12 @@ async fn run() -> Result<()> {
         core: CoreClient::new(config.core_internal_url.clone(), config.internal_token.clone())?,
     });
 
-    web::run_server(&config.listen, state, config.internal_token).await
+    web::run_server(
+        &config.listen,
+        state,
+        config.internal_token,
+        &shutdown,
+        config.shutdown_grace,
+    )
+    .await
 }

@@ -21,6 +21,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use gitquarry_wire::shutdown::{Grace, ModuleShutdown};
 use gitquarry_wire::tracker::*;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -652,7 +653,20 @@ pub fn router(state: Arc<TrackerState>) -> Router {
         .with_state(state)
 }
 
-pub async fn run_server(bind: &str, state: Arc<TrackerState>, internal_token: String) -> Result<()> {
+/// Serves [`router`] on `bind` behind the internal-token check until
+/// `shutdown` starts draining, then lets open connections finish for up to
+/// `grace` ([`ModuleShutdown::serve`]).
+///
+/// # Errors
+///
+/// When `bind` can't be bound, or the server stops with an I/O error.
+pub async fn run_server(
+    bind: &str,
+    state: Arc<TrackerState>,
+    internal_token: String,
+    shutdown: &ModuleShutdown,
+    grace: Grace,
+) -> Result<()> {
     let app = router(state).layer(axum::middleware::from_fn(move |req, next| {
         let token = internal_token.clone();
         async move { gitquarry_wire::ipc::require_internal_token(&token, req, next).await }
@@ -660,7 +674,5 @@ pub async fn run_server(bind: &str, state: Arc<TrackerState>, internal_token: St
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding gitquarry-tracker's own listener to {bind}"))?;
-    axum::serve(listener, app)
-        .await
-        .context("gitquarry-tracker's web server failed")
+    shutdown.serve(listener, app, grace, "gitquarry-tracker").await
 }

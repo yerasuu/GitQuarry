@@ -15,6 +15,7 @@ p256 = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 gitquarry-core = { workspace = true }
+gitquarry-wire = { workspace = true }
 gitquarry-federation = { path = "../gitquarry-federation" }
 gitquarry-tracker = { path = "../gitquarry-tracker" }
 gitquarry-i18n = { workspace = true }

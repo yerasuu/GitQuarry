@@ -5,6 +5,7 @@ mod common;
 
 use common::{test_state, test_target};
 use gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER;
+use gitquarry_wire::shutdown::{Grace, ModuleShutdown};
 use gitquarry_wire::{WIRE_PROTOCOL_VERSION, WIRE_VERSION_HEADER};
 use reqwest::StatusCode;
 use std::time::Duration;
@@ -23,7 +24,10 @@ async fn serve_with_token() -> (String, tempfile::TempDir) {
     let bind = format!("127.0.0.1:{port}");
     tokio::spawn({
         let bind = bind.clone();
-        async move { gitquarry_tracker::web::run_server(&bind, state, TOKEN.to_string()).await }
+        async move {
+            let shutdown = ModuleShutdown::default();
+            gitquarry_tracker::web::run_server(&bind, state, TOKEN.to_string(), &shutdown, Grace::default()).await
+        }
     });
     for _ in 0..100 {
         if tokio::net::TcpStream::connect(&bind).await.is_ok() {
