@@ -341,6 +341,17 @@ this way: its gitlinks hold SHA-256 ids, which `fast-import` rejects in a
 SHA-1 repo. Once the copy is checked, rename the old repo out of the way and
 the new one into its name, then point the external mirror at a SHA-1 target.
 
+## TLS and post-quantum
+
+Outbound TLS (S3, OIDC, federation peers, forge APIs) runs on rustls with the
+aws-lc-rs provider, which every binary installs as the process default at
+startup and logs. It offers the hybrid X25519MLKEM768 key exchange
+([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024)) first and falls back to
+classical X25519, P-256 and P-384 for servers without it; post-quantum is
+preferred, never required. Inbound TLS is the reverse proxy's, so whether
+browsers and git clients get a hybrid key exchange is the operator's choice
+there.
+
 ## Project layout
 
 | Crate | Role |
