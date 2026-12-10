@@ -149,6 +149,48 @@ pub fn mirror_host(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
+/// `true` when a credential stored for `old` would reach a different endpoint
+/// at `new`: another scheme (an `https` -> `http` downgrade included), host
+/// (as [`mirror_host`] normalises it) or port (an absent one read as its
+/// scheme's default, 443 or 80). Path, query, fragment and userinfo don't
+/// count. Anything this can't parse counts as changed unless the two strings
+/// are identical, so a doubt refuses the stored token rather than sending it.
+pub(crate) fn credential_target_changed(old: &str, new: &str) -> bool {
+    if old == new {
+        return false;
+    }
+    match (credential_target(old), credential_target(new)) {
+        (Some(old), Some(new)) => old != new,
+        _ => true,
+    }
+}
+
+fn credential_target(url: &str) -> Option<(String, String, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let host = mirror_host(url)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let port = match authority.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']')?.1 {
+            "" => None,
+            after => Some(after.strip_prefix(':')?),
+        },
+        None => authority.rsplit_once(':').map(|(_, port)| port),
+    };
+    let port = match port {
+        None | Some("") => match scheme.as_str() {
+            "https" => 443,
+            "http" => 80,
+            _ => return None,
+        },
+        // Digits only: `u16::from_str` would also take a leading `+`.
+        Some(port) if port.bytes().all(|b| b.is_ascii_digit()) => port.parse().ok()?,
+        Some(_) => return None,
+    };
+    Some((scheme, host, port))
+}
+
 /// Refuses a `remote_url` whose host the instance doesn't allow an external
 /// mirror to target (`ServerSettings::mirror_allowed_hosts`).
 ///

@@ -261,14 +261,29 @@ pub async fn create(ctx: &AppContext, uid: &Uid, mut mirror: PublishMirror) -> R
 /// # Errors
 ///
 /// [`epoch::EpochBumpRequired`] for an edit that changes what a history
-/// publish outputs without bumping [`PublishMirror::filter_epoch`]; any
-/// validation or host-gate refusal; a bucket error.
+/// publish outputs without bumping [`PublishMirror::filter_epoch`];
+/// [`crate::domain::HostChangedTokenRequired`] for a move to another scheme,
+/// host or port that keeps either stored token; any validation or host-gate
+/// refusal; a bucket error.
 pub async fn update(ctx: &AppContext, uid: &Uid, mirror: &PublishMirror, expected_etag: &str) -> Result<Cas> {
     validate_publish_mirror(mirror)?;
     check_host_allowed(ctx, &mirror.remote_url).await?;
     let Some((stored, _etag)) = get(ctx, uid, &mirror.id).await? else {
         bail!("no such publish mirror");
     };
+    // Both tokens go to the remote's host: the push one through git, the
+    // inbound one to its forge API.
+    for (old, new) in [
+        (&stored.token, &mirror.token),
+        (&stored.inbound_token, &mirror.inbound_token),
+    ] {
+        crate::domain::refuse_stored_token_on_new_host(
+            &stored.remote_url,
+            old.expose(),
+            &mirror.remote_url,
+            new.expose(),
+        )?;
+    }
     epoch::check_update(&stored, mirror, &log::get(ctx, uid, &mirror.id).await?)?;
     let cas = publish_mirrors_collection(uid)
         .put(

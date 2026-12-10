@@ -27,8 +27,21 @@ pub async fn create(ctx: &AppContext, uid: &Uid, mut mirror: ExternalMirror) -> 
 /// `domain::repo::set_topics`/`set_perm` and every other settings-tab save,
 /// so the web layer can render the shared "edited concurrently, reload and
 /// retry" flash instead of a generic error page.
+///
+/// # Errors
+///
+/// [`HostChangedTokenRequired`] when `mirror` moves the stored record's URL to
+/// another scheme, host or port (`refuse_stored_token_on_new_host`) without a new
+/// token; nothing is written then. Any host-gate refusal; a bucket error.
 pub async fn update(ctx: &AppContext, uid: &Uid, mirror: &ExternalMirror, expected_etag: &str) -> Result<Cas> {
     check_host_allowed(ctx, &mirror.remote_url).await?;
+    // Read here rather than trusted from the caller, so no caller can skip
+    // the check. A record that changed since this read fails the CAS below,
+    // so the one compared is the one being replaced.
+    let (stored, _etag) = access::get_external_mirror(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id).await?;
+    if let Some(stored) = stored {
+        refuse_stored_token_on_new_host(&stored.remote_url, &stored.token, &mirror.remote_url, &mirror.token)?;
+    }
     match access::set_external_mirror(ctx.backend().as_ref(), &ctx.cipher, uid, mirror, Some(expected_etag)).await? {
         Cas::Ok => {
             refresh_mirrors_enabled_index(ctx, uid).await?;
@@ -57,6 +70,41 @@ pub async fn list_with_etags(ctx: &AppContext, uid: &Uid) -> Result<Vec<(Externa
 pub async fn delete(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<()> {
     access::delete_external_mirror(ctx.backend().as_ref(), &ctx.cipher, uid, mirror_id).await;
     refresh_mirrors_enabled_index(ctx, uid).await
+}
+
+/// An edit that points a mirror at another endpoint while carrying its stored
+/// token, refused so that a credential given for one forge never reaches
+/// another (see #289). Typed so the web layer can show it in the user's
+/// locale.
+#[derive(Debug)]
+pub struct HostChangedTokenRequired;
+
+impl std::fmt::Display for HostChangedTokenRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&gitquarry_i18n::shared::settings::mirror_host_changed_token_required(
+            gitquarry_i18n::Locale::DEFAULT,
+        ))
+    }
+}
+
+impl std::error::Error for HostChangedTokenRequired {}
+
+/// [`HostChangedTokenRequired`] when `new_url` reaches another scheme, host or
+/// port than `old_url` (`validate::credential_target_changed`) and
+/// `new_token` is still the non-empty `old_token`.
+///
+/// Compares values, not intent: retyping the very same token is refused too,
+/// since nothing here can tell it from one carried over from storage.
+pub(crate) fn refuse_stored_token_on_new_host(
+    old_url: &str,
+    old_token: &str,
+    new_url: &str,
+    new_token: &str,
+) -> Result<()> {
+    if !old_token.is_empty() && new_token == old_token && crate::validate::credential_target_changed(old_url, new_url) {
+        return Err(HostChangedTokenRequired.into());
+    }
+    Ok(())
 }
 
 /// Refuses a `remote_url` whose host the instance doesn't allow

@@ -14,6 +14,25 @@ msg!(
 );
 
 msg!(
+    /// An edit moved a mirror's URL to another scheme, host or port while
+    /// keeping the stored token, which would send that credential to the
+    /// new endpoint. Shared by the domain refusal and both settings forms.
+    mirror_host_changed_token_required() {
+        Locale::Es => "el host cambió: escribe de nuevo el token",
+        Locale::En => "the host changed: type the token again",
+    }
+);
+
+msg!(
+    /// Next to the token field of a mirror's edit form, so the refusal
+    /// above isn't the first time the user hears of the rule.
+    mirror_token_host_change_hint() {
+        Locale::Es => "si cambias el host, el esquema o el puerto de la URL, escribe el token de nuevo",
+        Locale::En => "changing the URL's host, scheme or port requires typing the token again",
+    }
+);
+
+msg!(
     /// One entry of the instance's external-mirror host allowlist doesn't
     /// look like a host at all. Shared because both edges reject it: the
     /// settings form that stores the list, and the mirror save that

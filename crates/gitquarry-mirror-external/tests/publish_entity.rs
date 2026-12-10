@@ -266,3 +266,70 @@ async fn set_extra_hosts(ctx: &AppContext, hosts: &[&str]) {
         .await
         .unwrap();
 }
+
+/// The push token and the inbound one both go to the remote's host, so
+/// neither may follow the URL to another scheme, host or port (#289).
+#[tokio::test]
+async fn a_move_to_another_endpoint_needs_new_tokens_and_a_path_change_does_not() {
+    use gitquarry_mirror_external::domain::HostChangedTokenRequired;
+    let root = tempfile::tempdir().unwrap();
+    let ctx = ctx(root.path());
+    let uid = repo(&ctx).await;
+    let created = publish::create(
+        &ctx,
+        &uid,
+        PublishMirror {
+            token: MirrorToken::new("push-OLD".to_string()),
+            inbound_token: MirrorToken::new("read-OLD".to_string()),
+            ..sample()
+        },
+    )
+    .await
+    .unwrap();
+
+    let (stored, etag) = publish::get(&ctx, &uid, &created.id).await.unwrap().unwrap();
+    let moves = [
+        ("https://gitlab.com/acme/public.git", Some("push-NEW"), None),
+        ("http://github.com/acme/public.git", None, None),
+        ("https://github.com:8443/acme/public.git", Some("push-NEW"), None),
+        ("https://gitlab.com/acme/public.git", None, Some("read-NEW")),
+    ];
+    for (url, push, inbound) in moves {
+        let mut edited = stored.clone();
+        edited.remote_url = url.to_string();
+        if let Some(push) = push {
+            edited.token = MirrorToken::new(push.to_string());
+        }
+        if let Some(inbound) = inbound {
+            edited.inbound_token = MirrorToken::new(inbound.to_string());
+        }
+        let err = publish::update(&ctx, &uid, &edited, &etag).await.unwrap_err();
+        assert!(
+            err.downcast_ref::<HostChangedTokenRequired>().is_some(),
+            "{url}: {err:#}"
+        );
+    }
+    let (unchanged, unchanged_etag) = publish::get(&ctx, &uid, &created.id).await.unwrap().unwrap();
+    assert_eq!(unchanged.remote_url, stored.remote_url);
+    assert_eq!(unchanged.token.expose(), "push-OLD");
+    assert_eq!(unchanged.inbound_token.expose(), "read-OLD");
+    assert_eq!(unchanged_etag, etag);
+
+    let mut renamed = stored.clone();
+    renamed.remote_url = "https://github.com/acme/renamed.git".to_string();
+    assert!(matches!(
+        publish::update(&ctx, &uid, &renamed, &etag).await.unwrap(),
+        Cas::Ok
+    ));
+    let (renamed, etag) = publish::get(&ctx, &uid, &created.id).await.unwrap().unwrap();
+    assert_eq!(renamed.token.expose(), "push-OLD");
+
+    let mut moved = renamed;
+    moved.remote_url = "https://gitlab.com/acme/public.git".to_string();
+    moved.token = MirrorToken::new("push-NEW".to_string());
+    moved.inbound_token = MirrorToken::new("read-NEW".to_string());
+    assert!(matches!(
+        publish::update(&ctx, &uid, &moved, &etag).await.unwrap(),
+        Cas::Ok
+    ));
+}
