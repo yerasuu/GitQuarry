@@ -1,6 +1,7 @@
 use gitquarry_federation::access;
 use gitquarry_federation::domain::peer::*;
 use gitquarry_federation::entities::{Peer, PeerAccessLevel};
+use gitquarry_federation::validate::PeerTransport;
 use gitquarry_test_support::{backend, cipher};
 use s3db::{Backend, Cipher};
 
@@ -18,6 +19,7 @@ async fn add_rejects_a_peer_thats_unreachable() {
         "http://127.0.0.1:1",
         PeerAccessLevel::Full,
         false,
+        PeerTransport::AllowInsecure,
     )
     .await
     .unwrap_err();
@@ -39,6 +41,7 @@ async fn add_rejects_an_invalid_name() {
             "https://acme.example",
             PeerAccessLevel::Full,
             false,
+            PeerTransport::SecureOnly,
         )
         .await
         .is_err()
@@ -63,7 +66,11 @@ async fn ban_rejects_an_empty_reason() {
     let backend = backend.as_ref();
     let cipher = cipher();
     seed_peer(backend, &cipher, "acme").await;
-    assert!(ban(backend, &cipher, "acme", "   ", "alice").await.is_err());
+    assert!(
+        ban(backend, &cipher, "acme", "   ", "alice", PeerTransport::SecureOnly)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -72,7 +79,11 @@ async fn ban_is_a_no_op_success_for_an_unknown_peer() {
     let backend = backend(dir.path());
     let backend = backend.as_ref();
     let cipher = cipher();
-    assert!(!ban(backend, &cipher, "nobody", "spam", "alice").await.unwrap());
+    assert!(
+        !ban(backend, &cipher, "nobody", "spam", "alice", PeerTransport::SecureOnly)
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -83,13 +94,21 @@ async fn ban_then_unban_roundtrips_and_unban_resets_to_browse_only() {
     let cipher = cipher();
     seed_peer(backend, &cipher, "acme").await;
 
-    assert!(ban(backend, &cipher, "acme", "spamming", "alice").await.unwrap());
+    assert!(
+        ban(backend, &cipher, "acme", "spamming", "alice", PeerTransport::SecureOnly)
+            .await
+            .unwrap()
+    );
     let peer = access::get_peer(backend, &cipher, "acme").await.unwrap().unwrap();
     assert!(peer.banned);
     assert_eq!(peer.ban_reason.as_deref(), Some("spamming"));
     assert_eq!(peer.banned_by, "alice");
 
-    assert!(unban(backend, &cipher, "acme").await.unwrap());
+    assert!(
+        unban(backend, &cipher, "acme", PeerTransport::SecureOnly)
+            .await
+            .unwrap()
+    );
     let peer = access::get_peer(backend, &cipher, "acme").await.unwrap().unwrap();
     assert!(!peer.banned);
     assert_eq!(peer.ban_reason, None);
@@ -103,7 +122,11 @@ async fn unban_is_a_no_op_for_a_peer_thats_not_banned() {
     let backend = backend.as_ref();
     let cipher = cipher();
     seed_peer(backend, &cipher, "acme").await;
-    assert!(!unban(backend, &cipher, "acme").await.unwrap());
+    assert!(
+        !unban(backend, &cipher, "acme", PeerTransport::SecureOnly)
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -113,7 +136,9 @@ async fn add_refuses_to_re_add_a_banned_peer_without_an_explicit_unban() {
     let backend = backend.as_ref();
     let cipher = cipher();
     seed_peer(backend, &cipher, "acme").await;
-    ban(backend, &cipher, "acme", "abuse", "alice").await.unwrap();
+    ban(backend, &cipher, "acme", "abuse", "alice", PeerTransport::SecureOnly)
+        .await
+        .unwrap();
 
     let err = add(
         backend,
@@ -123,6 +148,7 @@ async fn add_refuses_to_re_add_a_banned_peer_without_an_explicit_unban() {
         "https://acme.example",
         PeerAccessLevel::Full,
         false,
+        PeerTransport::SecureOnly,
     )
     .await
     .unwrap_err();

@@ -57,6 +57,7 @@ pub(crate) async fn handler_handshake_post(State(state): State_, body: Bytes) ->
         &own.name,
         &req.instance_name,
         &req.secret,
+        state.peer_transport,
     )
     .await
     {

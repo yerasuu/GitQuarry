@@ -96,9 +96,10 @@ pub(crate) async fn handler_peer_repos(State(state): State_) -> Response {
         .await
         .unwrap_or_default();
     let mut set = tokio::task::JoinSet::new();
+    let transport = state.peer_transport;
     for peer in peers.into_iter().filter(|p| !p.banned) {
         set.spawn(async move {
-            let repos = crate::instance_client::fetch_repos(&peer.web_base_url)
+            let repos = crate::instance_client::fetch_repos(&peer.web_base_url, transport)
                 .await
                 .unwrap_or_default();
             PeerRepos {

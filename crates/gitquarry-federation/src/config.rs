@@ -16,7 +16,10 @@
 //! independent buckets `rate_limit::PeerRateLimiter` enforces;
 //! `rate_limit_peer_override_by_ip` toggles whether `Peer::rate_limit_override`
 //! applies at all (see its own doc comment on the tradeoff).
+//! `allow_insecure_peers` is the one opt-in for `http://` peers
+//! ([`crate::validate::PeerTransport`]).
 
+use crate::validate::{PeerTransport, validate_web_base_url};
 use anyhow::{Context, Result, bail};
 use s3db::BackendConfig;
 use serde::Deserialize;
@@ -124,6 +127,12 @@ pub struct Config {
     /// push/announce missed, not to be a primary delivery path.
     #[serde(default = "default_sister_reconcile_interval_secs")]
     pub sister_reconcile_interval_secs: u64,
+    /// Lets peers, gossip candidates and `seed_peers` use plain `http://`,
+    /// which carries peer tokens and the sister secret in clear: for a lab or
+    /// test setup only. `false` (the default) means `https://` only (plus
+    /// `ssh://` for a git URL).
+    #[serde(default)]
+    pub allow_insecure_peers: bool,
 }
 
 impl Config {
@@ -147,7 +156,20 @@ impl Config {
                 path.display()
             );
         }
+        let transport = config.peer_transport();
+        for seed in &config.seed_peers {
+            validate_web_base_url(seed, transport)
+                .with_context(|| format!("invalid `seed_peers` entry in {}", path.display()))?;
+        }
         Ok(config)
+    }
+
+    pub fn peer_transport(&self) -> PeerTransport {
+        if self.allow_insecure_peers {
+            PeerTransport::AllowInsecure
+        } else {
+            PeerTransport::SecureOnly
+        }
     }
 
     /// Same resolution order as `gitquarry-core`'s own config: explicit env

@@ -5,6 +5,7 @@
 use crate::core_client::CoreClient;
 use crate::gossip::GossipTable;
 use crate::rate_limit::PeerRateLimiter;
+use crate::validate::PeerTransport;
 use s3db::{Backend, BackendConfig, Cipher};
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,6 +35,9 @@ pub struct FederationState {
     /// `config::Config::rate_limit_peer_override_by_ip` — see that field's
     /// own doc comment on the attribution tradeoff this toggles.
     pub rate_limit_peer_override_by_ip: bool,
+    /// `config::Config::peer_transport`, passed to every peer validation and
+    /// outbound peer call.
+    pub peer_transport: PeerTransport,
 }
 
 pub type State_ = axum::extract::State<Arc<FederationState>>;

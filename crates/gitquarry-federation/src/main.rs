@@ -10,6 +10,7 @@ use gitquarry_federation::core_client::CoreClient;
 use gitquarry_federation::gossip::{self, GossipCandidateWire, GossipTable};
 use gitquarry_federation::rate_limit::PeerRateLimiter;
 use gitquarry_federation::state::FederationState;
+use gitquarry_federation::validate::PeerTransport;
 use gitquarry_federation::web;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +34,15 @@ async fn main() {
 async fn run() -> Result<()> {
     let config_path = Config::resolve_path()?;
     let config = Config::load_from(&config_path).with_context(|| format!("loading {}", config_path.display()))?;
+
+    let peer_transport = config.peer_transport();
+    if peer_transport == PeerTransport::AllowInsecure {
+        tracing::warn!(
+            target: "gitquarry_federation",
+            "allow_insecure_peers = true: peers may use http://, which sends peer tokens and the sister secret \
+             in clear; meant for a lab or test setup only"
+        );
+    }
 
     let backend = s3db::build_backend(&config.backend)?;
     let cipher = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), &config.passphrase).await?;
@@ -68,10 +78,11 @@ async fn run() -> Result<()> {
         rate_limit_token_max: config.rate_limit_token_max,
         rate_limit_token_window: Duration::from_secs(config.rate_limit_token_window_secs),
         rate_limit_peer_override_by_ip: config.rate_limit_peer_override_by_ip,
+        peer_transport,
     });
 
     if let Some(self_info) = state.self_announce.clone() {
-        gossip::bootstrap_seeds(&state.gossip, &config.seed_peers, &self_info).await;
+        gossip::bootstrap_seeds(&state.gossip, &config.seed_peers, &self_info, peer_transport).await;
     }
     tokio::spawn(gossip::run_periodic_tick(
         Arc::clone(&state),
@@ -83,6 +94,7 @@ async fn run() -> Result<()> {
         Arc::clone(&state.backend),
         Arc::clone(&state.cipher),
         config.sister_reconcile_interval_secs,
+        peer_transport,
     ));
 
     web::run_server(&config.listen, state, config.internal_token).await

@@ -13,6 +13,7 @@
 //! admin-add uses) does that, called from the auto-link tick once a
 //! candidate qualifies.
 
+use crate::validate::{PeerTransport, validate_git_base_url, validate_web_base_url};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::RwLock;
@@ -180,16 +181,27 @@ impl GossipTable {
 /// One join/bootstrap round against `seed_url` (section 5 step 1) — POSTs
 /// `self_info` plus a sample of what's already known, merges back whatever
 /// the seed answers with (each entry independently re-verified first, same
-/// as `web::gossip::handler_announce` does for an inbound announce).
-async fn announce_once(gossip: &GossipTable, seed_url: &str, self_info: &GossipCandidateWire) {
+/// as `web::gossip::handler_announce` does for an inbound announce,
+/// including its URL validation: the seed's answer is another instance's
+/// claim, so an `http://` candidate is dropped here unless `transport` allows
+/// it).
+async fn announce_once(
+    gossip: &GossipTable,
+    seed_url: &str,
+    self_info: &GossipCandidateWire,
+    transport: PeerTransport,
+) {
     let sample = gossip.sample(32);
-    match crate::instance_client::announce(seed_url, self_info, &sample).await {
+    match crate::instance_client::announce(seed_url, self_info, &sample, transport).await {
         Ok(resp) => {
             for candidate in resp.known_peers {
-                if candidate.name == self_info.name {
+                if candidate.name == self_info.name
+                    || validate_web_base_url(&candidate.web_base_url, transport).is_err()
+                    || validate_git_base_url(&candidate.git_base_url, transport).is_err()
+                {
                     continue;
                 }
-                if crate::instance_client::verify_instance(&candidate.web_base_url)
+                if crate::instance_client::verify_instance(&candidate.web_base_url, transport)
                     .await
                     .is_ok()
                 {
@@ -206,9 +218,14 @@ async fn announce_once(gossip: &GossipTable, seed_url: &str, self_info: &GossipC
 /// Runs [`announce_once`] against every configured seed, once, at startup
 /// — section 5 step 1. Best-effort per seed: one unreachable seed must
 /// never stop the others, or stop federation from starting at all.
-pub async fn bootstrap_seeds(gossip: &GossipTable, seed_peers: &[String], self_info: &GossipCandidateWire) {
+pub async fn bootstrap_seeds(
+    gossip: &GossipTable,
+    seed_peers: &[String],
+    self_info: &GossipCandidateWire,
+    transport: PeerTransport,
+) {
     for seed in seed_peers {
-        announce_once(gossip, seed, self_info).await;
+        announce_once(gossip, seed, self_info, transport).await;
     }
 }
 
@@ -223,6 +240,7 @@ pub async fn run_auto_link_tick(
     gossip: &GossipTable,
     min_sources: u32,
     min_age_secs: u64,
+    transport: PeerTransport,
 ) {
     let linked: HashSet<String> = match crate::access::list_all_peers(backend, cipher).await {
         Ok(peers) => peers.into_iter().map(|p| p.name).collect(),
@@ -240,6 +258,7 @@ pub async fn run_auto_link_tick(
             &candidate.git_base_url,
             crate::entities::PeerAccessLevel::BrowseOnly,
             true,
+            transport,
         )
         .await
         {
@@ -280,7 +299,7 @@ pub async fn run_periodic_tick(
         if let Some(self_info) = &state.self_announce {
             let sample = state.gossip.sample(8);
             for peer in sample {
-                announce_once(&state.gossip, &peer.web_base_url, self_info).await;
+                announce_once(&state.gossip, &peer.web_base_url, self_info, state.peer_transport).await;
             }
         }
         run_auto_link_tick(
@@ -289,6 +308,7 @@ pub async fn run_periodic_tick(
             &state.gossip,
             auto_link_min_sources,
             auto_link_min_age_secs,
+            state.peer_transport,
         )
         .await;
     }

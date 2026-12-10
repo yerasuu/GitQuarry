@@ -91,6 +91,7 @@ pub(crate) async fn handler_peers_post(
                 form.git_base_url.trim(),
                 PeerAccessLevel::Full,
                 false,
+                state.peer_transport,
             )
             .await
             {
@@ -121,6 +122,7 @@ pub(crate) async fn handler_peers_post(
                 form.name.trim(),
                 &form.reason,
                 &actor,
+                state.peer_transport,
             )
             .await
             {
@@ -129,7 +131,14 @@ pub(crate) async fn handler_peers_post(
                 Err(e) => Some(e.to_string()),
             }
         }
-        "unban_peer" => match domain::peer::unban(state.backend.as_ref(), &state.cipher, form.name.trim()).await {
+        "unban_peer" => match domain::peer::unban(
+            state.backend.as_ref(),
+            &state.cipher,
+            form.name.trim(),
+            state.peer_transport,
+        )
+        .await
+        {
             Ok(true) => None,
             Ok(false) => Some(format!("'{}' isn't currently banned", form.name.trim())),
             Err(e) => Some(e.to_string()),
@@ -169,7 +178,7 @@ async fn request_sister(state: &crate::state::FederationState, name: &str) -> Op
             ));
         }
     };
-    match crate::instance_client::sister_handshake(&peer.web_base_url, &my_name, &secret).await {
+    match crate::instance_client::sister_handshake(&peer.web_base_url, &my_name, &secret, state.peer_transport).await {
         Ok(true) => {
             if let Err(e) =
                 crate::sister::confirm_after_handshake(state.backend.as_ref(), &state.cipher, name, &secret).await

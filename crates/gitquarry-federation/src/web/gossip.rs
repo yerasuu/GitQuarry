@@ -12,7 +12,7 @@
 
 use crate::gossip::{AnnounceRequest, AnnounceResponse, GossipCandidateWire};
 use crate::state::State_;
-use crate::validate::{validate_git_base_url, validate_web_base_url};
+use crate::validate::{PeerTransport, validate_git_base_url, validate_web_base_url};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
@@ -43,13 +43,14 @@ async fn verify_and_report(
     table: &crate::gossip::GossipTable,
     candidate: &GossipCandidateWire,
     reporter: Option<&str>,
+    transport: PeerTransport,
 ) {
-    if validate_web_base_url(&candidate.web_base_url).is_err()
-        || validate_git_base_url(&candidate.git_base_url).is_err()
+    if validate_web_base_url(&candidate.web_base_url, transport).is_err()
+        || validate_git_base_url(&candidate.git_base_url, transport).is_err()
     {
         return;
     }
-    if crate::instance_client::verify_instance(&candidate.web_base_url)
+    if crate::instance_client::verify_instance(&candidate.web_base_url, transport)
         .await
         .is_ok()
     {
@@ -68,15 +69,16 @@ pub(crate) async fn handler_announce(State(state): State_, body: Bytes) -> Respo
     };
     req.known_peers.truncate(MAX_ANNOUNCE_CANDIDATES);
 
-    verify_and_report(&state.gossip, &req.instance, None).await;
+    verify_and_report(&state.gossip, &req.instance, None, state.peer_transport).await;
 
     let mut set = tokio::task::JoinSet::new();
     let reporter = req.instance.name.clone();
+    let transport = state.peer_transport;
     for candidate in req.known_peers {
         let gossip = std::sync::Arc::clone(&state.gossip);
         let reporter = reporter.clone();
         set.spawn(async move {
-            verify_and_report(&gossip, &candidate, Some(&reporter)).await;
+            verify_and_report(&gossip, &candidate, Some(&reporter), transport).await;
         });
     }
     while set.join_next().await.is_some() {}

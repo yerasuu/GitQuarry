@@ -1,6 +1,7 @@
 use gitquarry_federation::access;
 use gitquarry_federation::entities::{Peer, PeerAccessLevel};
 use gitquarry_federation::sister::*;
+use gitquarry_federation::validate::PeerTransport;
 use gitquarry_test_support::{backend, cipher};
 use s3db::{Backend, Cipher};
 
@@ -46,9 +47,16 @@ async fn receive_handshake_requires_a_matching_local_request_first() {
     // Not requested locally yet: handshake doesn't confirm, and never even
     // dials the peer.
     assert!(
-        !receive_handshake(backend, &cipher, "me", "acme", "shared-secret")
-            .await
-            .unwrap()
+        !receive_handshake(
+            backend,
+            &cipher,
+            "me",
+            "acme",
+            "shared-secret",
+            PeerTransport::SecureOnly
+        )
+        .await
+        .unwrap()
     );
     let peer = access::get_peer(backend, &cipher, "acme").await.unwrap().unwrap();
     assert!(!peer.sister_confirmed);
@@ -77,11 +85,22 @@ async fn receive_handshake_refuses_an_invalid_secret() {
     let cipher = cipher();
     seed_peer(backend, &cipher, "acme", false).await;
     request(backend, &cipher, "acme").await.unwrap();
-    assert!(receive_handshake(backend, &cipher, "me", "acme", "").await.is_err());
     assert!(
-        receive_handshake(backend, &cipher, "me", "acme", &"x".repeat(4096))
+        receive_handshake(backend, &cipher, "me", "acme", "", PeerTransport::SecureOnly)
             .await
             .is_err()
+    );
+    assert!(
+        receive_handshake(
+            backend,
+            &cipher,
+            "me",
+            "acme",
+            &"x".repeat(4096),
+            PeerTransport::SecureOnly
+        )
+        .await
+        .is_err()
     );
 }
 
@@ -190,9 +209,16 @@ async fn a_sister_unban_never_lifts_a_ban_it_did_not_put_here() {
     let backend = backend.as_ref();
     let cipher = cipher();
     seed_peer(backend, &cipher, "acme", false).await;
-    gitquarry_federation::domain::peer::ban(backend, &cipher, "acme", "local decision", "admin")
-        .await
-        .unwrap();
+    gitquarry_federation::domain::peer::ban(
+        backend,
+        &cipher,
+        "acme",
+        "local decision",
+        "admin",
+        PeerTransport::SecureOnly,
+    )
+    .await
+    .unwrap();
     seed_peer(backend, &cipher, "other", false).await;
     apply_ban_event(
         backend,
@@ -262,9 +288,16 @@ async fn a_local_ban_echoed_back_by_a_sister_stays_this_instances_own() {
     let backend = backend.as_ref();
     let cipher = cipher();
     seed_peer(backend, &cipher, "acme", false).await;
-    gitquarry_federation::domain::peer::ban(backend, &cipher, "acme", "local decision", "admin")
-        .await
-        .unwrap();
+    gitquarry_federation::domain::peer::ban(
+        backend,
+        &cipher,
+        "acme",
+        "local decision",
+        "admin",
+        PeerTransport::SecureOnly,
+    )
+    .await
+    .unwrap();
 
     apply_ban_event(
         backend,

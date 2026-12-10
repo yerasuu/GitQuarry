@@ -62,8 +62,20 @@ async fn gossip_propagates_transitively_without_crossing_the_auto_link_threshold
     let a_url = self_info_of(&a).web_base_url.clone();
 
     // B and C both bootstrap against A — A now knows both directly.
-    bootstrap_seeds(&b.gossip, std::slice::from_ref(&a_url), &self_info_of(&b)).await;
-    bootstrap_seeds(&c.gossip, std::slice::from_ref(&a_url), &self_info_of(&c)).await;
+    bootstrap_seeds(
+        &b.gossip,
+        std::slice::from_ref(&a_url),
+        &self_info_of(&b),
+        b.peer_transport,
+    )
+    .await;
+    bootstrap_seeds(
+        &c.gossip,
+        std::slice::from_ref(&a_url),
+        &self_info_of(&c),
+        c.peer_transport,
+    )
+    .await;
     let a_known: std::collections::HashSet<String> = a.gossip.snapshot().into_iter().map(|c| c.name).collect();
     assert!(a_known.contains(&self_info_of(&b).name));
     assert!(a_known.contains(&self_info_of(&c).name));
@@ -74,7 +86,7 @@ async fn gossip_propagates_transitively_without_crossing_the_auto_link_threshold
 
     // A second announce from B to A (simulating the next periodic
     // tick) picks up C transitively via A's response.
-    bootstrap_seeds(&b.gossip, &[a_url], &self_info_of(&b)).await;
+    bootstrap_seeds(&b.gossip, &[a_url], &self_info_of(&b), b.peer_transport).await;
     assert!(b.gossip.snapshot().iter().any(|p| p.name == self_info_of(&c).name));
 
     // Nobody auto-linked anybody: two real reports isn't enough
@@ -133,7 +145,15 @@ async fn auto_link_tick_promotes_a_candidate_once_corroborated_by_enough_linked_
     // Below threshold (needs 2, only 1 linked source so far after
     // filtering) — nothing promotes yet. Wait, both were just
     // reported: recheck with an intentionally-too-high bar first.
-    run_auto_link_tick(observer.backend.as_ref(), &observer.cipher, &observer.gossip, 3, 0).await;
+    run_auto_link_tick(
+        observer.backend.as_ref(),
+        &observer.cipher,
+        &observer.gossip,
+        3,
+        0,
+        observer.peer_transport,
+    )
+    .await;
     assert!(
         access::get_peer(observer.backend.as_ref(), &observer.cipher, &candidate_info.name)
             .await
@@ -142,7 +162,15 @@ async fn auto_link_tick_promotes_a_candidate_once_corroborated_by_enough_linked_
     );
 
     // Threshold cleared (2 linked sources, age requirement 0): promotes for real.
-    run_auto_link_tick(observer.backend.as_ref(), &observer.cipher, &observer.gossip, 2, 0).await;
+    run_auto_link_tick(
+        observer.backend.as_ref(),
+        &observer.cipher,
+        &observer.gossip,
+        2,
+        0,
+        observer.peer_transport,
+    )
+    .await;
     let linked = access::get_peer(observer.backend.as_ref(), &observer.cipher, &candidate_info.name)
         .await
         .unwrap();

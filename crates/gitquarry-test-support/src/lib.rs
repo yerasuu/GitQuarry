@@ -115,7 +115,7 @@ pub async fn account(ctx: &AppContext, username: &str, email: Option<&str>) -> g
 
 /// A federation process over a fresh bucket under `root`, whose `core`
 /// client points at `core_url` (an unreachable port when the test never
-/// calls core).
+/// calls core), with `allow_insecure_peers` on.
 pub fn federation_state(root: &Path, core_url: &str) -> Arc<gitquarry_federation::state::FederationState> {
     let bucket = root.join("bucket");
     Arc::new(gitquarry_federation::state::FederationState {
@@ -135,5 +135,8 @@ pub fn federation_state(root: &Path, core_url: &str) -> Arc<gitquarry_federation
         rate_limit_token_max: 120,
         rate_limit_token_window: Duration::from_secs(60),
         rate_limit_peer_override_by_ip: true,
+        // Every fake peer the tests stand up is plain http on loopback; a
+        // test about the https-only default sets `SecureOnly` itself.
+        peer_transport: gitquarry_federation::validate::PeerTransport::AllowInsecure,
     })
 }
