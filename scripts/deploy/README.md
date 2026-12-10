@@ -95,3 +95,12 @@ not ready (the reason is in the line), `ssh-hostkey` that it opened another
 bucket or a different key, `push-canary` that the write path is broken (read
 the server log), `delete-canary` that a `deploy-canary/*` branch may remain.
 Exit 2 is a bug in the call, not in the release.
+
+# Release verification
+
+`verify-release.sh` runs before the deploy touches anything: the tag's
+signature, the owner's signature over `SHA256SUMS` for this version, every
+file's hash and the provenance commit, against the closed signers list
+`deploy/release-signers`. `make-provenance.sh` and `sign-release.sh` produce
+what it checks. Process, trust model and the exact contract (arguments, exit
+codes) for the deploy script: [docs/release-signing.md](../../docs/release-signing.md).
