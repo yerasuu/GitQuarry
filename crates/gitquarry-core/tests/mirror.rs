@@ -28,6 +28,94 @@ async fn pre_receive_hook_runs_an_exe_whose_path_has_spaces_and_quotes() {
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "pre-receive-hook");
 }
 
+/// An upgrade's old and new binaries (different `exe_path`s) reopening one
+/// mirror while git reads its hook: every read sees one whole script, never
+/// an empty or cut one, and no temp file is left behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hook_is_replaced_whole_while_it_is_read() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let bare = dir.path().join("repo.git");
+    let hook = bare.join("hooks/pre-receive");
+    let old = dir.path().join("old/gitquarry");
+    let new = dir.path().join("a much longer directory for the new release/gitquarry");
+    let mut whole = Vec::new();
+    for exe in [&old, &new] {
+        ensure_bare_repo(&bare, exe, async { Ok(ObjectFormat::Sha1) })
+            .await
+            .unwrap();
+        whole.push(std::fs::read(&hook).unwrap());
+    }
+    assert_ne!(whole[0], whole[1]);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let readers: Vec<_> = (0..3)
+        .map(|_| {
+            let (hook, whole, stop) = (hook.clone(), whole.clone(), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let mut reads = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    let seen = std::fs::read(&hook).unwrap();
+                    assert!(whole.contains(&seen), "read a partial hook: {seen:?}");
+                    reads += 1;
+                }
+                reads
+            })
+        })
+        .collect();
+    let writers: Vec<_> = [old, new]
+        .into_iter()
+        .map(|exe| {
+            let bare = bare.clone();
+            tokio::spawn(async move {
+                for _ in 0..300 {
+                    ensure_bare_repo(&bare, &exe, async { Ok(ObjectFormat::Sha1) })
+                        .await
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.await.unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    for reader in readers {
+        assert!(reader.join().unwrap() > 0);
+    }
+
+    assert_eq!(std::fs::metadata(&hook).unwrap().permissions().mode() & 0o777, 0o700);
+    let leftovers: Vec<_> = std::fs::read_dir(bare.join("hooks"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with('.'))
+        .collect();
+    assert!(leftovers.is_empty(), "left behind in hooks/: {leftovers:?}");
+}
+
+/// Reopening with the same binary leaves the hook file alone, so a reader
+/// never races a rewrite that changes nothing.
+#[tokio::test]
+async fn reopening_with_the_same_binary_keeps_the_hook_file() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bare = dir.path().join("repo.git");
+    let exe = dir.path().join("gitquarry");
+    let hook = bare.join("hooks/pre-receive");
+    ensure_bare_repo(&bare, &exe, async { Ok(ObjectFormat::Sha1) })
+        .await
+        .unwrap();
+    let first = std::fs::metadata(&hook).unwrap().ino();
+    ensure_bare_repo(&bare, &exe, async { Ok(ObjectFormat::Sha1) })
+        .await
+        .unwrap();
+    assert_eq!(std::fs::metadata(&hook).unwrap().ino(), first);
+}
+
 /// End-to-end: seeds a real repo on "instance B" (a minimal axum server
 /// running just [`crate::git::http::middleware`] — no `gitquarry-webui`
 /// dependency needed here, this only exercises git-smart-HTTP serving

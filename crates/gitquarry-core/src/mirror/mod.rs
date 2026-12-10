@@ -119,21 +119,66 @@ pub async fn ensure_bare_repo(
         "#!/bin/sh\nexec {} pre-receive-hook\n",
         shell_quote(&exe_path.to_string_lossy())
     );
-    tokio::fs::write(&hook_path, script)
-        .await
-        .with_context(|| format!("writing {}", hook_path.display()))?;
+    install_hook(&hook_path, script.into_bytes()).await
+}
 
+/// 0700: the hook runs our binary, we don't want another user on the system
+/// to be able to rewrite it.
+#[cfg(unix)]
+const HOOK_MODE: u32 = 0o700;
+
+/// Every open of a mirror lands here, from several tasks at once and, in a
+/// binary upgrade, from two binaries whose `exe_path` differs. Writing in
+/// place would let a `git receive-pack` run an empty or truncated script and
+/// reject the push, so the script goes to a temp file in the same directory,
+/// gets its mode, and is renamed over the hook: `rename(2)` swaps the name
+/// atomically, and a shell already reading the old script keeps the inode it
+/// opened. Skipped when the hook already says the same thing, so
+/// steady-state opens don't churn the file.
+async fn install_hook(hook_path: &Path, script: Vec<u8>) -> Result<()> {
+    if hook_is_current(hook_path, &script).await {
+        return Ok(());
+    }
+    let hook_path = hook_path.to_path_buf();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        use std::io::Write;
+        let dir = hook_path.parent().context("hook path has no parent directory")?;
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".pre-receive.")
+            .tempfile_in(dir)
+            .with_context(|| format!("creating a temp file in {}", dir.display()))?;
+        tmp.write_all(&script)
+            .with_context(|| format!("writing {}", tmp.path().display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tmp.as_file()
+                .set_permissions(std::fs::Permissions::from_mode(HOOK_MODE))
+                .with_context(|| format!("setting permissions on {}", tmp.path().display()))?;
+        }
+        tmp.persist(&hook_path)
+            .with_context(|| format!("replacing {}", hook_path.display()))?;
+        Ok(())
+    })
+    .await
+    .context("hook install task panicked")?
+}
+
+async fn hook_is_current(hook_path: &Path, script: &[u8]) -> bool {
+    let Ok(current) = tokio::fs::read(hook_path).await else {
+        return false;
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        // 0700: the hook runs our binary, we don't want another user on the
-        // system to be able to rewrite it.
-        tokio::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o700))
+        let mode_ok = tokio::fs::metadata(hook_path)
             .await
-            .with_context(|| format!("setting permissions on {}", hook_path.display()))?;
+            .is_ok_and(|m| m.permissions().mode() & 0o777 == HOOK_MODE);
+        if !mode_ok {
+            return false;
+        }
     }
-
-    Ok(())
+    current == script
 }
 
 /// POSIX sh-style single-quoting, to put an arbitrary path into the hook
