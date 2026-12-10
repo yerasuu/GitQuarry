@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::warn;
+use tracing::{debug, warn};
 
 /// How many CAS-conflict retries [`persist_pulled_ref_to_s3`] attempts
 /// before giving up — same bound `storage::merge_requests::next_mr_number`
@@ -46,6 +46,40 @@ pub async fn run_periodic_sync(ctx: Arc<AppContext>) {
     }
 }
 
+/// Who asked for a sync, which decides what that run may do. The engine
+/// never infers it: every entry point takes it from its caller, so a phase
+/// that must not run under a latency bound checks
+/// [`Self::may_change_history_or_delete`] instead of guessing.
+#[derive(Debug, Clone, Copy)]
+pub enum SyncTrigger {
+    /// Before a clone, fetch or push is served
+    /// (`gitquarry-server`'s `MirrorExternalHook`), bounded by that caller's
+    /// timeout and cut off wherever it lands. Only fast-forward pushes and
+    /// pulls of branches and tags, plus the bookkeeping that records them:
+    /// never a deletion, a forced or non-fast-forward update, release work or
+    /// any other step that a timeout mid-way could leave half done.
+    PreServe,
+    /// The periodic [`run_periodic_sync`] tick. Runs to the end, so it may
+    /// take every phase the mirror's own configuration enables.
+    Sweep,
+    /// A user's "sync now" click ([`sync_one_mirror_now`]). Same set as
+    /// [`Self::Sweep`]; it differs only in surfacing the failure to the user.
+    Manual,
+}
+
+impl SyncTrigger {
+    /// `true` when this run may delete a ref, move one other than by
+    /// fast-forward, or sync releases (#258, #266, #296, #298). Those phases
+    /// check this and skip themselves otherwise; the mirror's own settings
+    /// still decide whether they run at all.
+    pub fn may_change_history_or_delete(self) -> bool {
+        match self {
+            Self::PreServe => false,
+            Self::Sweep | Self::Manual => true,
+        }
+    }
+}
+
 /// How many *different* repos sync at once. Bounded rather than sequential:
 /// different repos share nothing — separate locks, separate mirrors,
 /// usually separate forges — so one repo whose forge is slow (a git call
@@ -69,7 +103,7 @@ async fn sync_all_repos_once(ctx: &AppContext) -> Result<()> {
                 remote: ctx.remote_for_uid(&uid),
                 uid: uid.clone(),
             };
-            if let Err(e) = sync_repo_mirrors(ctx, &resolved).await {
+            if let Err(e) = sync_repo_mirrors(ctx, &resolved, SyncTrigger::Sweep).await {
                 warn!("sync failed for repo {uid}: {e:#}");
             }
             // Here and not in `sync_repo_mirrors`, which the pre-serve hook
@@ -112,7 +146,10 @@ pub(crate) fn sweep_lock_key(uid: &Uid) -> String {
 /// git-side sweep, so concurrent mirrors of the *same* repo can only queue
 /// behind each other anyway — a concurrency bound here would buy nothing
 /// but the illusion of parallelism.
-pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo) -> Result<()> {
+///
+/// Shared by the pre-serve hook and the periodic tick, so `trigger` is what
+/// tells the two apart; see [`SyncTrigger`] for what each may do.
+pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigger: SyncTrigger) -> Result<()> {
     let _sweep_guard = ctx.locks.lock(&sweep_lock_key(&resolved.uid)).await;
     // A soft-deleted repo is unreachable over ssh/http but still sits in
     // the `mirrors-enabled` index, so only this sweep could still reach it
@@ -129,7 +166,7 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo) -> Res
         .into_iter()
         .filter(|m| m.enabled)
     {
-        let mut failure = match sync_mirror_once(ctx, resolved, &mirror).await {
+        let mut failure = match sync_mirror_once(ctx, resolved, &mirror, trigger).await {
             // A per-ref failure never makes this an `Err` — see
             // [`SyncReport`] — so the report is where "the sweep ran but
             // nothing moved" has to be read off.
@@ -143,6 +180,9 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo) -> Res
         // Track B, opt-in: MR discovery assumes Track A's own ref sync
         // right above already pulled every MR's head/base branch locally,
         // so this always runs after, never in parallel with it.
+        // Not gated on `trigger`: it creates, edits, closes and marks merged
+        // MR records but never moves or deletes a git ref, so it is not one
+        // of the phases `SyncTrigger::PreServe` excludes.
         if mirror.sync_merge_requests
             && let Err(e) = crate::mr_sync::sync_merge_requests_once(ctx, resolved, &mirror).await
         {
@@ -200,7 +240,7 @@ pub async fn sync_one_mirror_now(
         // one (see [`SyncReport`]) — so the report is turned into one here.
         // Without this, a mirror whose every push was rejected still came
         // back as a plain success.
-        let report = sync_mirror_once(ctx, resolved, mirror).await?;
+        let report = sync_mirror_once(ctx, resolved, mirror, SyncTrigger::Manual).await?;
         if let Some(failure) = report.failure_summary() {
             bail!("{failure}");
         }
@@ -462,11 +502,16 @@ async fn record_ref_status(
 /// moves on — never aborts the rest of this mirror's refs, same
 /// log-and-continue discipline [`sync_repo_mirrors`] applies one level up
 /// for mirrors themselves.
+///
+/// Every step it takes today is allowed under any [`SyncTrigger`]; the
+/// phases that are not (#258, #266, #296, #298) branch on `trigger`.
 pub async fn sync_mirror_once(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     mirror: &access::ExternalMirror,
+    trigger: SyncTrigger,
 ) -> Result<SyncReport> {
+    debug!(repo = %resolved.uid, mirror = %mirror.id, ?trigger, "mirror ref sync");
     let mut report = SyncReport::default();
     // The sync edge of the instance's host allowlist. `domain::create`/
     // `update` already refuse a host that isn't listed, but this is what
@@ -626,6 +671,9 @@ pub async fn sync_mirror_once(
             // its own stored variant would mean migrating an enum for no
             // behavioural difference — the *report* is where they part
             // ways, since only one of them is a failure.
+            // Where #258 (propagate the deletion) and #296/#298 (force one
+            // side) will act, and only when `trigger` allows it: under
+            // `SyncTrigger::PreServe` both stay exactly this.
             Some(action @ (RefAction::Diverged | RefAction::DeletedOneSide)) => {
                 record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged).await;
                 match action {

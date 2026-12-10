@@ -192,7 +192,9 @@ async fn after_a_refused_edit_the_sync_still_goes_to_the_old_endpoint() {
         .unwrap_err();
     assert!(err.downcast_ref::<HostChangedTokenRequired>().is_some(), "{err:#}");
 
-    engine::sync_repo_mirrors(&ctx, &repo).await.unwrap();
+    engine::sync_repo_mirrors(&ctx, &repo, engine::SyncTrigger::Sweep)
+        .await
+        .unwrap();
 
     assert!(new_seen.read().unwrap().is_empty(), "the new endpoint was contacted");
     let old_seen = old_seen.read().unwrap();

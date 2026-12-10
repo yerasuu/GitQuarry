@@ -272,7 +272,9 @@ async fn world(direction: SyncDirection, gitlab: FakeGitLab) -> World {
 
 impl World {
     async fn sweep(&self) {
-        engine::sync_repo_mirrors(&self.ctx, &self.repo).await.unwrap();
+        engine::sync_repo_mirrors(&self.ctx, &self.repo, engine::SyncTrigger::Sweep)
+            .await
+            .unwrap();
     }
 
     async fn local_mr(&self, title: &str, author: &str) -> u64 {
