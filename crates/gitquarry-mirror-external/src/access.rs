@@ -328,7 +328,8 @@ pub struct ExternalMirror {
     pub sync_priority: SyncPriority,
     /// ref name -> why its `ref_status` entry is what it is. Only ever holds
     /// refs that also have a `ref_status` entry: every write that replaces a
-    /// ref's status drops its reason.
+    /// ref's status replaces its reason too, with the one written alongside
+    /// it ([`set_ref_status_with_reason`]) or with none.
     #[serde(default)]
     pub ref_status_reasons: BTreeMap<String, RefStatusReason>,
     /// ref name -> last sha this mirror successfully synced for it — the
@@ -694,7 +695,8 @@ pub async fn forget_ref(
 /// Same CAS-retry shape as [`update_last_synced`], but only touches
 /// `ref_status` — used when a ref diverges or a sync attempt errors, where
 /// `last_synced` must be left exactly as it was (the last known-good sha,
-/// never overwritten by a failed or skipped attempt).
+/// never overwritten by a failed or skipped attempt). Drops any reason the
+/// ref had; [`set_ref_status_with_reason`] writes one with the status.
 pub async fn set_ref_status(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -702,6 +704,21 @@ pub async fn set_ref_status(
     mirror_id: &str,
     ref_name: &str,
     status: RefSyncStatus,
+) -> Result<()> {
+    set_ref_status_with_reason(backend, cipher, uid, mirror_id, ref_name, status, None).await
+}
+
+/// [`set_ref_status`] that stores `reason` in the same write, so a reason in
+/// [`ExternalMirror::ref_status_reasons`] always explains the status it was
+/// written with: `None` clears whatever reason the ref had before.
+pub async fn set_ref_status_with_reason(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    mirror_id: &str,
+    ref_name: &str,
+    status: RefSyncStatus,
+    reason: Option<RefStatusReason>,
 ) -> Result<()> {
     // Same redaction and cap `set_mirror_error` applies one level up, for
     // the same reason: a per-ref error carries the far side's own text too.
@@ -713,7 +730,10 @@ pub async fn set_ref_status(
             other => other.clone(),
         };
         mirror.ref_status.insert(ref_name.to_string(), status);
-        mirror.ref_status_reasons.remove(ref_name);
+        match reason {
+            Some(reason) => mirror.ref_status_reasons.insert(ref_name.to_string(), reason),
+            None => mirror.ref_status_reasons.remove(ref_name),
+        };
     })
     .await
 }

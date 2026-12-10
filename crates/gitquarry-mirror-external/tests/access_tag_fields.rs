@@ -274,6 +274,64 @@ async fn replacing_a_refs_status_drops_its_reason() {
     );
 }
 
+#[tokio::test]
+async fn a_status_written_with_its_reason_keeps_both_until_the_next_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let (backend, cipher, uid) = (backend.as_ref(), cipher(), uid());
+    set_external_mirror(backend, &cipher, &uid, &sample_mirror("m1"), None)
+        .await
+        .unwrap();
+    let tag = "refs/tags/v2";
+
+    set_ref_status_with_reason(
+        backend,
+        &cipher,
+        &uid,
+        "m1",
+        tag,
+        RefSyncStatus::Diverged,
+        Some(RefStatusReason::NotACommit),
+    )
+    .await
+    .unwrap();
+    let stored = read(backend, &cipher, &uid, "m1").await;
+    assert_eq!(stored.ref_status.get(tag), Some(&RefSyncStatus::Diverged));
+    assert_eq!(stored.ref_status_reasons.get(tag), Some(&RefStatusReason::NotACommit));
+
+    set_ref_status_with_reason(
+        backend,
+        &cipher,
+        &uid,
+        "m1",
+        tag,
+        RefSyncStatus::Diverged,
+        Some(RefStatusReason::TagMoved),
+    )
+    .await
+    .unwrap();
+    let stored = read(backend, &cipher, &uid, "m1").await;
+    assert_eq!(stored.ref_status_reasons.get(tag), Some(&RefStatusReason::TagMoved));
+
+    set_ref_status_with_reason(
+        backend,
+        &cipher,
+        &uid,
+        "m1",
+        tag,
+        RefSyncStatus::Error("remote rejected".to_string()),
+        None,
+    )
+    .await
+    .unwrap();
+    let stored = read(backend, &cipher, &uid, "m1").await;
+    assert_eq!(
+        stored.ref_status.get(tag),
+        Some(&RefSyncStatus::Error("remote rejected".to_string()))
+    );
+    assert_eq!(stored.ref_status_reasons.get(tag), None);
+}
+
 fn invalid(mirror: &ExternalMirror) -> String {
     validate_external_mirror(mirror).expect_err("refused").to_string()
 }
