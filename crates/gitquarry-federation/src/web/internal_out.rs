@@ -9,6 +9,7 @@ use crate::access;
 use crate::domain::fork::{self, DestOwnerKind, RequestFork};
 use crate::entities::PeerAccessLevel;
 use crate::state::State_;
+use crate::validate::require_secure_transport;
 use crate::web::session::forwarded_user_uid;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -186,6 +187,10 @@ pub(crate) async fn handler_fork_post(State(state): State_, body: Bytes) -> Resp
 /// federation). `X-Gitquarry-User-Uid` is core's own forwarded session
 /// header, same trust boundary every other `/_internal-out/*` call and
 /// every session-gated proxy route already relies on.
+///
+/// Core sends the secret to the peer's `web_base_url` itself, so a peer that
+/// fails [`crate::validate::require_secure_transport`] never gets it handed
+/// out: core then reads the tab without a credential.
 pub(crate) async fn handler_credential_lookup(
     State(state): State_,
     Path(peer_name): Path<String>,
@@ -194,6 +199,13 @@ pub(crate) async fn handler_credential_lookup(
     let Some(user_uid) = forwarded_user_uid(&headers) else {
         return (StatusCode::UNAUTHORIZED, "missing X-Gitquarry-User-Uid").into_response();
     };
+    let peer = match access::get_peer(state.backend.as_ref(), &state.cipher, &peer_name).await {
+        Ok(Some(peer)) => peer,
+        _ => return (StatusCode::NOT_FOUND, "no such peer").into_response(),
+    };
+    if let Err(e) = require_secure_transport(&peer.web_base_url, state.peer_transport) {
+        return (StatusCode::FORBIDDEN, e.to_string()).into_response();
+    }
     match access::get_peer_credential(state.backend.as_ref(), &state.cipher, &user_uid, &peer_name).await {
         Ok(Some(credential)) => json_response(
             StatusCode::OK,

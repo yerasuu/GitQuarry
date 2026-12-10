@@ -7,6 +7,7 @@
 
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::state::State_;
+use crate::validate::{PeerTransport, require_secure_transport};
 use crate::web::session::{escape_html, forwarded_csrf, forwarded_user};
 use crate::{access, domain};
 use axum::extract::{Form, State};
@@ -54,7 +55,13 @@ pub(crate) async fn handler_peers_get(State(state): State_, headers: HeaderMap) 
     let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher)
         .await
         .unwrap_or_default();
-    Html(render_page(&peers, &forwarded_csrf(&headers), None)).into_response()
+    Html(render_page(
+        &peers,
+        &forwarded_csrf(&headers),
+        None,
+        state.peer_transport,
+    ))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -149,7 +156,13 @@ pub(crate) async fn handler_peers_post(
     let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher)
         .await
         .unwrap_or_default();
-    Html(render_page(&peers, &forwarded_csrf(&headers), message)).into_response()
+    Html(render_page(
+        &peers,
+        &forwarded_csrf(&headers),
+        message,
+        state.peer_transport,
+    ))
+    .into_response()
 }
 
 /// Section 7's initiator side: marks `sister_requested` locally, then
@@ -267,7 +280,22 @@ fn sister_control(csrf: &str, name: &str, peer: &Peer) -> String {
     )
 }
 
-fn render_page(peers: &[Peer], csrf: &str, message: Option<String>) -> String {
+/// Empty for a peer this instance will talk to; otherwise why it won't, so a
+/// peer stored with `http://` shows as refused instead of silently failing.
+/// A banned peer is cut off anyway, and a sister's ban stub has no web URL.
+fn transport_status(peer: &Peer, transport: PeerTransport) -> String {
+    if peer.banned {
+        return String::new();
+    }
+    match require_secure_transport(&peer.web_base_url, transport)
+        .and_then(|()| require_secure_transport(&peer.git_base_url, transport))
+    {
+        Ok(()) => String::new(),
+        Err(e) => format!("<br><strong>{}</strong>", escape_html(&e.to_string())),
+    }
+}
+
+fn render_page(peers: &[Peer], csrf: &str, message: Option<String>, transport: PeerTransport) -> String {
     let csrf = escape_html(csrf);
     let mut rows = String::new();
     if peers.is_empty() {
@@ -276,12 +304,13 @@ fn render_page(peers: &[Peer], csrf: &str, message: Option<String>) -> String {
     for peer in peers {
         let name = escape_html(&peer.name);
         rows.push_str(&format!(
-            "<tr><td>{name}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>\
+            "<tr><td>{name}{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>\
              <form method=\"post\" action=\"/_peers\" style=\"display:inline\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"action\" value=\"delete_peer\">\
              <input type=\"hidden\" name=\"name\" value=\"{name}\">\
              <button type=\"submit\">delete</button></form></td></tr>",
+            transport_status(peer, transport),
             escape_html(&peer.web_base_url),
             escape_html(&peer.git_base_url),
             escape_html(&peer.linked_at),

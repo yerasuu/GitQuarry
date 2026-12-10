@@ -10,7 +10,7 @@ use gitquarry_federation::core_client::CoreClient;
 use gitquarry_federation::gossip::{self, GossipCandidateWire, GossipTable};
 use gitquarry_federation::rate_limit::PeerRateLimiter;
 use gitquarry_federation::state::FederationState;
-use gitquarry_federation::validate::PeerTransport;
+use gitquarry_federation::validate::{PeerTransport, require_secure_transport};
 use gitquarry_federation::web;
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,6 +80,7 @@ async fn run() -> Result<()> {
         rate_limit_peer_override_by_ip: config.rate_limit_peer_override_by_ip,
         peer_transport,
     });
+    warn_about_insecure_peers(&state).await;
 
     if let Some(self_info) = state.self_announce.clone() {
         gossip::bootstrap_seeds(&state.gossip, &config.seed_peers, &self_info, peer_transport).await;
@@ -98,4 +99,25 @@ async fn run() -> Result<()> {
     ));
 
     web::run_server(&config.listen, state, config.internal_token).await
+}
+
+/// Peers stored before `http://` was refused (or while the opt-in was on) are
+/// kept as they are and refused at call time
+/// (`validate::require_secure_transport`); this names them once at startup so
+/// the operator sees what stopped working. Never fatal.
+async fn warn_about_insecure_peers(state: &FederationState) {
+    let peers = match gitquarry_federation::access::list_all_peers(state.backend.as_ref(), &state.cipher).await {
+        Ok(peers) => peers,
+        Err(e) => {
+            tracing::warn!(target: "gitquarry_federation", error = %format!("{e:#}"), "couldn't list peers to check their transport");
+            return;
+        }
+    };
+    for peer in peers.iter().filter(|p| !p.banned) {
+        if let Err(e) = require_secure_transport(&peer.web_base_url, state.peer_transport)
+            .and_then(|()| require_secure_transport(&peer.git_base_url, state.peer_transport))
+        {
+            tracing::warn!(target: "gitquarry_federation", peer = %peer.name, error = %format!("{e:#}"), "stored peer is refused: no federation call or credential goes to it");
+        }
+    }
 }

@@ -294,3 +294,69 @@ async fn a_remote_comment_to_a_stored_http_peer_never_leaves_this_instance() {
     assert!(page.body.contains("insecure peers are not allowed"), "{}", page.body);
     assert_eq!(fake.hits(), 0);
 }
+
+fn credential_lookup(uid: &Uid) -> Request<Body> {
+    Request::get("/_internal-out/credential/acme")
+        .header("x-gitquarry-user-uid", uid.to_string())
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn core_is_not_handed_a_credential_for_a_stored_http_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with(dir.path(), SecureOnly);
+    store_peer(&state, "acme", "http://acme.example").await;
+    let uid = Uid::new();
+    link_credential(&state, &uid).await;
+
+    let page = send(&router(Arc::clone(&state)), credential_lookup(&uid)).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN);
+    assert!(!page.body.contains("token_secret"));
+
+    let lab = Arc::new(FederationState {
+        peer_transport: AllowInsecure,
+        ..FederationState::clone(&state)
+    });
+    let page = send(&router(lab), credential_lookup(&uid)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("token_secret"));
+}
+
+async fn peers_page(state: &Arc<FederationState>) -> String {
+    let req = Request::get("/_peers")
+        .header("x-gitquarry-csrf", "csrf-from-core")
+        .header("x-gitquarry-user", "alice")
+        .body(Body::empty())
+        .unwrap();
+    send(&router(Arc::clone(state)), req).await.body
+}
+
+#[tokio::test]
+async fn the_peers_page_marks_a_stored_http_peer_as_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with(dir.path(), SecureOnly);
+    store_peer(&state, "plain", "http://plain.example").await;
+
+    let html = peers_page(&state).await;
+    assert!(
+        html.contains("peer uses http:// and insecure peers are not allowed"),
+        "{html}"
+    );
+    assert!(html.contains("allow_insecure_peers"));
+
+    let lab = Arc::new(FederationState {
+        peer_transport: AllowInsecure,
+        ..FederationState::clone(&state)
+    });
+    assert!(!peers_page(&lab).await.contains("insecure peers are not allowed"));
+}
+
+#[tokio::test]
+async fn the_peers_page_does_not_mark_an_https_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with(dir.path(), SecureOnly);
+    store_peer(&state, "tls", "https://tls.example").await;
+
+    assert!(!peers_page(&state).await.contains("insecure peers are not allowed"));
+}
