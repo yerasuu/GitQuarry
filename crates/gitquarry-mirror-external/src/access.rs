@@ -306,7 +306,7 @@ pub struct ExternalMirror {
     /// `branch_patterns`, restricting which tags this mirror syncs. Empty
     /// means every tag.
     ///
-    /// TODO: the sync doesn't read this, `deletions`, `move_tags` or
+    /// TODO: the sync doesn't read `deletions`, `move_tags` or
     /// `max_deletions_per_run` yet; the tag planner (#257), deletion
     /// propagation (#258) and its breaker and queue (#259) do.
     #[serde(default)]

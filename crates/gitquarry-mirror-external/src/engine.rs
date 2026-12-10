@@ -554,28 +554,15 @@ pub async fn sync_mirror_once(
         ),
         false => None,
     };
-    let is_branch_or_tag = |name: &&String| name.starts_with("refs/heads/") || name.starts_with("refs/tags/");
-    // Tags are never filtered -- only `mirror.branch_patterns` narrows which
-    // *branches* are in scope; empty means every branch, unchanged from
-    // before this field existed.
-    let branch_in_scope = |branch: &str| {
-        mirror.branch_patterns.is_empty()
-            || mirror
-                .branch_patterns
-                .iter()
-                .any(|p| gitquarry_core::git::codeowners::segments_match(p, branch))
-    };
     // `last_synced` too, so a ref gone from both sides still gets a pass
-    // and its stale entry is dropped instead of lingering forever.
+    // and its stale entry is dropped instead of lingering forever. A ref
+    // outside `branch_patterns`/`tag_patterns` is dropped before that: its
+    // entries, if any, stay exactly as they are.
     let ref_names: BTreeSet<String> = local_refs
         .keys()
         .chain(remote_refs.keys())
         .chain(mirror.last_synced.keys())
-        .filter(is_branch_or_tag)
-        .filter(|name| match name.strip_prefix("refs/heads/") {
-            Some(branch) => branch_in_scope(branch),
-            None => true,
-        })
+        .filter(|name| crate::deletion::in_scope(mirror, name))
         .cloned()
         .collect();
 

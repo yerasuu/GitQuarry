@@ -165,8 +165,10 @@ fn is_branch_or_tag(ref_name: &str) -> bool {
 }
 
 /// A ref outside `branch_patterns`/`tag_patterns` is never touched by the
-/// mirror, deletions included (§6.1). Empty patterns mean every ref.
-fn in_scope(mirror: &ExternalMirror, ref_name: &str) -> bool {
+/// mirror, deletions included (§6.1). Empty patterns mean every ref. The ref
+/// sync builds its set of refs with this too, so a ref the planner ignores is
+/// one the sync never sees.
+pub(crate) fn in_scope(mirror: &ExternalMirror, ref_name: &str) -> bool {
     let (patterns, short) = match (
         ref_name.strip_prefix("refs/heads/"),
         ref_name.strip_prefix("refs/tags/"),

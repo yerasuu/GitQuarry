@@ -15,6 +15,7 @@ pub use pending::{
     AUDIT_DELETION_APPROVED, AUDIT_DELETION_CANCELLED, AUDIT_DELETION_PENDING, DecisionRefused, PendingDeletion,
     PendingRef, PendingStatus, QueueUpdate, approve, cancel, list_pending, record_pending,
 };
+pub(crate) use plan::in_scope;
 pub use plan::{
     DeletionBlock, DeletionCandidate, DeletionClass, DeletionDecision, DeletionPlan, DeletionSide, ProtectedRefs,
     plan_deletions,
