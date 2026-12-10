@@ -1,0 +1,51 @@
+//! `shutdown::Shutdown` as the sweeps and post-push tasks see it, and the
+//! grace an operator can configure. The signal-driven drain of the whole
+//! server is tested on the real binary in `gitquarry-server`.
+
+use gitquarry_core::shutdown::Grace;
+use std::time::Duration;
+
+#[test]
+fn the_grace_is_whole_seconds_from_one_to_an_hour() {
+    assert_eq!(Grace::DEFAULT.duration(), Duration::from_secs(120));
+    assert_eq!("1".parse::<Grace>().unwrap().duration(), Duration::from_secs(1));
+    assert_eq!(" 3600 ".parse::<Grace>().unwrap().duration(), Duration::from_secs(3600));
+    for bad in ["0", "3601", "2m", "-5", ""] {
+        assert!(bad.parse::<Grace>().is_err(), "{bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_drain_waits_for_a_tracked_task_spawned_before_or_during_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let (before_tx, before_rx) = tokio::sync::oneshot::channel::<()>();
+    ctx.shutdown.spawn(async move {
+        let _ = before_rx.await;
+    });
+    assert!(!ctx.shutdown.is_draining());
+
+    ctx.shutdown.begin_drain();
+    let (during_tx, during_rx) = tokio::sync::oneshot::channel::<()>();
+    ctx.shutdown.spawn(async move {
+        let _ = during_rx.await;
+    });
+
+    assert!(ctx.shutdown.is_draining());
+    assert_eq!(ctx.shutdown.in_flight().tasks, 2);
+    let idle = ctx.shutdown.wait_idle();
+    tokio::pin!(idle);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut idle)
+            .await
+            .is_err()
+    );
+    before_tx.send(()).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut idle)
+            .await
+            .is_err()
+    );
+    during_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), idle).await.unwrap();
+}

@@ -10,6 +10,9 @@ license.workspace = true
 # Async runtime
 futures = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "io-util", "process", "fs", "net", "signal", "sync", "time"] }
+# CancellationToken and TaskTracker for the graceful shutdown (src/shutdown.rs);
+# already in the graph through aws-smithy-types and gitquarry-artifacts.
+tokio-util = { version = "0.7.20", features = ["rt"] }
 
 # Database over S3-compatible storage (backends, encryption at rest, CAS).
 s3db = { workspace = true, features = ["streaming"] }

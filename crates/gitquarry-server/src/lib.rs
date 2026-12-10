@@ -5,3 +5,4 @@
 pub mod mirror_sync;
 pub mod serve;
 pub mod setup;
+mod shutdown;

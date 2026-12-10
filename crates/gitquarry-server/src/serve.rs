@@ -14,6 +14,7 @@ use gitquarry_core::backup;
 use gitquarry_core::events::RepoEvent;
 use gitquarry_core::git::ssh;
 use gitquarry_core::mirror::{deleted_repo_sweep, gc};
+use gitquarry_core::shutdown::Grace;
 use gitquarry_core::{config, storage};
 use gitquarry_webui::webui;
 use std::path::PathBuf;
@@ -444,6 +445,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         events: Default::default(),
         mirror_sync: Some(Arc::new(crate::mirror_sync::MirrorExternalHook::default())),
         visible_repo_uids_cache: Default::default(),
+        shutdown: Default::default(),
     });
 
     // Turns a real push into a `repo.push` audit entry — the audit log
@@ -496,6 +498,10 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // method yet keeps its admin pages closed, and this is the only place
     // the token that opens them is ever shown.
     gitquarry_webui::webui::bootstrap::print_hint(&ctx, &web_bind).await;
+
+    // From here on a signal drains instead of killing the process; before
+    // this point there's nothing to drain, so the default exit is right.
+    let mut signals = crate::shutdown::Signals::register()?;
 
     // Detached, same reasoning as the periodic sweep just below: a repo
     // that was actively in use before a restart shouldn't make its next
@@ -566,22 +572,34 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // Same detached treatment, and it stays a no-op on every tick until an
     // admin configures a destination and turns it on (`backup_enabled`).
     tokio::spawn(backup::schedule::run_periodic(Arc::clone(&ctx)));
-    // The two servers are infinite loops: if either returns, it's an error
-    // and there's no point serving just the other. `shutdown_signal`
-    // resolving is not an error: it's how `docker stop`/`podman stop` (SIGTERM)
-    // and Ctrl-C (SIGINT) ask for a clean exit instead of the 10s SIGKILL
-    // timeout container runtimes fall back to.
+
+    let mut ssh_server = tokio::spawn({
+        let ctx = Arc::clone(&ctx);
+        async move { ssh::run_server(&ssh_bind, ctx).await }
+    });
+    let mut web_server = tokio::spawn({
+        let ctx = Arc::clone(&ctx);
+        async move { webui::run_server(&web_bind, ctx).await }
+    });
+    // Until a signal both servers only return on failure, and there's no
+    // point serving just the other. The signal is how `docker stop`/`podman
+    // stop` (SIGTERM) and Ctrl-C (SIGINT) ask for a clean exit; the drain
+    // must fit inside the runtime's stop timeout, or it SIGKILLs first.
     tokio::select! {
-        r = ssh::run_server(&ssh_bind, Arc::clone(&ctx)) => {
-            r.context("the ssh:// server failed")
-        }
-        r = webui::run_server(&web_bind, ctx) => {
-            r.context("the web UI failed")
-        }
-        () = shutdown_signal() => {
-            info!("shutdown signal received, closing");
-            Ok(())
-        }
+        ended = &mut ssh_server => return server_ended("the ssh:// server", ended),
+        ended = &mut web_server => return server_ended("the web UI", ended),
+        () = signals.recv() => {}
+    }
+    crate::shutdown::drain(&ctx.shutdown, Grace::DEFAULT, &mut signals).await
+}
+
+/// A server that stopped before any shutdown signal: always an error, its
+/// own when it has one.
+fn server_ended(what: &str, ended: Result<Result<()>, tokio::task::JoinError>) -> Result<()> {
+    match ended {
+        Ok(Ok(())) => bail!("{what} stopped on its own"),
+        Ok(Err(e)) => Err(e.context(format!("{what} failed"))),
+        Err(e) => Err(anyhow::Error::new(e).context(format!("{what} crashed"))),
     }
 }
 
@@ -636,24 +654,5 @@ async fn run_periodic_spool_recovery(spool: Arc<s3db::SpooledBackend>) {
     loop {
         ticker.tick().await;
         recover_spool(&spool).await;
-    }
-}
-
-/// Resolves on SIGINT (Ctrl-C) or, on unix, SIGTERM — the signal container
-/// runtimes send on `stop`/`down`. Without this the process ignores SIGTERM
-/// entirely and the runtime waits out its grace period before SIGKILL-ing it.
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut sigterm = signal(SignalKind::terminate()).expect("couldn't register the SIGTERM handler");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = sigterm.recv() => {}
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
     }
 }

@@ -68,6 +68,7 @@ pub fn ctx(root: &Path) -> AppContext {
         events: Default::default(),
         mirror_sync: None,
         visible_repo_uids_cache: Default::default(),
+        shutdown: Default::default(),
     }
 }
 
