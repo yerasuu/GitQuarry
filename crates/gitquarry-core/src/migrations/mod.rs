@@ -125,6 +125,7 @@
 //! | 2 | 0.6.0, 0.6.1, 0.7.0 | migration `repo-permission-index`; 0.7.0 also writes `Unlisted` |
 //! | 3 | first release with the reader floor | migration `reader-floor`; enforces `min_reader`; an `Unlisted` write records floor 3 |
 
+pub mod compat;
 pub mod group_members;
 pub mod reader_floor;
 pub mod repo_permission_index;

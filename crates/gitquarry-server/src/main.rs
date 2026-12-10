@@ -16,6 +16,9 @@
 //!   `docs/mirror-external-extraction-concept.md`.
 //! - `healthcheck`: run by the container runtime, one `GET /_readyz` that
 //!   exits 0 or 1 — see [`gitquarry::healthcheck`].
+//! - `release-compat`: run by the deploy script, prints what a release's
+//!   notes declare (`rolling` or `stop-the-world`) — see
+//!   [`gitquarry::release_compat`].
 //! - `fsck`: human-run, checks for stray objects — see [`gitquarry_domain::commands::fsck`].
 //! - `repack`: human-run, consolidates a repo's packs, keeping the objects of
 //!   refs an external mirror deleted that can still be restored — see
@@ -69,6 +72,10 @@ async fn main() -> ExitCode {
         gitquarry_wire::tls::install_crypto_provider();
         let args: Vec<String> = std::env::args().skip(2).collect();
         return gitquarry::healthcheck::run(&args).await;
+    }
+    if std::env::args().nth(1).as_deref() == Some("release-compat") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        return gitquarry::release_compat::run(&args);
     }
     // The one place this initializes: every subcommand below (server, hooks,
     // fsck/repack/backfill/migrate/backup/restore/mirror/publish-*) shares this

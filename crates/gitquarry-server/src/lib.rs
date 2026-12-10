@@ -5,6 +5,7 @@
 pub mod healthcheck;
 mod instance_lock;
 pub mod mirror_sync;
+pub mod release_compat;
 pub mod serve;
 pub mod setup;
 mod shutdown;
