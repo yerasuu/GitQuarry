@@ -1,5 +1,6 @@
 //! Deletion safety for external mirrors (#259, `docs/external-mirror-concept.md`
-//! §7): the planner with its circuit breakers, and the `Confirm` queue.
+//! §7): the planner with its circuit breakers, the `Confirm` queue, and a
+//! read-only preview of both.
 //!
 //! Inert on its own: the sync doesn't call into this module yet. Propagating
 //! a deletion (#258) plans with [`plan_deletions`], queues a `Confirm` plan
@@ -8,6 +9,7 @@
 
 mod pending;
 mod plan;
+mod preview;
 
 pub use pending::{
     AUDIT_DELETION_APPROVED, AUDIT_DELETION_CANCELLED, AUDIT_DELETION_PENDING, DecisionRefused, PendingDeletion,
@@ -17,3 +19,4 @@ pub use plan::{
     DeletionBlock, DeletionCandidate, DeletionClass, DeletionDecision, DeletionPlan, DeletionSide, ProtectedRefs,
     plan_deletions,
 };
+pub use preview::{DeletionPreview, preview_deletions};
