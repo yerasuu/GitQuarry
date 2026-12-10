@@ -35,6 +35,11 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 
 ### Added
 
+- The npm packument now carries `time` and `modified`, so `npm install
+  --before` and `--min-release-age` can tell when a version was published.
+- `npm install` of a package whose full metadata is over
+  `max_packument_bytes` is answered with the abbreviated form instead of a
+  413; `npm view` and other clients still get the 413.
 - Package registry, an optional `gitquarry-artifacts` binary configured by
   `gitquarry-artifacts.toml` (see `gitquarry-artifacts.toml.example`) and an
   `[artifacts]` section in `gitquarry.toml`. Clients reach it through the
@@ -79,8 +84,16 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   (64 KiB), labels (32), assignees (16), milestone fields, board columns
   (16) and cards (200); at most 50 `#N` mentions per text are linked, and
   bulk close/reopen takes at most 100 items.
+- A mirror's credential is now shown nowhere after it is saved: the page
+  says "token saved" instead of printing it once.
+- Changing the scheme, host or port of an external or publish mirror's URL
+  requires typing its token again; leaving it as stored, or retyping the
+  same one, is refused.
 - `gitquarry restore` without `--apply` now opens every object it would
   write and fails, naming them, if any does not open.
+- New repos are always created as SHA-1 (`--object-format=sha1`), whatever
+  `init.defaultObjectFormat` the server's git has; a repo already stored as
+  SHA-256 stays SHA-256.
 - A federation `internal_token` that is empty is refused at startup.
 
 ### Fixed
@@ -98,6 +111,23 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   with 422 on a real selection.
 - A push that deletes the branch HEAD points to is refused instead of
   leaving the repo without its default branch.
+- Deleting a release also deleted the releases of nested tags (deleting `v1`
+  removed `v1/rc1`). This lost data in every earlier version. Only the
+  deleted tag's own objects are removed now. To check for past damage,
+  search the audit page (`/_audit`) for `release.delete` entries whose repo
+  has sibling tags `<tag>/...`; only a backup snapshot recovers a release.
+- A mirror's sync errors, logs and publish-mirror output no longer carry its
+  token, and a mistyped mirror URL is no longer quoted back in the error.
+- An external mirror of a SHA-256 repo against a SHA-1 target (or the
+  reverse) stops with a clear error beside its badge instead of failing in
+  git; see "Object format" in the README for rebuilding a repo as SHA-1.
+- A refused API token creation or revocation on `/_account/pat` is shown as
+  an error, not as a success.
+- Under many simultaneous publishes the registry retries a contended record
+  for up to 60 s (it used to give up after 64 attempts, about 2.5 s) before
+  answering `busy`.
+- An unknown path on the registry answers a JSON `not_found` with a hint
+  (a scoped npm name must be written `@scope%2Fname`) instead of an empty 404.
 
 ### Security
 
@@ -105,6 +135,18 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   with a backslash or an encoded dot segment in the URL, reaching internal
   routes with the internal token. Every path segment is now checked.
 - Restoring a backup authenticates the objects it copies, in a dry run too.
+- An external mirror's token is no longer sent to another host by editing
+  the URL (it must be typed again), is no longer shown after saving and is
+  redacted from its errors and logs.
+- The pre-receive hook no longer sends bucket paths or internal errors to
+  the pushing client; they go to `<GIT_DIR>/gitquarry-hook.log` in the
+  mirror directory, which has no rotation yet (task #247).
+- `/_api/instance` no longer publishes the bucket label (the local bucket's
+  absolute path or the S3 bucket name): its `name` is the host of
+  `own_web_base_url`, or `gitquarry`. The federation gossip self-announce
+  still sends the label to linked peers (task #246).
+- Outbound TLS, OIDC included, runs on rustls with aws-lc-rs and offers
+  X25519MLKEM768 first, keeping classical groups for servers without it.
 - Registry quotas, version counts, metadata size, concurrent transfers and
   slow downloads are all bounded, and a package name or npm scope can't be
   reserved through another namespace.
