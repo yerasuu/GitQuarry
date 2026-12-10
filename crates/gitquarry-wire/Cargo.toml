@@ -15,6 +15,12 @@ reqwest = { workspace = true }
 subtle = { workspace = true }
 rustls = { workspace = true }
 tracing = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true, features = ["rt", "net", "time", "signal"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"
