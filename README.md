@@ -498,6 +498,12 @@ the default branch, are capped per run, and stay restorable for
 pushes it back to the forge on the next sync (and one restored on the forge
 is pulled back here), since neither side then remembers it as deleted.
 
+A tag can't be deleted while its release exists: delete the release first,
+then the tag. The refs tab refuses it with a message, a push of
+`:refs/tags/<tag>` is rejected, and a mirror whose forge deleted the tag
+keeps it here, marked diverged with the reason `protected`, until the release
+is gone; the tag and its release are never touched by the mirror meanwhile.
+
 Downgrading: an earlier version ignores these settings and drops them the
 next time it writes the mirror, which every sync does, so after a downgrade
 every mirror syncs all tags with deletions, tag moves and automatic conflict
