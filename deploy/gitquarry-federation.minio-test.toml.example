@@ -69,3 +69,8 @@ internal_token = "local-test-internal-token-not-secret"
 ## `rate_limit_override` and always use the plain ceiling above, with no
 ## per-peer exceptions at all.
 # rate_limit_peer_override_by_ip = true
+
+## SIGTERM/SIGINT: stop accepting, give requests already open this many
+## seconds to finish, stop gossip and sister-reconcile passes, then exit.
+## 1 to 3600; a second signal exits at once.
+# shutdown_grace_secs = 120

@@ -191,11 +191,13 @@ is only followed to `https://`. `allow_insecure_peers = true` lifts that for a
 lab or test setup and is logged as a warning at startup. A peer stored with
 `http://` before this rule stays in the bucket, but federation sends it no
 request and hands core no credential for it, and `/_peers` marks it; re-add it
-with `https://` or set the key.
+with `https://` or set the key. `shutdown_grace_secs` (default 120, 1 to 3600)
+is how long a SIGTERM lets in-flight requests finish.
 
 To run the issue tracker, add a `[tracker]` section with `internal_bind`,
 `internal_token` and `tracker_url`; the tracker reads its own
-`gitquarry-tracker.toml`.
+`gitquarry-tracker.toml` (`passphrase`, a loopback `listen`, `core_internal_url`,
+`internal_token`, and optionally `shutdown_grace_secs`, default 120, 1 to 3600).
 
 The optional `gitquarry-artifacts` binary (package registry; CI artifacts are
 not wired in yet) reads its own `gitquarry-artifacts.toml`, found as `GITQUARRY_ARTIFACTS_CONFIG`
@@ -203,7 +205,10 @@ not wired in yet) reads its own `gitquarry-artifacts.toml`, found as `GITQUARRY_
 a loopback `listen`, `core_internal_url` and a non-empty `internal_token`;
 `max_blob_bytes`, `quota_bytes`, `max_versions_per_package`,
 `max_packument_bytes`, `max_concurrent_downloads`, `max_concurrent_publishes`,
-`download_idle_timeout_secs` and the core timeouts are optional and checked against a range at startup. See
+`download_idle_timeout_secs`, `shutdown_grace_secs` (how long a SIGTERM lets
+uploads and downloads finish; a streaming download holds the drain for up to
+that long, whatever `download_idle_timeout_secs` says) and the core timeouts
+are optional and checked against a range at startup. See
 `gitquarry-artifacts.toml.example`.
 
 `quota_bytes` counts each owner's unique blobs and every version record (its
@@ -342,6 +347,18 @@ On SIGTERM or SIGINT the server drains instead of dropping everything:
 
 A second signal during the unready phase or the drain exits at once, with
 status 1. A container's stop timeout must cover unready + grace + 5 s.
+
+The `gitquarry-tracker`, `gitquarry-artifacts` and `gitquarry-federation`
+binaries drain the same way on SIGTERM or SIGINT, with no unready phase and
+no flag, only the top-level `shutdown_grace_secs` key of their own TOML (default
+120, 1 to 3600, checked at startup). Their listener stops accepting at once, so
+a new connection, a health probe included, is refused; requests and transfers
+already open (an npm publish, a package download still streaming, a federation
+call) get the grace to finish, federation's gossip and sister-reconcile ticks
+start no new pass, and the process then exits 0 (whatever outlives the grace is cut and logged). A second
+signal exits at once with status 1. Core's own loopback APIs for the modules
+are not drained and stay up until core exits, so stop the modules after the
+core, or give them the same stop timeout.
 
 ### Health endpoints
 

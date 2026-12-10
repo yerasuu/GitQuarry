@@ -35,5 +35,6 @@ internal_token = "local-test-internal-token-not-secret"
 # max_concurrent_downloads = 16      # downloads at once, each up to 2 x max_blob_bytes in TMPDIR (1 to 1024)
 # max_concurrent_publishes = 4       # raw and npm publishes at once, about as much each (1 to 1024)
 # download_idle_timeout_secs = 60   # a download whose client takes no chunk this long is cut and frees its slot (1 to 3600); core's proxy has its own 300 s idle timeout
+# shutdown_grace_secs = 120          # SIGTERM/SIGINT: in-flight uploads and downloads get this long to finish, then the process exits (1 to 3600)
 # core_timeout_secs = 10             # per call to core (1 to 300)
 # core_connect_timeout_secs = 3      # connecting to core (1 to 60)
