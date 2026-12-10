@@ -1,0 +1,256 @@
+//! Applying the deletions one mirror run planned (#258,
+//! `docs/external-mirror-concept.md` §5, §7 and §8.1).
+//!
+//! Only a run that may delete calls in here (`engine::SyncTrigger`), and only
+//! for a mirror whose `deletions` mode isn't `Off`. Every deletion is applied
+//! against the sha the plan saw, never whatever the ref holds by then: a lease
+//! on the forge, a manifest compare-and-swap here.
+
+use super::pending::{AUDIT_DELETION_APPLIED, discard_applied, record_applied, record_pending, remove_queued};
+use super::plan::{DeletionCandidate, DeletionDecision, DeletionSide, ProtectedRefs, plan_deletions};
+use crate::access::{self, ExternalMirror, RefStatusReason};
+use anyhow::Result;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::mirror::policy::InboundGate;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use tracing::warn;
+
+/// What the deletion phase of one run did, for the ref loop that follows it
+/// and for the run's report.
+#[derive(Debug, Default)]
+pub(crate) struct DeletionRun {
+    /// The reason each ref still deleted on one side carries in its
+    /// `ref_status` entry, which the ref loop writes.
+    pub(crate) reasons: BTreeMap<String, RefStatusReason>,
+    /// Deleted on the other side too and forgotten: the ref loop must not
+    /// record them again from its stale view of both sides.
+    pub(crate) applied: Vec<String>,
+    /// Waiting in the `Confirm` queue for a user.
+    pub(crate) pending: Vec<String>,
+    /// Why a circuit breaker applied nothing, with every candidate named.
+    pub(crate) blocked: Option<String>,
+    /// `(ref, error)` for a deletion that was refused or failed; already
+    /// redacted. The ref loop records them as errors and leaves them.
+    pub(crate) failed: Vec<(String, String)>,
+}
+
+/// Why one deletion wasn't applied.
+enum Failure {
+    /// The surviving side moved since the plan read it: the lease or the
+    /// manifest's compare-and-swap refused. Nothing changed; the next run
+    /// plans it again and sees the conflict.
+    Conflict(String),
+    /// Refused by a rule or failed on its own; the other deletions go on.
+    Failed(String),
+    /// The forge couldn't be reached at all. Further pushes to it this run
+    /// would only fail the same way, so no other remote deletion is tried.
+    Transport(String),
+}
+
+/// The run-wide inputs every deletion needs.
+struct Applier<'a> {
+    ctx: &'a AppContext,
+    resolved: &'a ResolvedRepo,
+    mirror: &'a ExternalMirror,
+    bare_repo: &'a Path,
+    /// The repo's name, the target its audit entries are recorded under.
+    repo: &'a str,
+}
+
+/// Plans this run's deletions from both sides' refs and applies what the plan
+/// and the mirror's mode allow: every candidate under `Auto`, the approved
+/// entries still at the planned sha under `Confirm`. A blocked plan applies
+/// nothing and says why; a `Confirm` plan queues what is new.
+///
+/// Sequential and per-ref: one deletion failing never stops the others,
+/// except that a forge that can't be reached gets no further push this run.
+///
+/// # Errors
+///
+/// The repo's config, manifest or the mirror's queue can't be read or
+/// written; nothing is deleted then.
+pub(crate) async fn run_deletions(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+    bare_repo: &Path,
+    local: &HashMap<String, String>,
+    remote: &HashMap<String, String>,
+    _gate: Option<&Result<InboundGate, String>>,
+) -> Result<DeletionRun> {
+    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    let (manifest, _etag) = resolved.remote.get_manifest().await?;
+    let plan = plan_deletions(
+        mirror,
+        local,
+        remote,
+        &ProtectedRefs::new(&config, manifest.head.as_deref()),
+    );
+    let actor = mirror_actor(mirror);
+    // `full_name` is what the settings tab audits a repo under; a repo
+    // record without one still gets an entry that names it.
+    let repo = match config.full_name.as_str() {
+        "" => resolved.uid.as_str(),
+        name => name,
+    };
+    let mut run = DeletionRun {
+        reasons: plan.reasons(),
+        ..Default::default()
+    };
+    if plan.decision != DeletionDecision::Apply {
+        return Ok(run);
+    }
+    record_pending(ctx, &resolved.uid, &mirror.id, &plan).await?;
+    let approved = plan
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.side == DeletionSide::Remote)
+        .map(|candidate| (candidate, actor.clone(), None::<String>));
+
+    let applier = Applier {
+        ctx,
+        resolved,
+        mirror,
+        bare_repo,
+        repo,
+    };
+    let mut forge_unreachable = false;
+    for (candidate, decided_by, decided_at) in approved {
+        if candidate.side == DeletionSide::Remote && forge_unreachable {
+            continue;
+        }
+        let ref_name = &candidate.ref_name;
+        match applier.apply(candidate, &decided_by, decided_at.as_deref()).await {
+            Ok(()) => {
+                run.reasons.remove(ref_name);
+                run.applied.push(ref_name.clone());
+            }
+            Err(Failure::Conflict(error)) => {
+                warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, %error, "deletion lost its lease, not applied");
+                run.reasons.insert(ref_name.clone(), RefStatusReason::DeleteConflict);
+            }
+            Err(Failure::Failed(error)) => run.failed.push((ref_name.clone(), error)),
+            Err(Failure::Transport(error)) => {
+                forge_unreachable = true;
+                run.failed.push((ref_name.clone(), error));
+            }
+        }
+    }
+    Ok(run)
+}
+
+impl Applier<'_> {
+    /// Records the deletion, applies it, and only then forgets the ref and
+    /// audits it. The record comes first so a deletion that lands is never
+    /// without what restores it; one that doesn't land takes its record back.
+    async fn apply(
+        &self,
+        candidate: &DeletionCandidate,
+        decided_by: &str,
+        decided_at: Option<&str>,
+    ) -> Result<(), Failure> {
+        let (ctx, uid, mirror) = (self.ctx, &self.resolved.uid, self.mirror);
+        let record = record_applied(ctx, uid, &mirror.id, candidate, decided_by, decided_at)
+            .await
+            .map_err(|e| Failure::Failed(format!("couldn't record the deletion, so it wasn't applied: {e:#}")))?;
+        let deleted = self.delete_remote(candidate).await;
+        if let Err(failure) = deleted {
+            if let Err(e) = discard_applied(ctx, uid, &mirror.id, &record).await {
+                warn!(repo = %uid, mirror = %mirror.id, record, error = %format!("{e:#}"), "couldn't discard the record of a deletion that wasn't applied");
+            }
+            return Err(failure);
+        }
+        let ref_name = &candidate.ref_name;
+        // Logged, not returned: the deletion did land. A `last_synced` entry
+        // left behind is dropped by the next run, which sees the ref gone
+        // from both sides; a queue entry left behind is dropped by the next
+        // `record_pending`, since the ref is no longer a candidate.
+        if let Err(e) = access::forget_ref(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id, ref_name).await {
+            warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %format!("{e:#}"), "deleted, but couldn't forget the ref");
+        }
+        if let Err(e) = remove_queued(ctx, uid, &mirror.id, candidate.side, ref_name).await {
+            warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %format!("{e:#}"), "deleted, but couldn't clear its queue entry");
+        }
+        audit(
+            ctx,
+            decided_by,
+            AUDIT_DELETION_APPLIED,
+            self.repo,
+            detail(mirror, candidate),
+        )
+        .await;
+        Ok(())
+    }
+
+    /// `git push --atomic --force-with-lease=<ref>:<expected> <url> :<ref>`:
+    /// the forge deletes the ref only if it still holds the planned sha.
+    async fn delete_remote(&self, candidate: &DeletionCandidate) -> Result<(), Failure> {
+        let mirror = self.mirror;
+        if !mirror.direction.allows_push() {
+            return Err(Failure::Failed(
+                "a mirror that can't push tried to delete on the forge".to_string(),
+            ));
+        }
+        let ref_name = &candidate.ref_name;
+        crate::git_remote::push_atomic_with_leases(
+            self.bare_repo,
+            &mirror.remote_url,
+            &mirror.token,
+            &[(ref_name.clone(), candidate.expected_sha.clone())],
+            &[format!(":{ref_name}")],
+        )
+        .await
+        .map_err(|e| {
+            let error = format!("{e:#}");
+            let redacted = crate::git_remote::redact_secrets(&error, &[&mirror.token]);
+            classify_push_error(&error, redacted)
+        })
+    }
+}
+
+/// Tells a lost lease from a refusal from a forge that can't be reached, by
+/// git's own report of the push. git says `stale info` when the lease fails
+/// against what the forge advertised; when the ref moves after that, during
+/// the push, the forge's own ref transaction fails instead
+/// ([git-push: --force-with-lease](https://git-scm.com/docs/git-push#Documentation/git-push.txt---force-with-leaseltrefnamegtltexpectgt)).
+/// Any other `rejected` is the forge refusing this one ref (a hook, a
+/// protection rule there). No such line at all means git never got as far as
+/// a per-ref answer.
+///
+/// Read off the raw `error`, since redacting a token can cut through these
+/// words; `redacted` is what is kept.
+fn classify_push_error(error: &str, redacted: String) -> Failure {
+    const LOST_LEASE: [&str; 4] = [
+        "stale info",
+        "failed to update ref",
+        "cannot lock ref",
+        "atomic transaction failed",
+    ];
+    if LOST_LEASE.iter().any(|needle| error.contains(needle)) {
+        Failure::Conflict(redacted)
+    } else if error.contains("rejected") {
+        Failure::Failed(redacted)
+    } else {
+        Failure::Transport(redacted)
+    }
+}
+
+fn mirror_actor(mirror: &ExternalMirror) -> String {
+    format!("mirror:{}", mirror.id)
+}
+
+fn detail(mirror: &ExternalMirror, candidate: &DeletionCandidate) -> String {
+    format!(
+        "{}: {} {} at {}",
+        mirror.id,
+        candidate.side.as_str(),
+        candidate.ref_name,
+        candidate.expected_sha
+    )
+}
+
+async fn audit(ctx: &AppContext, actor: &str, action: &str, repo: &str, detail: String) {
+    gitquarry_core::storage::audit::record(ctx.backend().as_ref(), &ctx.cipher, actor, action, repo, Some(detail))
+        .await;
+}

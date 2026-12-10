@@ -1,16 +1,18 @@
 //! Deletion safety for external mirrors (#259, `docs/external-mirror-concept.md`
-//! §7): the planner with its circuit breakers, the `Confirm` queue, and a
-//! read-only preview of both.
+//! §7): the planner with its circuit breakers, the `Confirm` queue, a
+//! read-only preview of both, and the sync's phase that applies them (#258).
 //!
-//! Inert on its own: the sync doesn't call into this module yet. Propagating
-//! a deletion (#258) plans with [`plan_deletions`], queues a `Confirm` plan
-//! with [`record_pending`], and applies only what the plan's decision or an
-//! approved entry at the same sha allows.
+//! The sync plans with [`plan_deletions`], queues a `Confirm` plan with
+//! [`record_pending`], and applies only what the plan's decision or an
+//! approved entry at the same sha allows, recording each applied deletion
+//! first ([`PendingStatus::Applied`]).
 
+mod apply;
 mod pending;
 mod plan;
 mod preview;
 
+pub(crate) use apply::run_deletions;
 pub(crate) use pending::purge_expired_applied;
 pub use pending::{
     APPLIED_RETENTION, AUDIT_DELETION_APPLIED, AUDIT_DELETION_APPROVED, AUDIT_DELETION_BLOCKED,

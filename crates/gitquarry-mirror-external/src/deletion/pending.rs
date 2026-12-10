@@ -392,6 +392,73 @@ async fn decide(
     )
 }
 
+/// Writes the record of `candidate` about to be deleted, before anything is
+/// deleted, so that a deletion that lands is never without the record that
+/// can undo it. Returns the record's name for [`discard_applied`].
+///
+/// `decided_by`/`decided_at` say who allowed the deletion and when: the
+/// mirror itself in `Auto` (at this moment), the approving user in `Confirm`.
+///
+/// # Errors
+///
+/// A bucket error, or a record of the same name already there; either way
+/// the caller must not delete the ref.
+pub(crate) async fn record_applied(
+    ctx: &AppContext,
+    uid: &Uid,
+    mirror_id: &str,
+    candidate: &DeletionCandidate,
+    decided_by: &str,
+    decided_at: Option<&str>,
+) -> Result<String> {
+    let secs = unix_now();
+    let created_at = gitquarry_core::storage::audit::format_unix_secs(secs);
+    let name = format!(
+        "{APPLIED_PREFIX}{}-{secs}",
+        entry_name(candidate.side, &candidate.ref_name)
+    );
+    let record = PendingDeletion {
+        ref_name: candidate.ref_name.clone(),
+        side: candidate.side,
+        expected_sha: candidate.expected_sha.clone(),
+        class: candidate.class,
+        decided_at: Some(decided_at.map_or_else(|| created_at.clone(), str::to_string)),
+        created_at,
+        status: PendingStatus::Applied,
+        decided_by: Some(decided_by.to_string()),
+    };
+    match pending_collection(uid, mirror_id)
+        .put(ctx.backend().as_ref(), &ctx.cipher, &name, &record, None)
+        .await?
+    {
+        Cas::Ok => Ok(name),
+        Cas::Conflict => bail!("a deletion record named '{name}' already exists"),
+    }
+}
+
+/// Removes the record [`record_applied`] wrote for a deletion that then
+/// didn't happen (a lost lease, a refusal), so no record claims a deletion
+/// that a restore would find undone.
+pub(crate) async fn discard_applied(ctx: &AppContext, uid: &Uid, mirror_id: &str, name: &str) -> Result<()> {
+    pending_collection(uid, mirror_id)
+        .delete(ctx.backend().as_ref(), &ctx.cipher, name)
+        .await
+}
+
+/// Removes the queue entry of a ref whose deletion was just applied: its
+/// approval is spent, and the applied record now holds the history.
+pub(crate) async fn remove_queued(
+    ctx: &AppContext,
+    uid: &Uid,
+    mirror_id: &str,
+    side: DeletionSide,
+    ref_name: &str,
+) -> Result<()> {
+    pending_collection(uid, mirror_id)
+        .delete(ctx.backend().as_ref(), &ctx.cipher, &entry_name(side, ref_name))
+        .await
+}
+
 /// Deletes every applied-deletion record of the mirror older than
 /// [`APPLIED_RETENTION`] and returns how many. A record with no readable
 /// `created_at` is kept: losing a restore point to a malformed date is the

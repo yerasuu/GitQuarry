@@ -241,7 +241,9 @@ pub enum RefStatusReason {
     Protected,
     /// A tag names a tree or a blob, which no ancestry check can order.
     NotACommit,
-    /// Deleted on one side and left alone on the other: deletions are `Off`.
+    /// Deleted on one side and left alone on the other: deletions are `Off`,
+    /// the direction can't write the side that still has it, or a user
+    /// cancelled its queued deletion.
     DeletedOneSide,
     /// Deleted on one side and changed since `last_synced` on the other.
     DeleteConflict,
@@ -308,10 +310,6 @@ pub struct ExternalMirror {
     /// Short tag names or globs (`v*`, `release/**`), same matcher as
     /// `branch_patterns`, restricting which tags this mirror syncs. Empty
     /// means every tag.
-    ///
-    /// TODO: the sync doesn't read `deletions` or `max_deletions_per_run`
-    /// yet; deletion propagation (#258) will, through the breaker and queue
-    /// of `crate::deletion` (#259).
     #[serde(default)]
     pub tag_patterns: BTreeSet<String>,
     #[serde(default)]

@@ -15,7 +15,7 @@ use futures::stream::{self, TryStreamExt};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +24,7 @@ use tracing::{debug, warn};
 /// How many CAS-conflict retries [`persist_pulled_ref_to_s3`] attempts
 /// before giving up — same bound `storage::merge_requests::next_mr_number`
 /// uses for its own CAS retry loop.
-const MANIFEST_CAS_MAX_RETRIES: u32 = 8;
+pub(crate) const MANIFEST_CAS_MAX_RETRIES: u32 = 8;
 
 /// How often [`run_periodic_sync`] sweeps every repo with at least one
 /// enabled mirror — same granularity as `mirror::gc::SWEEP_INTERVAL`; no
@@ -293,12 +293,25 @@ pub struct SyncReport {
     /// `(ref name, error)`, in sweep order. Already redacted: every git
     /// call that takes a credentialed URL redacts its own `Err`.
     pub errors: Vec<(String, String)>,
+    /// Refs deleted this run on the side that still had them (#258), each
+    /// with a record that can restore it (`deletion::PendingStatus::Applied`).
+    pub deletions_applied: Vec<String>,
+    /// Refs whose deletion waits for a user's approval (`Confirm`). Not a
+    /// failure: the mirror is doing what it was told.
+    pub deletions_pending: Vec<String>,
+    /// Why this run applied no deletion at all: a circuit breaker tripped
+    /// (the message names every deletion it held back), or the deletion
+    /// phase couldn't read what it needs. A failure, so the mirror's
+    /// `last_error` says it.
+    pub deletions_blocked: Option<String>,
 }
 
 impl SyncReport {
     /// One line naming what didn't sync, or `None` if everything the sweep
     /// planned actually landed. A diverged ref counts: the caller asked for
-    /// a sync and that ref didn't get one, whatever the reason.
+    /// a sync and that ref didn't get one, whatever the reason. So do
+    /// deletions a circuit breaker held back, after any ref that failed;
+    /// deletions waiting for approval don't.
     pub fn failure_summary(&self) -> Option<String> {
         if let Some((ref_name, error)) = self.errors.first() {
             let more = match self.errors.len() {
@@ -306,6 +319,9 @@ impl SyncReport {
                 n => format!(" (and {} more ref(s) failed)", n - 1),
             };
             return Some(format!("{ref_name}: {error}{more}"));
+        }
+        if let Some(blocked) = &self.deletions_blocked {
+            return Some(blocked.clone());
         }
         if self.diverged.is_empty() {
             return None;
@@ -344,7 +360,9 @@ enum RefAction {
     /// The ref exists on exactly one side *and* this mirror has a
     /// `last_synced` sha for it, so it once existed on both: somebody
     /// deleted it. Never re-created from the surviving side — that would
-    /// silently undo the deletion on the next tick, forever.
+    /// silently undo the deletion on the next tick, forever. Propagating it
+    /// is `deletion::run_deletions`, which runs before the ref loop; what
+    /// reaches this action is a deletion left alone this run.
     DeletedOneSide,
 }
 
@@ -627,10 +645,10 @@ async fn record_ref_status(
 /// log-and-continue discipline [`sync_repo_mirrors`] applies one level up
 /// for mirrors themselves.
 ///
-/// Moving a tag (`move_tags`) is the only step so far that `trigger` can
-/// forbid: under [`SyncTrigger::PreServe`] a moved tag is reported, never
-/// moved. The phases still to come (#258, #266, #296, #298) branch on it
-/// the same way.
+/// Moving a tag (`move_tags`) and propagating a deletion (`deletions`) are
+/// the steps that `trigger` can forbid: under [`SyncTrigger::PreServe`] a
+/// moved tag is reported, never moved, and a deletion is left alone. The
+/// phases still to come (#266, #296, #298) branch on it the same way.
 pub async fn sync_mirror_once(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -707,7 +725,55 @@ pub async fn sync_mirror_once(
         .cloned()
         .collect();
 
+    // Deletions first, so the loop below sees which refs they settled. `Off`
+    // skips the phase altogether: no extra read, no reason, exactly the
+    // behaviour from before deletions could be propagated.
+    let mut deletion_reasons = BTreeMap::new();
+    let mut settled = BTreeSet::new();
+    if trigger.may_change_history_or_delete() && mirror.deletions != access::RefDeletionMode::Off {
+        match crate::deletion::run_deletions(
+            ctx,
+            resolved,
+            mirror,
+            bare_repo,
+            &local_refs,
+            &remote_refs,
+            gate.as_ref(),
+        )
+        .await
+        {
+            Ok(run) => {
+                for (ref_name, error) in run.failed {
+                    record_ref_status(
+                        ctx,
+                        resolved,
+                        mirror,
+                        &ref_name,
+                        RefSyncStatus::Error(error.clone()),
+                        None,
+                    )
+                    .await;
+                    settled.insert(ref_name.clone());
+                    report.errors.push((ref_name, error));
+                }
+                settled.extend(run.applied.iter().cloned());
+                report.deletions_applied = run.applied;
+                report.deletions_pending = run.pending;
+                report.deletions_blocked = run.blocked;
+                deletion_reasons = run.reasons;
+            }
+            Err(e) => {
+                let error = redacted(&e, mirror);
+                warn!(repo = %resolved.uid, mirror = %mirror.id, %error, "deletion phase failed, nothing deleted");
+                report.deletions_blocked = Some(format!("deletions not applied this run: {error}"));
+            }
+        }
+    }
+
     for ref_name in ref_names {
+        if settled.contains(&ref_name) {
+            continue;
+        }
         let local_sha = local_refs.get(&ref_name).map(String::as_str);
         let remote_sha = remote_refs.get(&ref_name).map(String::as_str);
         let last_synced = mirror.last_synced.get(&ref_name).map(String::as_str);
@@ -834,16 +900,23 @@ pub async fn sync_mirror_once(
             // its own stored variant would mean migrating an enum for no
             // behavioural difference — the *report* is where they part
             // ways, since only one of them is a failure.
-            // Where #258 (propagate the deletion) and #296/#298 (force one
-            // side) will act, and only when `trigger` allows it: under
-            // `SyncTrigger::PreServe` both stay exactly this.
+            // Where #296/#298 (force one side) will act, and only when
+            // `trigger` allows it: under `SyncTrigger::PreServe` it stays
+            // exactly this.
             Some(RefAction::Diverged(reason)) => {
                 record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, reason).await;
                 report.diverged.push(ref_name.clone());
                 continue;
             }
             Some(RefAction::DeletedOneSide) => {
-                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, None).await;
+                // A pre-serve run doesn't plan deletions, so it keeps the
+                // reason the last run that did plan them wrote.
+                let reason = match (mirror.deletions, trigger.may_change_history_or_delete()) {
+                    (access::RefDeletionMode::Off, _) => None,
+                    (_, true) => deletion_reasons.get(&ref_name).copied(),
+                    (_, false) => mirror.ref_status_reasons.get(&ref_name).copied(),
+                };
+                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, reason).await;
                 report.deleted.push(ref_name.clone());
                 continue;
             }
