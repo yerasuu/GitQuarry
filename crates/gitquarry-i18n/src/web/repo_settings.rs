@@ -265,6 +265,66 @@ msg!(mirror_branch_patterns_placeholder() {
     Locale::Es => "release/*, main (vacio = todas las ramas)",
     Locale::En => "release/*, main (empty = every branch)",
 });
+msg!(mirror_field_label_tag_patterns() {
+    Locale::Es => "patrones de tag",
+    Locale::En => "tag patterns",
+});
+msg!(mirror_tag_patterns_placeholder() {
+    Locale::Es => "v*, release/** (vacío = todos los tags)",
+    Locale::En => "v*, release/** (empty = every tag)",
+});
+msg!(mirror_field_label_move_tags() {
+    Locale::Es => "mover tags que se movieron en un lado (nunca los protegidos)",
+    Locale::En => "move tags that moved on one side (never protected ones)",
+});
+msg!(mirror_field_label_deletions() { Locale::Es => "borrados", Locale::En => "deletions" });
+msg!(deletions_off_option() { Locale::Es => "desactivados", Locale::En => "off" });
+msg!(deletions_confirm_option() { Locale::Es => "con confirmación", Locale::En => "confirm each" });
+msg!(deletions_auto_option() { Locale::Es => "automáticos", Locale::En => "automatic" });
+msg!(mirror_deletions_hint() {
+    Locale::Es => "Desactivados por defecto: un ref borrado en un lado se deja en el otro. «Con confirmación» pone cada borrado en una cola para aprobarlo; «automáticos» lo aplica en la siguiente sincronización. Los borrados se muestran antes de aplicarse, tienen un tope por ejecución y nunca tocan refs protegidos ni la rama por defecto.",
+    Locale::En => "Off by default: a ref deleted on one side is left on the other. \"Confirm each\" queues every deletion for approval; \"automatic\" applies it on the next sync. Deletions are previewed before they apply, capped per run and never touch protected refs or the default branch.",
+});
+msg!(mirror_field_label_max_deletions() {
+    Locale::Es => "borrados máximos por ejecución",
+    Locale::En => "max deletions per run",
+});
+msg!(mirror_max_deletions_placeholder() {
+    Locale::Es => "vacío = 5 o el 10 % de los refs sincronizados, el menor",
+    Locale::En => "empty = 5 or 10% of synced refs, whichever is smaller",
+});
+msg!(mirror_invalid_max_deletions() {
+    Locale::Es => "los borrados máximos por ejecución deben ser un número entre 1 y 1000.",
+    Locale::En => "max deletions per run must be a number between 1 and 1000.",
+});
+msg!(mirror_on_diverge_heading() {
+    Locale::Es => "si los dos lados divergen",
+    Locale::En => "when both sides diverge",
+});
+msg!(on_diverge_class_branches() { Locale::Es => "ramas", Locale::En => "branches" });
+msg!(on_diverge_class_tags() { Locale::Es => "tags", Locale::En => "tags" });
+msg!(on_diverge_class_releases() { Locale::Es => "releases", Locale::En => "releases" });
+msg!(on_diverge_class_assets() { Locale::Es => "adjuntos de releases", Locale::En => "release assets" });
+msg!(on_diverge_manual_option() { Locale::Es => "manual", Locale::En => "manual" });
+msg!(on_diverge_local_wins_option() { Locale::Es => "gana el local", Locale::En => "local wins" });
+msg!(on_diverge_remote_wins_option() { Locale::Es => "gana el remoto", Locale::En => "remote wins" });
+msg!(on_diverge_newest_wins_option() { Locale::Es => "gana el más reciente", Locale::En => "newest wins" });
+msg!(mirror_on_diverge_hint() {
+    Locale::Es => "Manual por defecto: no se toca ningún lado, se marca como divergido y lo resuelves tú con el diff. Los demás niveles sobrescriben automáticamente el lado que pierde, dejando un registro recuperable, cuentan para el mismo tope por ejecución que los borrados y nunca tocan refs protegidos ni la rama por defecto. «Gana el local» necesita push, «gana el remoto» necesita pull y «gana el más reciente», las dos direcciones. Releases y adjuntos aún no se sincronizan.",
+    Locale::En => "Manual by default: neither side is touched, the object is marked diverged and you resolve it with the diff. The other levels overwrite the losing side automatically, keeping a recoverable record, count against the same per-run cap as deletions and never touch protected refs or the default branch. \"Local wins\" needs push, \"remote wins\" needs pull and \"newest wins\" both directions. Releases and assets don't sync yet.",
+});
+msg!(mirror_field_label_sync_priority() {
+    Locale::Es => "prioridad (0-100)",
+    Locale::En => "priority (0-100)",
+});
+msg!(mirror_sync_priority_hint() {
+    Locale::Es => "Solo ordena los espejos de este repo en cada barrido (primero el más alto) y desempata cuando dos espejos discrepan; nunca sobrescribe nada por sí sola. Vacío = 50.",
+    Locale::En => "Only orders this repo's mirrors within a sweep (highest first) and breaks ties when two mirrors disagree; it never overwrites anything by itself. Empty = 50.",
+});
+msg!(mirror_invalid_sync_priority() {
+    Locale::Es => "la prioridad debe ser un número entre 0 y 100.",
+    Locale::En => "priority must be a number between 0 and 100.",
+});
 msg!(linked_mrs_heading() { Locale::Es => "merge requests vinculados", Locale::En => "linked merge requests" });
 msg!(no_linked_mrs_hint() { Locale::Es => "(sin merge requests vinculados todavia)", Locale::En => "(no linked merge requests yet)" });
 msg!(mr_link_table_header_local() { Locale::Es => "local", Locale::En => "local" });

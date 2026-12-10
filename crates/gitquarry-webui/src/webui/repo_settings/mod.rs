@@ -568,6 +568,33 @@ pub(crate) struct RepoConfForm {
     /// `ExternalMirror::branch_patterns`.
     #[serde(default)]
     branch_patterns: String,
+    /// The fields below up to `on_diverge_assets` are only read by
+    /// `add_mirror`/`edit_mirror`; see the `ExternalMirror` field of the same
+    /// name. Comma-separated, like `branch_patterns`.
+    #[serde(default)]
+    tag_patterns: String,
+    /// `off`/`confirm`/`auto`; anything else, or absent, is `off`.
+    #[serde(default)]
+    deletions: String,
+    /// Checkbox, present ("1") only if checked.
+    #[serde(default)]
+    move_tags: String,
+    /// Empty means the default cap.
+    #[serde(default)]
+    max_deletions_per_run: String,
+    /// Empty means the default priority.
+    #[serde(default)]
+    sync_priority: String,
+    /// `manual`/`local_wins`/`remote_wins`/`newest_wins`; anything else, or
+    /// absent, is `manual`.
+    #[serde(default)]
+    on_diverge_branches: String,
+    #[serde(default)]
+    on_diverge_tags: String,
+    #[serde(default)]
+    on_diverge_releases: String,
+    #[serde(default)]
+    on_diverge_assets: String,
     /// Only read by `edit_publish_mirror`/`delete_publish_mirror`/
     /// `preview_publish_mirror`/`publish_mirror_now`.
     #[serde(default)]

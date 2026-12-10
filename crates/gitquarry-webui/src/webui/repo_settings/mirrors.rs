@@ -13,7 +13,8 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_mirror_external::access::{
-    self, ExternalMirror, ExternalMirrorProvider, ExternalPrLink, RefSyncStatus, SyncDirection,
+    self, ConflictPolicy, ExternalMirror, ExternalMirrorProvider, ExternalPrLink, OnDiverge, RefDeletionMode,
+    RefSyncStatus, SyncDirection, SyncPriority,
 };
 use gitquarry_mirror_external::domain;
 use maud::{Markup, PreEscaped, html};
@@ -67,6 +68,58 @@ fn parse_direction(s: &str) -> SyncDirection {
     }
 }
 
+fn parse_deletions(s: &str) -> RefDeletionMode {
+    match s {
+        "confirm" => RefDeletionMode::Confirm,
+        "auto" => RefDeletionMode::Auto,
+        _ => RefDeletionMode::Off,
+    }
+}
+
+fn parse_on_diverge(s: &str) -> OnDiverge {
+    match s {
+        "local_wins" => OnDiverge::LocalWins,
+        "remote_wins" => OnDiverge::RemoteWins,
+        "newest_wins" => OnDiverge::NewestWins,
+        _ => OnDiverge::Manual,
+    }
+}
+
+/// Reads the tag, deletion, conflict and priority fields of the add and edit
+/// forms into `mirror`. A value the select doesn't offer falls back to the
+/// setting that overwrites and deletes nothing; a number that doesn't parse
+/// is refused rather than read as the default, so a typo never widens the
+/// cap. Range checks are `access::validate_external_mirror`'s.
+///
+/// # Errors
+///
+/// The flash text for a number field that isn't one.
+fn apply_sync_settings(
+    mirror: &mut ExternalMirror,
+    form: &RepoConfForm,
+    locale: gitquarry_i18n::Locale,
+) -> Result<(), String> {
+    use gitquarry_i18n::web::repo_settings as t;
+    mirror.tag_patterns = gitquarry_core::domain::repo::parse_csv_field(&form.tag_patterns);
+    mirror.deletions = parse_deletions(&form.deletions);
+    mirror.move_tags = form.move_tags == "1";
+    mirror.max_deletions_per_run = match form.max_deletions_per_run.trim() {
+        "" => None,
+        cap => Some(cap.parse().map_err(|_| t::mirror_invalid_max_deletions(locale))?),
+    };
+    mirror.sync_priority = match form.sync_priority.trim() {
+        "" => SyncPriority::default(),
+        priority => SyncPriority(priority.parse().map_err(|_| t::mirror_invalid_sync_priority(locale))?),
+    };
+    mirror.on_diverge = ConflictPolicy {
+        branches: parse_on_diverge(&form.on_diverge_branches),
+        tags: parse_on_diverge(&form.on_diverge_tags),
+        releases: parse_on_diverge(&form.on_diverge_releases),
+        assets: parse_on_diverge(&form.on_diverge_assets),
+    };
+    Ok(())
+}
+
 fn direction_label(d: SyncDirection, locale: gitquarry_i18n::Locale) -> String {
     use gitquarry_i18n::web::repo_settings as t;
     match d {
@@ -92,7 +145,7 @@ pub(super) async fn save_mirror(
     use gitquarry_i18n::web::repo_settings as t;
     match form.action.as_str() {
         "add_mirror" => {
-            let mirror = ExternalMirror {
+            let mut mirror = ExternalMirror {
                 remote_url: form.remote_url.trim().to_string(),
                 token: form.token.trim().to_string(),
                 provider: parse_provider(&form.provider),
@@ -103,6 +156,9 @@ pub(super) async fn save_mirror(
                 branch_patterns: gitquarry_core::domain::repo::parse_csv_field(&form.branch_patterns),
                 ..Default::default()
             };
+            if let Err(message) = apply_sync_settings(&mut mirror, form, locale) {
+                return Ok(FlashOutcome::Invalid(message));
+            }
             let created = match domain::create(ctx, &resolved.uid, mirror).await {
                 Ok(created) => created,
                 Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
@@ -142,6 +198,9 @@ pub(super) async fn save_mirror(
             mirror.sync_merge_requests = form.sync_merge_requests == "1";
             mirror.label = form.label.trim().to_string();
             mirror.branch_patterns = gitquarry_core::domain::repo::parse_csv_field(&form.branch_patterns);
+            if let Err(message) = apply_sync_settings(&mut mirror, form, locale) {
+                return Ok(FlashOutcome::Invalid(message));
+            }
             let cas = match domain::update(ctx, &resolved.uid, &mirror, &form.mirror_etag).await {
                 Ok(cas) => cas,
                 Err(e) if e.downcast_ref::<domain::HostChangedTokenRequired>().is_some() => {
@@ -265,43 +324,37 @@ fn render_mirror_form(
 ) -> Markup {
     use gitquarry_i18n::web::repo_settings as t;
     let action_url = repo_link(repo_name, "settings", "").to_string();
-    let (
-        action,
-        mirror_id,
-        etag,
-        remote_url,
-        provider,
-        direction,
-        label,
-        enabled,
-        sync_merge_requests,
-        branch_patterns,
-    ) = match existing {
-        Some((m, etag)) => (
-            "edit_mirror",
-            m.id.as_str(),
-            etag,
-            m.remote_url.as_str(),
-            m.provider,
-            m.direction,
-            m.label.as_str(),
-            m.enabled,
-            m.sync_merge_requests,
-            m.branch_patterns.iter().cloned().collect::<Vec<_>>().join(", "),
-        ),
-        None => (
-            "add_mirror",
-            "",
-            "",
-            "",
-            ExternalMirrorProvider::GitHub,
-            SyncDirection::Bidirectional,
-            "",
-            true,
-            false,
-            String::new(),
-        ),
+    let blank = ExternalMirror {
+        enabled: true,
+        ..Default::default()
     };
+    let (action, etag, m) = match existing {
+        Some((m, etag)) => ("edit_mirror", etag, m),
+        None => ("add_mirror", "", &blank),
+    };
+    let mirror_id = m.id.as_str();
+    let (remote_url, provider, direction, label) = (m.remote_url.as_str(), m.provider, m.direction, m.label.as_str());
+    let csv = |patterns: &std::collections::BTreeSet<String>| {
+        patterns.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
+    };
+    let on_diverge_classes = [
+        (
+            "on_diverge_branches",
+            t::on_diverge_class_branches(locale),
+            m.on_diverge.branches,
+        ),
+        ("on_diverge_tags", t::on_diverge_class_tags(locale), m.on_diverge.tags),
+        (
+            "on_diverge_releases",
+            t::on_diverge_class_releases(locale),
+            m.on_diverge.releases,
+        ),
+        (
+            "on_diverge_assets",
+            t::on_diverge_class_assets(locale),
+            m.on_diverge.assets,
+        ),
+    ];
     html! {
         form method="post" action=(&action_url) {
             (PreEscaped(csrf))
@@ -338,18 +391,62 @@ fn render_mirror_form(
                 option value="pull_only" selected[direction == SyncDirection::PullOnly] { (t::direction_pull_only_option(locale)) }
             }
             label {
-                input type="checkbox" name="mirror_enabled" value="1" checked[enabled];
+                input type="checkbox" name="mirror_enabled" value="1" checked[m.enabled];
                 " " (t::mirror_field_label_enabled(locale))
             }
             label {
-                input type="checkbox" name="sync_merge_requests" value="1" checked[sync_merge_requests];
+                input type="checkbox" name="sync_merge_requests" value="1" checked[m.sync_merge_requests];
                 " " (t::mirror_field_label_sync_merge_requests(locale))
             }
             label {
                 (t::mirror_field_label_branch_patterns(locale)) " "
-                input name="branch_patterns" value=(branch_patterns) size="40"
+                input name="branch_patterns" value=(csv(&m.branch_patterns)) size="40"
                     placeholder=(t::mirror_branch_patterns_placeholder(locale));
             }
+            label {
+                (t::mirror_field_label_tag_patterns(locale)) " "
+                input name="tag_patterns" value=(csv(&m.tag_patterns)) size="40"
+                    placeholder=(t::mirror_tag_patterns_placeholder(locale));
+            }
+            label {
+                input type="checkbox" name="move_tags" value="1" checked[m.move_tags];
+                " " (t::mirror_field_label_move_tags(locale))
+            }
+            label {
+                (t::mirror_field_label_deletions(locale)) " "
+                select name="deletions" {
+                    option value="off" selected[m.deletions == RefDeletionMode::Off] { (t::deletions_off_option(locale)) }
+                    option value="confirm" selected[m.deletions == RefDeletionMode::Confirm] { (t::deletions_confirm_option(locale)) }
+                    option value="auto" selected[m.deletions == RefDeletionMode::Auto] { (t::deletions_auto_option(locale)) }
+                }
+            }
+            label {
+                (t::mirror_field_label_max_deletions(locale)) " "
+                input type="number" name="max_deletions_per_run" min="1" max=(access::MAX_DELETIONS_PER_RUN)
+                    value=[m.max_deletions_per_run] placeholder=(t::mirror_max_deletions_placeholder(locale));
+            }
+            p class="hint" { (t::mirror_deletions_hint(locale)) }
+            fieldset {
+                legend { (t::mirror_on_diverge_heading(locale)) }
+                @for (name, class_label, level) in &on_diverge_classes {
+                    label {
+                        (class_label) " "
+                        select name=(name) {
+                            option value="manual" selected[*level == OnDiverge::Manual] { (t::on_diverge_manual_option(locale)) }
+                            option value="local_wins" selected[*level == OnDiverge::LocalWins] { (t::on_diverge_local_wins_option(locale)) }
+                            option value="remote_wins" selected[*level == OnDiverge::RemoteWins] { (t::on_diverge_remote_wins_option(locale)) }
+                            option value="newest_wins" selected[*level == OnDiverge::NewestWins] { (t::on_diverge_newest_wins_option(locale)) }
+                        }
+                    }
+                    " "
+                }
+                p class="hint" { (t::mirror_on_diverge_hint(locale)) }
+            }
+            label {
+                (t::mirror_field_label_sync_priority(locale)) " "
+                input type="number" name="sync_priority" min="0" max=(SyncPriority::MAX) value=(m.sync_priority.0);
+            }
+            p class="hint" { (t::mirror_sync_priority_hint(locale)) }
             button type="submit" {
                 (if mirror_id.is_empty() { t::add_mirror_button(locale) } else { t::save_mirror_button(locale) })
             }
