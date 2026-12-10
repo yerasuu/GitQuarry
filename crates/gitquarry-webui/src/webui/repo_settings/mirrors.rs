@@ -419,6 +419,11 @@ pub fn render_mirrors_section(
                             // what this mirror looks like now.
                             @if let Some(error) = &mirror.last_error {
                                 span class="badge danger" title=(error) { (t::mirror_last_error(locale)) }
+                                // Spelled out too, not only in the tooltip: a
+                                // failure the sync can't get past on its own (a
+                                // sha256 repo against a sha1-only forge) needs
+                                // the operator to read what to fix.
+                                " " span class="muted" { (error) }
                                 " "
                             }
                             @if mirror.ref_status.is_empty() && mirror.last_error.is_none() {

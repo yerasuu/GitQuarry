@@ -334,6 +334,28 @@ async fn a_whole_mirror_failure_shows_with_its_message_in_the_tooltip() {
 }
 
 #[tokio::test]
+async fn a_whole_mirror_failure_is_spelled_out_beside_its_badge() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, sample_mirror()).await;
+    let uid = gq.resolved().await.uid;
+    let error = "this repo uses sha256 object format and GitHub only accepts sha1";
+    access::set_mirror_error(
+        gq.ctx.backend().as_ref(),
+        &gq.ctx.cipher,
+        &uid,
+        &mirror.id,
+        Some(error.to_string()),
+    )
+    .await
+    .unwrap();
+    let html = mirrors_page(&gq).await;
+    assert!(
+        html.contains(&format!(r#"<span class="muted">{error}</span>"#)),
+        "{html}"
+    );
+}
+
+#[tokio::test]
 async fn linked_prs_show_only_for_a_mirror_with_mr_sync_on() {
     let gq = Instance::new().await;
     let synced = seed(
