@@ -40,6 +40,41 @@ async fn set_get_list_and_delete_round_trip() {
     assert!(gone.is_none());
 }
 
+/// What lives under a mirror's own prefix (its MR links, its deletion
+/// records, and what s3db keeps of a deleted record) is never listed as a
+/// mirror.
+#[tokio::test]
+async fn listing_skips_what_is_stored_under_each_mirror() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    let uid = Uid::from("team/proj".to_string());
+    set_external_mirror(backend, &cipher, &uid, &sample_mirror("m1"), None)
+        .await
+        .unwrap();
+    let link = ExternalPrLink {
+        local_number: 1,
+        external_number: 42,
+        ..Default::default()
+    };
+    put_mr_link(backend, &cipher, &uid, "m1", &link, None).await.unwrap();
+    let records = s3db::Collection::new_owned(format!(
+        "{}/{uid}/mirrors/m1/pending-deletions",
+        gitquarry_core::storage::REPOS_PREFIX
+    ));
+    let record = gitquarry_mirror_external::deletion::PendingDeletion::default();
+    for name in ["kept", "deleted"] {
+        records.put(backend, &cipher, name, &record, None).await.unwrap();
+    }
+    records.delete(backend, &cipher, "deleted").await.unwrap();
+
+    let all = list_external_mirrors(backend, &cipher, &uid).await.unwrap();
+
+    let ids: Vec<_> = all.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["m1"]);
+}
+
 #[tokio::test]
 async fn set_external_mirror_rejects_an_invalid_url() {
     let dir = tempfile::tempdir().unwrap();

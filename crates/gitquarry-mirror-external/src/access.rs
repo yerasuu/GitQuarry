@@ -543,8 +543,13 @@ pub async fn list_external_mirrors_with_etags(
     let collection = mirrors_collection(uid);
     let ids = collection.list_names(backend).await?;
     let mut mirrors = Vec::with_capacity(ids.len());
-    for id in ids {
-        if let (Some(mirror), Some(etag)) = collection.get::<ExternalMirror>(backend, cipher, &id).await? {
+    // `list_names` walks the whole prefix, so it also names what lives under
+    // each mirror (`<id>/mr-links/…`, `<id>/pending-deletions/…`): read as a
+    // mirror, such an entry is a blank one, and the bookkeeping s3db keeps
+    // for a deleted entry there (`<id>/pending-deletions/.deleted/…`) isn't
+    // even a valid name, which failed the whole listing.
+    for id in ids.iter().filter(|id| !id.contains('/')) {
+        if let (Some(mirror), Some(etag)) = collection.get::<ExternalMirror>(backend, cipher, id).await? {
             mirrors.push((mirror, etag));
         }
     }
