@@ -85,6 +85,7 @@ fn configured_mirror(id: &str) -> ExternalMirror {
         deletions: RefDeletionMode::Confirm,
         move_tags: true,
         max_deletions_per_run: Some(3),
+        applied_retention_days: Some(7),
         on_diverge: ConflictPolicy {
             branches: OnDiverge::LocalWins,
             tags: OnDiverge::RemoteWins,
@@ -96,6 +97,10 @@ fn configured_mirror(id: &str) -> ExternalMirror {
         ref_status_reasons: BTreeMap::from([("refs/tags/v1".to_string(), RefStatusReason::TagMoved)]),
         ..sample_mirror(id)
     }
+}
+
+fn thirty_days() -> std::time::Duration {
+    std::time::Duration::from_secs(30 * 24 * 60 * 60)
 }
 
 async fn read(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, id: &str) -> ExternalMirror {
@@ -116,6 +121,8 @@ fn every_new_field_defaults_to_off_or_empty() {
     assert_eq!(mirror.deletions, RefDeletionMode::Off);
     assert!(!mirror.move_tags);
     assert_eq!(mirror.max_deletions_per_run, None);
+    assert_eq!(mirror.applied_retention_days, None);
+    assert_eq!(mirror.applied_retention(), thirty_days());
     assert_eq!(mirror.on_diverge, ConflictPolicy::default());
     assert_eq!(mirror.sync_priority, SyncPriority(50));
     assert!(mirror.ref_status_reasons.is_empty());
@@ -154,6 +161,11 @@ async fn the_new_fields_round_trip_through_storage() {
     assert_eq!(stored.deletions, RefDeletionMode::Confirm);
     assert!(stored.move_tags);
     assert_eq!(stored.max_deletions_per_run, Some(3));
+    assert_eq!(stored.applied_retention_days, Some(7));
+    assert_eq!(
+        stored.applied_retention(),
+        std::time::Duration::from_secs(7 * 24 * 60 * 60)
+    );
     assert_eq!(stored.on_diverge, mirror.on_diverge);
     assert_eq!(stored.sync_priority, SyncPriority(90));
     assert_eq!(stored.ref_status_reasons, mirror.ref_status_reasons);
@@ -181,6 +193,8 @@ async fn a_mirror_saved_by_0_7_0_reads_with_every_new_field_off() {
     assert_eq!(mirror.deletions, RefDeletionMode::Off);
     assert!(!mirror.move_tags);
     assert_eq!(mirror.max_deletions_per_run, None);
+    assert_eq!(mirror.applied_retention_days, None);
+    assert_eq!(mirror.applied_retention(), thirty_days());
     assert_eq!(mirror.on_diverge, ConflictPolicy::default());
     assert_eq!(mirror.sync_priority, SyncPriority(50));
     assert!(mirror.ref_status_reasons.is_empty());
@@ -211,6 +225,8 @@ async fn a_0_7_0_rewrite_drops_the_new_fields_back_to_off() {
     assert_eq!(mirror.deletions, RefDeletionMode::Off);
     assert!(!mirror.move_tags);
     assert_eq!(mirror.max_deletions_per_run, None);
+    assert_eq!(mirror.applied_retention_days, None);
+    assert_eq!(mirror.applied_retention(), thirty_days());
     assert_eq!(mirror.on_diverge, ConflictPolicy::default());
     assert_eq!(mirror.sync_priority, SyncPriority(50));
     assert!(mirror.ref_status_reasons.is_empty());
@@ -361,6 +377,19 @@ fn the_deletion_cap_must_be_between_one_and_a_thousand() {
     validate_external_mirror(&with_cap(MAX_DELETIONS_PER_RUN)).unwrap();
     assert!(invalid(&with_cap(0)).contains("set deletions to off"));
     assert!(invalid(&with_cap(MAX_DELETIONS_PER_RUN + 1)).contains("between 1 and"));
+}
+
+#[test]
+fn deletion_records_are_kept_between_one_day_and_a_year() {
+    let keeping = |days| ExternalMirror {
+        applied_retention_days: Some(days),
+        ..sample_mirror("m1")
+    };
+    validate_external_mirror(&keeping(1)).unwrap();
+    validate_external_mirror(&keeping(MAX_APPLIED_RETENTION_DAYS)).unwrap();
+    for bad in [0, MAX_APPLIED_RETENTION_DAYS + 1] {
+        assert!(invalid(&keeping(bad)).contains("between 1 and 365 days"), "{bad}");
+    }
 }
 
 #[test]

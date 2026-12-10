@@ -15,9 +15,9 @@ mod preview;
 pub(crate) use apply::run_deletions;
 pub(crate) use pending::purge_expired_applied;
 pub use pending::{
-    APPLIED_RETENTION, AUDIT_DELETION_APPLIED, AUDIT_DELETION_APPROVED, AUDIT_DELETION_BLOCKED,
-    AUDIT_DELETION_CANCELLED, AUDIT_DELETION_PENDING, DecisionRefused, PendingDeletion, PendingRef, PendingStatus,
-    QueueUpdate, approve, cancel, list_pending, record_pending,
+    AUDIT_DELETION_APPLIED, AUDIT_DELETION_APPROVED, AUDIT_DELETION_BLOCKED, AUDIT_DELETION_CANCELLED,
+    AUDIT_DELETION_PENDING, DecisionRefused, PendingDeletion, PendingRef, PendingStatus, QueueUpdate, approve, cancel,
+    list_pending, record_pending,
 };
 pub(crate) use plan::in_scope;
 pub use plan::{

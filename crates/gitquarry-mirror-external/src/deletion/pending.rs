@@ -8,6 +8,7 @@
 //! and the mirror's id at runtime.
 
 use super::plan::{DeletionCandidate, DeletionClass, DeletionDecision, DeletionPlan, DeletionSide};
+use crate::access::ExternalMirror;
 use anyhow::{Result, bail};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::uid::Uid;
@@ -45,9 +46,9 @@ pub enum PendingStatus {
     /// it again; a new sha queues it afresh.
     Cancelled,
     /// The record of a deletion a run applied, written before the ref was
-    /// deleted and kept for [`APPLIED_RETENTION`] so the ref can be recreated
-    /// at `expected_sha` (#286 adds the restore command and button, and the
-    /// setting for the retention). Each one is its own entry, apart from the
+    /// deleted and kept for the mirror's
+    /// [`ExternalMirror::applied_retention`] so the ref can be recreated at
+    /// `expected_sha`. Each one is its own entry, apart from the
     /// queue's one entry per side and ref, so a ref deleted twice keeps both
     /// records and [`record_pending`] never touches it. In such an entry
     /// `created_at` is when the deletion was applied, `decided_by` is
@@ -55,16 +56,6 @@ pub enum PendingStatus {
     /// `decided_at` when that was decided.
     Applied,
 }
-
-/// How long the record of an applied deletion is kept. A run of the mirror
-/// purges the older ones (`deletion::purge_expired_applied`).
-///
-/// Only the record expires on its own. The objects the ref pointed at stay in
-/// the repo's packs in the bucket, which no sync ever rewrites; the one thing
-/// that drops them is an operator's `gitquarry repack --apply`, whose
-/// `git repack -a -d` leaves out whatever no ref reaches (see
-/// `docs/external-mirror-concept.md` §8.1).
-pub const APPLIED_RETENTION: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
 
 /// One queued deletion.
 ///
@@ -459,15 +450,18 @@ pub(crate) async fn remove_queued(
         .await
 }
 
-/// Deletes every applied-deletion record of the mirror older than
-/// [`APPLIED_RETENTION`] and returns how many. A record with no readable
-/// `created_at` is kept: losing a restore point to a malformed date is the
-/// worse mistake.
-pub(crate) async fn purge_expired_applied(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<usize> {
+/// Deletes every applied-deletion record of `mirror` older than its
+/// [`ExternalMirror::applied_retention`] and returns how many.
+///
+/// Only the record expires on its own. The objects the ref pointed at stay
+/// in the repo's packs in the bucket, which no sync ever rewrites; the one
+/// thing that drops them is an operator's `gitquarry repack --apply`, which
+/// keeps them only while the record is here (see
+/// `docs/external-mirror-concept.md` §8.1).
+pub(crate) async fn purge_expired_applied(ctx: &AppContext, uid: &Uid, mirror: &ExternalMirror) -> Result<usize> {
     let backend = ctx.backend();
-    let collection = pending_collection(uid, mirror_id);
-    let cutoff =
-        gitquarry_core::storage::audit::format_unix_secs(unix_now().saturating_sub(APPLIED_RETENTION.as_secs()));
+    let collection = pending_collection(uid, &mirror.id);
+    let cutoff = retention_cutoff(mirror);
     let mut purged = 0;
     for name in collection.list_names(backend.as_ref()).await? {
         if !name.starts_with(APPLIED_PREFIX) {
@@ -479,15 +473,24 @@ pub(crate) async fn purge_expired_applied(ctx: &AppContext, uid: &Uid, mirror_id
         else {
             continue;
         };
-        // Same fixed-width `YYYY-MM-DDTHH:MM:SSZ` on both sides, so the
-        // string order is the time order.
-        if record.status == PendingStatus::Applied
-            && record.created_at.len() == cutoff.len()
-            && record.created_at < cutoff
-        {
+        if record.status == PendingStatus::Applied && expired(&record, &cutoff) {
             collection.delete(backend.as_ref(), &ctx.cipher, &name).await?;
             purged += 1;
         }
     }
     Ok(purged)
+}
+
+/// The `created_at` before which a record of `mirror` has expired.
+fn retention_cutoff(mirror: &ExternalMirror) -> String {
+    gitquarry_core::storage::audit::format_unix_secs(unix_now().saturating_sub(mirror.applied_retention().as_secs()))
+}
+
+/// Whether `record` was created before `cutoff`. A record with no readable
+/// `created_at` never expires: losing a restore point to a malformed date
+/// is the worse mistake.
+fn expired(record: &PendingDeletion, cutoff: &str) -> bool {
+    // Same fixed-width `YYYY-MM-DDTHH:MM:SSZ` on both sides, so the string
+    // order is the time order.
+    record.created_at.len() == cutoff.len() && record.created_at.as_str() < cutoff
 }

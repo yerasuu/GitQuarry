@@ -273,15 +273,15 @@ pub enum RefStatusReason {
 /// - A newer binary reading a mirror saved by an older one gets each missing
 ///   field's default: `tag_patterns` empty (every tag), `deletions` `Off`,
 ///   `move_tags` off, `max_deletions_per_run` `None`, every `on_diverge`
-///   class `Manual`, `sync_priority` 50, no reasons — exactly what the
-///   older binary did.
+///   class `Manual`, `sync_priority` 50, no reasons, and the default 30
+///   days of `applied_retention_days` — exactly what the older binary did.
 /// - An older binary reading a mirror saved by a newer one ignores the
 ///   fields it doesn't know, and drops them the next time it rewrites the
 ///   mirror, which every sync tick does (`update_mirror`). After a
 ///   downgrade every mirror therefore falls back to syncing all tags with
 ///   deletions, tag moves and automatic conflict resolution off, the side
-///   that overwrites nothing; the settings have to be set again after
-///   upgrading back.
+///   that overwrites nothing, and deletion records kept for the default 30
+///   days; the settings have to be set again after upgrading back.
 /// - A value a later binary adds to [`RefDeletionMode`], [`OnDiverge`] or
 ///   [`RefStatusReason`] reads as `Off`, `Manual` or `Unknown`, never as a
 ///   failure to read the mirror.
@@ -325,6 +325,11 @@ pub struct ExternalMirror {
     /// for `None`.
     #[serde(default)]
     pub max_deletions_per_run: Option<u32>,
+    /// Days the record of a deletion this mirror applied is kept, so the
+    /// ref can be restored, and with it the objects `gitquarry repack`
+    /// keeps for that restore; see [`Self::applied_retention`] for `None`.
+    #[serde(default)]
+    pub applied_retention_days: Option<u32>,
     #[serde(default)]
     pub on_diverge: ConflictPolicy,
     #[serde(default)]
@@ -400,7 +405,24 @@ impl ExternalMirror {
         let tenth = u32::try_from(self.last_synced.len().div_ceil(10)).unwrap_or(u32::MAX);
         tenth.min(DEFAULT_MAX_DELETIONS_PER_RUN)
     }
+
+    /// How long a record of a deletion this mirror applied is kept:
+    /// `applied_retention_days`, or [`DEFAULT_APPLIED_RETENTION_DAYS`]. A
+    /// run of the mirror purges the older records, and `gitquarry repack`
+    /// keeps the objects of the younger ones.
+    pub fn applied_retention(&self) -> std::time::Duration {
+        let days = self.applied_retention_days.unwrap_or(DEFAULT_APPLIED_RETENTION_DAYS);
+        std::time::Duration::from_secs(u64::from(days) * 24 * 60 * 60)
+    }
 }
+
+/// How long the record of an applied deletion is kept when
+/// `applied_retention_days` is unset.
+pub const DEFAULT_APPLIED_RETENTION_DAYS: u32 = 30;
+
+/// Highest `applied_retention_days` accepted. Every record keeps its ref's
+/// objects through `gitquarry repack`, storage that no ref reaches.
+pub const MAX_APPLIED_RETENTION_DAYS: u32 = 365;
 
 /// Highest `max_deletions_per_run` accepted. The cap exists to stop a
 /// misconfigured remote from wiping a repo in one run; a value past this is
@@ -429,6 +451,11 @@ pub fn validate_external_mirror(mirror: &ExternalMirror) -> Result<()> {
         bail!(
             "deletions per run must be between 1 and {MAX_DELETIONS_PER_RUN} (to delete nothing, set deletions to off)"
         );
+    }
+    if let Some(days) = mirror.applied_retention_days
+        && !(1..=MAX_APPLIED_RETENTION_DAYS).contains(&days)
+    {
+        bail!("deletion records must be kept between 1 and {MAX_APPLIED_RETENTION_DAYS} days");
     }
     if mirror.sync_priority.0 > SyncPriority::MAX {
         bail!("sync priority must be between 0 and {}", SyncPriority::MAX);

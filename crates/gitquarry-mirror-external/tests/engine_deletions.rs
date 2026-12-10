@@ -286,7 +286,7 @@ impl Fixture {
     }
 }
 
-/// The record of an applied deletion is kept for `APPLIED_RETENTION` (30
+/// The record of an applied deletion is kept for the default retention (30
 /// days) and purged by the first run that may delete after that, whatever
 /// the mirror's mode is by then; a pre-serve run leaves it.
 #[tokio::test]
@@ -307,6 +307,28 @@ async fn applied_records_are_purged_once_the_retention_is_over() {
     f.sync().await;
     let left: Vec<_> = f.queue().await.into_iter().map(|r| r.created_at).collect();
     assert_eq!(left, [at(29)]);
+}
+
+/// `applied_retention_days` replaces the default 30 days for that mirror's
+/// records.
+#[tokio::test]
+async fn applied_records_follow_the_mirrors_own_retention() {
+    let h = history().await;
+    let f = Fixture::new(&h, Case::new(&h, RefDeletionMode::Off)).await;
+    let (mut mirror, etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
+    mirror.applied_retention_days = Some(7);
+    domain::update(&f.ctx, &f.repo.uid, &mirror, &etag).await.unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let at = |days_ago: u64| gitquarry_core::storage::audit::format_unix_secs(now - days_ago * 24 * 60 * 60);
+    f.store_applied("applied-old", &at(8)).await;
+    f.store_applied("applied-recent", &at(6)).await;
+
+    f.sync().await;
+    let left: Vec<_> = f.queue().await.into_iter().map(|r| r.created_at).collect();
+    assert_eq!(left, [at(6)]);
 }
 
 fn deleted(sides: &[(&str, &str)]) -> Vec<String> {
