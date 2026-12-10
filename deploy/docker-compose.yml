@@ -49,6 +49,10 @@ networks:
   expose-public:
     external: true
 
+# Fixed names so docker-compose.bluegreen.yml (another project) can attach
+# to the same spool instead of getting a prefixed copy.
 volumes:
   gitquarry-spool:
+    name: gitquarry-spool
   gitquarry-mirrors:
+    name: gitquarry-mirrors

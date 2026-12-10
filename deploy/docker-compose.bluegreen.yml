@@ -1,0 +1,84 @@
+## Blue/green variant of docker-compose.yml: one service per colour, so a new
+## release can start next to the running one and the old one be stopped after
+## it drains. Use it INSTEAD of docker-compose.yml, not merged with it:
+##   docker compose -f deploy/docker-compose.bluegreen.yml --profile blue up -d
+##   docker compose -f deploy/docker-compose.bluegreen.yml --profile green up -d
+## The profiles keep `up -d` from starting both colours by accident. Who flips
+## between them, and when, is the deploy script (#309); nothing here does it.
+##
+## The image is not built here; build it first from the repo root:
+##   docker build -f deploy/Dockerfile -t gitquarry:0.7.1 .
+##
+## Both colours run the same image shape (core + module binaries), but each
+## release is its own image tag: set GITQUARRY_IMAGE per colour, e.g.
+##   GITQUARRY_IMAGE=gitquarry:0.7.1 docker compose ... --profile green up -d
+
+x-gitquarry: &gitquarry
+  image: ${GITQUARRY_IMAGE:-gitquarry:latest}
+  restart: unless-stopped
+  # See docker-compose.yml: drain grace (120 s, #299) plus margin.
+  stop_grace_period: 150s
+  environment:
+    - GITQUARRY_CONFIG=/app/gitquarry.toml
+    - XDG_DATA_HOME=/var/lib/gitquarry
+    - XDG_CACHE_HOME=/var/cache/gitquarry
+  networks:
+    - expose-public
+
+services:
+  gitquarry-blue:
+    <<: *gitquarry
+    profiles: [blue]
+    ports:
+      - "8080:8080"
+      # ssh is NOT relayed yet (#314): a host port can only be published by
+      # one container, so each colour gets its own. Clients reach whichever
+      # one the operator points them at until Traefik fronts ssh.
+      - "${GITQUARRY_SSH_PORT_BLUE:-2222}:2222"
+    volumes:
+      - ../gitquarry.toml:/app/gitquarry.toml
+      # Shared by both colours: the spool must outlive and span releases.
+      - gitquarry-spool:/var/lib/gitquarry
+      # Per colour: a second process on one mirrors dir is unsafe (#304).
+      - gitquarry-mirrors-blue:/var/cache/gitquarry
+    labels:
+      - traefik.enable=true
+      - traefik.constraint-label=expose-public
+      - traefik.http.routers.gitquarry-blue.rule=Host(`git.yerasuu.com`)
+      - traefik.http.routers.gitquarry-blue.entrypoints=websecure
+      - traefik.http.routers.gitquarry-blue.tls=true
+      - traefik.http.routers.gitquarry-blue.service=gitquarry-blue
+      - traefik.http.services.gitquarry-blue.loadbalancer.server.port=8080
+
+  gitquarry-green:
+    <<: *gitquarry
+    profiles: [green]
+    ports:
+      - "8081:8080"
+      - "${GITQUARRY_SSH_PORT_GREEN:-2223}:2222"
+    volumes:
+      - ../gitquarry.toml:/app/gitquarry.toml
+      - gitquarry-spool:/var/lib/gitquarry
+      - gitquarry-mirrors-green:/var/cache/gitquarry
+    labels:
+      - traefik.enable=true
+      - traefik.constraint-label=expose-public
+      - traefik.http.routers.gitquarry-green.rule=Host(`git.yerasuu.com`)
+      - traefik.http.routers.gitquarry-green.entrypoints=websecure
+      - traefik.http.routers.gitquarry-green.tls=true
+      - traefik.http.routers.gitquarry-green.service=gitquarry-green
+      - traefik.http.services.gitquarry-green.loadbalancer.server.port=8080
+
+networks:
+  expose-public:
+    external: true
+
+volumes:
+  # Same name as in docker-compose.yml, so switching to blue/green keeps the
+  # queued writes.
+  gitquarry-spool:
+    name: gitquarry-spool
+  gitquarry-mirrors-blue:
+    name: gitquarry-mirrors-blue
+  gitquarry-mirrors-green:
+    name: gitquarry-mirrors-green
