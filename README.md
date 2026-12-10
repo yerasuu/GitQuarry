@@ -111,9 +111,13 @@ on port 8080 (see [Health endpoints](#health-endpoints)). The container reads
 unhealthy while the setup wizard runs and from the first SIGTERM on.
 
 For blue/green, use `deploy/docker-compose.bluegreen.yml` instead (profiles
-`blue` and `green`). Both colours share the spool volume; each has its own
-mirrors volume, because two processes on one mirrors directory are unsafe
-(#304). Only HTTP goes through Traefik: ssh is published on a host port per
+`blue` and `green`). Both colours share the spool volume: each process spools
+to its own locked file, and a survivor replays what the other left queued
+about a minute after it exits. Each colour has its own cache volume, holding
+its mirrors and any on-disk s3db cache: the server locks
+`<mirrors dir>/.instance.lock` and `<cache dir>.lock` while it runs, and a
+second server pointed at either refuses to start. The lock is `flock`, so it
+holds across containers on one host but not on NFS or across hosts. Only HTTP goes through Traefik: ssh is published on a host port per
 colour (2222 blue, 2223 green) until the ssh relay (#314) exists. The flip
 between colours is the deploy script's job (#309), not the compose file's.
 
@@ -176,6 +180,14 @@ by the server, at startup and every minute. Each bucket's spool lives under the
 user's data dir (`~/.local/share/gitquarry/<bucket>` on Linux) unless
 `[buckets.<name>.resilience] local_dir` says otherwise; a relative path there
 resolves against the directory holding `gitquarry.toml`.
+
+An on-disk s3db cache (`[buckets.<name>.resilience.cache.backing]` with
+`kind = "disk"` or `"redb"` and a `dir`) is emptied every time the server
+starts, so it belongs to one server: a relative `dir` lands under the user's
+cache dir (`~/.cache/gitquarry/s3db-cache/<bucket>/<dir>` on Linux), and a
+second server on the same directory refuses to start. Git hooks and the
+one-shot commands (`fsck`, `migrate`, `backup`...) always cache in memory and
+never touch it.
 
 To run federation alongside, add a `[federation]` section with
 `internal_bind`, `internal_token` and `federation_url` (see
@@ -326,6 +338,14 @@ gitquarry [--bucket NAME] [--web-bind 0.0.0.0:8080] [--ssh-bind 0.0.0.0:2222]
 evicted by age and total size, and rebuilt from the bucket on the next
 request. Mirrors at least `--mirrors-large-repo-threshold` in size are never
 evicted for age, only for the total size cap.
+
+One server per mirrors dir: the server holds an `flock` on
+`<mirrors-dir>/.instance.lock` while it runs, and a second one started on the
+same directory exits with "another gitquarry instance is using the mirrors
+directory". Two instances on one host (blue and green) each need their own
+`--mirrors-dir`. The lock is released when the process exits, however it
+exits; it is advisory, so it holds between gitquarry processes on one host
+(containers sharing a volume included), not on NFS or across hosts.
 
 On SIGTERM or SIGINT the server drains instead of dropping everything:
 

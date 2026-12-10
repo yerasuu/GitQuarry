@@ -28,6 +28,24 @@
 ## `shutdown_unready_secs` above it, and `stop_grace_period` with it.
 ## `/_readyz` also fails while the bucket, the key, the data version, ssh://
 ## or a configured module is down, and never passes on the setup wizard.
+##
+## What each colour owns and what both share (#304):
+##   - Per colour, under XDG_CACHE_HOME (its own volume): the mirrors dir
+##     ($XDG_CACHE_HOME/gitquarry/mirrors/<bucket>, or --mirrors-dir) and an
+##     on-disk s3db cache (`resilience.cache.backing` kind disk/redb with a
+##     relative `dir`, which lands in $XDG_CACHE_HOME/gitquarry/s3db-cache/
+##     <bucket>/). The server holds an flock on `<mirrors dir>/.instance.lock`
+##     and on `<cache dir>.lock` while it runs; a second server on either
+##     refuses to start, so a colour pointed at the other's directories fails
+##     loudly instead of corrupting them. The lock works across containers on
+##     one host (same kernel, same inode), not on NFS or across hosts. An
+##     absolute cache `dir` in the shared gitquarry.toml names one directory
+##     for both colours: the second one to start refuses.
+##   - Shared, under XDG_DATA_HOME: the s3db write spool. Each process writes
+##     its own redb file, locked while it lives; recovery only replays files
+##     nobody holds and that have sat for 60 s, so green never replays a write
+##     blue still has in flight, and picks up what blue left queued about a
+##     minute after blue exits.
 
 x-gitquarry: &gitquarry
   image: ${GITQUARRY_IMAGE:-gitquarry:latest}
@@ -57,7 +75,8 @@ services:
       - ../gitquarry.toml:/app/gitquarry.toml
       # Shared by both colours: the spool must outlive and span releases.
       - gitquarry-spool:/var/lib/gitquarry
-      # Per colour: a second process on one mirrors dir is unsafe (#304).
+      # Per colour: mirrors and any on-disk s3db cache. Never mount one
+      # colour's volume into the other: the second server refuses to start.
       - gitquarry-mirrors-blue:/var/cache/gitquarry
     labels:
       - traefik.enable=true
