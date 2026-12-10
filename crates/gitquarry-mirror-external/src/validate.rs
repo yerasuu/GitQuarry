@@ -18,7 +18,9 @@ pub fn validate_mirror_url(url: &str) -> Result<()> {
         bail!("empty or too-long mirror URL (max {MAX_MIRROR_URL_LEN})");
     }
     let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else {
-        bail!("invalid mirror URL (must start with http:// or https://): {url}");
+        // Not echoed, nor in the userinfo refusal below: a URL typed wrong may
+        // carry the credential pasted into it (`user:token@host/...`).
+        bail!("invalid mirror URL (must start with http:// or https://)");
     };
     if url.contains(|c: char| c.is_control() || c.is_whitespace()) {
         bail!("invalid mirror URL (control or whitespace characters)");
@@ -35,7 +37,7 @@ pub fn validate_mirror_url(url: &str) -> Result<()> {
     // `user:pass@` stored here would be a second, attacker-chosen
     // credential travelling to a host of the stored value's choosing.
     if authority.contains('@') {
-        bail!("invalid mirror URL (credentials in the URL are not accepted): {url}");
+        bail!("invalid mirror URL (credentials in the URL are not accepted)");
     }
     if is_link_local(authority) {
         // Never a real forge, always the cloud instance-metadata endpoint.
@@ -129,11 +131,16 @@ pub fn effective_allowed_hosts(settings: &gitquarry_core::storage::entities::Ser
 }
 
 /// Host part of an already-[`validate_mirror_url`]-checked URL, lowercased
-/// and without any port — what [`check_host_allowed`] matches against.
-/// `None` when the string carries no `scheme://` at all.
+/// and without any port or userinfo — what [`check_host_allowed`] matches
+/// against. `None` when the string carries no `scheme://` at all.
+///
+/// The userinfo is dropped even though a stored URL never has one: the host
+/// check runs on unvalidated input too, and its refusal quotes the host, so
+/// a `user:token@` left in would come back to the user in that message.
 pub fn mirror_host(url: &str) -> Option<String> {
     let rest = url.split_once("://").map(|(_, rest)| rest)?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
     let host = match authority.strip_prefix('[') {
         // `[v6]:port` — the brackets belong to the authority, not the host.
         Some(v6) => v6.split(']').next().unwrap_or(""),
