@@ -45,12 +45,13 @@ pub async fn preview_deletions(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> 
         .await
         .map_err(|e| anyhow::anyhow!(crate::git_remote::redact_secrets(&format!("{e:#}"), &[&mirror.token])))?;
 
+    let released_tags = super::apply::released_tags(&repo).await?;
     let local_refs = refs.into_iter().collect();
     let plan = plan_deletions(
         &mirror,
         &local_refs,
         &remote_refs,
-        &ProtectedRefs::new(&config, head.as_deref()),
+        &ProtectedRefs::new(&config, head.as_deref(), &released_tags),
     );
     let pending = list_pending(ctx, uid, mirror_id).await?;
     Ok(DeletionPreview { plan, pending })

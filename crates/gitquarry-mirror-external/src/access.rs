@@ -237,7 +237,9 @@ pub enum RefStatusReason {
     /// there is no `last_synced` sha to tell which side did.
     TagMoved,
     /// The ref is a protected branch or tag, or the default branch: it is
-    /// never moved or deleted by a mirror.
+    /// never moved or deleted by a mirror. Also a tag deleted on the forge
+    /// that has a release here, which isn't deleted here while the release
+    /// exists (decision #278).
     Protected,
     /// A tag names a tree or a blob, which no ancestry check can order.
     NotACommit,

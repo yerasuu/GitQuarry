@@ -127,22 +127,35 @@ impl DeletionPlan {
 
 /// Refs a mirror never deletes, whatever its mode: the repo's protected
 /// branches and tags (exact short names, as `RepoConfig` stores them) and
-/// the branch `HEAD` points at.
+/// the branch `HEAD` points at; and, on this side only, the tags that have a
+/// release here.
 #[derive(Debug, Clone, Copy)]
 pub struct ProtectedRefs<'a> {
     pub branches: &'a BTreeSet<String>,
     pub tags: &'a BTreeSet<String>,
     /// Full ref name, as `Manifest::head` stores it.
     pub head: Option<&'a str>,
+    /// Short names of the tags with a release here (`Remote::list_release_tags`).
+    /// Decision #278: a tag isn't deleted while its release exists, so a tag
+    /// deleted on the forge stays here until a user deletes the release. A
+    /// deletion on the forge isn't held back: the release stays here either way.
+    pub released_tags: &'a BTreeSet<String>,
 }
 
 impl<'a> ProtectedRefs<'a> {
-    pub fn new(config: &'a RepoConfig, head: Option<&'a str>) -> Self {
+    pub fn new(config: &'a RepoConfig, head: Option<&'a str>, released_tags: &'a BTreeSet<String>) -> Self {
         ProtectedRefs {
             branches: &config.protected_branches,
             tags: &config.protected_tags,
             head,
+            released_tags,
         }
+    }
+
+    fn has_release_here(&self, ref_name: &str) -> bool {
+        ref_name
+            .strip_prefix("refs/tags/")
+            .is_some_and(|tag| self.released_tags.contains(tag))
     }
 
     fn covers(&self, ref_name: &str) -> bool {
@@ -190,10 +203,11 @@ pub(crate) fn in_scope(mirror: &ExternalMirror, ref_name: &str) -> bool {
 /// A ref is a candidate when it has a `last_synced` sha (so it once existed
 /// on both sides), is gone from one side, and the other side still points at
 /// exactly that sha. It is excluded, with a reason in
-/// [`DeletionPlan::excluded`], when it is protected or `HEAD`, when the
-/// surviving side moved since (a delete/modify conflict), when deletions are
-/// [`RefDeletionMode::Off`], or when the mirror's direction can't write the
-/// surviving side. Refs outside the mirror's patterns are ignored.
+/// [`DeletionPlan::excluded`], when it is protected or `HEAD` or a tag with a
+/// release here that the forge deleted (all [`RefStatusReason::Protected`]),
+/// when the surviving side moved since (a delete/modify conflict), when
+/// deletions are [`RefDeletionMode::Off`], or when the mirror's direction
+/// can't write the surviving side. Refs outside the mirror's patterns are ignored.
 ///
 /// With candidates, the two circuit breakers come before the mode: a remote
 /// with no branch or tag at all blocks every deletion, and so do more
@@ -224,15 +238,16 @@ pub fn plan_deletions(
             DeletionSide::Local => mirror.direction.allows_pull(),
             DeletionSide::Remote => mirror.direction.allows_push(),
         };
-        let reason = if protected.covers(ref_name) {
-            Some(RefStatusReason::Protected)
-        } else if surviving != synced {
-            Some(RefStatusReason::DeleteConflict)
-        } else if mirror.deletions == RefDeletionMode::Off || !side_writable {
-            Some(RefStatusReason::DeletedOneSide)
-        } else {
-            None
-        };
+        let reason =
+            if protected.covers(ref_name) || (side == DeletionSide::Local && protected.has_release_here(ref_name)) {
+                Some(RefStatusReason::Protected)
+            } else if surviving != synced {
+                Some(RefStatusReason::DeleteConflict)
+            } else if mirror.deletions == RefDeletionMode::Off || !side_writable {
+                Some(RefStatusReason::DeletedOneSide)
+            } else {
+                None
+            };
         match reason {
             Some(reason) => {
                 excluded.insert(ref_name.clone(), reason);

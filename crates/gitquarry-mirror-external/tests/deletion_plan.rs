@@ -31,6 +31,7 @@ fn plan(mirror: &ExternalMirror, local: &[(&str, &str)], remote: &[(&str, &str)]
             branches: &none,
             tags: &none,
             head: None,
+            released_tags: &none,
         },
     )
 }
@@ -181,6 +182,7 @@ fn protected_refs_and_head_are_never_candidates() {
             branches: &branches,
             tags: &tags,
             head: Some("refs/heads/main"),
+            released_tags: &BTreeSet::new(),
         },
     );
     assert!(p.candidates.is_empty());
@@ -192,6 +194,41 @@ fn protected_refs_and_head_are_never_candidates() {
             ("refs/heads/release".to_string(), RefStatusReason::Protected),
             ("refs/tags/v1".to_string(), RefStatusReason::Protected),
         ])
+    );
+}
+
+/// Decision #278: a tag the forge deleted stays here while it has a release
+/// here, and isn't counted against the cap or queued. A tag deleted here is
+/// still deleted on the forge.
+#[test]
+fn a_tag_with_a_release_here_is_kept_here_only() {
+    let mut m = mirror(
+        RefDeletionMode::Confirm,
+        SyncDirection::Bidirectional,
+        &["refs/heads/main", "refs/tags/v1", "refs/tags/v2"],
+    );
+    m.max_deletions_per_run = Some(1);
+    let released = BTreeSet::from(["v1".to_string(), "v2".to_string()]);
+    let none = BTreeSet::new();
+    let p = plan_deletions(
+        &m,
+        &refs(&[("refs/heads/main", S), ("refs/tags/v1", S)]),
+        &refs(&[("refs/heads/main", S), ("refs/tags/v2", S)]),
+        &ProtectedRefs {
+            branches: &none,
+            tags: &none,
+            head: None,
+            released_tags: &released,
+        },
+    );
+    assert_eq!(
+        p.candidates,
+        [candidate("refs/tags/v2", DeletionSide::Remote, DeletionClass::Tag)]
+    );
+    assert_eq!(p.decision, DeletionDecision::Queue);
+    assert_eq!(
+        p.excluded,
+        BTreeMap::from([("refs/tags/v1".to_string(), RefStatusReason::Protected)])
     );
 }
 

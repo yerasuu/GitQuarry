@@ -734,7 +734,10 @@ async fn an_archived_repo_refuses_a_deletion_here() {
     assert!(f.applied().await.is_empty());
 }
 
-/// Decision #278: a tag isn't deleted while its release exists.
+/// Decision #278: a tag the forge deleted isn't deleted here while its
+/// release exists. It is reported as kept, not as an error, nothing is
+/// recorded as applied, and both the tag and the release survive every run;
+/// once the release is deleted, the next run deletes the tag.
 #[tokio::test]
 async fn a_tag_with_a_release_is_not_deleted_here() {
     let h = history().await;
@@ -747,12 +750,26 @@ async fn a_tag_with_a_release_is_not_deleted_here() {
     };
     f.repo.remote.put_release(&release, None).await.unwrap();
 
-    let report = f.sync().await;
+    for _ in 0..2 {
+        let report = f.sync().await;
+        assert!(report.deletions_applied.is_empty(), "{report:?}");
+        assert!(report.errors.is_empty(), "{report:?}");
+        assert_eq!(report.failure_summary(), None);
+        assert_eq!(report.deleted, [TAG.to_string()]);
+        assert_eq!(f.local(TAG).await, Some(h.c.clone()));
+        assert_eq!(
+            f.state(TAG).await,
+            (Some(RefSyncStatus::Diverged), Some(RefStatusReason::Protected))
+        );
+        assert!(f.applied().await.is_empty());
+        let (_release, etag) = f.repo.remote.get_release("v2").await.unwrap();
+        assert!(etag.is_some(), "the release survives");
+    }
 
-    assert!(report.deletions_applied.is_empty());
-    assert!(report.errors[0].1.contains("release"), "{report:?}");
-    assert_eq!(f.local(TAG).await, Some(h.c.clone()));
-    assert!(f.applied().await.is_empty());
+    f.repo.remote.delete_release("v2").await.unwrap();
+    let report = f.sync().await;
+    assert_eq!(report.deletions_applied, [TAG.to_string()], "{report:?}");
+    assert_eq!(f.local(TAG).await, None);
 }
 
 /// A user's cancellation holds even after the mirror is switched to `Auto`.

@@ -12,11 +12,12 @@ use super::pending::{
 };
 use super::plan::{DeletionBlock, DeletionCandidate, DeletionDecision, DeletionSide, ProtectedRefs, plan_deletions};
 use crate::access::{self, ExternalMirror, RefStatusReason};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::mirror::policy::InboundGate;
 use gitquarry_core::storage::Cas;
-use std::collections::{BTreeMap, HashMap};
+use gitquarry_core::storage::remote::Remote;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::path::Path;
 use tracing::warn;
@@ -87,11 +88,12 @@ pub(crate) async fn run_deletions(
 ) -> Result<DeletionRun> {
     let (config, _etag) = resolved.remote.get_repo_config().await?;
     let (manifest, _etag) = resolved.remote.get_manifest().await?;
+    let released_tags = released_tags(&resolved.remote).await?;
     let plan = plan_deletions(
         mirror,
         local,
         remote,
-        &ProtectedRefs::new(&config, manifest.head.as_deref()),
+        &ProtectedRefs::new(&config, manifest.head.as_deref(), &released_tags),
     );
     let actor = mirror_actor(mirror);
     // `full_name` is what the settings tab audits a repo under; a repo
@@ -287,7 +289,8 @@ impl Applier<'_> {
         let remote = &self.resolved.remote;
         // Decision #278 (#275): a tag can't go while its release exists, or
         // the release is left without a tag and a later tag of that name
-        // inherits it.
+        // inherits it. The plan already kept out every tag released when it
+        // was made; this catches a release created since.
         if let Some(tag) = ref_name.strip_prefix("refs/tags/") {
             let (_release, etag) = remote.get_release(tag).await.map_err(bucket_failure)?;
             if etag.is_some() {
@@ -333,6 +336,21 @@ impl Applier<'_> {
             "too many CAS conflicts deleting '{ref_name}' from the manifest (giving up after {max} attempts)"
         )))
     }
+}
+
+/// The tags with a release in this repo, for [`ProtectedRefs::released_tags`].
+///
+/// # Errors
+///
+/// The releases can't be listed; the caller then plans and deletes nothing,
+/// rather than risk deleting a tag whose release it couldn't see.
+pub(super) async fn released_tags(repo: &Remote) -> Result<BTreeSet<String>> {
+    Ok(repo
+        .list_release_tags()
+        .await
+        .context("listing this repo's releases before planning deletions")?
+        .into_iter()
+        .collect())
 }
 
 fn bucket_failure(e: anyhow::Error) -> Failure {
