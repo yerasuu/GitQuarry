@@ -345,3 +345,37 @@ async fn copy_all_to_handles_mixed_stream_and_plain_sealed_objects_together() {
         b"pretend pack bytes"
     );
 }
+
+#[tokio::test]
+async fn list_release_tags_does_not_mistake_a_legacy_meta_json_asset_for_a_release() {
+    let bucket_dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket_dir.path());
+    let remote = test_remote(&backend, "repos/team/proj");
+    let dir = tempfile::tempdir().unwrap();
+
+    // Stored before `AssetMeta::object` existed: the object is the filename.
+    let source = dir.path().join("meta.json");
+    tokio::fs::write(&source, b"{}").await.unwrap();
+    remote.upload_asset("v1", "meta.json", &source).await.unwrap();
+    let release = ReleaseMeta {
+        tag: "v1".to_string(),
+        assets: vec![AssetMeta {
+            filename: "meta.json".to_string(),
+            size: 2,
+            sha256: String::new(),
+            uploaded_at: String::new(),
+            uploaded_by: "alice".to_string(),
+            signature: None,
+            signature_verified: false,
+            object: None,
+        }],
+        ..ReleaseMeta::default()
+    };
+    remote.put_release(&release, None).await.unwrap();
+    release_with_asset(&remote, "v1/rc1", dir.path()).await;
+
+    assert_eq!(
+        remote.list_release_tags().await.unwrap(),
+        vec!["v1".to_string(), "v1/rc1".to_string()]
+    );
+}

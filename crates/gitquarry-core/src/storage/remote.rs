@@ -547,14 +547,33 @@ impl Remote {
     /// Every tag that currently has a release — a `list_prefix` scan and
     /// strip, same convention `auth::access::list_names` already uses for
     /// users/groups, not a separate maintained index.
+    ///
+    /// `releases/<tag>/assets/meta.json` is either the metadata of the
+    /// release of `<tag>/assets` or an asset of `<tag>` stored under its
+    /// filename `meta.json` (before [`AssetMeta::object`] existed); only the
+    /// latter is listed by `<tag>`'s own metadata, which is read to tell them
+    /// apart when both candidates are present.
     pub async fn list_release_tags(&self) -> Result<Vec<String>> {
         let prefix = self.key(&format!("{RELEASES_PREFIX}/"));
         let suffix = format!("/{RELEASE_META_SUFFIX}");
-        let tags: BTreeSet<String> = list_all_keys(self.backend.as_ref(), &prefix)
+        let mut tags: BTreeSet<String> = list_all_keys(self.backend.as_ref(), &prefix)
             .await?
             .into_iter()
             .filter_map(|key| key.strip_prefix(&prefix)?.strip_suffix(&suffix).map(str::to_string))
             .collect();
+        let mut legacy_assets = Vec::new();
+        for tag in &tags {
+            let Some(parent) = tag.strip_suffix("/assets").filter(|parent| tags.contains(*parent)) else {
+                continue;
+            };
+            let (release, _etag) = self.get_release(parent).await?;
+            if release.assets.iter().any(|a| a.object_name() == RELEASE_META_SUFFIX) {
+                legacy_assets.push(tag.clone());
+            }
+        }
+        for tag in &legacy_assets {
+            tags.remove(tag);
+        }
         Ok(tags.into_iter().collect())
     }
 
