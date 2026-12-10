@@ -260,42 +260,75 @@ pub async fn raise_reader_floor(backend: &dyn Backend, cipher: &Cipher, revision
     )
 }
 
+/// Whether the release before the one that introduces a migration keeps
+/// working on a bucket the migration has run on. Decided by what the
+/// migration changes, never by how large it is; see `docs/release-compat.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Additive: the previous release keeps reading and writing correctly
+    /// after it, and nothing it writes afterwards undoes it (an index entry,
+    /// a field older binaries ignore, a floor that excludes no running
+    /// binary).
+    Expand,
+    /// Changes or removes something the previous release reads or writes,
+    /// so a process of that release still serving would either misread the
+    /// new shape or keep writing the old one after the migration was stamped
+    /// as applied, and nothing would ever run it again.
+    Contract,
+}
+
 /// A migration's identity. The pass itself is dispatched by version in
 /// [`run_one`] rather than stored as a function pointer here: an `async fn`
 /// isn't nameable in a `const` slice, and boxing one per entry buys nothing
 /// for a list this short.
+///
+/// `phase` has no default on purpose: every entry of [`MIGRATIONS`] is a
+/// struct literal, so a new migration without a classification doesn't
+/// compile.
 #[derive(Debug)]
 pub struct Migration {
     pub version: u32,
     pub name: &'static str,
+    pub phase: Phase,
 }
 
 /// In ascending version order — the runner applies them in exactly this
 /// sequence and stamps after each one, so a partially-migrated bucket
 /// resumes at the first version it hasn't reached.
 ///
-/// - `1` `group-members` (0.5.0): folds a group's pre-`Group::members`
-///   `owners`/`teams` into its member map, converts a team scoped to some of
-///   the group's repos into explicit per-repo grants, and fills the
-///   `user-group` index.
-/// - `2` `repo-permission-index` (0.6.0): indexes every grant already held
-///   in `User::repos`, which the admin user page and account creation used
-///   to write without the index the repo's permission grid reads.
-/// - `3` `reader-floor` (first release with the reader floor): records floor
-///   [`READER_FLOOR`] on a bucket that already holds an `Unlisted` repo,
-///   which 0.7.0 wrote without one.
+/// - `1` `group-members` (0.5.0), [`Phase::Contract`]: folds a group's
+///   pre-`Group::members` `owners`/`teams` into its member map, converts a
+///   team scoped to some of the group's repos into explicit per-repo grants,
+///   and fills the `user-group` index. Contract because it clears the two
+///   legacy fields: a 0.4.x process reads its access only from them (so it
+///   loses every folded member) and keeps writing them after the stamp.
+/// - `2` `repo-permission-index` (0.6.0), [`Phase::Expand`]: indexes every
+///   grant already held in `User::repos`, which the admin user page and
+///   account creation used to write without the index the repo's permission
+///   grid reads. Only adds index entries, which 0.5.x tolerates. A grant
+///   0.5.x writes after the stamp lands without its entry again, but access
+///   is decided from `User::repos`, so that only hides it from the grid, as
+///   it was before; nothing the previous release does goes wrong.
+/// - `3` `reader-floor` (first release with the reader floor),
+///   [`Phase::Expand`]: records floor [`READER_FLOOR`] on a bucket that
+///   already holds an `Unlisted` repo, which 0.7.0 wrote without one. 0.7.0
+///   ignores the field and every binary that enforces it is at revision 3 or
+///   later, so it shuts out no running process (see [`reader_floor`]).
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
         name: "group-members",
+        phase: Phase::Contract,
     },
     Migration {
         version: 2,
         name: "repo-permission-index",
+        phase: Phase::Expand,
     },
     Migration {
         version: 3,
         name: "reader-floor",
+        phase: Phase::Expand,
     },
 ];
 
