@@ -884,6 +884,13 @@ pub async fn sync_mirror_once(
             }
         }
     }
+    // Whatever the mode: records of deletions applied while it was another
+    // one still expire. Not under `PreServe`, which has a latency bound.
+    if trigger.may_change_history_or_delete()
+        && let Err(e) = crate::deletion::purge_expired_applied(ctx, &resolved.uid, &mirror.id).await
+    {
+        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired deletion records");
+    }
     Ok(report)
 }
 

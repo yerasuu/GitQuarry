@@ -24,6 +24,12 @@ pub const AUDIT_DELETION_PENDING: &str = "mirror.deletion.pending";
 pub const AUDIT_DELETION_APPROVED: &str = "mirror.deletion.approved";
 /// Audit action for a user cancelling a queued deletion.
 pub const AUDIT_DELETION_CANCELLED: &str = "mirror.deletion.cancelled";
+/// Audit action for a deletion a run applied, with actor `mirror:<id>` for
+/// `Auto` or the user who approved it for `Confirm`.
+pub const AUDIT_DELETION_APPLIED: &str = "mirror.deletion.applied";
+/// Audit action for a run whose deletions a circuit breaker blocked, with
+/// actor `mirror:<id>`.
+pub const AUDIT_DELETION_BLOCKED: &str = "mirror.deletion.blocked";
 
 /// Same bound as the other CAS loops of this crate (`access::UPDATE_MAX_RETRIES`).
 const DECIDE_MAX_RETRIES: u32 = 8;
@@ -38,7 +44,27 @@ pub enum PendingStatus {
     /// Kept, so re-planning the same deletion at the same sha doesn't queue
     /// it again; a new sha queues it afresh.
     Cancelled,
+    /// The record of a deletion a run applied, written before the ref was
+    /// deleted and kept for [`APPLIED_RETENTION`] so the ref can be recreated
+    /// at `expected_sha` (#286 adds the restore command and button, and the
+    /// setting for the retention). Each one is its own entry, apart from the
+    /// queue's one entry per side and ref, so a ref deleted twice keeps both
+    /// records and [`record_pending`] never touches it. In such an entry
+    /// `created_at` is when the deletion was applied, `decided_by` is
+    /// `mirror:<id>` for `Auto` or the user who approved it for `Confirm`, and
+    /// `decided_at` when that was decided.
+    Applied,
 }
+
+/// How long the record of an applied deletion is kept. A run of the mirror
+/// purges the older ones (`deletion::purge_expired_applied`).
+///
+/// Only the record expires on its own. The objects the ref pointed at stay in
+/// the repo's packs in the bucket, which no sync ever rewrites; the one thing
+/// that drops them is an operator's `gitquarry repack --apply`, whose
+/// `git repack -a -d` leaves out whatever no ref reaches (see
+/// `docs/external-mirror-concept.md` §8.1).
+pub const APPLIED_RETENTION: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
 
 /// One queued deletion.
 ///
@@ -144,13 +170,20 @@ fn entry_name(side: DeletionSide, ref_name: &str) -> String {
     name
 }
 
-fn now() -> String {
-    let secs = std::time::SystemTime::now()
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs();
-    gitquarry_core::storage::audit::format_unix_secs(secs)
+        .as_secs()
 }
+
+fn now() -> String {
+    gitquarry_core::storage::audit::format_unix_secs(unix_now())
+}
+
+/// Prefix of every applied-deletion record's name. Queue entries start with
+/// a side (`local-`, `remote-`), so the two never share a name.
+const APPLIED_PREFIX: &str = "applied-";
 
 /// Every queued deletion of one mirror, whatever its status, in ref order.
 pub async fn list_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<Vec<PendingDeletion>> {
@@ -170,7 +203,7 @@ pub async fn list_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Resul
 }
 
 /// Brings the queue in line with `plan`, so that it holds exactly the
-/// plan's candidates. Idempotent: the same plan twice writes nothing the
+/// plan's candidates, beside the records of applied deletions. Idempotent: the same plan twice writes nothing the
 /// second time.
 ///
 /// - A candidate already queued at the same sha keeps its entry and status,
@@ -181,6 +214,8 @@ pub async fn list_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Resul
 ///   or deletions were turned off) is removed.
 /// - New candidates are queued only when the plan's decision is
 ///   [`DeletionDecision::Queue`]; an `Auto` plan applies them instead.
+/// - An [`PendingStatus::Applied`] record is never touched: it is the
+///   history of a deletion, not part of the queue.
 /// - A [`DeletionDecision::Blocked`] plan changes nothing: a breaker that
 ///   tripped says the run can't be trusted to tell what was deleted, so
 ///   neither can it tell what wasn't.
@@ -208,6 +243,9 @@ pub async fn record_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str, plan: 
         let (Some(entry), Some(etag)) = (entry, etag) else {
             continue;
         };
+        if entry.status == PendingStatus::Applied {
+            continue;
+        }
         match wanted.get(&name) {
             Some(candidate) if candidate.expected_sha == entry.expected_sha => {
                 present.insert(name);
@@ -324,6 +362,7 @@ async fn decide(
                     PendingStatus::Approved => AUDIT_DELETION_APPROVED,
                     PendingStatus::Cancelled => AUDIT_DELETION_CANCELLED,
                     PendingStatus::Pending => AUDIT_DELETION_PENDING,
+                    PendingStatus::Applied => AUDIT_DELETION_APPLIED,
                 };
                 gitquarry_core::storage::audit::record(
                     backend.as_ref(),
@@ -351,4 +390,37 @@ async fn decide(
         "too many CAS conflicts deciding the pending deletion of '{}' on mirror '{mirror_id}' (giving up after {DECIDE_MAX_RETRIES} attempts)",
         entry.ref_name
     )
+}
+
+/// Deletes every applied-deletion record of the mirror older than
+/// [`APPLIED_RETENTION`] and returns how many. A record with no readable
+/// `created_at` is kept: losing a restore point to a malformed date is the
+/// worse mistake.
+pub(crate) async fn purge_expired_applied(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<usize> {
+    let backend = ctx.backend();
+    let collection = pending_collection(uid, mirror_id);
+    let cutoff =
+        gitquarry_core::storage::audit::format_unix_secs(unix_now().saturating_sub(APPLIED_RETENTION.as_secs()));
+    let mut purged = 0;
+    for name in collection.list_names(backend.as_ref()).await? {
+        if !name.starts_with(APPLIED_PREFIX) {
+            continue;
+        }
+        let (Some(record), _etag) = collection
+            .get::<PendingDeletion>(backend.as_ref(), &ctx.cipher, &name)
+            .await?
+        else {
+            continue;
+        };
+        // Same fixed-width `YYYY-MM-DDTHH:MM:SSZ` on both sides, so the
+        // string order is the time order.
+        if record.status == PendingStatus::Applied
+            && record.created_at.len() == cutoff.len()
+            && record.created_at < cutoff
+        {
+            collection.delete(backend.as_ref(), &ctx.cipher, &name).await?;
+            purged += 1;
+        }
+    }
+    Ok(purged)
 }

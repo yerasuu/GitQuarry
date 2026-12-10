@@ -269,3 +269,52 @@ async fn deciding_an_unknown_entry_is_refused() {
         DecisionRefused::NotFound
     );
 }
+
+/// The record of an applied deletion, written the way the sync writes one:
+/// its own entry, beside the queue's one per side and ref.
+async fn store_applied(ctx: &AppContext, name: &str, ref_name: &str, created_at: &str) {
+    let collection = s3db::Collection::new_owned(format!(
+        "{}/{}/mirrors/{MIRROR}/pending-deletions",
+        gitquarry_core::storage::REPOS_PREFIX,
+        uid()
+    ));
+    let record = PendingDeletion {
+        ref_name: ref_name.to_string(),
+        side: DeletionSide::Local,
+        expected_sha: OLD.to_string(),
+        class: DeletionClass::of_ref(ref_name).unwrap(),
+        created_at: created_at.to_string(),
+        status: PendingStatus::Applied,
+        decided_by: Some(format!("mirror:{MIRROR}")),
+        decided_at: Some(created_at.to_string()),
+    };
+    collection
+        .put(ctx.backend().as_ref(), &ctx.cipher, name, &record, None)
+        .await
+        .unwrap();
+}
+
+/// An applied record is the history a restore (#286) reads, not a queue
+/// entry: no plan may drop it, including one that queues the same ref again.
+#[tokio::test]
+async fn an_applied_record_survives_every_re_planning() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = ctx(root.path());
+    store_applied(&ctx, "applied-local-gone-1", "refs/heads/gone", "2026-12-01T00:00:00Z").await;
+
+    for decision in [DeletionDecision::Nothing, DeletionDecision::Apply] {
+        let update = record(&ctx, &plan(decision, Vec::new())).await;
+        assert!(update.dropped.is_empty(), "{decision:?}");
+    }
+    let again = candidate("refs/heads/gone", DeletionSide::Local, OLD);
+    let update = record(&ctx, &plan(DeletionDecision::Queue, vec![again.clone()])).await;
+    assert_eq!(update.queued, [again]);
+
+    let entries = list(&ctx).await;
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    let statuses: Vec<_> = entries.iter().map(|e| e.status).collect();
+    assert!(statuses.contains(&PendingStatus::Applied) && statuses.contains(&PendingStatus::Pending));
+    let applied = entries.iter().find(|e| e.status == PendingStatus::Applied).unwrap();
+    assert_eq!(applied.expected_sha, OLD);
+    assert_eq!(applied.decided_by.as_deref(), Some("mirror:0123456789abcdef"));
+}
