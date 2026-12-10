@@ -273,3 +273,136 @@ async fn replacing_a_refs_status_drops_its_reason() {
         BTreeMap::from([("refs/tags/v1".to_string(), RefStatusReason::TagMoved)])
     );
 }
+
+fn invalid(mirror: &ExternalMirror) -> String {
+    validate_external_mirror(mirror).expect_err("refused").to_string()
+}
+
+#[test]
+fn tag_patterns_take_short_names_and_globs_only() {
+    let with_tags = |patterns: &[&str]| ExternalMirror {
+        tag_patterns: patterns.iter().map(|p| p.to_string()).collect(),
+        ..sample_mirror("m1")
+    };
+    validate_external_mirror(&with_tags(&["v*", "release/**", "1.0"])).unwrap();
+    for bad in ["refs/tags/v*", "v?", "v[0-9]", "-v", "a..b", "v 1", ""] {
+        assert!(invalid(&with_tags(&[bad])).contains("tag pattern"), "{bad:?}");
+    }
+    let too_many: Vec<String> = (0..65).map(|i| format!("v{i}")).collect();
+    let too_many: Vec<&str> = too_many.iter().map(String::as_str).collect();
+    assert!(invalid(&with_tags(&too_many)).contains("too many tag patterns"));
+}
+
+#[test]
+fn the_deletion_cap_must_be_between_one_and_a_thousand() {
+    let with_cap = |cap| ExternalMirror {
+        max_deletions_per_run: Some(cap),
+        ..sample_mirror("m1")
+    };
+    validate_external_mirror(&with_cap(1)).unwrap();
+    validate_external_mirror(&with_cap(MAX_DELETIONS_PER_RUN)).unwrap();
+    assert!(invalid(&with_cap(0)).contains("set deletions to off"));
+    assert!(invalid(&with_cap(MAX_DELETIONS_PER_RUN + 1)).contains("between 1 and"));
+}
+
+#[test]
+fn every_deletion_mode_is_valid_in_every_direction() {
+    for direction in [
+        SyncDirection::PushOnly,
+        SyncDirection::PullOnly,
+        SyncDirection::Bidirectional,
+    ] {
+        for deletions in [RefDeletionMode::Off, RefDeletionMode::Confirm, RefDeletionMode::Auto] {
+            let mirror = ExternalMirror {
+                direction,
+                deletions,
+                move_tags: true,
+                ..sample_mirror("m1")
+            };
+            validate_external_mirror(&mirror).unwrap();
+        }
+    }
+}
+
+#[test]
+fn sync_priority_goes_up_to_a_hundred() {
+    let with_priority = |p| ExternalMirror {
+        sync_priority: SyncPriority(p),
+        ..sample_mirror("m1")
+    };
+    validate_external_mirror(&with_priority(0)).unwrap();
+    validate_external_mirror(&with_priority(100)).unwrap();
+    assert!(invalid(&with_priority(101)).contains("sync priority"));
+}
+
+/// An automatic level overwrites one side, so the direction has to be able
+/// to write that side: pushing for `LocalWins`, pulling for `RemoteWins`,
+/// both for `NewestWins`.
+#[test]
+fn an_automatic_conflict_level_needs_a_direction_that_writes_the_losing_side() {
+    use OnDiverge::*;
+    use SyncDirection::*;
+    let cases = [
+        (PushOnly, LocalWins, true),
+        (PushOnly, RemoteWins, false),
+        (PushOnly, NewestWins, false),
+        (PullOnly, LocalWins, false),
+        (PullOnly, RemoteWins, true),
+        (PullOnly, NewestWins, false),
+        (Bidirectional, LocalWins, true),
+        (Bidirectional, RemoteWins, true),
+        (Bidirectional, NewestWins, true),
+        (PushOnly, Manual, true),
+        (PullOnly, Manual, true),
+    ];
+    for (direction, level, ok) in cases {
+        for class in ["branches", "tags", "releases", "assets"] {
+            let mut on_diverge = ConflictPolicy::default();
+            match class {
+                "branches" => on_diverge.branches = level,
+                "tags" => on_diverge.tags = level,
+                "releases" => on_diverge.releases = level,
+                _ => on_diverge.assets = level,
+            }
+            let mirror = ExternalMirror {
+                direction,
+                on_diverge,
+                ..sample_mirror("m1")
+            };
+            match validate_external_mirror(&mirror) {
+                Ok(()) => assert!(ok, "{direction:?} {level:?} {class} accepted"),
+                Err(e) => {
+                    assert!(!ok, "{direction:?} {level:?} {class} refused: {e}");
+                    assert!(e.to_string().contains(class), "{e}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn storing_a_mirror_runs_the_new_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let (backend, cipher, uid) = (backend.as_ref(), cipher(), uid());
+    let mirror = ExternalMirror {
+        direction: SyncDirection::PushOnly,
+        on_diverge: ConflictPolicy {
+            tags: OnDiverge::RemoteWins,
+            ..Default::default()
+        },
+        ..sample_mirror("m1")
+    };
+    assert!(
+        set_external_mirror(backend, &cipher, &uid, &mirror, None)
+            .await
+            .is_err()
+    );
+    assert!(
+        get_external_mirror(backend, &cipher, &uid, "m1")
+            .await
+            .unwrap()
+            .0
+            .is_none()
+    );
+}

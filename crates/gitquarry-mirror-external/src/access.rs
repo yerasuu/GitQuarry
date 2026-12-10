@@ -12,7 +12,9 @@
 //! this needs no crypto handling of its own beyond that — same shape as
 //! an external forge's API credential.
 
-use crate::validate::{validate_mirror_label, validate_mirror_token, validate_mirror_url};
+use crate::validate::{
+    validate_mirror_label, validate_mirror_tag_patterns, validate_mirror_token, validate_mirror_url,
+};
 use anyhow::{Result, bail};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::uid::Uid;
@@ -396,10 +398,51 @@ impl ExternalMirror {
     }
 }
 
+/// Highest `max_deletions_per_run` accepted. The cap exists to stop a
+/// misconfigured remote from wiping a repo in one run; a value past this is
+/// no cap at all.
+pub const MAX_DELETIONS_PER_RUN: u32 = 1000;
+
+/// Checks every field a user can set before the mirror is stored.
+///
+/// `deletions` is valid with every direction: the direction already decides
+/// which side a deletion may reach (`PushOnly` deletes only on the forge,
+/// `PullOnly` only here), so `Confirm` or `Auto` never asks for a write the
+/// direction forbids. An [`OnDiverge`] level does name the side it
+/// overwrites, so each class is checked against the direction.
+///
+/// # Errors
+///
+/// The first field that fails, with a message fit for the settings form.
 pub fn validate_external_mirror(mirror: &ExternalMirror) -> Result<()> {
     validate_mirror_url(&mirror.remote_url)?;
     validate_mirror_token(&mirror.token)?;
     validate_mirror_label(&mirror.label)?;
+    validate_mirror_tag_patterns(&mirror.tag_patterns)?;
+    if let Some(cap) = mirror.max_deletions_per_run
+        && !(1..=MAX_DELETIONS_PER_RUN).contains(&cap)
+    {
+        bail!(
+            "deletions per run must be between 1 and {MAX_DELETIONS_PER_RUN} (to delete nothing, set deletions to off)"
+        );
+    }
+    if mirror.sync_priority.0 > SyncPriority::MAX {
+        bail!("sync priority must be between 0 and {}", SyncPriority::MAX);
+    }
+    for (class, level) in mirror.on_diverge.classes() {
+        let (allowed, needs) = match level {
+            OnDiverge::Manual => (true, ""),
+            OnDiverge::LocalWins => (mirror.direction.allows_push(), "a direction that pushes"),
+            OnDiverge::RemoteWins => (mirror.direction.allows_pull(), "a direction that pulls"),
+            OnDiverge::NewestWins => (
+                mirror.direction == SyncDirection::Bidirectional,
+                "a bidirectional mirror",
+            ),
+        };
+        if !allowed {
+            bail!("on divergence, {class} can't be resolved automatically this way: it needs {needs}");
+        }
+    }
     Ok(())
 }
 

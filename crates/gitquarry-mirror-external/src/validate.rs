@@ -104,6 +104,22 @@ pub fn validate_mirror_label(label: &str) -> Result<()> {
     Ok(())
 }
 
+const MAX_MIRROR_TAG_PATTERNS: usize = 64;
+
+/// Validates an [`crate::access::ExternalMirror`]'s `tag_patterns`: each one a
+/// short tag name or glob under [`validate_publish_ref_pattern`]'s rules, so a
+/// full `refs/...` name, which would never match a short tag name, is refused
+/// rather than silently filtering out every tag.
+pub fn validate_mirror_tag_patterns(patterns: &std::collections::BTreeSet<String>) -> Result<()> {
+    if patterns.len() > MAX_MIRROR_TAG_PATTERNS {
+        bail!("too many tag patterns (max {MAX_MIRROR_TAG_PATTERNS})");
+    }
+    for pattern in patterns {
+        validate_publish_ref_pattern(pattern).map_err(|e| anyhow::anyhow!("tag pattern: {e}"))?;
+    }
+    Ok(())
+}
+
 /// The forges this build has a client for, and so mirrors to with nothing
 /// configured — re-exported so the settings page can name them without
 /// depending on `gitquarry-forge-clients` itself.
