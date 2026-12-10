@@ -14,12 +14,10 @@ pub const MANIFEST_SUFFIX: &str = "refs.json";
 const PACK_PREFIX: &str = "objects/pack";
 const LFS_PREFIX: &str = "lfs";
 const RELEASES_PREFIX: &str = "releases";
-/// Metadata and assets both live under `releases/<tag>/` (not
-/// `releases/<tag>.json` as a sibling) specifically so a whole release can
-/// be deleted with one prefix scan without risking a different tag whose
-/// name happens to be a string-prefix of this one (`"v1"` vs `"v1.0"`) —
-/// the trailing `/` this prefix always has once a tag is appended makes
-/// that collision impossible, unlike a bare `<tag>` prefix would.
+/// A release is `releases/<tag>/meta.json` plus `releases/<tag>/assets/<object>`.
+/// The trailing `/` keeps `v1` apart from `v1.0`, but tags may contain `/`,
+/// so `releases/v1/` also holds the releases of `v1/rc1` and `v1/assets`:
+/// see [`Remote::delete_release`] for how a delete stays within one tag.
 const RELEASE_META_SUFFIX: &str = "meta.json";
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -480,14 +478,70 @@ impl Remote {
         .await
     }
 
-    /// Deletes a release's metadata and every asset under it in one batch —
-    /// safe as a single prefix scan (see [`RELEASE_META_SUFFIX`]'s doc
-    /// comment for why). Irreversible, no CAS: same "caller already decided
-    /// this for sure" contract as [`Self::delete_all`].
+    /// Deletes a release's metadata and its asset objects: the ones its
+    /// metadata lists plus any unlisted one directly under its `assets/`
+    /// (left by an upload whose CAS failed). Irreversible, no CAS: same
+    /// "caller already decided this for sure" contract as [`Self::delete_all`].
+    ///
+    /// Never a bare prefix delete of `releases/<tag>/`: tags may contain `/`,
+    /// so that prefix also holds the releases of `<tag>/rc1` and of
+    /// `<tag>/assets` (whose `meta.json` and `assets/` sit inside this tag's
+    /// own `assets/`). Asset object names never contain `/` (see
+    /// `validate::validate_asset_filename`), so only direct children of
+    /// `assets/` other than `meta.json` can be this tag's.
+    ///
+    /// Idempotent: a missing release deletes only stray assets and succeeds.
+    /// The metadata goes last, so a failed batch leaves the release visible
+    /// and the delete can be retried.
+    ///
+    /// # Errors
+    ///
+    /// If the metadata exists but can't be read or decrypted, nothing is
+    /// deleted. If the backend doesn't confirm every asset delete, the
+    /// metadata is kept.
     pub async fn delete_release(&self, tag: &str) -> Result<()> {
-        let prefix = self.key(&format!("{RELEASES_PREFIX}/{tag}/"));
-        let keys = list_all_keys(self.backend.as_ref(), &prefix).await?;
-        self.backend.delete_many(&keys).await.map(|_| ())
+        let (release, etag) = self
+            .get_release(tag)
+            .await
+            .with_context(|| format!("reading release {tag} before deleting it"))?;
+        let assets_prefix = self.key(&format!("{RELEASES_PREFIX}/{tag}/assets/"));
+        let mut keys: Vec<String> = list_all_keys(self.backend.as_ref(), &assets_prefix)
+            .await?
+            .into_iter()
+            .filter(|key| {
+                key.strip_prefix(&assets_prefix)
+                    .is_some_and(|object| !object.contains('/') && object != RELEASE_META_SUFFIX)
+            })
+            .collect();
+        for asset in &release.assets {
+            let object = asset.object_name();
+            // An asset stored before `AssetMeta::object` existed and named
+            // `meta.json` shares its key with the metadata of the release of
+            // `<tag>/assets`; leaving it orphaned is the only choice that
+            // can't delete another release.
+            if object.contains('/') || object == RELEASE_META_SUFFIX {
+                warn!(tag, object, "release asset kept, its key may be another tag's");
+                continue;
+            }
+            let key = format!("{assets_prefix}{object}");
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        if !keys.is_empty() {
+            let outcome = self.backend.delete_many(&keys).await?;
+            if outcome.confirmed < outcome.attempted {
+                anyhow::bail!(
+                    "release {tag}: {} of {} asset objects not deleted, metadata kept for a retry",
+                    outcome.attempted - outcome.confirmed,
+                    outcome.attempted
+                );
+            }
+        }
+        if etag.is_some() {
+            self.backend.delete(&self.release_key(tag)).await?;
+        }
+        Ok(())
     }
 
     /// Every tag that currently has a release — a `list_prefix` scan and

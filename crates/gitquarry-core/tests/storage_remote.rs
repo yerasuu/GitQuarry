@@ -122,6 +122,144 @@ async fn release_and_asset_roundtrip_and_delete_cleanly() {
     assert!(remote.get_release("v1.0.1").await.unwrap().1.is_some());
 }
 
+/// Creates the release of `tag` with one asset, the way
+/// `domain::release::add_asset` lays it out, and returns that asset's object.
+async fn release_with_asset(remote: &Remote, tag: &str, dir: &std::path::Path) -> String {
+    let filename = "tool.tar.gz";
+    let object = unique_asset_object(filename);
+    let source = dir.join(format!("{}.bin", tag.replace('/', "_")));
+    tokio::fs::write(&source, tag.as_bytes()).await.unwrap();
+    remote.upload_asset(tag, &object, &source).await.unwrap();
+    let release = ReleaseMeta {
+        tag: tag.to_string(),
+        title: tag.to_string(),
+        assets: vec![AssetMeta {
+            filename: filename.to_string(),
+            size: tag.len() as u64,
+            sha256: String::new(),
+            uploaded_at: String::new(),
+            uploaded_by: "alice".to_string(),
+            signature: None,
+            signature_verified: false,
+            object: Some(object.clone()),
+        }],
+        ..ReleaseMeta::default()
+    };
+    assert_eq!(remote.put_release(&release, None).await.unwrap(), Cas::Ok);
+    object
+}
+
+async fn assert_release_intact(remote: &Remote, tag: &str, object: &str, dir: &std::path::Path) {
+    let (release, etag) = remote.get_release(tag).await.unwrap();
+    assert!(etag.is_some(), "release {tag} was deleted");
+    assert_eq!(release.assets.len(), 1);
+    let dest = dir.join("check.bin");
+    remote.download_asset(tag, object, &dest).await.unwrap();
+    assert_eq!(tokio::fs::read(&dest).await.unwrap(), tag.as_bytes());
+}
+
+#[tokio::test]
+async fn delete_release_leaves_releases_of_tags_nested_under_its_name() {
+    let bucket_dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket_dir.path());
+    let remote = test_remote(&backend, "repos/team/proj");
+    let dir = tempfile::tempdir().unwrap();
+
+    let v1 = release_with_asset(&remote, "v1", dir.path()).await;
+    let rc1 = release_with_asset(&remote, "v1/rc1", dir.path()).await;
+    // Its meta sits right inside `v1`'s own `assets/` directory.
+    let nested = release_with_asset(&remote, "v1/assets", dir.path()).await;
+
+    remote.delete_release("v1").await.unwrap();
+
+    assert_eq!(remote.get_release("v1").await.unwrap().1, None);
+    assert!(
+        remote
+            .download_asset("v1", &v1, &dir.path().join("gone.bin"))
+            .await
+            .is_err()
+    );
+    assert_release_intact(&remote, "v1/rc1", &rc1, dir.path()).await;
+    assert_release_intact(&remote, "v1/assets", &nested, dir.path()).await;
+    assert_eq!(
+        remote.list_release_tags().await.unwrap(),
+        vec!["v1/assets".to_string(), "v1/rc1".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn delete_release_of_a_nested_tag_leaves_its_parent() {
+    let bucket_dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket_dir.path());
+    let remote = test_remote(&backend, "repos/team/proj");
+    let dir = tempfile::tempdir().unwrap();
+
+    let v1 = release_with_asset(&remote, "v1", dir.path()).await;
+    let rc1 = release_with_asset(&remote, "v1/rc1", dir.path()).await;
+    let nested = release_with_asset(&remote, "v1/assets", dir.path()).await;
+
+    remote.delete_release("v1/rc1").await.unwrap();
+    remote.delete_release("v1/assets").await.unwrap();
+
+    assert_eq!(remote.get_release("v1/rc1").await.unwrap().1, None);
+    assert_eq!(remote.get_release("v1/assets").await.unwrap().1, None);
+    assert!(
+        remote
+            .download_asset("v1/rc1", &rc1, &dir.path().join("gone.bin"))
+            .await
+            .is_err()
+    );
+    assert!(
+        remote
+            .download_asset("v1/assets", &nested, &dir.path().join("gone.bin"))
+            .await
+            .is_err()
+    );
+    assert_release_intact(&remote, "v1", &v1, dir.path()).await;
+    assert_eq!(remote.list_release_tags().await.unwrap(), vec!["v1".to_string()]);
+}
+
+#[tokio::test]
+async fn delete_release_twice_or_of_a_missing_release_succeeds() {
+    let bucket_dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket_dir.path());
+    let remote = test_remote(&backend, "repos/team/proj");
+    let dir = tempfile::tempdir().unwrap();
+
+    release_with_asset(&remote, "v1", dir.path()).await;
+    remote.delete_release("v1").await.unwrap();
+    remote.delete_release("v1").await.unwrap();
+    remote.delete_release("never-released").await.unwrap();
+    assert_eq!(remote.list_release_tags().await.unwrap(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn delete_release_with_unreadable_meta_fails_and_deletes_nothing() {
+    let bucket_dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket_dir.path());
+    let remote = test_remote(&backend, "repos/team/proj");
+    let dir = tempfile::tempdir().unwrap();
+
+    let object = release_with_asset(&remote, "v1", dir.path()).await;
+    let meta_key = "repos/team/proj/releases/v1/meta.json";
+    let (_, etag) = backend.get(meta_key).await.unwrap();
+    assert_eq!(
+        backend
+            .put_cas(meta_key, b"not sealed".to_vec(), etag.as_deref())
+            .await
+            .unwrap(),
+        Cas::Ok
+    );
+
+    assert!(remote.delete_release("v1").await.is_err());
+
+    let (body, _) = backend.get(meta_key).await.unwrap();
+    assert_eq!(body, b"not sealed");
+    let dest = dir.path().join("kept.bin");
+    remote.download_asset("v1", &object, &dest).await.unwrap();
+    assert_eq!(tokio::fs::read(&dest).await.unwrap(), b"v1");
+}
+
 #[tokio::test]
 async fn copy_all_to_reencrypts_a_pack_into_a_new_prefix() {
     let bucket_dir = tempfile::tempdir().unwrap();
