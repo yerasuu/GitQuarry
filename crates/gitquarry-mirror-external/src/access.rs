@@ -430,14 +430,16 @@ pub async fn set_ref_status(
     ref_name: &str,
     status: RefSyncStatus,
 ) -> Result<()> {
-    // Same cap `set_mirror_error` applies one level up, for the same
-    // reason: a per-ref error carries the far side's own text too.
-    let status = match status {
-        RefSyncStatus::Error(msg) => RefSyncStatus::Error(cap_error(&crate::git_remote::redact_url(&msg))),
-        other => other,
-    };
+    // Same redaction and cap `set_mirror_error` applies one level up, for
+    // the same reason: a per-ref error carries the far side's own text too.
     update_mirror(backend, cipher, uid, mirror_id, ref_name, move |mirror| {
-        mirror.ref_status.insert(ref_name.to_string(), status.clone());
+        let status = match &status {
+            RefSyncStatus::Error(msg) => {
+                RefSyncStatus::Error(cap_error(&crate::git_remote::redact_secrets(msg, &[&mirror.token])))
+            }
+            other => other.clone(),
+        };
+        mirror.ref_status.insert(ref_name.to_string(), status);
     })
     .await
 }
@@ -483,11 +485,11 @@ pub async fn set_mr_discovery_cursor(
 /// same CAS-retry shape as [`update_mirror`], one level up: this is the
 /// whole mirror's outcome, not one ref's.
 ///
-/// `error` is passed through [`crate::git_remote::redact_url`] before it's
-/// stored. Every git call that takes a credentialed URL already redacts its
-/// own `Err` — this is the belt-and-braces pass at the boundary where the
-/// text stops being a transient log line and becomes bucket state rendered
-/// back into the settings tab.
+/// `error` never reaches storage with a credential in it: every URL's
+/// userinfo and every literal occurrence of the mirror's own stored token
+/// are redacted first. This is the boundary where the text stops being a
+/// transient log line and becomes bucket state rendered back into the
+/// settings tab, so it holds even for a caller that didn't redact.
 pub async fn set_mirror_error(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -495,17 +497,19 @@ pub async fn set_mirror_error(
     mirror_id: &str,
     error: Option<String>,
 ) -> Result<()> {
-    let error = error.map(|e| cap_error(&crate::git_remote::redact_url(&e)));
     let collection = mirrors_collection(uid);
     for attempt in 1..=UPDATE_MAX_RETRIES {
         let (mirror, etag) = collection.get::<ExternalMirror>(backend, cipher, mirror_id).await?;
         let Some(mut mirror) = mirror else {
             bail!("no such external mirror: {mirror_id}");
         };
+        let error = error
+            .as_deref()
+            .map(|e| cap_error(&crate::git_remote::redact_secrets(e, &[&mirror.token])));
         if mirror.last_error == error {
             return Ok(());
         }
-        mirror.last_error = error.clone();
+        mirror.last_error = error;
         match collection
             .put(backend, cipher, mirror_id, &mirror, etag.as_deref())
             .await?

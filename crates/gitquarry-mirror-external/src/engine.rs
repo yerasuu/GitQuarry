@@ -135,8 +135,9 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo) -> Res
             // nothing moved" has to be read off.
             Ok(report) => report.failure_summary(),
             Err(e) => {
-                warn!("mirror '{}' ({}) sync failed: {e:#}", mirror.label, mirror.id);
-                Some(format!("{e:#}"))
+                let error = redacted(&e, &mirror);
+                warn!("mirror '{}' ({}) sync failed: {error}", mirror.label, mirror.id);
+                Some(error)
             }
         };
         // Track B, opt-in: MR discovery assumes Track A's own ref sync
@@ -145,11 +146,12 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo) -> Res
         if mirror.sync_merge_requests
             && let Err(e) = crate::mr_sync::sync_merge_requests_once(ctx, resolved, &mirror).await
         {
-            warn!("MR sync for mirror '{}' ({}) failed: {e:#}", mirror.label, mirror.id);
+            let error = redacted(&e, &mirror);
+            warn!("MR sync for mirror '{}' ({}) failed: {error}", mirror.label, mirror.id);
             // Only if the ref sync above didn't already fail: that one is
             // the more fundamental failure, and it's usually the cause of
             // this one rather than a second, separate problem.
-            failure.get_or_insert_with(|| format!("{e:#}"));
+            failure.get_or_insert(error);
         }
         record_sync_outcome(ctx, &resolved.uid, &mirror.id, failure).await;
     }
@@ -168,6 +170,14 @@ async fn record_sync_outcome(ctx: &AppContext, uid: &Uid, mirror_id: &str, failu
     if let Err(e) = access::set_mirror_error(ctx.backend().as_ref(), &ctx.cipher, uid, mirror_id, failure).await {
         warn!("couldn't record sync status for mirror {mirror_id}: {e:#}");
     }
+}
+
+/// `e`'s whole chain with `mirror`'s credential taken out, for a log line or
+/// an error handed back to a user. git's own errors already come without a
+/// credentialed URL, but the far side's text inside them (a `remote:` line,
+/// an API error body) is whatever the forge chose to send.
+fn redacted(e: &anyhow::Error, mirror: &access::ExternalMirror) -> String {
+    crate::git_remote::redact_secrets(&format!("{e:#}"), &[&mirror.token])
 }
 
 /// The interactive "sync now" button's real work — unlike
@@ -199,7 +209,8 @@ pub async fn sync_one_mirror_now(
         }
         Ok(())
     }
-    .await;
+    .await
+    .map_err(|e| anyhow::anyhow!(redacted(&e, mirror)));
     // Recorded here too, not just on the periodic/push-triggered path: this
     // click and that sweep write the same `last_error`, so a manual sync
     // that succeeds has to clear what the last automatic one left behind.
@@ -207,7 +218,7 @@ pub async fn sync_one_mirror_now(
         ctx,
         &resolved.uid,
         &mirror.id,
-        outcome.as_ref().err().map(|e: &anyhow::Error| format!("{e:#}")),
+        outcome.as_ref().err().map(ToString::to_string),
     )
     .await;
     outcome

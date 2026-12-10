@@ -604,6 +604,72 @@ async fn sync_one_mirror_now_surfaces_a_real_failure_instead_of_swallowing_it() 
     assert!(sync_one_mirror_now(&ctx, &source, &broken).await.is_err());
 }
 
+/// A far side whose refusal quotes the credential back, once inside a
+/// credentialed URL and once bare: neither the error the "sync now" click
+/// gets nor what the mirror stores may carry it.
+#[tokio::test]
+async fn a_refusal_quoting_the_token_comes_back_and_is_stored_without_it() {
+    use std::os::unix::fs::PermissionsExt;
+    const SENTINEL: &str = "ghp_SENTINEL_TOKEN_12345";
+
+    let root = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(root.path()));
+    let source = ctx.create_repo("alice/source-echo").await.unwrap().unwrap();
+    let work = Work::new().await;
+    work.commit(&[("README.md", "hello\n")], "init").await;
+    work.push(&source, "refs/heads/main").await;
+    {
+        ctx.open_mirror(&source).await.unwrap();
+    }
+
+    let target_dir = tempfile::tempdir().unwrap();
+    let target_path = target_dir.path().join("target.git");
+    std::fs::create_dir_all(&target_path).unwrap();
+    git(&target_path, &["init", "--quiet", "--bare"]).await;
+    // Its stderr reaches the pusher as `remote:` lines, the same channel a
+    // forge's own refusal text arrives on.
+    let hook = target_path.join("hooks").join("pre-receive");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho \"ECHO-MARKER denied https://x-access-token:{SENTINEL}@example.invalid/acme.git token={SENTINEL}\" >&2\nexit 1\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    allow_mirror_host(&ctx, "example.invalid").await;
+    let mut mirror = domain::create(
+        &ctx,
+        &source.uid,
+        access::ExternalMirror {
+            remote_url: "https://example.invalid/acme/target.git".to_string(),
+            token: SENTINEL.to_string(),
+            enabled: true,
+            label: "echoing target".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    mirror.remote_url = target_path.to_string_lossy().to_string();
+
+    let error = sync_one_mirror_now(&ctx, &source, &mirror).await.unwrap_err();
+    let error = format!("{error:#}");
+    assert!(error.contains("ECHO-MARKER"), "the refusal never came back: {error}");
+    assert!(!error.contains(SENTINEL), "{error}");
+
+    let (persisted, _) = domain::get(&ctx, &source.uid, &mirror.id).await.unwrap().unwrap();
+    let last_error = persisted.last_error.unwrap();
+    assert!(last_error.contains("ECHO-MARKER"), "{last_error}");
+    assert!(!last_error.contains(SENTINEL), "{last_error}");
+    let Some(access::RefSyncStatus::Error(ref_error)) = persisted.ref_status.get("refs/heads/main") else {
+        panic!("refs/heads/main should be in error: {:?}", persisted.ref_status);
+    };
+    assert!(ref_error.contains("ECHO-MARKER"), "{ref_error}");
+    assert!(!ref_error.contains(SENTINEL), "{ref_error}");
+}
+
 #[test]
 fn a_clean_report_has_nothing_to_summarize() {
     let report = SyncReport {

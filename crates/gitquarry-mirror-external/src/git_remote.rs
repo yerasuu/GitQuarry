@@ -502,3 +502,15 @@ pub fn redact_url(text: &str) -> String {
     out.push_str(rest);
     out
 }
+
+/// [`redact_url`], then every literal occurrence of each non-empty secret
+/// replaced. The URL pass alone misses a credential echoed in any other
+/// shape: a `remote:` line from the forge or a proxy, an API error body
+/// quoting the `Authorization` header back. Run it before any cap on the
+/// text's length, so a cut can't leave part of a secret behind.
+pub(crate) fn redact_secrets(text: &str, secrets: &[&str]) -> String {
+    secrets
+        .iter()
+        .filter(|secret| !secret.is_empty())
+        .fold(redact_url(text), |out, secret| out.replace(secret, "<redacted>"))
+}

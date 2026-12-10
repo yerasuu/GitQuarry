@@ -106,8 +106,15 @@ async fn publish_once(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &Publis
     };
     let result = execute(ctx, resolved, mirror, &mut run).await;
     run.duration_ms = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+    // The mirror's own credentials come out of everything the run stores or
+    // returns: `stored_error` only strips URL userinfo, and the far side's
+    // text inside a git or API error can quote a token in any other shape.
+    let secrets = [mirror.token.expose(), mirror.inbound_token.expose()];
     if let Err(e) = &result {
-        run.error = Some(stored_error(&format!("{e:#}")));
+        run.error = Some(stored_error(&git_remote::redact_secrets(&format!("{e:#}"), &secrets)));
+    }
+    for error in run.refs.iter_mut().filter_map(|r| r.error.as_mut()) {
+        *error = git_remote::redact_secrets(error, &secrets);
     }
     settle_ref_outcomes(&mut run);
     info!(
@@ -123,9 +130,9 @@ async fn publish_once(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &Publis
     let fingerprint = result.as_ref().ok().cloned();
     let recorded = record(ctx, resolved, mirror, &run, fingerprint).await;
     match (result, recorded) {
-        (Err(e), _) => Err(anyhow::anyhow!(
-            run.error.unwrap_or_else(|| stored_error(&format!("{e:#}")))
-        )),
+        (Err(e), _) => Err(anyhow::anyhow!(run.error.unwrap_or_else(|| stored_error(
+            &git_remote::redact_secrets(&format!("{e:#}"), &secrets)
+        )))),
         (Ok(_), Err(e)) => Err(e.context("the run finished but couldn't be recorded")),
         (Ok(_), Ok(())) => Ok(run),
     }
