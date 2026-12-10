@@ -14,6 +14,8 @@
 //!   wired up in [`mirror_sync`] picks the repo up on the next read/write
 //!   or on the periodic sweep instead — see
 //!   `docs/mirror-external-extraction-concept.md`.
+//! - `healthcheck`: run by the container runtime, one `GET /_readyz` that
+//!   exits 0 or 1 — see [`gitquarry::healthcheck`].
 //! - `fsck`: human-run, checks for stray objects — see [`gitquarry_domain::commands::fsck`].
 //! - `repack`: human-run, consolidates a repo's packs — see [`gitquarry_domain::commands::repack`].
 //! - `backfill-repo-index`: human-run, one-time backfill for repos/grants
@@ -51,6 +53,13 @@ use tracing_subscriber::{EnvFilter, Layer};
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Before any subscriber: its one stderr line is the whole answer, and
+    // the crypto provider (for an https --url) would log its own.
+    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+        gitquarry_wire::tls::install_crypto_provider();
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        return gitquarry::healthcheck::run(&args).await;
+    }
     // The one place this initializes: every subcommand below (server, hooks,
     // fsck/repack/backfill/migrate/backup/restore/publish-*) shares this
     // process and this filter. `RUST_LOG` overrides; otherwise `info` — errors/warnings

@@ -63,6 +63,9 @@ their bookkeeping already running get `--shutdown-grace` seconds (default
 whatever is left is then cut, ssh clients with a \"server restarting,
 retry the operation\" message. A second signal exits at once.
 
+'gitquarry healthcheck [--url URL] [--timeout SECS]' GETs /_readyz and
+exits 0 when it answers 200, 1 otherwise -- for a container HEALTHCHECK.
+
 'gitquarry fsck [--bucket NAME] [--apply]' looks for objects that gitquarry
 doesn't write inside a repo's prefix -- see that command with --help.
 
