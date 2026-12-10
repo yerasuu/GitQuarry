@@ -108,5 +108,5 @@ cp "$TMP/SHA256SUMS" "$SUMS"
 rm -f "$SUMS.sig"
 ssh-keygen -q -Y sign -f "$KEY" -n "gitquarry-release-$TAG" "$SUMS" || fail "ssh-keygen could not sign"
 
-exec sh "$(dirname "$0")/verify-release.sh" --release-dir "$RELEASE_DIR" --tag "$TAG" --repo "$REPO" \
+sh "$(dirname "$0")/verify-release.sh" --release-dir "$RELEASE_DIR" --tag "$TAG" --repo "$REPO" \
     --signers "$SIGNERS"
