@@ -58,9 +58,12 @@ subject of §3-§11.
 | `remote_url`, `token`, `provider` | endpoint and credential; `provider` is `GitHub`, `GitLab`, `Codeberg` or `Other` |
 | `direction` | `PushOnly`, `PullOnly`, `Bidirectional` (default); `allows_push`/`allows_pull` |
 | `enabled` | the sweep skips a disabled mirror |
-| `branch_patterns` | globs (`git::codeowners::segments_match`); empty means every branch. Tags are never filtered |
+| `branch_patterns` | globs (`git::codeowners::segments_match`); empty means every branch |
+| `tag_patterns` | the same globs for tags (short names); empty means every tag (#257) |
+| `move_tags` | lets the sync move a tag that moved on one side since `last_synced` (§2.5, #257) |
 | `last_synced` | ref name to the last sha this mirror synced: the three-way comparison's memory (§2.3) |
 | `ref_status` | ref name to `InSync` / `Diverged` / `Error(text)`, UI-facing, kept apart from `last_synced` so a failing ref never loses its last good sha |
+| `ref_status_reasons` | ref name to why its status is what it is (`TagMoved`, `NotACommit`, ...), written in the same write as the status (`set_ref_status_with_reason`) |
 | `last_error` | why the last sync failed as a whole (credential rejected, host unreachable); `None` when it recovered |
 | `sync_merge_requests`, `mr_export_failures`, `mr_discovery_cursor` | Track B state (§2.7) |
 
@@ -98,8 +101,12 @@ repo are synced sequentially. A soft-deleted repo is skipped (its refs must not
 be pushed to a third party after the owner deleted it). `[V]`
 
 Both the pre-serve hook and the periodic sweep call the same
-`sync_repo_mirrors`, which takes no argument telling which of the two called
-it. §12 explains why that matters for the plan.
+`sync_repo_mirrors`, and each passes a `SyncTrigger` saying which of them
+called (#328): `PreServe` from `mirror_sync.rs`, `Sweep` from the periodic
+tick, `Manual` from `sync_one_mirror_now`. `SyncTrigger::may_change_history_or_delete`
+is `false` only for `PreServe`; a step that moves a ref other than by
+fast-forward, deletes one or syncs releases checks it and skips itself. Today
+that step is moving a tag (§2.5).
 
 ## 2. Today: ref sync
 
@@ -120,7 +127,8 @@ it. §12 explains why that matters for the plan.
    `receive-pack`. A gate that fails to load refuses pulls only, never pushes.
 5. Build the set of refs: every `refs/heads/*` and `refs/tags/*` known to the
    local repo, the remote or `last_synced`; branches outside `branch_patterns`
-   are dropped, tags are never dropped.
+   and tags outside `tag_patterns` are dropped (`deletion::in_scope`, the same
+   test the deletion planner uses), and their entries are left as they are.
 6. Per ref: skip the fetch when the ref is on one side only or both sides
    agree; otherwise `git fetch <url> <ref>` to bring the remote objects
    (needed even for a push-only mirror, because telling "local is ahead" from
@@ -150,9 +158,9 @@ Inputs per ref: `local` sha, `remote` sha (each `None` if absent) and
 | absent | present | none | `Pull` if the direction allows it |
 | absent | absent | any | forget the entry in `last_synced` |
 | equal | equal | differs or none | `Record` (store the sha) |
-| differ | differ | any | ancestry decides: local is an ancestor of remote means `Pull` (if allowed), remote is an ancestor of local means `Push` (if allowed), neither means `Diverged` |
+| differ | differ | any | a branch: ancestry decides: local is an ancestor of remote means `Pull` (if allowed), remote is an ancestor of local means `Push` (if allowed), neither means `Diverged`. A tag: §2.5 |
 
-Two properties of the last row matter for the design:
+Two properties of the last row matter for branches:
 
 - Ancestry decides, not "which side moved since `last_synced`". A side that went
   backwards (a force-push on the forge, a history rewrite here) is never
@@ -177,31 +185,47 @@ redundant `Record` next tick.
 - **Push.** `git push --end-of-options <url> <ref>:<ref>` with no force. The
   crate also has `push_atomic_to_remote_url` and `push_atomic_with_leases`
   (`--atomic` plus `--force-with-lease=<ref>:<expected>`, an empty expected
-  meaning "must not exist"); the publish mirror uses them, Track A does not yet.
+  meaning "must not exist"); the publish mirror uses them, and Track A uses the
+  second to move a tag (§2.5).
   See [git-push](https://git-scm.com/docs/git-push).
 - Every git call is bounded by `GIT_OP_TIMEOUT` (300 s) because it runs while the
   repo lock is held, and runs with a stripped environment (`isolate`: only
   `PATH` and the proxy/TLS variables, no user or system git config).
 - External arguments go after `--end-of-options`.
 
-### 2.5 Tags today `[V]`
+### 2.5 Tags `[V]` (task #257, `plan_moved_tag`)
 
-Tags are branches with a different prefix: no pattern filter, no move logic, no
-delete. What that does in practice (read from `plan_ref_sync`, not run):
+Tags have their own planning once both sides hold the tag at different
+objects. A new tag (one side only, no `last_synced` entry) is pushed or pulled
+as before, and one with a `last_synced` entry missing on one side is still a
+deletion left alone (§2.3; propagating it is #258). Tags are compared by the
+sha each side advertises (`for-each-ref` locally, `ls-remote --refs` on the
+forge), so an annotated tag is compared by its tag object, never by the commit
+it peels to. They are never ordered by ancestry.
 
-- A new tag on either side is pushed or pulled (subject to the direction and, on
-  a pull, to the gate, which already refuses protected tags).
-- A tag moved forward on one side plans a `Push` without force. git refuses to
-  update an existing tag on push without force
-  ([git-push](https://git-scm.com/docs/git-push)), so this is an `Error` on
-  every tick. `[?]` against a real forge; kb #251 reports it.
-- A tag re-created on the same commit with a different tag object: ancestry
-  compares the peeled commits, so local-ancestor-of-remote is true. In
-  `PushOnly` that yields no action and no state: never synced. In a direction
-  that allows pulling it yields a `Pull`, so the remote's tag object replaces
-  the local one if the gate allows it. The board describes only the `PushOnly`
-  case.
-- A tag pointing at a tree or a blob makes `merge-base` fail on every tick.
+| Objects on the two sides | `last_synced` (`S`) | Settings and trigger | Result |
+|---|---|---|---|
+| a tree or a blob on either side (`git cat-file -t <sha>^{}` is not `commit`) | any | any | `Diverged`, reason `NotACommit`; nothing moves |
+| local moved, remote `== S` | set | `move_tags`, tag not protected, trigger not `PreServe`, direction pushes | remote moved with `push --atomic --force-with-lease=<ref>:<S>`; recorded `InSync` at the new sha |
+| remote moved, local `== S` | set | the same, direction pulls | local moved: pull gate (`InboundGate`), then the manifest CAS refusing unless it still holds `S` (`persist_pulled_ref_to_s3` with a lease), then the bare repo; recorded `InSync` |
+| one side moved | set | `move_tags` off, protected tag, `PreServe`, or a direction that can't write the side still at `S` | `Diverged`, reason `TagMoved`; nothing moves, no push is attempted |
+| both moved (neither `== S`) | set | any | `Diverged`, reason `TagMoved`; never settled here (#298) |
+| both present, different | none | any | `Diverged`, reason `TagMoved`: nothing tells which side moved |
+
+- A tag moved forward used to plan a plain `Push`, which git refuses for an
+  existing tag without force ([git-push](https://git-scm.com/docs/git-push)),
+  so it was an `Error` on every tick. It is now a move or a `TagMoved`.
+- A commit tagged again with another tag object (lightweight to annotated, or
+  a new message) is a move like any other: ancestry used to call it a
+  fast-forward, so `PushOnly` never synced it and left no state, and a
+  direction that pulls replaced the local tag object silently.
+- A tag on a tree or a blob used to make `merge-base` fail on every tick.
+- The lease is the sha the run planned against: a forge whose tag moved after
+  `ls-remote` refuses the push, and a manifest that changed refuses the local
+  move. Either is an `Error` for that ref this run; the next run sees both
+  sides moved.
+- Protected tags are `RepoConfig::protected_tags`, read once per run and only
+  when a move could happen; a read that fails moves no tag.
 - Annotated and signed tags are transferred as objects, so a sha-preserving
   copy keeps the signature. A signature is never verified by the mirror.
 
@@ -294,7 +318,7 @@ Purpose: a credential issued for one forge never reaches another.
 
 | Object | Today | Gap |
 |---|---|---|
-| Tags | synced as branches | no pattern filter, no moved tag (fails every tick), no re-tag, tree/blob tags fail each tick |
+| Tags | own planning (§2.5, #257): patterns, moves with a lease, re-tags, tree/blob tags | deletions (#258), conflict levels (#298) |
 | Deletions | never propagated (`DeletedOneSide`) | none propagate, in either direction, for refs or releases |
 | Divergence | an `InSync`/`Diverged` badge | cannot see what differs; cannot force either side |
 | Releases | local only (`ReleaseMeta`, assets, `releases/<tag>/`) | no remote counterpart, no link, no API client |
@@ -361,11 +385,11 @@ refusing to act on it, and to give tags their own planning. Cases, with
 | `L` = `R` | record |
 | only one side moved (`L != S`, `R == S` or the reverse) and it is a fast-forward | copy it over, as today |
 | only one side moved and it is a branch rewrite | `Diverged`, as today (ancestry decides) |
-| tag, only one side moved | with `move_tags` and the tag unprotected: move the other side with `--force-with-lease=<ref>:<S>` remote, or by CAS of the manifest local; otherwise `Diverged` with a reason |
-| tag, both moved, or the surviving side differs from `S` | `Diverged` with a reason; never forced by the sweep |
+| tag, only one side moved | built (§2.5): with `move_tags` and the tag unprotected: move the other side with `--force-with-lease=<ref>:<S>` remote, or by CAS of the manifest local; otherwise `Diverged` with a reason |
+| tag, both moved, or the surviving side differs from `S` | built for "both moved" (§2.5): `Diverged` with a reason; never forced by the sweep |
 | deleted on one side, surviving side `== S` | deletion (§7), if the mode allows and the direction allows that side |
 | deleted on one side, surviving side `!= S` | conflict (deleted versus modified): nothing is deleted |
-| tag pointing at a non-commit | compare by object id only, no `merge-base` |
+| tag pointing at a non-commit | built (§2.5): compare by object id only, no `merge-base` |
 | never in `last_synced` | new: create on the other side |
 
 The lease is what makes a deletion or move safe under a race: the remote
@@ -376,8 +400,8 @@ CAS of the manifest (the shape of `persist_pulled_ref_to_s3`) that removes or
 moves the ref only if it is still at `S`. Never `git push --mirror`.
 
 Deletions and moves run only in the periodic sweep and in "sync now", never in
-the 5-second pre-serve path. Tags are filtered by `tag_patterns` at the place
-`ref_names` is built today.
+the 5-second pre-serve path. Tags are filtered by `tag_patterns` where
+`ref_names` is built (built, #257).
 
 After a propagation `forget_ref` drops the entry. If the ref later reappears it
 is "never synced" and is created again.
@@ -658,7 +682,7 @@ mode the local deletion goes to the same queue and preview as refs.
 | 0 | #254 | release delete is exact (`v1` no longer deletes `v1/rc1`) | none; **already in this tree** (`Remote::delete_release` lists direct children of `assets/` only) |
 | 0 | #255 | this document | #278 |
 | 1 | #256 | new `ExternalMirror` fields (§4) | #278 |
-| 1 | #257 | tag planning: move, re-tag, non-commit tags (§5) | #256 |
+| 1 | #257 | tag planning: move, re-tag, non-commit tags (§5); **built** (§2.5) | #256 |
 | 1 | #259 | circuit breaker, pending queue, preview (§7) | #256 |
 | 1 | #258 | propagate ref deletions, tombstone and lease (§5, §7) | #256, #257, #259 |
 | 1 | #260 | audit for every deletion and move | #257, #258 |
@@ -691,17 +715,16 @@ dependency), then assets, then the other providers.
 
 ### Where the board and the code differ
 
-- `sync_repo_mirrors` is shared by the pre-serve hook and the periodic sweep and
-  has no parameter telling which is calling. Tasks #258, #266 and #298 require
-  the new phases to run only in the periodic sweep and "sync now". Doing that
-  needs a caller-kind argument (or a separate function) in the engine; no task
-  names it. `[V]` from reading `engine.rs` and `mirror_sync.rs`.
+- `sync_repo_mirrors` used to take no parameter telling the pre-serve hook from
+  the periodic sweep. #328 added `SyncTrigger` (§1.3), which every entry point
+  passes down to `sync_mirror_once`; tag moves (#257) already check it. `[V]`
 - Line references in the board (`engine.rs:274-326`, `497-520`, `64-85`,
   `178-214`) are from an earlier tree; in this one `RefAction` is at l.279,
   `plan_ref_sync` at l.309, the ref-set construction at l.513-535 and
   `sync_one_mirror_now` at l.188.
-- #257 describes the re-tag failure only for `PushOnly`; in a direction that
-  allows pulling the same case becomes a `Pull` (§2.5).
+- #257 described the re-tag failure only for `PushOnly`; in a direction that
+  allowed pulling the same case became a `Pull`. Both now follow the moved-side
+  rule (§2.5).
 - #255's own title names `docs/external-mirror-tags-releases-concept.md`; the
   file the code cites is `docs/external-mirror-concept.md`, which is what was
   written.
@@ -752,8 +775,9 @@ Not verified (nobody has run these against a real forge or at scale; the
 kb #251 report's own "not verified" list is not stored on the board, so this is
 rebuilt from the tasks and the code):
 
-- That a tag moved forward fails every tick on GitHub, GitLab and Gitea, and
-  with which message (§2.5).
+- How GitHub, GitLab and Gitea answer a tag moved with
+  `--force-with-lease` (§2.5): the engine's tests run against a local bare
+  repo only.
 - That `--force-with-lease` and `--atomic` work as expected against each
   provider, including their tag refs, and that protected-tag settings on a
   forge produce a clear error.
