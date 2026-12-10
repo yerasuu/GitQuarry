@@ -73,7 +73,45 @@ cp deploy/gitquarry.minio-test.toml.example gitquarry.toml   # then edit it
 docker compose -f deploy/docker-compose.yml up -d
 ```
 
-Ports: `8080` for the web UI and smart-HTTP, `2222` for SSH.
+Ports: `8080` for the web UI and smart-HTTP, `2222` for SSH. The image also
+carries `gitquarry-tracker`, `gitquarry-artifacts` and `gitquarry-federation`;
+a module runs only if you start it and configure its section.
+
+Two named volumes keep state across `docker compose up --force-recreate`:
+
+| Volume | Mounted at | Holds |
+|---|---|---|
+| `gitquarry-spool` | `/var/lib/gitquarry` | s3db write spool (`resilience.local_dir`): writes accepted but not yet in S3 |
+| `gitquarry-mirrors` | `/var/cache/gitquarry` | local mirror cache (`--mirrors-dir`), refillable from S3 |
+
+The compose file sets `XDG_DATA_HOME` and `XDG_CACHE_HOME` so the built-in
+defaults land there: the spool is `/var/lib/gitquarry/gitquarry/<bucket>` and
+the mirrors `/var/cache/gitquarry/gitquarry/mirrors/<bucket>`. To pin them in
+`gitquarry.toml` instead (paths are inside the container):
+
+```toml
+# [buckets.<name>.resilience]
+# local_dir = "/var/lib/gitquarry/gitquarry/<name>"
+# and, as a flag: --mirrors-dir /var/cache/gitquarry/gitquarry/mirrors/<name>
+```
+
+Recreating the container without the spool volume loses queued writes that
+have not reached S3 yet. Never `docker compose down -v` a real deployment.
+Lose only the mirrors volume and the cost is re-downloading mirrors.
+
+`stop_grace_period` is 150 s: Docker kills after 10 s by default, which cuts
+clones and pushes in flight. The server does not drain on SIGTERM yet (#299);
+150 s is the 120 s drain grace planned there plus margin.
+
+The image `HEALTHCHECK` polls `/_healthz` (liveness only; it also fails while
+the setup wizard is running). It moves to `gitquarry healthcheck` with #303.
+
+For blue/green, use `deploy/docker-compose.bluegreen.yml` instead (profiles
+`blue` and `green`). Both colours share the spool volume; each has its own
+mirrors volume, because two processes on one mirrors directory are unsafe
+(#304). Only HTTP goes through Traefik: ssh is published on a host port per
+colour (2222 blue, 2223 green) until the ssh relay (#314) exists. The flip
+between colours is the deploy script's job (#309), not the compose file's.
 
 ### From source
 
