@@ -80,8 +80,10 @@ Expect `kex: algorithm: mlkem768x25519-sha256`.
   branch (`crates/gitquarry-federation/src/validate.rs`); peer tokens then
   travel in clear. Use `https://` peers only. Enforcing it is kb #288.
 - Outbound git for mirrors and forks uses the system `git` and its libcurl, so
-  what it negotiates depends on that machine's TLS library. Under investigation
-  (kb #282); do not assume it is post-quantum.
+  what it negotiates depends on that machine's TLS library. In the Debian
+  trixie image it is classical (GnuTLS 3.8.9 has no X25519MLKEM768); see
+  [outbound-git-tls.md](outbound-git-tls.md) (kb #282). ssh remotes use
+  OpenSSH 10.0, post-quantum by default.
 
 ## 3. Authenticity: classical today, matters later
 
@@ -116,5 +118,5 @@ unknown code.
 | S3 provider | AWS: supported | CloudTrail `tlsDetails.keyExchange`; others: provider docs |
 | ssh key exchange | `mlkem768x25519-sha256` first | `ssh -vv -p PORT git@host`, `kex: algorithm:` (OpenSSH 10+) |
 | Federation peers | `http://` still accepted | Use `https://` URLs (kb #288) |
-| Outbound git (mirrors, forks) | Under investigation (kb #282) | Unknown |
+| Outbound git (mirrors, forks) | Classical in the image ([details](outbound-git-tls.md)) | `GIT_CURL_VERBOSE=1 git ls-remote` against `openssl s_server -groups X25519MLKEM768` fails |
 | Signatures and keys | Classical, upstream-blocked | Rotate when support lands (kb #283-#285) |
