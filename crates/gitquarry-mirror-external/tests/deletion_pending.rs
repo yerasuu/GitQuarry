@@ -287,6 +287,7 @@ async fn store_applied(ctx: &AppContext, name: &str, ref_name: &str, created_at:
         status: PendingStatus::Applied,
         decided_by: Some(format!("mirror:{MIRROR}")),
         decided_at: Some(created_at.to_string()),
+        ..Default::default()
     };
     collection
         .put(ctx.backend().as_ref(), &ctx.cipher, name, &record, None)

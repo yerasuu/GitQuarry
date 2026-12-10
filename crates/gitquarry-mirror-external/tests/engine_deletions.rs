@@ -278,6 +278,7 @@ impl Fixture {
             status: PendingStatus::Applied,
             decided_by: Some(format!("mirror:{}", self.mirror_id)),
             decided_at: Some(created_at.to_string()),
+            ..Default::default()
         };
         collection
             .put(self.ctx.backend().as_ref(), &self.ctx.cipher, name, &record, None)

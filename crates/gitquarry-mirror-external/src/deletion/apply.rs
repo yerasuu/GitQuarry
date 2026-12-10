@@ -128,9 +128,9 @@ pub(crate) async fn run_deletions(
     };
     let mut approved = Vec::with_capacity(plan.candidates.len());
     for candidate in &plan.candidates {
-        let entry = queue.iter().find(|e| {
-            e.status != PendingStatus::Applied && e.side == candidate.side && e.ref_name == candidate.ref_name
-        });
+        let entry = queue
+            .iter()
+            .find(|e| !e.status.is_record() && e.side == candidate.side && e.ref_name == candidate.ref_name);
         match (plan.decision, entry) {
             // A user's "don't" outlives a later switch to `Auto`; only a new
             // sha, which `record_pending` queues afresh, undoes it.

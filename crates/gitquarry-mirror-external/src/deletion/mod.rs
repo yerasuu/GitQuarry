@@ -5,12 +5,14 @@
 //! The sync plans with [`plan_deletions`], queues a `Confirm` plan with
 //! [`record_pending`], and applies only what the plan's decision or an
 //! approved entry at the same sha allows, recording each applied deletion
-//! first ([`PendingStatus::Applied`]).
+//! first ([`PendingStatus::Applied`]). [`restore_deleted_ref`] recreates a
+//! ref from that record (#286).
 
 mod apply;
 mod pending;
 mod plan;
 mod preview;
+mod restore;
 
 pub(crate) use apply::run_deletions;
 pub(crate) use pending::purge_expired_applied;
@@ -25,3 +27,7 @@ pub use plan::{
     plan_deletions,
 };
 pub use preview::{DeletionPreview, preview_deletions};
+pub use restore::{
+    AUDIT_DELETION_RESTORED, RestorePlan, RestoreRefused, RestoreRequest, preview_restore, restorable,
+    restore_deleted_ref,
+};

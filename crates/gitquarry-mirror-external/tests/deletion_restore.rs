@@ -1,0 +1,508 @@
+//! Restoring a ref a mirror deleted (#286): recreated on the side it was
+//! deleted from, at the sha of its record, never over a ref that exists
+//! again, and never deleted again by the next runs.
+//!
+//! Each case lets a real [`sync_mirror_once`] apply the deletion first, against
+//! a plain bare repo standing in for the forge, so the record restored from
+//! is the one the sync writes.
+
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::audit::AuditEntry;
+use gitquarry_mirror_external::access::{self, ExternalMirror, RefDeletionMode, SyncDirection};
+use gitquarry_mirror_external::deletion::{
+    AUDIT_DELETION_RESTORED, DeletionSide, PendingDeletion, PendingStatus, RestoreRefused, RestoreRequest,
+    list_pending, preview_restore, restorable, restore_deleted_ref,
+};
+use gitquarry_mirror_external::domain;
+use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once};
+use gitquarry_test_support::{Work, ctx, git};
+use std::path::PathBuf;
+
+const MAIN: &str = "refs/heads/main";
+const BRANCH: &str = "refs/heads/topic";
+const TAG: &str = "refs/tags/v2";
+const REPO: &str = "alice/restore";
+
+/// Commit `a` on `main`, with two children only `topic` (`b`) and `v2`
+/// (`c`) reach.
+struct History {
+    work: Work,
+    a: String,
+    b: String,
+    c: String,
+}
+
+async fn history() -> History {
+    let work = Work::new().await;
+    let a = work.commit(&[("f.txt", "a\n")], "a").await;
+    let b = work.commit(&[("f.txt", "b\n")], "b").await;
+    git(work.path(), &["checkout", "-q", &a]).await;
+    let c = work.commit(&[("g.txt", "c\n")], "c").await;
+    git(work.path(), &["branch", "-f", "keep-b", &b]).await;
+    git(work.path(), &["branch", "-f", "keep-c", &c]).await;
+    History { work, a, b, c }
+}
+
+/// One repo with one `Auto` mirror whose target is a local bare repo. Both
+/// sides start with `main`, `topic` and `v2` synced.
+struct Fixture {
+    _root: tempfile::TempDir,
+    ctx: AppContext,
+    repo: ResolvedRepo,
+    mirror_id: String,
+    _target_dir: tempfile::TempDir,
+    target: PathBuf,
+}
+
+impl Fixture {
+    async fn new(h: &History, direction: SyncDirection) -> Fixture {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = ctx(root.path());
+        let repo = ctx.create_repo(REPO).await.unwrap().unwrap();
+        h.work.push(&repo, MAIN).await;
+        let synced = [(MAIN, &h.a), (BRANCH, &h.b), (TAG, &h.c)];
+        let (mut manifest, etag) = repo.remote.get_manifest().await.unwrap();
+        manifest.refs = synced.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect();
+        repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
+        config.full_name = REPO.to_string();
+        gitquarry_core::storage::settings::put_repo_config(
+            ctx.backend().as_ref(),
+            repo.uid.as_str(),
+            &config,
+            etag.as_deref(),
+            &ctx.cipher,
+        )
+        .await
+        .unwrap();
+        {
+            ctx.open_mirror(&repo).await.unwrap();
+        }
+
+        let target_dir = tempfile::tempdir().unwrap();
+        let target = target_dir.path().join("target.git");
+        git(
+            target_dir.path(),
+            &["clone", "-q", "--bare", &h.work.path().to_string_lossy(), "target.git"],
+        )
+        .await;
+        let every_ref = git(&target, &["for-each-ref", "--format=%(refname)"]).await;
+        for name in every_ref.lines() {
+            git(&target, &["update-ref", "-d", name]).await;
+        }
+        for (name, sha) in synced {
+            git(&target, &["update-ref", name, sha]).await;
+        }
+
+        let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
+            .await
+            .unwrap();
+        settings.mirror_extra_hosts.push("example.invalid".to_string());
+        gitquarry_core::storage::settings::put_settings(
+            ctx.backend().as_ref(),
+            &settings,
+            etag.as_deref(),
+            &ctx.cipher,
+        )
+        .await
+        .unwrap();
+        let mirror = domain::create(
+            &ctx,
+            &repo.uid,
+            ExternalMirror {
+                remote_url: "https://example.invalid/acme/target.git".to_string(),
+                token: "test-token-286".to_string(),
+                enabled: true,
+                direction,
+                label: "target".to_string(),
+                deletions: RefDeletionMode::Auto,
+                max_deletions_per_run: Some(5),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        for (name, sha) in synced {
+            access::update_last_synced(ctx.backend().as_ref(), &ctx.cipher, &repo.uid, &mirror.id, name, sha)
+                .await
+                .unwrap();
+        }
+        Fixture {
+            _root: root,
+            ctx,
+            repo,
+            mirror_id: mirror.id,
+            _target_dir: target_dir,
+            target,
+        }
+    }
+
+    /// The stored mirror, pointed at the local target.
+    async fn mirror(&self) -> ExternalMirror {
+        let (mut mirror, _etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
+            .await
+            .unwrap()
+            .unwrap();
+        mirror.remote_url = self.target.to_string_lossy().to_string();
+        mirror
+    }
+
+    async fn sync(&self) -> SyncReport {
+        let report = sync_mirror_once(&self.ctx, &self.repo, &self.mirror().await, SyncTrigger::Sweep)
+            .await
+            .unwrap();
+        assert_eq!(report.failure_summary(), None, "{report:?}");
+        report
+    }
+
+    /// Deletes `names` on the forge and lets one run apply the deletions
+    /// here.
+    async fn deleted_on_the_forge(&self, names: &[&str]) {
+        for name in names {
+            git(&self.target, &["update-ref", "-d", name]).await;
+        }
+        let report = self.sync().await;
+        assert_eq!(report.deletions_applied, names, "{report:?}");
+    }
+
+    /// Deletes `names` here and lets one run apply the deletions on the
+    /// forge.
+    async fn deleted_here(&self, names: &[&str]) {
+        let (mut manifest, etag) = self.repo.remote.get_manifest().await.unwrap();
+        for name in names {
+            manifest.refs.remove(*name);
+        }
+        self.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        let report = self.sync().await;
+        assert_eq!(report.deletions_applied, names, "{report:?}");
+    }
+
+    async fn restore(
+        &self,
+        side: DeletionSide,
+        ref_name: &str,
+    ) -> anyhow::Result<gitquarry_mirror_external::deletion::RestorePlan> {
+        let request = RestoreRequest {
+            side,
+            ref_name,
+            expected_sha: None,
+        };
+        restore_deleted_ref(&self.ctx, &self.repo, &self.mirror().await, request, "alice").await
+    }
+
+    async fn local(&self, name: &str) -> Option<String> {
+        let (manifest, _) = self.repo.remote.get_manifest().await.unwrap();
+        manifest.refs.get(name).cloned()
+    }
+
+    async fn remote(&self, name: &str) -> Option<String> {
+        gitquarry_mirror_external::git_remote::list_refs_with_sha(&self.target)
+            .await
+            .unwrap()
+            .remove(name)
+    }
+
+    async fn records(&self) -> Vec<PendingDeletion> {
+        list_pending(&self.ctx, &self.repo.uid, &self.mirror_id).await.unwrap()
+    }
+
+    async fn last_synced(&self, name: &str) -> Option<String> {
+        self.mirror().await.last_synced.get(name).cloned()
+    }
+
+    async fn audited(&self, action: &str) -> Vec<AuditEntry> {
+        gitquarry_core::storage::audit::list_recent(&self.ctx.backend(), &self.ctx.cipher)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.action == action)
+            .collect()
+    }
+}
+
+fn refused(result: anyhow::Result<impl std::fmt::Debug>) -> RestoreRefused {
+    result
+        .expect_err("refused")
+        .downcast::<RestoreRefused>()
+        .expect("a RestoreRefused")
+}
+
+/// A branch and a tag the forge deleted and `Auto` deleted here come back
+/// here at their recorded shas, readable, with their records marked restored
+/// and audited as the acting user.
+#[tokio::test]
+async fn a_branch_and_a_tag_deleted_here_are_restored_here() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::Bidirectional).await;
+    f.deleted_on_the_forge(&[BRANCH, TAG]).await;
+    assert_eq!(f.local(BRANCH).await, None);
+
+    for (name, sha) in [(BRANCH, &h.b), (TAG, &h.c)] {
+        let plan = f.restore(DeletionSide::Local, name).await.unwrap();
+        assert!(!plan.already_there);
+        assert_eq!(plan.record.expected_sha, *sha);
+        assert_eq!(f.local(name).await.as_ref(), Some(sha));
+    }
+
+    let mirror = f.ctx.open_mirror(&f.repo).await.unwrap();
+    assert_eq!(git(&mirror.path, &["rev-parse", TAG]).await, h.c);
+    assert_eq!(git(&mirror.path, &["cat-file", "-t", &h.b]).await, "commit");
+    drop(mirror);
+    let records = f.records().await;
+    assert_eq!(records.len(), 2, "{records:?}");
+    for record in &records {
+        assert_eq!(record.status, PendingStatus::Restored);
+        assert_eq!(record.restored_by.as_deref(), Some("alice"));
+        assert!(record.restored_at.is_some());
+        assert!(!restorable(&f.mirror().await, record));
+    }
+    let audit = f.audited(AUDIT_DELETION_RESTORED).await;
+    assert_eq!(audit.len(), 2, "{audit:?}");
+    assert!(audit.iter().all(|e| e.actor == "alice" && e.target == REPO));
+    assert!(
+        audit
+            .iter()
+            .any(|e| e.detail.as_deref() == Some(format!("{}: local {TAG} at {}", f.mirror_id, h.c).as_str()))
+    );
+
+    let again = f.restore(DeletionSide::Local, TAG).await;
+    assert_eq!(refused(again), RestoreRefused::NoRecord);
+}
+
+/// Restored here while the forge still lacks it, the tag isn't recorded as
+/// synced: the next run sees a tag new to the forge, which a bidirectional
+/// mirror pushes, and no run deletes it again.
+#[tokio::test]
+async fn a_bidirectional_mirror_pushes_a_tag_restored_here_and_never_deletes_it() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::Bidirectional).await;
+    f.deleted_on_the_forge(&[TAG]).await;
+    f.restore(DeletionSide::Local, TAG).await.unwrap();
+    assert_eq!(f.last_synced(TAG).await, None);
+
+    for _ in 0..2 {
+        let report = f.sync().await;
+        assert!(report.deletions_applied.is_empty(), "{report:?}");
+    }
+
+    assert_eq!(f.local(TAG).await, Some(h.c.clone()));
+    assert_eq!(f.remote(TAG).await, Some(h.c.clone()));
+    assert_eq!(f.last_synced(TAG).await, Some(h.c.clone()));
+    let records = f.records().await;
+    assert_eq!(records.len(), 1, "no new deletion: {records:?}");
+}
+
+/// A pull-only mirror can't push the restored tag, so it stays here only,
+/// and is still never deleted again.
+#[tokio::test]
+async fn a_pull_only_mirror_leaves_a_tag_restored_here_on_this_side_only() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::PullOnly).await;
+    f.deleted_on_the_forge(&[TAG]).await;
+    f.restore(DeletionSide::Local, TAG).await.unwrap();
+
+    for _ in 0..2 {
+        let report = f.sync().await;
+        assert!(report.deletions_applied.is_empty(), "{report:?}");
+    }
+
+    assert_eq!(f.local(TAG).await, Some(h.c.clone()));
+    assert_eq!(f.remote(TAG).await, None);
+    assert_eq!(f.last_synced(TAG).await, None);
+    assert_eq!(f.records().await.len(), 1);
+}
+
+/// A ref of that name made since is never overwritten; the record stays
+/// restorable.
+#[tokio::test]
+async fn a_local_restore_refuses_a_ref_that_exists_again_at_another_sha() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::PullOnly).await;
+    f.deleted_on_the_forge(&[TAG]).await;
+    let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
+    manifest.refs.insert(TAG.to_string(), h.b.clone());
+    f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+
+    let result = f.restore(DeletionSide::Local, TAG).await;
+
+    assert_eq!(refused(result), RestoreRefused::RefExists { sha: h.b.clone() });
+    assert_eq!(f.local(TAG).await, Some(h.b.clone()));
+    assert_eq!(f.records().await[0].status, PendingStatus::Applied);
+}
+
+/// A record whose objects are gone can't be restored.
+#[tokio::test]
+async fn a_restore_refuses_when_the_objects_are_gone() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::PullOnly).await;
+    f.deleted_on_the_forge(&[TAG]).await;
+    let collection = s3db::Collection::new_owned(format!(
+        "{}/{}/mirrors/{}/pending-deletions",
+        gitquarry_core::storage::REPOS_PREFIX,
+        f.repo.uid,
+        f.mirror_id
+    ));
+    let names = collection.list_names(f.ctx.backend().as_ref()).await.unwrap();
+    let (record, etag) = collection
+        .get::<PendingDeletion>(f.ctx.backend().as_ref(), &f.ctx.cipher, &names[0])
+        .await
+        .unwrap();
+    let record = PendingDeletion {
+        expected_sha: "1".repeat(40),
+        ..record.unwrap()
+    };
+    collection
+        .put(
+            f.ctx.backend().as_ref(),
+            &f.ctx.cipher,
+            &names[0],
+            &record,
+            etag.as_deref(),
+        )
+        .await
+        .unwrap();
+
+    let result = f.restore(DeletionSide::Local, TAG).await;
+
+    assert_eq!(refused(result), RestoreRefused::ObjectsMissing);
+    assert_eq!(f.local(TAG).await, None);
+}
+
+/// The repo's own policy still applies to a restore here.
+#[tokio::test]
+async fn a_local_restore_goes_through_the_repos_policy() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::PullOnly).await;
+    f.deleted_on_the_forge(&[TAG]).await;
+    let (mut config, etag) = f.repo.remote.get_repo_config().await.unwrap();
+    config.archived = true;
+    gitquarry_core::storage::settings::put_repo_config(
+        f.ctx.backend().as_ref(),
+        f.repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &f.ctx.cipher,
+    )
+    .await
+    .unwrap();
+
+    let result = f.restore(DeletionSide::Local, TAG).await;
+
+    assert_eq!(refused(result), RestoreRefused::Policy("repo is archived".to_string()));
+    assert_eq!(f.local(TAG).await, None);
+}
+
+/// A preview makes every check and writes nothing.
+#[tokio::test]
+async fn a_preview_writes_nothing() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::PullOnly).await;
+    f.deleted_on_the_forge(&[TAG]).await;
+    let request = RestoreRequest {
+        side: DeletionSide::Local,
+        ref_name: TAG,
+        expected_sha: Some(&h.c),
+    };
+
+    let plan = preview_restore(&f.ctx, &f.repo, &f.mirror().await, request)
+        .await
+        .unwrap();
+
+    assert_eq!(plan.record.expected_sha, h.c);
+    assert!(!plan.already_there);
+    assert_eq!(f.local(TAG).await, None);
+    assert_eq!(f.records().await[0].status, PendingStatus::Applied);
+    let other_sha = RestoreRequest {
+        expected_sha: Some(&h.b),
+        ..request
+    };
+    let result = preview_restore(&f.ctx, &f.repo, &f.mirror().await, other_sha).await;
+    assert_eq!(refused(result), RestoreRefused::NoRecord);
+}
+
+/// A branch deleted on the forge because it was deleted here goes back to
+/// the forge only, under a lease that the forge has no such ref; the next
+/// runs neither delete it there again nor, push-only, bring it back here.
+#[tokio::test]
+async fn a_branch_deleted_on_the_forge_is_restored_there() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::PushOnly).await;
+    f.deleted_here(&[BRANCH]).await;
+    assert_eq!(f.remote(BRANCH).await, None);
+
+    let plan = f.restore(DeletionSide::Remote, BRANCH).await.unwrap();
+
+    assert!(!plan.already_there);
+    assert_eq!(f.remote(BRANCH).await, Some(h.b.clone()));
+    assert_eq!(f.local(BRANCH).await, None);
+    assert_eq!(f.last_synced(BRANCH).await, None);
+    assert_eq!(f.records().await[0].status, PendingStatus::Restored);
+    for _ in 0..2 {
+        let report = f.sync().await;
+        assert!(report.deletions_applied.is_empty(), "{report:?}");
+    }
+    assert_eq!(f.remote(BRANCH).await, Some(h.b.clone()));
+    assert_eq!(f.local(BRANCH).await, None);
+}
+
+/// Restored on the forge while this repo holds the same sha again, the
+/// branch is recorded as synced at once.
+#[tokio::test]
+async fn a_remote_restore_records_the_ref_when_both_sides_agree() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::PushOnly).await;
+    f.deleted_here(&[BRANCH]).await;
+    let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
+    manifest.refs.insert(BRANCH.to_string(), h.b.clone());
+    f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+
+    f.restore(DeletionSide::Remote, BRANCH).await.unwrap();
+
+    assert_eq!(f.remote(BRANCH).await, Some(h.b.clone()));
+    assert_eq!(f.last_synced(BRANCH).await, Some(h.b.clone()));
+}
+
+/// A ref of that name on the forge is never overwritten.
+#[tokio::test]
+async fn a_remote_restore_refuses_a_ref_that_exists_there_again() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::PushOnly).await;
+    f.deleted_here(&[BRANCH]).await;
+    git(&f.target, &["update-ref", BRANCH, &h.c]).await;
+
+    let result = f.restore(DeletionSide::Remote, BRANCH).await;
+
+    assert_eq!(refused(result), RestoreRefused::RefExists { sha: h.c.clone() });
+    assert_eq!(f.remote(BRANCH).await, Some(h.c.clone()));
+    assert_eq!(f.records().await[0].status, PendingStatus::Applied);
+}
+
+/// The ref the forge creates between the check and the push loses the
+/// lease: the push is refused and nothing is overwritten.
+#[tokio::test]
+async fn a_remote_restore_loses_its_lease_to_a_ref_created_meanwhile() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::PushOnly).await;
+    f.deleted_here(&[BRANCH]).await;
+    // The forge's own hook stands in for a second pusher; leaving the
+    // quarantine is what lets it update a ref at all.
+    let hook = f.target.join("hooks").join("pre-receive");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nunset GIT_QUARANTINE_PATH\ngit update-ref {BRANCH} {}\n",
+            h.c
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let result = f.restore(DeletionSide::Remote, BRANCH).await;
+
+    assert!(result.is_err());
+    assert_eq!(f.remote(BRANCH).await, Some(h.c.clone()));
+    assert_eq!(f.records().await[0].status, PendingStatus::Applied);
+}

@@ -56,6 +56,19 @@ pub enum PendingStatus {
     /// `mirror:<id>` for `Auto` or the user who approved it for `Confirm`, and
     /// `decided_at` when that was decided.
     Applied,
+    /// An [`Self::Applied`] record whose ref a user restored
+    /// (`deletion::restore_deleted_ref`), with `restored_by` and
+    /// `restored_at`. Kept as history until the same retention ends, but no
+    /// longer restorable, and its objects are no longer kept by
+    /// `gitquarry repack`: the restored ref reaches them now.
+    Restored,
+}
+
+impl PendingStatus {
+    /// The history of a deletion that happened, not part of the queue.
+    pub fn is_record(self) -> bool {
+        matches!(self, PendingStatus::Applied | PendingStatus::Restored)
+    }
 }
 
 /// One queued deletion.
@@ -83,6 +96,12 @@ pub struct PendingDeletion {
     pub decided_by: Option<String>,
     #[serde(default)]
     pub decided_at: Option<String>,
+    /// Who restored the deleted ref; only on a [`PendingStatus::Restored`]
+    /// record.
+    #[serde(default)]
+    pub restored_by: Option<String>,
+    #[serde(default)]
+    pub restored_at: Option<String>,
 }
 
 impl PendingDeletion {
@@ -96,6 +115,8 @@ impl PendingDeletion {
             status: PendingStatus::Pending,
             decided_by: None,
             decided_at: None,
+            restored_by: None,
+            restored_at: None,
         }
     }
 }
@@ -144,7 +165,7 @@ pub struct QueueUpdate {
     pub dropped: Vec<PendingDeletion>,
 }
 
-fn pending_collection(uid: &Uid, mirror_id: &str) -> Collection {
+pub(super) fn pending_collection(uid: &Uid, mirror_id: &str) -> Collection {
     Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{mirror_id}/pending-deletions"))
 }
 
@@ -169,7 +190,7 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-fn now() -> String {
+pub(super) fn now() -> String {
     gitquarry_core::storage::audit::format_unix_secs(unix_now())
 }
 
@@ -188,7 +209,7 @@ pub async fn list_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Resul
 
 /// [`list_pending`] with each entry's object name; two records of one ref
 /// in the order they were written.
-async fn list_named(
+pub(super) async fn list_named(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
@@ -257,8 +278,8 @@ pub async fn restore_points(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -
 ///   or deletions were turned off) is removed.
 /// - New candidates are queued only when the plan's decision is
 ///   [`DeletionDecision::Queue`]; an `Auto` plan applies them instead.
-/// - An [`PendingStatus::Applied`] record is never touched: it is the
-///   history of a deletion, not part of the queue.
+/// - An [`PendingStatus::Applied`] or [`PendingStatus::Restored`] record is
+///   never touched: it is the history of a deletion, not part of the queue.
 /// - A [`DeletionDecision::Blocked`] plan changes nothing: a breaker that
 ///   tripped says the run can't be trusted to tell what was deleted, so
 ///   neither can it tell what wasn't.
@@ -286,7 +307,7 @@ pub async fn record_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str, plan: 
         let (Some(entry), Some(etag)) = (entry, etag) else {
             continue;
         };
-        if entry.status == PendingStatus::Applied {
+        if entry.status.is_record() {
             continue;
         }
         match wanted.get(&name) {
@@ -406,6 +427,7 @@ async fn decide(
                     PendingStatus::Cancelled => AUDIT_DELETION_CANCELLED,
                     PendingStatus::Pending => AUDIT_DELETION_PENDING,
                     PendingStatus::Applied => AUDIT_DELETION_APPLIED,
+                    PendingStatus::Restored => super::restore::AUDIT_DELETION_RESTORED,
                 };
                 gitquarry_core::storage::audit::record(
                     backend.as_ref(),
@@ -469,6 +491,8 @@ pub(crate) async fn record_applied(
         created_at,
         status: PendingStatus::Applied,
         decided_by: Some(decided_by.to_string()),
+        restored_by: None,
+        restored_at: None,
     };
     match pending_collection(uid, mirror_id)
         .put(ctx.backend().as_ref(), &ctx.cipher, &name, &record, None)
@@ -502,8 +526,9 @@ pub(crate) async fn remove_queued(
         .await
 }
 
-/// Deletes every applied-deletion record of `mirror` older than its
-/// [`ExternalMirror::applied_retention`] and returns how many.
+/// Deletes every record of an applied deletion of `mirror`, restored or
+/// not, older than its [`ExternalMirror::applied_retention`] and returns
+/// how many.
 ///
 /// Only the record expires on its own. The objects the ref pointed at stay
 /// in the repo's packs in the bucket, which no sync ever rewrites; the one
@@ -525,7 +550,7 @@ pub(crate) async fn purge_expired_applied(ctx: &AppContext, uid: &Uid, mirror: &
         else {
             continue;
         };
-        if record.status == PendingStatus::Applied && expired(&record, &cutoff) {
+        if record.status.is_record() && expired(&record, &cutoff) {
             collection.delete(backend.as_ref(), &ctx.cipher, &name).await?;
             purged += 1;
         }
@@ -534,14 +559,14 @@ pub(crate) async fn purge_expired_applied(ctx: &AppContext, uid: &Uid, mirror: &
 }
 
 /// The `created_at` before which a record of `mirror` has expired.
-fn retention_cutoff(mirror: &ExternalMirror) -> String {
+pub(super) fn retention_cutoff(mirror: &ExternalMirror) -> String {
     gitquarry_core::storage::audit::format_unix_secs(unix_now().saturating_sub(mirror.applied_retention().as_secs()))
 }
 
 /// Whether `record` was created before `cutoff`. A record with no readable
 /// `created_at` never expires: losing a restore point to a malformed date
 /// is the worse mistake.
-fn expired(record: &PendingDeletion, cutoff: &str) -> bool {
+pub(super) fn expired(record: &PendingDeletion, cutoff: &str) -> bool {
     // Same fixed-width `YYYY-MM-DDTHH:MM:SSZ` on both sides, so the string
     // order is the time order.
     record.created_at.len() == cutoff.len() && record.created_at.as_str() < cutoff
