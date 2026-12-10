@@ -20,7 +20,8 @@ Reports which bucket data migrations are still pending and what each one
 would change. The server runs these itself on startup; this is for checking
 a bucket ahead of a deploy, or re-running a pass that left items behind.
 
-Without --apply nothing is written.";
+Without --apply nothing is written. Refuses a bucket whose reader floor is
+above this binary's data revision, with or without --apply.";
 
 pub async fn run(rest: &[String]) -> Result<()> {
     let mut bucket_arg: Option<String> = None;
@@ -54,11 +55,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
         gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), &bucket_cfg.passphrase).await?,
     );
 
-    let stored = migrations::stored_version(backend.as_ref(), &cipher).await?;
+    let stored = migrations::ensure_readable(backend.as_ref(), &cipher).await?;
     info!(
-        "gitquarry: bucket '{bucket}' is at data version {} of {}.",
+        "gitquarry: bucket '{bucket}' is at data version {} of {}, reader floor {}.",
         stored.version,
-        migrations::CURRENT_DATA_VERSION
+        migrations::CURRENT_DATA_VERSION,
+        stored.min_reader
     );
     let outcomes = if apply {
         migrations::run_pending(&backend, &cipher).await?

@@ -247,6 +247,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
     };
     let cipher = Arc::new(cipher);
 
+    // First read after the cipher: everything below (the settings object,
+    // the transaction sweep, the spool replay, the migrations) may decode or
+    // write shapes a binary under the bucket's reader floor doesn't know.
+    gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
+
     // Remote config (.conf/global.json in the bucket itself, editable from
     // the UI). Order: explicit CLI flag > config in S3 > default.
     // An absent `.conf/global.json` already reads as the defaults; an `Err`

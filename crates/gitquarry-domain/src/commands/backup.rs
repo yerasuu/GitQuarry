@@ -114,6 +114,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let cipher = std::sync::Arc::new(
         gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), &bucket_cfg.passphrase).await?,
     );
+    gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
 
     let source = Source {
         bucket_name: &bucket,

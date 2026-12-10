@@ -89,6 +89,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let cipher = Arc::new(
         gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), &bucket_cfg.passphrase).await?,
     );
+    gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
     let repo_uid = storage::settings::resolve_repo_name(backend.as_ref(), &cipher, &repo)
         .await?
         .with_context(|| format!("repo '{repo}' doesn't exist in bucket '{bucket}'"))?;

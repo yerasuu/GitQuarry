@@ -107,6 +107,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let cipher = Arc::new(
         gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), &bucket_cfg.passphrase).await?,
     );
+    gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
 
     let repo_uids = storage::remote::list_repo_paths(backend.as_ref()).await?;
     let mut configs = Vec::with_capacity(repo_uids.len());
