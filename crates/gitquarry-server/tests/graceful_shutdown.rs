@@ -541,17 +541,22 @@ async fn a_second_signal_exits_without_waiting() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn both_ports_keep_serving_new_connections_through_the_unready_phase() {
+async fn readyz_fails_while_both_ports_keep_serving_new_connections_through_the_unready_phase() {
     if !tools_available() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path()).await;
     let mut server = Server::start(dir.path(), 30, 3).await;
+    assert_eq!(http_get(server.web_port, "/_readyz").await, (200, "ok".to_string()));
 
     server.signal();
     let signalled = Instant::now();
     tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        http_get(server.web_port, "/_readyz").await,
+        (503, "not ready: draining".to_string())
+    );
     assert_eq!(http_get(server.web_port, "/_healthz").await, (200, "ok".to_string()));
     assert!(accepts(server.ssh_port).await, "{}", server.log());
     assert!(

@@ -77,6 +77,7 @@ pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
         mirrors_root = %ctx.mirrors_root.display(),
         "ssh:// listening"
     );
+    ctx.readiness.set_ssh_listening(true);
 
     loop {
         let (stream, _peer_addr) = tokio::select! {
@@ -94,6 +95,7 @@ pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
         ctx.shutdown
             .spawn_ssh_session(serve_connection(Arc::clone(&config), stream, Arc::clone(&ctx)));
     }
+    ctx.readiness.set_ssh_listening(false);
     info!(bind_addr, "ssh:// stopped accepting connections");
     Ok(())
 }

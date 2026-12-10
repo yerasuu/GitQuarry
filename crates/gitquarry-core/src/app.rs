@@ -126,6 +126,9 @@ pub struct AppContext {
     /// Drain state shared by both listeners, the post-push tasks and the
     /// sweeps — see [`crate::shutdown`].
     pub shutdown: crate::shutdown::Shutdown,
+    /// What `/_readyz` checks and its cached verdict — see
+    /// [`crate::readiness`].
+    pub readiness: crate::readiness::Readiness,
 }
 
 /// What core needs to reach `gitquarry-federation`'s own loopback API —

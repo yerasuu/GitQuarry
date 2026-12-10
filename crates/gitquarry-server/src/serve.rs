@@ -476,6 +476,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         mirror_sync: Some(Arc::new(crate::mirror_sync::MirrorExternalHook::default())),
         visible_repo_uids_cache: Default::default(),
         shutdown: Default::default(),
+        readiness: Default::default(),
     });
 
     // Turns a real push into a `repo.push` audit entry — the audit log

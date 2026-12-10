@@ -1786,6 +1786,7 @@ dependencies = [
  "form_urlencoded",
  "futures",
  "gitquarry-auth-crypto",
+ "gitquarry-federation",
  "gitquarry-forge-clients",
  "gitquarry-gpg",
  "gitquarry-i18n",

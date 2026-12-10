@@ -531,6 +531,7 @@ pub fn router(ctx: Arc<AppContext>) -> Router {
         .merge(gitquarry_core::api::router(&ctx))
         .route("/_bootstrap", get(bootstrap::handler_bootstrap_get))
         .route("/_healthz", get(health::handler_healthz))
+        .route("/_readyz", get(health::handler_readyz))
         .route("/_metrics", get(health::handler_metrics))
         .route("/", get(repo::handler_index))
         .route(
