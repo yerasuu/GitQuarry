@@ -25,6 +25,7 @@ const MAIN: &str = "refs/heads/main";
 const DELETED_HERE: &str = "refs/heads/deleted-here";
 /// Deleted on the forge, still here.
 const DELETED_THERE: &str = "refs/heads/deleted-there";
+const TAG: &str = "refs/tags/v2";
 const REPO: &str = "alice/deletions";
 
 /// Commit `a` with two children, `b` and `c`.
@@ -379,6 +380,47 @@ async fn auto_deletes_on_the_forge_and_records_how_to_restore_it() {
     assert_eq!(f.applied().await.len(), 1, "the record outlives the deletion");
 }
 
+/// `Auto`, deleted on the forge: a branch and a tag leave the manifest and
+/// the bare repo, each with its record, while their objects stay in the
+/// repo's packs, which is what a restore recreates them from.
+#[tokio::test]
+async fn auto_deletes_here_and_the_objects_stay_in_the_packs() {
+    let h = history().await;
+    let mut case = Case::new(&h, RefDeletionMode::Auto)
+        .with(DELETED_THERE, &h.b, Some(&h.b), None)
+        .with(TAG, &h.c, Some(&h.c), None);
+    case.max_deletions_per_run = Some(5);
+    let f = Fixture::new(&h, case).await;
+
+    let report = f.sync().await;
+
+    assert_eq!(report.deletions_applied, [DELETED_THERE, TAG]);
+    assert_eq!(report.failure_summary(), None);
+    assert_eq!(f.local(DELETED_THERE).await, None);
+    assert_eq!(f.local(TAG).await, None);
+    assert_eq!(f.local(MAIN).await, Some(h.a.clone()));
+    let applied = f.applied().await;
+    let recorded: Vec<_> = applied
+        .iter()
+        .map(|r| (r.ref_name.as_str(), r.side, r.class, r.expected_sha.as_str()))
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            (DELETED_THERE, DeletionSide::Local, DeletionClass::Branch, h.b.as_str()),
+            (TAG, DeletionSide::Local, DeletionClass::Tag, h.c.as_str()),
+        ]
+    );
+    let mirror = f.ctx.open_mirror(&f.repo).await.unwrap();
+    let refs = gitquarry_mirror_external::git_remote::list_refs_with_sha(&mirror.path)
+        .await
+        .unwrap();
+    assert!(!refs.contains_key(DELETED_THERE) && !refs.contains_key(TAG), "{refs:?}");
+    for sha in [&h.b, &h.c] {
+        assert_eq!(git(&mirror.path, &["cat-file", "-t", sha]).await, "commit");
+    }
+}
+
 /// Deleted on one side, changed on the other since the last sync: a
 /// conflict, never a deletion.
 #[tokio::test]
@@ -449,6 +491,41 @@ async fn a_pre_serve_run_never_deletes() {
     assert_eq!(report.deletions_applied, [DELETED_HERE]);
 }
 
+/// The direction decides which side a deletion may reach.
+#[tokio::test]
+async fn a_one_way_mirror_deletes_only_on_the_side_it_writes() {
+    let h = history().await;
+    for direction in [SyncDirection::PushOnly, SyncDirection::PullOnly] {
+        let mut case = Case::new(&h, RefDeletionMode::Auto)
+            .with(DELETED_HERE, &h.b, None, Some(&h.b))
+            .with(DELETED_THERE, &h.b, Some(&h.b), None);
+        case.direction = direction;
+        case.max_deletions_per_run = Some(5);
+        let f = Fixture::new(&h, case).await;
+
+        let report = f.sync().await;
+
+        let (applied, kept) = match direction {
+            SyncDirection::PushOnly => (DELETED_HERE, DELETED_THERE),
+            _ => (DELETED_THERE, DELETED_HERE),
+        };
+        assert_eq!(report.deletions_applied, [applied], "{direction:?}");
+        assert_eq!(
+            f.state(kept).await.1,
+            Some(RefStatusReason::DeletedOneSide),
+            "{direction:?}"
+        );
+        assert_eq!(
+            f.remote(DELETED_HERE).await.is_some(),
+            direction == SyncDirection::PullOnly
+        );
+        assert_eq!(
+            f.local(DELETED_THERE).await.is_some(),
+            direction == SyncDirection::PushOnly
+        );
+    }
+}
+
 /// The lease is the sha the run planned against: a forge whose ref moves
 /// between `ls-remote` and the push keeps it, and no record claims a
 /// deletion that didn't happen.
@@ -475,4 +552,43 @@ async fn a_ref_moved_on_the_forge_during_the_push_is_not_deleted() {
     assert_eq!(f.stored().await.last_synced.get(DELETED_HERE), Some(&h.b));
     assert!(f.applied().await.is_empty());
     assert!(f.audited(AUDIT_DELETION_APPLIED).await.is_empty());
+}
+
+/// A deletion here goes through the repo's own policy, like a pull does.
+#[tokio::test]
+async fn an_archived_repo_refuses_a_deletion_here() {
+    let h = history().await;
+    let mut case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_THERE, &h.b, Some(&h.b), None);
+    case.archived = true;
+    let f = Fixture::new(&h, case).await;
+
+    let report = f.sync().await;
+
+    assert!(report.deletions_applied.is_empty());
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert!(report.errors[0].1.contains("archived"), "{report:?}");
+    assert_eq!(f.local(DELETED_THERE).await, Some(h.b.clone()));
+    assert!(matches!(f.state(DELETED_THERE).await.0, Some(RefSyncStatus::Error(_))));
+    assert!(f.applied().await.is_empty());
+}
+
+/// Decision #278: a tag isn't deleted while its release exists.
+#[tokio::test]
+async fn a_tag_with_a_release_is_not_deleted_here() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Auto).with(TAG, &h.c, Some(&h.c), None);
+    let f = Fixture::new(&h, case).await;
+    let release = gitquarry_core::storage::remote::ReleaseMeta {
+        tag: "v2".to_string(),
+        title: "v2".to_string(),
+        ..Default::default()
+    };
+    f.repo.remote.put_release(&release, None).await.unwrap();
+
+    let report = f.sync().await;
+
+    assert!(report.deletions_applied.is_empty());
+    assert!(report.errors[0].1.contains("release"), "{report:?}");
+    assert_eq!(f.local(TAG).await, Some(h.c.clone()));
+    assert!(f.applied().await.is_empty());
 }

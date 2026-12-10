@@ -12,6 +12,7 @@ use crate::access::{self, ExternalMirror, RefStatusReason};
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::mirror::policy::InboundGate;
+use gitquarry_core::storage::Cas;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use tracing::warn;
@@ -54,6 +55,7 @@ struct Applier<'a> {
     resolved: &'a ResolvedRepo,
     mirror: &'a ExternalMirror,
     bare_repo: &'a Path,
+    gate: Option<&'a Result<InboundGate, String>>,
     /// The repo's name, the target its audit entries are recorded under.
     repo: &'a str,
 }
@@ -77,7 +79,7 @@ pub(crate) async fn run_deletions(
     bare_repo: &Path,
     local: &HashMap<String, String>,
     remote: &HashMap<String, String>,
-    _gate: Option<&Result<InboundGate, String>>,
+    gate: Option<&Result<InboundGate, String>>,
 ) -> Result<DeletionRun> {
     let (config, _etag) = resolved.remote.get_repo_config().await?;
     let (manifest, _etag) = resolved.remote.get_manifest().await?;
@@ -105,7 +107,6 @@ pub(crate) async fn run_deletions(
     let approved = plan
         .candidates
         .iter()
-        .filter(|candidate| candidate.side == DeletionSide::Remote)
         .map(|candidate| (candidate, actor.clone(), None::<String>));
 
     let applier = Applier {
@@ -113,6 +114,7 @@ pub(crate) async fn run_deletions(
         resolved,
         mirror,
         bare_repo,
+        gate,
         repo,
     };
     let mut forge_unreachable = false;
@@ -154,7 +156,10 @@ impl Applier<'_> {
         let record = record_applied(ctx, uid, &mirror.id, candidate, decided_by, decided_at)
             .await
             .map_err(|e| Failure::Failed(format!("couldn't record the deletion, so it wasn't applied: {e:#}")))?;
-        let deleted = self.delete_remote(candidate).await;
+        let deleted = match candidate.side {
+            DeletionSide::Remote => self.delete_remote(candidate).await,
+            DeletionSide::Local => self.delete_local(candidate).await,
+        };
         if let Err(failure) = deleted {
             if let Err(e) = discard_applied(ctx, uid, &mirror.id, &record).await {
                 warn!(repo = %uid, mirror = %mirror.id, record, error = %format!("{e:#}"), "couldn't discard the record of a deletion that wasn't applied");
@@ -207,6 +212,84 @@ impl Applier<'_> {
             classify_push_error(&error, redacted)
         })
     }
+
+    /// Removes the ref from the manifest by compare-and-swap, only while it
+    /// still holds the planned sha (the counterpart of the lease in
+    /// `engine::persist_pulled_ref_to_s3`), then from the bare repo.
+    ///
+    /// Its objects stay in the repo's packs in the bucket, which nothing here
+    /// rewrites; that is what a restore recreates the ref from (§8.1).
+    async fn delete_local(&self, candidate: &DeletionCandidate) -> Result<(), Failure> {
+        let ref_name = &candidate.ref_name;
+        let gate = match self.gate {
+            Some(Ok(gate)) => gate,
+            Some(Err(e)) => {
+                return Err(Failure::Failed(format!(
+                    "couldn't read this repo's own policy, refusing the deletion: {e}"
+                )));
+            }
+            None => {
+                return Err(Failure::Failed(
+                    "a mirror that can't pull tried to delete here".to_string(),
+                ));
+            }
+        };
+        if let Some(reason) = gate.check_delete(ref_name) {
+            return Err(Failure::Failed(format!("refused by this repo's own policy: {reason}")));
+        }
+        let remote = &self.resolved.remote;
+        // Decision #278 (#275): a tag can't go while its release exists, or
+        // the release is left without a tag and a later tag of that name
+        // inherits it.
+        if let Some(tag) = ref_name.strip_prefix("refs/tags/") {
+            let (_release, etag) = remote.get_release(tag).await.map_err(bucket_failure)?;
+            if etag.is_some() {
+                return Err(Failure::Failed(format!(
+                    "tag '{tag}' has a release here; delete the release first"
+                )));
+            }
+        }
+        let max = crate::engine::MANIFEST_CAS_MAX_RETRIES;
+        for attempt in 1..=max {
+            let (mut manifest, etag) = remote.get_manifest().await.map_err(bucket_failure)?;
+            if manifest.refs.get(ref_name) != Some(&candidate.expected_sha) {
+                return Err(Failure::Conflict(format!(
+                    "'{ref_name}' changed in this repo since the sync read it at {}; not deleted",
+                    candidate.expected_sha
+                )));
+            }
+            if manifest.head.as_deref() == Some(ref_name.as_str()) {
+                return Err(Failure::Failed(format!(
+                    "'{ref_name}' became this repo's default branch; not deleted"
+                )));
+            }
+            manifest.refs.remove(ref_name);
+            match remote
+                .put_manifest(&manifest, etag.as_deref())
+                .await
+                .map_err(bucket_failure)?
+            {
+                Cas::Ok => {
+                    // Best-effort: the manifest is what every reader goes
+                    // by, and the next `open_mirror` drops from the bare
+                    // repo any ref the manifest no longer has.
+                    if let Err(e) = gitquarry_core::git::delete_ref(self.bare_repo, ref_name).await {
+                        warn!(repo = %self.resolved.uid, ref_name, error = %format!("{e:#}"), "deleted from the manifest, not yet from the bare repo");
+                    }
+                    return Ok(());
+                }
+                Cas::Conflict if attempt < max => gitquarry_core::storage::cas_retry_backoff(attempt).await,
+                Cas::Conflict => break,
+            }
+        }
+        Err(Failure::Failed(format!(
+            "too many CAS conflicts deleting '{ref_name}' from the manifest (giving up after {max} attempts)"
+        )))
+    }
+}
+
+fn bucket_failure(e: anyhow::Error) -> Failure {
+    Failure::Failed(format!("{e:#}"))
 }
 
 /// Tells a lost lease from a refusal from a forge that can't be reached, by
