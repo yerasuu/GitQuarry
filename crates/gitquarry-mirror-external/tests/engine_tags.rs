@@ -7,7 +7,7 @@
 //! [`Objects`] so only the refs differ between cases.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
-use gitquarry_mirror_external::access::{self, ExternalMirror, SyncDirection};
+use gitquarry_mirror_external::access::{self, ExternalMirror, RefStatusReason, RefSyncStatus, SyncDirection};
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once};
 use gitquarry_test_support::{Work, ctx, git};
@@ -21,13 +21,30 @@ struct Objects {
     work: Work,
     a: String,
     b: String,
+    tree_a: String,
+    tree_b: String,
+    blob_a: String,
 }
 
 async fn objects() -> Objects {
     let work = Work::new().await;
     let a = work.commit(&[("f.txt", "a\n")], "a").await;
     let b = work.commit(&[("f.txt", "b\n")], "b").await;
-    Objects { work, a, b }
+    let dir = work.path();
+    let tree_a = git(dir, &["rev-parse", &format!("{a}^{{tree}}")]).await;
+    let tree_b = git(dir, &["rev-parse", &format!("{b}^{{tree}}")]).await;
+    let blob_a = git(dir, &["rev-parse", &format!("{a}:f.txt")]).await;
+    git(dir, &["tag", "keep-tree-a", &tree_a]).await;
+    git(dir, &["tag", "keep-tree-b", &tree_b]).await;
+    git(dir, &["tag", "keep-blob-a", &blob_a]).await;
+    Objects {
+        work,
+        a,
+        b,
+        tree_a,
+        tree_b,
+        blob_a,
+    }
 }
 
 /// The state one fixture starts from. Ref lists are `(full ref name, sha)`.
@@ -186,6 +203,15 @@ impl Fixture {
             .unwrap()
             .remove(name)
     }
+
+    /// `name`'s stored status and reason.
+    async fn state(&self, name: &str) -> (Option<RefSyncStatus>, Option<RefStatusReason>) {
+        let stored = self.stored().await;
+        (
+            stored.ref_status.get(name).cloned(),
+            stored.ref_status_reasons.get(name).copied(),
+        )
+    }
 }
 
 #[tokio::test]
@@ -228,4 +254,41 @@ async fn empty_tag_patterns_sync_every_tag() {
 
     assert_eq!(report.pushed, 2);
     assert_eq!(f.remote("refs/tags/nightly").await.as_deref(), Some(o.b.as_str()));
+}
+
+#[tokio::test]
+async fn a_tag_on_a_tree_or_a_blob_at_the_same_object_on_both_sides_is_in_sync() {
+    let o = objects().await;
+    for object in [&o.tree_a, &o.blob_a] {
+        let f = Fixture::new(&o, Case::v1(Some(object), Some(object), None)).await;
+
+        let report = f.sync().await;
+
+        assert_eq!(report.failure_summary(), None, "{object}");
+        assert_eq!(f.state(V1).await, (Some(RefSyncStatus::InSync), None));
+        assert_eq!(f.stored().await.last_synced.get(V1), Some(object));
+    }
+}
+
+/// `merge-base` refuses anything but commits, so ordering these by ancestry
+/// failed every tick; compared by object id they are a plain divergence.
+#[tokio::test]
+async fn a_tag_on_a_tree_or_a_blob_that_differs_diverges_without_an_error() {
+    let o = objects().await;
+    for (local, remote) in [(&o.tree_a, &o.tree_b), (&o.blob_a, &o.tree_a), (&o.a, &o.tree_b)] {
+        let f = Fixture::new(&o, Case::v1(Some(local), Some(remote), Some(local))).await;
+
+        for _ in 0..2 {
+            let report = f.sync().await;
+            assert_eq!(report.errors, [], "{local} -> {remote}");
+            assert_eq!(report.diverged, [V1]);
+        }
+
+        assert_eq!(
+            f.state(V1).await,
+            (Some(RefSyncStatus::Diverged), Some(RefStatusReason::NotACommit))
+        );
+        assert_eq!(f.local(V1).await.as_ref(), Some(local));
+        assert_eq!(f.remote(V1).await.as_ref(), Some(remote));
+    }
 }

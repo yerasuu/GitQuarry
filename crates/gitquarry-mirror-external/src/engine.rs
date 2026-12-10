@@ -8,7 +8,8 @@
 //! filesystem `gitquarry_core::app::AppContext::open_mirror` already owns
 //! the locking for.
 
-use crate::access::{self, RefSyncStatus};
+use crate::access::{self, RefStatusReason, RefSyncStatus};
+use crate::git_remote::peels_to_commit;
 use anyhow::{Result, bail};
 use futures::stream::{self, TryStreamExt};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -314,19 +315,37 @@ impl SyncReport {
 
 /// What one ref should do this tick, decided by [`plan_ref_sync`] before any
 /// git subprocess runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 enum RefAction {
     /// Already matches `last_synced` (or both sides already agree and this
     /// is the very first tick that's noticed) — just (re)record it.
     Record(String),
     Push(String),
     Pull(String),
-    Diverged,
+    /// Left as it is on both sides, with the reason when the bare status
+    /// can't tell it apart from two branches that both moved.
+    Diverged(Option<RefStatusReason>),
     /// The ref exists on exactly one side *and* this mirror has a
     /// `last_synced` sha for it, so it once existed on both: somebody
     /// deleted it. Never re-created from the surviving side — that would
     /// silently undo the deletion on the next tick, forever.
     DeletedOneSide,
+}
+
+/// Which rules [`plan_ref_sync`] applies to a ref whose two sides differ.
+#[derive(Debug, Clone, Copy)]
+enum RefClass {
+    Branch,
+    Tag,
+}
+
+impl RefClass {
+    fn of(ref_name: &str) -> Self {
+        match ref_name.starts_with("refs/tags/") {
+            true => RefClass::Tag,
+            false => RefClass::Branch,
+        }
+    }
 }
 
 /// The three-way comparison itself: `local`/`remote` are this ref's current
@@ -345,12 +364,16 @@ enum RefAction {
 ///   `is_ancestor` — regardless of which one moved since `last_synced`, so
 ///   a rewound side is never replayed onto the other. Neither is an
 ///   ancestor of the other → [`RefAction::Diverged`], never forced.
+/// - A tag on a tree or a blob on either side: only the shas are compared,
+///   since `merge-base` refuses anything but commits; different shas are
+///   [`RefAction::Diverged`] with [`RefStatusReason::NotACommit`].
 async fn plan_ref_sync(
     bare_repo: &std::path::Path,
     local: Option<&str>,
     remote: Option<&str>,
     last_synced: Option<&str>,
     direction: access::SyncDirection,
+    class: RefClass,
 ) -> Result<Option<RefAction>> {
     Ok(match (local, remote) {
         (Some(_), None) | (None, Some(_)) if last_synced.is_some() => Some(RefAction::DeletedOneSide),
@@ -358,20 +381,35 @@ async fn plan_ref_sync(
         (None, Some(r)) => direction.allows_pull().then(|| RefAction::Pull(r.to_string())),
         (None, None) => None,
         (Some(l), Some(r)) if l == r => (last_synced != Some(l)).then(|| RefAction::Record(l.to_string())),
-        // Ancestry decides, never "which side moved since `last_synced`":
-        // a side that moved backwards (a force-push on the external forge,
-        // a local history rewrite) is *not* something to replay onto the
-        // other side just because the other one sat still. Only a genuine
-        // fast-forward syncs; anything else is a divergence.
-        (Some(l), Some(r)) => {
-            if gitquarry_core::git::is_ancestor(bare_repo, l, r).await? {
-                direction.allows_pull().then(|| RefAction::Pull(r.to_string()))
-            } else if gitquarry_core::git::is_ancestor(bare_repo, r, l).await? {
-                direction.allows_push().then(|| RefAction::Push(l.to_string()))
-            } else {
-                Some(RefAction::Diverged)
+        (Some(l), Some(r)) => match class {
+            RefClass::Tag if !(peels_to_commit(bare_repo, l).await? && peels_to_commit(bare_repo, r).await?) => {
+                Some(RefAction::Diverged(Some(RefStatusReason::NotACommit)))
             }
-        }
+            RefClass::Tag | RefClass::Branch => fast_forward(bare_repo, l, r, direction).await?,
+        },
+    })
+}
+
+/// Two different commits on the two sides of one ref: whichever is behind is
+/// fast-forwarded, if the direction allows writing it.
+///
+/// Ancestry decides, never "which side moved since `last_synced`": a side
+/// that moved backwards (a force-push on the external forge, a local history
+/// rewrite) is *not* something to replay onto the other side just because
+/// the other one sat still. Only a genuine fast-forward syncs; anything else
+/// is a divergence.
+async fn fast_forward(
+    bare_repo: &Path,
+    local: &str,
+    remote: &str,
+    direction: access::SyncDirection,
+) -> Result<Option<RefAction>> {
+    Ok(if gitquarry_core::git::is_ancestor(bare_repo, local, remote).await? {
+        direction.allows_pull().then(|| RefAction::Pull(remote.to_string()))
+    } else if gitquarry_core::git::is_ancestor(bare_repo, remote, local).await? {
+        direction.allows_push().then(|| RefAction::Push(local.to_string()))
+    } else {
+        Some(RefAction::Diverged(None))
     })
 }
 
@@ -468,24 +506,27 @@ async fn persist_pulled_ref_to_s3(
     )
 }
 
-/// Best-effort per-ref status write. Deliberately not `?` at the call
-/// sites: this sweep's contract is that one ref's trouble never stops the
-/// rest, and a bucket write failing while *recording* trouble is the worst
-/// possible reason to abandon every remaining ref.
+/// Best-effort per-ref status write, with the reason that explains it (or
+/// none). Deliberately not `?` at the call sites: this sweep's contract is
+/// that one ref's trouble never stops the rest, and a bucket write failing
+/// while *recording* trouble is the worst possible reason to abandon every
+/// remaining ref.
 async fn record_ref_status(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     mirror: &access::ExternalMirror,
     ref_name: &str,
     status: RefSyncStatus,
+    reason: Option<RefStatusReason>,
 ) {
-    if let Err(e) = access::set_ref_status(
+    if let Err(e) = access::set_ref_status_with_reason(
         ctx.backend().as_ref(),
         &ctx.cipher,
         &resolved.uid,
         &mirror.id,
         ref_name,
         status,
+        reason,
     )
     .await
     {
@@ -605,15 +646,40 @@ pub async fn sync_mirror_once(
         if needs_remote_objects
             && let Err(e) = crate::git_remote::fetch_ref_from_remote_url(bare_repo, &url, &token, &ref_name).await
         {
-            record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Error(e.to_string())).await;
+            record_ref_status(
+                ctx,
+                resolved,
+                mirror,
+                &ref_name,
+                RefSyncStatus::Error(e.to_string()),
+                None,
+            )
+            .await;
             report.errors.push((ref_name.clone(), e.to_string()));
             continue;
         }
 
-        let action = match plan_ref_sync(bare_repo, local_sha, remote_sha, last_synced, mirror.direction).await {
+        let action = match plan_ref_sync(
+            bare_repo,
+            local_sha,
+            remote_sha,
+            last_synced,
+            mirror.direction,
+            RefClass::of(&ref_name),
+        )
+        .await
+        {
             Ok(action) => action,
             Err(e) => {
-                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Error(e.to_string())).await;
+                record_ref_status(
+                    ctx,
+                    resolved,
+                    mirror,
+                    &ref_name,
+                    RefSyncStatus::Error(e.to_string()),
+                    None,
+                )
+                .await;
                 report.errors.push((ref_name.clone(), e.to_string()));
                 continue;
             }
@@ -660,12 +726,14 @@ pub async fn sync_mirror_once(
             // Where #258 (propagate the deletion) and #296/#298 (force one
             // side) will act, and only when `trigger` allows it: under
             // `SyncTrigger::PreServe` both stay exactly this.
-            Some(action @ (RefAction::Diverged | RefAction::DeletedOneSide)) => {
-                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged).await;
-                match action {
-                    RefAction::DeletedOneSide => report.deleted.push(ref_name.clone()),
-                    _ => report.diverged.push(ref_name.clone()),
-                }
+            Some(RefAction::Diverged(reason)) => {
+                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, reason).await;
+                report.diverged.push(ref_name.clone());
+                continue;
+            }
+            Some(RefAction::DeletedOneSide) => {
+                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, None).await;
+                report.deleted.push(ref_name.clone());
                 continue;
             }
         };
@@ -692,7 +760,15 @@ pub async fn sync_mirror_once(
                 }
             }
             Err(e) => {
-                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Error(e.to_string())).await;
+                record_ref_status(
+                    ctx,
+                    resolved,
+                    mirror,
+                    &ref_name,
+                    RefSyncStatus::Error(e.to_string()),
+                    None,
+                )
+                .await;
                 report.errors.push((ref_name.clone(), e.to_string()));
             }
         }

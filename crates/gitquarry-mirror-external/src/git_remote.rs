@@ -209,6 +209,25 @@ pub async fn list_refs_with_sha(git_dir: &Path) -> Result<std::collections::Hash
     Ok(refs)
 }
 
+/// Whether `sha` names a commit once every tag object in front of it is
+/// peeled off (`<sha>^{}`). A tag can name a tree or a blob, which
+/// `merge-base` refuses outright, so a caller must ask this before ordering a
+/// tag by ancestry. `sha` must already be in `git_dir`.
+pub(crate) async fn peels_to_commit(git_dir: &Path, sha: &str) -> Result<bool> {
+    let peeled = format!("{sha}^{{}}");
+    let kind = run_text(
+        Some(git_dir),
+        &[
+            OsStr::new("cat-file"),
+            OsStr::new("-t"),
+            OsStr::new("--end-of-options"),
+            OsStr::new(&peeled),
+        ],
+    )
+    .await?;
+    Ok(kind == "commit")
+}
+
 /// Every ref `url` currently advertises, as a ref-name -> sha map.
 ///
 /// `--refs`, not a plain `ls-remote`: the default output also carries the
