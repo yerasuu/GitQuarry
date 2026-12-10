@@ -233,6 +233,12 @@ struct RawConfig {
     /// Absent means [`crate::shutdown::Grace::DEFAULT`].
     #[serde(default)]
     shutdown_grace_secs: Option<u64>,
+    /// Seconds between the first SIGTERM and the start of the drain, during
+    /// which `/_readyz` answers 503 while both ports keep serving;
+    /// `--shutdown-unready` overrides it. Absent means
+    /// [`crate::shutdown::Unready::DEFAULT`].
+    #[serde(default)]
+    shutdown_unready_secs: Option<u64>,
 }
 
 /// Mirror of `RawConfig` for writing instead of reading — kept separate so
@@ -256,6 +262,7 @@ pub struct Config {
     allow_push_create: bool,
     trust_forwarded_for: bool,
     shutdown_grace: Option<crate::shutdown::Grace>,
+    shutdown_unready: Option<crate::shutdown::Unready>,
     /// Where it was loaded from. Goes into error messages so you can fix it
     /// without guessing which candidate won.
     path: PathBuf,
@@ -328,6 +335,11 @@ impl Config {
             .map(crate::shutdown::Grace::try_from)
             .transpose()
             .with_context(|| format!("shutdown_grace_secs in {}", path.display()))?;
+        let shutdown_unready = raw
+            .shutdown_unready_secs
+            .map(crate::shutdown::Unready::try_from)
+            .transpose()
+            .with_context(|| format!("shutdown_unready_secs in {}", path.display()))?;
         Ok(Config {
             buckets: raw.buckets,
             federation: raw.federation,
@@ -338,6 +350,7 @@ impl Config {
             allow_push_create: raw.allow_push_create,
             trust_forwarded_for: raw.trust_forwarded_for,
             shutdown_grace,
+            shutdown_unready,
             path: path.to_path_buf(),
         })
     }
@@ -378,6 +391,11 @@ impl Config {
     /// See `RawConfig::shutdown_grace_secs`'s doc comment.
     pub fn shutdown_grace(&self) -> Option<crate::shutdown::Grace> {
         self.shutdown_grace
+    }
+
+    /// See `RawConfig::shutdown_unready_secs`'s doc comment.
+    pub fn shutdown_unready(&self) -> Option<crate::shutdown::Unready> {
+        self.shutdown_unready
     }
 
     /// Config path that would be used per the usual resolution order. Useful

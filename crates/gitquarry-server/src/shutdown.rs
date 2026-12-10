@@ -1,9 +1,19 @@
 //! The SIGTERM/SIGINT half of the graceful shutdown: which signals start a
 //! drain, how long it waits, and what it logs. The state it drives lives in
 //! [`gitquarry_core::shutdown`].
+//!
+//! The sequence after the first signal:
+//! 1. [`withdraw`]: `/_readyz` answers 503 `draining` at once, both ports
+//!    keep accepting and serving for the unready phase, so a proxy probing
+//!    on new connections sees the 503 and stops routing here instead of
+//!    meeting a refused connection.
+//! 2. [`drain`]: both listeners close, in-flight work gets the grace.
+//! 3. Past the grace, what is left is cut.
+//!
+//! A second signal at any step exits at once with status 1.
 
 use anyhow::{Result, bail};
-use gitquarry_core::shutdown::{Grace, InFlight, Shutdown};
+use gitquarry_core::shutdown::{Grace, InFlight, Shutdown, Unready};
 use std::time::Duration;
 use tokio::time::Instant;
 use tracing::{info, warn};
@@ -62,7 +72,28 @@ impl Signals {
     }
 }
 
-/// Runs after the first signal: stops both listeners, waits for in-flight
+/// Runs after the first signal, before [`drain`]: marks the process
+/// unready and keeps serving for `unready`. `Err` when a second signal
+/// asked to exit without waiting.
+pub(crate) async fn withdraw(shutdown: &Shutdown, unready: Unready, signals: &mut Signals) -> Result<()> {
+    shutdown.withdraw();
+    if unready.duration().is_zero() {
+        return Ok(());
+    }
+    info!(
+        unready_secs = unready.duration().as_secs(),
+        "shutdown signal received: readiness withdrawn, still serving until the drain starts"
+    );
+    tokio::select! {
+        () = tokio::time::sleep(unready.duration()) => Ok(()),
+        () = signals.recv() => {
+            log_cut(shutdown.in_flight(), "second shutdown signal: exiting without waiting");
+            bail!("second shutdown signal received before the drain, exited without waiting");
+        }
+    }
+}
+
+/// Runs after [`withdraw`]: stops both listeners, waits for in-flight
 /// work up to `grace`, then forces out what remains. `Ok` when the process
 /// may exit normally, drained or cut at the grace; `Err` when a second
 /// signal asked to exit without waiting.
@@ -75,7 +106,7 @@ pub(crate) async fn drain(shutdown: &Shutdown, grace: Grace, signals: &mut Signa
         ssh_sessions = at_start.ssh_sessions,
         http_connections = at_start.http_connections,
         tasks = at_start.tasks,
-        "shutdown signal received: draining, new connections are refused"
+        "draining: new connections are refused"
     );
 
     let idle = shutdown.wait_idle();

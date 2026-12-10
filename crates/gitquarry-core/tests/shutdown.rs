@@ -2,7 +2,7 @@
 //! grace an operator can configure. The signal-driven drain of the whole
 //! server is tested on the real binary in `gitquarry-server`.
 
-use gitquarry_core::shutdown::Grace;
+use gitquarry_core::shutdown::{Grace, Unready};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +14,32 @@ fn the_grace_is_whole_seconds_from_one_to_an_hour() {
     for bad in ["0", "3601", "2m", "-5", ""] {
         assert!(bad.parse::<Grace>().is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn the_unready_phase_is_whole_seconds_up_to_five_minutes() {
+    assert_eq!(Unready::DEFAULT.duration(), Duration::from_secs(5));
+    assert_eq!("0".parse::<Unready>().unwrap().duration(), Duration::ZERO);
+    assert_eq!("300".parse::<Unready>().unwrap().duration(), Duration::from_secs(300));
+    for bad in ["301", "5s", "-1", ""] {
+        assert!(bad.parse::<Unready>().is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn withdrawing_fails_readiness_without_starting_the_drain() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    assert!(!ctx.shutdown.is_withdrawn());
+
+    ctx.shutdown.withdraw();
+    assert!(ctx.shutdown.is_withdrawn());
+    assert!(!ctx.shutdown.is_draining());
+
+    let other = tempfile::tempdir().unwrap();
+    let fresh = gitquarry_test_support::ctx(other.path());
+    fresh.shutdown.begin_drain();
+    assert!(fresh.shutdown.is_withdrawn());
 }
 
 #[tokio::test]

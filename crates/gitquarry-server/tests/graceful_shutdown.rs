@@ -1,7 +1,8 @@
-//! The SIGTERM drain of the real `gitquarry` binary: what is in flight when
-//! the signal arrives finishes within the grace, new connections are refused
-//! at once, what outlives the grace is cut with a message, and a second
-//! signal doesn't wait. Clients are real sockets, `git` and OpenSSH.
+//! The SIGTERM drain of the real `gitquarry` binary: both ports keep serving
+//! through the unready phase, what is in flight when the drain starts
+//! finishes within the grace, new connections are refused from then on (at
+//! once with no unready phase), what outlives the grace is cut with a
+//! message, and a second signal doesn't wait. Clients are real sockets, `git` and OpenSSH.
 //! Skipped (not failed) without `ssh`/`ssh-keygen` on `PATH`.
 
 use gitquarry_core::app::AppContext;
@@ -104,7 +105,7 @@ struct Server {
 }
 
 impl Server {
-    async fn start(root: &Path, grace_secs: u64) -> Self {
+    async fn start(root: &Path, grace_secs: u64, unready_secs: u64) -> Self {
         let web_port = free_port();
         let ssh_port = free_port();
         let log = root.join("server.log");
@@ -117,6 +118,8 @@ impl Server {
             .arg(root.join("mirrors"))
             .arg("--shutdown-grace")
             .arg(grace_secs.to_string())
+            .arg("--shutdown-unready")
+            .arg(unready_secs.to_string())
             .env("GITQUARRY_CONFIG", root.join("gitquarry.toml"))
             .env("XDG_DATA_HOME", root.join("data"))
             .env("XDG_CACHE_HOME", root.join("cache"))
@@ -238,6 +241,23 @@ async fn accepts(port: u16) -> bool {
     TcpStream::connect(("127.0.0.1", port)).await.is_ok()
 }
 
+/// Status and body of a `GET path` on a new connection.
+async fn http_get(port: u16, path: &str) -> (u16, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    stream
+        .write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut response = String::new();
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_string(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    let status = response[9..12].parse().unwrap();
+    let body = response.split_once("\r\n\r\n").unwrap().1.to_string();
+    (status, body)
+}
+
 /// A `git upload-pack` request on [`REPO`] with its headers sent and its
 /// 4-byte body held back: git waits on its stdin, so the response stream
 /// stays open until [`release_upload_pack`].
@@ -322,7 +342,7 @@ async fn a_request_in_flight_finishes_after_sigterm_and_the_server_exits_cleanly
     }
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path()).await;
-    let mut server = Server::start(dir.path(), 30).await;
+    let mut server = Server::start(dir.path(), 30, 0).await;
     let held = hold_upload_pack(server.web_port).await;
 
     server.signal();
@@ -393,7 +413,7 @@ async fn a_push_in_flight_lands_with_its_audit_entry_while_new_connections_are_r
     }
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path()).await;
-    let mut server = Server::start(dir.path(), 30).await;
+    let mut server = Server::start(dir.path(), 30, 0).await;
     let (held_tx, held_rx) = oneshot::channel();
     let (release_tx, release_rx) = watch::channel(false);
     let relay = hold_push_body(server.web_port, held_tx, release_rx).await;
@@ -447,7 +467,7 @@ async fn an_ssh_session_in_flight_finishes_within_the_grace() {
     }
     let dir = tempfile::tempdir().unwrap();
     let key = seed(dir.path()).await;
-    let mut server = Server::start(dir.path(), 30).await;
+    let mut server = Server::start(dir.path(), 30, 0).await;
     let mut ssh = hold_ssh_upload_pack(&server, &key).await;
 
     server.signal();
@@ -473,7 +493,7 @@ async fn transfers_past_the_grace_are_cut_with_a_message_and_the_server_exits_pr
     }
     let dir = tempfile::tempdir().unwrap();
     let key = seed(dir.path()).await;
-    let mut server = Server::start(dir.path(), 1).await;
+    let mut server = Server::start(dir.path(), 1, 0).await;
     let ssh = hold_ssh_upload_pack(&server, &key).await;
     let mut held = hold_upload_pack(server.web_port).await;
 
@@ -507,11 +527,83 @@ async fn a_second_signal_exits_without_waiting() {
     }
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path()).await;
-    let mut server = Server::start(dir.path(), 60).await;
+    let mut server = Server::start(dir.path(), 60, 0).await;
     let _held = hold_upload_pack(server.web_port).await;
 
     server.signal();
     server.wait_refusing().await;
+    server.signal();
+
+    let status = server.wait_exit(Duration::from_secs(5)).await;
+    assert!(!status.success());
+    assert!(server.log().contains("second shutdown signal"), "{}", server.log());
+    assert_no_process_left(dir.path());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_ports_keep_serving_new_connections_through_the_unready_phase() {
+    if !tools_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path()).await;
+    let mut server = Server::start(dir.path(), 30, 3).await;
+
+    server.signal();
+    let signalled = Instant::now();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(http_get(server.web_port, "/_healthz").await, (200, "ok".to_string()));
+    assert!(accepts(server.ssh_port).await, "{}", server.log());
+    assert!(
+        signalled.elapsed() < Duration::from_secs(3),
+        "the check itself took too long"
+    );
+
+    // Nothing is in flight, so the drain is instant: the process may already
+    // be gone by the time the port is seen refusing.
+    while accepts(server.web_port).await {
+        assert!(signalled.elapsed() < Duration::from_secs(10), "{}", server.log());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(signalled.elapsed() >= Duration::from_secs(3), "{}", server.log());
+    let status = server.wait_exit(Duration::from_secs(15)).await;
+    assert!(status.success(), "{status:?}:\n{}", server.log());
+    assert!(server.log().contains("readiness withdrawn"), "{}", server.log());
+    assert_no_process_left(dir.path());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_an_unready_phase_the_ports_close_at_the_signal() {
+    if !tools_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path()).await;
+    let mut server = Server::start(dir.path(), 30, 0).await;
+
+    server.signal();
+    let signalled = Instant::now();
+    while accepts(server.web_port).await {
+        assert!(signalled.elapsed() < Duration::from_secs(2), "{}", server.log());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let status = server.wait_exit(Duration::from_secs(15)).await;
+    assert!(status.success(), "{status:?}:\n{}", server.log());
+    assert!(!server.log().contains("readiness withdrawn"), "{}", server.log());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_signal_during_the_unready_phase_exits_without_waiting() {
+    if !tools_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path()).await;
+    let mut server = Server::start(dir.path(), 60, 60).await;
+
+    server.signal();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(accepts(server.web_port).await, "{}", server.log());
     server.signal();
 
     let status = server.wait_exit(Duration::from_secs(5)).await;

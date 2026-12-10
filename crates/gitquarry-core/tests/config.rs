@@ -343,6 +343,18 @@ fn rejects_a_shutdown_grace_outside_one_second_to_an_hour() {
 }
 
 #[test]
+fn the_shutdown_unready_phase_is_unset_by_default_and_admits_zero() {
+    assert_eq!(load(ONE_BUCKET).unwrap().shutdown_unready(), None);
+    let config = load(&format!("shutdown_unready_secs = 0\n{ONE_BUCKET}")).unwrap();
+    assert_eq!(
+        config.shutdown_unready().map(|u| u.duration()),
+        Some(std::time::Duration::ZERO)
+    );
+    let err = load(&format!("shutdown_unready_secs = 301\n{ONE_BUCKET}")).unwrap_err();
+    assert!(format!("{err:#}").contains("out of range"), "{err:#}");
+}
+
+#[test]
 fn the_readme_example_loads_with_allow_push_create_at_top_level() {
     let readme = include_str!("../../../README.md");
     let example = readme

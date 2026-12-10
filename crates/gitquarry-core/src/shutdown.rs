@@ -5,7 +5,8 @@
 //! One [`Shutdown`] lives in [`crate::app::AppContext`], so the ssh:// accept
 //! loop, the web listener, the post-push bookkeeping and the periodic sweeps
 //! all observe the same two moments: *drain* (stop starting new work) and
-//! *force* (the grace is over). Which signal starts the drain and how long
+//! *force* (the grace is over). Before the drain, a *withdrawn* flag makes
+//! readiness probes fail while everything keeps serving (see #303). Which signal starts the drain and how long
 //! the grace is are the binary's business; this module only keeps the state
 //! and the counts. Built on tokio-util's
 //! [`CancellationToken`](https://docs.rs/tokio-util/0.7.20/tokio_util/sync/struct.CancellationToken.html)
@@ -17,6 +18,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{self, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -27,6 +29,7 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 
 #[derive(Debug, Default)]
 pub struct Shutdown {
+    withdrawn: AtomicBool,
     drain: CancellationToken,
     force: CancellationToken,
     ssh_sessions: TaskTracker,
@@ -55,10 +58,28 @@ impl Shutdown {
         self.drain.is_cancelled()
     }
 
+    /// Starts the unready phase that precedes a drain: readiness probes
+    /// fail from now on while both listeners keep accepting and serving, so
+    /// a proxy that probes on a new connection sees a 503 and takes this
+    /// instance out of rotation before the drain closes the ports. A probe
+    /// that arrived after the listeners closed would get a refused
+    /// connection instead, which a proxy can't tell from a crash.
+    /// Idempotent.
+    pub fn withdraw(&self) {
+        self.withdrawn.store(true, Ordering::Release);
+    }
+
+    /// Whether readiness probes must fail: from [`Self::withdraw`] or
+    /// [`Self::begin_drain`] on. Never goes back to `false`.
+    pub fn is_withdrawn(&self) -> bool {
+        self.withdrawn.load(Ordering::Acquire) || self.is_draining()
+    }
+
     /// Stops new work: both listeners stop accepting, the periodic sweeps
     /// stop at their next tick, and [`Self::wait_idle`] can resolve.
     /// Idempotent.
     pub fn begin_drain(&self) {
+        self.withdraw();
         self.ssh_sessions.close();
         self.http_connections.close();
         self.tasks.close();
@@ -196,6 +217,51 @@ impl FromStr for Grace {
             .parse::<u64>()
             .with_context(|| format!("shutdown grace '{s}' is not a whole number of seconds"))?;
         Grace::try_from(secs)
+    }
+}
+
+/// How long a stopping server stays up but unready before its drain starts:
+/// `--shutdown-unready` or `shutdown_unready_secs`, in seconds. Zero skips
+/// the phase, closing both listeners at the first signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unready(Duration);
+
+impl Unready {
+    /// Covers a load balancer probing every second or two, with a failed
+    /// probe or two to spare, before the ports close.
+    pub const DEFAULT: Unready = Unready(Duration::from_secs(5));
+    /// Past five minutes a proxy that hasn't noticed is misconfigured, and
+    /// the wait only delays the deploy.
+    pub const MAX_SECS: u64 = 300;
+
+    pub fn duration(self) -> Duration {
+        self.0
+    }
+}
+
+impl TryFrom<u64> for Unready {
+    type Error = anyhow::Error;
+
+    fn try_from(secs: u64) -> Result<Self> {
+        if secs > Self::MAX_SECS {
+            bail!(
+                "shutdown unready phase of {secs} s is out of range (use 0 to {})",
+                Self::MAX_SECS
+            );
+        }
+        Ok(Unready(Duration::from_secs(secs)))
+    }
+}
+
+impl FromStr for Unready {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let secs = s
+            .trim()
+            .parse::<u64>()
+            .with_context(|| format!("shutdown unready phase '{s}' is not a whole number of seconds"))?;
+        Unready::try_from(secs)
     }
 }
 
