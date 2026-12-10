@@ -422,7 +422,9 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry repack <repo> [--max-pack-size BYTES] [--apply]` | Consolidate a repo's accumulated packs into as few as fit under the cap (1 GiB by default); keeps the objects of refs an external mirror deleted that can still be restored |
 | `gitquarry mirror deletions --repo OWNER/NAME [--mirror ID]` | List each external mirror's queued deletions and the records of those it applied (`restorable`, `restored`, `expired`) |
 | `gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side local\|remote [--apply]` | Recreate a branch or tag a mirror deleted, at its recorded sha, on the side it was deleted from; never over a ref that exists again. Without `--apply` it only says what it would do |
-| `gitquarry migrate [--apply]` | Report (or run) pending bucket data migrations; the server runs them itself at startup |
+| `gitquarry migrate [--apply]` | Report (or run) pending bucket data migrations; the server runs these itself at startup and leaves contract ones (below) |
+| `gitquarry migrate --contract [--apply --previous-release-retired]` | Report (or run) the contract migrations, once no process of the previous release is left |
+| `gitquarry release-compat <tag-changelog/vX.Y.Z.md>` | Print `rolling` or `stop-the-world` as a release declares it; exit 0 valid, 1 invalid, 2 unreadable |
 | `gitquarry backup [--dest DEST] [--minimal \| --with-derived] [--snapshot-blobs]` | Replicate the bucket and snapshot its config to the backup destination |
 | `gitquarry restore --list` / `restore <snapshot-id> [--apply]` | List snapshots, or write one back over the live data |
 | `gitquarry backfill-repo-index` | One-time backfill for repos predating the owner/visibility indexes |
@@ -446,6 +448,24 @@ replica even when the snapshot has them.
 
 The web UI ships no TLS of its own. Put it behind a reverse proxy for anything
 that is not localhost.
+
+## Upgrades and compatibility
+
+Each release's notes start with `compat: rolling` or `compat: stop-the-world`
+([`tag-changelog/`](tag-changelog/), `gitquarry release-compat` prints it).
+Rolling means the new release may start next to the previous one on the same
+bucket and take over its traffic; stop-the-world means every process of the
+previous release (servers, hooks, operator commands) stops first. 0.7.0 is
+stop-the-world against 0.6.1.
+
+At startup the server applies only the migrations the previous release
+tolerates (expand). Those that remove what it still uses (contract) wait,
+logged at every start, until you run
+`gitquarry migrate --contract --apply --previous-release-retired` after the
+last process of the previous release is gone. A new stored format is first
+shipped read-only and only written by the release after it, so a rollback by
+one release keeps reading everything. The rule and the classification of
+each migration: [docs/release-compat.md](docs/release-compat.md).
 
 ## External mirror settings
 

@@ -17,6 +17,10 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 
 ### Breaking
 
+- Upgrade from 0.6.1 with a stop, not a rolling update (the technical notes
+  declare `compat: stop-the-world`): stop every 0.6.1 server, hook and
+  command before starting 0.7.0. 0.6.1 can't read an unlisted repo and would
+  accept a 0.7.0 API token for git.
 - A new repo visibility, `unlisted`, is stored in the repo's config. An
   earlier version can't read such a repo at all (its config fails to
   load), so set every unlisted repo to another visibility before
