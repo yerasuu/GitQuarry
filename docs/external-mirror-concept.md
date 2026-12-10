@@ -454,6 +454,32 @@ Deletion mode per mirror (`deletions`): `Off` (default, today's behaviour),
     does not touch `releases/` today) and the mirror path alike. A remote tag
     deletion that would orphan a release is therefore a conflict, not a delete.
 
+### 7.1 Built so far (#259) `[V]` (`deletion/`)
+
+Points 3 (the queue), 5, 6, 7 and 8 exist as a library; the sync does not
+call them yet, so nothing is deleted until #258 wires them in.
+
+- `deletion::plan_deletions` is pure: from the mirror, each side's refs,
+  `RepoConfig` protection and the manifest's `HEAD` it returns the candidates
+  (ref, side, sha in `last_synced`, class) and a decision: `Nothing`, `Queue`
+  (`Confirm`), `Apply` (`Auto`) or `Blocked` (`RemoteEmpty` when the remote
+  lists no branch or tag; `Capped` when the candidates exceed
+  `ExternalMirror::deletion_cap`). The breakers come before the mode and apply
+  to `Confirm` too. Refs that are not candidates carry a `RefStatusReason`
+  (`Protected`, `DeleteConflict`, `DeletedOneSide`); refs outside the patterns
+  are ignored.
+- `deletion::record_pending` keeps `repos/<uid>/mirrors/<id>/pending-deletions`
+  equal to the plan's candidates: one entry per side and ref (key `<side>-<hex
+  of the ref>`), kept with its status while the sha is unchanged, re-queued as
+  pending when it changes, removed when it is no longer a candidate; a
+  blocked plan changes nothing.
+- `deletion::approve` / `cancel` name the sha the user saw and refuse a
+  re-planned entry; they audit `mirror.deletion.approved` /
+  `mirror.deletion.cancelled` with the user as actor. `mirror.deletion.pending`
+  is defined for the run that queues (#258, #260).
+- `deletion::preview_deletions` reads the manifest, one `ls-remote` and the
+  queue, and writes nothing.
+
 ## 8. Accepted design: recoverability (planned: tasks #286, #296)
 
 Owner's answer 2: every deletion or overwrite made by a mirror can be undone.
