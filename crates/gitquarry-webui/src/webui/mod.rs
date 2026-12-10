@@ -187,6 +187,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::response::Response;
 use axum::routing::{get, post};
+use axum::serve::ListenerExt;
 use gitquarry_core::app::AppContext;
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -871,6 +872,10 @@ pub fn router(ctx: Arc<AppContext>) -> Router {
         .with_state(Arc::clone(&ctx))
 }
 
+/// Serves the web UI and git smart-HTTP until
+/// [`gitquarry_core::shutdown::Shutdown::begin_drain`], then returns `Ok`
+/// once every connection has closed: no new ones are accepted from that
+/// moment.
 pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
     let app = router(Arc::clone(&ctx));
 
@@ -882,18 +887,31 @@ pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
         ctx.bucket,
         ctx.mirrors_root.display()
     );
+    // Counted per connection so a drain knows what it's waiting for. The
+    // no-op `tap_io` is what keeps `ConnectInfo<SocketAddr>` available:
+    // axum implements `Connected` for it only on a bare `TcpListener` or a
+    // `TapIo` around any listener.
+    let listener = ctx.shutdown.http_listener(listener).tap_io(|_| {});
     // `with_connect_info` so `federation_proxy`'s handlers can extract the
     // real client `SocketAddr` (via `ConnectInfo`) and forward it to
     // federation as `X-Forwarded-For` — federation's own loopback bind
     // otherwise only ever sees *this* process's address, never the actual
     // caller's, since it's never reachable except through this proxy (see
     // `federation_proxy`'s own module doc comment).
+    //
+    // On drain axum stops accepting, closes idle keep-alive connections and
+    // lets each one serving a request finish it, a streamed pack included,
+    // before closing it: see
+    // [`with_graceful_shutdown`](https://docs.rs/axum/0.8.9/axum/serve/struct.Serve.html#method.with_graceful_shutdown).
+    // It has no deadline of its own; the grace is the caller's.
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
+    .with_graceful_shutdown(ctx.shutdown.drain_started_owned())
     .await
     .context("error serving the web UI")?;
+    info!("web UI closed every connection");
     Ok(())
 }
 
