@@ -28,14 +28,15 @@ fn free_port() -> u16 {
 
 /// The `files` engine, not `redb`: both colours, the hook and the one-shot
 /// commands open the bucket at once, and redb locks its file to one process.
-async fn seed(root: &Path) -> PathBuf {
+/// `extra` is appended to the bucket's section.
+async fn seed(root: &Path, extra: &str) -> PathBuf {
     let bucket = root.join("bucket");
     std::fs::create_dir(&bucket).unwrap();
     let config_path = root.join("gitquarry.toml");
     std::fs::write(
         &config_path,
         format!(
-            "[buckets.main]\ndriver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
+            "[buckets.main]\ndriver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n{extra}",
             bucket.to_string_lossy()
         ),
     )
@@ -182,11 +183,79 @@ fn run_command(root: &Path, args: &[&str]) {
     );
 }
 
+/// Every file under `dir`, relative to it.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.push(path.strip_prefix(dir).unwrap().to_path_buf());
+            }
+        }
+    }
+    out
+}
+
+const DISK_CACHE: &str = "[buckets.main.resilience.cache.backing]\nkind = \"disk\"\n";
+
+/// A relative cache dir lands under each instance's own `$XDG_CACHE_HOME`:
+/// green starting next to blue, or a one-shot command run beside it, never
+/// empties blue's cache.
+#[tokio::test]
+async fn each_instance_keeps_its_own_disk_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    seed(root, &format!("{DISK_CACHE}dir = \"s3db\"\n")).await;
+    let cache_of = |colour: &str| root.join(format!("cache-{colour}/gitquarry/s3db-cache/main/s3db"));
+
+    let mut blue = Server::start(root, "blue", &root.join("mirrors-blue")).await;
+    let blue_files = files_under(&cache_of("blue"));
+    assert!(!blue_files.is_empty(), "blue cached nothing:\n{}", blue.log());
+
+    let green = Server::start(root, "green", &root.join("mirrors-green")).await;
+    assert!(
+        !files_under(&cache_of("green")).is_empty(),
+        "green cached nothing:\n{}",
+        green.log()
+    );
+    run_command(root, &["migrate"]);
+    blue.assert_running();
+    for file in &blue_files {
+        assert!(cache_of("blue").join(file).is_file(), "{} was wiped", file.display());
+    }
+}
+
+/// Two instances pointed at one absolute cache dir: the second one refuses
+/// instead of emptying the first one's cache.
+#[tokio::test]
+async fn a_second_server_on_one_cache_dir_refuses() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let shared = root.join("shared-cache");
+    seed(root, &format!("{DISK_CACHE}dir = {:?}\n", shared.to_string_lossy())).await;
+
+    let mut blue = Server::start(root, "blue", &root.join("mirrors-blue")).await;
+    let mut green = Server::spawn(root, "green", &root.join("mirrors-green"));
+    assert!(!green.wait_exit(Duration::from_secs(60)).await.success());
+    let log = green.log();
+    assert!(
+        log.contains("another gitquarry instance is using the s3db cache directory"),
+        "no lock message in:\n{log}"
+    );
+    assert!(log.contains(&shared.display().to_string()), "no path in:\n{log}");
+    blue.assert_running();
+    assert!(!files_under(&shared).is_empty(), "blue's cache was emptied");
+}
+
 #[tokio::test]
 async fn a_second_server_on_one_mirrors_dir_refuses_until_the_holder_exits() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
-    seed(root).await;
+    seed(root, "").await;
     let blue_mirrors = root.join("mirrors-blue");
     let green_mirrors = root.join("mirrors-green");
 

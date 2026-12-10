@@ -189,6 +189,40 @@ fn a_relative_spool_dir_resolves_against_the_config_file() {
     );
 }
 
+/// s3db wipes an on-disk cache dir whenever a backend is built over it, so a
+/// relative one must not follow the cwd (a hook runs inside the mirror) or
+/// be shared by buckets: it goes under each bucket's own cache directory.
+#[test]
+fn a_relative_cache_dir_lands_under_the_buckets_own_cache_dir() {
+    let toml = r#"
+        [buckets.main]
+        driver = "local"
+        bucket = "/srv/main"
+        passphrase = "hunter2"
+        [buckets.main.resilience.cache.backing]
+        kind = "disk"
+        dir = "s3db"
+
+        [buckets.other]
+        driver = "local"
+        bucket = "/srv/other"
+        passphrase = "hunter2"
+        [buckets.other.resilience.cache.backing]
+        kind = "redb"
+        dir = "/var/cache/gq/other"
+    "#;
+    let config = load(toml).unwrap();
+    let s3db::CacheBacking::Disk { dir } = &config.bucket("main").unwrap().resilience.cache.backing else {
+        panic!("not a disk backing");
+    };
+    assert!(dir.is_absolute(), "{}", dir.display());
+    assert!(dir.ends_with("gitquarry/s3db-cache/main/s3db"), "{}", dir.display());
+    let s3db::CacheBacking::Redb { dir } = &config.bucket("other").unwrap().resilience.cache.backing else {
+        panic!("not a redb backing");
+    };
+    assert_eq!(dir, std::path::Path::new("/var/cache/gq/other"));
+}
+
 #[test]
 fn rejects_a_tracker_section_with_a_blank_internal_token() {
     for token in ["", "   "] {

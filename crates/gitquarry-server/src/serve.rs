@@ -159,6 +159,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     };
 
     let config_path = config::Config::resolve_path()?;
+    let _cache_lock;
     // No `gitquarry.toml` anywhere in the resolution order at all (as
     // opposed to one that exists but is broken/misconfigured, which still
     // hard-fails below exactly as before): first run, hand off to the setup
@@ -202,7 +203,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
         };
         // Validates early, with a good error message, before binding ports.
         let bucket_cfg = conf.bucket(&bucket)?.clone();
-        let s3db::ResilientBackend { backend, spool } = storage::build_backend(&bucket_cfg)?;
+        // Before the backend: building it empties an on-disk cache dir.
+        _cache_lock = match &bucket_cfg.resilience.cache.backing {
+            s3db::CacheBacking::Memory => None,
+            s3db::CacheBacking::Disk { dir } | s3db::CacheBacking::Redb { dir } => Some(InstanceLock::cache(dir)?),
+        };
+        let s3db::ResilientBackend { backend, spool } = storage::build_server_backend(&bucket_cfg)?;
         // Derives (or creates, if the bucket is new) this bucket's cipher.
         // Fails hard if the passphrase doesn't match: starting with the
         // wrong key would leave every operation failing to decrypt, better

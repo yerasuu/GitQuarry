@@ -1,10 +1,11 @@
 //! Local directories a long-running server must own alone. Two servers on
 //! one mirrors dir race on `git init`, pack downloads and `update-ref` under
 //! locks that only exist in each process (`gitquarry_core::app::Locks`), and
-//! either one's eviction sweep deletes a mirror the other is serving. During
-//! a blue/green handover both colours run at once, so each needs its own
-//! directory, and this turns a shared one into a startup error instead of
-//! silent corruption.
+//! either one's eviction sweep deletes a mirror the other is serving; two on
+//! one on-disk s3db cache wipe each other's files at startup and serve bytes
+//! the other wrote under their own etag. During a blue/green handover both
+//! colours run at once, so each needs its own directories, and this turns a
+//! shared one into a startup error instead of silent corruption.
 //!
 //! The lock is `flock(2)` through [`std::fs::File::try_lock`]
 //! (<https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock>):
@@ -41,6 +42,30 @@ impl InstanceLock {
                 "another gitquarry instance is using the mirrors directory {}: use a separate \
                  --mirrors-dir per instance, e.g. one per colour",
                 mirrors_root.display()
+            )
+        })
+    }
+
+    /// Claims an on-disk s3db cache directory through a sibling `<dir>.lock`
+    /// file: s3db deletes and recreates the directory itself on every start
+    /// (`CacheBacking::Disk`), which would take a lock file inside with it.
+    ///
+    /// # Errors
+    ///
+    /// Another process holds it, `dir` has no final component to name the
+    /// lock after, or the lock file can't be opened.
+    pub(crate) fn cache(dir: &Path) -> Result<Self> {
+        let name = dir
+            .file_name()
+            .with_context(|| format!("s3db cache directory {} must name a directory", dir.display()))?;
+        let mut lock_name = name.to_os_string();
+        lock_name.push(".lock");
+        Self::acquire(&dir.with_file_name(lock_name))?.with_context(|| {
+            format!(
+                "another gitquarry instance is using the s3db cache directory {}: give each instance \
+                 its own `resilience.cache.backing.dir` (a relative one lands under each instance's \
+                 own cache dir, $XDG_CACHE_HOME)",
+                dir.display()
             )
         })
     }

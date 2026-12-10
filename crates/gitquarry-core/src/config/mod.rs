@@ -286,6 +286,7 @@ impl Config {
         }
         for (name, bucket) in &mut raw.buckets {
             bucket.resilience.local_dir = resolve_local_dir(name, &bucket.resilience.local_dir, path);
+            resolve_cache_dir(name, &mut bucket.resilience.cache.backing);
             if bucket.passphrase.trim().is_empty() {
                 bail!(
                     "[buckets.{name}] in {} has no `passphrase` (mandatory: encrypts everything \
@@ -481,14 +482,38 @@ pub fn resolve_local_dir(name: &str, local_dir: &Path, config_path: &Path) -> Pa
     if *local_dir != ResilienceConfig::default().local_dir {
         return config_dir.join(local_dir);
     }
-    let sanitized: String = name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' })
-        .collect();
     dirs::data_local_dir()
         .map(|dir| dir.join("gitquarry"))
         .unwrap_or_else(|| config_dir.join("local"))
-        .join(sanitized)
+        .join(bucket_dir_name(name))
+}
+
+/// Puts a relative `resilience.cache.backing` dir under the user's cache dir
+/// (`$XDG_CACHE_HOME/gitquarry/s3db-cache/<bucket>/`) instead of the cwd. s3db
+/// wipes that directory whenever a backend is built over it, so it must
+/// belong to one server process: the cache dir is what a deployment already
+/// gives each instance (each blue/green colour has its own), the cwd is not
+/// (a git hook runs inside the mirror), and the server refuses to start on
+/// one another instance holds. An absolute dir is kept as written.
+fn resolve_cache_dir(name: &str, backing: &mut s3db::CacheBacking) {
+    let dir = match backing {
+        s3db::CacheBacking::Memory => return,
+        s3db::CacheBacking::Disk { dir } | s3db::CacheBacking::Redb { dir } => dir,
+    };
+    if dir.is_relative() {
+        *dir = dirs::cache_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("gitquarry")
+            .join("s3db-cache")
+            .join(bucket_dir_name(name))
+            .join(&*dir);
+    }
+}
+
+fn bucket_dir_name(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' })
+        .collect()
 }
 
 /// The config stores credentials in plain text. If anyone on the system can
