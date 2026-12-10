@@ -56,14 +56,14 @@ WORKDIR /app
 
 EXPOSE 8080 2222
 
-# Liveness only: `/_healthz` answers `ok` whenever the process serves HTTP; it
-# says nothing about the bucket or the modules, and does not exist while the
-# setup wizard is running (the container reads unhealthy until setup ends).
-# The image has no curl, so the probe is a bash /dev/tcp request.
-# TODO(#303): replace with `gitquarry healthcheck` once that subcommand and
-# `/_readyz` exist.
+# Readiness: `gitquarry healthcheck` GETs `/_readyz` on the image's web port
+# and exits 0 on a 200, 1 otherwise (no curl in the image, and it needs
+# neither the bucket nor the passphrase). Unhealthy while the setup wizard
+# runs (it has no `/_readyz`), while the bucket, the key, the data version,
+# ssh:// or a configured module fails, and from the first SIGTERM on (the
+# unready phase, then the drain). Change `--url` if CMD binds another port.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=3 \
-    CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /_healthz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n1 <&3 | grep -q " 200 "'
+    CMD ["gitquarry", "healthcheck", "--url", "http://127.0.0.1:8080/_readyz", "--timeout", "4"]
 
 ENTRYPOINT ["gitquarry"]
 # Defaults bind 127.0.0.1, unreachable from outside the container even with

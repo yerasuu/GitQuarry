@@ -57,7 +57,7 @@ unencrypted.
 - **Package registry (optional)** — a separate `gitquarry-artifacts` process
   serving raw files and an npm registry at `/_packages/<namespace>/...`, with
   per-owner quotas and token scopes, enabled by `[artifacts]`.
-- **Ops** — audit log, `/_healthz` and `/_metrics`, server settings editable
+- **Ops** — audit log, `/_healthz`, `/_readyz` and `/_metrics`, server settings editable
   from the UI with conflict detection, scheduled backups (bucket replica plus
   config snapshots), automatic data migrations, idle- and size-based mirror
   eviction, graceful shutdown.
@@ -100,13 +100,15 @@ have not reached S3 yet. Never `docker compose down -v` a real deployment.
 Lose only the mirrors volume and the cost is re-downloading mirrors.
 
 `stop_grace_period` is 150 s: Docker kills after 10 s by default, which cuts
-clones and pushes in flight. On SIGTERM the server drains for up to
-`shutdown_grace_secs` (120 s by default, see [Running](#running)); 150 s is
-that plus margin. Raise both together: the stop timeout must stay above the
-grace, or Docker kills the drain halfway.
+clones and pushes in flight. On SIGTERM the server stays up but unready for
+`shutdown_unready_secs` (5 s), drains for up to `shutdown_grace_secs` (120 s)
+and gives forced ssh disconnects 5 s (see [Running](#running)): 130 s at the
+defaults, so 150 s leaves 20 s of margin. Raise the stop timeout with either
+setting, or Docker kills the drain halfway.
 
-The image `HEALTHCHECK` polls `/_healthz` (liveness only; it also fails while
-the setup wizard is running). It moves to `gitquarry healthcheck` with #303.
+The image `HEALTHCHECK` runs `gitquarry healthcheck`, which GETs `/_readyz`
+on port 8080 (see [Health endpoints](#health-endpoints)). The container reads
+unhealthy while the setup wizard runs and from the first SIGTERM on.
 
 For blue/green, use `deploy/docker-compose.bluegreen.yml` instead (profiles
 `blue` and `green`). Both colours share the spool volume; each has its own
@@ -150,6 +152,7 @@ user-global path.
 ```toml
 allow_push_create = true   # off by default: pushing an unknown repo fails
 shutdown_grace_secs = 120  # SIGTERM drain, 1 to 3600 seconds (--shutdown-grace overrides)
+shutdown_unready_secs = 5  # unready phase before the drain, 0 to 300 seconds (--shutdown-unready overrides)
 
 [buckets.myrepo]
 driver = "s3"              # s3 | r2 | local
@@ -310,6 +313,7 @@ its identity.
 gitquarry [--bucket NAME] [--web-bind 0.0.0.0:8080] [--ssh-bind 0.0.0.0:2222]
           [--mirrors-dir PATH] [--mirrors-max-age 3d] [--mirrors-max-size 5G]
           [--mirrors-large-repo-threshold 1G] [--shutdown-grace 120]
+          [--shutdown-unready 5]
 ```
 
 `--bucket` is optional when the config declares exactly one, or names a
@@ -320,17 +324,60 @@ evicted for age, only for the total size cap.
 
 On SIGTERM or SIGINT the server drains instead of dropping everything:
 
-1. Both ports stop accepting at once; a new connection is refused.
-2. Clones, fetches and pushes already running, and the work a push leaves
+1. Unready phase: `/_readyz` answers 503 `not ready: draining` at once, while
+   both ports keep accepting and serving as before for `--shutdown-unready`
+   seconds (`shutdown_unready_secs`; default 5, 0 to 300). A load balancer
+   probing `/_readyz` takes the instance out of rotation in that window; a
+   probe after step 2 would meet a refused connection instead of a 503.
+   `0` skips the phase.
+2. Both ports stop accepting; a new connection is refused.
+3. Clones, fetches and pushes already running, and the work a push leaves
    behind (its audit entry, language and search index), get up to
    `--shutdown-grace` seconds to finish (`shutdown_grace_secs` in
    `gitquarry.toml`; default 120, 1 to 3600). The periodic sweeps start no
    new pass. Progress is logged every 10 s.
-3. Whatever is still running then is cut: ssh clients read `server
+4. Whatever is still running then is cut: ssh clients read `server
    restarting, retry the operation`, HTTP connections are closed. The log
    says how many of each were cut.
 
-A second signal during the drain exits at once, with status 1.
+A second signal during the unready phase or the drain exits at once, with
+status 1. A container's stop timeout must cover unready + grace + 5 s.
+
+### Health endpoints
+
+Both are unauthenticated `GET`s with a plain-text body and no version in it.
+
+| Path | Answers | Use it for |
+| --- | --- | --- |
+| `/_healthz` | always `200 ok` while the process serves HTTP | liveness: restart a hung process |
+| `/_readyz` | `200 ok`, or `503 not ready: <reason>` | readiness: route traffic here, pass a deploy gate |
+
+`/_readyz` checks, in this order, and reports the first failure:
+
+| Reason | Fails when |
+| --- | --- |
+| `draining` | a shutdown signal arrived (the unready phase and the drain) |
+| `ssh` | the ssh:// listener is not accepting |
+| `bucket` | the bucket doesn't answer a read of `.conf/global.json` (or `.conf/data-version.json`) within 2 s |
+| `cipher` | the bucket answers but this process's key doesn't open `.conf/global.json` |
+| `data_version` | the bucket's reader floor is above this binary |
+| `module:tracker`, `module:artifacts`, `module:federation` | a configured module's signed `/_internal/health` doesn't answer 200 within 2 s: down, wrong `internal_token` (401) or another wire version (409) |
+
+A verdict is cached for 1 s, so a probe flood costs the bucket one read a
+second; `draining` skips the cache. The detail of a failure (key, error,
+module address) goes to the server log as a `not ready` warning with `reason`
+and `detail` fields, once per change. The setup wizard serves no `/_readyz`,
+so an instance pointed at a bucket nobody has set up never passes.
+
+`gitquarry healthcheck [--url URL] [--timeout SECS]` is the same probe as a
+command: it GETs `--url` (default `http://127.0.0.1:8080/_readyz`; the web
+bind lives in the bucket, so another port needs `--url`), waits up to
+`--timeout` seconds (default 5, 1 to 300), exits 0 on a 200 and 1 on anything
+else, and prints one line to stderr that never repeats the URL. It needs no
+curl, config, bucket or passphrase.
+
+Behind Traefik, health-check each service on `/_readyz` with an interval
+shorter than the unready phase; the blue/green compose file has the labels.
 
 | Command | What it does |
 | --- | --- |

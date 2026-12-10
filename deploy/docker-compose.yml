@@ -8,9 +8,12 @@ services:
     restart: unless-stopped
     # Docker sends SIGKILL 10 s after SIGTERM by default
     # (https://docs.docker.com/reference/cli/docker/compose/stop/), which cuts
-    # live clones and pushes. 150 s = the 120 s default drain grace
-    # (`shutdown_grace_secs`) plus margin for the forced disconnects; raise
-    # both together.
+    # live clones and pushes. After SIGTERM the server first stays up but
+    # unready (`/_readyz` 503, both ports still serving) for
+    # `shutdown_unready_secs` (5 s), then drains for up to
+    # `shutdown_grace_secs` (120 s), then gives forced ssh disconnects 5 s:
+    # 130 s at the defaults, so 150 s leaves 20 s of margin. Raising either
+    # setting means raising this too.
     stop_grace_period: 150s
     ports:
       - "8080:8080"

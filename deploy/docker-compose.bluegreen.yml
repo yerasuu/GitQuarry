@@ -12,12 +12,29 @@
 ## Both colours run the same image shape (core + module binaries), but each
 ## release is its own image tag: set GITQUARRY_IMAGE per colour, e.g.
 ##   GITQUARRY_IMAGE=gitquarry:0.7.1 docker compose ... --profile green up -d
+##
+## Taking a colour out of rotation: on SIGTERM (`docker stop`) a colour
+## answers 503 on `/_readyz` at once and keeps both ports serving for
+## `shutdown_unready_secs` (5 s) before it closes them and drains. Traefik
+## only notices if it health-checks the service on `/_readyz` more often
+## than that; a probe after the ports close is a refused connection, not a
+## 503. Per colour, next to its loadbalancer.server.port label (see
+## https://doc.traefik.io/traefik/reference/routing-configuration/http/load-balancing/service/#health-check):
+##   - traefik.http.services.gitquarry-blue.loadbalancer.healthcheck.path=/_readyz
+##   - traefik.http.services.gitquarry-blue.loadbalancer.healthcheck.interval=2s
+##   - traefik.http.services.gitquarry-blue.loadbalancer.healthcheck.timeout=3s
+## (and the same with gitquarry-green). Traefik's default interval is 30 s,
+## far longer than the unready phase; with a longer interval raise
+## `shutdown_unready_secs` above it, and `stop_grace_period` with it.
+## `/_readyz` also fails while the bucket, the key, the data version, ssh://
+## or a configured module is down, and never passes on the setup wizard.
 
 x-gitquarry: &gitquarry
   image: ${GITQUARRY_IMAGE:-gitquarry:latest}
   restart: unless-stopped
-  # See docker-compose.yml: drain grace (`shutdown_grace_secs`, 120 s by
-  # default) plus margin.
+  # See docker-compose.yml: unready phase (`shutdown_unready_secs`, 5 s)
+  # plus drain grace (`shutdown_grace_secs`, 120 s) plus 5 s of forced
+  # disconnects, with margin.
   stop_grace_period: 150s
   environment:
     - GITQUARRY_CONFIG=/app/gitquarry.toml
