@@ -186,6 +186,36 @@ pub async fn is_ancestor(git_dir: &Path, ancestor: &str, descendant: &str) -> Re
     }
 }
 
+/// Whether `sha` and every object it reaches are in `git_dir`, which is
+/// what a ref recreated at `sha` needs to be served at all. Only the part
+/// no ref of `git_dir` already reaches is walked (`--not --all`): that part
+/// exists whenever the repo is sound, and the walk stays as long as the
+/// history only `sha` reaches.
+///
+/// `Ok(false)` for any refusal by git (a missing object, a sha that names
+/// nothing); `Err` only when git can't be run.
+pub async fn objects_complete(git_dir: &Path, sha: &str) -> Result<bool> {
+    let status = Command::new("git")
+        .env("GIT_DIR", git_dir)
+        .args([
+            "rev-list",
+            "--objects",
+            "--quiet",
+            "--missing=error",
+            "--not",
+            "--all",
+            "--not",
+            "--end-of-options",
+            sha,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .context("couldn't run git rev-list")?;
+    Ok(status.success())
+}
+
 /// Fetches `src_rev` from the local bare repo at `src_git_dir` into
 /// `dest_git_dir` under `local_ref` — a cross-fork merge request's target
 /// mirror pulling in the fork's objects, without the two repos sharing any

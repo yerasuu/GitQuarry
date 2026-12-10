@@ -8,11 +8,12 @@
 //! and the mirror's id at runtime.
 
 use super::plan::{DeletionCandidate, DeletionClass, DeletionDecision, DeletionPlan, DeletionSide};
-use crate::access::ExternalMirror;
+use crate::access::{self, ExternalMirror};
 use anyhow::{Result, bail};
 use gitquarry_core::app::AppContext;
+use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_core::storage::{Cas, REPOS_PREFIX};
+use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -178,19 +179,70 @@ const APPLIED_PREFIX: &str = "applied-";
 
 /// Every queued deletion of one mirror, whatever its status, in ref order.
 pub async fn list_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<Vec<PendingDeletion>> {
+    Ok(list_named(ctx.backend().as_ref(), &ctx.cipher, uid, mirror_id)
+        .await?
+        .into_iter()
+        .map(|(_name, entry)| entry)
+        .collect())
+}
+
+/// [`list_pending`] with each entry's object name; two records of one ref
+/// in the order they were written.
+async fn list_named(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    mirror_id: &str,
+) -> Result<Vec<(String, PendingDeletion)>> {
     let collection = pending_collection(uid, mirror_id);
-    let names = collection.list_names(ctx.backend().as_ref()).await?;
+    let names = collection.list_names(backend).await?;
     let mut entries = Vec::with_capacity(names.len());
     for name in names {
-        if let (Some(entry), _) = collection
-            .get::<PendingDeletion>(ctx.backend().as_ref(), &ctx.cipher, &name)
-            .await?
-        {
-            entries.push(entry);
+        if let (Some(entry), _) = collection.get::<PendingDeletion>(backend, cipher, &name).await? {
+            entries.push((name, entry));
         }
     }
-    entries.sort_by(|a, b| a.ref_name.cmp(&b.ref_name).then(a.side.as_str().cmp(b.side.as_str())));
+    entries.sort_by(|(_, a), (_, b)| {
+        a.ref_name
+            .cmp(&b.ref_name)
+            .then(a.side.as_str().cmp(b.side.as_str()))
+            .then(a.created_at.cmp(&b.created_at))
+    });
     Ok(entries)
+}
+
+/// The record of a deletion a mirror applied, still within that mirror's
+/// [`ExternalMirror::applied_retention`]: a ref that can be restored, and
+/// so objects `gitquarry repack` must keep.
+#[derive(Debug, Clone)]
+pub struct RestorePoint {
+    pub mirror_id: String,
+    pub record: PendingDeletion,
+}
+
+/// Every [`RestorePoint`] of every mirror of the repo.
+///
+/// A mirror that was removed takes its restore points with it: its records
+/// stay in the bucket, but nothing restores or purges them any more.
+///
+/// # Errors
+///
+/// A mirror or one of its records can't be read. `gitquarry repack` then
+/// fails rather than drop objects a record it couldn't read still needs.
+pub async fn restore_points(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<Vec<RestorePoint>> {
+    let mut points = Vec::new();
+    for mirror in access::list_external_mirrors(backend, cipher, uid).await? {
+        let cutoff = retention_cutoff(&mirror);
+        for (_name, record) in list_named(backend, cipher, uid, &mirror.id).await? {
+            if record.status == PendingStatus::Applied && !expired(&record, &cutoff) {
+                points.push(RestorePoint {
+                    mirror_id: mirror.id.clone(),
+                    record,
+                });
+            }
+        }
+    }
+    Ok(points)
 }
 
 /// Brings the queue in line with `plan`, so that it holds exactly the

@@ -17,7 +17,9 @@
 //! - `healthcheck`: run by the container runtime, one `GET /_readyz` that
 //!   exits 0 or 1 — see [`gitquarry::healthcheck`].
 //! - `fsck`: human-run, checks for stray objects — see [`gitquarry_domain::commands::fsck`].
-//! - `repack`: human-run, consolidates a repo's packs — see [`gitquarry_domain::commands::repack`].
+//! - `repack`: human-run, consolidates a repo's packs, keeping the objects of
+//!   refs an external mirror deleted that can still be restored — see
+//!   [`gitquarry_domain::commands::repack`].
 //! - `backfill-repo-index`: human-run, one-time backfill for repos/grants
 //!   that existed before the owner/visibility/permission indexes did — see
 //!   [`gitquarry_domain::commands::backfill_repo_index`].
@@ -42,8 +44,12 @@
 
 use anyhow::Result;
 use gitquarry::serve;
+use gitquarry_core::crypto::Cipher;
 use gitquarry_core::mirror;
+use gitquarry_core::storage::Backend;
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_domain::commands;
+use gitquarry_domain::commands::repack::KeptObject;
 use std::process::ExitCode;
 use tracing::error;
 use tracing_subscriber::filter::filter_fn;
@@ -125,7 +131,7 @@ async fn dispatch() -> Result<()> {
     match args.get(1).map(String::as_str) {
         Some("pre-receive-hook") => run_hook().await,
         Some("fsck") => commands::fsck::run(&args[2..]).await,
-        Some("repack") => commands::repack::run(&args[2..]).await,
+        Some("repack") => commands::repack::run(&args[2..], repack_kept_objects).await,
         Some("backfill-repo-index") => commands::backfill_repo_index::run(&args[2..]).await,
         Some("migrate") => commands::migrate::run(&args[2..]).await,
         Some("backup") => commands::backup::run(&args[2..]).await,
@@ -135,6 +141,27 @@ async fn dispatch() -> Result<()> {
         Some("publish-inbound-dry-run") => gitquarry_mirror_external::publish::inbound::command::run(&args[2..]).await,
         _ => serve::run(&args[1..]).await,
     }
+}
+
+/// The objects `gitquarry repack` keeps although no ref reaches them: those
+/// of every ref an external mirror deleted that can still be restored.
+async fn repack_kept_objects(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<Vec<KeptObject>> {
+    Ok(
+        gitquarry_mirror_external::deletion::restore_points(backend, cipher, uid)
+            .await?
+            .into_iter()
+            .map(|point| KeptObject {
+                reason: format!(
+                    "mirror {}: {} {} deleted at {}",
+                    point.mirror_id,
+                    point.record.side.as_str(),
+                    point.record.ref_name,
+                    point.record.created_at
+                ),
+                sha: point.record.expected_sha,
+            })
+            .collect(),
+    )
 }
 
 async fn run_hook() -> Result<()> {
