@@ -9,6 +9,7 @@ use gitquarry_core::config::Config;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_test_support::{PASSWORD, Work, git};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
@@ -183,22 +184,10 @@ fn run_command(root: &Path, args: &[&str]) {
     );
 }
 
-/// Every file under `dir`, relative to it.
-fn files_under(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for entry in std::fs::read_dir(&d).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-            } else {
-                out.push(path.strip_prefix(dir).unwrap().to_path_buf());
-            }
-        }
-    }
-    out
-}
+/// The bucket's key salt: read before the server listens and never
+/// rewritten, so it stays in a live server's disk cache, unlike entries the
+/// server itself rewrites and evicts at any time.
+const STABLE_ENTRY: &str = ".conf/encryption.json";
 
 const DISK_CACHE: &str = "[buckets.main.resilience.cache.backing]\nkind = \"disk\"\n";
 
@@ -213,20 +202,25 @@ async fn each_instance_keeps_its_own_disk_cache() {
     let cache_of = |colour: &str| root.join(format!("cache-{colour}/gitquarry/s3db-cache/main/s3db"));
 
     let mut blue = Server::start(root, "blue", &root.join("mirrors-blue")).await;
-    let blue_files = files_under(&cache_of("blue"));
-    assert!(!blue_files.is_empty(), "blue cached nothing:\n{}", blue.log());
+    let blue_entry = cache_of("blue").join(STABLE_ENTRY);
+    assert!(blue_entry.is_file(), "blue cached no salt:\n{}", blue.log());
+    // The inode, not the name: whoever wipes the dir and reads the salt
+    // writes the entry back under the same name.
+    let blue_inode = std::fs::metadata(&blue_entry).unwrap().ino();
 
     let green = Server::start(root, "green", &root.join("mirrors-green")).await;
     assert!(
-        !files_under(&cache_of("green")).is_empty(),
-        "green cached nothing:\n{}",
+        cache_of("green").join(STABLE_ENTRY).is_file(),
+        "green cached no salt:\n{}",
         green.log()
     );
     run_command(root, &["migrate"]);
     blue.assert_running();
-    for file in &blue_files {
-        assert!(cache_of("blue").join(file).is_file(), "{} was wiped", file.display());
-    }
+    assert_eq!(
+        std::fs::metadata(&blue_entry).map(|m| m.ino()).ok(),
+        Some(blue_inode),
+        "blue's cache was emptied"
+    );
 }
 
 /// Two instances pointed at one absolute cache dir: the second one refuses
@@ -248,7 +242,7 @@ async fn a_second_server_on_one_cache_dir_refuses() {
     );
     assert!(log.contains(&shared.display().to_string()), "no path in:\n{log}");
     blue.assert_running();
-    assert!(!files_under(&shared).is_empty(), "blue's cache was emptied");
+    assert!(shared.join(STABLE_ENTRY).is_file(), "blue's cache was emptied");
 }
 
 #[tokio::test]
