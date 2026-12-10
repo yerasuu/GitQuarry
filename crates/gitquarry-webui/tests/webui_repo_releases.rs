@@ -338,3 +338,58 @@ async fn an_asset_larger_than_axums_default_body_limit_uploads() {
     let Page { body: html, .. } = get(&r.app, "/team/proj?view=release&tag=v1.0", "").await;
     assert!(html.contains("big.bin"), "{html}");
 }
+
+/// Decision #278: `/_tags/delete` refuses a tag while its release exists,
+/// with a flash on the refs tab (a toast on the async path), and deletes it
+/// once the release is gone.
+#[tokio::test]
+async fn a_tag_with_a_release_is_deleted_only_after_its_release() {
+    let r = repo(&["v1.0"]).await;
+    put_release(&r, "v1.0", "First release", false, Vec::new()).await;
+    gitquarry_test_support::user(&r.ctx, "alice", false).await;
+    user::set_repo_perm(&r.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+    let alice = Session::login(&r.app, "alice").await;
+    let refused = |html: &str| {
+        [Locale::Es, Locale::En]
+            .into_iter()
+            .any(|l| html.contains(&gitquarry_i18n::shared::repo::tag_has_release(l, "v1.0")))
+    };
+    let has_tag = || async {
+        let (manifest, _etag) = r.resolved.remote.get_manifest().await.unwrap();
+        manifest.refs.contains_key("refs/tags/v1.0")
+    };
+
+    let page = alice.post(&r.app, "/_tags/delete/team/proj", &[("tag", "v1.0")]).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert_eq!(page.location(), "/team/proj?view=refs");
+    let landed = get(
+        &r.app,
+        page.location(),
+        &format!("{}; {}", alice.cookie, page.cookie("gq_flash")),
+    )
+    .await;
+    assert!(refused(&landed.body), "{}", landed.body);
+    assert!(has_tag().await);
+
+    let request = axum::http::Request::post("/_tags/delete/team/proj")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::COOKIE, &alice.cookie)
+        .header("x-gq-async", "1")
+        .body(axum::body::Body::from(format!("csrf={}&tag=v1.0", alice.csrf)))
+        .unwrap();
+    let toast = gitquarry_test_support::send(&r.app, request).await;
+    assert_eq!(toast.status, StatusCode::BAD_REQUEST, "{}", toast.body);
+    assert!(refused(&toast.body), "{}", toast.body);
+    assert!(has_tag().await);
+
+    let page = alice
+        .post(&r.app, "/_releases/delete/team/proj", &[("tag", "v1.0")])
+        .await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let page = alice.post(&r.app, "/_tags/delete/team/proj", &[("tag", "v1.0")]).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert!(!refused(&page.body));
+    assert!(!has_tag().await);
+}

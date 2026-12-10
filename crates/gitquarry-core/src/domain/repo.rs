@@ -672,12 +672,36 @@ pub async fn create_tag(resolved: &ResolvedRepo, tag: &str, sha: &str, locale: g
     resolved.remote.put_manifest(&manifest, etag.as_deref()).await
 }
 
+/// [`delete_tag`] refused because `releases/<tag>/` exists (decision #278):
+/// deleting the tag would leave the release listed without one, and a later
+/// tag of the same name would inherit it. The release has to be deleted
+/// first. Displays in the locale of the request it refused.
+#[derive(Debug)]
+pub struct TagHasRelease {
+    pub tag: String,
+    locale: gitquarry_i18n::Locale,
+}
+
+impl std::fmt::Display for TagHasRelease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&gitquarry_i18n::shared::repo::tag_has_release(self.locale, &self.tag))
+    }
+}
+
+impl std::error::Error for TagHasRelease {}
+
 /// `Err` if `tag` is protected — same "never moved, never deleted" invariant
 /// `mirror::hook::check_protected` enforces on `git push tag :vX.Y` (a
 /// protected tag can't be deleted there even by the owner, see that
 /// function's doc comment), applied here too so the web UI can't do through
 /// this what a direct push already can't — or if `tag` doesn't currently
 /// exist.
+///
+/// # Errors
+///
+/// [`TagHasRelease`] while the tag has a release; the pre-receive hook
+/// refuses `git push :refs/tags/<tag>` for the same reason. A release
+/// created between that check and the manifest write isn't seen.
 pub async fn delete_tag(resolved: &ResolvedRepo, tag: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     let (config, _etag) = resolved.remote.get_repo_config().await?;
     if config.protected_tags.contains(tag) {
@@ -690,6 +714,18 @@ pub async fn delete_tag(resolved: &ResolvedRepo, tag: &str, locale: gitquarry_i1
     let target = format!("refs/tags/{tag}");
     if manifest.refs.remove(&target).is_none() {
         bail!("{}", gitquarry_i18n::shared::repo::not_a_tag(locale, tag));
+    }
+    let (_release, release_etag) = resolved
+        .remote
+        .get_release(tag)
+        .await
+        .with_context(|| format!("reading the release of tag {tag} before deleting the tag"))?;
+    if release_etag.is_some() {
+        return Err(TagHasRelease {
+            tag: tag.to_string(),
+            locale,
+        }
+        .into());
     }
     resolved.remote.put_manifest(&manifest, etag.as_deref()).await
 }

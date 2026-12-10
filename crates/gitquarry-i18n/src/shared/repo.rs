@@ -61,6 +61,15 @@ msg!(
 );
 
 msg!(
+    /// `domain::repo::TagHasRelease`: a tag can't be deleted while its
+    /// release exists (decision #278), so the release goes first.
+    tag_has_release(tag: &str) {
+        Locale::Es => "la etiqueta '{tag}' tiene un lanzamiento; elimina antes el lanzamiento",
+        Locale::En => "tag '{tag}' has a release; delete the release first",
+    }
+);
+
+msg!(
     /// `domain::repo::delete_branch`: unconditional, same "no owner bypass"
     /// shape as [`protected_tag_cannot_be_deleted`] — the nuanced
     /// owners-can-still-force-push exception `mirror::hook::can_push_protected`

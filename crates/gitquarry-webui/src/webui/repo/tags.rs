@@ -196,9 +196,16 @@ pub(crate) async fn handler_delete_post(
     let (resolved, name) = require_write_target(&ctx, &me, &repo, locale).await?;
 
     let tag = form.tag.trim();
-    let cas = domain::repo::delete_tag(&resolved, tag, locale)
-        .await
-        .map_err(AppError::bad_request)?;
+    // A refusal (protected, gone, still has a release) goes back to the refs
+    // tab as a flash; the async path keeps the plain 400, whose message
+    // `app.js` shows as a toast instead of following a redirect.
+    let cas = domain::repo::delete_tag(&resolved, tag, locale).await.map_err(|e| {
+        if headers.contains_key(crate::webui::ASYNC_HEADER) {
+            AppError::bad_request(e)
+        } else {
+            AppError::flash_back(&headers, &repo_link(&name, "refs", "").to_string(), e)
+        }
+    })?;
     if cas == Cas::Conflict {
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",
