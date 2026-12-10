@@ -18,14 +18,15 @@ use crate::storage::{Backend, Cas};
 use crate::validate;
 use anyhow::{Context, Result, bail};
 use russh::keys::{Algorithm, PrivateKey, PublicKey, ssh_key::LineEnding};
-use russh::server::{self, Auth, Config, Handle, Msg, Server as _, Session};
-use russh::{Channel, ChannelId, MethodKind, MethodSet};
+use russh::server::{self, Auth, Config, Handle, Msg, Session};
+use russh::{Channel, ChannelId, Disconnect, MethodKind, MethodSet};
 use s3db::Singleton;
 use serde::{Deserialize, Serialize};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::process::ChildStdin;
 use tracing::{debug, error, info, warn};
 
@@ -35,6 +36,28 @@ const HOST_KEY: Singleton = Singleton::new(".conf/ssh_host_key.json");
 const STDOUT_CHUNK: usize = 32 * 1024;
 const STDERR_CHUNK: usize = 4096;
 
+/// What an ssh client still connected when the drain grace runs out reads,
+/// on the channel's stderr and as the disconnect description.
+const RESTART_NOTICE: &str = "server restarting, retry the operation";
+/// How long a forced session gets to put the disconnect on the wire.
+const DISCONNECT_FLUSH: Duration = Duration::from_secs(5);
+
+/// Serves ssh:// until [`crate::shutdown::Shutdown::begin_drain`], then
+/// returns `Ok` with the listener closed, so a new connection is refused at
+/// the TCP level. Sessions already accepted keep running on their own tasks
+/// until they end or the drain is forced.
+///
+/// The accept loop is ours rather than russh's `run_on_socket`: that one's
+/// `RunningServerHandle::shutdown` disconnects every session at once, while a
+/// drain has to stop accepting and still let running clones and pushes
+/// finish, which needs one
+/// [`run_stream`](https://docs.rs/russh/0.63.3/russh/server/fn.run_stream.html)
+/// per connection.
+///
+/// # Errors
+///
+/// Loading the host key from the bucket, binding `bind_addr`, or an accept
+/// error on the listener.
 pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
     let host_key = load_or_create_host_key(ctx.backend.as_ref(), &ctx.cipher).await?;
     let config = Arc::new(Config {
@@ -42,12 +65,6 @@ pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
         // Pubkey only: no password or keyboard-interactive, so the client
         // doesn't even offer them.
         methods: MethodSet::from(&[MethodKind::PublicKey][..]),
-        // A clone/push channel is a long burst of packfile bytes, not a
-        // back-and-forth of tiny interactive writes, so there's nothing for
-        // Nagle's algorithm (`nodelay: false` is russh's default) to batch
-        // in exchange for — it only adds latency waiting to coalesce writes
-        // that were already large.
-        nodelay: true,
         ..Default::default()
     });
 
@@ -61,8 +78,64 @@ pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
         "ssh:// listening"
     );
 
-    let mut server = SshServer { ctx };
-    server.run_on_socket(config, &socket).await.context("SSH server failed")
+    loop {
+        let (stream, _peer_addr) = tokio::select! {
+            biased;
+            () = ctx.shutdown.drain_started() => break,
+            accepted = socket.accept() => accepted.context("SSH server failed")?,
+        };
+        // A clone/push channel is a long burst of packfile bytes, not a
+        // back-and-forth of tiny interactive writes, so there's nothing for
+        // Nagle's algorithm to batch in exchange for — it only adds latency
+        // waiting to coalesce writes that were already large.
+        if let Err(e) = stream.set_nodelay(true) {
+            debug!(error = %e, "ssh: couldn't set TCP_NODELAY");
+        }
+        ctx.shutdown
+            .spawn_ssh_session(serve_connection(Arc::clone(&config), stream, Arc::clone(&ctx)));
+    }
+    info!(bind_addr, "ssh:// stopped accepting connections");
+    Ok(())
+}
+
+/// One connection from handshake to close, or to the forced disconnect
+/// once the drain grace is over.
+async fn serve_connection(config: Arc<Config>, stream: TcpStream, ctx: Arc<AppContext>) {
+    let handler = ConnHandler::new(Arc::clone(&ctx));
+    let exec_channel = Arc::clone(&handler.exec_channel);
+    let handshake = tokio::select! {
+        started = server::run_stream(config, stream, handler) => started,
+        () = ctx.shutdown.forced() => return,
+    };
+    let mut session = match handshake {
+        Ok(session) => session,
+        Err(e) => return log_session_error(&e),
+    };
+    let handle = session.handle();
+    tokio::select! {
+        ended = &mut session => {
+            if let Err(e) = ended {
+                log_session_error(&e);
+            }
+        }
+        () = ctx.shutdown.forced() => {
+            // OpenSSH prints channel stderr as it arrives, and the
+            // disconnect description only at its default log level, so the
+            // notice goes out both ways.
+            if let Some(&channel) = exec_channel.get() {
+                let _ = handle
+                    .extended_data(channel, 1, format!("gitquarry: {RESTART_NOTICE}\n").into_bytes())
+                    .await;
+            }
+            let _ = handle
+                .disconnect(Disconnect::ByApplication, RESTART_NOTICE.to_string(), "en".to_string())
+                .await;
+            // `run_stream` runs the session on a task of its own; waiting
+            // for it is what gets the disconnect onto the wire before the
+            // process exits.
+            let _ = tokio::time::timeout(DISCONNECT_FLUSH, session).await;
+        }
+    }
 }
 
 /// Loads the host key persisted in the bucket, or generates it and saves it
@@ -104,8 +177,8 @@ async fn load_or_create_host_key(backend: &dyn Backend, cipher: &Cipher) -> Resu
 
 /// `Some(io_err)` if `error` is `russh::Error::IO` wrapping one of the
 /// handful of `std::io::ErrorKind`s a client hanging up mid-connection
-/// actually produces — the ones [`SshServer::handle_session_error`] logs
-/// quietly instead of as a server error.
+/// actually produces — the ones [`log_session_error`] logs quietly instead
+/// of as a server error.
 fn benign_disconnect_reason(error: &anyhow::Error) -> Option<&std::io::Error> {
     use std::io::ErrorKind;
     let russh::Error::IO(io_err) = error.downcast_ref::<russh::Error>()? else {
@@ -118,39 +191,20 @@ fn benign_disconnect_reason(error: &anyhow::Error) -> Option<&std::io::Error> {
     .then_some(io_err)
 }
 
-#[derive(Clone)]
-struct SshServer {
-    ctx: Arc<AppContext>,
-}
-
-impl server::Server for SshServer {
-    type Handler = ConnHandler;
-
-    fn new_client(&mut self, _peer_addr: Option<std::net::SocketAddr>) -> ConnHandler {
-        ConnHandler {
-            ctx: Arc::clone(&self.ctx),
-            cache: s3db::RequestCache::new(Arc::clone(&self.ctx.backend)),
-            authorized_user: None,
-            stdin: None,
-            active_channel: None,
-        }
-    }
-
-    /// `russh`'s own internal packet-read loop (not any of our `Handler`
-    /// methods) reports here whenever the underlying TCP connection dies —
-    /// most commonly `russh::Error::IO` wrapping a raw `std::io::Error`
-    /// whose `Display` is tokio's own generic `"early eof"`/"broken pipe"/
-    /// "connection reset" wording (`#[error(transparent)]` on that variant
-    /// forwards it verbatim). That's not a gitquarry bug, just a client
-    /// that hung up mid-connection (network drop, `git` process killed,
-    /// aggressive client timeout) — logged as a clear, low-noise line
-    /// instead of the cryptic raw transport message. Anything else (a
-    /// genuine protocol/auth failure) still gets the full `{error:#}`.
-    fn handle_session_error(&mut self, error: <Self::Handler as server::Handler>::Error) {
-        match benign_disconnect_reason(&error) {
-            Some(io_err) => debug!(error = %io_err, "SSH client disconnected before finishing"),
-            None => error!(error = %error, "SSH session failed"),
-        }
+/// `russh`'s own internal packet-read loop (not any of our `Handler`
+/// methods) ends a session with an error whenever the underlying TCP
+/// connection dies — most commonly `russh::Error::IO` wrapping a raw
+/// `std::io::Error` whose `Display` is tokio's own generic `"early eof"`/
+/// "broken pipe"/"connection reset" wording (`#[error(transparent)]` on that
+/// variant forwards it verbatim). That's not a gitquarry bug, just a client
+/// that hung up mid-connection (network drop, `git` process killed,
+/// aggressive client timeout) — logged as a clear, low-noise line instead of
+/// the cryptic raw transport message. Anything else (a genuine protocol/auth
+/// failure) still gets the full `{error:#}`.
+fn log_session_error(error: &anyhow::Error) {
+    match benign_disconnect_reason(error) {
+        Some(io_err) => debug!(error = %io_err, "SSH client disconnected before finishing"),
+        None => error!(error = %error, "SSH session failed"),
     }
 }
 
@@ -170,10 +224,27 @@ struct ConnHandler {
     /// user whose pubkeys include the one the client offered — regardless
     /// of which of their pubkeys it was.
     authorized_user: Option<User>,
+    /// The channel the git command runs on, shared with
+    /// [`serve_connection`] so a forced disconnect can tell the client why
+    /// on that channel's stderr.
+    exec_channel: Arc<OnceLock<ChannelId>>,
     /// Stdin of the running `git upload-pack`/`git receive-pack`, so
     /// `data()` (client input) can write to it.
     stdin: Option<ChildStdin>,
     active_channel: Option<ChannelId>,
+}
+
+impl ConnHandler {
+    fn new(ctx: Arc<AppContext>) -> Self {
+        ConnHandler {
+            cache: s3db::RequestCache::new(Arc::clone(&ctx.backend)),
+            ctx,
+            authorized_user: None,
+            exec_channel: Arc::default(),
+            stdin: None,
+            active_channel: None,
+        }
+    }
 }
 
 impl server::Handler for ConnHandler {
@@ -349,6 +420,9 @@ impl ConnHandler {
 
         self.stdin = Some(stdin);
         self.active_channel = Some(channel);
+        // A git client runs one command per connection, so the first one is
+        // the one a forced disconnect has to write to.
+        let _ = self.exec_channel.set(channel);
         session.channel_success(channel)?;
 
         let handle = session.handle();

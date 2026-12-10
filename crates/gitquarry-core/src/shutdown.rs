@@ -100,6 +100,13 @@ impl Shutdown {
         self.tasks.spawn(task);
     }
 
+    pub(crate) fn spawn_ssh_session<F>(&self, session: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.ssh_sessions.spawn(session);
+    }
+
     /// Wraps the web listener so each accepted connection counts as in
     /// flight until it closes.
     pub fn http_listener(&self, listener: TcpListener) -> HttpListener {
