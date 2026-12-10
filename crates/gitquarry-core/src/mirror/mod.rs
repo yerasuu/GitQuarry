@@ -443,6 +443,16 @@ pub(crate) fn spawn_git_subcommand(
     if let Some(actor) = actor {
         cmd.env("GITQUARRY_ACTOR", actor);
     }
+    // Killed when the server drops it — at the latest when the process
+    // exits after a drain — rather than left running orphaned against a
+    // mirror nobody holds the lock for any more. Safe for receive-pack too:
+    // the pre-receive hook is a process of its own that uploads every pack
+    // before one atomic manifest CAS, so whether it outlives receive-pack or
+    // dies with the container, a kill leaves either the whole push applied
+    // or only unreferenced packs (`gitquarry fsck` lists them), never part
+    // of a ref update. The local mirror lagging behind is repaired by the
+    // sync every open does.
+    cmd.kill_on_drop(true);
     cmd.spawn().with_context(|| format!("couldn't run git {git_subcmd}"))
 }
 
@@ -482,6 +492,8 @@ pub(crate) fn spawn_git_subcommand_http(
     if let Some(actor) = actor {
         cmd.env("GITQUARRY_ACTOR", actor);
     }
+    // See `spawn_git_subcommand` for why receive-pack can be killed too.
+    cmd.kill_on_drop(true);
     cmd.spawn()
         .with_context(|| format!("couldn't run git {git_subcmd} --stateless-rpc"))
 }
