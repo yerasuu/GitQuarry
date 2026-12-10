@@ -104,3 +104,27 @@ file's hash and the provenance commit, against the closed signers list
 `deploy/release-signers`. `make-provenance.sh` and `sign-release.sh` produce
 what it checks. Process, trust model and the exact contract (arguments, exit
 codes) for the deploy script: [docs/release-signing.md](../../docs/release-signing.md).
+
+# Blue/green deploy
+
+`deploy.sh` is what the runner calls, over ssh with a key whose `command=`
+is the script (`--from-ssh`): verify the release, check its `compat:`
+declaration, start the idle colour, gate it on `/_readyz` and `smoke.sh`,
+flip, drain the old colour, watch, and roll back when the reader floor
+allows it. `runtime-compose.sh` is its adapter for
+`deploy/docker-compose.bluegreen.yml` and Traefik.
+
+```sh
+deploy.sh --config /etc/gitquarry/deploy.conf --tag v0.8.0 [--stop-the-world] [--watch-minutes N] [--dry-run]
+```
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | deployed |
+| 1 | a gate failed; the old colour kept serving |
+| 2 | usage or setup error; nothing touched |
+| 3 | rolled back to the previous colour |
+| 4 | stopped; needs a human |
+
+Config keys, state layout, the adapter verbs, the audit and runner hooks and
+what the tests do not cover: [docs/deploy-bluegreen.md](../../docs/deploy-bluegreen.md).
