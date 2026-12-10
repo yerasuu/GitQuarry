@@ -11,8 +11,23 @@ services:
       - "2222:2222"
     environment:
       - GITQUARRY_CONFIG=/app/gitquarry.toml
+      # Both defaults hang off the XDG dirs (`dirs` crate); pin them so the
+      # spool and the mirrors land on the volumes below, not in the
+      # container's writable layer.
+      #   spool   = $XDG_DATA_HOME/gitquarry/<bucket>        (resilience.local_dir default)
+      #   mirrors = $XDG_CACHE_HOME/gitquarry/mirrors/<bucket>  (--mirrors-dir default)
+      # An explicit `resilience.local_dir` or `--mirrors-dir` overrides these.
+      - XDG_DATA_HOME=/var/lib/gitquarry
+      - XDG_CACHE_HOME=/var/cache/gitquarry
     volumes:
       - ../gitquarry.toml:/app/gitquarry.toml
+      # s3db write spool: writes accepted but not yet in S3. Recreating the
+      # container without this volume loses them. Persistent, and the one
+      # directory blue and green share (see docker-compose.bluegreen.yml).
+      - gitquarry-spool:/var/lib/gitquarry
+      # Local mirror cache: rebuildable from S3 but slow to refill. One
+      # process per directory; two instances on the same one are unsafe (#304).
+      - gitquarry-mirrors:/var/cache/gitquarry
     labels:
       - traefik.enable=true
       - traefik.constraint-label=expose-public
@@ -27,3 +42,7 @@ services:
 networks:
   expose-public:
     external: true
+
+volumes:
+  gitquarry-spool:
+  gitquarry-mirrors:

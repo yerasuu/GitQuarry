@@ -14,6 +14,11 @@
 ## in this same folder) and run gitquarry/its subcommands against
 ## GITQUARRY_CONFIG=./deploy/gitquarry.minio-test.toml.
 ##
+## When gitquarry itself runs from docker-compose.yml against this MinIO, its
+## spool (queued S3 writes) and mirrors live in the `gitquarry-spool` and
+## `gitquarry-mirrors` volumes of that file, not in the MinIO data volume
+## below. `down -v` on this file leaves them; remove them separately.
+##
 ## Tear down (destroys all test data in the named volume):
 ##   docker compose -f deploy/docker-compose.minio.yml down -v
 
