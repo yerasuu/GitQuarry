@@ -6,7 +6,10 @@
 //! against the sha the plan saw, never whatever the ref holds by then: a lease
 //! on the forge, a manifest compare-and-swap here.
 
-use super::pending::{AUDIT_DELETION_APPLIED, discard_applied, record_applied, record_pending, remove_queued};
+use super::pending::{
+    AUDIT_DELETION_APPLIED, AUDIT_DELETION_PENDING, PendingStatus, discard_applied, list_pending, record_applied,
+    record_pending, remove_queued,
+};
 use super::plan::{DeletionCandidate, DeletionDecision, DeletionSide, ProtectedRefs, plan_deletions};
 use crate::access::{self, ExternalMirror, RefStatusReason};
 use anyhow::Result;
@@ -100,14 +103,47 @@ pub(crate) async fn run_deletions(
         reasons: plan.reasons(),
         ..Default::default()
     };
-    if plan.decision != DeletionDecision::Apply {
+    if let DeletionDecision::Blocked(_) = plan.decision {
         return Ok(run);
     }
-    record_pending(ctx, &resolved.uid, &mirror.id, &plan).await?;
-    let approved = plan
-        .candidates
-        .iter()
-        .map(|candidate| (candidate, actor.clone(), None::<String>));
+
+    let update = record_pending(ctx, &resolved.uid, &mirror.id, &plan).await?;
+    for queued in &update.queued {
+        audit(ctx, &actor, AUDIT_DELETION_PENDING, repo, detail(mirror, queued)).await;
+    }
+    let queue = match plan.candidates.is_empty() {
+        true => Vec::new(),
+        false => list_pending(ctx, &resolved.uid, &mirror.id).await?,
+    };
+    let mut approved = Vec::with_capacity(plan.candidates.len());
+    for candidate in &plan.candidates {
+        let entry = queue.iter().find(|e| {
+            e.status != PendingStatus::Applied && e.side == candidate.side && e.ref_name == candidate.ref_name
+        });
+        match (plan.decision, entry) {
+            // A user's "don't" outlives a later switch to `Auto`; only a new
+            // sha, which `record_pending` queues afresh, undoes it.
+            (_, Some(e)) if e.status == PendingStatus::Cancelled => {
+                run.reasons
+                    .insert(candidate.ref_name.clone(), RefStatusReason::DeletedOneSide);
+            }
+            (DeletionDecision::Apply, _) => approved.push((candidate, actor.clone(), None)),
+            // `record_pending` above re-queued an entry planned at another
+            // sha as pending; the sha is checked again because the queue was
+            // read since.
+            (DeletionDecision::Queue, Some(e))
+                if e.status == PendingStatus::Approved && e.expected_sha == candidate.expected_sha =>
+            {
+                approved.push((
+                    candidate,
+                    e.decided_by.clone().unwrap_or_else(|| actor.clone()),
+                    e.decided_at.clone(),
+                ));
+            }
+            (DeletionDecision::Queue, _) => run.pending.push(candidate.ref_name.clone()),
+            (DeletionDecision::Nothing | DeletionDecision::Blocked(_), _) => {}
+        }
+    }
 
     let applier = Applier {
         ctx,

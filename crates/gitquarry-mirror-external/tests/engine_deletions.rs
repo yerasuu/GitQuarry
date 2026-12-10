@@ -13,7 +13,8 @@ use gitquarry_mirror_external::access::{
     self, ExternalMirror, RefDeletionMode, RefStatusReason, RefSyncStatus, SyncDirection,
 };
 use gitquarry_mirror_external::deletion::{
-    AUDIT_DELETION_APPLIED, DeletionClass, DeletionSide, PendingDeletion, PendingStatus, list_pending,
+    AUDIT_DELETION_APPLIED, AUDIT_DELETION_PENDING, DeletionClass, DeletionSide, PendingDeletion, PendingRef,
+    PendingStatus, approve, cancel, list_pending,
 };
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once};
@@ -421,6 +422,96 @@ async fn auto_deletes_here_and_the_objects_stay_in_the_packs() {
     }
 }
 
+/// `Confirm`: queued and audited as pending, applied by the first run after
+/// a user approves it, with the user as the one who decided.
+#[tokio::test]
+async fn confirm_queues_and_applies_only_after_approval() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Confirm).with(DELETED_HERE, &h.b, None, Some(&h.b));
+    let f = Fixture::new(&h, case).await;
+
+    for _ in 0..2 {
+        let report = f.sync().await;
+        assert_eq!(report.deletions_pending, [DELETED_HERE]);
+        assert!(report.deletions_applied.is_empty());
+        assert_eq!(report.failure_summary(), None);
+    }
+    assert_eq!(f.remote(DELETED_HERE).await, Some(h.b.clone()));
+    assert_eq!(
+        f.state(DELETED_HERE).await,
+        (Some(RefSyncStatus::Diverged), Some(RefStatusReason::DeletionPending))
+    );
+    let pending = f.audited(AUDIT_DELETION_PENDING).await;
+    assert_eq!(pending.len(), 1, "queued once, not every run: {pending:?}");
+    assert_eq!(pending[0].actor, f.actor());
+
+    // A pre-serve run plans nothing and keeps the reason the sweep wrote.
+    f.sync_as(SyncTrigger::PreServe).await;
+    assert_eq!(f.state(DELETED_HERE).await.1, Some(RefStatusReason::DeletionPending));
+
+    let entry = PendingRef {
+        side: DeletionSide::Remote,
+        ref_name: DELETED_HERE,
+        expected_sha: &h.b,
+    };
+    approve(&f.ctx, &f.repo.uid, REPO, &f.mirror_id, entry, "alice")
+        .await
+        .unwrap();
+    let report = f.sync().await;
+
+    assert_eq!(report.deletions_applied, [DELETED_HERE]);
+    assert_eq!(f.remote(DELETED_HERE).await, None);
+    let queue = f.queue().await;
+    assert_eq!(queue.len(), 1, "only the applied record is left: {queue:?}");
+    assert_eq!(queue[0].status, PendingStatus::Applied);
+    assert_eq!(queue[0].decided_by.as_deref(), Some("alice"));
+    let audit = f.audited(AUDIT_DELETION_APPLIED).await;
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].actor, "alice");
+}
+
+/// An approval counts for the sha it was given for: the ref synced again at
+/// another sha since is queued afresh and left alone.
+#[tokio::test]
+async fn an_approval_for_another_sha_is_never_applied() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Confirm).with(DELETED_HERE, &h.b, None, Some(&h.b));
+    let f = Fixture::new(&h, case).await;
+    f.sync().await;
+    let entry = PendingRef {
+        side: DeletionSide::Remote,
+        ref_name: DELETED_HERE,
+        expected_sha: &h.b,
+    };
+    approve(&f.ctx, &f.repo.uid, REPO, &f.mirror_id, entry, "alice")
+        .await
+        .unwrap();
+    git(&f.target, &["update-ref", DELETED_HERE, &h.c]).await;
+    access::update_last_synced(
+        f.ctx.backend().as_ref(),
+        &f.ctx.cipher,
+        &f.repo.uid,
+        &f.mirror_id,
+        DELETED_HERE,
+        &h.c,
+    )
+    .await
+    .unwrap();
+
+    let report = f.sync().await;
+
+    assert!(report.deletions_applied.is_empty());
+    assert_eq!(report.deletions_pending, [DELETED_HERE]);
+    assert_eq!(f.remote(DELETED_HERE).await, Some(h.c.clone()));
+    let queue = f.queue().await;
+    assert_eq!(queue.len(), 1);
+    assert_eq!(
+        (queue[0].status, queue[0].expected_sha.as_str()),
+        (PendingStatus::Pending, h.c.as_str())
+    );
+    assert!(f.audited(AUDIT_DELETION_APPLIED).await.is_empty());
+}
+
 /// Deleted on one side, changed on the other since the last sync: a
 /// conflict, never a deletion.
 #[tokio::test]
@@ -591,4 +682,30 @@ async fn a_tag_with_a_release_is_not_deleted_here() {
     assert!(report.errors[0].1.contains("release"), "{report:?}");
     assert_eq!(f.local(TAG).await, Some(h.c.clone()));
     assert!(f.applied().await.is_empty());
+}
+
+/// A user's cancellation holds even after the mirror is switched to `Auto`.
+#[tokio::test]
+async fn a_cancelled_deletion_stays_cancelled_under_auto() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Confirm).with(DELETED_HERE, &h.b, None, Some(&h.b));
+    let f = Fixture::new(&h, case).await;
+    f.sync().await;
+    let entry = PendingRef {
+        side: DeletionSide::Remote,
+        ref_name: DELETED_HERE,
+        expected_sha: &h.b,
+    };
+    cancel(&f.ctx, &f.repo.uid, REPO, &f.mirror_id, entry, "alice")
+        .await
+        .unwrap();
+    let (mut mirror, etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
+    mirror.deletions = RefDeletionMode::Auto;
+    domain::update(&f.ctx, &f.repo.uid, &mirror, &etag).await.unwrap();
+
+    let report = f.sync().await;
+
+    assert!(report.deletions_applied.is_empty());
+    assert_eq!(f.remote(DELETED_HERE).await, Some(h.b.clone()));
+    assert_eq!(f.state(DELETED_HERE).await.1, Some(RefStatusReason::DeletedOneSide));
 }
