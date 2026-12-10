@@ -38,6 +38,9 @@
 //! - `publish-inverse-backfill`: human-run, rebuilds the inverse index of
 //!   publish epochs from their mapping — see
 //!   [`gitquarry_mirror_external::publish::inverse::backfill`].
+//! - `mirror deletions` / `mirror restore`: human-run, lists an external
+//!   mirror's deletion queue and records, and restores a ref it deleted —
+//!   see [`gitquarry_mirror_external::deletion::command`].
 //! - `publish-inbound-dry-run`: human-run, says whether one public pull
 //!   request of a publish mirror translates into private commits, writing
 //!   nothing — see [`gitquarry_mirror_external::publish::inbound`].
@@ -67,7 +70,7 @@ async fn main() -> ExitCode {
         return gitquarry::healthcheck::run(&args).await;
     }
     // The one place this initializes: every subcommand below (server, hooks,
-    // fsck/repack/backfill/migrate/backup/restore/publish-*) shares this
+    // fsck/repack/backfill/migrate/backup/restore/mirror/publish-*) shares this
     // process and this filter. `RUST_LOG` overrides; otherwise `info` — errors/warnings
     // plus the normal lifecycle events, not per-item debug noise.
     //
@@ -138,6 +141,7 @@ async fn dispatch() -> Result<()> {
         Some("restore") => commands::restore::run(&args[2..]).await,
         Some("publish-gc") => gitquarry_mirror_external::publish::gc::command::run(&args[2..]).await,
         Some("publish-inverse-backfill") => gitquarry_mirror_external::publish::inverse::command::run(&args[2..]).await,
+        Some("mirror") => gitquarry_mirror_external::deletion::command::run(&args[2..]).await,
         Some("publish-inbound-dry-run") => gitquarry_mirror_external::publish::inbound::command::run(&args[2..]).await,
         _ => serve::run(&args[1..]).await,
     }

@@ -1,7 +1,8 @@
 //! The real binary against a repo one of whose tags an external mirror
 //! deleted (#286): `gitquarry repack --apply` keeps the tag's objects while
 //! the deletion record is within the mirror's retention and drops them
-//! after it.
+//! after it, and `gitquarry mirror` lists the record and restores the tag
+//! from it.
 //!
 //! The tag's commit `c` is reachable from the tag alone, and the repo has
 //! two packs, so a repack that keeps only what the manifest reaches leaves
@@ -142,13 +143,42 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        let out = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+        let out = self.run_any(args);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        out
+    }
+
+    fn run_any(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_gitquarry"))
             .args(args)
             .env("GITQUARRY_CONFIG", &self.config)
             .output()
-            .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        out
+            .unwrap()
+    }
+
+    fn restore(&self, side: &str, apply: bool) -> Output {
+        let mut args = vec![
+            "mirror",
+            "restore",
+            "--repo",
+            REPO,
+            "--mirror",
+            &self.mirror_id,
+            "--ref",
+            TAG,
+            "--side",
+            side,
+        ];
+        if apply {
+            args.push("--apply");
+        }
+        self.run_any(&args)
+    }
+
+    async fn local_tag(&self) -> Option<String> {
+        let ctx = instance(self.dir.path(), "mirrors-tag").await;
+        let (manifest, _etag) = resolve(&ctx).await.remote.get_manifest().await.unwrap();
+        manifest.refs.get(TAG).cloned()
     }
 
     /// Whether `sha` and its history can be read from the repo's packs as
@@ -257,4 +287,57 @@ async fn repack_skips_a_record_whose_objects_are_already_gone() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("objects to keep are already missing"), "{stderr}");
     assert!(stderr.contains("keeping the objects of 1 deleted ref(s)"), "{stderr}");
+}
+
+#[tokio::test]
+async fn mirror_deletions_lists_the_record_as_restorable() {
+    let f = Fixture::new().await;
+
+    let out = f.run(&["mirror", "deletions", "--repo", REPO]);
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains(&format!("mirror {} (target)", f.mirror_id)), "{stdout}");
+    assert!(stdout.contains("records kept 30 days"), "{stdout}");
+    assert!(stdout.contains(&format!("restorable local  {TAG} {}", f.c)), "{stdout}");
+}
+
+/// The whole story: the tag deleted here survives a repack and is restored
+/// from its record, first as a dry run that writes nothing.
+#[tokio::test]
+async fn mirror_restore_brings_a_deleted_tag_back_after_a_repack() {
+    let f = Fixture::new().await;
+    f.run(&["repack", REPO, "--apply"]);
+
+    let dry = f.restore("local", false);
+    assert!(dry.status.success(), "{}", String::from_utf8_lossy(&dry.stderr));
+    let stdout = String::from_utf8_lossy(&dry.stdout);
+    assert!(
+        stdout.contains(&format!("would restore: local {TAG} at {}", f.c)),
+        "{stdout}"
+    );
+    assert_eq!(f.local_tag().await, None);
+
+    let applied = f.restore("local", true);
+    assert!(applied.status.success(), "{}", String::from_utf8_lossy(&applied.stderr));
+    assert!(String::from_utf8_lossy(&applied.stdout).contains("restored: local"));
+    assert_eq!(f.local_tag().await, Some(f.c.clone()));
+    assert!(f.readable(&f.c, "mirrors-restored").await);
+    assert!(f.applied().await.is_empty(), "the record is marked restored");
+
+    let listing = f.run(&["mirror", "deletions", "--repo", REPO, "--mirror", &f.mirror_id]);
+    assert!(String::from_utf8_lossy(&listing.stdout).contains("restored   local"));
+    let again = f.restore("local", true);
+    assert!(!again.status.success());
+}
+
+/// A record of the other side doesn't exist: nothing to restore.
+#[tokio::test]
+async fn mirror_restore_refuses_a_side_with_no_record() {
+    let f = Fixture::new().await;
+
+    let out = f.restore("remote", true);
+
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("can be restored"));
+    assert_eq!(f.local_tag().await, None);
 }

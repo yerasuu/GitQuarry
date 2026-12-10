@@ -9,6 +9,7 @@
 //! ref from that record (#286).
 
 mod apply;
+pub mod command;
 mod pending;
 mod plan;
 mod preview;

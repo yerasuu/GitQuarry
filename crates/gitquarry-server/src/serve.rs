@@ -79,6 +79,11 @@ same one /_settings/backup schedules -- see that command with --help.
 live data, and 'gitquarry restore --repo <uid> [--apply]' brings back one
 repo from the backup -- see that command with --help.
 
+'gitquarry mirror deletions --repo OWNER/NAME' lists what external mirrors
+queued or deleted, and 'gitquarry mirror restore --repo OWNER/NAME --mirror
+ID --ref REF --side local|remote [--apply]' recreates a ref one deleted --
+see 'gitquarry mirror --help'.
+
 'gitquarry publish-gc [--grace-days N] [--apply]' deletes publish-mirror
 epochs abandoned longer than the grace period, 'gitquarry
 publish-inverse-backfill [--apply]' rebuilds the inverse index of epochs
