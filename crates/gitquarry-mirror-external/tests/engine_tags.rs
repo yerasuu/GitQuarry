@@ -21,6 +21,11 @@ struct Objects {
     work: Work,
     a: String,
     b: String,
+    /// Annotated tag object on `a`.
+    ann_a: String,
+    /// A second annotated tag object on `a`, another message: `a` tagged
+    /// again.
+    ann_a2: String,
     tree_a: String,
     tree_b: String,
     blob_a: String,
@@ -31,6 +36,8 @@ async fn objects() -> Objects {
     let a = work.commit(&[("f.txt", "a\n")], "a").await;
     let b = work.commit(&[("f.txt", "b\n")], "b").await;
     let dir = work.path();
+    git(dir, &["tag", "-a", "keep-ann-a", "-m", "first", &a]).await;
+    git(dir, &["tag", "-a", "keep-ann-a2", "-m", "second", &a]).await;
     let tree_a = git(dir, &["rev-parse", &format!("{a}^{{tree}}")]).await;
     let tree_b = git(dir, &["rev-parse", &format!("{b}^{{tree}}")]).await;
     let blob_a = git(dir, &["rev-parse", &format!("{a}:f.txt")]).await;
@@ -38,6 +45,8 @@ async fn objects() -> Objects {
     git(dir, &["tag", "keep-tree-b", &tree_b]).await;
     git(dir, &["tag", "keep-blob-a", &blob_a]).await;
     Objects {
+        ann_a: git(dir, &["rev-parse", "refs/tags/keep-ann-a"]).await,
+        ann_a2: git(dir, &["rev-parse", "refs/tags/keep-ann-a2"]).await,
         work,
         a,
         b,
@@ -204,6 +213,14 @@ impl Fixture {
             .remove(name)
     }
 
+    /// Makes the forge run `script` (sh) before it applies any push.
+    fn pre_receive(&self, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = self.target.join("hooks").join("pre-receive");
+        std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     /// `name`'s stored status and reason.
     async fn state(&self, name: &str) -> (Option<RefSyncStatus>, Option<RefStatusReason>) {
         let stored = self.stored().await;
@@ -291,4 +308,187 @@ async fn a_tag_on_a_tree_or_a_blob_that_differs_diverges_without_an_error() {
         assert_eq!(f.local(V1).await.as_ref(), Some(local));
         assert_eq!(f.remote(V1).await.as_ref(), Some(remote));
     }
+}
+
+fn moving(mut case: Case<'_>) -> Case<'_> {
+    case.move_tags = true;
+    case
+}
+
+const TAG_MOVED: (Option<RefSyncStatus>, Option<RefStatusReason>) =
+    (Some(RefSyncStatus::Diverged), Some(RefStatusReason::TagMoved));
+
+/// git refuses to replace an existing tag on push without a force, so
+/// planning a plain push for a moved tag was an error on every tick.
+#[tokio::test]
+async fn with_move_tags_off_a_moved_tag_is_reported_and_never_pushed_or_pulled() {
+    let o = objects().await;
+    for (local, remote) in [(&o.b, &o.a), (&o.a, &o.b)] {
+        let f = Fixture::new(&o, Case::v1(Some(local), Some(remote), Some(&o.a))).await;
+
+        for _ in 0..2 {
+            let report = f.sync().await;
+            assert_eq!(report.errors, []);
+            assert_eq!((report.pushed, report.pulled), (0, 0));
+            assert_eq!(report.diverged, [V1]);
+        }
+
+        assert_eq!(f.state(V1).await, TAG_MOVED);
+        assert_eq!(f.local(V1).await.as_ref(), Some(local));
+        assert_eq!(f.remote(V1).await.as_ref(), Some(remote));
+        assert_eq!(f.stored().await.last_synced.get(V1), Some(&o.a));
+    }
+}
+
+#[tokio::test]
+async fn with_move_tags_on_the_side_still_at_last_synced_follows_the_other() {
+    let o = objects().await;
+
+    let f = Fixture::new(&o, moving(Case::v1(Some(&o.b), Some(&o.a), Some(&o.a)))).await;
+    let report = f.sync().await;
+    assert_eq!((report.pushed, report.failure_summary()), (1, None));
+    assert_eq!(f.remote(V1).await.as_ref(), Some(&o.b));
+    assert_eq!(f.stored().await.last_synced.get(V1), Some(&o.b));
+    assert_eq!(f.state(V1).await, (Some(RefSyncStatus::InSync), None));
+
+    let f = Fixture::new(&o, moving(Case::v1(Some(&o.a), Some(&o.b), Some(&o.a)))).await;
+    let report = f.sync().await;
+    assert_eq!((report.pulled, report.failure_summary()), (1, None));
+    assert_eq!(f.local(V1).await.as_ref(), Some(&o.b));
+    assert_eq!(f.stored().await.last_synced.get(V1), Some(&o.b));
+    assert_eq!(f.state(V1).await, (Some(RefSyncStatus::InSync), None));
+}
+
+#[tokio::test]
+async fn a_protected_tag_is_never_moved_on_either_side() {
+    let o = objects().await;
+    for (local, remote) in [(&o.b, &o.a), (&o.a, &o.b)] {
+        let mut case = moving(Case::v1(Some(local), Some(remote), Some(&o.a)));
+        case.protected_tags = vec!["v1"];
+        let f = Fixture::new(&o, case).await;
+
+        let report = f.sync().await;
+
+        assert_eq!((report.pushed, report.pulled, report.errors.len()), (0, 0, 0));
+        assert_eq!(f.state(V1).await, TAG_MOVED);
+        assert_eq!(f.local(V1).await.as_ref(), Some(local));
+        assert_eq!(f.remote(V1).await.as_ref(), Some(remote));
+    }
+}
+
+#[tokio::test]
+async fn a_pre_serve_sync_never_moves_a_tag() {
+    let o = objects().await;
+    for (local, remote) in [(&o.b, &o.a), (&o.a, &o.b)] {
+        let f = Fixture::new(&o, moving(Case::v1(Some(local), Some(remote), Some(&o.a)))).await;
+
+        let report = f.sync_as(SyncTrigger::PreServe).await;
+
+        assert_eq!((report.pushed, report.pulled, report.errors.len()), (0, 0, 0));
+        assert_eq!(f.state(V1).await, TAG_MOVED);
+        assert_eq!(f.local(V1).await.as_ref(), Some(local));
+        assert_eq!(f.remote(V1).await.as_ref(), Some(remote));
+    }
+}
+
+/// Neither side can be told to be the one that moved, so neither is moved,
+/// whatever the settings.
+#[tokio::test]
+async fn a_tag_that_moved_on_both_sides_or_was_never_synced_is_left_alone() {
+    let o = objects().await;
+    for last in [Some(o.a.as_str()), None] {
+        let f = Fixture::new(&o, moving(Case::v1(Some(&o.b), Some(&o.ann_a2), last))).await;
+
+        let report = f.sync().await;
+
+        assert_eq!((report.pushed, report.pulled, report.errors.len()), (0, 0, 0));
+        assert_eq!(f.state(V1).await, TAG_MOVED);
+        assert_eq!(f.local(V1).await.as_ref(), Some(&o.b));
+        assert_eq!(f.remote(V1).await.as_ref(), Some(&o.ann_a2));
+    }
+}
+
+/// A direction that can't write the side that stayed reports the move
+/// instead of ignoring it.
+#[tokio::test]
+async fn a_one_way_mirror_reports_a_tag_moved_on_the_side_it_only_reads() {
+    let o = objects().await;
+    for (direction, local, remote) in [
+        (SyncDirection::PushOnly, &o.a, &o.b),
+        (SyncDirection::PullOnly, &o.b, &o.a),
+    ] {
+        let mut case = moving(Case::v1(Some(local), Some(remote), Some(&o.a)));
+        case.direction = direction;
+        let f = Fixture::new(&o, case).await;
+
+        let report = f.sync().await;
+
+        assert_eq!((report.pushed, report.pulled, report.errors.len()), (0, 0, 0));
+        assert_eq!(f.state(V1).await, TAG_MOVED, "{direction:?}");
+        assert_eq!(f.local(V1).await.as_ref(), Some(local));
+        assert_eq!(f.remote(V1).await.as_ref(), Some(remote));
+    }
+}
+
+/// The same commit under a new tag object (lightweight to annotated, or a
+/// new message) is a move. By ancestry it looked like a fast-forward: a
+/// push-only mirror never synced it and left no state, and one that pulls
+/// replaced the local tag object without a word.
+#[tokio::test]
+async fn a_commit_tagged_again_with_a_new_tag_object_follows_the_moved_side_rule() {
+    let o = objects().await;
+    let cases = [
+        // Re-tagged here, push-only: pushed with a lease, or reported.
+        (SyncDirection::PushOnly, &o.ann_a2, &o.ann_a),
+        (SyncDirection::PushOnly, &o.ann_a, &o.a),
+        // Re-tagged on the forge, both ways: pulled, or reported.
+        (SyncDirection::Bidirectional, &o.ann_a, &o.ann_a2),
+        (SyncDirection::Bidirectional, &o.a, &o.ann_a),
+    ];
+    for (direction, local, remote) in cases {
+        let stationary_is_local = direction == SyncDirection::Bidirectional;
+        let synced = if stationary_is_local { local } else { remote };
+        for move_tags in [false, true] {
+            let mut case = Case::v1(Some(local), Some(remote), Some(synced));
+            case.direction = direction;
+            case.move_tags = move_tags;
+            let f = Fixture::new(&o, case).await;
+
+            let report = f.sync().await;
+
+            assert_eq!(report.errors, [], "{direction:?} {local} {remote} {move_tags}");
+            let (now_local, now_remote) = (f.local(V1).await, f.remote(V1).await);
+            if move_tags {
+                let moved = if stationary_is_local { remote } else { local };
+                assert_eq!((now_local.as_ref(), now_remote.as_ref()), (Some(moved), Some(moved)));
+                assert_eq!(f.state(V1).await, (Some(RefSyncStatus::InSync), None));
+                assert_eq!(f.stored().await.last_synced.get(V1), Some(moved));
+            } else {
+                assert_eq!((now_local.as_ref(), now_remote.as_ref()), (Some(local), Some(remote)));
+                assert_eq!(f.state(V1).await, TAG_MOVED);
+            }
+        }
+    }
+}
+
+/// The lease is the sha the sync planned against: a forge whose tag moves
+/// between `ls-remote` and the push keeps what it has.
+#[tokio::test]
+async fn a_tag_moved_on_the_forge_during_the_push_is_not_overwritten() {
+    let o = objects().await;
+    let f = Fixture::new(&o, moving(Case::v1(Some(&o.b), Some(&o.a), Some(&o.a)))).await;
+    // Runs after the forge advertised `a` and before it applies the push.
+    // git forbids ref updates from a pre-receive hook while the pushed
+    // objects are quarantined; leaving the quarantine is what lets this
+    // stand in for a second pusher.
+    f.pre_receive(&format!("unset GIT_QUARANTINE_PATH\ngit update-ref {V1} {}", o.ann_a2));
+
+    let report = f.sync().await;
+
+    assert_eq!(report.pushed, 0);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(f.remote(V1).await.as_ref(), Some(&o.ann_a2));
+    assert_eq!(f.local(V1).await.as_ref(), Some(&o.b));
+    assert_eq!(f.stored().await.last_synced.get(V1), Some(&o.a));
+    assert!(matches!(f.state(V1).await, (Some(RefSyncStatus::Error(_)), None)));
 }

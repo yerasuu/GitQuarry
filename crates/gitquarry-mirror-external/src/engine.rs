@@ -278,7 +278,11 @@ pub async fn sync_one_mirror_now(
 pub struct SyncReport {
     pub pushed: usize,
     pub pulled: usize,
-    /// Refs that moved on both sides with neither an ancestor of the other.
+    /// Refs left as they are on both sides because they disagree and no
+    /// rule here may settle it: branches that moved on both sides with
+    /// neither an ancestor of the other, and tags that point elsewhere on one
+    /// side and may not be moved (`access::ExternalMirror::ref_status_reasons`
+    /// says why).
     pub diverged: Vec<String>,
     /// Refs deleted on one side, left alone on the other. Tracked apart
     /// from `diverged` precisely so [`Self::failure_summary`] ignores them:
@@ -307,7 +311,7 @@ impl SyncReport {
             return None;
         }
         Some(format!(
-            "diverged, not synced (neither side is an ancestor of the other): {}",
+            "diverged, not synced (neither side is an ancestor of the other, or a tag points elsewhere): {}",
             self.diverged.join(", ")
         ))
     }
@@ -322,6 +326,18 @@ enum RefAction {
     Record(String),
     Push(String),
     Pull(String),
+    /// A tag that moved here while the forge still holds `lease`, its
+    /// `last_synced` sha: moved there too, with a lease on that sha.
+    MoveRemote {
+        lease: String,
+        to: String,
+    },
+    /// A tag that moved on the forge while this repo still holds `lease`, its
+    /// `last_synced` sha: moved here too, if the manifest still holds it.
+    MoveLocal {
+        lease: String,
+        to: String,
+    },
     /// Left as it is on both sides, with the reason when the bare status
     /// can't tell it apart from two branches that both moved.
     Diverged(Option<RefStatusReason>),
@@ -336,16 +352,11 @@ enum RefAction {
 #[derive(Debug, Clone, Copy)]
 enum RefClass {
     Branch,
-    Tag,
-}
-
-impl RefClass {
-    fn of(ref_name: &str) -> Self {
-        match ref_name.starts_with("refs/tags/") {
-            true => RefClass::Tag,
-            false => RefClass::Branch,
-        }
-    }
+    /// `may_move`: the mirror has `move_tags` on, the tag isn't protected
+    /// and the trigger may change history. The direction is checked apart.
+    Tag {
+        may_move: bool,
+    },
 }
 
 /// The three-way comparison itself: `local`/`remote` are this ref's current
@@ -360,13 +371,11 @@ impl RefClass {
 /// - Local only, never synced: push (new local ref) if the direction allows it.
 /// - Remote only, never synced: pull (new remote ref) if the direction allows it.
 /// - Same sha: nothing to move, just make sure it's recorded.
-/// - Different shas: fast-forward whichever side is behind, via
+/// - Different shas, a branch: fast-forward whichever side is behind, via
 ///   `is_ancestor` — regardless of which one moved since `last_synced`, so
 ///   a rewound side is never replayed onto the other. Neither is an
 ///   ancestor of the other → [`RefAction::Diverged`], never forced.
-/// - A tag on a tree or a blob on either side: only the shas are compared,
-///   since `merge-base` refuses anything but commits; different shas are
-///   [`RefAction::Diverged`] with [`RefStatusReason::NotACommit`].
+/// - Different shas, a tag: see [`plan_moved_tag`].
 async fn plan_ref_sync(
     bare_repo: &std::path::Path,
     local: Option<&str>,
@@ -382,11 +391,49 @@ async fn plan_ref_sync(
         (None, None) => None,
         (Some(l), Some(r)) if l == r => (last_synced != Some(l)).then(|| RefAction::Record(l.to_string())),
         (Some(l), Some(r)) => match class {
-            RefClass::Tag if !(peels_to_commit(bare_repo, l).await? && peels_to_commit(bare_repo, r).await?) => {
-                Some(RefAction::Diverged(Some(RefStatusReason::NotACommit)))
+            RefClass::Tag { may_move } => {
+                Some(plan_moved_tag(bare_repo, l, r, last_synced, direction, may_move).await?)
             }
-            RefClass::Tag | RefClass::Branch => fast_forward(bare_repo, l, r, direction).await?,
+            RefClass::Branch => fast_forward(bare_repo, l, r, direction).await?,
         },
+    })
+}
+
+/// A tag at a different object on each side. Never ordered by ancestry: a tag
+/// names one object, so any other object under it is a move, even the same
+/// commit tagged again with a new tag object, which ancestry would take for a
+/// fast-forward and either pull silently or, push-only, never sync at all.
+///
+/// - Either side on a tree or a blob: [`RefStatusReason::NotACommit`]. The
+///   ids are all that can be compared, since `merge-base` refuses anything
+///   but commits.
+/// - Exactly one side moved, the other still at `last_synced`: the
+///   stationary side is moved to match when `may_move` and the direction
+///   writes that side, with `last_synced` as the lease.
+/// - Anything else is [`RefStatusReason::TagMoved`]: a move that isn't
+///   allowed, both sides moved, or no `last_synced` to tell which one did.
+///   Settling those is #298's conflict levels, never this sweep.
+async fn plan_moved_tag(
+    bare_repo: &Path,
+    local: &str,
+    remote: &str,
+    last_synced: Option<&str>,
+    direction: access::SyncDirection,
+    may_move: bool,
+) -> Result<RefAction> {
+    if !(peels_to_commit(bare_repo, local).await? && peels_to_commit(bare_repo, remote).await?) {
+        return Ok(RefAction::Diverged(Some(RefStatusReason::NotACommit)));
+    }
+    Ok(match last_synced {
+        Some(synced) if synced == remote && may_move && direction.allows_push() => RefAction::MoveRemote {
+            lease: synced.to_string(),
+            to: local.to_string(),
+        },
+        Some(synced) if synced == local && may_move && direction.allows_pull() => RefAction::MoveLocal {
+            lease: synced.to_string(),
+            to: remote.to_string(),
+        },
+        _ => RefAction::Diverged(Some(RefStatusReason::TagMoved)),
     })
 }
 
@@ -413,6 +460,32 @@ async fn fast_forward(
     })
 }
 
+/// Refuses `new_sha` for `ref_name` unless this repo's own push policy would
+/// have let a push write it (see the gate's construction in
+/// [`sync_mirror_once`]). `gate` is `None` only for a mirror that can't pull.
+async fn check_inbound(
+    gate: Option<&Result<gitquarry_core::mirror::policy::InboundGate, String>>,
+    ctx: &AppContext,
+    bare_repo: &Path,
+    ref_name: &str,
+    local_sha: Option<&str>,
+    new_sha: &str,
+) -> Result<()> {
+    match gate {
+        Some(Ok(gate)) => {
+            if let Some(reason) = gate.check(ctx, bare_repo, ref_name, local_sha, new_sha).await? {
+                bail!("refused by this repo's own policy: {reason}");
+            }
+            Ok(())
+        }
+        Some(Err(e)) => bail!("couldn't read this repo's own policy, refusing the pull: {e}"),
+        // Unreachable: a mirror that can't pull never plans a write here.
+        // Refusing rather than assuming keeps that an invariant instead of a
+        // comment.
+        None => bail!("a mirror that can't pull tried to"),
+    }
+}
+
 /// Makes a pulled ref real, not just a local cache hit: `RefAction::Pull`'s
 /// `gitquarry_core::git::update_ref` only touches `bare_repo` on disk, but
 /// S3 (the actual source of truth every other reader — ssh/http serving,
@@ -426,16 +499,27 @@ async fn fast_forward(
 /// for a real push, with the same CAS-conflict retry loop for a concurrent
 /// write (a real push landing on this ref at the same moment) racing this
 /// one.
+///
+/// With a `lease`, the manifest must still hold exactly that sha for
+/// `ref_name` on every attempt, or nothing is written: what replaces an
+/// existing ref is decided against the sha the planner saw, never whatever
+/// landed since.
 async fn persist_pulled_ref_to_s3(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     bare_repo: &Path,
     ref_name: &str,
     sha: &str,
+    lease: Option<&str>,
 ) -> Result<()> {
     for attempt in 1..=MANIFEST_CAS_MAX_RETRIES {
         let (manifest, etag) = resolved.remote.get_manifest().await?;
         let old_sha = manifest.refs.get(ref_name).cloned();
+        if let Some(lease) = lease
+            && old_sha.as_deref() != Some(lease)
+        {
+            bail!("'{ref_name}' changed in this repo since the sync read it at {lease}; not moved");
+        }
         let have_tips: Vec<String> = manifest.refs.values().cloned().collect();
         let scratch = gitquarry_core::git::scratch_dir(bare_repo)?;
         let mut uploaded_bytes = 0;
@@ -543,8 +627,10 @@ async fn record_ref_status(
 /// log-and-continue discipline [`sync_repo_mirrors`] applies one level up
 /// for mirrors themselves.
 ///
-/// Every step it takes today is allowed under any [`SyncTrigger`]; the
-/// phases that are not (#258, #266, #296, #298) branch on `trigger`.
+/// Moving a tag (`move_tags`) is the only step so far that `trigger` can
+/// forbid: under [`SyncTrigger::PreServe`] a moved tag is reported, never
+/// moved. The phases still to come (#258, #266, #296, #298) branch on it
+/// the same way.
 pub async fn sync_mirror_once(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -595,6 +681,20 @@ pub async fn sync_mirror_once(
         ),
         false => None,
     };
+    // `Some` (the repo's protected tags, which are never moved) only when
+    // this run may move a tag at all. A config read failing moves no tag:
+    // each is reported as moved instead, the side that overwrites nothing.
+    let protected_tags = match mirror.move_tags && trigger.may_change_history_or_delete() {
+        true => match resolved.remote.get_repo_config().await {
+            Ok((config, _etag)) => Some(config.protected_tags),
+            Err(e) => {
+                let error = format!("{e:#}");
+                warn!(repo = %resolved.uid, mirror = %mirror.id, %error, "couldn't read protected tags, moving no tag");
+                None
+            }
+        },
+        false => None,
+    };
     // `last_synced` too, so a ref gone from both sides still gets a pass
     // and its stale entry is dropped instead of lingering forever. A ref
     // outside `branch_patterns`/`tag_patterns` is dropped before that: its
@@ -633,7 +733,8 @@ pub async fn sync_mirror_once(
         // `plan_ref_sync` resolves the remote sha locally in every branch
         // where the two sides differ — `is_ancestor` has to walk both, in
         // either direction, so even a push-only mirror needs the remote's
-        // objects to tell "local is ahead" from "the two diverged". Only
+        // objects to tell "local is ahead" from "the two diverged", and a
+        // tag's object is read to tell a commit from a tree or a blob. Only
         // two cases skip the round trip: the remote doesn't have this ref
         // at all (nothing to fetch), or both sides already agree (nothing
         // to resolve). This is also the *only* fetch on the pull path —
@@ -659,16 +760,15 @@ pub async fn sync_mirror_once(
             continue;
         }
 
-        let action = match plan_ref_sync(
-            bare_repo,
-            local_sha,
-            remote_sha,
-            last_synced,
-            mirror.direction,
-            RefClass::of(&ref_name),
-        )
-        .await
-        {
+        let class = match ref_name.strip_prefix("refs/tags/") {
+            Some(tag) => RefClass::Tag {
+                may_move: protected_tags
+                    .as_ref()
+                    .is_some_and(|protected| !protected.contains(tag)),
+            },
+            None => RefClass::Branch,
+        };
+        let action = match plan_ref_sync(bare_repo, local_sha, remote_sha, last_synced, mirror.direction, class).await {
             Ok(action) => action,
             Err(e) => {
                 record_ref_status(
@@ -696,25 +796,36 @@ pub async fn sync_mirror_once(
             }
             Some(RefAction::Pull(sha)) => {
                 async {
-                    match &gate {
-                        Some(Ok(gate)) => {
-                            if let Some(reason) = gate.check(ctx, bare_repo, &ref_name, local_sha, &sha).await? {
-                                bail!("refused by this repo's own policy: {reason}");
-                            }
-                        }
-                        Some(Err(e)) => bail!("couldn't read this repo's own policy, refusing the pull: {e}"),
-                        // Unreachable: a mirror that can't pull never plans
-                        // one. Refusing rather than assuming keeps that an
-                        // invariant instead of a comment.
-                        None => bail!("a mirror that can't pull tried to"),
-                    }
+                    check_inbound(gate.as_ref(), ctx, bare_repo, &ref_name, local_sha, &sha).await?;
                     // No fetch here: every path that reaches a `Pull` has
                     // already gone through the prefetch above (a pull means
                     // the two sides differ, which is exactly its trigger).
                     gitquarry_core::git::update_ref(bare_repo, &ref_name, &sha).await?;
-                    persist_pulled_ref_to_s3(ctx, resolved, bare_repo, &ref_name, &sha).await?;
+                    persist_pulled_ref_to_s3(ctx, resolved, bare_repo, &ref_name, &sha, None).await?;
                     report.pulled += 1;
                     Ok(sha)
+                }
+                .await
+            }
+            Some(RefAction::MoveRemote { lease, to }) => crate::git_remote::push_atomic_with_leases(
+                bare_repo,
+                &url,
+                &token,
+                &[(ref_name.clone(), lease)],
+                &[format!("{ref_name}:{ref_name}")],
+            )
+            .await
+            .inspect(|()| report.pushed += 1)
+            .map(|()| to),
+            Some(RefAction::MoveLocal { lease, to }) => {
+                async {
+                    check_inbound(gate.as_ref(), ctx, bare_repo, &ref_name, local_sha, &to).await?;
+                    // The manifest before the bare repo, unlike a pull: a
+                    // lost lease must leave nothing moved anywhere.
+                    persist_pulled_ref_to_s3(ctx, resolved, bare_repo, &ref_name, &to, Some(&lease)).await?;
+                    gitquarry_core::git::update_ref(bare_repo, &ref_name, &to).await?;
+                    report.pulled += 1;
+                    Ok(to)
                 }
                 .await
             }

@@ -231,7 +231,10 @@ impl Default for SyncPriority {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RefStatusReason {
-    /// A tag points somewhere else on one side and `move_tags` is off.
+    /// A tag points somewhere else on one side and isn't moved: `move_tags`
+    /// is off, the tag is protected, the sync is a pre-serve one, the
+    /// direction can't write the side that stayed, both sides moved, or
+    /// there is no `last_synced` sha to tell which side did.
     TagMoved,
     /// The ref is a protected branch or tag, or the default branch: it is
     /// never moved or deleted by a mirror.
@@ -306,16 +309,18 @@ pub struct ExternalMirror {
     /// `branch_patterns`, restricting which tags this mirror syncs. Empty
     /// means every tag.
     ///
-    /// TODO: the sync doesn't read `deletions`, `move_tags` or
-    /// `max_deletions_per_run` yet; the tag planner (#257), deletion
-    /// propagation (#258) and its breaker and queue (#259) do.
+    /// TODO: the sync doesn't read `deletions` or `max_deletions_per_run`
+    /// yet; deletion propagation (#258) will, through the breaker and queue
+    /// of `crate::deletion` (#259).
     #[serde(default)]
     pub tag_patterns: BTreeSet<String>,
     #[serde(default)]
     pub deletions: RefDeletionMode,
     /// Lets a sync move a tag on the other side when it moved on one side
     /// since `last_synced`, with a lease on the old sha. Never applies to a
-    /// protected tag. Off, a moved tag is left alone and reported.
+    /// protected tag, to a tag on a tree or a blob, or to a pre-serve sync
+    /// (`engine::SyncTrigger::PreServe`). Off, a moved tag is left alone and
+    /// reported as [`RefStatusReason::TagMoved`].
     #[serde(default)]
     pub move_tags: bool,
     /// Most deletions one sync run may apply; see [`Self::deletion_cap`]
