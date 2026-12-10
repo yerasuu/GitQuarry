@@ -28,8 +28,67 @@
 //! keep granting), so the honest answer is to leave the version alone and
 //! let the next startup retry, rather than declare the bucket migrated with
 //! entries left behind.
+//!
+//! # Reader floor
+//!
+//! [`DataVersion::version`] says what has been *written into* a bucket; it
+//! can't say who is still able to *read* it. Two things break that link:
+//! an additive migration that an older binary reads fine (so a newer
+//! version number alone is no reason to refuse it), and a new value inside
+//! an existing shape — `Visibility::Unlisted` arrived in 0.7.0 without any
+//! migration, and a binary that predates it fails to decode the whole
+//! `RepoConfig`. [`DataVersion::min_reader`] carries the second fact:
+//! the lowest data revision a binary must support to open this bucket.
+//!
+//! - A binary refuses to open a bucket ([`ensure_readable`]) when
+//!   `min_reader > CURRENT_DATA_VERSION`, before it writes anything: the
+//!   server at startup, `gitquarry migrate` (dry run included), and every
+//!   operator command that writes to the bucket (`backfill-repo-index`,
+//!   `repack`, `backup`, `restore`, `publish-gc`, `publish-inverse-backfill`).
+//!   `fsck` derives no cipher and only deletes zero-byte placeholders, and
+//!   the `pre-receive-hook` is the server's own binary, already checked
+//!   when that server started.
+//! - A bucket whose `version` is ahead of this binary's but whose
+//!   `min_reader` is not is *not* refused, only logged: during a rolling
+//!   update the previous release keeps running (and may restart) after the
+//!   new one applied its additive migrations, and refusing it there would
+//!   turn every migration into a stop-the-world one.
+//! - The floor is only ever raised ([`raise_reader_floor`], CAS, keeps the
+//!   maximum) and never lowered, except by `gitquarry restore` putting back
+//!   a snapshot (which carries its own `.conf/data-version.json`) taken
+//!   before it was raised. It is raised lazily, by the write that first
+//!   stores a shape older readers can't decode
+//!   (`storage::settings::put_repo_config` for an `Unlisted` repo, before
+//!   the config itself is written), and by migration 3 for such data that
+//!   0.7.0 wrote before the floor existed. Raising it for any other reason
+//!   ends the overlap window with the previous release, so it belongs to an
+//!   explicit contract step run once no older process is left (#302), never
+//!   to a startup.
+//! - An absent field reads as `0`, so a bucket last written by 0.7.0 or
+//!   earlier opens exactly as before.
+//!
+//! Who this protects: only binaries that carry the check, i.e. data
+//! revision 3 and later. 0.7.0 and earlier ignore the field (serde skips
+//! unknown fields), so they still start on any bucket; a 0.6.x binary on a
+//! bucket with an unlisted repo still fails when it decodes that repo's
+//! config, as it always did. For those, the floor is information for the
+//! operator and the deploy script: `gitquarry migrate` prints it, and
+//! rolling back to release R is safe only while R's data revision (table
+//! below) is at least the bucket's `min_reader`. Below the floor the only
+//! way back is a backup taken before the floor was raised.
+//!
+//! Data revisions per release (revision = [`CURRENT_DATA_VERSION`] of that
+//! release's binary):
+//!
+//! | Revision | Releases | What it added |
+//! |---|---|---|
+//! | 0 | before 0.5.0 | no counter |
+//! | 1 | 0.5.0 | migration `group-members` |
+//! | 2 | 0.6.0, 0.6.1, 0.7.0 | migration `repo-permission-index`; 0.7.0 also writes `Unlisted` |
+//! | 3 | first release with the reader floor | migration `reader-floor`; enforces `min_reader`; an `Unlisted` write records floor 3 |
 
 pub mod group_members;
+pub mod reader_floor;
 pub mod repo_permission_index;
 
 use crate::crypto::Cipher;
@@ -38,10 +97,27 @@ use anyhow::{Context, Result};
 use s3db::Singleton;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use tracing::{info, warn};
 
-/// The data revision this binary produces. Bump it in the same commit that
-/// adds a migration to [`MIGRATIONS`], never on its own.
-pub const CURRENT_DATA_VERSION: u32 = 2;
+/// The data revision this binary produces and the highest `min_reader` it
+/// can open. Bump it in the same commit that adds a migration to
+/// [`MIGRATIONS`], never on its own, and add the release to the table in
+/// the module docs.
+pub const CURRENT_DATA_VERSION: u32 = 3;
+
+/// The floor recorded by this binary's writes of data that older readers
+/// can't decode (today only `Visibility::Unlisted`). Always at most
+/// [`CURRENT_DATA_VERSION`], so a binary never locks itself out. When a
+/// later revision raises it, the older new-format writes record the higher
+/// value too: conservative, since it can only refuse a binary that would
+/// have coped, never admit one that wouldn't.
+pub const READER_FLOOR: u32 = 3;
+const _: () = assert!(READER_FLOOR <= CURRENT_DATA_VERSION);
+
+/// Bound on [`raise_reader_floor`]'s CAS retries. Every conflict means
+/// another writer landed first; this many in a row is a bucket under a write
+/// storm worth reporting, not one to spin on.
+const FLOOR_CAS_ATTEMPTS: usize = 8;
 
 /// Deliberately not `.schema.json`, which is `s3db::migrate`'s own
 /// per-collection bookkeeping key — this is the bucket-wide counter, and two
@@ -70,6 +146,118 @@ pub struct DataVersion {
     pub version: u32,
     #[serde(default)]
     pub applied: Vec<AppliedMigration>,
+    /// The lowest data revision that can safely read this bucket; see the
+    /// module docs. Absent (any bucket last written by 0.7.0 or earlier)
+    /// reads as `0`: no floor.
+    #[serde(default)]
+    pub min_reader: u32,
+}
+
+/// [`ensure_readable`]'s refusal: the bucket holds data this binary can't
+/// read. Downcast an `anyhow::Error` to tell it from an unreachable bucket.
+#[derive(Debug)]
+pub struct ReaderFloorError {
+    /// The bucket's [`DataVersion::min_reader`].
+    pub min_reader: u32,
+    /// This binary's [`CURRENT_DATA_VERSION`].
+    pub supported: u32,
+}
+
+impl std::fmt::Display for ReaderFloorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "this bucket needs a gitquarry binary at data revision {} or later, and this one (gitquarry {}) \
+             reads up to data revision {}: refusing to open it, nothing was written. Run a release at data \
+             revision {} or later. The reader floor in .conf/data-version.json is never lowered: going back \
+             to an older release means restoring a backup taken before it was raised \
+             (see gitquarry_core::migrations).",
+            self.min_reader,
+            env!("CARGO_PKG_VERSION"),
+            self.supported,
+            self.min_reader,
+        )
+    }
+}
+
+impl std::error::Error for ReaderFloorError {}
+
+/// Reads the bucket's data version and refuses it when its reader floor is
+/// above [`CURRENT_DATA_VERSION`]. Call it right after deriving the cipher
+/// and before any other read or write: everything after it may decode
+/// shapes this binary doesn't know.
+///
+/// Never writes. A bucket whose `version` is ahead of this binary's but whose
+/// floor admits it is returned after a warning, not refused (module docs).
+///
+/// # Errors
+///
+/// [`ReaderFloorError`] when the floor is above this binary; the backend's
+/// or the cipher's error when `.conf/data-version.json` can't be read.
+pub async fn ensure_readable(backend: &dyn Backend, cipher: &Cipher) -> Result<DataVersion> {
+    let stored = stored_version(backend, cipher).await?;
+    check_floor(&stored)?;
+    if stored.version > CURRENT_DATA_VERSION {
+        warn!(
+            bucket_revision = stored.version,
+            binary_revision = CURRENT_DATA_VERSION,
+            min_reader = stored.min_reader,
+            "bucket was migrated by a newer release; its reader floor still admits this binary"
+        );
+    }
+    Ok(stored)
+}
+
+fn check_floor(stored: &DataVersion) -> Result<(), ReaderFloorError> {
+    if stored.min_reader > CURRENT_DATA_VERSION {
+        return Err(ReaderFloorError {
+            min_reader: stored.min_reader,
+            supported: CURRENT_DATA_VERSION,
+        });
+    }
+    Ok(())
+}
+
+/// Records that the bucket now holds data only binaries at `revision` or
+/// later can read. Idempotent and safe against concurrent callers: CAS on
+/// `.conf/data-version.json`, keeping the maximum of every raise, never
+/// lowering it, and leaving `version`/`applied` as they were.
+///
+/// Call it *before* the write that stores the new shape, so there is never
+/// a moment where that data exists without its floor; a floor raised for a
+/// write that then failed is harmless.
+///
+/// # Errors
+///
+/// `revision` above [`CURRENT_DATA_VERSION`] (a binary must never record a
+/// floor that excludes itself); the backend failing; or
+/// `FLOOR_CAS_ATTEMPTS` consecutive CAS conflicts.
+pub async fn raise_reader_floor(backend: &dyn Backend, cipher: &Cipher, revision: u32) -> Result<()> {
+    if revision > CURRENT_DATA_VERSION {
+        anyhow::bail!(
+            "refusing to raise the reader floor to {revision}: this binary only reads up to data revision \
+             {CURRENT_DATA_VERSION}"
+        );
+    }
+    for _ in 0..FLOOR_CAS_ATTEMPTS {
+        let (mut state, etag) = DATA_VERSION.get::<DataVersion>(backend, cipher).await?;
+        if state.min_reader >= revision {
+            return Ok(());
+        }
+        let previous = state.min_reader;
+        state.min_reader = revision;
+        match DATA_VERSION.put(backend, cipher, &state, etag.as_deref()).await? {
+            Cas::Ok => {
+                info!(previous, min_reader = revision, "raised the bucket's reader floor");
+                return Ok(());
+            }
+            Cas::Conflict => continue,
+        }
+    }
+    anyhow::bail!(
+        "couldn't raise the reader floor to {revision}: .conf/data-version.json kept changing concurrently \
+         ({FLOOR_CAS_ATTEMPTS} attempts)"
+    )
 }
 
 /// A migration's identity. The pass itself is dispatched by version in
@@ -93,6 +281,9 @@ pub struct Migration {
 /// - `2` `repo-permission-index` (0.6.0): indexes every grant already held
 ///   in `User::repos`, which the admin user page and account creation used
 ///   to write without the index the repo's permission grid reads.
+/// - `3` `reader-floor` (first release with the reader floor): records floor
+///   [`READER_FLOOR`] on a bucket that already holds an `Unlisted` repo,
+///   which 0.7.0 wrote without one.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -101,6 +292,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 2,
         name: "repo-permission-index",
+    },
+    Migration {
+        version: 3,
+        name: "reader-floor",
     },
 ];
 
@@ -137,9 +332,15 @@ pub async fn stored_version(backend: &dyn Backend, cipher: &Cipher) -> Result<Da
 }
 
 /// The migrations this bucket hasn't reached yet, in the order they must run.
+///
+/// # Errors
+///
+/// [`ReaderFloorError`] when the bucket's floor is above this binary, so no
+/// migration (or its dry run) ever runs over data this binary can't read.
 pub async fn pending(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<&'static Migration>> {
-    let stored = stored_version(backend, cipher).await?.version;
-    Ok(MIGRATIONS.iter().filter(|m| m.version > stored).collect())
+    let stored = stored_version(backend, cipher).await?;
+    check_floor(&stored)?;
+    Ok(MIGRATIONS.iter().filter(|m| m.version > stored.version).collect())
 }
 
 /// What [`run_pending`] would do, without writing anything — each pending
@@ -192,6 +393,7 @@ async fn run_one(
     match migration.version {
         1 => group_members::run(backend, cipher, mode).await,
         2 => repo_permission_index::run(backend, cipher, mode).await,
+        3 => reader_floor::run(backend, cipher, mode).await,
         // Unreachable through `MIGRATIONS`, which is the only source of the
         // versions passed here — but a new entry added without a matching
         // arm would otherwise silently stamp itself as applied.

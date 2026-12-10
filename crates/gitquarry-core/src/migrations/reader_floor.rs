@@ -1,0 +1,45 @@
+//! Data migration 3: records the reader floor on a bucket that already holds
+//! a `Visibility::Unlisted` repo.
+//!
+//! 0.7.0 stores `Unlisted` without raising any floor, since the floor didn't
+//! exist yet; every later `Unlisted` write raises it itself
+//! (`storage::settings::put_repo_config`). This pass covers what 0.7.0 left.
+//!
+//! Raising the floor at startup is safe here although it is not in general
+//! (see the module docs of [`super`]): no binary that enforces the floor is
+//! below revision 3, so nothing that runs today is shut out, and 0.7.0
+//! itself ignores the field and keeps serving during a rolling update.
+//!
+//! Idempotent: a bucket already at the floor is left alone, and
+//! [`super::raise_reader_floor`] keeps the maximum.
+
+use super::{Mode, Outcome, READER_FLOOR};
+use crate::crypto::Cipher;
+use crate::storage::entities::Visibility;
+use crate::storage::{Backend, remote, settings};
+use anyhow::Result;
+use std::sync::Arc;
+
+pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -> Result<Outcome> {
+    if super::stored_version(backend.as_ref(), cipher).await?.min_reader >= READER_FLOOR {
+        return Ok(Outcome::clean());
+    }
+    let mut unlisted = 0usize;
+    for uid in remote::list_repo_paths(backend.as_ref()).await? {
+        let (config, _etag) = settings::get_repo_config(backend.as_ref(), uid.as_str(), cipher).await?;
+        if config.visibility == Visibility::Unlisted {
+            unlisted += 1;
+        }
+    }
+    if unlisted == 0 {
+        return Ok(Outcome::clean());
+    }
+    if mode == Mode::Apply {
+        super::raise_reader_floor(backend.as_ref(), cipher, READER_FLOOR).await?;
+    }
+    Ok(Outcome {
+        summary: format!("{unlisted} unlisted repo(s): reader floor set to data revision {READER_FLOOR}"),
+        changed: 1,
+        incomplete: 0,
+    })
+}

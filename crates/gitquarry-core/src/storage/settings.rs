@@ -5,7 +5,7 @@ use anyhow::Result;
 use s3db::{Collection, SecondaryIndex, Segment, Singleton};
 use serde::{Deserialize, Serialize};
 
-use super::entities::{OwnerRef, RepoConfig, ServerSettings};
+use super::entities::{OwnerRef, RepoConfig, ServerSettings, Visibility};
 
 /// All of gitquarry's config lives under this folder, in two levels:
 /// global (`.conf/global.json`, bucket root) and per repo
@@ -39,6 +39,17 @@ pub async fn get_repo_config(
 }
 
 /// Compare-and-swap: `expected_etag = None` means "must not exist yet".
+///
+/// An `Unlisted` config first raises the bucket's reader floor to
+/// [`crate::migrations::READER_FLOOR`], since a binary older than that
+/// variant can't decode it (see [`crate::migrations`]). Every write of a
+/// repo config goes through here, so no path (create, settings, fork,
+/// template, restore) can store one without the floor.
+///
+/// # Errors
+///
+/// The floor couldn't be raised (nothing is written then), or the backend
+/// failed.
 pub async fn put_repo_config(
     backend: &dyn Backend,
     repo: &str,
@@ -46,6 +57,9 @@ pub async fn put_repo_config(
     expected_etag: Option<&str>,
     cipher: &Cipher,
 ) -> Result<Cas> {
+    if config.visibility == Visibility::Unlisted {
+        crate::migrations::raise_reader_floor(backend, cipher, crate::migrations::READER_FLOOR).await?;
+    }
     RepoConfig::COLLECTION
         .put(backend, cipher, repo, config, expected_etag)
         .await
