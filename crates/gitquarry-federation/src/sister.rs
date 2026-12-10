@@ -399,20 +399,20 @@ pub async fn reconcile_with_sister(
     Ok(())
 }
 
-/// Spawned once from `main.rs`, runs forever: every `interval_secs`,
+/// Spawned once from `main.rs`, runs until the drain starts: every `interval_secs`,
 /// reconciles against each currently `sister_confirmed` peer. One
 /// unreachable/failed sister is logged and skipped, never aborts the tick
 /// or blocks the others — same tolerance `gossip::run_periodic_tick`
 /// already has for one dead seed peer.
 pub async fn run_periodic_reconcile_tick(
+    shutdown: gitquarry_wire::shutdown::ModuleShutdown,
     backend: std::sync::Arc<dyn Backend>,
     cipher: std::sync::Arc<Cipher>,
     interval_secs: u64,
     transport: PeerTransport,
 ) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(1)));
-    loop {
-        interval.tick().await;
+    while shutdown.next_tick(&mut interval).await {
         let sisters = match access::list_all_peers(backend.as_ref(), &cipher).await {
             Ok(peers) => peers.into_iter().filter(|p| p.sister_confirmed).collect::<Vec<_>>(),
             Err(e) => {

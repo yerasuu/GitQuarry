@@ -12,6 +12,7 @@ use gitquarry_federation::rate_limit::PeerRateLimiter;
 use gitquarry_federation::state::FederationState;
 use gitquarry_federation::validate::{PeerTransport, require_secure_transport};
 use gitquarry_federation::web;
+use gitquarry_wire::shutdown::ModuleShutdown;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing_subscriber::EnvFilter;
@@ -25,15 +26,22 @@ async fn main() {
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
     gitquarry_wire::tls::install_crypto_provider();
-    if let Err(e) = run().await {
-        tracing::error!(target: "gitquarry_federation", error = %format!("{e:#}"), "fatal");
-        std::process::exit(1);
+    match run().await {
+        // Past the grace the drain leaves work running; exiting here, not returning from
+        // `main`, keeps the runtime from waiting on it (blocking tasks are waited for on drop).
+        Ok(()) => std::process::exit(0),
+        Err(e) => {
+            tracing::error!(target: "gitquarry_federation", error = %format!("{e:#}"), "fatal");
+            std::process::exit(1);
+        }
     }
 }
 
 async fn run() -> Result<()> {
     let config_path = Config::resolve_path()?;
     let config = Config::load_from(&config_path).with_context(|| format!("loading {}", config_path.display()))?;
+
+    let shutdown = ModuleShutdown::install()?;
 
     let peer_transport = config.peer_transport();
     if peer_transport == PeerTransport::AllowInsecure {
@@ -85,20 +93,29 @@ async fn run() -> Result<()> {
     if let Some(self_info) = state.self_announce.clone() {
         gossip::bootstrap_seeds(&state.gossip, &config.seed_peers, &self_info, peer_transport).await;
     }
-    tokio::spawn(gossip::run_periodic_tick(
+    shutdown.spawn(gossip::run_periodic_tick(
+        shutdown.clone(),
         Arc::clone(&state),
         config.gossip_interval_secs,
         config.auto_link_min_sources,
         config.auto_link_min_age_secs,
     ));
-    tokio::spawn(gitquarry_federation::sister::run_periodic_reconcile_tick(
+    shutdown.spawn(gitquarry_federation::sister::run_periodic_reconcile_tick(
+        shutdown.clone(),
         Arc::clone(&state.backend),
         Arc::clone(&state.cipher),
         config.sister_reconcile_interval_secs,
         peer_transport,
     ));
 
-    web::run_server(&config.listen, state, config.internal_token).await
+    web::run_server(
+        &config.listen,
+        state,
+        config.internal_token,
+        &shutdown,
+        config.shutdown_grace,
+    )
+    .await
 }
 
 /// Peers stored before `http://` was refused (or while the opt-in was on) are

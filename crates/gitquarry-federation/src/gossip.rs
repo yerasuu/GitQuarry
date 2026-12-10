@@ -288,14 +288,14 @@ pub async fn run_auto_link_tick(
 /// correr en el mismo tick de gossip" reasoning: one timer, not several
 /// independently-drifting ones).
 pub async fn run_periodic_tick(
+    shutdown: gitquarry_wire::shutdown::ModuleShutdown,
     state: std::sync::Arc<crate::state::FederationState>,
     interval_secs: u64,
     auto_link_min_sources: u32,
     auto_link_min_age_secs: u64,
 ) {
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(1)));
-    loop {
-        ticker.tick().await;
+    while shutdown.next_tick(&mut ticker).await {
         if let Some(self_info) = &state.self_announce {
             let sample = state.gossip.sample(8);
             for peer in sample {
