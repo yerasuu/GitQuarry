@@ -17,12 +17,24 @@ use std::fmt;
 use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
 
-/// Enough for a herd of a few hundred publishes on one record, each losing
-/// to every other one's writes; at the backoff below it gives up after a
-/// few seconds rather than holding a request open indefinitely.
-const MAX_ATTEMPTS: u32 = 64;
+/// How long one update keeps retrying. The budget is time, not a count of
+/// attempts, because what a loser waits for is the herd ahead of it, and
+/// that is finite: at most `max_concurrent_publishes` publishes run at once
+/// (`state::ArtifactsState`), each writes a hot record at most twice (take,
+/// then give back), and every lost swap is another writer's landed write. A
+/// herd of `H` therefore puts at most `2H` writes on the record, after which
+/// nothing is left to lose to. A count of attempts can run out while the
+/// herd is still draining: 64 sleeps of at most 80 ms cover about 2.5 s,
+/// and 48 publishers on one owner, on local redb with the CPU and the disk
+/// saturated, kept single updates losing for up to 73 attempts and 15 s
+/// (#248). A minute is four times that worst case, measured with 384
+/// publishers sharing four cores (far above `max_concurrent_publishes`,
+/// default 4), and well inside npm's own five-minute
+/// [`fetch-timeout`](https://docs.npmjs.com/cli/v10/using-npm/config#fetch-timeout).
+const DEADLINE: Duration = Duration::from_secs(60);
 const BASE_BACKOFF: Duration = Duration::from_millis(5);
-/// Caps the backoff at 16 times `BASE_BACKOFF`.
+/// Caps one sleep at 80 ms. A longer cap was tried and spread the herd no
+/// better (as many lost swaps per update) while making each update slower.
 const MAX_BACKOFF_DOUBLINGS: u32 = 4;
 
 /// The record kept changing under every attempt: the request was refused
@@ -41,13 +53,13 @@ impl std::error::Error for Contended {}
 
 /// `Collection::update`'s contract (`mutate` sees the stored value, or the
 /// default when there is none, and must be a pure function of it, since it
-/// runs again after every lost swap), with a retry budget sized for a hot
-/// record.
+/// runs again after every lost swap), retrying lost swaps for up to
+/// [`DEADLINE`] instead of s3db's eight attempts.
 ///
 /// # Errors
 ///
-/// Whatever `mutate` returns, unwrapped; [`Contended`] once the budget is
-/// spent; or a storage failure, never retried here (a failed write may
+/// Whatever `mutate` returns, unwrapped; [`Contended`] once [`DEADLINE`]
+/// has passed; or a storage failure, never retried here (a failed write may
 /// still have landed, and applying a mutation twice would miscount).
 pub(crate) async fn update<T, F>(
     collection: &Collection,
@@ -60,7 +72,9 @@ where
     T: Clone + Serialize + DeserializeOwned + Default,
     F: FnMut(&mut T) -> Result<Update>,
 {
-    for attempt in 0..MAX_ATTEMPTS {
+    let give_up = tokio::time::Instant::now() + DEADLINE;
+    let mut attempt = 0;
+    loop {
         let (stored, etag) = collection.get_or_default::<T>(backend, cipher, name).await?;
         let mut next = stored.clone();
         if mutate(&mut next)? == Update::Keep {
@@ -68,10 +82,16 @@ where
         }
         match collection.put(backend, cipher, name, &next, etag.as_deref()).await? {
             Cas::Ok => return Ok(next),
-            Cas::Conflict => tokio::time::sleep(backoff(attempt)).await,
+            Cas::Conflict => {
+                let wake = tokio::time::Instant::now() + backoff(attempt);
+                if wake >= give_up {
+                    return Err(Contended.into());
+                }
+                tokio::time::sleep_until(wake).await;
+                attempt += 1;
+            }
         }
     }
-    Err(Contended.into())
 }
 
 /// Full jitter, so writers that lost together don't retry together. Each
