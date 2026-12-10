@@ -45,3 +45,12 @@ async fn other_routes_are_never_rate_limited() {
     // handler and gets a normal response instead.
     assert_eq!(send(&app, req).await.status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn internal_health_answers_a_plain_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(with_public_max(dir.path(), 0));
+    let page = send(&app, Request::get("/_internal/health").body(Body::empty()).unwrap()).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.body, "ok");
+}

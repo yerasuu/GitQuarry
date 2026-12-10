@@ -72,8 +72,18 @@ fn public_routes(state: Arc<FederationState>) -> Router {
         .with_state(state)
 }
 
+/// Core's readiness probe (`gitquarry_core::readiness`): an answer at all
+/// proves this process is up, holds core's `internal_token` and speaks
+/// core's wire version, since [`run_server`]'s token layer answers 401 or
+/// 409 before this is reached. Same route and body as the tracker's and
+/// artifacts' own.
+async fn handler_health() -> &'static str {
+    "ok"
+}
+
 fn other_routes(state: Arc<FederationState>) -> Router {
     Router::new()
+        .route("/_internal/health", get(handler_health))
         .route("/_peers", get(peers::handler_peers_get).post(peers::handler_peers_post))
         .route(
             "/_remote_pulls/comment",
