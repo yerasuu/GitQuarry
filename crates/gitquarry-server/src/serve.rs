@@ -5,6 +5,7 @@
 //! stays just that — routing argv to the right entry point — instead of
 //! also carrying ~150 lines of startup wiring.
 
+use crate::instance_lock::InstanceLock;
 use crate::setup;
 use anyhow::{Context, Result, bail};
 use gitquarry_auth_crypto::oidc;
@@ -53,6 +54,11 @@ least-used ones until back under the limit. They get recreated from S3
 on the next query. A mirror at or above `--mirrors-large-repo-threshold`
 (default 1G) is exempt from the age check -- it still counts toward
 `--mirrors-max-size`, so it's reclaimed once that's actually needed.
+
+One running server per mirrors dir: a second one started on the same
+directory refuses to start while the first holds the lock on
+`<mirrors-dir>/.instance.lock`, so two instances on one host (blue and
+green) each need their own `--mirrors-dir`.
 
 On SIGTERM or SIGINT /_readyz answers 503 at once while both ports keep
 serving for `--shutdown-unready` seconds (default 5, 0 to 300;
@@ -366,6 +372,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
     tokio::fs::create_dir_all(&mirrors_root)
         .await
         .with_context(|| format!("creating mirrors dir {}", mirrors_root.display()))?;
+    // Before anything else reads or writes under it; held until `run` returns.
+    let _instance_lock = InstanceLock::mirrors(&mirrors_root)?;
     // Absolute so it can be compared against mirror path prefixes and so
     // subprocesses with a different cwd resolve it the same way.
     let mirrors_root = mirrors_root

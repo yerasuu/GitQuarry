@@ -3,6 +3,7 @@
 //! has no rlib to link against.
 
 pub mod healthcheck;
+mod instance_lock;
 pub mod mirror_sync;
 pub mod serve;
 pub mod setup;
