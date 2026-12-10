@@ -432,7 +432,10 @@ impl ConnHandler {
         let event_ctx = Arc::clone(&self.ctx);
         let event_uid = resolved.uid.clone();
         let pusher = username.clone();
-        tokio::spawn(async move {
+        // Tracked so a drain waits for a push's bookkeeping below; git
+        // itself is a child of this task and is killed if the process exits
+        // first (see `spawn_git_subcommand`).
+        self.ctx.shutdown.spawn(async move {
             let (_, _, status) = tokio::join!(
                 pump_data(&handle, channel, stdout),
                 pump_extended_data(&handle, channel, stderr),
@@ -457,7 +460,8 @@ impl ConnHandler {
                 // best-effort bookkeeping the client's own push response
                 // never waits on.
                 let path = mirror.path.clone();
-                tokio::spawn(async move {
+                let tracker_ctx = Arc::clone(&language_ctx);
+                tracker_ctx.shutdown.spawn(async move {
                     domain::repo::update_primary_language(&language_ctx, &language_uid, &path).await;
                     domain::repo::update_search_index(&language_ctx, &language_uid, &path).await;
                 });
@@ -472,7 +476,10 @@ impl ConnHandler {
                             refs,
                             pusher: Some(pusher),
                         };
-                        tokio::spawn(async move { crate::events::emit(&event_ctx, event) });
+                        let tracker_ctx = Arc::clone(&event_ctx);
+                        tracker_ctx
+                            .shutdown
+                            .spawn(async move { crate::events::emit(&event_ctx, event) });
                     }
                 }
             }

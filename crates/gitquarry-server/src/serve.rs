@@ -457,15 +457,17 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // webhooks Phase 1 scaffolding). The closure itself must stay
     // synchronous (`events::Consumer`'s signature), so the actual write is
     // a detached task, same "must never make the pusher wait" reasoning
-    // `git::http`/`git::ssh` already apply to the emit call itself.
+    // `git::http`/`git::ssh` already apply to the emit call itself. Tracked,
+    // so a push that lands during a drain still gets its entry.
     ctx.events.register(Arc::new({
         let ctx = Arc::clone(&ctx);
         move |event| {
             let RepoEvent::Push { repo_uid, refs, pusher } = event else {
                 return;
             };
-            let ctx = Arc::clone(&ctx);
-            tokio::spawn(async move {
+            let task_ctx = Arc::clone(&ctx);
+            ctx.shutdown.spawn(async move {
+                let ctx = task_ctx;
                 let Ok((config, _etag)) =
                     storage::settings::get_repo_config(ctx.backend().as_ref(), repo_uid.as_str(), &ctx.cipher).await
                 else {
@@ -508,20 +510,24 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // request pay for a cold sync, but with many mirrors this can mean
     // real pack downloads, and startup accepting connections must never
     // wait on that.
-    tokio::spawn(gc::prewarm_recent_mirrors(Arc::clone(&ctx)));
+    ctx.shutdown.spawn(gc::prewarm_recent_mirrors(Arc::clone(&ctx)));
 
     // Detached, not part of the `select!` below: a sweep failure logs and
-    // retries next tick, it must never take ssh:///web down with it.
-    tokio::spawn(gc::run_periodic_sweep(Arc::clone(&ctx)));
+    // retries next tick, it must never take ssh:///web down with it. Every
+    // sweep is tracked and stops at its next tick once a drain starts.
+    ctx.shutdown.spawn(gc::run_periodic_sweep(Arc::clone(&ctx)));
     // The one-shot sweep above only catches a transaction crashed before
     // *this* startup — one abandoned mid-run, hours into a long-lived
     // process, would otherwise sit there until the next restart. Same
     // detached, log-and-retry treatment as every sweep around it.
-    tokio::spawn(run_periodic_stale_transaction_sweep(Arc::clone(&ctx)));
-    tokio::spawn(deleted_repo_sweep::run_periodic_sweep(Arc::clone(&ctx)));
-    tokio::spawn(gitquarry_core::api::idempotency::run_periodic_sweep(Arc::clone(&ctx)));
+    ctx.shutdown
+        .spawn(run_periodic_stale_transaction_sweep(Arc::clone(&ctx)));
+    ctx.shutdown
+        .spawn(deleted_repo_sweep::run_periodic_sweep(Arc::clone(&ctx)));
+    ctx.shutdown
+        .spawn(gitquarry_core::api::idempotency::run_periodic_sweep(Arc::clone(&ctx)));
     if let Some(spool) = spool {
-        tokio::spawn(run_periodic_spool_recovery(spool));
+        ctx.shutdown.spawn(run_periodic_spool_recovery(Arc::clone(&ctx), spool));
     }
     // `[federation]` absent (the common case today) means no
     // `gitquarry-federation` process will ever call in — don't bind a
@@ -568,10 +574,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
         });
     }
 
-    tokio::spawn(gitquarry_mirror_external::engine::run_periodic_sync(Arc::clone(&ctx)));
+    ctx.shutdown
+        .spawn(gitquarry_mirror_external::engine::run_periodic_sync(Arc::clone(&ctx)));
     // Same detached treatment, and it stays a no-op on every tick until an
     // admin configures a destination and turns it on (`backup_enabled`).
-    tokio::spawn(backup::schedule::run_periodic(Arc::clone(&ctx)));
+    ctx.shutdown.spawn(backup::schedule::run_periodic(Arc::clone(&ctx)));
 
     let mut ssh_server = tokio::spawn({
         let ctx = Arc::clone(&ctx);
@@ -619,8 +626,7 @@ const STALE_TRANSACTION_SWEEP_INTERVAL: std::time::Duration = std::time::Duratio
 /// harmless, `recover_stale` is cheap when there's nothing to recover.
 async fn run_periodic_stale_transaction_sweep(ctx: Arc<AppContext>) {
     let mut ticker = tokio::time::interval(STALE_TRANSACTION_SWEEP_INTERVAL);
-    loop {
-        ticker.tick().await;
+    while ctx.shutdown.next_tick(&mut ticker).await {
         match s3db::txn::recover_stale(ctx.backend.as_ref(), &ctx.cipher, STALE_TRANSACTION_SWEEP_INTERVAL).await {
             Ok(0) => {}
             Ok(n) => info!("recovered {n} stale transaction(s)"),
@@ -649,10 +655,11 @@ async fn recover_spool(spool: &s3db::SpooledBackend) {
 /// The periodic half of the startup [`recover_spool`] call: retries this
 /// process's own writes whose remote attempt failed, and adopts the spool
 /// files git hooks and CLI commands leave behind when they exit or crash.
-async fn run_periodic_spool_recovery(spool: Arc<s3db::SpooledBackend>) {
+/// Stops with a drain: what is still pending stays in the spool for the
+/// next process to replay at startup.
+async fn run_periodic_spool_recovery(ctx: Arc<AppContext>, spool: Arc<s3db::SpooledBackend>) {
     let mut ticker = tokio::time::interval(SPOOL_RECOVERY_INTERVAL);
-    loop {
-        ticker.tick().await;
+    while ctx.shutdown.next_tick(&mut ticker).await {
         recover_spool(&spool).await;
     }
 }

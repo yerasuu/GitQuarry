@@ -113,15 +113,14 @@ struct MirrorInfo {
     size_bytes: u64,
 }
 
-/// Runs [`sweep_once`] forever on [`SWEEP_INTERVAL`]. A sweep failure (a
-/// transient I/O error walking `mirrors_root`, say) is logged and retried
-/// next tick — it must never take down git://, ssh:// or the web UI, so this
-/// is meant to run detached (`tokio::spawn`), not inside the same
-/// `tokio::select!` as the three servers.
+/// Runs [`sweep_once`] on [`SWEEP_INTERVAL`] until a drain starts. A sweep
+/// failure (a transient I/O error walking `mirrors_root`, say) is logged and
+/// retried next tick — it must never take down ssh:// or the web UI, so this
+/// is meant to run detached ([`crate::shutdown::Shutdown::spawn`]), not
+/// inside the same `tokio::select!` as the servers.
 pub async fn run_periodic_sweep(ctx: Arc<AppContext>) {
     let mut ticker = tokio::time::interval(SWEEP_INTERVAL);
-    loop {
-        ticker.tick().await;
+    while ctx.shutdown.next_tick(&mut ticker).await {
         if let Err(e) = sweep_once(&ctx).await {
             warn!(error = %e, "mirror sweep failed");
         }
@@ -137,7 +136,7 @@ const PREWARM_CONCURRENCY: usize = 4;
 
 /// Syncs the repos that were in use before this process started, right
 /// after startup, so the first request to one doesn't pay for a cold sync.
-/// Meant to run detached (`tokio::spawn`, same as [`run_periodic_sweep`]):
+/// Meant to run detached (`Shutdown::spawn`, same as [`run_periodic_sweep`]):
 /// with many mirrors this can mean real pack downloads, and startup
 /// accepting connections should never wait on that.
 ///
@@ -190,6 +189,12 @@ pub async fn prewarm_recent_mirrors(ctx: Arc<AppContext>) {
         .for_each_concurrent(Some(PREWARM_CONCURRENCY), |uid| {
             let ctx = Arc::clone(&ctx);
             async move {
+                // A drain lets the syncs already running finish but starts
+                // no more: warming a cache for a process about to exit only
+                // delays the exit.
+                if ctx.shutdown.is_draining() {
+                    return;
+                }
                 // `warm_mirror` takes the same per-repo lock every other
                 // open takes, so a real request for this repo arriving
                 // mid-prewarm just waits its turn instead of racing this

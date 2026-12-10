@@ -363,7 +363,9 @@ async fn handle(
                     let language_ctx = Arc::clone(ctx);
                     let language_uid = resolved.uid.clone();
                     let language_path = mirror.path.clone();
-                    tokio::spawn(async move {
+                    // Tracked, so a push that landed during a drain still
+                    // gets its language and index updated before exit.
+                    ctx.shutdown.spawn(async move {
                         crate::domain::repo::update_primary_language(&language_ctx, &language_uid, &language_path)
                             .await;
                         crate::domain::repo::update_search_index(&language_ctx, &language_uid, &language_path).await;
@@ -380,7 +382,8 @@ async fn handle(
                                 refs,
                                 pusher: actor.clone(),
                             };
-                            tokio::spawn(async move { crate::events::emit(&event_ctx, event) });
+                            ctx.shutdown
+                                .spawn(async move { crate::events::emit(&event_ctx, event) });
                         }
                     }
                     Ok(resp)

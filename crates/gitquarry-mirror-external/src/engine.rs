@@ -31,15 +31,14 @@ const MANIFEST_CAS_MAX_RETRIES: u32 = 8;
 /// yet (Track A doesn't call for one — see `docs/external-mirror-concept.md`).
 const SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
-/// Runs [`sync_all_repos_once`] forever on [`SYNC_INTERVAL`] —
+/// Runs [`sync_all_repos_once`] on [`SYNC_INTERVAL`] until a drain starts —
 /// `gitquarry-server` spawns this in-process at startup
-/// (`tokio::spawn`), same as `mirror::gc::run_periodic_sweep`'s own tick.
+/// (`Shutdown::spawn`), same as `mirror::gc::run_periodic_sweep`'s own tick.
 /// Never exits on a tick failure, same discipline that sweep already
 /// establishes.
 pub async fn run_periodic_sync(ctx: Arc<AppContext>) {
     let mut ticker = tokio::time::interval(SYNC_INTERVAL);
-    loop {
-        ticker.tick().await;
+    while ctx.shutdown.next_tick(&mut ticker).await {
         if let Err(e) = sync_all_repos_once(&ctx).await {
             warn!("sync tick failed: {e:#}");
         }

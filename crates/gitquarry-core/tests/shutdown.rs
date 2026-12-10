@@ -3,6 +3,7 @@
 //! server is tested on the real binary in `gitquarry-server`.
 
 use gitquarry_core::shutdown::Grace;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[test]
@@ -48,4 +49,31 @@ async fn a_drain_waits_for_a_tracked_task_spawned_before_or_during_it() {
     );
     during_tx.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), idle).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_periodic_sweeps_return_once_a_drain_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let sweeps = tokio::spawn({
+        let ctx = Arc::clone(&ctx);
+        async move {
+            tokio::join!(
+                gitquarry_core::mirror::gc::run_periodic_sweep(Arc::clone(&ctx)),
+                gitquarry_core::mirror::deleted_repo_sweep::run_periodic_sweep(Arc::clone(&ctx)),
+                gitquarry_core::api::idempotency::run_periodic_sweep(Arc::clone(&ctx)),
+                gitquarry_core::backup::schedule::run_periodic(Arc::clone(&ctx)),
+            )
+        }
+    });
+    // Past the first tick, which every interval fires at once.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!sweeps.is_finished());
+
+    ctx.shutdown.begin_drain();
+
+    tokio::time::timeout(Duration::from_secs(10), sweeps)
+        .await
+        .unwrap()
+        .unwrap();
 }

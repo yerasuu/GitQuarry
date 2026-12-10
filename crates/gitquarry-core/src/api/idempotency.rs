@@ -383,13 +383,13 @@ pub async fn sweep_expired(ctx: &AppContext) -> Result<usize> {
     Ok(purged)
 }
 
-/// Runs [`sweep_expired`] forever, hourly, so a key outlives [`KEY_TTL`]
-/// by at most an hour. Meant to run detached (`tokio::spawn`), like the
+/// Runs [`sweep_expired`] hourly until a drain starts, so a key outlives
+/// [`KEY_TTL`] by at most an hour. Meant to run detached
+/// ([`crate::shutdown::Shutdown::spawn`]), like the
 /// other sweeps: a failure logs and waits for the next tick.
 pub async fn run_periodic_sweep(ctx: Arc<AppContext>) {
     let mut ticker = tokio::time::interval(SWEEP_INTERVAL);
-    loop {
-        ticker.tick().await;
+    while ctx.shutdown.next_tick(&mut ticker).await {
         if let Err(e) = sweep_expired(&ctx).await {
             warn!(error = %e, "idempotency key sweep failed");
         }

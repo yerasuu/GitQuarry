@@ -20,14 +20,13 @@ use tracing::warn;
 /// trim, so there's no reason to check more often than this.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// Runs [`sweep_once`] forever on [`SWEEP_INTERVAL`]. Meant to run detached
-/// (`tokio::spawn`), same as [`super::gc::run_periodic_sweep`] and
+/// Runs [`sweep_once`] on [`SWEEP_INTERVAL`] until a drain starts. Meant to
+/// run detached ([`crate::shutdown::Shutdown::spawn`]), same as [`super::gc::run_periodic_sweep`] and
 /// `gitquarry_mirror_external::engine::run_periodic_sync` — a sweep failure must never take
 /// down ssh://, git-smart-HTTP, or the web UI.
 pub async fn run_periodic_sweep(ctx: Arc<AppContext>) {
     let mut ticker = tokio::time::interval(SWEEP_INTERVAL);
-    loop {
-        ticker.tick().await;
+    while ctx.shutdown.next_tick(&mut ticker).await {
         if let Err(e) = sweep_once(&ctx).await {
             warn!(error = %e, "deleted-repo sweep failed");
         }
