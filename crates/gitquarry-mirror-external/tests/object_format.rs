@@ -69,7 +69,7 @@ async fn github_mirror(ctx: &AppContext, repo: &ResolvedRepo, target: &Path) -> 
         &repo.uid,
         access::ExternalMirror {
             remote_url: "https://example.invalid/acme/target.git".to_string(),
-            token: "t".to_string(),
+            token: "ghp_OBJECT_FORMAT_FIXTURE_0123456789".to_string(),
             provider: access::ExternalMirrorProvider::GitHub,
             direction: access::SyncDirection::PushOnly,
             enabled: true,
