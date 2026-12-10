@@ -1,0 +1,911 @@
+//! `scripts/deploy/deploy.sh` end to end on one machine: signed releases
+//! made with throwaway keys, two real `gitquarry` processes as the colours
+//! on one local `files` bucket, and a `socat` switch standing in for the
+//! proxy. The runtime adapter here starts plain processes; the compose and
+//! Traefik one (`runtime-compose.sh`) is not exercised.
+
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::config::Config;
+use gitquarry_core::crypto::bootstrap;
+use gitquarry_core::migrations::CURRENT_DATA_VERSION;
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_test_support::{PASSWORD, Work};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const PASSPHRASE: &str = "hunter2";
+const REPO: &str = "alice/canary";
+const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/deploy");
+const BASE_IMAGE: &str = "rust@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// The old release, a good one, one whose `/_readyz` never passes (a
+/// configured tracker that is not running) and a stop-the-world one.
+const RELEASES: [(&str, &str); 4] = [
+    ("v1.0.0", "rolling"),
+    ("v1.1.0", "rolling"),
+    ("v1.2.0", "rolling"),
+    ("v1.3.0", "stop-the-world"),
+];
+const BROKEN: &str = "v1.2.0";
+
+/// Serves `/_readyz` on a colour's ports through the binary under test; the
+/// adapter is the operator's contract (docs/deploy-bluegreen.md) with plain
+/// processes, and `flip` points the socat switch at a colour.
+const RUNTIME: &str = r#"#!/bin/sh
+set -eu
+R=$RUNTIME_ROOT
+printf '%s\n' "$*" >>"$R/calls"
+verb=$1
+shift
+ports() {
+    case "$1" in
+    blue) W=$RUNTIME_BLUE_WEB_PORT S=$RUNTIME_BLUE_SSH_PORT ;;
+    green) W=$RUNTIME_GREEN_WEB_PORT S=$RUNTIME_GREEN_SSH_PORT ;;
+    *) exit 2 ;;
+    esac
+}
+case "$verb" in
+install)
+    mkdir -p "$R/releases/$1"
+    cp "$2"/* "$R/releases/$1/"
+    chmod 755 "$R/releases/$1/gitquarry"
+    ;;
+start)
+    ports "$1"
+    mkdir -p "$R/$1"
+    XDG_CACHE_HOME="$R/$1/cache" XDG_DATA_HOME="$R/data" GITQUARRY_CONFIG="$RUNTIME_CONFIG" \
+        setsid "$R/releases/$2/gitquarry" --web-bind "127.0.0.1:$W" --ssh-bind "127.0.0.1:$S" \
+        --mirrors-dir "$R/$1/mirrors" --shutdown-unready 1 --shutdown-grace 20 \
+        </dev/null >>"$R/$1/server.log" 2>&1 &
+    echo $! >"$R/$1/pid"
+    ;;
+stop)
+    [ -f "$R/$1/pid" ] || exit 0
+    pid=$(cat "$R/$1/pid")
+    if kill -TERM "$pid" 2>/dev/null; then
+        i=0
+        while kill -0 "$pid" 2>/dev/null; do
+            i=$((i + 1))
+            if [ "$i" -gt 600 ]; then
+                kill -KILL "$pid"
+                break
+            fi
+            sleep 0.1
+        done
+    fi
+    rm -f "$R/$1/pid"
+    ;;
+flip)
+    ports "$1"
+    printf '%s\n' "$W" >"$R/front/web.tmp"
+    mv -f "$R/front/web.tmp" "$R/front/web"
+    printf '%s\n' "$S" >"$R/front/ssh.tmp"
+    mv -f "$R/front/ssh.tmp" "$R/front/ssh"
+    ;;
+run)
+    tag=$2
+    shift 2
+    GITQUARRY_CONFIG="$RUNTIME_CONFIG" exec "$R/releases/$tag/gitquarry" "$@"
+    ;;
+*) exit 2 ;;
+esac
+"#;
+
+fn tools_available() -> bool {
+    [
+        ("ssh", "-V"),
+        ("ssh-keygen", "-V"),
+        ("ssh-keyscan", "-V"),
+        ("git", "--version"),
+        ("curl", "--version"),
+        ("socat", "-V"),
+        ("setsid", "--version"),
+        ("timeout", "--version"),
+        ("sh", "-c"),
+    ]
+    .iter()
+    .all(|(tool, arg)| Command::new(tool).arg(arg).output().is_ok())
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn write_exec(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// Runs a tool with the temp dir as `HOME` and no git config or ssh agent.
+fn command(home: &Path, program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env("HOME", home)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("SSH_AUTH_SOCK")
+        .env_remove("SSH_ORIGINAL_COMMAND")
+        .stdin(Stdio::null());
+    cmd
+}
+
+fn ok(mut cmd: Command) -> String {
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{cmd:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn keygen(home: &Path, path: &Path) -> String {
+    let mut cmd = command(home, "ssh-keygen");
+    cmd.args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+        .arg(path);
+    ok(cmd);
+    std::fs::read_to_string(path.with_extension("pub")).unwrap()
+}
+
+struct Run {
+    code: Option<i32>,
+    text: String,
+}
+
+struct Ports {
+    blue_web: u16,
+    blue_ssh: u16,
+    green_web: u16,
+    green_ssh: u16,
+    front_web: u16,
+    front_ssh: u16,
+}
+
+/// Everything one deploy needs, in its own temp dir: the bucket with a
+/// canary repo, a signed git repo and release store, the adapter, the
+/// switch and the deploy config. Kills every process it started on drop.
+struct Fixture {
+    dir: tempfile::TempDir,
+    ports: Ports,
+    switch: Vec<Child>,
+}
+
+impl Fixture {
+    async fn new(unlisted: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let ports = Ports {
+            blue_web: free_port(),
+            blue_ssh: free_port(),
+            green_web: free_port(),
+            green_ssh: free_port(),
+            front_web: free_port(),
+            front_ssh: free_port(),
+        };
+        let mut fixture = Fixture {
+            dir,
+            ports,
+            switch: Vec::new(),
+        };
+        let root = fixture.root().to_path_buf();
+        for sub in ["rt", "rt/front", "store", "state"] {
+            std::fs::create_dir(root.join(sub)).unwrap();
+        }
+        let key_pub = keygen(&root, &root.join("canary_key"));
+        seed(&root, &key_pub, unlisted).await;
+        fixture.make_releases();
+        write_exec(&root.join("runtime.sh"), RUNTIME);
+        write_exec(
+            &root.join("fetch.sh"),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$1\" >>{}/fetched\ncp {}/store/\"$1\"/* \"$2\"/\n",
+                root.display(),
+                root.display()
+            ),
+        );
+        write_exec(
+            &root.join("audit.sh"),
+            &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >>{}/audit\n", root.display()),
+        );
+        fixture.write_config();
+        fixture.start_switch();
+        fixture
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let mut cmd = command(self.root(), "git");
+        cmd.current_dir(self.root().join("repo"))
+            .args(["-c", "user.name=release", "-c", "user.email=release@invalid"])
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(args);
+        ok(cmd)
+    }
+
+    /// One signed tag per release, each commit carrying its
+    /// `tag-changelog/vX.Y.Z.md`, and a release dir per tag in the store
+    /// made by `make-provenance.sh` and signed by `sign-release.sh`. Each
+    /// release's `gitquarry` is a wrapper that execs the binary under test.
+    fn make_releases(&self) {
+        let root = self.root();
+        let owner = root.join("owner");
+        let owner_pub = keygen(root, &owner);
+        let mut parts = owner_pub.split_whitespace();
+        let (kind, key) = (parts.next().unwrap(), parts.next().unwrap());
+        std::fs::write(
+            root.join("release-signers"),
+            format!("owner@test namespaces=\"git,gitquarry-release-v*\" {kind} {key}\n"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("repo/tag-changelog")).unwrap();
+        self.git(&["init", "-q"]);
+        let binary = env!("CARGO_BIN_EXE_gitquarry");
+        for (tag, compat) in RELEASES {
+            std::fs::write(root.join("repo/Cargo.lock"), tag).unwrap();
+            std::fs::write(
+                root.join(format!("repo/tag-changelog/{tag}.md")),
+                format!("# {tag}\n\ncompat: {compat}\n\nTest release.\n"),
+            )
+            .unwrap();
+            self.git(&["add", "."]);
+            self.git(&["commit", "-q", "-m", tag]);
+            let signing_key = format!("user.signingkey={}", owner.display());
+            self.git(&["-c", "gpg.format=ssh", "-c", &signing_key, "tag", "-s", "-m", tag, tag]);
+
+            let release = root.join("store").join(tag);
+            std::fs::create_dir(&release).unwrap();
+            let wrapper = if tag == BROKEN {
+                format!(
+                    "#!/bin/sh\nGITQUARRY_CONFIG={}\nexport GITQUARRY_CONFIG\nexec {binary} \"$@\"\n",
+                    root.join("broken.toml").display()
+                )
+            } else {
+                format!("#!/bin/sh\nexec {binary} \"$@\"\n")
+            };
+            write_exec(&release.join("gitquarry"), &wrapper);
+            let mut cmd = command(root, "sh");
+            cmd.arg(format!("{SCRIPTS}/make-provenance.sh"))
+                .args(["--tag", tag, "--base-image", BASE_IMAGE, "--rustc", "rustc 1.98.0"])
+                .arg("--repo")
+                .arg(root.join("repo"))
+                .arg("--out")
+                .arg(release.join("provenance.txt"));
+            ok(cmd);
+            let mut cmd = command(root, "sh");
+            cmd.arg(format!("{SCRIPTS}/sign-release.sh"))
+                .arg("--release-dir")
+                .arg(&release)
+                .args(["--tag", tag])
+                .arg("--repo")
+                .arg(root.join("repo"))
+                .arg("--key")
+                .arg(&owner)
+                .arg("--signers")
+                .arg(root.join("release-signers"));
+            ok(cmd);
+        }
+    }
+
+    fn write_config(&self) {
+        let root = self.root();
+        let p = &self.ports;
+        let text = format!(
+            "# deploy.sh test config\n\
+             STATE_DIR={root}/state\n\
+             RUNTIME={root}/runtime.sh\n\
+             FETCH={root}/fetch.sh\n\
+             RELEASE_REPO={root}/repo\n\
+             SIGNERS={root}/release-signers\n\
+             BLUE_WEB=http://127.0.0.1:{}\n\
+             BLUE_SSH=127.0.0.1:{}\n\
+             GREEN_WEB=http://127.0.0.1:{}\n\
+             GREEN_SSH=127.0.0.1:{}\n\
+             READY_TIMEOUT=20\n\
+             WATCH_INTERVAL=1\n\
+             WATCH_FAILURES=2\n\
+             STOP_TIMEOUT=60\n\
+             RUNTIME_TIMEOUT=120\n\
+             SMOKE_REPO={REPO}\n\
+             SMOKE_TIMEOUT=10\n\
+             SMOKE_SSH_KEY={root}/canary_key\n\
+             SMOKE_HTTP_USER=canary\n\
+             SMOKE_HTTP_PASSWORD={PASSWORD}\n\
+             AUDIT_CMD={root}/audit.sh\n\
+             RUNTIME_ROOT={root}/rt\n\
+             RUNTIME_CONFIG={root}/gitquarry.toml\n\
+             RUNTIME_BLUE_WEB_PORT={}\n\
+             RUNTIME_BLUE_SSH_PORT={}\n\
+             RUNTIME_GREEN_WEB_PORT={}\n\
+             RUNTIME_GREEN_SSH_PORT={}\n",
+            p.blue_web,
+            p.blue_ssh,
+            p.green_web,
+            p.green_ssh,
+            p.blue_web,
+            p.blue_ssh,
+            p.green_web,
+            p.green_ssh,
+            root = root.display(),
+        );
+        std::fs::write(root.join("deploy.conf"), text).unwrap();
+    }
+
+    /// The proxy stand-in: every new connection to a front port goes to
+    /// whatever port `rt/front/{web,ssh}` names at that moment, so a flip
+    /// never closes a listener.
+    fn start_switch(&mut self) {
+        let root = self.root().to_path_buf();
+        for (name, port) in [("web", self.ports.front_web), ("ssh", self.ports.front_ssh)] {
+            let script = root.join(format!("front-{name}.sh"));
+            write_exec(
+                &script,
+                &format!(
+                    "#!/bin/sh\nexec socat STDIO TCP:127.0.0.1:$(cat {}/rt/front/{name})\n",
+                    root.display()
+                ),
+            );
+            let child = Command::new("socat")
+                .arg(format!("TCP-LISTEN:{port},bind=127.0.0.1,fork,reuseaddr"))
+                .arg(format!("EXEC:{}", script.display()))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            self.switch.push(child);
+        }
+    }
+
+    fn runtime(&self, args: &[&str]) {
+        let root = self.root();
+        let p = &self.ports;
+        let mut cmd = command(root, "sh");
+        cmd.arg(root.join("runtime.sh"))
+            .args(args)
+            .env("RUNTIME_ROOT", root.join("rt"))
+            .env("RUNTIME_CONFIG", root.join("gitquarry.toml"))
+            .env("RUNTIME_BLUE_WEB_PORT", p.blue_web.to_string())
+            .env("RUNTIME_BLUE_SSH_PORT", p.blue_ssh.to_string())
+            .env("RUNTIME_GREEN_WEB_PORT", p.green_web.to_string())
+            .env("RUNTIME_GREEN_SSH_PORT", p.green_ssh.to_string());
+        ok(cmd);
+    }
+
+    /// What the operator does once by hand (docs/deploy-bluegreen.md):
+    /// blue serves v1.0.0 and the state says so.
+    fn bootstrap(&self) {
+        let release = self.root().join("store/v1.0.0");
+        self.runtime(&["install", "v1.0.0", release.to_str().unwrap()]);
+        self.runtime(&["start", "blue", "v1.0.0"]);
+        assert!(self.wait_ready(self.ports.blue_web), "blue never got ready");
+        self.runtime(&["flip", "blue"]);
+        std::fs::write(self.root().join("state/active"), "blue\n").unwrap();
+        std::fs::write(self.root().join("state/blue.tag"), "v1.0.0\n").unwrap();
+        std::fs::remove_file(self.root().join("rt/calls")).unwrap();
+    }
+
+    fn ready(&self, port: u16) -> bool {
+        Command::new("curl")
+            .args(["-sf", "--max-time", "2", "-o", "/dev/null"])
+            .arg(format!("http://127.0.0.1:{port}/_readyz"))
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn wait_ready(&self, port: u16) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
+            if self.ready(port) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        false
+    }
+
+    fn deploy_command(&self, args: &[&str]) -> Command {
+        let mut cmd = command(self.root(), "sh");
+        cmd.arg(format!("{SCRIPTS}/deploy.sh"))
+            .arg("--config")
+            .arg(self.root().join("deploy.conf"))
+            .args(args);
+        cmd
+    }
+
+    fn deploy(&self, args: &[&str]) -> Run {
+        finish(self.deploy_command(args).output().unwrap())
+    }
+
+    fn state(&self, name: &str) -> String {
+        read(&self.root().join("state").join(name)).trim().to_owned()
+    }
+
+    fn calls(&self) -> String {
+        read(&self.root().join("rt/calls"))
+    }
+
+    fn pid(&self, colour: &str) -> Option<i32> {
+        read(&self.root().join(format!("rt/{colour}/pid"))).trim().parse().ok()
+    }
+
+    fn front_web(&self) -> String {
+        read(&self.root().join("rt/front/web")).trim().to_owned()
+    }
+
+    /// The password and the canary key's body never reach the output.
+    fn assert_no_secret(&self, run: &Run) {
+        assert!(!run.text.contains(PASSWORD), "password leaked:\n{}", run.text);
+        for line in read(&self.root().join("canary_key")).lines() {
+            if !line.starts_with("-----") {
+                assert!(!run.text.contains(line), "private key leaked:\n{}", run.text);
+            }
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        for colour in ["blue", "green"] {
+            if let Some(pid) = self.pid(colour) {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+        for child in &mut self.switch {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn finish(out: std::process::Output) -> Run {
+    Run {
+        code: out.status.code(),
+        text: format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    }
+}
+
+/// A `files` bucket (two processes can share it, unlike redb) holding
+/// `alice/canary` with a `main` branch and `canary` as its Developer, as
+/// smoke.sh needs; with `unlisted`, also an unlisted repo, which raises the
+/// bucket's reader floor to 3. `broken.toml` is the same config plus a
+/// tracker that is not running.
+async fn seed(root: &Path, key_pub: &str, unlisted: bool) {
+    let bucket = root.join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let config_path = root.join("gitquarry.toml");
+    let config = format!(
+        "[buckets.main]\ndriver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
+        bucket.to_string_lossy()
+    );
+    std::fs::write(&config_path, &config).unwrap();
+    std::fs::write(
+        root.join("broken.toml"),
+        format!(
+            "{config}\n[tracker]\ninternal_bind = \"127.0.0.1:{}\"\ninternal_token = \"0123456789abcdef0123456789abcdef\"\ntracker_url = \"http://127.0.0.1:{}\"\n",
+            free_port(),
+            free_port()
+        ),
+    )
+    .unwrap();
+    let config = Config::load_from(&config_path).unwrap();
+    let backend = gitquarry_core::storage::build_backend(config.bucket("main").unwrap())
+        .unwrap()
+        .backend;
+    let cipher = Arc::new(
+        bootstrap::get_or_create_cipher(backend.as_ref(), PASSPHRASE)
+            .await
+            .unwrap(),
+    );
+    let ctx = AppContext {
+        bucket: "main".to_string(),
+        config_path,
+        exe_path: env!("CARGO_BIN_EXE_gitquarry").into(),
+        backend,
+        cipher,
+        ..gitquarry_test_support::ctx(root)
+    };
+    gitquarry_test_support::user(&ctx, "alice", true).await;
+    gitquarry_test_support::user(&ctx, "canary", false).await;
+    let locale = gitquarry_i18n::Locale::En;
+    gitquarry_core::auth::domain::user::add_pubkey(&ctx, "canary", key_pub.trim(), locale)
+        .await
+        .unwrap();
+    let owner = gitquarry_core::domain::repo::resolve_owner_ref(&ctx, "alice")
+        .await
+        .unwrap();
+    let repo = gitquarry_core::domain::repo::create(&ctx, REPO, None, owner.clone(), None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+    let work = Work::new().await;
+    work.commit(&[("README", "canary\n")], "seed").await;
+    work.push(&repo, "refs/heads/main").await;
+    gitquarry_core::auth::domain::user::set_repo_perm(&ctx, "canary", REPO, Some(Permission::Developer), locale)
+        .await
+        .unwrap();
+    if unlisted {
+        gitquarry_core::domain::repo::create(&ctx, "alice/hidden", None, owner, None, Visibility::Unlisted)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+/// `git ls-remote` over the switch's ssh and HTTP ports in a loop until
+/// stopped; counts what worked and keeps the first failure.
+struct Traffic {
+    stop: Arc<AtomicBool>,
+    handle: std::thread::JoinHandle<(u32, u32, Vec<String>)>,
+}
+
+impl Traffic {
+    fn start(fixture: &Fixture) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let home = fixture.root().to_path_buf();
+        let ssh_url = format!("ssh://git@127.0.0.1:{}/{REPO}", fixture.ports.front_ssh);
+        let http_url = format!("http://127.0.0.1:{}/{REPO}", fixture.ports.front_web);
+        let askpass = home.join("askpass.sh");
+        write_exec(
+            &askpass,
+            "#!/bin/sh\ncase \"$1\" in\nUsername*) echo canary ;;\n*) printf '%s\\n' \"$TRAFFIC_PASSWORD\" ;;\nesac\n",
+        );
+        let ssh_command = format!(
+            "ssh -F /dev/null -i {} -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes",
+            home.join("canary_key").display()
+        );
+        let handle = std::thread::spawn(move || {
+            let (mut ssh_ok, mut http_ok, mut failures) = (0, 0, Vec::new());
+            while !flag.load(Ordering::Acquire) {
+                for (url, counter) in [(&ssh_url, &mut ssh_ok), (&http_url, &mut http_ok)] {
+                    let mut cmd = command(&home, "timeout");
+                    cmd.args(["20", "git", "ls-remote", "--heads", url])
+                        .env("GIT_SSH_COMMAND", &ssh_command)
+                        .env("GIT_ASKPASS", &askpass)
+                        .env("TRAFFIC_PASSWORD", PASSWORD)
+                        .env("GIT_TERMINAL_PROMPT", "0");
+                    let out = cmd.output().unwrap();
+                    if out.status.success() && String::from_utf8_lossy(&out.stdout).contains("refs/heads/main") {
+                        *counter += 1;
+                    } else {
+                        failures.push(String::from_utf8_lossy(&out.stderr).into_owned());
+                    }
+                }
+            }
+            (ssh_ok, http_ok, failures)
+        });
+        Traffic { stop, handle }
+    }
+
+    fn finish(self) -> (u32, u32, Vec<String>) {
+        self.stop.store(true, Ordering::Release);
+        self.handle.join().unwrap()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_good_release_takes_over_with_no_refused_connection() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new(false).await;
+    f.bootstrap();
+    let blue_pid = f.pid("blue").unwrap();
+    let traffic = Traffic::start(&f);
+    std::thread::sleep(Duration::from_secs(1));
+
+    let run = f.deploy(&["--tag", "v1.1.0", "--watch-minutes", "0"]);
+    std::thread::sleep(Duration::from_secs(1));
+    let (ssh_ok, http_ok, failures) = traffic.finish();
+
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    assert!(
+        run.text.contains("result=ok exit=0 tag=v1.1.0 active=green"),
+        "{}",
+        run.text
+    );
+    assert!(run.text.contains("PASS push-canary"), "{}", run.text);
+    assert!(
+        failures.is_empty(),
+        "{} failed git calls, first: {}",
+        failures.len(),
+        failures[0]
+    );
+    assert!(ssh_ok > 2 && http_ok > 2, "ssh {ssh_ok}, http {http_ok}");
+    f.assert_no_secret(&run);
+
+    assert_eq!(f.state("active"), "green");
+    assert_eq!(f.state("green.tag"), "v1.1.0");
+    assert_eq!(f.state("revisions/v1.1.0"), CURRENT_DATA_VERSION.to_string());
+    assert_eq!(f.front_web(), f.ports.green_web.to_string());
+    assert!(f.ready(f.ports.green_web));
+    assert!(!f.ready(f.ports.blue_web), "blue still serves");
+    let gone = !Command::new("kill")
+        .args(["-0", &blue_pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    assert!(gone, "blue's process is still alive");
+    assert!(
+        f.root().join("rt/releases/v1.0.0/gitquarry").exists(),
+        "the previous release was not kept"
+    );
+    let calls = f.calls();
+    let order: Vec<&str> = calls.lines().map(|l| l.split(' ').next().unwrap()).collect();
+    let flip = calls.lines().position(|l| l == "flip green").unwrap();
+    let stop_blue = calls.lines().position(|l| l == "stop blue").unwrap();
+    assert!(flip < stop_blue, "blue stopped before the flip: {order:?}");
+    let audit = read(&f.root().join("audit"));
+    for event in [
+        "start tag=v1.1.0",
+        "verified tag=v1.1.0",
+        "flipped to=green",
+        "finish code=0",
+    ] {
+        assert!(audit.contains(event), "missing {event:?} in:\n{audit}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_that_never_gets_ready_is_stopped_before_the_flip() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new(false).await;
+    f.bootstrap();
+
+    let run = f.deploy(&["--tag", BROKEN]);
+
+    assert_eq!(run.code, Some(1), "{}", run.text);
+    assert!(run.text.contains("green never became ready"), "{}", run.text);
+    assert!(run.text.contains("503 not ready: module:tracker"), "{}", run.text);
+    assert!(run.text.contains("green stopped, blue untouched"), "{}", run.text);
+    assert_eq!(f.state("active"), "blue");
+    assert_eq!(f.front_web(), f.ports.blue_web.to_string());
+    assert!(f.ready(f.ports.blue_web), "blue stopped serving");
+    assert!(f.pid("green").is_none(), "green still runs");
+    let calls = f.calls();
+    assert!(!calls.contains("flip") && !calls.contains("stop blue"), "{calls}");
+}
+
+/// Waits for the flip to green, then kills green, as a crash inside the
+/// watch window.
+fn kill_green_after_the_flip(f: &Fixture, deploy: &mut Child) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while f.state("active") != "green" {
+        assert!(deploy.try_wait().unwrap().is_none(), "deploy ended before the flip");
+        assert!(Instant::now() < deadline, "no flip");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let pid = f.pid("green").unwrap();
+    assert!(
+        Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_inside_the_watch_window_rolls_back() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new(false).await;
+    f.bootstrap();
+
+    let mut deploy = f
+        .deploy_command(&["--tag", "v1.1.0", "--watch-minutes", "2"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    kill_green_after_the_flip(&f, &mut deploy);
+    let run = finish(deploy.wait_with_output().unwrap());
+
+    assert_eq!(run.code, Some(3), "{}", run.text);
+    assert!(
+        run.text.contains("rolled back: green failed inside the watch window"),
+        "{}",
+        run.text
+    );
+    assert!(
+        run.text.contains("result=rolled-back exit=3 tag=v1.1.0 active=blue"),
+        "{}",
+        run.text
+    );
+    f.assert_no_secret(&run);
+    assert_eq!(f.state("active"), "blue");
+    assert_eq!(f.state("blue.tag"), "v1.0.0");
+    assert_eq!(f.front_web(), f.ports.blue_web.to_string());
+    assert!(f.ready(f.ports.blue_web), "blue is not back");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_below_the_reader_floor_stops_for_a_human() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new(true).await;
+    f.bootstrap();
+    // As if blue ran a release from before the floor (0.7.0, revision 2)
+    // on a bucket that already holds an unlisted repo.
+    std::fs::create_dir(f.root().join("state/revisions")).unwrap();
+    std::fs::write(f.root().join("state/revisions/v1.0.0"), "2\n").unwrap();
+
+    let mut deploy = f
+        .deploy_command(&["--tag", "v1.1.0", "--watch-minutes", "2"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    kill_green_after_the_flip(&f, &mut deploy);
+    let run = finish(deploy.wait_with_output().unwrap());
+
+    assert_eq!(run.code, Some(4), "{}", run.text);
+    assert!(run.text.contains("bucket reader floor 3"), "{}", run.text);
+    assert!(
+        run.text
+            .contains("the bucket's reader floor is 3, above v1.0.0's data revision 2"),
+        "{}",
+        run.text
+    );
+    assert!(run.text.contains("result=needs-human exit=4"), "{}", run.text);
+    assert_eq!(f.state("active"), "green");
+    let calls = f.calls();
+    let after_flip = &calls[calls.find("flip green").unwrap()..];
+    assert!(!after_flip.contains("start blue"), "{calls}");
+    assert!(f.pid("blue").is_none(), "blue was restarted");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_the_world_release_needs_the_flag() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new(false).await;
+    f.bootstrap();
+
+    let run = f.deploy(&["--tag", "v1.3.0"]);
+    assert_eq!(run.code, Some(1), "{}", run.text);
+    assert!(run.text.contains("compat: stop-the-world"), "{}", run.text);
+    assert!(run.text.contains("rerun with --stop-the-world"), "{}", run.text);
+    let calls = f.calls();
+    assert!(!calls.contains("start") && !calls.contains("stop"), "{calls}");
+    assert_eq!(f.state("active"), "blue");
+    assert!(f.ready(f.ports.blue_web));
+
+    let run = f.deploy(&["--tag", "v1.3.0", "--stop-the-world", "--watch-minutes", "0"]);
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    assert_eq!(f.state("active"), "green");
+    assert_eq!(f.state("green.tag"), "v1.3.0");
+    let calls = f.calls();
+    let stop_blue = calls.find("stop blue").unwrap();
+    let start_green = calls.find("start green").unwrap();
+    assert!(stop_blue < start_green, "{calls}");
+    assert!(f.ready(f.ports.green_web));
+}
+
+/// Every file under `dir` with its content, sorted.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                out.push((path, bytes));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dry_run_prints_the_plan_and_touches_nothing() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new(false).await;
+    f.bootstrap();
+    let before = (snapshot(&f.root().join("state")), snapshot(&f.root().join("rt")));
+
+    let run = f.deploy(&["--tag", "v1.1.0", "--dry-run"]);
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    assert!(
+        run.text
+            .contains("plan for v1.1.0 (rolling), now serving blue on v1.0.0"),
+        "{}",
+        run.text
+    );
+    assert!(run.text.contains("start green on v1.1.0"), "{}", run.text);
+    f.assert_no_secret(&run);
+
+    // The same through the restricted key's forced command.
+    let mut cmd = f.deploy_command(&["--from-ssh"]);
+    cmd.env("SSH_ORIGINAL_COMMAND", "--tag v1.1.0 --stop-the-world --dry-run");
+    let run = finish(cmd.output().unwrap());
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    assert!(run.text.contains("(stop-the-world)"), "{}", run.text);
+
+    assert_eq!(
+        (snapshot(&f.root().join("state")), snapshot(&f.root().join("rt"))),
+        before
+    );
+    assert!(!f.root().join("fetched").exists(), "the dry run fetched");
+    assert!(!f.root().join("audit").exists(), "the dry run called the audit hook");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_arguments_exit_two_and_touch_nothing() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new(false).await;
+    std::fs::write(f.root().join("state/active"), "blue\n").unwrap();
+    std::fs::write(f.root().join("state/blue.tag"), "v1.0.0\n").unwrap();
+    let before = snapshot(f.root());
+
+    for args in [
+        &[][..],
+        &["--tag"],
+        &["--tag", "v1.0"],
+        &["--tag", "1.0.0"],
+        &["--tag", "v1.0.0;rm"],
+        &["--tag", "v1.0.0\nv1.0.0"],
+        &["--tag", "v1.0.0", "--tag", "v1.1.0"],
+        &["--tag", "v1.1.0", "--bogus"],
+        &["--tag", "v1.1.0", "--watch-minutes", "x"],
+        &["--tag", "v1.1.0", "--watch-minutes", "99999"],
+        &["--from-ssh", "--tag", "v1.1.0"],
+    ] {
+        let run = f.deploy(args);
+        assert_eq!(run.code, Some(2), "{args:?}: {}", run.text);
+    }
+    for original in [
+        "--tag v1.1.0; touch /tmp/x",
+        "--tag v1.1.0 --config /etc/passwd",
+        "--tag v1.1.0 --from-ssh",
+        "--tag $(id)",
+        "--tag v1.1.0\n--dry-run",
+        "",
+    ] {
+        let mut cmd = f.deploy_command(&["--from-ssh"]);
+        cmd.env("SSH_ORIGINAL_COMMAND", original);
+        let run = finish(cmd.output().unwrap());
+        assert_eq!(run.code, Some(2), "{original:?}: {}", run.text);
+    }
+    let mut cmd = command(f.root(), "sh");
+    cmd.arg(format!("{SCRIPTS}/deploy.sh"))
+        .args(["--config", "/nonexistent/deploy.conf", "--tag", "v1.1.0"]);
+    assert_eq!(finish(cmd.output().unwrap()).code, Some(2));
+
+    assert_eq!(snapshot(f.root()), before);
+}
