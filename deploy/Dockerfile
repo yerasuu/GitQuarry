@@ -16,7 +16,17 @@ COPY tag-changelog ./tag-changelog
 # `crates/gitquarry-server` — `gitquarry-core` went lib-only when the webui
 # crate split out (docs/webui-crate-split-concept.md), so the bin crate is
 # the one place depending on both `gitquarry-core` and `gitquarry-webui`.
-RUN cargo install --path crates/gitquarry-server --locked --root /usr/local
+#
+# The optional modules ship in the same image: a release is one image holding
+# the core and the module binaries built from the same tree, so a colour never
+# mixes versions (the wire version is compared for equality). A module only
+# runs if its `[tracker]`/`[artifacts]`/`[federation]` section is configured
+# and a process for it is started. A shared --target-dir reuses the
+# dependency builds between the four installs.
+RUN cargo install --path crates/gitquarry-server --locked --root /usr/local --target-dir /usr/src/target && \
+    cargo install --path crates/gitquarry-tracker --locked --root /usr/local --target-dir /usr/src/target && \
+    cargo install --path crates/gitquarry-artifacts --locked --root /usr/local --target-dir /usr/src/target && \
+    cargo install --path crates/gitquarry-federation --locked --root /usr/local --target-dir /usr/src/target
 
 FROM debian:trixie-slim
 
@@ -38,6 +48,9 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /usr/local/bin/gitquarry /usr/local/bin/gitquarry
+COPY --from=builder /usr/local/bin/gitquarry-tracker /usr/local/bin/gitquarry-tracker
+COPY --from=builder /usr/local/bin/gitquarry-artifacts /usr/local/bin/gitquarry-artifacts
+COPY --from=builder /usr/local/bin/gitquarry-federation /usr/local/bin/gitquarry-federation
 
 WORKDIR /app
 
