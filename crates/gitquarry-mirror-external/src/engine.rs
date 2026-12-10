@@ -488,6 +488,11 @@ pub async fn sync_mirror_once(
 
     let local_mirror = ctx.open_mirror(resolved).await?;
     let bare_repo = &local_mirror.path;
+    check_object_formats(
+        gitquarry_core::git::object_format(bare_repo).await?,
+        &remote_refs,
+        mirror.provider,
+    )?;
     let local_refs = crate::git_remote::list_refs_with_sha(bare_repo).await?;
     // A pulled ref lands in S3 without ever passing through
     // `git receive-pack`, so the repo's own push policy (protected refs,
@@ -659,4 +664,45 @@ pub async fn sync_mirror_once(
         }
     }
     Ok(report)
+}
+
+/// Refuses a mirror whose two sides can't exchange objects at all, before
+/// any fetch or push. git refuses those itself ("the receiving end does not
+/// support this repository's hash algorithm", "mismatched algorithms"), but
+/// only after a round trip per ref and with a message that names neither
+/// side; caught here, every sweep costs the one `ls-remote` a healthy
+/// mirror costs too, and `last_error` says what to fix.
+///
+/// The target's format is read off the ids it advertises. One with no refs
+/// shows none, and is taken for SHA-1: no forge in
+/// [`access::ExternalMirrorProvider`] creates SHA-256 repositories by
+/// default, and a target created as SHA-256 proves it after a first push by
+/// hand.
+fn check_object_formats(
+    local: gitquarry_core::git::ObjectFormat,
+    remote_refs: &std::collections::HashMap<String, String>,
+    provider: access::ExternalMirrorProvider,
+) -> Result<()> {
+    use gitquarry_core::git::ObjectFormat;
+    let remote = remote_refs.values().find_map(|oid| ObjectFormat::of_oid(oid));
+    let provider = match provider {
+        access::ExternalMirrorProvider::GitHub => "GitHub",
+        access::ExternalMirrorProvider::GitLab => "GitLab",
+        access::ExternalMirrorProvider::Codeberg => "Codeberg",
+        access::ExternalMirrorProvider::Other => "the target forge",
+    };
+    match (local, remote) {
+        (ObjectFormat::Sha256, None | Some(ObjectFormat::Sha1)) => bail!(
+            "this repo uses sha256 object format and {provider} only accepts sha1: \
+             nothing is pushed or pulled until the target is a sha256 repository \
+             or this repo is rebuilt as sha1 (see the README)"
+        ),
+        (ObjectFormat::Sha1, Some(ObjectFormat::Sha256)) => bail!(
+            "this repo uses sha1 object format and the target repository on {provider} is sha256: \
+             nothing is pushed or pulled until both use the same format"
+        ),
+        (ObjectFormat::Sha1, None | Some(ObjectFormat::Sha1)) | (ObjectFormat::Sha256, Some(ObjectFormat::Sha256)) => {
+            Ok(())
+        }
+    }
 }
