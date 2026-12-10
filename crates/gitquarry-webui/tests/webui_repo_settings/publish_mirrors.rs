@@ -567,3 +567,61 @@ async fn a_maintainer_cannot_bump_the_epoch() {
     let (stored, _) = publish::get(&gq.ctx, &uid, &mirror.id).await.unwrap().unwrap();
     assert_eq!(stored.filter_epoch, 0);
 }
+
+/// #289: the stored token never follows the URL to another host; the form
+/// says so next to the token field, and the save is refused until a new one
+/// is typed.
+#[tokio::test]
+async fn a_move_to_another_host_with_a_blank_token_is_refused() {
+    let gq = Instance::new().await;
+    let mirror = seed_on_a_host_since_disallowed(&gq).await;
+    set_extra_hosts(&gq.ctx, &["example.invalid"]).await;
+    let uid = gq.resolved().await.uid;
+    let alice = gq.login("alice").await;
+    let form = gq
+        .get(&settings_url("settings_publish"), Some(&gq.login("root").await))
+        .await;
+    assert!(
+        form.body
+            .contains("host, scheme or port requires typing the token again"),
+        "{}",
+        form.body
+    );
+
+    for (token, refused) in [("", true), ("s3cr3t-new-token", false)] {
+        let (_, etag) = publish::get(&gq.ctx, &uid, &mirror.id).await.unwrap().unwrap();
+        let page = gq
+            .save(
+                &alice,
+                &[
+                    ("conf_action", "edit_publish_mirror"),
+                    ("publish_mirror_id", &mirror.id),
+                    ("publish_mirror_etag", &etag),
+                    ("label", "public"),
+                    ("remote_url", "https://github.com/acme/public.git"),
+                    ("token", token),
+                    ("publish_run_mode", "snapshot"),
+                    ("publish_publisher_name", "Acme"),
+                    ("publish_publisher_email", "publish@acme.example"),
+                    ("publish_branches", "main"),
+                ],
+            )
+            .await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert!(!page.body.contains(TOKEN), "{}", page.body);
+        assert_eq!(
+            page.body.contains("the host changed: type the token again"),
+            refused,
+            "{}",
+            page.body
+        );
+        let (stored, _) = publish::get(&gq.ctx, &uid, &mirror.id).await.unwrap().unwrap();
+        if refused {
+            assert_eq!(stored.remote_url, "https://example.invalid/acme/public.git");
+            assert_eq!(stored.token.expose(), TOKEN);
+        } else {
+            assert_eq!(stored.remote_url, "https://github.com/acme/public.git");
+            assert_eq!(stored.token.expose(), "s3cr3t-new-token");
+        }
+    }
+}

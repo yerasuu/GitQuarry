@@ -386,3 +386,128 @@ async fn linked_prs_show_only_for_a_mirror_with_mr_sync_on() {
     let html = mirrors_page(&gq).await;
     assert!(!html.contains("linked merge requests"), "{html}");
 }
+
+async fn edit_url(gq: &Instance, root: &Session, id: &str, remote_url: &str, token: &str) -> Page {
+    let uid = gq.resolved().await.uid;
+    let (_, etag) = gitquarry_mirror_external::domain::get(&gq.ctx, &uid, id)
+        .await
+        .unwrap()
+        .unwrap();
+    gq.save(
+        root,
+        &[
+            ("conf_action", "edit_mirror"),
+            ("mirror_id", id),
+            ("mirror_etag", &etag),
+            ("remote_url", remote_url),
+            ("token", token),
+            ("label", "backup"),
+            ("mirror_enabled", "1"),
+        ],
+    )
+    .await
+}
+
+/// #289: moving the URL to another host, scheme or port with the token
+/// left blank would send the stored credential there; the save is refused
+/// with a flash and nothing changes.
+#[tokio::test]
+async fn a_move_to_another_endpoint_with_a_blank_token_is_refused() {
+    let gq = Instance::new().await;
+    let mirror = seed(
+        &gq,
+        ExternalMirror {
+            token: SENTINEL.to_string(),
+            ..sample_mirror()
+        },
+    )
+    .await;
+    let root = gq.login("root").await;
+    for moved in [
+        "https://gitlab.com/acme/demo.git",
+        "http://github.com/acme/demo.git",
+        "https://github.com:8443/acme/demo.git",
+    ] {
+        let saved = edit_url(&gq, &root, &mirror.id, moved, "").await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+        assert!(saved.body.contains("flash-err"), "{moved}: {}", saved.body);
+        assert!(
+            saved.body.contains("the host changed: type the token again"),
+            "{moved}: {}",
+            saved.body
+        );
+        assert!(!saved.body.contains(SENTINEL), "{}", saved.body);
+    }
+    let uid = gq.resolved().await.uid;
+    let (stored, _) = gitquarry_mirror_external::domain::get(&gq.ctx, &uid, &mirror.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.remote_url, "https://github.com/acme/demo.git");
+    assert_eq!(stored.token, SENTINEL);
+}
+
+#[tokio::test]
+async fn a_move_to_another_host_with_a_new_token_is_saved() {
+    let gq = Instance::new().await;
+    let mirror = seed(
+        &gq,
+        ExternalMirror {
+            token: SENTINEL.to_string(),
+            ..sample_mirror()
+        },
+    )
+    .await;
+    let root = gq.login("root").await;
+    let saved = edit_url(&gq, &root, &mirror.id, "https://gitlab.com/acme/demo.git", ROTATED).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert!(saved.body.contains("token saved."), "{}", saved.body);
+    assert!(!saved.body.contains(SENTINEL), "{}", saved.body);
+    assert!(!saved.body.contains(ROTATED), "{}", saved.body);
+    let uid = gq.resolved().await.uid;
+    let (stored, _) = gitquarry_mirror_external::domain::get(&gq.ctx, &uid, &mirror.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.remote_url, "https://gitlab.com/acme/demo.git");
+    assert_eq!(stored.token, ROTATED);
+}
+
+#[tokio::test]
+async fn a_path_only_change_with_a_blank_token_keeps_it() {
+    let gq = Instance::new().await;
+    let mirror = seed(
+        &gq,
+        ExternalMirror {
+            token: SENTINEL.to_string(),
+            ..sample_mirror()
+        },
+    )
+    .await;
+    let root = gq.login("root").await;
+    let saved = edit_url(&gq, &root, &mirror.id, "https://github.com/acme/renamed.git", "").await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert!(!saved.body.contains("flash-err"), "{}", saved.body);
+    assert!(!saved.body.contains(SENTINEL), "{}", saved.body);
+    let uid = gq.resolved().await.uid;
+    let (stored, _) = gitquarry_mirror_external::domain::get(&gq.ctx, &uid, &mirror.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.remote_url, "https://github.com/acme/renamed.git");
+    assert_eq!(stored.token, SENTINEL);
+}
+
+#[tokio::test]
+async fn the_edit_form_says_a_new_host_needs_the_token_again() {
+    let gq = Instance::new().await;
+    let html = mirrors_page(&gq).await;
+    assert!(!html.contains("requires typing the token again"), "{html}");
+    seed(&gq, sample_mirror()).await;
+    let html = mirrors_page(&gq).await;
+    assert!(
+        html.contains("changing the URL&#x27;s host, scheme or port requires typing the token again")
+            || html.contains("changing the URL's host, scheme or port requires typing the token again"),
+        "{html}"
+    );
+}

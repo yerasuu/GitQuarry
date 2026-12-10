@@ -144,6 +144,11 @@ pub(super) async fn save_mirror(
             mirror.branch_patterns = gitquarry_core::domain::repo::parse_csv_field(&form.branch_patterns);
             let cas = match domain::update(ctx, &resolved.uid, &mirror, &form.mirror_etag).await {
                 Ok(cas) => cas,
+                Err(e) if e.downcast_ref::<domain::HostChangedTokenRequired>().is_some() => {
+                    return Ok(FlashOutcome::Invalid(
+                        gitquarry_i18n::shared::settings::mirror_host_changed_token_required(locale),
+                    ));
+                }
                 Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
             };
             Ok(match cas {
@@ -317,6 +322,9 @@ fn render_mirror_form(
                 (t::mirror_field_label_token(locale)) " "
                 input type="password" name="token" size="24"
                     placeholder=(if mirror_id.is_empty() { t::mirror_token_placeholder_new(locale) } else { t::mirror_token_placeholder_unchanged(locale) });
+                @if !mirror_id.is_empty() {
+                    " " span class="hint" { (gitquarry_i18n::shared::settings::mirror_token_host_change_hint(locale)) }
+                }
             }
             select name="provider" {
                 option value="github" selected[provider == ExternalMirrorProvider::GitHub] { "GitHub" }

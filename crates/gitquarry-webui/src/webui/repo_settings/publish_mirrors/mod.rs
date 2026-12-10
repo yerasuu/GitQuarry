@@ -15,6 +15,7 @@ use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::publish_mirrors as t;
+use gitquarry_mirror_external::domain::HostChangedTokenRequired;
 use gitquarry_mirror_external::publish::epoch::EpochBumpRequired;
 use gitquarry_mirror_external::publish::log::{PublishLog, RunOutcome};
 use gitquarry_mirror_external::publish::preview::Preview;
@@ -116,6 +117,12 @@ pub(super) async fn save_publish_mirror(
                 Err(e) if e.downcast_ref::<EpochBumpRequired>().is_some() => {
                     Ok((FlashOutcome::Invalid(t::epoch_bump_required(locale)), None))
                 }
+                Err(e) if e.downcast_ref::<HostChangedTokenRequired>().is_some() => Ok((
+                    FlashOutcome::Invalid(gitquarry_i18n::shared::settings::mirror_host_changed_token_required(
+                        locale,
+                    )),
+                    None,
+                )),
                 Err(e) => Ok((FlashOutcome::Invalid(e.to_string()), None)),
             }
         }

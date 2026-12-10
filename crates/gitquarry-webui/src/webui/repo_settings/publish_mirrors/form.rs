@@ -216,6 +216,9 @@ pub(super) fn render_form(
                 (t::field_token(locale)) " "
                 input type="password" name="token" size="24" autocomplete="off"
                     placeholder=(if existing.is_some() && !mirror.token.is_empty() { t::token_placeholder_keep(locale) } else { t::token_placeholder_new(locale) });
+                @if existing.is_some() && !mirror.token.is_empty() {
+                    " " span class="hint" { (gitquarry_i18n::shared::settings::mirror_token_host_change_hint(locale)) }
+                }
             }
             label {
                 input type="checkbox" name="mirror_enabled" value="1" checked[v.enabled];
