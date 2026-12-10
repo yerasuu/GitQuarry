@@ -135,3 +135,29 @@ fn load_from_accepts_a_valid_config() {
     assert_eq!(config.listen, "127.0.0.1:9092");
     assert_eq!(config.core_internal_url, "http://127.0.0.1:9090/_internal");
 }
+
+#[test]
+fn shutdown_grace_secs_defaults_to_120_and_must_be_in_range() {
+    let with = |extra: &str| load(&format!("{VALID}\n{extra}"));
+    assert_eq!(with("").unwrap().shutdown_grace.duration().as_secs(), 120);
+    assert_eq!(
+        with("shutdown_grace_secs = 1")
+            .unwrap()
+            .shutdown_grace
+            .duration()
+            .as_secs(),
+        1
+    );
+    assert_eq!(
+        with("shutdown_grace_secs = 3600")
+            .unwrap()
+            .shutdown_grace
+            .duration()
+            .as_secs(),
+        3600
+    );
+    for bad in ["0", "3601", "-5"] {
+        let err = with(&format!("shutdown_grace_secs = {bad}")).unwrap_err();
+        assert!(format!("{err:#}").contains("shutdown_grace_secs"), "{bad}: {err:#}");
+    }
+}

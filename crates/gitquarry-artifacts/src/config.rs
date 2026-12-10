@@ -13,6 +13,7 @@
 //! `/_internal/*` for permission lookups).
 
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::shutdown::Grace;
 use s3db::BackendConfig;
 use serde::Deserialize;
 use std::net::SocketAddr;
@@ -112,6 +113,11 @@ pub struct Config {
     pub core_timeout_secs: u64,
     #[serde(default = "default_core_connect_timeout_secs")]
     pub core_connect_timeout_secs: u64,
+    /// How long a SIGTERM or SIGINT lets in-flight requests and transfers
+    /// finish before the process exits (`shutdown_grace_secs`, 1 to 3600,
+    /// default 120).
+    #[serde(rename = "shutdown_grace_secs", default)]
+    pub shutdown_grace: Grace,
 }
 
 /// The upload, response and transfer limits of a [`Config`], as

@@ -32,6 +32,7 @@ tracing = { workspace = true }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
+gitquarry-test-support = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 
 [lints.rust]

@@ -58,6 +58,7 @@ use anyhow::{Context, Result};
 use axum::Router;
 use axum::routing::get;
 use error::ApiError;
+use gitquarry_wire::shutdown::{Grace, ModuleShutdown};
 use std::sync::Arc;
 
 async fn handler_health() -> &'static str {
@@ -100,16 +101,19 @@ pub fn router(state: Arc<ArtifactsState>) -> Router {
         }))
 }
 
-/// Serves [`router`] on `bind` until the listener fails.
+/// Serves [`router`] on `bind` until `shutdown` starts draining, then lets
+/// open connections finish for up to `grace` ([`ModuleShutdown::serve`]). A
+/// download body still streaming holds its connection, so it gets the grace
+/// too, whatever `download_idle_timeout_secs` says.
 ///
 /// # Errors
 ///
 /// When `bind` can't be bound, or the server stops with an I/O error.
-pub async fn run_server(bind: &str, state: Arc<ArtifactsState>) -> Result<()> {
+pub async fn run_server(bind: &str, state: Arc<ArtifactsState>, shutdown: &ModuleShutdown, grace: Grace) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding gitquarry-artifacts's own listener to {bind}"))?;
-    axum::serve(listener, router(state))
+    shutdown
+        .serve(listener, router(state), grace, "gitquarry-artifacts")
         .await
-        .context("gitquarry-artifacts's web server failed")
 }
