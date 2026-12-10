@@ -11,6 +11,10 @@
 ## fixed test credentials in docker-compose.minio.yml -- fine for a local
 ## bucket nobody else can reach, never use these for anything real.
 
+## Seconds a SIGTERM drain waits for running clones and pushes (1 to 3600,
+## default 120). Top-level, so it must stay above the first [section].
+# shutdown_grace_secs = 120
+
 [buckets.gitquarry-test]
 driver = "s3"
 bucket = "gitquarry-test"

@@ -228,6 +228,11 @@ struct RawConfig {
     /// the proxy's single address and shares one bucket.
     #[serde(default)]
     trust_forwarded_for: bool,
+    /// Seconds a SIGTERM drain waits for running clones, pushes and their
+    /// bookkeeping before cutting them; `--shutdown-grace` overrides it.
+    /// Absent means [`crate::shutdown::Grace::DEFAULT`].
+    #[serde(default)]
+    shutdown_grace_secs: Option<u64>,
 }
 
 /// Mirror of `RawConfig` for writing instead of reading — kept separate so
@@ -250,6 +255,7 @@ pub struct Config {
     default_bucket: Option<String>,
     allow_push_create: bool,
     trust_forwarded_for: bool,
+    shutdown_grace: Option<crate::shutdown::Grace>,
     /// Where it was loaded from. Goes into error messages so you can fix it
     /// without guessing which candidate won.
     path: PathBuf,
@@ -317,6 +323,11 @@ impl Config {
             );
         }
         raw.api.check(path)?;
+        let shutdown_grace = raw
+            .shutdown_grace_secs
+            .map(crate::shutdown::Grace::try_from)
+            .transpose()
+            .with_context(|| format!("shutdown_grace_secs in {}", path.display()))?;
         Ok(Config {
             buckets: raw.buckets,
             federation: raw.federation,
@@ -326,6 +337,7 @@ impl Config {
             default_bucket: raw.default_bucket,
             allow_push_create: raw.allow_push_create,
             trust_forwarded_for: raw.trust_forwarded_for,
+            shutdown_grace,
             path: path.to_path_buf(),
         })
     }
@@ -361,6 +373,11 @@ impl Config {
     /// See `RawConfig::trust_forwarded_for`'s doc comment.
     pub fn trust_forwarded_for(&self) -> bool {
         self.trust_forwarded_for
+    }
+
+    /// See `RawConfig::shutdown_grace_secs`'s doc comment.
+    pub fn shutdown_grace(&self) -> Option<crate::shutdown::Grace> {
+        self.shutdown_grace
     }
 
     /// Config path that would be used per the usual resolution order. Useful

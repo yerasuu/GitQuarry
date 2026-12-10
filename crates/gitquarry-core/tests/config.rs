@@ -324,6 +324,25 @@ fn rejects_api_limits_outside_their_range_or_unknown_keys() {
 }
 
 #[test]
+fn the_shutdown_grace_is_unset_by_default_and_read_in_seconds() {
+    assert_eq!(load(ONE_BUCKET).unwrap().shutdown_grace(), None);
+    let config = load(&format!("shutdown_grace_secs = 30\n{ONE_BUCKET}")).unwrap();
+    assert_eq!(
+        config.shutdown_grace().map(|g| g.duration()),
+        Some(std::time::Duration::from_secs(30))
+    );
+}
+
+#[test]
+fn rejects_a_shutdown_grace_outside_one_second_to_an_hour() {
+    for secs in [0, 3601] {
+        let err = load(&format!("shutdown_grace_secs = {secs}\n{ONE_BUCKET}")).unwrap_err();
+        assert!(format!("{err:#}").contains("out of range"), "{err:#}");
+    }
+    assert!(load(&format!("shutdown_grace_secs = 3600\n{ONE_BUCKET}")).is_ok());
+}
+
+#[test]
 fn the_readme_example_loads_with_allow_push_create_at_top_level() {
     let readme = include_str!("../../../README.md");
     let example = readme

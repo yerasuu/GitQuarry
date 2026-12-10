@@ -100,8 +100,10 @@ have not reached S3 yet. Never `docker compose down -v` a real deployment.
 Lose only the mirrors volume and the cost is re-downloading mirrors.
 
 `stop_grace_period` is 150 s: Docker kills after 10 s by default, which cuts
-clones and pushes in flight. The server does not drain on SIGTERM yet (#299);
-150 s is the 120 s drain grace planned there plus margin.
+clones and pushes in flight. On SIGTERM the server drains for up to
+`shutdown_grace_secs` (120 s by default, see [Running](#running)); 150 s is
+that plus margin. Raise both together: the stop timeout must stay above the
+grace, or Docker kills the drain halfway.
 
 The image `HEALTHCHECK` polls `/_healthz` (liveness only; it also fails while
 the setup wizard is running). It moves to `gitquarry healthcheck` with #303.
@@ -147,6 +149,7 @@ user-global path.
 
 ```toml
 allow_push_create = true   # off by default: pushing an unknown repo fails
+shutdown_grace_secs = 120  # SIGTERM drain, 1 to 3600 seconds (--shutdown-grace overrides)
 
 [buckets.myrepo]
 driver = "s3"              # s3 | r2 | local
@@ -306,7 +309,7 @@ its identity.
 ```
 gitquarry [--bucket NAME] [--web-bind 0.0.0.0:8080] [--ssh-bind 0.0.0.0:2222]
           [--mirrors-dir PATH] [--mirrors-max-age 3d] [--mirrors-max-size 5G]
-          [--mirrors-large-repo-threshold 1G]
+          [--mirrors-large-repo-threshold 1G] [--shutdown-grace 120]
 ```
 
 `--bucket` is optional when the config declares exactly one, or names a
@@ -314,6 +317,20 @@ gitquarry [--bucket NAME] [--web-bind 0.0.0.0:8080] [--ssh-bind 0.0.0.0:2222]
 evicted by age and total size, and rebuilt from the bucket on the next
 request. Mirrors at least `--mirrors-large-repo-threshold` in size are never
 evicted for age, only for the total size cap.
+
+On SIGTERM or SIGINT the server drains instead of dropping everything:
+
+1. Both ports stop accepting at once; a new connection is refused.
+2. Clones, fetches and pushes already running, and the work a push leaves
+   behind (its audit entry, language and search index), get up to
+   `--shutdown-grace` seconds to finish (`shutdown_grace_secs` in
+   `gitquarry.toml`; default 120, 1 to 3600). The periodic sweeps start no
+   new pass. Progress is logged every 10 s.
+3. Whatever is still running then is cut: ssh clients read `server
+   restarting, retry the operation`, HTTP connections are closed. The log
+   says how many of each were cut.
+
+A second signal during the drain exits at once, with status 1.
 
 | Command | What it does |
 | --- | --- |

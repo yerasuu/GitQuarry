@@ -8,9 +8,9 @@ services:
     restart: unless-stopped
     # Docker sends SIGKILL 10 s after SIGTERM by default
     # (https://docs.docker.com/reference/cli/docker/compose/stop/), which cuts
-    # live clones and pushes. 150 s = the planned 120 s drain grace (#299)
-    # plus margin for the final spool flush. Today the server still exits on
-    # SIGTERM without draining; the value only starts to matter with #299.
+    # live clones and pushes. 150 s = the 120 s default drain grace
+    # (`shutdown_grace_secs`) plus margin for the forced disconnects; raise
+    # both together.
     stop_grace_period: 150s
     ports:
       - "8080:8080"

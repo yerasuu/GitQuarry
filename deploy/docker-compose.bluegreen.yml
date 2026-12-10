@@ -16,7 +16,8 @@
 x-gitquarry: &gitquarry
   image: ${GITQUARRY_IMAGE:-gitquarry:latest}
   restart: unless-stopped
-  # See docker-compose.yml: drain grace (120 s, #299) plus margin.
+  # See docker-compose.yml: drain grace (`shutdown_grace_secs`, 120 s by
+  # default) plus margin.
   stop_grace_period: 150s
   environment:
     - GITQUARRY_CONFIG=/app/gitquarry.toml

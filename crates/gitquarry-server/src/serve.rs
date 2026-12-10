@@ -36,7 +36,7 @@ const USAGE: &str = "\
 usage:
   gitquarry [--bucket NAME] [--web-bind 0.0.0.0:8080] [--ssh-bind 0.0.0.0:2222]
               [--mirrors-dir PATH] [--mirrors-max-age 3d] [--mirrors-max-size 5G]
-              [--mirrors-large-repo-threshold 1G]
+              [--mirrors-large-repo-threshold 1G] [--shutdown-grace 120]
 
 Starts, in the same process, the ssh:// server (push/clone/fetch with
 pubkey auth and per-repo permissions), git smart-HTTP over the same web
@@ -52,6 +52,12 @@ least-used ones until back under the limit. They get recreated from S3
 on the next query. A mirror at or above `--mirrors-large-repo-threshold`
 (default 1G) is exempt from the age check -- it still counts toward
 `--mirrors-max-size`, so it's reclaimed once that's actually needed.
+
+On SIGTERM or SIGINT both ports stop accepting at once, clones, pushes
+and their bookkeeping already running get `--shutdown-grace` seconds
+(default 120, 1 to 3600; `shutdown_grace_secs` in gitquarry.toml) to
+finish, and whatever is left is then cut, ssh clients with a \"server
+restarting, retry the operation\" message. A second signal exits at once.
 
 'gitquarry fsck [--bucket NAME] [--apply]' looks for objects that gitquarry
 doesn't write inside a repo's prefix -- see that command with --help.
@@ -81,6 +87,7 @@ struct Args {
     mirrors_max_age: Option<String>,
     mirrors_max_size: Option<String>,
     mirrors_large_repo_threshold: Option<String>,
+    shutdown_grace: Option<Grace>,
     bucket: Option<String>,
 }
 
@@ -98,6 +105,9 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
             "--mirrors-max-size" => args.mirrors_max_size = Some(value("--mirrors-max-size")?),
             "--mirrors-large-repo-threshold" => {
                 args.mirrors_large_repo_threshold = Some(value("--mirrors-large-repo-threshold")?)
+            }
+            "--shutdown-grace" => {
+                args.shutdown_grace = Some(value("--shutdown-grace")?.parse().context("invalid --shutdown-grace")?)
             }
             "--bucket" => args.bucket = Some(value("--bucket")?),
             "--help" | "-h" => {
@@ -142,8 +152,10 @@ pub async fn run(rest: &[String]) -> Result<()> {
         allow_push_create,
         trust_forwarded_for,
         api_cfg,
+        config_grace,
     ) = if config_path.is_file() {
         let conf = config::Config::load_from(&config_path)?;
+        let config_grace = conf.shutdown_grace();
         let federation_cfg = conf.federation().cloned();
         let tracker_cfg = conf.tracker().cloned();
         let artifacts_cfg = conf.artifacts().cloned();
@@ -209,6 +221,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 allow_push_create,
                 trust_forwarded_for,
                 api_cfg,
+                config_grace,
             )
         } else {
             (
@@ -223,13 +236,15 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 allow_push_create,
                 trust_forwarded_for,
                 api_cfg,
+                config_grace,
             )
         }
     } else {
         // First run, no `gitquarry.toml` at all yet — `[federation]`/`[tracker]`/`[artifacts]` can't
         // exist either, and the setup wizard writes a bucket-only config, so
         // `allow_push_create`/`trust_forwarded_for` are both off too until an
-        // operator opts in by hand, and `[api]` keeps its defaults.
+        // operator opts in by hand, and `[api]` and the shutdown grace keep
+        // their defaults.
         let web_bind = args.web_bind.clone().unwrap_or_else(|| DEFAULT_WEB_BIND.to_string());
         let outcome = setup::run(&config_path, &web_bind, None, gitquarry_auth_crypto::random_token()).await?;
         (
@@ -244,9 +259,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
             false,
             false,
             config::ApiSection::default(),
+            None,
         )
     };
     let cipher = Arc::new(cipher);
+    let shutdown_grace = args.shutdown_grace.or(config_grace).unwrap_or(Grace::DEFAULT);
 
     // First read after the cipher: everything below (the settings object,
     // the transaction sweep, the spool replay, the migrations) may decode or
@@ -597,7 +614,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         ended = &mut web_server => return server_ended("the web UI", ended),
         () = signals.recv() => {}
     }
-    crate::shutdown::drain(&ctx.shutdown, Grace::DEFAULT, &mut signals).await
+    crate::shutdown::drain(&ctx.shutdown, shutdown_grace, &mut signals).await
 }
 
 /// A server that stopped before any shutdown signal: always an error, its
