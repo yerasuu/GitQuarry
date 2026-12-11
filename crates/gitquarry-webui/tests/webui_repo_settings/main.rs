@@ -6,6 +6,7 @@ mod default_branch;
 mod general;
 mod labels;
 mod lfs_limit;
+mod mirror_delete;
 mod mirror_deletions;
 mod mirror_diff;
 mod mirror_force;

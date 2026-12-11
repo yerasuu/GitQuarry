@@ -18,7 +18,7 @@ use gitquarry_mirror_external::access::{
     RefSyncStatus, SyncDirection, SyncPriority,
 };
 use gitquarry_mirror_external::deletion::PendingDeletion;
-use gitquarry_mirror_external::domain;
+use gitquarry_mirror_external::domain::{self, DeleteConfirmation, MirrorRecords, RestorableRecords};
 use gitquarry_mirror_external::force::ForcedOverwrite;
 use maud::{Markup, PreEscaped, html};
 use std::collections::HashMap;
@@ -136,8 +136,9 @@ fn direction_label(d: SyncDirection, locale: gitquarry_i18n::Locale) -> String {
     }
 }
 
-/// Dispatches `add_mirror`/`edit_mirror`/`delete_mirror`/`sync_mirror_now` —
-/// [`super::handler_repo_conf_post`]'s single entry point for this tab.
+/// Dispatches `add_mirror`/`edit_mirror`/`sync_mirror_now` —
+/// [`super::handler_repo_conf_post`]'s entry point for this tab, beside
+/// [`delete_mirror`].
 ///
 /// No response ever carries the mirror's token back: it is the user's own
 /// forge credential, already theirs, so a flash only says it was saved.
@@ -237,31 +238,6 @@ pub(super) async fn save_mirror(
                 Cas::Conflict => FlashOutcome::Conflict,
             })
         }
-        "delete_mirror" => {
-            // Same 404 the edit and sync paths give for an unknown id: a
-            // plain `Ok` here reported "mirror removed." for a mirror that
-            // was never there (a double-submitted delete, a stale page).
-            if domain::get(ctx, &resolved.uid, &form.mirror_id)
-                .await
-                .map_err(AppError::from)?
-                .is_none()
-            {
-                return Err(AppError::not_found(anyhow::anyhow!("no such mirror")));
-            }
-            domain::delete(ctx, &resolved.uid, &form.mirror_id)
-                .await
-                .map_err(AppError::from)?;
-            gitquarry_core::storage::audit::record(
-                ctx.backend().as_ref(),
-                &ctx.cipher,
-                actor,
-                "mirror.delete",
-                name,
-                non_empty(form.mirror_id.clone()),
-            )
-            .await;
-            Ok(FlashOutcome::Ok("mirror removed.".to_string()))
-        }
         _ => {
             // "sync_mirror_now" — the only other action this dispatcher is
             // ever called with, see `handler_repo_conf_post`'s match arm.
@@ -303,6 +279,111 @@ pub(super) async fn save_mirror(
             Ok(FlashOutcome::Ok("sync triggered.".to_string()))
         }
     }
+}
+
+/// A mirror whose deletion was refused because it still has restorable
+/// records, shown in the response to that click so the user can confirm.
+/// Never stored.
+pub(crate) struct ShownMirrorDelete {
+    mirror_id: String,
+    mirror_label: String,
+    records: MirrorRecords,
+}
+
+/// `delete_mirror`. Without `confirm_purge` a mirror whose records can still
+/// restore a ref is refused and comes back as a [`ShownMirrorDelete`]; the
+/// confirmation form that panel renders sends it. Audited with how many
+/// records went with the mirror.
+pub(super) async fn delete_mirror(
+    ctx: &AppContext,
+    resolved: &gitquarry_core::app::ResolvedRepo,
+    name: &str,
+    form: &RepoConfForm,
+    actor: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<(FlashOutcome, Option<ShownMirrorDelete>), AppError> {
+    use gitquarry_i18n::web::repo_settings as t;
+    // Same 404 the edit and sync paths give for an unknown id: a plain `Ok`
+    // here reported "mirror removed." for a mirror that was never there (a
+    // double-submitted delete, a stale page).
+    let Some((mirror, _etag)) = domain::get(ctx, &resolved.uid, &form.mirror_id)
+        .await
+        .map_err(AppError::from)?
+    else {
+        return Err(AppError::not_found(anyhow::anyhow!("no such mirror")));
+    };
+    let confirmation = if form.confirm_purge == "1" {
+        DeleteConfirmation::PurgeRestorable
+    } else {
+        DeleteConfirmation::Unconfirmed
+    };
+    let records = match domain::delete(ctx, &resolved.uid, &mirror.id, confirmation).await {
+        Ok(Some(records)) => records,
+        // Deleted by someone else between the read above and the delete.
+        Ok(None) => return Err(AppError::not_found(anyhow::anyhow!("no such mirror"))),
+        Err(e) => {
+            let Some(RestorableRecords(records)) = e.downcast_ref::<RestorableRecords>() else {
+                return Err(AppError::from(e));
+            };
+            let shown = ShownMirrorDelete {
+                mirror_id: mirror.id,
+                mirror_label: mirror.label,
+                records: *records,
+            };
+            return Ok((
+                FlashOutcome::Invalid(t::delete_mirror_needs_confirmation(locale)),
+                Some(shown),
+            ));
+        }
+    };
+    gitquarry_core::storage::audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        actor,
+        "mirror.delete",
+        name,
+        Some(format!(
+            "{}: purged {} record(s) ({} restorable deletion(s), {} restorable forced overwrite(s), {} pending deletion(s))",
+            mirror.id, records.total, records.restorable_deletions, records.restorable_forces, records.pending
+        )),
+    )
+    .await;
+    Ok((FlashOutcome::Ok(t::mirror_removed(locale, records.total)), None))
+}
+
+/// The confirmation a refused [`delete_mirror`] asks for: what would be lost,
+/// and a form that sends the same deletion again with `confirm_purge`.
+fn render_delete_confirmation(
+    repo_name: &str,
+    shown: &ShownMirrorDelete,
+    csrf: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Markup {
+    use gitquarry_i18n::web::repo_settings as t;
+    let records = &shown.records;
+    html! {
+        div class="flash flash-warn" role="alert" {
+            strong { (t::delete_mirror_purge_heading(locale, &shown.mirror_label)) }
+            p { (t::delete_mirror_purge_warning(locale, records.restorable_deletions, records.restorable_forces, records.pending)) }
+            form method="post" action=(repo_link(repo_name, "settings", "").to_string()) class="inline-form" data-async data-async-target="#mirrors-section" {
+                (PreEscaped(csrf))
+                input type="hidden" name="conf_action" value="delete_mirror";
+                input type="hidden" name="mirror_id" value=(shown.mirror_id);
+                input type="hidden" name="confirm_purge" value="1";
+                button type="submit" class="danger" { (t::delete_mirror_purge_button(locale)) }
+            }
+            " "
+            a href=(repo_link(repo_name, "settings_mirrors", "").to_string()) { (gitquarry_i18n::shared::cancel_button(locale)) }
+        }
+    }
+}
+
+/// What each mirror row lists beside the mirror itself, keyed by mirror id
+/// and fetched once per render.
+pub(crate) struct MirrorRows<'a> {
+    pub mr_links: &'a HashMap<String, Vec<ExternalPrLink>>,
+    pub deletion_records: &'a HashMap<String, Vec<PendingDeletion>>,
+    pub forced_records: &'a HashMap<String, Vec<ForcedOverwrite>>,
 }
 
 pub(super) fn ref_status_pill(ref_name: &str, status: &RefSyncStatus, locale: gitquarry_i18n::Locale) -> Markup {
@@ -520,22 +601,31 @@ fn render_mr_links_table(links: &[ExternalPrLink], locale: gitquarry_i18n::Local
     }
 }
 
-pub fn render_mirrors_section(
+/// `delete_confirm` is the panel of a deletion just refused, rendered inside
+/// `#mirrors-section` so the async swap of that click shows it.
+pub(crate) fn render_mirrors_section(
     repo_name: &str,
     mirrors: &[(ExternalMirror, String)],
-    mr_links: &HashMap<String, Vec<ExternalPrLink>>,
-    deletion_records: &HashMap<String, Vec<PendingDeletion>>,
-    forced_records: &HashMap<String, Vec<ForcedOverwrite>>,
+    rows: MirrorRows<'_>,
+    delete_confirm: Option<&ShownMirrorDelete>,
     csrf: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Markup {
     use gitquarry_i18n::web::repo_settings as t;
+    let MirrorRows {
+        mr_links,
+        deletion_records,
+        forced_records,
+    } = rows;
     let action_url = repo_link(repo_name, "settings", "").to_string();
     // The `id` sits on a wrapper outside the card rather than on the card
     // itself: `settings_section` takes no `id`, and the async swap replaces
     // this whole element (see `data-async-target` below).
     html! {
         div id="mirrors-section" {
+        @if let Some(shown) = delete_confirm {
+            (render_delete_confirmation(repo_name, shown, csrf, locale))
+        }
         (settings_section(&t::mirrors_heading(locale), Some(&t::mirrors_prose(locale)), html! {
         @if mirrors.is_empty() {
             p { em { (t::no_mirrors_hint(locale)) } }

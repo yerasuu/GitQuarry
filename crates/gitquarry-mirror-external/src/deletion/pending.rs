@@ -243,8 +243,8 @@ pub struct RestorePoint {
 
 /// Every [`RestorePoint`] of every mirror of the repo.
 ///
-/// A mirror that was removed takes its restore points with it: its records
-/// stay in the bucket, but nothing restores or purges them any more.
+/// Only mirrors that exist count: deleting one (`domain::delete`) purges its
+/// records, so a record never outlives its mirror to protect objects.
 ///
 /// # Errors
 ///

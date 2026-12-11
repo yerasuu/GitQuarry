@@ -845,6 +845,7 @@ pub(crate) async fn handler_repo(
                 publish_preview: None,
                 mirror_diff: None,
                 mirror_force: None,
+                mirror_delete: None,
                 retry: None,
                 locale,
             },

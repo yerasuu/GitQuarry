@@ -216,6 +216,7 @@ pub(crate) async fn handler_repo_conf_post(
     let mut shown_preview = None;
     let mut shown_diff = None;
     let mut shown_force = None;
+    let mut shown_delete = None;
     let outcome = match form.action.as_str() {
         "delete_repo" if form.confirm_name.trim() != name => FlashOutcome::Invalid(
             gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(locale, &name),
@@ -296,8 +297,13 @@ pub(crate) async fn handler_repo_conf_post(
         }
         "set_labels" => labels::save_labels(&ctx, &resolved, &name, &form, &actor).await?,
         "set_lfs_max_blob_size" => lfs_limit::save_lfs_max_blob_size(&ctx, &resolved, &name, &form, &actor).await?,
-        "add_mirror" | "edit_mirror" | "delete_mirror" | "sync_mirror_now" => {
+        "add_mirror" | "edit_mirror" | "sync_mirror_now" => {
             mirrors::save_mirror(&ctx, &resolved, &name, &form, &actor, locale).await?
+        }
+        "delete_mirror" => {
+            let (outcome, confirm) = mirrors::delete_mirror(&ctx, &resolved, &name, &form, &actor, locale).await?;
+            shown_delete = confirm;
+            outcome
         }
         "approve_deletions" | "discard_deletions" | "restore_deletion" | "preview_deletions" => {
             mirror_deletions::save_deletions(&ctx, &resolved, &name, &form, &actor, locale).await?
@@ -338,8 +344,10 @@ pub(crate) async fn handler_repo_conf_post(
     // `fail!`. Checked before any of `save_conf`/`save_topics`/etc.'s
     // success paths below, so it also covers the two narrow fragments that
     // were already async (`sync_mirror_now`/`delete_mirror`/`set_perm`)
-    // and previously had this same gap.
-    if is_async {
+    // and previously had this same gap. A deletion refused for confirmation
+    // is the exception: its answer is the confirmation panel, swapped in
+    // below like any other mirrors-section response.
+    if is_async && shown_delete.is_none() {
         match &outcome {
             FlashOutcome::Conflict => return Err(AppError::bad_request(anyhow::anyhow!("{}", cas_conflict_msg))),
             FlashOutcome::Invalid(msg) => return Err(AppError::bad_request(anyhow::anyhow!("{msg}"))),
@@ -379,9 +387,12 @@ pub(crate) async fn handler_repo_conf_post(
             mirrors::render_mirrors_section(
                 &name,
                 &mirrors_list,
-                &mr_links_by_mirror,
-                &deletion_records,
-                &forced_records,
+                mirrors::MirrorRows {
+                    mr_links: &mr_links_by_mirror,
+                    deletion_records: &deletion_records,
+                    forced_records: &forced_records,
+                },
+                shown_delete.as_ref(),
                 &csrf_field(&headers),
                 locale,
             )
@@ -432,6 +443,7 @@ pub(crate) async fn handler_repo_conf_post(
                     publish_preview: shown_preview.as_ref(),
                     mirror_diff: shown_diff.as_ref(),
                     mirror_force: shown_force.as_ref(),
+                    mirror_delete: shown_delete.as_ref(),
                     retry: retry_form,
                     locale,
                 },
@@ -483,6 +495,7 @@ pub(crate) async fn handler_repo_conf_post(
             publish_preview: shown_preview.as_ref(),
             mirror_diff: shown_diff.as_ref(),
             mirror_force: shown_force.as_ref(),
+            mirror_delete: shown_delete.as_ref(),
             retry: retry_form,
             locale,
         },
@@ -628,6 +641,10 @@ pub(crate) struct RepoConfForm {
     force_confirm_ref: String,
     #[serde(default)]
     force_confirm_head: String,
+    /// Only read by `delete_mirror`: "1" from the confirmation panel, the
+    /// user's consent to purge records that can still restore a ref.
+    #[serde(default)]
+    confirm_purge: String,
     /// Only read by `edit_mirror` — CAS guard, same role `confirm_name`
     /// plays for delete/move but for concurrency instead of confirmation.
     #[serde(default)]
@@ -801,6 +818,9 @@ pub(crate) struct PageChrome<'a> {
     /// The forced-sync preview a `preview_mirror_force` click just computed,
     /// shown in that one response only, like `mirror_diff`.
     pub(crate) mirror_force: Option<&'a mirror_force::ShownForce>,
+    /// The confirmation a refused `delete_mirror` asks for, shown in that one
+    /// response only, like `mirror_force`.
+    pub(crate) mirror_delete: Option<&'a mirrors::ShownMirrorDelete>,
     /// `Some(&form)` only when the just-submitted action was rejected or
     /// hit a CAS conflict — lets whichever single sub-form actually failed
     /// re-render the user's own typed values instead of the stale stored
@@ -958,6 +978,7 @@ pub(crate) fn render_settings_section(
         publish_preview,
         mirror_diff,
         mirror_force,
+        mirror_delete,
         retry,
         locale,
     } = chrome;
@@ -1038,7 +1059,14 @@ pub(crate) fn render_settings_section(
             @if let Some(shown) = mirror_diff {
                 (mirror_diff::render_panel(repo_name, shown, csrf, locale))
             }
-            (mirrors::render_mirrors_section(repo_name, mirrors, mr_links, deletion_records, forced_records, csrf, locale))
+            (mirrors::render_mirrors_section(
+                repo_name,
+                mirrors,
+                mirrors::MirrorRows { mr_links, deletion_records, forced_records },
+                mirror_delete,
+                csrf,
+                locale,
+            ))
         },
         "settings_publish" => publish_mirrors::render_publish_mirrors_section(
             repo_name,
