@@ -142,6 +142,29 @@ async fn groups_tab_keeps_one_section_per_group_linked_to_its_page() {
     }
 }
 
+/// A subgroup's repo header links the owner to the group page: `/_profile/{username}` takes one segment, so
+/// `/_profile/acme/team` was a dead link.
+#[tokio::test]
+async fn repo_header_links_a_subgroup_owner_to_its_group_page() {
+    let gq = Instance::new().await;
+    let alice = gq.user("alice").await;
+    let acme = gq.group("acme", &alice, None).await;
+    let team = gq.group("team", &alice, Some(&acme)).await;
+    gq.repo("acme/team/api", OwnerRef::Group(team.uid), Visibility::Public)
+        .await;
+    gq.repo("acme/web", OwnerRef::Group(acme.uid), Visibility::Public).await;
+
+    let session = gq.login("alice").await;
+    let sub = gq.get("/acme/team/api", Some(&session)).await;
+    assert!(sub.body.contains(r#"href="/_group/acme/team""#), "{}", sub.body);
+    assert!(!sub.body.contains("/_profile/acme/team"), "{}", sub.body);
+    let group_page = gq.get("/_group/acme/team", Some(&session)).await;
+    assert_eq!(group_page.status, StatusCode::OK);
+
+    let top = gq.get("/acme/web", Some(&session)).await;
+    assert!(top.body.contains(r#"href="/_profile/acme""#), "{}", top.body);
+}
+
 #[tokio::test]
 async fn groups_tab_says_so_when_the_viewer_has_no_group() {
     let gq = Instance::new().await;

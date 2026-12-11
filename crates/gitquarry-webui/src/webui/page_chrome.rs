@@ -150,7 +150,9 @@ fn title_bar(
                 td class="main" {
                     h1 {
                         @if let Some(owner) = owner {
-                            a href=(format!("/_profile/{}", super::escaping::url_encode(owner))) { (owner) }
+                            // `/_profile/{username}` is one segment; a slash means a subgroup, whose page is `/_group/<path>`.
+                            @let section = if owner.contains('/') { "_group" } else { "_profile" };
+                            a href=(format!("/{section}/{}", super::escaping::url_encode(owner))) { (owner) }
                         } @else {
                             a href="/" { "GitQuarry" }
                         }
