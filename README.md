@@ -484,21 +484,40 @@ set:
 | `deletions` | `off` | `off` leaves a ref deleted on one side alone on the other; `confirm` queues each deletion for approval; `auto` applies it on the next sync. Valid with every direction: `push_only` only ever deletes on the forge, `pull_only` only here. |
 | `max_deletions_per_run` | unset: 5 or a tenth of the synced refs (rounded up), whichever is smaller | 1 to 1000. A run that would delete more applies none. |
 | `applied_retention_days` | unset: 30 | 1 to 365. How long the record of a deletion the mirror applied is kept: until then `gitquarry mirror restore` can recreate the ref and `gitquarry repack` keeps its objects. Not in the mirrors tab yet. |
-| `on_diverge` | `manual` for every class | What happens when an object changed on both sides, per class: `branches`, `tags`, `releases`, `assets`. `manual` touches neither side and marks it diverged. `local_wins` (needs a direction that pushes), `remote_wins` (needs one that pulls) and `newest_wins` (needs `bidirectional`) overwrite the losing side automatically. |
+| `on_diverge` | `manual` for every class | What happens when an object changed on both sides, per class: `branches`, `tags`, `releases`, `assets`. `manual` touches neither side and marks it diverged. `local_wins` (needs a direction that pushes), `remote_wins` (needs one that pulls) and `newest_wins` (needs `bidirectional`) overwrite the losing side automatically, as a recorded, restorable forced sync. `releases` and `assets` are stored but have no effect yet. |
 | `sync_priority` | 50 | 0 to 100. Orders the mirrors of one repo within a sweep (highest first) and breaks ties when two mirrors disagree; it never overwrites anything by itself. |
 
-`newest_wins` compares, per class: the committer date of each branch tip; the
-tagger date of an annotated tag, or the committer date of the commit a
-lightweight tag points at; a release's creation date here against its
-publication date on the forge; an asset's upload date on each side. Equal or
-missing dates leave the object as `manual` would.
+Automatic conflict levels act on branches and tags only, in the periodic
+sweep and on "sync now", never in the sync that runs before a clone, fetch
+or push is served. Each overwrite goes the same way as a forced sync from the
+mirrors tab: it is refused if either side moved since the sync read it, the
+overwritten sha is recorded (actor `mirror:<id>`, with the level) and can be
+put back with the tab's restore button for `applied_retention_days`,
+`gitquarry repack` keeps its objects meanwhile, and it is audited as
+`mirror.ref.force` with `(automatic: on divergence <level>)` in the detail.
+They never touch a protected branch or tag or the default branch (left
+diverged with the reason `protected`), a tag on a tree or a blob, or a tag
+that moved on one side only (that is `move_tags`). Manual and automatic
+forces share one cap of 10 per mirror in 24 hours; past it the rest stay
+diverged and the mirror's last error names them. A divergence you undid
+with the restore button is not redone while its record is kept; set the
+class back to `manual` to stop the level for good.
 
-The sync doesn't act on `on_diverge` or `sync_priority` yet, and releases
-and assets don't sync. Deletions never touch protected branches or tags or
-the default branch, are capped per run, and stay restorable for
-`applied_retention_days`: restoring a ref here on a bidirectional mirror also
-pushes it back to the forge on the next sync (and one restored on the forge
-is pulled back here), since neither side then remembers it as deleted.
+`newest_wins` compares the committer date of each branch tip, and the
+tagger date of an annotated tag or the committer date of the commit a
+lightweight tag points at. Equal dates, a missing date, or a date more than
+10 minutes ahead of the server's clock leave the ref diverged as `manual`
+would. Releases and assets don't sync yet, so their levels do nothing.
+
+`sync_priority` orders one repo's mirrors in each sweep, highest first and
+equal priorities by mirror id: a ref a higher mirror pulls is already here
+when the lower one compares against it.
+
+Deletions never touch protected branches or tags or the default branch, are
+capped per run, and stay restorable for `applied_retention_days`: restoring
+a ref here on a bidirectional mirror also pushes it back to the forge on the
+next sync (and one restored on the forge is pulled back here), since neither
+side then remembers it as deleted.
 
 A tag can't be deleted while its release exists: delete the release first,
 then the tag. The refs tab refuses it with a message, a push of

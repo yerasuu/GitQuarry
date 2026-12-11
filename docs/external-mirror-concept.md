@@ -97,7 +97,8 @@ it up (comment in `mirror/hook.rs`). `[V]`
 Locks: a whole sweep of one repo takes `mirror-sweep/<uid>` first
 (`sweep_lock_key`), then each mirror's ref sync takes the repo's own lock
 (`AppContext::open_mirror`) while it runs, always in that order. Mirrors of one
-repo are synced sequentially. A soft-deleted repo is skipped (its refs must not
+repo are synced sequentially, highest `sync_priority` first and equal
+priorities by id (`engine::sort_by_sync_priority`, #298). A soft-deleted repo is skipped (its refs must not
 be pushed to a third party after the owner deleted it). `[V]`
 
 Both the pre-serve hook and the periodic sweep call the same
@@ -106,7 +107,9 @@ called (#328): `PreServe` from `mirror_sync.rs`, `Sweep` from the periodic
 tick, `Manual` from `sync_one_mirror_now`. `SyncTrigger::may_change_history_or_delete`
 is `false` only for `PreServe`; a step that moves a ref other than by
 fast-forward, deletes one or syncs releases checks it and skips itself. Today
-that step is moving a tag (§2.5).
+those steps are moving a tag (§2.5), propagating a deletion (§7.2) and
+resolving a divergence by conflict level (§6.2). The sweep and "sync now"
+take all three; the pre-serve sync none.
 
 ## 2. Today: ref sync
 
@@ -211,8 +214,8 @@ it peels to. They are never ordered by ancestry.
 | local moved, remote `== S` | set | `move_tags`, tag not protected, trigger not `PreServe`, direction pushes | remote moved with `push --atomic --force-with-lease=<ref>:<S>`; recorded `InSync` at the new sha |
 | remote moved, local `== S` | set | the same, direction pulls | local moved: pull gate (`InboundGate`), then the manifest CAS refusing unless it still holds `S` (`persist_pulled_ref_to_s3` with a lease), then the bare repo; recorded `InSync` |
 | one side moved | set | `move_tags` off, protected tag, `PreServe`, or a direction that can't write the side still at `S` | `Diverged`, reason `TagMoved`; nothing moves, no push is attempted |
-| both moved (neither `== S`) | set | any | `Diverged`, reason `TagMoved`; never settled here (#298) |
-| both present, different | none | any | `Diverged`, reason `TagMoved`: nothing tells which side moved |
+| both moved (neither `== S`) | set | any | `Diverged`, reason `TagMoved`; the `tags` conflict level may settle it after the ref loop (§6.2) |
+| both present, different | none | any | `Diverged`, reason `TagMoved`: nothing tells which side moved; the `tags` conflict level may settle it (§6.2) |
 
 - A tag moved forward used to plan a plain `Push`, which git refuses for an
   existing tag without force ([git-push](https://git-scm.com/docs/git-push)),
@@ -320,9 +323,9 @@ Purpose: a credential issued for one forge never reaches another.
 
 | Object | Today | Gap |
 |---|---|---|
-| Tags | own planning (§2.5, #257): patterns, moves with a lease, re-tags, tree/blob tags; deletions as for branches (§7.2) | conflict levels (#298) |
+| Tags | own planning (§2.5, #257): patterns, moves with a lease, re-tags, tree/blob tags; deletions as for branches (§7.2); conflict levels (§6.2, #298) | none |
 | Deletions | refs: propagated in both directions under `Confirm`/`Auto`, recorded, kept by `repack` and restorable by command (§7.2, §8.1, #258, #286) | releases (#268); settings UI, preview and a restore button in the tab (#261) |
-| Divergence | the difference view (#295) and a forced sync of one ref from the tab, recorded and restorable (§8.3, #296) | CLI (#297); automatic conflict levels (#298) |
+| Divergence | the difference view (#295), a forced sync of one ref from the tab, recorded and restorable (§8.3, #296), and automatic conflict levels for branches and tags through the same path (§6.2, #298) | CLI (#297); conflict levels for releases and assets (they don't sync yet) |
 | Releases | local only (`ReleaseMeta`, assets, `releases/<tag>/`) | no remote counterpart, no link, no API client |
 | Rate limits | none | a throttled forge fails every tick |
 | Audit | `mirror.add/edit/delete` from the settings UI; `mirror.deletion.*` for ref deletions (§7.2); `mirror.ref.force` and `mirror.ref.force.restored` (§8.3) | tag moves leave no trace (#260) |
@@ -341,7 +344,7 @@ so an unchanged mirror behaves exactly as before.
 | `max_deletions_per_run` | number | 5 | per-run cap (§7); the effective cap is the smaller of this and 10 % of `last_synced` |
 | `applied_retention_days` | number, 1-365 | 30 | days the record of an applied deletion is kept, restorable, with its objects kept by `repack` (§8.1, #286) `[V]` |
 | `sync_releases` | bool | false | enables the release phase (§9; planned: task #266) |
-| conflict policy per class | `ConflictPolicy` for branches, tags, releases, assets | `Manual` | level of automatic resolution (§6.2; model in #256, behaviour planned: task #298) |
+| conflict policy per class | `ConflictPolicy` for branches, tags, releases, assets | `Manual` | level of automatic resolution (§6.2; model in #256, behaviour for branches and tags built in #298, releases and assets stored with no effect) |
 | `sync_priority` | number | 0 | orders mirrors of one repo and breaks ties (§6.2) |
 
 `ConflictPolicy` levels: `Manual` (default), `LocalWins`, `RemoteWins`,
@@ -422,26 +425,96 @@ at, and any ref outside `branch_patterns`/`tag_patterns` are never deleted,
 moved or overwritten by a mirror. The pull direction already goes through the
 repo's push policy (`InboundGate`), which refuses protected tags.
 
-### 6.2 Resolution by priority level (planned: task #298)
+### 6.2 Resolution by priority level (#298) `[V]` (`conflict.rs`, `engine::sync_mirror_once`)
 
-`Manual` (default) leaves the ref `Diverged`, as today. The other three resolve
-on their own in the sweep but **always through the same recoverable, audited
-path as the manual forced sync** (§8.3): lease with the sha seen, the
-overwritten sha recorded, an audit entry with actor `mirror:<id>` and the level
-applied, the per-run cap and circuit breaker of §7, never on a protected ref or
-`HEAD`, never in the pre-serve path.
+Levels per class (`ExternalMirror::on_diverge`, `access::OnDiverge`):
+`Manual` (default), `LocalWins`, `RemoteWins`, `NewestWins`. Validation
+(`validate_external_mirror`) refuses a level the direction can't write:
+`LocalWins` needs push, `RemoteWins` pull, `NewestWins` bidirectional.
 
-- `LocalWins` / `RemoteWins`: that side overwrites the other.
-- `NewestWins`: the date compared is per class: the committer date of the
-  commit a branch points at; the tagger date of an annotated tag, or the commit
-  date for a lightweight one; `created_at`/last update for releases. A tie, or
-  a date that is not trustworthy (clocks), falls back to `Manual`. `[?]` the
-  exact release fields are not decided.
-- `sync_priority` orders the mirrors of one repo inside a sweep (higher first)
-  and breaks ties when two mirrors disagree about a ref: the higher one's view
-  is applied first and the others are compared against the result.
-- What level resolved each divergence and what it overwrote is visible in the
-  mirror's tab and in the audit log.
+**`Manual`** changes nothing: no extra read, the ref is `Diverged` with the
+reason the planner gave it (none for a branch, `TagMoved` for a tag), exactly
+as before #298.
+
+**Which refs a level settles.** Only under `SyncTrigger::Sweep` and
+`SyncTrigger::Manual` ("sync now"), never `PreServe`: its 5 s bound could cut
+a force half way, and a clone would be served while history is rewritten.
+Of the refs the ref loop found diverged:
+
+- a branch whose two tips are both present and neither is an ancestor of
+  the other;
+- a tag whose two sides are different objects that both peel to a commit,
+  where neither side still holds `last_synced` (both moved, or no
+  `last_synced`). A tag that moved on one side only is `move_tags`'s (§2.5)
+  and stays `TagMoved`; a tag on a tree or a blob stays `NotACommit`.
+
+`conflict::candidate` decides, while the ref loop still holds the repo's
+lock and has both sides' objects (the loop's own prefetch). The winner:
+
+- `LocalWins`: this repo's sha; `RemoteWins`: the forge's.
+- `NewestWins` (`conflict::winner`, `git_remote::object_date`): the committer
+  date of a commit, the tagger date of an annotated tag (the outermost tag
+  object; a lightweight tag is its commit), read from the object header
+  (`cat-file -p`, `committer`/`tagger` line, seconds). Equal seconds, a
+  missing date (a tag object without a `tagger` line) or a date more than
+  `conflict::MAX_FUTURE_SKEW` (10 min) ahead of the server's clock leave the
+  ref `Diverged` as under `Manual`. The future bound is because both dates
+  are the author's own clock: without it a commit dated next year wins every
+  conflict until then.
+
+**How it is applied.** After the ref loop, with the repo's lock released
+(the force opens a `divergence::Workspace`, which takes it shared) and the
+sweep lock still held by the caller, `conflict::resolve` reads once the
+repo's protected refs, the manifest's `HEAD` and the mirror's
+forced-overwrite records, then calls `force::apply_policy` per candidate in
+ref order. That is `apply_force`'s body (§8.3) with:
+
+- pins = the two shas the loop saw, so a side that moved since makes the
+  workspace or the lease refuse, and the ref waits for the next run;
+- actor `mirror:<id>`; `ForcedOverwrite::policy` = the level; audit
+  `mirror.ref.force`, detail `<mirror id>: <side> <ref> <old> -> <new>
+  (automatic: on divergence <level>)`;
+- no `HEAD` confirmation, so the branch `HEAD` points at is refused.
+
+The record, the pack of the remote's overwritten history (`LocalWins`), the
+lease, the retention, `gitquarry repack` keeping the objects and the
+restore button are those of §8.3. After a force the ref is `InSync` at the
+winner's sha and listed in `SyncReport::resolved`.
+
+**Never:**
+
+- a protected branch or tag, or the branch `HEAD` points at: `Diverged`,
+  reason `Protected`, checked before any fetch and again by the force;
+- a divergence a user undid: a candidate whose loser and winner shas are
+  exactly a `Restored` record's `overwritten_sha` and `written_sha` (same
+  ref and side) is left `Diverged`, so the next run does not redo what the
+  restore put back. This holds while the record is kept (the mirror's
+  `applied_retention`);
+- more than `force::MAX_FORCES_PER_WINDOW` (10) forces of the mirror in
+  `FORCE_CAP_WINDOW` (24 h), user and automatic forces counted together.
+  Once reached, the rest stay `Diverged` with their planner reason (no new
+  `RefStatusReason`) and are listed in `SyncReport::resolutions_capped`;
+  `failure_summary`, and so `last_error`, says the resolution was held back
+  and names them.
+
+A force that fails otherwise (the forge refuses the push, the repo's policy
+refuses the sha here) is a per-ref `Error`. A failure to read the guards
+resolves nothing that run.
+
+**Releases and assets.** Their levels are stored and validated but have no
+effect: neither syncs yet (#266, #271). The settings form says so next to
+both selects. The date fields `NewestWins` would compare for them are §14's.
+
+**`sync_priority`** (0 to 100, default 50) orders the mirrors of one repo in
+`sync_repo_mirrors`: highest first, equal priorities by id
+(`engine::sort_by_sync_priority`). Each mirror sees what the ones before it
+pulled, so when two mirrors disagree about a ref the higher one's view lands
+here first and the lower one is compared against the result. It never
+overwrites anything by itself.
+
+**Visible state.** The mirror tab's list of forced overwrites shows each
+automatic one with `mirror:<id>` and its level; the audit log has the entry
+above.
 
 ## 7. Accepted design: deletion safety (built: tasks #258, #259; audit of moves: #260)
 
@@ -705,9 +778,11 @@ manual delete by a user stays as today, with confirmation.
 ### 8.3 Forced sync and overwrite record (#296) `[V]` (`force/`)
 
 A user overwrites one side of a diverged ref from the mirrors tab (§10); the
-module is `gitquarry_mirror_external::force`, which no `SyncTrigger` calls, so
-a sweep, a pre-serve sync or "sync now" never forces (`tests/force.rs`,
-`no_sync_trigger_ever_forces`).
+module is `gitquarry_mirror_external::force`. A sync calls it only for a
+conflict level other than `Manual` (§6.2, `force::apply_policy`), never under
+the pre-serve trigger and never on the branch `HEAD` points at
+(`tests/force.rs`, `no_sync_trigger_forces_the_head_branch`;
+`tests/conflict_policy.rs`).
 
 **Public API** (for the web, the CLI #297 and the conflict levels #298):
 `preview_force(ctx, repo, mirror, &ForceRequest)` returns a `ForcePreview`
@@ -922,8 +997,9 @@ mode the local deletion goes to the same queue and preview as refs.
   that moved refuses; each mirror lists its forced overwrites with a
   `restore_mirror_force` button. All three are POST, Owner tier, CSRF. One ref
   per action, no "force all"; protected refs never; cap of 10 per mirror and
-  24 h; audit and recovery per §8.3. Never fired by any sync trigger
-  (automatic resolution is §6.2's, #298). Adds no enum variants.
+  24 h; audit and recovery per §8.3. Automatic resolution (§6.2, #298) goes
+  through the same module and is listed with the same buttons. Adds no enum
+  variants.
 - **CLI (#297).** `gitquarry mirror diff --repo R --mirror M --ref REF` and
   `gitquarry mirror force --repo R --mirror M --ref REF --direction local|remote
   --apply`; without `--apply` it is a preview; the same confirmation, audit and
@@ -956,7 +1032,7 @@ mode the local deletion goes to the same queue and preview as refs.
 | 1 | #295 | diff view of a diverged ref | #256, #257 |
 | 1 | #296 | forced sync with preview, confirmation, recovery | #256, #257, #259, #295 |
 | 1 | #297 | CLI `mirror diff` and `mirror force` | #295, #296 |
-| 1 | #298 | conflict levels and `sync_priority` behaviour | #256, #296, #259 |
+| 1 | #298 | conflict levels and `sync_priority` behaviour; **built** for branches and tags (§6.2) | #256, #296, #259 |
 | 2 | #263 | HTTP layer: retries, rate limits, ETag | none |
 | 2 | #264 | `ReleaseApi` and GitHub releases (no assets) | #263 |
 | 2 | #267 | fake GitHub forge for tests | #264 |
