@@ -6,6 +6,7 @@
 //! checkbox on the mirror form, and — for a mirror with it on — a small
 //! table of its `ExternalPrLink`s.
 
+use super::mirror_deletions::{render_deletions, render_ref_status};
 use super::{FlashOutcome, RepoConfForm};
 use crate::webui::{AppError, non_empty, repo_link, settings_section};
 use anyhow::Result;
@@ -16,6 +17,7 @@ use gitquarry_mirror_external::access::{
     self, ConflictPolicy, ExternalMirror, ExternalMirrorProvider, ExternalPrLink, OnDiverge, RefDeletionMode,
     RefSyncStatus, SyncDirection, SyncPriority,
 };
+use gitquarry_mirror_external::deletion::PendingDeletion;
 use gitquarry_mirror_external::domain;
 use maud::{Markup, PreEscaped, html};
 use std::collections::HashMap;
@@ -106,6 +108,10 @@ fn apply_sync_settings(
     mirror.max_deletions_per_run = match form.max_deletions_per_run.trim() {
         "" => None,
         cap => Some(cap.parse().map_err(|_| t::mirror_invalid_max_deletions(locale))?),
+    };
+    mirror.applied_retention_days = match form.applied_retention_days.trim() {
+        "" => None,
+        days => Some(days.parse().map_err(|_| t::mirror_invalid_retention_days(locale))?),
     };
     mirror.sync_priority = match form.sync_priority.trim() {
         "" => SyncPriority::default(),
@@ -425,7 +431,17 @@ fn render_mirror_form(
                 input type="number" name="max_deletions_per_run" min="1" max=(access::MAX_DELETIONS_PER_RUN)
                     value=[m.max_deletions_per_run] placeholder=(t::mirror_max_deletions_placeholder(locale));
             }
+            label {
+                (t::mirror_field_label_retention_days(locale)) " "
+                input type="number" name="applied_retention_days" min="1" max=(access::MAX_APPLIED_RETENTION_DAYS)
+                    value=[m.applied_retention_days] placeholder=(t::mirror_retention_days_placeholder(locale));
+            }
             p class="hint" { (t::mirror_deletions_hint(locale)) }
+            // Always there, so choosing "automatic" in the select is read
+            // against it before the save; it turns into an alert once stored.
+            p class=(if m.deletions == RefDeletionMode::Auto { "flash flash-warn" } else { "hint" }) role=[(m.deletions == RefDeletionMode::Auto).then_some("alert")] {
+                (t::deletions_auto_warning(locale))
+            }
             fieldset {
                 legend { (t::mirror_on_diverge_heading(locale)) }
                 @for (name, class_label, level) in &on_diverge_classes {
@@ -489,6 +505,7 @@ pub fn render_mirrors_section(
     repo_name: &str,
     mirrors: &[(ExternalMirror, String)],
     mr_links: &HashMap<String, Vec<ExternalPrLink>>,
+    deletion_records: &HashMap<String, Vec<PendingDeletion>>,
     csrf: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Markup {
@@ -534,9 +551,7 @@ pub fn render_mirrors_section(
                             @if mirror.ref_status.is_empty() && mirror.last_error.is_none() {
                                 em { "—" }
                             }
-                            @for (ref_name, status) in &mirror.ref_status {
-                                (ref_status_pill(ref_name, status, locale))
-                            }
+                            (render_ref_status(mirror, locale))
                         }
                         td {
                             form method="post" action=(&action_url) class="inline-form" data-async data-async-target="#mirrors-section" {
@@ -560,6 +575,11 @@ pub fn render_mirrors_section(
                                 strong { (t::linked_mrs_heading(locale)) }
                                 (render_mr_links_table(mr_links.get(&mirror.id).map_or(&[][..], Vec::as_slice), locale))
                             }
+                        }
+                    }
+                    tr {
+                        td colspan="5" {
+                            (render_deletions(repo_name, mirror, deletion_records.get(&mirror.id).map_or(&[][..], Vec::as_slice), csrf, locale))
                         }
                     }
                     tr {

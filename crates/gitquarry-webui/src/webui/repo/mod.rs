@@ -818,6 +818,7 @@ pub(crate) async fn handler_repo(
         let (manifest, _etag) = resolved.remote.get_manifest().await?;
         let mirrors_list = gitquarry_mirror_external::domain::list_with_etags(&ctx, &resolved.uid).await?;
         let mr_links_by_mirror = repo_settings::fetch_mr_links_by_mirror(&ctx, &resolved.uid, &mirrors_list).await?;
+        let deletion_records = repo_settings::fetch_deletion_records(&ctx, &resolved.uid, &mirrors_list).await?;
         let publish_mirrors_list = repo_settings::list_publish_mirrors(&ctx, &resolved.uid).await?;
         let body = repo_settings::render_settings_section(
             view,
@@ -833,6 +834,7 @@ pub(crate) async fn handler_repo(
                 granted: &granted,
                 mirrors: &mirrors_list,
                 mr_links: &mr_links_by_mirror,
+                deletion_records: &deletion_records,
                 publish_mirrors: &publish_mirrors_list,
             },
             repo_settings::PageChrome {

@@ -677,6 +677,7 @@ table.diff-annotated tr.diff-comment td { white-space: normal; padding: var(--pa
 .flash { padding: var(--pad-y-sm) var(--pad-x-sm); margin: 0.6em 0; border-left: 3px solid; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; font-weight: bold; }
 .flash-ok { background: var(--flash-ok-bg); border-color: var(--sig-good); color: var(--flash-ok-fg); }
 .flash-err { background: var(--flash-err-bg); border-color: var(--danger); color: var(--flash-err-fg); }
+.flash-warn { background: var(--flash-err-bg); border-color: var(--warn); color: var(--flash-err-fg); }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; }
 a { text-decoration: none; color: var(--link); }
 a:hover { text-decoration: underline; }
