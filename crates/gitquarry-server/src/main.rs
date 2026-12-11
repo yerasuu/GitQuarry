@@ -156,24 +156,36 @@ async fn dispatch() -> Result<()> {
 }
 
 /// The objects `gitquarry repack` keeps although no ref reaches them: those
-/// of every ref an external mirror deleted that can still be restored.
+/// of every ref an external mirror deleted, and of every sha a forced sync
+/// overwrote, that can still be restored.
 async fn repack_kept_objects(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<Vec<KeptObject>> {
-    Ok(
-        gitquarry_mirror_external::deletion::restore_points(backend, cipher, uid)
-            .await?
-            .into_iter()
-            .map(|point| KeptObject {
-                reason: format!(
-                    "mirror {}: {} {} deleted at {}",
-                    point.mirror_id,
-                    point.record.side.as_str(),
-                    point.record.ref_name,
-                    point.record.created_at
-                ),
-                sha: point.record.expected_sha,
-            })
-            .collect(),
-    )
+    let deleted = gitquarry_mirror_external::deletion::restore_points(backend, cipher, uid)
+        .await?
+        .into_iter()
+        .map(|point| KeptObject {
+            reason: format!(
+                "mirror {}: {} {} deleted at {}",
+                point.mirror_id,
+                point.record.side.as_str(),
+                point.record.ref_name,
+                point.record.created_at
+            ),
+            sha: point.record.expected_sha,
+        });
+    let overwritten = gitquarry_mirror_external::force::restore_points(backend, cipher, uid)
+        .await?
+        .into_iter()
+        .map(|point| KeptObject {
+            reason: format!(
+                "mirror {}: {} {} overwritten at {}",
+                point.mirror_id,
+                point.record.side.as_str(),
+                point.record.ref_name,
+                point.record.created_at
+            ),
+            sha: point.record.overwritten_sha,
+        });
+    Ok(deleted.chain(overwritten).collect())
 }
 
 async fn run_hook() -> Result<()> {

@@ -20,9 +20,10 @@
 //! `git repack -a -d` leaves out every object no ref reaches, so the objects
 //! of a ref an external mirror deleted would go with the first repack after
 //! the deletion, and with them the mirror's promise that the ref can be
-//! restored (`docs/external-mirror-concept.md` §8.1). The caller names what
-//! must survive anyway ([`KeptObject`]); this crate can't read mirrors
-//! itself, `gitquarry-mirror-external` depends on core alone.
+//! restored (`docs/external-mirror-concept.md` §8.1); the same goes for a sha
+//! a forced sync overwrote (§8.3). The caller names what must survive anyway
+//! ([`KeptObject`]); this crate can't read mirrors itself,
+//! `gitquarry-mirror-external` depends on core alone.
 
 use anyhow::{Context, Result, bail};
 use gitquarry_core::crypto::Cipher;
@@ -48,10 +49,11 @@ landed, and only then deletes the old ones. Doesn't touch refs.json --
 the served content doesn't change, only how it's packed underneath.
 
 Objects no ref reaches are dropped, except those of a branch or tag an
-external mirror deleted whose deletion record is still within the mirror's
-applied_retention_days (30 by default): those are kept so the ref can be
-restored ('gitquarry mirror restore'). A record whose objects are already
-missing is reported and skipped.
+external mirror deleted, or a sha a forced mirror sync overwrote, whose
+record is still within the mirror's applied_retention_days (30 by default):
+those are kept so the ref can be restored ('gitquarry mirror restore', or
+the mirrors tab). A record whose objects are already missing is reported and
+skipped.
 
 --max-pack-size BYTES defaults to 1 GiB: large enough that a typical repo
 still repacks into one pack, small enough that a huge repo's history
@@ -163,7 +165,9 @@ pub async fn run(
     let kept = kept_objects(backend.as_ref(), &cipher, &repo_uid).await?;
     let kept_count = keep(mirror_path, &kept).await?;
     if kept_count > 0 {
-        info!("gitquarry: keeping the objects of {kept_count} deleted ref(s) that can still be restored.");
+        info!(
+            "gitquarry: keeping the objects of {kept_count} deleted or overwritten ref(s) that can still be restored."
+        );
     }
     info!("gitquarry: running git repack...");
     git::repack(mirror_path, max_pack_size_bytes).await?;

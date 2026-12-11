@@ -258,7 +258,7 @@ async fn repack_keeps_the_objects_of_a_deleted_tag_that_can_be_restored() {
 
     assert_eq!(f.pack_count().await, 1);
     assert!(f.readable(&f.c, "mirrors-after").await);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("keeping the objects of 1 deleted ref(s)"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("keeping the objects of 1 deleted or overwritten ref(s)"));
 }
 
 #[tokio::test]
@@ -286,7 +286,10 @@ async fn repack_skips_a_record_whose_objects_are_already_gone() {
     assert!(f.readable(&f.c, "mirrors-after").await);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("objects to keep are already missing"), "{stderr}");
-    assert!(stderr.contains("keeping the objects of 1 deleted ref(s)"), "{stderr}");
+    assert!(
+        stderr.contains("keeping the objects of 1 deleted or overwritten ref(s)"),
+        "{stderr}"
+    );
 }
 
 #[tokio::test]
