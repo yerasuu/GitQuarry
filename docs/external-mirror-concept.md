@@ -328,7 +328,7 @@ Purpose: a credential issued for one forge never reaches another.
 | Divergence | the difference view (#295), a forced sync of one ref from the tab, recorded and restorable (§8.3, #296), and automatic conflict levels for branches and tags through the same path (§6.2, #298) | CLI (#297); conflict levels for releases and assets (they don't sync yet) |
 | Releases | local only (`ReleaseMeta`, assets, `releases/<tag>/`) | no remote counterpart, no link, no API client |
 | Rate limits | none | a throttled forge fails every tick |
-| Audit | `mirror.add/edit/delete` from the settings UI; `mirror.deletion.*` for ref deletions (§7.2); `mirror.ref.force` and `mirror.ref.force.restored` (§8.3) | tag moves leave no trace (#260) |
+| Audit | `mirror.add/edit/delete` from the settings UI (`delete` with the number of records purged, §8.1); `mirror.deletion.*` for ref deletions (§7.2); `mirror.ref.force` and `mirror.ref.force.restored` (§8.3) | tag moves leave no trace (#260) |
 | Orphan releases | deleting a tag leaves `releases/<tag>/` | the release stays listed without a tag; a new tag with that name inherits it (#275) |
 
 ## 4. Accepted design: data model (planned: task #256)
@@ -706,6 +706,37 @@ repo's; `mirror::gc` evicts the local cache only; `domain::repo::purge`
 soft-delete grace; a repo copy strips `mirrors/` from the copy only
 (`strip_uninheritable`); backup pruning deletes in the backup destination,
 never in the live bucket. None drops a restorable ref's objects.
+
+**Deleting a mirror** (#333, `domain::delete`). A mirror's records live
+under its own prefix, `repos/<uid>/mirrors/<id>/` (`pending-deletions`,
+`forced-overwrites`, `mr-links`), apart from the mirror object
+`repos/<uid>/mirrors/<id>.json`, so removing only the object used to leave
+them in the bucket with nothing listing, purging or restoring them. Now the
+deletion purges every object under that prefix (`s3db::payload::delete_prefix`,
+s3db's archived copies and tombstones included), whatever collection it
+belongs to, so a collection added there later goes too
+(`tests/mirror_delete.rs`). The records go first and the mirror object after,
+then the prefix is purged once more for a record a sync running meanwhile
+wrote; a purge the bucket doesn't finish fails the deletion with the mirror
+still listed, so it can be retried. While an `Applied` deletion record or an
+`Applied` forced overwrite is within the retention (`deletion::restorable`,
+`force::restorable`) the deletion needs `DeleteConfirmation::PurgeRestorable`;
+without it, it fails with `RestorableRecords` carrying the counts
+(`MirrorRecords`: `pending` queue entries, `restorable_deletions`,
+`restorable_forces`, `total` entries) and deletes nothing. Queue entries,
+restored or expired records and MR links restore nothing and are purged
+without asking. The mirrors tab shows that refusal as a warning with the
+counts and a confirmation button (`confirm_purge`), Owner tier and CSRF like
+every action there, and audits `mirror.delete` with detail `<mirror id>:
+purged N record(s) (D restorable deletion(s), F restorable forced
+overwrite(s), P pending deletion(s))`. `gitquarry repack` reads restore
+points only from the records of existing mirrors, so after the deletion it no
+longer keeps their objects (`gitquarry-server/tests/mirror_force_repack.rs`).
+A repo's soft deletion leaves its mirrors and records untouched, since
+restoring the repo undoes it; its purge (`domain::repo::purge`, after the
+grace or by an admin, both confirmed by typing the repo's name) removes the
+whole `repos/<uid>/` prefix, records included, so it needs no confirmation of
+its own per mirror.
 
 **Restore** (`deletion::restore_deleted_ref`, `preview_restore`; module
 `deletion/restore.rs`). The request names side and exact ref, and optionally
