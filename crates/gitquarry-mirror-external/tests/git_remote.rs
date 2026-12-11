@@ -129,3 +129,34 @@ async fn ls_remote_refs_skips_the_peeled_entry_of_an_annotated_tag() {
         refs.keys().collect::<Vec<_>>()
     );
 }
+
+/// An untrusted fetch may use only the transport its URL names: a local path
+/// reads a local repo, but a `file://` URL (a transport git allows by
+/// default) or any other scheme gets none.
+#[tokio::test]
+async fn an_untrusted_fetch_uses_only_the_transport_its_url_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.git");
+    git(dir.path(), &["init", "-q", "--bare", "source.git"]).await;
+    let commit = commit_with_files(&source, None, &[("f.txt", "x\n")], "one");
+    update_ref(&source, "refs/heads/main", &commit).await.unwrap();
+    let refspecs = ["+refs/heads/main:refs/heads/fetched".to_string()];
+
+    for (url, allowed) in [
+        (source.to_string_lossy().to_string(), true),
+        (format!("file://{}", source.display()), false),
+        (format!("ext::git --git-dir {} %s", source.display()), false),
+    ] {
+        let quarantine = dir.path().join(format!("q-{allowed}-{}", url.len()));
+        git(dir.path(), &["init", "-q", "--bare", &quarantine.to_string_lossy()]).await;
+        let fetched = fetch_untrusted(&quarantine, &url, "t", &refspecs, 10 << 20).await;
+        assert_eq!(fetched.is_ok(), allowed, "{url}: {fetched:?}");
+        assert_eq!(
+            list_refs(&quarantine)
+                .await
+                .unwrap()
+                .contains(&"refs/heads/fetched".to_string()),
+            allowed
+        );
+    }
+}

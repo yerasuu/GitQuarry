@@ -446,24 +446,50 @@ fn bytes_on_disk(dir: &Path) -> Result<u64> {
     Ok(total)
 }
 
+/// The `protocol.<name>.allow` setting that lets git use the one transport
+/// `url` itself names, and nothing else: with `protocol.allow=never` in front
+/// of it, a remote can't steer the fetch onto another transport (`ext::`
+/// runs a command, `file` reads this host's disk). A string with no
+/// `scheme://` is a local path, which only a test or an operator writing the
+/// bucket by hand can store (see `validate::check_host_allowed`). `None` for
+/// any other scheme, which then has no transport at all.
+/// [git-config: protocol.allow](https://git-scm.com/docs/git-config#Documentation/git-config.txt-protocolallow).
+fn allowed_transport(url: &str) -> Option<&'static str> {
+    match url.split_once("://") {
+        None => Some("protocol.file.allow=always"),
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("https") => Some("protocol.https.allow=always"),
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("http") => Some("protocol.http.allow=always"),
+        Some(_) => None,
+    }
+}
+
 async fn fetch_untrusted_unbounded(quarantine: &Path, url: &str, token: &str, refspecs: &[String]) -> Result<()> {
-    let mut args: Vec<&OsStr> = [
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "fetch.fsckObjects=true",
-        "-c",
-        "transfer.fsckObjects=true",
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        "--no-recurse-submodules",
-        "--no-write-fetch-head",
-        "--end-of-options",
-    ]
-    .into_iter()
-    .map(OsStr::new)
-    .collect();
+    let mut args: Vec<&OsStr> = ["-c", "protocol.allow=never"].into_iter().map(OsStr::new).collect();
+    if let Some(transport) = allowed_transport(url) {
+        args.extend([OsStr::new("-c"), OsStr::new(transport)]);
+    }
+    args.extend(
+        [
+            // A fetch into a scratch repo that is thrown away afterwards: an
+            // automatic gc there only costs time under the caller's timeout.
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "fetch.fsckObjects=true",
+            "-c",
+            "transfer.fsckObjects=true",
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--end-of-options",
+        ]
+        .into_iter()
+        .map(OsStr::new),
+    );
     args.push(OsStr::new(url));
     args.extend(refspecs.iter().map(OsStr::new));
     // §4, see [`isolate`].
