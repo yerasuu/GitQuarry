@@ -322,10 +322,10 @@ Purpose: a credential issued for one forge never reaches another.
 |---|---|---|
 | Tags | own planning (§2.5, #257): patterns, moves with a lease, re-tags, tree/blob tags; deletions as for branches (§7.2) | conflict levels (#298) |
 | Deletions | refs: propagated in both directions under `Confirm`/`Auto`, recorded, kept by `repack` and restorable by command (§7.2, §8.1, #258, #286) | releases (#268); settings UI, preview and a restore button in the tab (#261) |
-| Divergence | an `InSync`/`Diverged` badge | cannot see what differs; cannot force either side |
+| Divergence | the difference view (#295) and a forced sync of one ref from the tab, recorded and restorable (§8.3, #296) | CLI (#297); automatic conflict levels (#298) |
 | Releases | local only (`ReleaseMeta`, assets, `releases/<tag>/`) | no remote counterpart, no link, no API client |
 | Rate limits | none | a throttled forge fails every tick |
-| Audit | `mirror.add/edit/delete` from the settings UI; `mirror.deletion.*` for ref deletions (§7.2) | tag moves leave no trace (#260) |
+| Audit | `mirror.add/edit/delete` from the settings UI; `mirror.deletion.*` for ref deletions (§7.2); `mirror.ref.force` and `mirror.ref.force.restored` (§8.3) | tag moves leave no trace (#260) |
 | Orphan releases | deleting a tag leaves `releases/<tag>/` | the release stays listed without a tag; a new tag with that name inherits it (#275) |
 
 ## 4. Accepted design: data model (planned: task #256)
@@ -366,8 +366,9 @@ New entities, outside `ExternalMirror` (which already grows by per-ref maps):
 - `repos/<uid>/mirrors/<id>/release-links` (`ExternalReleaseLink`, §9.1;
   planned: task #265).
 - `repos/<uid>/mirrors/<id>/pending-deletions` (§7.3; planned: task #259).
-- A trash for releases and assets and a log of forced overwrites (§8; planned:
-  tasks #286, #296).
+- A trash for releases and assets (§8.2; planned: task #286) and
+  `repos/<uid>/mirrors/<id>/forced-overwrites`, the log of forced overwrites
+  (§8.3, built in #296).
 
 All fall under `mirrors/` and so are classed as Entities by the backup
 inventory (`backup/inventory.rs`); the test
@@ -565,7 +566,7 @@ nothing. Every run that may delete also purges the applied and restored
 records older than the mirror's retention (`purge_expired_applied`), whatever
 the mode.
 
-## 8. Accepted design: recoverability (refs built: task #286; planned: #268, #296)
+## 8. Accepted design: recoverability (refs built: tasks #286, #296; planned: #268)
 
 Owner's answer 2: every deletion or overwrite made by a mirror can be undone.
 
@@ -701,12 +702,85 @@ and a command restore it. The trash enters the backup inventory; whether it
 counts against the owner's quota during retention is **undecided** `[?]`. A
 manual delete by a user stays as today, with confirmation.
 
-### 8.3 Forced sync and overwrite record (planned: task #296)
+### 8.3 Forced sync and overwrite record (#296) `[V]` (`force/`)
 
-Overwriting one side of a diverged ref, by hand (§10) or by a conflict level
-(§6.2), records the overwritten sha in a per-mirror log with the same retention
-as the trash, so the ref can be restored with a button while the objects remain
-in the packs. On the remote side the UI shows the exact git command to recover.
+A user overwrites one side of a diverged ref from the mirrors tab (§10); the
+module is `gitquarry_mirror_external::force`, which no `SyncTrigger` calls, so
+a sweep, a pre-serve sync or "sync now" never forces (`tests/force.rs`,
+`no_sync_trigger_ever_forces`).
+
+**Public API** (for the web, the CLI #297 and the conflict levels #298):
+`preview_force(ctx, repo, mirror, &ForceRequest)` returns a `ForcePreview`
+(the direction, the `divergence::Divergence` of both sides with each side's
+first page of own commits, `is_head`; `overwritten_sha`, `written_sha`,
+`lost_commits`); `apply_force(…, &ForceRequest, ForceConfirmation, actor)`
+returns the `ForcedOverwrite` it recorded; `restore_overwritten(…,
+ForceRestoreRequest, actor)` returns a `ForceRestorePlan`; `list_forced`,
+`restorable`, `restore_points` and `remote_recovery_command` read the log.
+`ForceRequest` is the ref (`divergence::MirrorRefName`), a `ForceDirection`
+(`LocalWins` overwrites the remote, `RemoteWins` this repo), the `Pins` a
+preview showed and the `DiffLimits`. Refusals are typed: `ForceRefused`
+(`NotPreviewed`, `InSync`, `DirectionForbids`, `Protected`,
+`HeadNeedsConfirmation`, `ConfirmationMismatch`, `Capped`, `Policy`),
+`divergence::DivergenceRefused` (out of scope, a side missing, a side `Moved`
+since the preview, fetch limits) and `ForceRestoreRefused` (`NoRecord`,
+`Moved`, `ObjectsMissing`, `Policy`).
+
+**Checks**, the same in the preview and the apply, before anything is
+written: the ref in `branch_patterns`/`tag_patterns`; the mirror's direction
+writes the overwritten side; not a protected branch or tag
+(`RepoConfig::protected_branches`/`protected_tags`), in either direction; at
+most `MAX_FORCES_PER_WINDOW` (10) forces of the mirror in `FORCE_CAP_WINDOW`
+(24 h), counted from the log; both sides present and different; with pins,
+neither side moved from them; for `RemoteWins`, the repo's push policy
+(`InboundGate::check`: deleted or archived repo, quota, signatures, blob
+ceiling). The apply also needs the pins, the full ref name typed exactly, and
+for the branch `HEAD` points at a separate confirmation. It holds the repo's
+sweep lock (`engine::sweep_lock_key`) throughout.
+
+**Apply.** The remote ref is fetched into a `divergence::Workspace` (§10) and
+everything happens from there; the served mirror is never written.
+
+- `LocalWins`: a pack of what the remote sha reaches and no manifest ref does
+  is uploaded to the repo's packs (counted in `pack_bytes`), so the
+  overwritten remote history is in the bucket; then the record; then `git
+  push --atomic --force-with-lease=<ref>:<remote pin> <url> <local
+  pin>:<ref>`
+  ([git-push](https://git-scm.com/docs/git-push#Documentation/git-push.txt---force-with-leaseltrefnamegtltexpectgt)).
+  A lost lease (the forge moved after the fetch) removes the
+  record and reports `Moved(Remote)`; the uploaded pack is then unreferenced
+  until the next `repack` drops it.
+- `RemoteWins`: the record, then `engine::persist_pulled_ref_to_s3` from the
+  workspace with the local pin as lease (pack upload, manifest CAS, quota,
+  last push); a lost lease removes the record and reports `Moved(Local)`.
+
+Afterwards `last_synced` holds the written sha and the ref is `InSync`;
+audited as `mirror.ref.force`, actor the user, target the repo, detail
+`<mirror id>: <side> <ref> <old> -> <new>` (no URL, no token).
+
+**The record.** `ForcedOverwrite` in
+`repos/<uid>/mirrors/<id>/forced-overwrites`, named
+`<side>-<hex of the ref>-<unix secs>`: `ref_name`, `side` (the overwritten
+one), `overwritten_sha`, `written_sha`, `created_at`, `forced_by`, `status`
+(`applied`, `restored`), `restored_by`, `restored_at`. Kept for the mirror's
+`applied_retention` (§8.1); the runs that purge expired deletion records
+purge these too (`force::purge_expired`). `gitquarry repack` keeps the
+`overwritten_sha` of every restorable record through the same
+`refs/gitquarry-keep/<n>` callback as deletions (the server chains
+`force::restore_points` after `deletion::restore_points`).
+
+**Restore** (the tab's button, `restore_overwritten`). Only while the
+overwritten side still holds exactly `written_sha` (else `Moved`; at
+`overwritten_sha` already, only the record is marked). The objects are read
+from the served mirror after downloading any bucket pack it lacks (the
+`LocalWins` backup pack changes no ref, so a mirror in line with the
+manifest never fetched it). Here: `InboundGate::check`, then the manifest CAS
+against `written_sha`; on the forge: `push --atomic
+--force-with-lease=<ref>:<written sha>`. The record becomes `restored`, the
+mirror forgets the ref (`forget_ref`), so the next sync compares the two
+sides without a remembered sha, and it is audited as
+`mirror.ref.force.restored`. For a remote-side record the tab also shows the
+same push as a command to run by hand from a clone that has the sha.
 
 ## 9. Accepted design: releases (planned: tasks #263-#266, #268, #271, #272-#274)
 
@@ -812,7 +886,7 @@ rule of §7). To local: through the trash of §8.2, never by
 entry (`mirror.release.delete`), and obeys the orphan rule of §7.10. In `Confirm`
 mode the local deletion goes to the same queue and preview as refs.
 
-## 10. Accepted design: seeing and forcing a divergence (planned: tasks #295, #296, #297)
+## 10. Accepted design: seeing and forcing a divergence (built: tasks #295, #296; planned: #297)
 
 - **Diff view (#295), built `[V]`** (`divergence::Workspace`, web
   `repo_settings/mirror_diff.rs`). The remote ref is fetched to
@@ -839,16 +913,17 @@ mode the local deletion goes to the same queue and preview as refs.
   is a POST, Owner tier, CSRF; follow-ups carry the two shas shown and refuse
   if either side moved. Remote subjects, names, paths and tag text are
   escaped and never linked.
-- **Forced sync (#296).** An explicit per-ref action, Owner level, CSRF, in two
-  directions: force the remote to equal local
-  (`--force-with-lease=<ref>:<remote sha seen in the preview>`; aborts if the
-  remote moved since) or force local to equal the remote (manifest CAS through
-  the repo's push policy). Protected refs are never forced; `HEAD`'s branch
-  needs a separate confirmation. The preview lists the commits each side would
-  lose; confirm by typing the ref name; one ref per action, no "force all"; cap
-  and breaker for many refs; full audit; recovery per §8.3. Never fired by the
-  periodic sweep on its own (automatic resolution is §6.2's separate, capped
-  path). Adds no enum variants.
+- **Forced sync (#296), built `[V]`** (`force/`, web
+  `repo_settings/mirror_force.rs`). Under a difference panel, one button per
+  side the mirror's direction can write (`preview_mirror_force`); the preview
+  shows both shas, the direction, the commits the overwritten side loses and,
+  for the default branch, a warning with its own checkbox; `apply_mirror_force`
+  needs the ref's full name typed and carries the two shas shown, so a side
+  that moved refuses; each mirror lists its forced overwrites with a
+  `restore_mirror_force` button. All three are POST, Owner tier, CSRF. One ref
+  per action, no "force all"; protected refs never; cap of 10 per mirror and
+  24 h; audit and recovery per §8.3. Never fired by any sync trigger
+  (automatic resolution is §6.2's, #298). Adds no enum variants.
 - **CLI (#297).** `gitquarry mirror diff --repo R --mirror M --ref REF` and
   `gitquarry mirror force --repo R --mirror M --ref REF --direction local|remote
   --apply`; without `--apply` it is a preview; the same confirmation, audit and
