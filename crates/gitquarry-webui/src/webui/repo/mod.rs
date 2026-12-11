@@ -841,6 +841,7 @@ pub(crate) async fn handler_repo(
                 csrf: &crate::webui::csrf_field(&headers),
                 message: None,
                 publish_preview: None,
+                mirror_diff: None,
                 retry: None,
                 locale,
             },

@@ -238,9 +238,36 @@ fn reason_text(reason: RefStatusReason, locale: gitquarry_i18n::Locale) -> Strin
     }
 }
 
+/// Whether a ref's two sides both exist and differ, so that a difference can
+/// be shown: a deletion leaves one side without the ref.
+fn has_two_sides(reason: Option<RefStatusReason>) -> bool {
+    match reason {
+        None
+        | Some(
+            RefStatusReason::TagMoved
+            | RefStatusReason::Protected
+            | RefStatusReason::NotACommit
+            | RefStatusReason::Unknown,
+        ) => true,
+        Some(
+            RefStatusReason::DeletedOneSide
+            | RefStatusReason::DeleteConflict
+            | RefStatusReason::DeletionPending
+            | RefStatusReason::DeletionCapped
+            | RefStatusReason::RemoteEmpty,
+        ) => false,
+    }
+}
+
 /// The per-ref status of one mirror, branches and tags apart, each pill
-/// followed by the reason the sync recorded for it.
-pub(super) fn render_ref_status(mirror: &ExternalMirror, locale: gitquarry_i18n::Locale) -> Markup {
+/// followed by the reason the sync recorded for it, and a diverged ref by the
+/// button that shows its difference.
+pub(super) fn render_ref_status(
+    repo_name: &str,
+    mirror: &ExternalMirror,
+    csrf: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Markup {
     use gitquarry_i18n::web::repo_settings as t;
     let (tags, branches): (Vec<_>, Vec<_>) = mirror
         .ref_status
@@ -253,8 +280,12 @@ pub(super) fn render_ref_status(mirror: &ExternalMirror, locale: gitquarry_i18n:
                     strong { (heading) } ": "
                     @for (ref_name, status) in refs {
                         (ref_status_pill(ref_name, status, locale))
-                        @if let Some(reason) = mirror.ref_status_reasons.get(*ref_name) {
-                            span class="muted" { "(" (reason_text(*reason, locale)) ") " }
+                        @let reason = mirror.ref_status_reasons.get(*ref_name).copied();
+                        @if let Some(reason) = reason {
+                            span class="muted" { "(" (reason_text(reason, locale)) ") " }
+                        }
+                        @if **status == RefSyncStatus::Diverged && has_two_sides(reason) {
+                            (super::mirror_diff::view_button(repo_name, &mirror.id, ref_name, csrf, locale))
                         }
                     }
                 }

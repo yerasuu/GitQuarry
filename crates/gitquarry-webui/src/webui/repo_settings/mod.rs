@@ -39,6 +39,7 @@ mod general;
 mod labels;
 mod lfs_limit;
 mod mirror_deletions;
+mod mirror_diff;
 mod mirrors;
 mod move_repo;
 mod permissions;
@@ -91,6 +92,9 @@ fn needs_owner_tier(form: &RepoConfForm) -> bool {
         // immediately, without waiting for a sweep.
         "add_mirror" | "edit_mirror" | "delete_mirror" | "sync_mirror_now" | "approve_deletions"
         | "discard_deletions" | "restore_deletion" | "preview_deletions" => true,
+        // Read-only, but it makes the server reach the forge with the
+        // mirror's token and shows what the remote holds.
+        "view_mirror_diff" => true,
         // Same decision one step further: what of this repo becomes public.
         // The preview is included because it renders the repo's whole file
         // list and its secret-scan findings, "publish now" because it pushes.
@@ -206,6 +210,7 @@ pub(crate) async fn handler_repo_conf_post(
         .unwrap_or_default();
 
     let mut shown_preview = None;
+    let mut shown_diff = None;
     let outcome = match form.action.as_str() {
         "delete_repo" if form.confirm_name.trim() != name => FlashOutcome::Invalid(
             gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(locale, &name),
@@ -291,6 +296,11 @@ pub(crate) async fn handler_repo_conf_post(
         }
         "approve_deletions" | "discard_deletions" | "restore_deletion" | "preview_deletions" => {
             mirror_deletions::save_deletions(&ctx, &resolved, &name, &form, &actor, locale).await?
+        }
+        "view_mirror_diff" => {
+            let (outcome, diff) = mirror_diff::view_diff(&ctx, &resolved, &form, locale).await?;
+            shown_diff = diff;
+            outcome
         }
         "add_publish_mirror"
         | "edit_publish_mirror"
@@ -407,6 +417,7 @@ pub(crate) async fn handler_repo_conf_post(
                     csrf: &csrf_field(&headers),
                     message: Some(flash),
                     publish_preview: shown_preview.as_ref(),
+                    mirror_diff: shown_diff.as_ref(),
                     retry: retry_form,
                     locale,
                 },
@@ -455,6 +466,7 @@ pub(crate) async fn handler_repo_conf_post(
             csrf: &csrf_field(&headers),
             message: Some(flash),
             publish_preview: shown_preview.as_ref(),
+            mirror_diff: shown_diff.as_ref(),
             retry: retry_form,
             locale,
         },
@@ -566,6 +578,23 @@ pub(crate) struct RepoConfForm {
     restore_ref: String,
     #[serde(default)]
     restore_sha: String,
+    /// Only read by `view_mirror_diff`: the full ref name, the two shas a
+    /// panel already showed (empty on the first view), each side's commit
+    /// page offset, and the side and path of one file's diff.
+    #[serde(default)]
+    diff_ref: String,
+    #[serde(default)]
+    diff_local_sha: String,
+    #[serde(default)]
+    diff_remote_sha: String,
+    #[serde(default)]
+    diff_local_offset: String,
+    #[serde(default)]
+    diff_remote_offset: String,
+    #[serde(default)]
+    diff_side: String,
+    #[serde(default)]
+    diff_path: String,
     /// Only read by `edit_mirror` — CAS guard, same role `confirm_name`
     /// plays for delete/move but for concurrency instead of confirmation.
     #[serde(default)]
@@ -729,6 +758,9 @@ pub(crate) struct PageChrome<'a> {
     /// The preview a `preview_publish_mirror` click just computed, shown in
     /// that one response only: it is never stored.
     pub(crate) publish_preview: Option<&'a publish_mirrors::ShownPreview>,
+    /// The difference a `view_mirror_diff` click just computed, shown in that
+    /// one response only, like `publish_preview`.
+    pub(crate) mirror_diff: Option<&'a mirror_diff::ShownDiff>,
     /// `Some(&form)` only when the just-submitted action was rejected or
     /// hit a CAS conflict — lets whichever single sub-form actually failed
     /// re-render the user's own typed values instead of the stale stored
@@ -757,7 +789,7 @@ fn section_for_action(action: &str) -> &'static str {
         "set_lfs_max_blob_size" => "settings_lfs",
         "set_perm" => "settings_permissions",
         "add_mirror" | "edit_mirror" | "delete_mirror" | "sync_mirror_now" | "approve_deletions"
-        | "discard_deletions" | "restore_deletion" | "preview_deletions" => "settings_mirrors",
+        | "discard_deletions" | "restore_deletion" | "preview_deletions" | "view_mirror_diff" => "settings_mirrors",
         "add_publish_mirror"
         | "edit_publish_mirror"
         | "delete_publish_mirror"
@@ -873,6 +905,7 @@ pub(crate) fn render_settings_section(
         csrf,
         message,
         publish_preview,
+        mirror_diff,
         retry,
         locale,
     } = chrome;
@@ -946,9 +979,12 @@ pub(crate) fn render_settings_section(
             None,
             permissions::render_perm_grid(repo_name, granted, csrf, locale),
         ),
-        "settings_mirrors" => {
-            mirrors::render_mirrors_section(repo_name, mirrors, mr_links, deletion_records, csrf, locale)
-        }
+        "settings_mirrors" => html! {
+            @if let Some(shown) = mirror_diff {
+                (mirror_diff::render_panel(repo_name, shown, csrf, locale))
+            }
+            (mirrors::render_mirrors_section(repo_name, mirrors, mr_links, deletion_records, csrf, locale))
+        },
         "settings_publish" => publish_mirrors::render_publish_mirrors_section(
             repo_name,
             publish_mirrors,

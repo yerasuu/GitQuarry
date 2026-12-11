@@ -551,7 +551,7 @@ pub fn render_mirrors_section(
                             @if mirror.ref_status.is_empty() && mirror.last_error.is_none() {
                                 em { "—" }
                             }
-                            (render_ref_status(mirror, locale))
+                            (render_ref_status(repo_name, mirror, csrf, locale))
                         }
                         td {
                             form method="post" action=(&action_url) class="inline-form" data-async data-async-target="#mirrors-section" {

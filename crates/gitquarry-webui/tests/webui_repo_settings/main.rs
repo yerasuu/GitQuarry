@@ -7,6 +7,7 @@ mod general;
 mod labels;
 mod lfs_limit;
 mod mirror_deletions;
+mod mirror_diff;
 mod mirror_sync_settings;
 mod mirrors;
 mod move_repo;
