@@ -1,6 +1,7 @@
 //! The real binary's `gitquarry repack --apply` after a forced mirror sync
 //! (#296): the overwritten sha's objects survive while its record is
-//! restorable, on either side, and the restore puts the sha back afterwards.
+//! restorable, on either side, and the restore puts the sha back afterwards;
+//! once the mirror is deleted with its records (#333) they don't.
 //!
 //! The overwritten commit is reachable from nothing but the record: the
 //! local one only from `main` before the force, the remote one only from the
@@ -10,7 +11,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_mirror_external::access::ExternalMirror;
 use gitquarry_mirror_external::divergence::{DiffLimits, Pins, Side};
-use gitquarry_mirror_external::domain;
+use gitquarry_mirror_external::domain::{self, DeleteConfirmation};
 use gitquarry_mirror_external::force::{
     ForceConfirmation, ForceDirection, ForceRequest, ForceRestoreRequest, apply_force, restore_overwritten,
 };
@@ -159,6 +160,17 @@ impl Fixture {
         }
     }
 
+    /// Deletes the mirror, confirming the purge of its restorable record.
+    async fn delete_mirror(&self) {
+        let ctx = instance(self.dir.path(), "mirrors-delete").await;
+        let repo = resolve(&ctx).await;
+        let purged = domain::delete(&ctx, &repo.uid, &self.mirror.id, DeleteConfirmation::PurgeRestorable)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(purged.restorable_forces, 1);
+    }
+
     fn repack(&self) -> String {
         let out = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
             .args(["repack", REPO, "--apply"])
@@ -228,4 +240,15 @@ async fn repack_keeps_an_overwritten_remote_sha_and_it_is_restored_after() {
     assert!(f.readable(&f.remote, "mirrors-after").await);
     f.restore(Side::Remote, &f.remote).await;
     assert_eq!(git(&f.target, &["rev-parse", MAIN]).await, f.remote);
+}
+
+#[tokio::test]
+async fn repack_drops_an_overwritten_sha_once_its_mirror_is_deleted() {
+    let f = Fixture::forced(ForceDirection::RemoteWins).await;
+    f.delete_mirror().await;
+
+    let stderr = f.repack();
+
+    assert!(!stderr.contains("keeping the objects"), "{stderr}");
+    assert!(!f.readable(&f.local, "mirrors-after").await);
 }
