@@ -22,6 +22,13 @@ usage:
   gitquarry mirror deletions --repo OWNER/NAME [--mirror ID] [--bucket NAME]
   gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side local|remote
                            [--apply] [--bucket NAME]
+  gitquarry mirror diff --repo OWNER/NAME --mirror ID --ref REF [--file PATH]
+                        [--local-offset N] [--remote-offset N] [--bucket NAME]
+  gitquarry mirror force --repo OWNER/NAME --mirror ID --ref REF --direction local|remote
+                         [--apply --confirm-ref REF [--confirm-head]] [--bucket NAME]
+
+'diff' and 'force' (see 'gitquarry mirror diff --help') look at, and overwrite
+one side of, a ref that diverged between the repo and the mirror's remote.
 
 deletions lists, per external mirror of the repo, the deletions waiting for
 approval (pending, approved, cancelled) and the records of the deletions it
@@ -44,7 +51,7 @@ mirror.deletion.restored with actor 'operator'.
   --apply            restore";
 
 /// What the audit log names as the one who restored.
-const ACTOR: &str = "operator";
+pub(crate) const ACTOR: &str = "operator";
 
 #[derive(Debug)]
 enum Command {
@@ -127,6 +134,9 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
 }
 
 pub async fn run(rest: &[String]) -> Result<()> {
+    if matches!(rest.first().map(String::as_str), Some("diff" | "force")) {
+        return crate::force::command::run(rest).await;
+    }
     let Some(args) = parse_args(rest)? else {
         return Ok(());
     };
@@ -176,7 +186,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
 /// An instance over the configured bucket whose local mirrors live under
 /// `mirrors_root`, with every optional module and the post-push mirror sync
 /// off: nothing here serves, and nothing should sync behind the command.
-async fn open(bucket: Option<String>, mirrors_root: &std::path::Path) -> Result<AppContext> {
+pub(crate) async fn open(bucket: Option<String>, mirrors_root: &std::path::Path) -> Result<AppContext> {
     let config_path = config::Config::resolve_path()?;
     let conf =
         config::Config::load_from(&config_path).with_context(|| format!("couldn't read {}", config_path.display()))?;
@@ -221,7 +231,7 @@ async fn open(bucket: Option<String>, mirrors_root: &std::path::Path) -> Result<
     })
 }
 
-async fn stored_mirror(ctx: &AppContext, resolved: &ResolvedRepo, id: &str) -> Result<ExternalMirror> {
+pub(crate) async fn stored_mirror(ctx: &AppContext, resolved: &ResolvedRepo, id: &str) -> Result<ExternalMirror> {
     access::get_external_mirror(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, id)
         .await?
         .0

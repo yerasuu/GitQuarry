@@ -30,6 +30,7 @@
 //! the force first uploads a pack of what only the remote had. `gitquarry
 //! repack` keeps both through [`restore_points`].
 
+pub(crate) mod command;
 mod record;
 mod restore;
 
