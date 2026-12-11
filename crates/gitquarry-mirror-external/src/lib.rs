@@ -10,6 +10,7 @@
 
 pub mod access;
 pub mod deletion;
+pub mod divergence;
 pub mod domain;
 pub mod engine;
 pub mod git_remote;

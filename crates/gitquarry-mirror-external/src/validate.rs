@@ -472,3 +472,57 @@ pub fn validate_inbound_path(path: &str) -> Result<()> {
 fn is_hfs_ignorable(c: char) -> bool {
     matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
 }
+
+const MAX_MIRROR_REF_LEN: usize = 1024;
+
+/// Validates a full branch or tag name as a mirror syncs it, before it is
+/// used as the source of a fetch refspec and under the private namespace of
+/// `crate::divergence`. Only `refs/heads/` and `refs/tags/`, the two
+/// namespaces a mirror syncs, and a subset of
+/// [git-check-ref-format](https://git-scm.com/docs/git-check-ref-format):
+/// nothing that is refspec syntax (`:`, `+` up front, `*`, `^`, `~`, `?`,
+/// `[`), no `..`, `@{`, `//`, control character or whitespace, and no segment
+/// that starts with `.` or ends with `.lock`.
+pub fn validate_mirror_ref_name(name: &str) -> Result<()> {
+    let short = name
+        .strip_prefix("refs/heads/")
+        .or_else(|| name.strip_prefix("refs/tags/"));
+    let Some(short) = short.filter(|s| !s.is_empty()) else {
+        bail!("not a branch or tag name: {name:?}");
+    };
+    if name.len() > MAX_MIRROR_REF_LEN {
+        bail!("too-long ref name (max {MAX_MIRROR_REF_LEN})");
+    }
+    let bad_char = name.contains(|c: char| {
+        c.is_control() || c.is_whitespace() || matches!(c, ':' | '^' | '~' | '?' | '*' | '[' | '\\')
+    });
+    let bad_shape = name.contains("..")
+        || name.contains("@{")
+        || name.contains("//")
+        || short.starts_with(['-', '+'])
+        || name.ends_with(['/', '.'])
+        || short
+            .split('/')
+            .any(|seg| seg.is_empty() || seg.starts_with('.') || seg.ends_with(".lock"));
+    if bad_char || bad_shape {
+        bail!("invalid ref name: {name:?}");
+    }
+    Ok(())
+}
+
+/// Validates a path inside a tree that names one file of a diff. Any byte
+/// git allows in a tree entry passes, newlines, spaces and a leading `-`
+/// included, because a diverged branch can carry any of them; refused are
+/// only what no tree can hold (NUL, an empty segment, `.` or `..`), a leading
+/// `/`, and a length past what a form or a command line should carry. The
+/// diff runs it as a literal pathspec after `--`, so no character in it is
+/// read as an option or a glob.
+pub fn validate_diff_path(path: &str) -> Result<()> {
+    if path.is_empty() || path.len() > MAX_TREE_PATH_LEN {
+        bail!("empty or too-long path (max {MAX_TREE_PATH_LEN})");
+    }
+    if path.contains('\0') || path.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+        bail!("invalid path: {path:?}");
+    }
+    Ok(())
+}

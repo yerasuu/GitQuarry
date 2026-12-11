@@ -193,3 +193,53 @@ fn a_pr_number_and_a_branch_name_carry_no_refspec_or_option_syntax() {
         assert!(validate_branch_name(bad).is_err(), "{bad:?} accepted");
     }
 }
+
+#[test]
+fn a_mirror_ref_name_is_a_branch_or_tag_without_refspec_syntax() {
+    for ok in [
+        "refs/heads/main",
+        "refs/heads/feature/x-1",
+        "refs/tags/v1.2.3",
+        "refs/heads/a@b",
+    ] {
+        assert!(validate_mirror_ref_name(ok).is_ok(), "{ok}");
+    }
+    for bad in [
+        "main",
+        "refs/heads/",
+        "refs/remotes/origin/main",
+        "refs/gitquarry-mirror/x/refs/heads/main",
+        "refs/heads/a:refs/heads/b",
+        "refs/heads/-dash",
+        "refs/heads/+force",
+        "refs/heads/a..b",
+        "refs/heads/a//b",
+        "refs/heads/.hidden",
+        "refs/heads/x.lock",
+        "refs/heads/a b",
+        "refs/heads/a\nb",
+        "refs/heads/a*",
+        "refs/heads/x@{1}",
+        "refs/heads/trailing/",
+    ] {
+        assert!(validate_mirror_ref_name(bad).is_err(), "{bad:?}");
+    }
+    assert!(validate_mirror_ref_name(&format!("refs/heads/{}", "a".repeat(1100))).is_err());
+}
+
+#[test]
+fn a_diff_path_takes_odd_names_but_nothing_a_tree_cannot_hold() {
+    for ok in [
+        "f.txt",
+        "dir/new\nline.txt",
+        "with space.txt",
+        "-leading-dash",
+        "*.txt",
+        "dir/.hidden",
+    ] {
+        assert!(validate_diff_path(ok).is_ok(), "{ok:?}");
+    }
+    for bad in ["", "/abs", "dir/", "a//b", "../x", "a/./b", "nul\0byte"] {
+        assert!(validate_diff_path(bad).is_err(), "{bad:?}");
+    }
+}
