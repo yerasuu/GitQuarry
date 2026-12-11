@@ -243,6 +243,26 @@ msg!(delete_mirror_confirm(label: &str) {
     Locale::Es => "¿eliminar el espejo '{label}'? no se puede deshacer.",
     Locale::En => "delete mirror '{label}'? this cannot be undone.",
 });
+msg!(delete_mirror_purge_heading(label: &str) {
+    Locale::Es => "Eliminar el espejo '{label}' y sus registros",
+    Locale::En => "Delete mirror '{label}' and its records",
+});
+msg!(delete_mirror_purge_warning(deletions: usize, forces: usize, pending: usize) {
+    Locale::Es => "Este espejo aún tiene {deletions} borrado(s) aplicado(s) y {forces} sobrescritura(s) forzada(s) que se pueden restaurar, y {pending} borrado(s) en cola. Al eliminarlo se purgan todos sus registros y sus merge requests vinculados: ya no se podrá restaurar ninguno de esos refs, y gitquarry repack --apply dejará de conservar sus objetos.",
+    Locale::En => "This mirror still has {deletions} applied deletion(s) and {forces} forced overwrite(s) that can be restored, and {pending} queued deletion(s). Deleting it purges all its records and linked merge requests: none of those refs can be restored any more, and gitquarry repack --apply stops keeping their objects.",
+});
+msg!(delete_mirror_purge_button() {
+    Locale::Es => "eliminar y purgar los registros",
+    Locale::En => "delete and purge the records",
+});
+msg!(delete_mirror_needs_confirmation() {
+    Locale::Es => "este espejo tiene registros que aún se pueden restaurar: confirma abajo para eliminarlo.",
+    Locale::En => "this mirror has records that can still be restored: confirm below to delete it.",
+});
+msg!(mirror_removed(purged: usize) {
+    Locale::Es => "espejo eliminado; {purged} registro(s) purgado(s).",
+    Locale::En => "mirror removed; {purged} record(s) purged.",
+});
 msg!(add_mirror_button() { Locale::Es => "agregar espejo", Locale::En => "add mirror" });
 msg!(save_mirror_button() { Locale::Es => "guardar espejo", Locale::En => "save mirror" });
 msg!(mirror_added_token_saved() {
