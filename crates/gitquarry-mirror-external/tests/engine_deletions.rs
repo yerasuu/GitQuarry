@@ -612,6 +612,40 @@ async fn an_empty_forge_deletes_nothing_and_says_so() {
     assert!(f.applied().await.is_empty());
 }
 
+/// A breaker that stays tripped is audited when it trips, not on every sweep:
+/// the sweep stores the message as `last_error`, and an identical one is not
+/// audited again. No audit entry of the run carries the mirror's token.
+#[tokio::test]
+async fn a_breaker_that_stays_tripped_is_audited_once_and_no_entry_has_the_token() {
+    let h = history().await;
+    let mut case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_THERE, &h.b, Some(&h.b), None);
+    case.remote.clear();
+    let f = Fixture::new(&h, case).await;
+
+    let first = f.sync().await;
+    access::set_mirror_error(
+        f.ctx.backend().as_ref(),
+        &f.ctx.cipher,
+        &f.repo.uid,
+        &f.mirror_id,
+        first.failure_summary(),
+    )
+    .await
+    .unwrap();
+    let second = f.sync().await;
+
+    assert_eq!(second.deletions_blocked, first.deletions_blocked);
+    assert_eq!(f.audited(AUDIT_DELETION_BLOCKED).await.len(), 1);
+    let every = gitquarry_core::storage::audit::list_recent(&f.ctx.backend(), &f.ctx.cipher)
+        .await
+        .unwrap();
+    assert!(!every.is_empty());
+    for entry in every {
+        let text = format!("{} {} {} {:?}", entry.actor, entry.action, entry.target, entry.detail);
+        assert!(!text.contains("test-token-258"), "{text}");
+    }
+}
+
 /// More deletions than the per-run cap: none is applied, all are listed.
 #[tokio::test]
 async fn deletions_over_the_cap_are_all_held_back() {

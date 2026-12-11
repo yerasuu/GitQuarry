@@ -108,14 +108,20 @@ pub(crate) async fn run_deletions(
     };
     if let DeletionDecision::Blocked(block) = plan.decision {
         let message = blocked_message(block, &plan.candidates, mirror.last_synced.len());
-        audit(
-            ctx,
-            &actor,
-            AUDIT_DELETION_BLOCKED,
-            repo,
-            format!("{}: {message}", mirror.id),
-        )
-        .await;
+        // A breaker that stays tripped plans the same message every sweep,
+        // and the previous one is the mirror's `last_error`: audited when it
+        // first trips (or its candidates change), not once per sweep. A run
+        // whose per-ref error took `last_error`'s place audits it again.
+        if mirror.last_error.as_deref() != Some(message.as_str()) {
+            audit(
+                ctx,
+                &actor,
+                AUDIT_DELETION_BLOCKED,
+                repo,
+                format!("{}: {message}", mirror.id),
+            )
+            .await;
+        }
         run.blocked = Some(message);
         return Ok(run);
     }
