@@ -126,13 +126,19 @@ pub enum RefDeletionMode {
 ///
 /// Every level but [`Self::Manual`] is an automatic overwrite: the losing
 /// side's version is replaced, so it is only allowed when the mirror's
-/// direction can write the side that loses ([`validate_external_mirror`]),
-/// it never applies to a protected ref or the default branch, it counts
-/// against the same per-run cap as deletions, and what it replaces must stay
-/// recoverable (#286). An unknown value written by a later binary reads as
+/// direction can write the side that loses ([`validate_external_mirror`]).
+/// The sync applies it through `force::apply_policy`, the same path as a
+/// user's forced sync: a lease on the shas the run saw, a restorable
+/// `force::ForcedOverwrite` record, the audit, and the
+/// `force::MAX_FORCES_PER_WINDOW` cap, which user and automatic forces
+/// share. It never applies to a protected ref or the branch `HEAD` points
+/// at, never under `engine::SyncTrigger::PreServe`, and never to a tag on a
+/// tree or a blob. An unknown value written by a later binary reads as
 /// `Manual`.
 ///
-/// TODO: stored and validated only; the sync resolves nothing by it yet.
+/// Only the `branches` and `tags` classes have an effect: releases and
+/// assets don't sync yet (#266, #271), so their levels are stored and
+/// validated and do nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OnDiverge {
@@ -154,8 +160,11 @@ pub enum OnDiverge {
     /// - release assets: `AssetMeta::uploaded_at` here against the forge's
     ///   upload date.
     ///
-    /// Equal dates, or a date missing on either side, decide nothing: the
-    /// object is left as under `Manual`.
+    /// Equal dates, a date missing on either side (an old tag without a
+    /// tagger line), or a date more than `conflict::MAX_FUTURE_SKEW` ahead of
+    /// this server's clock decide nothing: the object is left as under
+    /// `Manual`. Both dates are whatever the author's clock said, so a date
+    /// in the future is the one an author can use to always win.
     NewestWins,
     /// Neither side is touched: the object is marked diverged and the owner
     /// resolves it by hand.
@@ -181,6 +190,18 @@ pub struct ConflictPolicy {
     /// Release assets. Reserved until assets sync (#271).
     #[serde(default)]
     pub assets: OnDiverge,
+}
+
+impl OnDiverge {
+    /// The stored name, for logs and audit details.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LocalWins => "local_wins",
+            Self::RemoteWins => "remote_wins",
+            Self::NewestWins => "newest_wins",
+            Self::Manual => "manual",
+        }
+    }
 }
 
 impl ConflictPolicy {

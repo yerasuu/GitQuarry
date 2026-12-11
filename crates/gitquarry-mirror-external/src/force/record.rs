@@ -5,7 +5,7 @@
 //! of applied deletions. While a record is restorable `gitquarry repack`
 //! keeps the overwritten sha and all it reaches ([`restore_points`]).
 
-use crate::access::{self, ExternalMirror};
+use crate::access::{self, ExternalMirror, OnDiverge};
 use crate::divergence::Side;
 use anyhow::{Result, bail};
 use gitquarry_core::app::AppContext;
@@ -41,9 +41,14 @@ pub struct ForcedOverwrite {
     /// When the force was applied; the retention counts from here.
     #[serde(default)]
     pub created_at: String,
-    /// The user who confirmed the force.
+    /// The user who confirmed the force, or `mirror:<id>` for one a
+    /// conflict level applied.
     #[serde(default)]
     pub forced_by: String,
+    /// The mirror's conflict level that applied this force on its own in a
+    /// sync (#298); `None` for a user's force.
+    #[serde(default)]
+    pub policy: Option<OnDiverge>,
     #[serde(default)]
     pub status: ForcedStatus,
     #[serde(default)]
@@ -63,6 +68,7 @@ impl Default for ForcedOverwrite {
             written_sha: String::new(),
             created_at: String::new(),
             forced_by: String::new(),
+            policy: None,
             status: ForcedStatus::Applied,
             restored_by: None,
             restored_at: None,

@@ -1,7 +1,8 @@
 //! Forced sync of a diverged ref (#296), against a plain bare repo standing in
 //! for the forge: both directions, the pins and the lease, protection, the
 //! `HEAD` confirmation, the record and its restore, the audit, and that no
-//! sync trigger ever forces.
+//! sync trigger forces the branch `HEAD` points at. The forces a conflict
+//! level applies in a sync are `conflict_policy.rs`'s.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::audit::AuditEntry;
@@ -495,10 +496,11 @@ async fn a_restore_never_overwrites_what_came_after_the_force() {
 }
 
 /// The sweep, the pre-serve sync and "sync now" (each a `sync_mirror_once`
-/// with its trigger) report the divergence and leave both sides alone, even
-/// with a conflict level that names a winner.
+/// with its trigger) report the divergence of the branch `HEAD` points at
+/// and leave both sides alone, even with a conflict level that names a
+/// winner: nobody is there to give its separate confirmation.
 #[tokio::test]
-async fn no_sync_trigger_ever_forces() {
+async fn no_sync_trigger_forces_the_head_branch() {
     let f = Fixture::with(|m| {
         m.on_diverge.branches = OnDiverge::LocalWins;
     })

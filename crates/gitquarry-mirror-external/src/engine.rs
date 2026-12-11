@@ -312,14 +312,22 @@ pub struct SyncReport {
     /// phase couldn't read what it needs. A failure, so the mirror's
     /// `last_error` says it.
     pub deletions_blocked: Option<String>,
+    /// Diverged refs the mirror's conflict level settled this run (#298),
+    /// each with a restorable `force::ForcedOverwrite` record.
+    pub resolved: Vec<String>,
+    /// Diverged refs a conflict level would have settled, held back because
+    /// the mirror reached `force::MAX_FORCES_PER_WINDOW`. Also in
+    /// `diverged`; a failure, so `last_error` names them.
+    pub resolutions_capped: Vec<String>,
 }
 
 impl SyncReport {
     /// One line naming what didn't sync, or `None` if everything the sweep
     /// planned actually landed. A diverged ref counts: the caller asked for
     /// a sync and that ref didn't get one, whatever the reason. So do
-    /// deletions a circuit breaker held back, after any ref that failed;
-    /// deletions waiting for approval don't.
+    /// deletions a circuit breaker held back and conflict resolutions the
+    /// force cap held back, after any ref that failed; deletions waiting for
+    /// approval don't.
     pub fn failure_summary(&self) -> Option<String> {
         if let Some((ref_name, error)) = self.errors.first() {
             let more = match self.errors.len() {
@@ -330,6 +338,13 @@ impl SyncReport {
         }
         if let Some(blocked) = &self.deletions_blocked {
             return Some(blocked.clone());
+        }
+        if !self.resolutions_capped.is_empty() {
+            return Some(format!(
+                "automatic conflict resolution held back: this mirror already forced {} refs in the last 24 hours; still diverged: {}",
+                crate::force::MAX_FORCES_PER_WINDOW,
+                self.resolutions_capped.join(", ")
+            ));
         }
         if self.diverged.is_empty() {
             return None;
@@ -653,12 +668,19 @@ async fn record_ref_status(
 /// log-and-continue discipline [`sync_repo_mirrors`] applies one level up
 /// for mirrors themselves.
 ///
-/// Moving a tag (`move_tags`) and propagating a deletion (`deletions`) are
+/// Moving a tag (`move_tags`), propagating a deletion (`deletions`) and
+/// resolving a divergence by the mirror's conflict level (`on_diverge`) are
 /// the steps that `trigger` can forbid: under [`SyncTrigger::PreServe`] a
-/// moved tag is reported, never moved, and a deletion is left alone. The
-/// phases still to come (#266, #298) branch on it the same way. A diverged
-/// ref is only ever reported: forcing one side is `crate::force`'s, on a
-/// user's confirmed request, under no trigger.
+/// moved tag is reported, never moved, a deletion is left alone and a
+/// diverged ref is only reported. The release phase still to come (#266)
+/// branches on it the same way.
+///
+/// Under [`SyncTrigger::Sweep`] and [`SyncTrigger::Manual`] a diverged branch
+/// or tag whose class level isn't `Manual` is forced after the ref loop,
+/// through `crate::force`'s checks, record, lease and audit (see
+/// `crate::conflict`), with the repo's own lock released first. The caller
+/// holds the repo's sweep lock, as [`sync_repo_mirrors`] and
+/// [`sync_one_mirror_now`] do.
 pub async fn sync_mirror_once(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -780,6 +802,10 @@ pub async fn sync_mirror_once(
         }
     }
 
+    // Settled after the loop, once the repo's lock is released: a force
+    // opens its own workspace over the served mirror and takes that lock
+    // shared.
+    let mut to_resolve = Vec::new();
     for ref_name in ref_names {
         if settled.contains(&ref_name) {
             continue;
@@ -916,10 +942,19 @@ pub async fn sync_mirror_once(
             // its own stored variant would mean migrating an enum for no
             // behavioural difference — the *report* is where they part
             // ways, since only one of them is a failure.
-            // No trigger forces here: a user does, through `crate::force`
-            // (#296). Automatic resolution (#298) will go through the same
-            // module, and never under `SyncTrigger::PreServe`.
+            // Forcing one side is `crate::force`'s: a user's (#296), or the
+            // mirror's conflict level (#298) through the same path, never
+            // under `SyncTrigger::PreServe`.
             Some(RefAction::Diverged(reason)) => {
+                if trigger.may_change_history_or_delete()
+                    && let (Some(local), Some(remote)) = (local_sha, remote_sha)
+                    && let Some(candidate) =
+                        crate::conflict::candidate(bare_repo, mirror, &ref_name, (local, remote), last_synced, reason)
+                            .await
+                {
+                    to_resolve.push(candidate);
+                    continue;
+                }
                 record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, reason).await;
                 report.diverged.push(ref_name.clone());
                 continue;
@@ -973,6 +1008,10 @@ pub async fn sync_mirror_once(
             }
         }
     }
+    drop(local_mirror);
+    if !to_resolve.is_empty() {
+        resolve_conflicts(ctx, resolved, mirror, to_resolve, &mut report).await;
+    }
     // Whatever the mode: records of deletions applied while it was another
     // one still expire. Not under `PreServe`, which has a latency bound.
     if trigger.may_change_history_or_delete()
@@ -986,6 +1025,46 @@ pub async fn sync_mirror_once(
         warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired forced-overwrite records");
     }
     Ok(report)
+}
+
+/// Applies the conflict levels' candidates and records each ref's outcome:
+/// a resolved ref was already recorded `InSync` by the force; the others
+/// stay `Diverged`, or `Error` when the force failed.
+async fn resolve_conflicts(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &access::ExternalMirror,
+    candidates: Vec<crate::conflict::Candidate>,
+    report: &mut SyncReport,
+) {
+    use crate::conflict::Settled;
+    for (candidate, settled) in crate::conflict::resolve(ctx, resolved, mirror, candidates).await {
+        let ref_name = candidate.ref_name;
+        match settled {
+            Settled::Resolved => report.resolved.push(ref_name),
+            Settled::Left(reason) => {
+                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, reason).await;
+                report.diverged.push(ref_name);
+            }
+            Settled::Capped(reason) => {
+                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, reason).await;
+                report.resolutions_capped.push(ref_name.clone());
+                report.diverged.push(ref_name);
+            }
+            Settled::Failed(error) => {
+                record_ref_status(
+                    ctx,
+                    resolved,
+                    mirror,
+                    &ref_name,
+                    RefSyncStatus::Error(error.clone()),
+                    None,
+                )
+                .await;
+                report.errors.push((ref_name, error));
+            }
+        }
+    }
 }
 
 /// Action of the audit entry for a tag a sync moved to follow the other side.

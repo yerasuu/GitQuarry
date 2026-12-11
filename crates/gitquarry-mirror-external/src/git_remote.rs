@@ -228,6 +228,50 @@ pub(crate) async fn peels_to_commit(git_dir: &Path, sha: &str) -> Result<bool> {
     Ok(kind == "commit")
 }
 
+/// The date an object carries, in seconds since the epoch: the committer
+/// date of a commit, the tagger date of a tag object. `None` for a tree, a
+/// blob, or a tag object without a tagger line (git before 0.99.1 wrote
+/// none, and nothing makes a forge's tag object carry one).
+///
+/// Read from the object's own header (`cat-file -p`), whose `committer` and
+/// `tagger` lines end in `<seconds> <offset>`
+/// ([git: signature format](https://git-scm.com/docs/signature-format), which shows
+/// both headers).
+pub(crate) async fn object_date(git_dir: &Path, sha: &str) -> Result<Option<i64>> {
+    let kind = run_text(
+        Some(git_dir),
+        &[
+            OsStr::new("cat-file"),
+            OsStr::new("-t"),
+            OsStr::new("--end-of-options"),
+            OsStr::new(sha),
+        ],
+    )
+    .await?;
+    let field = match kind.as_str() {
+        "commit" => "committer ",
+        "tag" => "tagger ",
+        _ => return Ok(None),
+    };
+    let raw = run(
+        Some(git_dir),
+        &[
+            OsStr::new("cat-file"),
+            OsStr::new("-p"),
+            OsStr::new("--end-of-options"),
+            OsStr::new(sha),
+        ],
+    )
+    .await?;
+    let text = String::from_utf8_lossy(&raw);
+    Ok(text
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .find_map(|line| line.strip_prefix(field))
+        .and_then(|ident| ident.rsplit(' ').nth(1))
+        .and_then(|secs| secs.parse().ok()))
+}
+
 /// Every ref `url` currently advertises, as a ref-name -> sha map.
 ///
 /// `--refs`, not a plain `ls-remote`: the default output also carries the

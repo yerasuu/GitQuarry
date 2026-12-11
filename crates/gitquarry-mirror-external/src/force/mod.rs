@@ -17,8 +17,10 @@
 //!
 //! Protected branches and tags are never forced, in either direction, and
 //! neither is a ref outside the mirror's patterns or a side the mirror's
-//! direction can't write. No sync trigger calls in here: a sweep, a pre-serve
-//! sync or a "sync now" never forces anything.
+//! direction can't write. The only other caller is a sync whose mirror sets a
+//! conflict level other than `Manual` (#298, `engine::sync_mirror_once`): it
+//! goes through the same checks, record and lease, never under the
+//! pre-serve trigger and never on the branch `HEAD` points at.
 //!
 //! # Recovery
 //!
@@ -41,7 +43,7 @@ pub use restore::{
     restore_overwritten,
 };
 
-use crate::access::ExternalMirror;
+use crate::access::{ExternalMirror, OnDiverge};
 use crate::divergence::{
     CommitPage, DiffLimits, Divergence, DivergenceRefused, MirrorRefName, Offsets, Pins, Side, Workspace,
 };
@@ -253,8 +255,56 @@ pub async fn apply_force(
         return Err(ForceRefused::ConfirmationMismatch.into());
     }
     let _sweep_guard = ctx.locks.lock(&crate::engine::sweep_lock_key(&resolved.uid)).await;
+    let by = ForcedBy::User {
+        actor,
+        confirm_head: confirmation.confirm_head,
+    };
+    force_pinned(ctx, resolved, mirror, request, pins, by).await
+}
+
+/// The force a conflict level other than `Manual` applies on its own during a
+/// sync (#298): every check, the record and the lease of [`apply_force`],
+/// with `mirror:<id>` as the actor and `level` kept on the record and in the
+/// audit detail. The branch `HEAD` points at is refused
+/// ([`ForceRefused::HeadNeedsConfirmation`]): nobody is there to give its
+/// confirmation.
+///
+/// The caller holds the repo's sweep lock (the sync does, through
+/// `engine::sync_repo_mirrors` or `engine::sync_one_mirror_now`) and must
+/// not hold the repo's own lock, which the workspace takes shared.
+pub(crate) async fn apply_policy(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+    request: &ForceRequest<'_>,
+    pins: Pins<'_>,
+    level: OnDiverge,
+) -> Result<ForcedOverwrite> {
+    force_pinned(ctx, resolved, mirror, request, pins, ForcedBy::Policy(level)).await
+}
+
+/// Who asked for a force, which decides the actor, the `HEAD` confirmation
+/// and what the record and the audit say about it.
+#[derive(Clone, Copy)]
+enum ForcedBy<'a> {
+    User { actor: &'a str, confirm_head: bool },
+    Policy(OnDiverge),
+}
+
+async fn force_pinned(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+    request: &ForceRequest<'_>,
+    pins: Pins<'_>,
+    by: ForcedBy<'_>,
+) -> Result<ForcedOverwrite> {
     let prepared = prepare(ctx, resolved, mirror, request).await?;
-    if prepared.is_head && !confirmation.confirm_head {
+    let (actor, confirm_head, policy) = match by {
+        ForcedBy::User { actor, confirm_head } => (actor.to_string(), confirm_head, None),
+        ForcedBy::Policy(level) => (format!("mirror:{}", mirror.id), false, Some(level)),
+    };
+    if prepared.is_head && !confirm_head {
         return Err(ForceRefused::HeadNeedsConfirmation.into());
     }
     let ref_name = request.ref_name.as_str();
@@ -269,7 +319,8 @@ pub async fn apply_force(
         overwritten_sha: overwritten.to_string(),
         written_sha: written.to_string(),
         created_at: String::new(),
-        forced_by: actor.to_string(),
+        forced_by: actor.clone(),
+        policy,
         status: ForcedStatus::Applied,
         restored_by: None,
         restored_at: None,
@@ -283,7 +334,7 @@ pub async fn apply_force(
         Some(_) => e,
         None => anyhow::anyhow!(crate::git_remote::redact_secrets(&format!("{e:#}"), &[&mirror.token])),
     })?;
-    info!(repo = %resolved.uid, mirror = %mirror.id, ref_name, side = side.as_str(), actor, "forced a mirror ref");
+    info!(repo = %resolved.uid, mirror = %mirror.id, ref_name, side = side.as_str(), actor, policy = policy.map(OnDiverge::as_str), "forced a mirror ref");
     if let Err(e) = crate::access::update_last_synced(
         ctx.backend().as_ref(),
         &ctx.cipher,
@@ -296,14 +347,11 @@ pub async fn apply_force(
     {
         warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, error = %format!("{e:#}"), "forced, but couldn't record the ref as synced");
     }
-    audit(
-        ctx,
-        resolved,
-        actor,
-        AUDIT_REF_FORCE,
-        format!("{}: {} {ref_name} {overwritten} -> {written}", mirror.id, side.as_str()),
-    )
-    .await;
+    let mut detail = format!("{}: {} {ref_name} {overwritten} -> {written}", mirror.id, side.as_str());
+    if let Some(level) = policy {
+        detail.push_str(&format!(" (automatic: on divergence {})", level.as_str()));
+    }
+    audit(ctx, resolved, &actor, AUDIT_REF_FORCE, detail).await;
     Ok(forced)
 }
 
