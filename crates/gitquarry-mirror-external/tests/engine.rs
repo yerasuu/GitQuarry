@@ -904,3 +904,27 @@ async fn a_deleted_repo_stops_being_mirrored_outward() {
     assert!(persisted.last_synced.is_empty());
     assert!(persisted.ref_status.is_empty());
 }
+
+/// Highest `sync_priority` first, equal priorities by id whatever their
+/// labels or listing order, and a mirror stored without one counts as 50.
+#[test]
+fn mirrors_sync_by_descending_priority_then_id() {
+    let mirror = |id: &str, label: &str, priority: Option<u8>| access::ExternalMirror {
+        id: id.to_string(),
+        label: label.to_string(),
+        sync_priority: priority.map_or_else(access::SyncPriority::default, access::SyncPriority),
+        ..Default::default()
+    };
+    let mut mirrors = vec![
+        mirror("c", "a", Some(10)),
+        mirror("b", "z", None),
+        mirror("d", "y", Some(90)),
+        mirror("a", "x", Some(50)),
+        mirror("e", "w", Some(90)),
+    ];
+
+    sort_by_sync_priority(&mut mirrors);
+
+    let order: Vec<&str> = mirrors.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(order, ["d", "e", "a", "b", "c"]);
+}

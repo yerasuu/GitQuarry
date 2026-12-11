@@ -205,9 +205,8 @@ impl ConflictPolicy {
 /// lower one is then compared against that result. It never makes one
 /// mirror overwrite what another wrote; that is [`ConflictPolicy`]'s job.
 ///
-/// A newtype so a mirror stored without it reads as 50 rather than 0.
-///
-/// TODO: stored and validated only; the sweep doesn't order by it yet.
+/// A newtype so a mirror stored without it reads as 50 rather than 0. The
+/// order is `engine::sort_by_sync_priority`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SyncPriority(pub u8);

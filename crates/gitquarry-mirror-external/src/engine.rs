@@ -136,7 +136,8 @@ pub(crate) fn sweep_lock_key(uid: &Uid) -> String {
     format!("mirror-sweep/{uid}")
 }
 
-/// Syncs every enabled mirror of one repo, one at a time — mirrors are
+/// Syncs every enabled mirror of one repo, one at a time, in
+/// [`sort_by_sync_priority`] order — mirrors are
 /// independent of each other, so one failing must never block the others
 /// (log-and-continue, same resilience `mirror::gc::sweep_once` and the
 /// other periodic sweeps already establish for their own per-item sweeps).
@@ -161,11 +162,9 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
     if config.deleted_at.is_some() {
         return Ok(());
     }
-    for mirror in crate::domain::list(ctx, &resolved.uid)
-        .await?
-        .into_iter()
-        .filter(|m| m.enabled)
-    {
+    let mut mirrors = crate::domain::list(ctx, &resolved.uid).await?;
+    sort_by_sync_priority(&mut mirrors);
+    for mirror in mirrors.into_iter().filter(|m| m.enabled) {
         let mut failure = match sync_mirror_once(ctx, resolved, &mirror, trigger).await {
             // A per-ref failure never makes this an `Err` — see
             // [`SyncReport`] — so the report is where "the sweep ran but
@@ -196,6 +195,15 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
         record_sync_outcome(ctx, &resolved.uid, &mirror.id, failure).await;
     }
     Ok(())
+}
+
+/// The order [`sync_repo_mirrors`] syncs one repo's mirrors in: highest
+/// `sync_priority` first, equal priorities by id, so the order never depends
+/// on labels or listing order. Each mirror's sync sees what the ones before
+/// it pulled, so where two mirrors disagree about a ref, the higher one's
+/// view lands here first and the lower one is compared against it.
+pub fn sort_by_sync_priority(mirrors: &mut [access::ExternalMirror]) {
+    mirrors.sort_by(|a, b| b.sync_priority.0.cmp(&a.sync_priority.0).then_with(|| a.id.cmp(&b.id)));
 }
 
 /// Persists a whole-mirror sync outcome to
