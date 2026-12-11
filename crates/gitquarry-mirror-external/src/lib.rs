@@ -13,6 +13,7 @@ pub mod deletion;
 pub mod divergence;
 pub mod domain;
 pub mod engine;
+pub mod force;
 pub mod git_remote;
 mod mr_sync;
 pub mod publish;

@@ -55,9 +55,10 @@ use crate::validate;
 use anyhow::{Context, Result};
 use git::{COMMIT_FORMAT, parse_commits, parse_name_status, parse_tag, run_capped, run_text};
 use gitquarry_core::app::{AppContext, Mirror, ResolvedRepo};
+use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 use tracing::debug;
@@ -141,7 +142,8 @@ impl FromStr for DiffPath {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Side {
     /// This repo, as its manifest holds the ref.
     Local,
@@ -450,6 +452,13 @@ impl Workspace {
             remote,
             limits,
         })
+    }
+
+    /// The workspace's bare repo: the remote side's objects, and the served
+    /// mirror's through its alternates. A forced sync packs and pushes from
+    /// here, so the served mirror is never written while its lock is shared.
+    pub(crate) fn git_dir(&self) -> &Path {
+        &self.dir
     }
 
     /// The ref the remote side was fetched to, inside this workspace only.

@@ -1,0 +1,521 @@
+//! Forced sync of a diverged ref (#296), against a plain bare repo standing in
+//! for the forge: both directions, the pins and the lease, protection, the
+//! `HEAD` confirmation, the record and its restore, the audit, and that no
+//! sync trigger ever forces.
+
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::audit::AuditEntry;
+use gitquarry_mirror_external::access::{ExternalMirror, OnDiverge, RefSyncStatus};
+use gitquarry_mirror_external::divergence::{DiffLimits, DivergenceRefused, MirrorRefName, Pins, Side};
+use gitquarry_mirror_external::domain;
+use gitquarry_mirror_external::engine::{SyncTrigger, sync_mirror_once};
+use gitquarry_mirror_external::force::{
+    AUDIT_REF_FORCE, AUDIT_REF_FORCE_RESTORED, ForceConfirmation, ForceDirection, ForceRefused, ForceRequest,
+    ForceRestoreRefused, ForceRestoreRequest, ForcedOverwrite, ForcedStatus, apply_force, list_forced, preview_force,
+    remote_recovery_command, restore_overwritten, restore_points,
+};
+use gitquarry_test_support::{Work, ctx, git};
+use std::path::PathBuf;
+
+const MAIN: &str = "refs/heads/main";
+const TOKEN: &str = "ghp_SENTINEL_FORCE_TOKEN";
+
+/// A repo whose `main` (its `HEAD`) is `base` plus one local commit, and a
+/// remote whose `main` is `base` plus one commit of its own: a divergence.
+struct Fixture {
+    _root: tempfile::TempDir,
+    ctx: AppContext,
+    repo: ResolvedRepo,
+    mirror: ExternalMirror,
+    local_work: Work,
+    _target_dir: tempfile::TempDir,
+    target: PathBuf,
+    remote_work: PathBuf,
+    local: String,
+    remote: String,
+}
+
+impl Fixture {
+    async fn new() -> Fixture {
+        Self::with(|_| {}).await
+    }
+
+    async fn with(configure: impl FnOnce(&mut ExternalMirror)) -> Fixture {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = ctx(root.path());
+        let repo = ctx.create_repo("alice/forced").await.unwrap().unwrap();
+        let local_work = Work::new().await;
+        local_work.commit(&[("f.txt", "base\n")], "base").await;
+
+        let target_dir = tempfile::tempdir().unwrap();
+        let target = target_dir.path().join("target.git");
+        git(
+            target_dir.path(),
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                &local_work.path().to_string_lossy(),
+                "target.git",
+            ],
+        )
+        .await;
+        let remote_work = target_dir.path().join("remote-work");
+        git(
+            target_dir.path(),
+            &["clone", "-q", &target.to_string_lossy(), "remote-work"],
+        )
+        .await;
+
+        let local = local_work.commit(&[("f.txt", "local\n")], "local change").await;
+        local_work.push(&repo, MAIN).await;
+
+        let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
+            .await
+            .unwrap();
+        settings.mirror_extra_hosts.push("example.invalid".to_string());
+        gitquarry_core::storage::settings::put_settings(
+            ctx.backend().as_ref(),
+            &settings,
+            etag.as_deref(),
+            &ctx.cipher,
+        )
+        .await
+        .unwrap();
+        let mut mirror = ExternalMirror {
+            remote_url: "https://example.invalid/acme/target.git".to_string(),
+            token: TOKEN.to_string(),
+            enabled: true,
+            label: "target".to_string(),
+            ..Default::default()
+        };
+        configure(&mut mirror);
+        let stored = domain::create(&ctx, &repo.uid, mirror).await.unwrap();
+        // The form only takes http(s) URLs; every call below gets the mirror
+        // as stored but pointed at the local bare repo.
+        let mirror = ExternalMirror {
+            remote_url: target.to_string_lossy().to_string(),
+            ..stored
+        };
+        let mut f = Fixture {
+            _root: root,
+            ctx,
+            repo,
+            mirror,
+            local_work,
+            _target_dir: target_dir,
+            target,
+            remote_work,
+            local,
+            remote: String::new(),
+        };
+        f.remote = f.remote_commit("remote change").await;
+        f
+    }
+
+    async fn remote_commit(&self, message: &str) -> String {
+        std::fs::write(self.remote_work.join("r.txt"), message).unwrap();
+        git(&self.remote_work, &["add", "-A"]).await;
+        git(&self.remote_work, &["commit", "-q", "-m", message]).await;
+        git(
+            &self.remote_work,
+            &["push", "-q", "-f", "origin", "HEAD:refs/heads/main"],
+        )
+        .await;
+        git(&self.remote_work, &["rev-parse", "HEAD"]).await
+    }
+
+    async fn remote_main(&self) -> String {
+        git(&self.target, &["rev-parse", MAIN]).await
+    }
+
+    async fn local_main(&self) -> Option<String> {
+        self.repo.remote.get_manifest().await.unwrap().0.refs.get(MAIN).cloned()
+    }
+
+    fn ref_name() -> MirrorRefName {
+        MAIN.parse().unwrap()
+    }
+
+    async fn preview(
+        &self,
+        direction: ForceDirection,
+    ) -> anyhow::Result<gitquarry_mirror_external::force::ForcePreview> {
+        let name = Self::ref_name();
+        preview_force(
+            &self.ctx,
+            &self.repo,
+            &self.mirror,
+            &ForceRequest {
+                ref_name: &name,
+                direction,
+                pins: None,
+                limits: DiffLimits::default(),
+            },
+        )
+        .await
+    }
+
+    /// Applies with the fixture's two shas as the pins, the exact name typed
+    /// and the `HEAD` confirmation given.
+    async fn apply(&self, direction: ForceDirection) -> anyhow::Result<ForcedOverwrite> {
+        self.apply_with(direction, (&self.local, &self.remote), MAIN, true)
+            .await
+    }
+
+    async fn apply_with(
+        &self,
+        direction: ForceDirection,
+        (local, remote): (&str, &str),
+        typed: &str,
+        confirm_head: bool,
+    ) -> anyhow::Result<ForcedOverwrite> {
+        let name = Self::ref_name();
+        apply_force(
+            &self.ctx,
+            &self.repo,
+            &self.mirror,
+            &ForceRequest {
+                ref_name: &name,
+                direction,
+                pins: Some(Pins { local, remote }),
+                limits: DiffLimits::default(),
+            },
+            ForceConfirmation {
+                typed_ref_name: typed,
+                confirm_head,
+            },
+            "alice",
+        )
+        .await
+    }
+
+    async fn restore(&self, side: Side, overwritten: &str) -> anyhow::Result<bool> {
+        restore_overwritten(
+            &self.ctx,
+            &self.repo,
+            &self.mirror,
+            ForceRestoreRequest {
+                side,
+                ref_name: MAIN,
+                overwritten_sha: overwritten,
+            },
+            "alice",
+        )
+        .await
+        .map(|plan| plan.already_there)
+    }
+
+    async fn records(&self) -> Vec<ForcedOverwrite> {
+        list_forced(&self.ctx, &self.repo.uid, &self.mirror.id).await.unwrap()
+    }
+
+    async fn audited(&self, action: &str) -> Vec<AuditEntry> {
+        gitquarry_core::storage::audit::list_recent(&self.ctx.backend(), &self.ctx.cipher)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.action == action)
+            .collect()
+    }
+
+    /// The mirror as the bucket holds it now, pointed at the bare repo.
+    async fn stored_mirror(&self) -> ExternalMirror {
+        let (stored, _etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror.id)
+            .await
+            .unwrap()
+            .unwrap();
+        ExternalMirror {
+            remote_url: self.mirror.remote_url.clone(),
+            ..stored
+        }
+    }
+
+    async fn protect_main(&self) {
+        let (mut config, etag) = self.repo.remote.get_repo_config().await.unwrap();
+        config.protected_branches.insert("main".to_string());
+        gitquarry_core::storage::settings::put_repo_config(
+            self.ctx.backend().as_ref(),
+            self.repo.uid.as_str(),
+            &config,
+            etag.as_deref(),
+            &self.ctx.cipher,
+        )
+        .await
+        .unwrap();
+    }
+}
+
+fn force_refused(result: anyhow::Result<impl std::fmt::Debug>) -> ForceRefused {
+    let error = result.expect_err("refused");
+    error
+        .downcast_ref::<ForceRefused>()
+        .unwrap_or_else(|| panic!("not a ForceRefused: {error:#}"))
+        .clone()
+}
+
+fn moved(result: anyhow::Result<impl std::fmt::Debug>) -> Side {
+    let error = result.expect_err("refused");
+    match error.downcast_ref::<DivergenceRefused>() {
+        Some(DivergenceRefused::Moved(side)) => *side,
+        _ => panic!("not a move: {error:#}"),
+    }
+}
+
+#[tokio::test]
+async fn the_preview_shows_both_shas_and_what_the_overwritten_side_loses() {
+    let f = Fixture::new().await;
+    let preview = f.preview(ForceDirection::LocalWins).await.unwrap();
+    assert_eq!(preview.overwritten_sha(), f.remote);
+    assert_eq!(preview.written_sha(), f.local);
+    assert!(preview.is_head);
+    let lost = preview.lost_commits().unwrap();
+    assert_eq!(lost.total, 1);
+    assert_eq!(lost.commits[0].sha, f.remote);
+
+    let preview = f.preview(ForceDirection::RemoteWins).await.unwrap();
+    assert_eq!(preview.overwritten_sha(), f.local);
+    assert_eq!(preview.lost_commits().unwrap().commits[0].subject, "local change");
+
+    // Nothing moved, nothing recorded.
+    assert_eq!(f.remote_main().await, f.remote);
+    assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
+    assert!(f.records().await.is_empty());
+}
+
+#[tokio::test]
+async fn local_wins_overwrites_the_remote_records_it_and_audits_it() {
+    let f = Fixture::new().await;
+    let record = f.apply(ForceDirection::LocalWins).await.unwrap();
+
+    assert_eq!(f.remote_main().await, f.local);
+    assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
+    assert_eq!(record.side, Side::Remote);
+    assert_eq!(record.overwritten_sha, f.remote);
+    assert_eq!(record.written_sha, f.local);
+    assert_eq!(record.forced_by, "alice");
+    assert_eq!(f.records().await, vec![record.clone()]);
+    let stored = f.stored_mirror().await;
+    assert_eq!(stored.last_synced.get(MAIN), Some(&f.local));
+    assert_eq!(stored.ref_status.get(MAIN), Some(&RefSyncStatus::InSync));
+
+    let audit = f.audited(AUDIT_REF_FORCE).await;
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].actor, "alice");
+    // `create_repo` stores no full name, so the target falls back to the uid.
+    assert_eq!(audit[0].target, f.repo.uid.as_str());
+    let detail = audit[0].detail.clone().unwrap();
+    assert_eq!(
+        detail,
+        format!("{}: remote {MAIN} {} -> {}", f.mirror.id, f.remote, f.local)
+    );
+    assert!(!detail.contains(TOKEN));
+
+    let command = remote_recovery_command(&f.mirror, &record).unwrap();
+    assert!(
+        command.contains(&format!("--force-with-lease={MAIN}:{}", f.local)),
+        "{command}"
+    );
+    assert!(command.ends_with(&format!("{}:{MAIN}", f.remote)), "{command}");
+    assert!(!command.contains(TOKEN));
+}
+
+#[tokio::test]
+async fn remote_wins_overwrites_this_repo_through_the_manifest() {
+    let f = Fixture::new().await;
+    let record = f.apply(ForceDirection::RemoteWins).await.unwrap();
+
+    assert_eq!(f.local_main().await.as_deref(), Some(f.remote.as_str()));
+    assert_eq!(f.remote_main().await, f.remote);
+    assert_eq!(record.side, Side::Local);
+    assert_eq!(record.overwritten_sha, f.local);
+    let served = f.ctx.open_mirror(&f.repo).await.unwrap();
+    assert_eq!(git(&served.path, &["rev-parse", MAIN]).await, f.remote);
+    assert!(remote_recovery_command(&f.mirror, &record).is_none());
+    let detail = f.audited(AUDIT_REF_FORCE).await[0].detail.clone().unwrap();
+    assert_eq!(
+        detail,
+        format!("{}: local {MAIN} {} -> {}", f.mirror.id, f.local, f.remote)
+    );
+}
+
+#[tokio::test]
+async fn a_remote_that_moved_after_the_preview_is_never_overwritten() {
+    let f = Fixture::new().await;
+    f.preview(ForceDirection::LocalWins).await.unwrap();
+    let newer = f.remote_commit("pushed meanwhile").await;
+
+    assert_eq!(moved(f.apply(ForceDirection::LocalWins).await), Side::Remote);
+    assert_eq!(f.remote_main().await, newer);
+    assert!(f.records().await.is_empty());
+    assert!(f.audited(AUDIT_REF_FORCE).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_local_side_that_moved_after_the_preview_is_never_overwritten() {
+    let f = Fixture::new().await;
+    let newer = f.local_work.commit(&[("g.txt", "more\n")], "local again").await;
+    f.local_work.push(&f.repo, MAIN).await;
+
+    assert_eq!(moved(f.apply(ForceDirection::RemoteWins).await), Side::Local);
+    assert_eq!(f.local_main().await, Some(newer));
+    assert!(f.records().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_protected_branch_is_never_forced_either_way() {
+    let f = Fixture::new().await;
+    f.protect_main().await;
+    for direction in [ForceDirection::LocalWins, ForceDirection::RemoteWins] {
+        assert_eq!(force_refused(f.preview(direction).await), ForceRefused::Protected);
+        assert_eq!(force_refused(f.apply(direction).await), ForceRefused::Protected);
+    }
+    assert_eq!(f.remote_main().await, f.remote);
+    assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
+    assert!(f.records().await.is_empty());
+}
+
+#[tokio::test]
+async fn the_head_branch_needs_its_own_confirmation() {
+    let f = Fixture::new().await;
+    for direction in [ForceDirection::LocalWins, ForceDirection::RemoteWins] {
+        let refused = f.apply_with(direction, (&f.local, &f.remote), MAIN, false).await;
+        assert_eq!(force_refused(refused), ForceRefused::HeadNeedsConfirmation);
+    }
+    assert_eq!(f.remote_main().await, f.remote);
+    assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
+    assert!(f.records().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_mistyped_name_or_a_missing_pin_changes_nothing() {
+    let f = Fixture::new().await;
+    for typed in ["main", "refs/heads/main ", "refs/heads/mai", ""] {
+        let refused = f
+            .apply_with(ForceDirection::LocalWins, (&f.local, &f.remote), typed, true)
+            .await;
+        assert_eq!(force_refused(refused), ForceRefused::ConfirmationMismatch, "{typed:?}");
+    }
+    let name = Fixture::ref_name();
+    let unpinned = apply_force(
+        &f.ctx,
+        &f.repo,
+        &f.mirror,
+        &ForceRequest {
+            ref_name: &name,
+            direction: ForceDirection::LocalWins,
+            pins: None,
+            limits: DiffLimits::default(),
+        },
+        ForceConfirmation {
+            typed_ref_name: MAIN,
+            confirm_head: true,
+        },
+        "alice",
+    )
+    .await;
+    assert_eq!(force_refused(unpinned), ForceRefused::NotPreviewed);
+    assert_eq!(f.remote_main().await, f.remote);
+    assert!(f.records().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_direction_that_cant_write_the_side_refuses() {
+    let f = Fixture::with(|m| m.direction = gitquarry_mirror_external::access::SyncDirection::PullOnly).await;
+    assert_eq!(
+        force_refused(f.apply(ForceDirection::LocalWins).await),
+        ForceRefused::DirectionForbids
+    );
+    assert_eq!(f.remote_main().await, f.remote);
+}
+
+#[tokio::test]
+async fn the_overwritten_remote_sha_is_restored_from_its_record() {
+    let f = Fixture::new().await;
+    f.apply(ForceDirection::LocalWins).await.unwrap();
+    assert_eq!(
+        restore_points(f.ctx.backend().as_ref(), &f.ctx.cipher, &f.repo.uid)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    assert!(!f.restore(Side::Remote, &f.remote).await.unwrap());
+    assert_eq!(f.remote_main().await, f.remote);
+    let records = f.records().await;
+    assert_eq!(records[0].status, ForcedStatus::Restored);
+    assert_eq!(records[0].restored_by.as_deref(), Some("alice"));
+    assert!(
+        restore_points(f.ctx.backend().as_ref(), &f.ctx.cipher, &f.repo.uid)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!f.stored_mirror().await.last_synced.contains_key(MAIN));
+    let audit = f.audited(AUDIT_REF_FORCE_RESTORED).await;
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].actor, "alice");
+
+    let again = f.restore(Side::Remote, &f.remote).await.expect_err("restored already");
+    assert_eq!(
+        again.downcast_ref::<ForceRestoreRefused>(),
+        Some(&ForceRestoreRefused::NoRecord)
+    );
+}
+
+#[tokio::test]
+async fn the_overwritten_local_sha_is_restored_from_its_record() {
+    let f = Fixture::new().await;
+    f.apply(ForceDirection::RemoteWins).await.unwrap();
+
+    assert!(!f.restore(Side::Local, &f.local).await.unwrap());
+    assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
+    let served = f.ctx.open_mirror(&f.repo).await.unwrap();
+    assert_eq!(git(&served.path, &["rev-parse", MAIN]).await, f.local);
+}
+
+#[tokio::test]
+async fn a_restore_never_overwrites_what_came_after_the_force() {
+    let f = Fixture::new().await;
+    f.apply(ForceDirection::LocalWins).await.unwrap();
+    git(&f.remote_work, &["fetch", "-q", "origin"]).await;
+    git(&f.remote_work, &["reset", "-q", "--hard", "origin/main"]).await;
+    let newer = f.remote_commit("after the force").await;
+
+    let refused = f.restore(Side::Remote, &f.remote).await.expect_err("moved");
+    assert_eq!(
+        refused.downcast_ref::<ForceRestoreRefused>(),
+        Some(&ForceRestoreRefused::Moved {
+            sha: Some(newer.clone())
+        })
+    );
+    assert_eq!(f.remote_main().await, newer);
+    assert_eq!(f.records().await[0].status, ForcedStatus::Applied);
+}
+
+/// The sweep, the pre-serve sync and "sync now" (each a `sync_mirror_once`
+/// with its trigger) report the divergence and leave both sides alone, even
+/// with a conflict level that names a winner.
+#[tokio::test]
+async fn no_sync_trigger_ever_forces() {
+    let f = Fixture::with(|m| {
+        m.on_diverge.branches = OnDiverge::LocalWins;
+    })
+    .await;
+    for trigger in [SyncTrigger::Sweep, SyncTrigger::PreServe, SyncTrigger::Manual] {
+        let report = sync_mirror_once(&f.ctx, &f.repo, &f.stored_mirror().await, trigger)
+            .await
+            .unwrap();
+        assert_eq!(report.diverged, [MAIN], "{trigger:?}");
+    }
+
+    assert_eq!(f.remote_main().await, f.remote);
+    assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
+    assert!(f.records().await.is_empty());
+    assert!(f.audited(AUDIT_REF_FORCE).await.is_empty());
+    assert_eq!(
+        f.stored_mirror().await.ref_status.get(MAIN),
+        Some(&RefSyncStatus::Diverged)
+    );
+}

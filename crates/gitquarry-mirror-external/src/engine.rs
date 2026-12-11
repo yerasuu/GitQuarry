@@ -69,7 +69,7 @@ pub enum SyncTrigger {
 
 impl SyncTrigger {
     /// `true` when this run may delete a ref, move one other than by
-    /// fast-forward, or sync releases (#258, #266, #296, #298). Those phases
+    /// fast-forward, or sync releases (#258, #266, #298). Those phases
     /// check this and skip themselves otherwise; the mirror's own settings
     /// still decide whether they run at all.
     pub fn may_change_history_or_delete(self) -> bool {
@@ -522,7 +522,7 @@ async fn check_inbound(
 /// `ref_name` on every attempt, or nothing is written: what replaces an
 /// existing ref is decided against the sha the planner saw, never whatever
 /// landed since.
-async fn persist_pulled_ref_to_s3(
+pub(crate) async fn persist_pulled_ref_to_s3(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     bare_repo: &Path,
@@ -648,7 +648,9 @@ async fn record_ref_status(
 /// Moving a tag (`move_tags`) and propagating a deletion (`deletions`) are
 /// the steps that `trigger` can forbid: under [`SyncTrigger::PreServe`] a
 /// moved tag is reported, never moved, and a deletion is left alone. The
-/// phases still to come (#266, #296, #298) branch on it the same way.
+/// phases still to come (#266, #298) branch on it the same way. A diverged
+/// ref is only ever reported: forcing one side is `crate::force`'s, on a
+/// user's confirmed request, under no trigger.
 pub async fn sync_mirror_once(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -906,9 +908,9 @@ pub async fn sync_mirror_once(
             // its own stored variant would mean migrating an enum for no
             // behavioural difference — the *report* is where they part
             // ways, since only one of them is a failure.
-            // Where #296/#298 (force one side) will act, and only when
-            // `trigger` allows it: under `SyncTrigger::PreServe` it stays
-            // exactly this.
+            // No trigger forces here: a user does, through `crate::force`
+            // (#296). Automatic resolution (#298) will go through the same
+            // module, and never under `SyncTrigger::PreServe`.
             Some(RefAction::Diverged(reason)) => {
                 record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, reason).await;
                 report.diverged.push(ref_name.clone());
@@ -969,6 +971,11 @@ pub async fn sync_mirror_once(
         && let Err(e) = crate::deletion::purge_expired_applied(ctx, &resolved.uid, mirror).await
     {
         warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired deletion records");
+    }
+    if trigger.may_change_history_or_delete()
+        && let Err(e) = crate::force::purge_expired(ctx, &resolved.uid, mirror).await
+    {
+        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired forced-overwrite records");
     }
     Ok(report)
 }
