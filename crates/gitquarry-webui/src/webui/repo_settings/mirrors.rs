@@ -19,6 +19,7 @@ use gitquarry_mirror_external::access::{
 };
 use gitquarry_mirror_external::deletion::PendingDeletion;
 use gitquarry_mirror_external::domain;
+use gitquarry_mirror_external::force::ForcedOverwrite;
 use maud::{Markup, PreEscaped, html};
 use std::collections::HashMap;
 
@@ -506,6 +507,7 @@ pub fn render_mirrors_section(
     mirrors: &[(ExternalMirror, String)],
     mr_links: &HashMap<String, Vec<ExternalPrLink>>,
     deletion_records: &HashMap<String, Vec<PendingDeletion>>,
+    forced_records: &HashMap<String, Vec<ForcedOverwrite>>,
     csrf: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Markup {
@@ -580,6 +582,7 @@ pub fn render_mirrors_section(
                     tr {
                         td colspan="5" {
                             (render_deletions(repo_name, mirror, deletion_records.get(&mirror.id).map_or(&[][..], Vec::as_slice), csrf, locale))
+                            (super::mirror_force::render_records(repo_name, mirror, forced_records.get(&mirror.id).map_or(&[][..], Vec::as_slice), csrf, locale))
                         }
                     }
                     tr {

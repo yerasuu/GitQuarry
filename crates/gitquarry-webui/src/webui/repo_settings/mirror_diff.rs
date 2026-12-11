@@ -15,7 +15,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::validate::short_sha;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::mirror_diff as t;
-use gitquarry_mirror_external::access::cap_error;
+use gitquarry_mirror_external::access::{SyncDirection, cap_error};
 use gitquarry_mirror_external::divergence::{
     ChangeKind, CommitPage, DiffLimits, DiffPath, Divergence, DivergenceRefused, FileDiff, FileSummary, MirrorRefName,
     Offsets, Pins, RefSide, Side, TagKind, Workspace,
@@ -28,6 +28,8 @@ use maud::{Markup, PreEscaped, html};
 pub(crate) struct ShownDiff {
     mirror_id: String,
     mirror_label: String,
+    /// Which sides the force buttons under the panel may offer.
+    mirror_direction: SyncDirection,
     divergence: Divergence,
     offsets: Offsets,
     file: Option<ShownFile>,
@@ -127,6 +129,7 @@ pub(super) async fn view_diff(
         anyhow::Ok(ShownDiff {
             mirror_id: mirror.id.clone(),
             mirror_label: mirror.label.clone(),
+            mirror_direction: mirror.direction,
             divergence,
             offsets: request.offsets,
             file,
@@ -378,6 +381,14 @@ pub(super) fn render_panel(repo_name: &str, shown: &ShownDiff, csrf: &str, local
             @if let Some(file) = &shown.file {
                 (render_file(file, locale))
             }
+            (super::mirror_force::force_buttons(
+                &action_url,
+                csrf,
+                &shown.mirror_id,
+                shown.mirror_direction,
+                (&d.ref_name, &d.local.sha, &d.remote.sha),
+                locale,
+            ))
         }
     }
 }

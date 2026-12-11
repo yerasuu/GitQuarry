@@ -40,6 +40,7 @@ mod labels;
 mod lfs_limit;
 mod mirror_deletions;
 mod mirror_diff;
+mod mirror_force;
 mod mirrors;
 mod move_repo;
 mod permissions;
@@ -95,6 +96,9 @@ fn needs_owner_tier(form: &RepoConfForm) -> bool {
         // Read-only, but it makes the server reach the forge with the
         // mirror's token and shows what the remote holds.
         "view_mirror_diff" => true,
+        // Overwrites one side's history: the preview reaches the forge like
+        // the difference view, the apply and the restore rewrite a ref.
+        "preview_mirror_force" | "apply_mirror_force" | "restore_mirror_force" => true,
         // Same decision one step further: what of this repo becomes public.
         // The preview is included because it renders the repo's whole file
         // list and its secret-scan findings, "publish now" because it pushes.
@@ -211,6 +215,7 @@ pub(crate) async fn handler_repo_conf_post(
 
     let mut shown_preview = None;
     let mut shown_diff = None;
+    let mut shown_force = None;
     let outcome = match form.action.as_str() {
         "delete_repo" if form.confirm_name.trim() != name => FlashOutcome::Invalid(
             gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(locale, &name),
@@ -302,6 +307,11 @@ pub(crate) async fn handler_repo_conf_post(
             shown_diff = diff;
             outcome
         }
+        "preview_mirror_force" | "apply_mirror_force" | "restore_mirror_force" => {
+            let (outcome, force) = mirror_force::save_force(&ctx, &resolved, &form, &actor, locale).await?;
+            shown_force = force;
+            outcome
+        }
         "add_publish_mirror"
         | "edit_publish_mirror"
         | "delete_publish_mirror"
@@ -357,6 +367,7 @@ pub(crate) async fn handler_repo_conf_post(
     let mirrors_list = gitquarry_mirror_external::domain::list_with_etags(&ctx, &resolved.uid).await?;
     let mr_links_by_mirror = mirrors::fetch_mr_links_by_mirror(&ctx, &resolved.uid, &mirrors_list).await?;
     let deletion_records = mirror_deletions::fetch_deletion_records(&ctx, &resolved.uid, &mirrors_list).await?;
+    let forced_records = mirror_force::fetch_forced_records(&ctx, &resolved.uid, &mirrors_list).await?;
     let publish_mirrors_list = publish_mirrors::list_publish_mirrors(&ctx, &resolved.uid).await?;
     // Async (`data-async-target="#mirrors-section"`, see `super::ASYNC_HEADER`'s
     // own doc comment): `sync_mirror_now`/`delete_mirror` only ever change
@@ -370,6 +381,7 @@ pub(crate) async fn handler_repo_conf_post(
                 &mirrors_list,
                 &mr_links_by_mirror,
                 &deletion_records,
+                &forced_records,
                 &csrf_field(&headers),
                 locale,
             )
@@ -411,6 +423,7 @@ pub(crate) async fn handler_repo_conf_post(
                     mirrors: &mirrors_list,
                     mr_links: &mr_links_by_mirror,
                     deletion_records: &deletion_records,
+                    forced_records: &forced_records,
                     publish_mirrors: &publish_mirrors_list,
                 },
                 PageChrome {
@@ -418,6 +431,7 @@ pub(crate) async fn handler_repo_conf_post(
                     message: Some(flash),
                     publish_preview: shown_preview.as_ref(),
                     mirror_diff: shown_diff.as_ref(),
+                    mirror_force: shown_force.as_ref(),
                     retry: retry_form,
                     locale,
                 },
@@ -460,6 +474,7 @@ pub(crate) async fn handler_repo_conf_post(
             mirrors: &mirrors_list,
             mr_links: &mr_links_by_mirror,
             deletion_records: &deletion_records,
+            forced_records: &forced_records,
             publish_mirrors: &publish_mirrors_list,
         },
         PageChrome {
@@ -467,6 +482,7 @@ pub(crate) async fn handler_repo_conf_post(
             message: Some(flash),
             publish_preview: shown_preview.as_ref(),
             mirror_diff: shown_diff.as_ref(),
+            mirror_force: shown_force.as_ref(),
             retry: retry_form,
             locale,
         },
@@ -570,8 +586,8 @@ pub(crate) struct RepoConfForm {
     /// `<side> <sha> <ref>` line per queued deletion the page showed.
     #[serde(default)]
     deletion_entries: String,
-    /// Only read by `restore_deletion`: the side, ref and sha of the applied
-    /// record the clicked row showed.
+    /// Only read by `restore_deletion` and `restore_mirror_force`: the side,
+    /// ref and sha of the record the clicked row showed.
     #[serde(default)]
     restore_side: String,
     #[serde(default)]
@@ -595,6 +611,23 @@ pub(crate) struct RepoConfForm {
     diff_side: String,
     #[serde(default)]
     diff_path: String,
+    /// Only read by `preview_mirror_force`/`apply_mirror_force`: the full ref
+    /// name, `local_wins` or `remote_wins`, and the two shas the difference
+    /// panel showed.
+    #[serde(default)]
+    force_ref: String,
+    #[serde(default)]
+    force_direction: String,
+    #[serde(default)]
+    force_local_sha: String,
+    #[serde(default)]
+    force_remote_sha: String,
+    /// Only read by `apply_mirror_force`: the ref name as the user typed it,
+    /// and the default branch's own confirmation (checkbox, "1" if checked).
+    #[serde(default)]
+    force_confirm_ref: String,
+    #[serde(default)]
+    force_confirm_head: String,
     /// Only read by `edit_mirror` — CAS guard, same role `confirm_name`
     /// plays for delete/move but for concurrency instead of confirmation.
     #[serde(default)]
@@ -724,6 +757,7 @@ pub(crate) struct Namespaces<'a> {
 /// `pub(crate)` item right here" convention every other name reaching
 /// outside this module already follows.
 pub(crate) use mirror_deletions::fetch_deletion_records;
+pub(crate) use mirror_force::fetch_forced_records;
 pub(crate) use mirrors::fetch_mr_links_by_mirror;
 pub(crate) use publish_mirrors::list_publish_mirrors;
 
@@ -744,6 +778,9 @@ pub(crate) struct RepoState<'a> {
     /// id — see `mirror_deletions::fetch_deletion_records`.
     pub deletion_records:
         &'a std::collections::HashMap<String, Vec<gitquarry_mirror_external::deletion::PendingDeletion>>,
+    /// Every mirror's forced overwrites, keyed by mirror id — see
+    /// `mirror_force::fetch_forced_records`.
+    pub forced_records: &'a std::collections::HashMap<String, Vec<gitquarry_mirror_external::force::ForcedOverwrite>>,
     /// Each publish mirror with its etag, the edit form's CAS guard.
     pub publish_mirrors: &'a [publish_mirrors::ListedPublishMirror],
 }
@@ -761,6 +798,9 @@ pub(crate) struct PageChrome<'a> {
     /// The difference a `view_mirror_diff` click just computed, shown in that
     /// one response only, like `publish_preview`.
     pub(crate) mirror_diff: Option<&'a mirror_diff::ShownDiff>,
+    /// The forced-sync preview a `preview_mirror_force` click just computed,
+    /// shown in that one response only, like `mirror_diff`.
+    pub(crate) mirror_force: Option<&'a mirror_force::ShownForce>,
     /// `Some(&form)` only when the just-submitted action was rejected or
     /// hit a CAS conflict — lets whichever single sub-form actually failed
     /// re-render the user's own typed values instead of the stale stored
@@ -788,8 +828,18 @@ fn section_for_action(action: &str) -> &'static str {
         "set_labels" => "settings_labels",
         "set_lfs_max_blob_size" => "settings_lfs",
         "set_perm" => "settings_permissions",
-        "add_mirror" | "edit_mirror" | "delete_mirror" | "sync_mirror_now" | "approve_deletions"
-        | "discard_deletions" | "restore_deletion" | "preview_deletions" | "view_mirror_diff" => "settings_mirrors",
+        "add_mirror"
+        | "edit_mirror"
+        | "delete_mirror"
+        | "sync_mirror_now"
+        | "approve_deletions"
+        | "discard_deletions"
+        | "restore_deletion"
+        | "preview_deletions"
+        | "view_mirror_diff"
+        | "preview_mirror_force"
+        | "apply_mirror_force"
+        | "restore_mirror_force" => "settings_mirrors",
         "add_publish_mirror"
         | "edit_publish_mirror"
         | "delete_publish_mirror"
@@ -899,6 +949,7 @@ pub(crate) fn render_settings_section(
         mirrors,
         mr_links,
         deletion_records,
+        forced_records,
         publish_mirrors,
     } = state;
     let PageChrome {
@@ -906,6 +957,7 @@ pub(crate) fn render_settings_section(
         message,
         publish_preview,
         mirror_diff,
+        mirror_force,
         retry,
         locale,
     } = chrome;
@@ -980,10 +1032,13 @@ pub(crate) fn render_settings_section(
             permissions::render_perm_grid(repo_name, granted, csrf, locale),
         ),
         "settings_mirrors" => html! {
+            @if let Some(shown) = mirror_force {
+                (mirror_force::render_panel(repo_name, shown, csrf, locale))
+            }
             @if let Some(shown) = mirror_diff {
                 (mirror_diff::render_panel(repo_name, shown, csrf, locale))
             }
-            (mirrors::render_mirrors_section(repo_name, mirrors, mr_links, deletion_records, csrf, locale))
+            (mirrors::render_mirrors_section(repo_name, mirrors, mr_links, deletion_records, forced_records, csrf, locale))
         },
         "settings_publish" => publish_mirrors::render_publish_mirrors_section(
             repo_name,
