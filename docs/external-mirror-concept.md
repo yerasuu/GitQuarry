@@ -814,17 +814,31 @@ mode the local deletion goes to the same queue and preview as refs.
 
 ## 10. Accepted design: seeing and forcing a divergence (planned: tasks #295, #296, #297)
 
-- **Diff view (#295).** Fetch the remote ref into a private namespace
-  `refs/gitquarry-mirror/<id>/<ref>` (never shown as a branch, never pushed
-  back, not in backups or in the publish mirror, cleaned after a retention),
-  with bounded size and time and no submodules. Compute the merge base, the
-  commits of each side (`rev-list --left-right`, capped, paginated), a file
-  summary per side and a file diff on request with the defences the existing
-  compare views have (size, binaries, paths). For tags: each side's sha, kind
-  (lightweight, annotated, signed) and target. One screen per ref in the mirror
-  tab, Owner only; remote signature and message text is shown without HTML. The
-  planner of #257 leaves the divergence state with both shas and the common
-  base available.
+- **Diff view (#295), built `[V]`** (`divergence::Workspace`, web
+  `repo_settings/mirror_diff.rs`). The remote ref is fetched to
+  `refs/gitquarry-mirror/<id>/<ref>` (`divergence::private_ref`) in a bare repo
+  of its own in a temporary directory, which borrows the served mirror's
+  objects through `objects/info/alternates`; not in the served mirror, where
+  `upload-pack` would advertise the ref (no `uploadpack.hideRefs` is set) and
+  `sync_bare_repo_from_s3` would delete it on its next slow path. The served
+  mirror's lock is held shared for the workspace's life; dropping the workspace
+  deletes it, so retention is one request (or one CLI run) and nothing reaches
+  the manifest, a push, a backup, the publish mirror or a repack (which builds
+  its own throwaway mirror from the bucket). The fetch is
+  `git_remote::fetch_untrusted` (no hooks, no tags, no submodules, fsck, no
+  user or system config, only the transport the URL names, token in the
+  environment) under `DiffLimits` (defaults: 256 MiB fetched, 120 s for
+  `ls-remote` plus fetch, 50 commits per page and side, 300 files per side,
+  512 KiB of one file's patch, no patch for a file over 5 MiB or binary).
+  Computed: merge base (or the empty tree for unrelated histories),
+  `rev-list --left-right --count` and each side's commits by
+  `--left-only`/`--right-only` with `--skip`, `diff-tree -z --name-status` per
+  side, one file's `diff-tree -p` with `--literal-pathspecs`; for tags, each
+  side's kind (lightweight, annotated, signed by the presence of an armour
+  block, not verified), target and message. The web action `view_mirror_diff`
+  is a POST, Owner tier, CSRF; follow-ups carry the two shas shown and refuse
+  if either side moved. Remote subjects, names, paths and tag text are
+  escaped and never linked.
 - **Forced sync (#296).** An explicit per-ref action, Owner level, CSRF, in two
   directions: force the remote to equal local
   (`--force-with-lease=<ref>:<remote sha seen in the preview>`; aborts if the
