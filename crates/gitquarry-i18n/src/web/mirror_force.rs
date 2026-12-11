@@ -107,6 +107,10 @@ msg!(header_side() { Locale::Es => "lado sobrescrito", Locale::En => "overwritte
 msg!(header_shas() { Locale::Es => "antes → después", Locale::En => "before → after" });
 msg!(header_at() { Locale::Es => "fecha", Locale::En => "when" });
 msg!(header_by() { Locale::Es => "por", Locale::En => "by" });
+msg!(forced_by_policy(level: &str) {
+    Locale::Es => "automático: {level}",
+    Locale::En => "automatic: {level}",
+});
 msg!(restore_button() { Locale::Es => "restaurar", Locale::En => "restore" });
 msg!(restored_label(by: &str) { Locale::Es => "restaurado por {by}", Locale::En => "restored by {by}" });
 msg!(expired_label() { Locale::Es => "caducado", Locale::En => "expired" });

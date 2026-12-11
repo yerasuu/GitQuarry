@@ -310,8 +310,16 @@ msg!(on_diverge_local_wins_option() { Locale::Es => "gana el local", Locale::En 
 msg!(on_diverge_remote_wins_option() { Locale::Es => "gana el remoto", Locale::En => "remote wins" });
 msg!(on_diverge_newest_wins_option() { Locale::Es => "gana el más reciente", Locale::En => "newest wins" });
 msg!(mirror_on_diverge_hint() {
-    Locale::Es => "Manual por defecto: no se toca ningún lado, se marca como divergido y lo resuelves tú con el diff. Los demás niveles sobrescriben automáticamente el lado que pierde, dejando un registro recuperable, cuentan para el mismo tope por ejecución que los borrados y nunca tocan refs protegidos ni la rama por defecto. «Gana el local» necesita push, «gana el remoto» necesita pull y «gana el más reciente», las dos direcciones. Releases y adjuntos aún no se sincronizan.",
-    Locale::En => "Manual by default: neither side is touched, the object is marked diverged and you resolve it with the diff. The other levels overwrite the losing side automatically, keeping a recoverable record, count against the same per-run cap as deletions and never touch protected refs or the default branch. \"Local wins\" needs push, \"remote wins\" needs pull and \"newest wins\" both directions. Releases and assets don't sync yet.",
+    Locale::Es => "Manual por defecto: no se toca ningún lado, se marca como divergido y lo resuelves tú con el diff. Los demás niveles sobrescriben automáticamente el lado que pierde en el barrido periódico y en «sincronizar ahora», por la misma vía que el forzado a mano: dejan un registro recuperable, comparten su tope de 10 sobrescrituras por espejo cada 24 horas y nunca tocan refs protegidos ni la rama por defecto. «Gana el local» necesita push, «gana el remoto» necesita pull y «gana el más reciente», las dos direcciones; este último compara la fecha del committer (o del tagger en un tag anotado) y deja el ref divergido si empatan o si una fecha está en el futuro.",
+    Locale::En => "Manual by default: neither side is touched, the object is marked diverged and you resolve it with the diff. The other levels overwrite the losing side automatically in the periodic sweep and on \"sync now\", the same way a manual force does: they keep a recoverable record, share its cap of 10 overwrites per mirror every 24 hours and never touch protected refs or the default branch. \"Local wins\" needs push, \"remote wins\" needs pull and \"newest wins\" both directions; the latter compares the committer date (the tagger date for an annotated tag) and leaves the ref diverged on a tie or when a date is in the future.",
+});
+msg!(on_diverge_no_effect_yet() {
+    Locale::Es => "(se guarda, pero aún no tiene efecto: releases y adjuntos no se sincronizan todavía)",
+    Locale::En => "(stored, but no effect yet: releases and assets don't sync yet)",
+});
+msg!(on_diverge_auto_warning() {
+    Locale::Es => "Atención: con un nivel automático en ramas o tags, la siguiente sincronización puede sobrescribir historia de un lado sin pedir confirmación. Cada sobrescritura se puede restaurar desde la lista de sobrescrituras forzadas mientras dure la retención.",
+    Locale::En => "Warning: with an automatic level for branches or tags, the next sync may overwrite one side's history without asking. Each overwrite can be restored from the list of forced overwrites for as long as the retention lasts.",
 });
 msg!(mirror_field_label_sync_priority() {
     Locale::Es => "prioridad (0-100)",
