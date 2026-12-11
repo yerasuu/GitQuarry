@@ -9,7 +9,7 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_mirror_external::access::{self, ExternalMirror, RefStatusReason, RefSyncStatus, SyncDirection};
 use gitquarry_mirror_external::domain;
-use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once};
+use gitquarry_mirror_external::engine::{AUDIT_REF_MOVED, SyncReport, SyncTrigger, sync_mirror_once};
 use gitquarry_test_support::{Work, ctx, git};
 use std::path::PathBuf;
 
@@ -357,6 +357,40 @@ async fn with_move_tags_on_the_side_still_at_last_synced_follows_the_other() {
     assert_eq!(f.local(V1).await.as_ref(), Some(&o.b));
     assert_eq!(f.stored().await.last_synced.get(V1), Some(&o.b));
     assert_eq!(f.state(V1).await, (Some(RefSyncStatus::InSync), None));
+}
+
+/// A tag move the sweep applies, on either side, is audited under the mirror's
+/// actor with the old and the new sha, and nothing of the token or the URL.
+#[tokio::test]
+async fn a_moved_tag_is_audited_with_both_shas_on_either_side() {
+    let o = objects().await;
+    for (local, remote, side, old, new) in [(&o.b, &o.a, "remote", &o.a, &o.b), (&o.a, &o.b, "local", &o.a, &o.b)] {
+        let f = Fixture::new(&o, moving(Case::v1(Some(local), Some(remote), Some(&o.a)))).await;
+
+        f.sync().await;
+
+        let moves: Vec<_> = gitquarry_core::storage::audit::list_recent(&f.ctx.backend(), &f.ctx.cipher)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.action == AUDIT_REF_MOVED)
+            .collect();
+        assert_eq!(moves.len(), 1, "{moves:?}");
+        assert_eq!(moves[0].actor, format!("mirror:{}", f.mirror_id));
+        assert_eq!(moves[0].target, f.repo.uid.as_str());
+        let detail = moves[0].detail.as_deref().unwrap();
+        assert_eq!(detail, format!("{}: {side} {V1} {old} -> {new}", f.mirror_id));
+        assert!(!detail.contains("example.invalid"), "{detail}");
+
+        f.sync().await;
+        let count = gitquarry_core::storage::audit::list_recent(&f.ctx.backend(), &f.ctx.cipher)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|e| e.action == AUDIT_REF_MOVED)
+            .count();
+        assert_eq!(count, 1, "a settled tag is not audited again");
+    }
 }
 
 #[tokio::test]

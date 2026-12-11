@@ -873,16 +873,21 @@ pub async fn sync_mirror_once(
                 }
                 .await
             }
-            Some(RefAction::MoveRemote { lease, to }) => crate::git_remote::push_atomic_with_leases(
-                bare_repo,
-                &url,
-                &token,
-                &[(ref_name.clone(), lease)],
-                &[format!("{ref_name}:{ref_name}")],
-            )
-            .await
-            .inspect(|()| report.pushed += 1)
-            .map(|()| to),
+            Some(RefAction::MoveRemote { lease, to }) => {
+                let pushed = crate::git_remote::push_atomic_with_leases(
+                    bare_repo,
+                    &url,
+                    &token,
+                    &[(ref_name.clone(), lease.clone())],
+                    &[format!("{ref_name}:{ref_name}")],
+                )
+                .await;
+                if pushed.is_ok() {
+                    report.pushed += 1;
+                    audit_ref_move(ctx, resolved, mirror, "remote", &ref_name, &lease, &to).await;
+                }
+                pushed.map(|()| to)
+            }
             Some(RefAction::MoveLocal { lease, to }) => {
                 async {
                     check_inbound(gate.as_ref(), ctx, bare_repo, &ref_name, local_sha, &to).await?;
@@ -891,6 +896,7 @@ pub async fn sync_mirror_once(
                     persist_pulled_ref_to_s3(ctx, resolved, bare_repo, &ref_name, &to, Some(&lease)).await?;
                     gitquarry_core::git::update_ref(bare_repo, &ref_name, &to).await?;
                     report.pulled += 1;
+                    audit_ref_move(ctx, resolved, mirror, "local", &ref_name, &lease, &to).await;
                     Ok(to)
                 }
                 .await
@@ -965,6 +971,36 @@ pub async fn sync_mirror_once(
         warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired deletion records");
     }
     Ok(report)
+}
+
+/// Action of the audit entry for a tag a sync moved to follow the other side.
+pub const AUDIT_REF_MOVED: &str = "mirror.ref.move";
+
+/// Audits a tag move the sweep applied on `side` (the side that was moved).
+/// Best-effort like every audit write; the detail carries ids, the ref and
+/// shas only, never the mirror's URL or token.
+async fn audit_ref_move(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &access::ExternalMirror,
+    side: &str,
+    ref_name: &str,
+    old: &str,
+    new: &str,
+) {
+    let repo = match resolved.remote.get_repo_config().await {
+        Ok((config, _etag)) if !config.full_name.is_empty() => config.full_name,
+        _ => resolved.uid.to_string(),
+    };
+    gitquarry_core::storage::audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &format!("mirror:{}", mirror.id),
+        AUDIT_REF_MOVED,
+        &repo,
+        Some(format!("{}: {side} {ref_name} {old} -> {new}", mirror.id)),
+    )
+    .await;
 }
 
 /// Refuses a mirror whose two sides can't exchange objects at all, before
