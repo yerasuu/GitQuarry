@@ -248,6 +248,60 @@ async fn confirming_overwrites_the_remote_and_the_record_restores_it() {
     assert!(restored.body.contains("restored by alice"), "{}", restored.body);
 }
 
+/// A divergence the mirror's conflict level resolved on "sync now" is listed
+/// with the mirror as its author and the level that applied it, with the
+/// same restore button as a user's force.
+#[tokio::test]
+async fn an_automatic_resolution_is_listed_with_its_level() {
+    let d = diverged().await;
+    let resolved = d.gq.resolved().await;
+    // `main` stops being the branch `HEAD` points at, which no level
+    // overwrites.
+    let (mut manifest, etag) = resolved.remote.get_manifest().await.unwrap();
+    manifest.head = None;
+    resolved.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let collection = s3db::Collection::new_owned(format!(
+        "{}/{}/mirrors",
+        gitquarry_core::storage::REPOS_PREFIX,
+        resolved.uid
+    ));
+    let (mirror, etag) = collection
+        .get::<ExternalMirror>(d.gq.ctx.backend().as_ref(), &d.gq.ctx.cipher, &d.mirror_id)
+        .await
+        .unwrap();
+    let mut mirror = mirror.unwrap();
+    mirror.on_diverge.branches = access::OnDiverge::LocalWins;
+    collection
+        .put(
+            d.gq.ctx.backend().as_ref(),
+            &d.gq.ctx.cipher,
+            &mirror.id,
+            &mirror,
+            etag.as_deref(),
+        )
+        .await
+        .unwrap();
+
+    let alice = d.gq.login("alice").await;
+    let page =
+        d.gq.save(
+            &alice,
+            &[("conf_action", "sync_mirror_now"), ("mirror_id", d.mirror_id.as_str())],
+        )
+        .await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(d.remote_main().await, d.local);
+    assert_eq!(d.records().await, 1);
+    let body = &page.body;
+    assert!(
+        body.contains(&format!("mirror:{}", d.mirror_id)) && body.contains("(automatic: local wins)"),
+        "{body}"
+    );
+    assert!(body.contains(r#"value="restore_mirror_force""#), "{body}");
+    assert!(!body.contains(SENTINEL), "{body}");
+}
+
 #[tokio::test]
 async fn confirming_the_other_way_overwrites_this_repo() {
     let d = diverged().await;

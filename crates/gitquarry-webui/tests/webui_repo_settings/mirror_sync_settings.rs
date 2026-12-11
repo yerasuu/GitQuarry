@@ -68,6 +68,11 @@ async fn the_add_form_starts_with_everything_off() {
     assert!(html.contains("Off by default"), "{html}");
     assert!(html.contains("capped per run"), "{html}");
     assert!(html.contains("recoverable record"), "{html}");
+    assert!(
+        html.contains(r#"<p class="hint">Warning: with an automatic level"#),
+        "{html}"
+    );
+    assert_eq!(html.matches("no effect yet").count(), 2, "{html}");
 }
 
 #[tokio::test]
@@ -106,6 +111,10 @@ async fn an_add_stores_every_field_and_the_edit_form_shows_them_without_the_toke
     assert!(html.contains(r#"option value="local_wins" selected"#), "{html}");
     assert!(html.contains(r#"option value="remote_wins" selected"#), "{html}");
     assert!(html.contains(r#"option value="newest_wins" selected"#), "{html}");
+    assert!(
+        html.contains(r#"<p class="flash flash-warn" role="alert">Warning: with an automatic level"#),
+        "{html}"
+    );
     for body in [&added.body, &html] {
         assert!(!body.contains(SENTINEL), "{body}");
     }

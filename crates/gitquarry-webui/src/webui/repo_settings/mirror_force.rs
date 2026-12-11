@@ -17,7 +17,7 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::validate::short_sha;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::mirror_force as t;
-use gitquarry_mirror_external::access::{ExternalMirror, SyncDirection, cap_error};
+use gitquarry_mirror_external::access::{ExternalMirror, OnDiverge, SyncDirection, cap_error};
 use gitquarry_mirror_external::divergence::{DiffLimits, DivergenceRefused, MirrorRefName, Pins, Side};
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::force::{
@@ -199,6 +199,16 @@ async fn restore(
     }
 }
 
+fn on_diverge_label(level: OnDiverge, locale: Locale) -> String {
+    use gitquarry_i18n::web::repo_settings as r;
+    match level {
+        OnDiverge::Manual => r::on_diverge_manual_option(locale),
+        OnDiverge::LocalWins => r::on_diverge_local_wins_option(locale),
+        OnDiverge::RemoteWins => r::on_diverge_remote_wins_option(locale),
+        OnDiverge::NewestWins => r::on_diverge_newest_wins_option(locale),
+    }
+}
+
 fn side_label(side: Side, locale: Locale) -> String {
     use gitquarry_i18n::web::mirror_diff as d;
     match side {
@@ -363,7 +373,12 @@ pub(super) fn render_records(
                             td { (side_label(record.side, locale)) }
                             td { code { (short_sha(&record.overwritten_sha)) } " → " code { (short_sha(&record.written_sha)) } }
                             td { (record.created_at) }
-                            td { (record.forced_by) }
+                            td {
+                                (record.forced_by)
+                                @if let Some(level) = record.policy {
+                                    " " span class="muted" { "(" (t::forced_by_policy(locale, &on_diverge_label(level, locale))) ")" }
+                                }
+                            }
                             td {
                                 @if restorable(mirror, record) {
                                     form method="post" action=(&action_url) class="inline-form" {

@@ -344,24 +344,35 @@ fn render_mirror_form(
     let csv = |patterns: &std::collections::BTreeSet<String>| {
         patterns.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
     };
+    // The last field: whether the class syncs at all yet, so a level for
+    // releases or assets is never shown as if it did something.
     let on_diverge_classes = [
         (
             "on_diverge_branches",
             t::on_diverge_class_branches(locale),
             m.on_diverge.branches,
+            true,
         ),
-        ("on_diverge_tags", t::on_diverge_class_tags(locale), m.on_diverge.tags),
+        (
+            "on_diverge_tags",
+            t::on_diverge_class_tags(locale),
+            m.on_diverge.tags,
+            true,
+        ),
         (
             "on_diverge_releases",
             t::on_diverge_class_releases(locale),
             m.on_diverge.releases,
+            false,
         ),
         (
             "on_diverge_assets",
             t::on_diverge_class_assets(locale),
             m.on_diverge.assets,
+            false,
         ),
     ];
+    let resolves_on_its_own = m.on_diverge.branches != OnDiverge::Manual || m.on_diverge.tags != OnDiverge::Manual;
     html! {
         form method="post" action=(&action_url) {
             (PreEscaped(csrf))
@@ -445,7 +456,7 @@ fn render_mirror_form(
             }
             fieldset {
                 legend { (t::mirror_on_diverge_heading(locale)) }
-                @for (name, class_label, level) in &on_diverge_classes {
+                @for (name, class_label, level, syncs) in &on_diverge_classes {
                     label {
                         (class_label) " "
                         select name=(name) {
@@ -454,10 +465,17 @@ fn render_mirror_form(
                             option value="remote_wins" selected[*level == OnDiverge::RemoteWins] { (t::on_diverge_remote_wins_option(locale)) }
                             option value="newest_wins" selected[*level == OnDiverge::NewestWins] { (t::on_diverge_newest_wins_option(locale)) }
                         }
+                        @if !syncs {
+                            " " span class="hint" { (t::on_diverge_no_effect_yet(locale)) }
+                        }
                     }
                     " "
                 }
                 p class="hint" { (t::mirror_on_diverge_hint(locale)) }
+                // Same shape as the automatic-deletion warning above.
+                p class=(if resolves_on_its_own { "flash flash-warn" } else { "hint" }) role=[resolves_on_its_own.then_some("alert")] {
+                    (t::on_diverge_auto_warning(locale))
+                }
             }
             label {
                 (t::mirror_field_label_sync_priority(locale)) " "
