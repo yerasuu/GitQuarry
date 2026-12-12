@@ -162,6 +162,53 @@ fn a_good_config_reports_every_check_ok() {
 }
 
 #[test]
+fn a_previous_token_is_reported_and_one_equal_to_the_current_warns() {
+    let s = Setup::new();
+    s.initialise(&s.config(PASSPHRASE, ""));
+    let previous = s.path("previous-token");
+    write_private(&previous, format!("{TOKEN}\n")).unwrap();
+    let tracker = format!(
+        "\n[tracker]\ninternal_bind = \"127.0.0.1:1\"\ninternal_token = {TOKEN:?}\n\
+         internal_token_previous = \"file:{}\"\ntracker_url = \"http://127.0.0.1:2\"\n",
+        previous.display()
+    );
+    let config = s.config(PASSPHRASE, &tracker);
+    let module = s.path("gitquarry-tracker.toml");
+    write_private(
+        &module,
+        format!("internal_token = {TOKEN:?}\ninternal_token_previous = {TOKEN:?}\n"),
+    )
+    .unwrap();
+
+    let out = s.check(&config, |_| {});
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_clean(&out);
+    assert_has(
+        &out,
+        &format!("ok secret tracker.internal_token_previous: file:{}", previous.display()),
+    );
+    assert_has(
+        &out,
+        "warn tracker: [tracker]: internal_token_previous equals internal_token, so the token was not rotated",
+    );
+    assert_has(
+        &out,
+        &format!(
+            "warn tracker-config: {}: internal_token_previous equals internal_token, so the token was not rotated",
+            module.display()
+        ),
+    );
+    assert_has(
+        &out,
+        &format!(
+            "ok tracker-config: {}: internal_token matches [tracker]",
+            module.display()
+        ),
+    );
+}
+
+#[test]
 fn a_wrong_passphrase_fails_once_without_naming_either() {
     let s = Setup::new();
     s.initialise(&s.config(PASSPHRASE, ""));

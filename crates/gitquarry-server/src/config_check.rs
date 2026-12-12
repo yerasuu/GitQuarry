@@ -41,7 +41,7 @@ nothing failed, 1 when a check failed, 2 on bad arguments.";
 /// Keys whose value is a secret source: the bucket passphrase and the
 /// modules' shared tokens are [`Secret`]s, the S3/R2 credentials are
 /// resolved on any table with a `driver` key (see `gitquarry_config`).
-const SECRET_KEYS: [&str; 2] = ["passphrase", "internal_token"];
+const SECRET_KEYS: [&str; 3] = ["passphrase", "internal_token", "internal_token_previous"];
 const BACKEND_SECRET_KEYS: [&str; 2] = ["access_key_id", "secret_access_key"];
 
 /// The config files the module binaries read, named as in each module
@@ -185,13 +185,23 @@ async fn check(explicit: Option<PathBuf>, report: &mut Report) {
         (
             "federation",
             FEDERATION_FILE,
-            config.federation().map(|s| &s.internal_token),
+            config
+                .federation()
+                .map(|s| (&s.internal_token, s.internal_token_previous.as_ref())),
         ),
-        ("tracker", TRACKER_FILE, config.tracker().map(|s| &s.internal_token)),
+        (
+            "tracker",
+            TRACKER_FILE,
+            config
+                .tracker()
+                .map(|s| (&s.internal_token, s.internal_token_previous.as_ref())),
+        ),
         (
             "artifacts",
             ARTIFACTS_FILE,
-            config.artifacts().map(|s| &s.internal_token),
+            config
+                .artifacts()
+                .map(|s| (&s.internal_token, s.internal_token_previous.as_ref())),
         ),
     ];
     for (module, file, section) in modules {
@@ -292,19 +302,23 @@ async fn check_bucket(config: &Config, name: &str, report: &mut Report) {
     }
 }
 
-/// The one key of a module's own config this command reads. A module's
-/// file is informational: whatever is wrong with it is a warning, since
-/// that binary validates it on its own start.
+/// The keys of a module's own config this command reads. A module's file
+/// is informational: whatever is wrong with it is a warning, since that
+/// binary validates it on its own start.
 #[derive(Deserialize)]
 struct ModuleConfig {
     internal_token: Option<Secret>,
+    internal_token_previous: Option<Secret>,
 }
 
-/// `section` is the module's `internal_token` in `gitquarry.toml`, `None`
-/// when its section is absent.
-fn check_module(module: &str, file: &ConfigFile, section: Option<&Secret>, report: &mut Report) {
+/// `section` is the module's `internal_token` and `internal_token_previous`
+/// in `gitquarry.toml`, `None` when its section is absent.
+fn check_module(module: &str, file: &ConfigFile, section: Option<(&Secret, Option<&Secret>)>, report: &mut Report) {
     let state = if section.is_some() { "valid" } else { "absent" };
     report.line(Status::Ok, module, format_args!("[{module}] {state}"));
+    if let Some((current, previous)) = section {
+        warn_unrotated(module, &format!("[{module}]"), current, previous, report);
+    }
 
     let check = format!("{module}-config");
     let path = match file.resolve_path() {
@@ -316,7 +330,11 @@ fn check_module(module: &str, file: &ConfigFile, section: Option<&Secret>, repor
         Ok(own) => own,
         Err(e) => return report.line(Status::Warn, &check, format_args!("{e:#}")),
     };
-    match (section, own.internal_token) {
+    if let Some(own_token) = &own.internal_token {
+        let file = path.display().to_string();
+        warn_unrotated(&check, &file, own_token, own.internal_token_previous.as_ref(), report);
+    }
+    match (section.map(|(current, _)| current), own.internal_token) {
         (Some(core), Some(own)) if core.expose() != own.expose() => report.line(
             Status::Warn,
             &check,
@@ -331,6 +349,18 @@ fn check_module(module: &str, file: &ConfigFile, section: Option<&Secret>, repor
             format_args!("{}: internal_token matches [{module}]", path.display()),
         ),
         _ => report.line(Status::Ok, &check, format_args!("{}: loads", path.display())),
+    }
+}
+
+/// A previous token equal to the current one is accepted by the loader but
+/// means the rotation it belongs to never changed the token.
+fn warn_unrotated(check: &str, place: &str, current: &Secret, previous: Option<&Secret>, report: &mut Report) {
+    if previous.is_some_and(|previous| previous.expose() == current.expose()) {
+        report.line(
+            Status::Warn,
+            check,
+            format_args!("{place}: internal_token_previous equals internal_token, so the token was not rotated"),
+        );
     }
 }
 
