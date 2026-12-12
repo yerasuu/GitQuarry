@@ -3,7 +3,9 @@ use gitquarry_test_support::{backend, cipher};
 use std::collections::BTreeSet;
 
 use gitquarry_federation::access;
+use gitquarry_federation::entities::AccessToken;
 use gitquarry_wire::Uid;
+use s3db::{Backend, Cipher, list_all_keys};
 
 #[tokio::test]
 async fn create_rejects_an_empty_repo_set() {
@@ -48,5 +50,70 @@ async fn create_then_revoke_roundtrips_and_revoke_is_owner_scoped() {
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+/// Every key under `.conf/tokens` whose name or opened object contains `hash`.
+async fn keys_holding(backend: &dyn Backend, cipher: &Cipher, hash: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for key in list_all_keys(backend, ".conf/tokens").await.unwrap() {
+        let (sealed, _etag) = backend.get(&key).await.unwrap();
+        let plain = cipher.open(&key, &sealed).unwrap();
+        if key.contains(hash) || plain.windows(hash.len()).any(|window| window == hash.as_bytes()) {
+            found.push(key);
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn revoking_a_token_leaves_no_copy_of_its_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    let repos = BTreeSet::from([Uid::from("team/proj".to_string())]);
+    let (token, _secret) = create(backend, &cipher, "alice", "my token", repos, false, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!keys_holding(backend, &cipher, &token.token_hash).await.is_empty());
+
+    assert!(revoke(backend, &cipher, "alice", token.uid.as_str()).await.unwrap());
+
+    assert_eq!(
+        keys_holding(backend, &cipher, &token.token_hash).await,
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+async fn revoking_a_token_purges_the_copy_an_earlier_revocation_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    let repos = BTreeSet::from([Uid::from("team/proj".to_string())]);
+    let mint = |label: &'static str| create(backend, &cipher, "alice", label, repos.clone(), false, None);
+    let (old, _) = mint("old").await.unwrap().unwrap();
+    // Revoked the way a server without the purge did, keeping the archive.
+    AccessToken::delete(backend, &cipher, old.uid.as_str()).await.unwrap();
+    old.release_token_hash(backend).await.unwrap();
+    assert!(!keys_holding(backend, &cipher, &old.token_hash).await.is_empty());
+    let (kept, _) = mint("kept").await.unwrap().unwrap();
+    let (other, _) = mint("other").await.unwrap().unwrap();
+
+    assert!(revoke(backend, &cipher, "alice", other.uid.as_str()).await.unwrap());
+
+    assert_eq!(
+        keys_holding(backend, &cipher, &old.token_hash).await,
+        Vec::<String>::new()
+    );
+    assert!(
+        access::get_token(backend, &cipher, kept.uid.as_str())
+            .await
+            .unwrap()
+            .is_some(),
+        "a live token is left alone"
     );
 }

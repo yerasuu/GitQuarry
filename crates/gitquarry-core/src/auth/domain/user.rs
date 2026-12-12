@@ -9,6 +9,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{Permission, User};
 use crate::storage::Cas;
+use crate::storage::history::forget_deleted_history;
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result, bail};
 use gitquarry_auth_crypto::{password, totp};
@@ -128,15 +129,23 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
     Ok(Some(cas))
 }
 
-/// Best-effort: deletes the user object (the one authoritative, fail-closed
-/// step — every lookup path stops finding them the instant it happens) then
-/// releases every index entry that pointed at them. A no-op if `username`
-/// doesn't exist.
+/// Deletes the user object (the one authoritative, fail-closed step — every
+/// lookup path stops finding them the instant it happens), then releases,
+/// best-effort, every index entry that pointed at them. Last, it forgets
+/// the copies s3db archived of deleted user records: this one's and those
+/// any earlier deletion left behind. A no-op if `username` doesn't exist.
+///
+/// # Errors
+///
+/// A failed delete of the user object, with nothing else touched. A failed
+/// purge of the archived copies, with the user already deleted: each copy
+/// holds the password hash, TOTP seed and recovery-code hashes, so the
+/// admin has to learn the deletion didn't finish.
 pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
     let Some(user) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?.0 else {
         return Ok(());
     };
-    access::delete_user_object(ctx.backend().as_ref(), &ctx.cipher, username).await;
+    access::delete_user_object(ctx.backend().as_ref(), &ctx.cipher, username).await?;
     let _ = user.release_uid(ctx.backend().as_ref()).await;
     for pubkey in &user.pubkeys {
         if let Ok(fp) = access::key_fingerprint(pubkey) {
@@ -153,7 +162,9 @@ pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
     // that no longer exists, and its emails are free for someone else to
     // claim — both change what a cached verdict should say.
     invalidate_cached_signatures(ctx).await;
-    Ok(())
+    forget_deleted_history(ctx.backend().as_ref(), &User::COLLECTION)
+        .await
+        .context("user deleted, but a sealed copy of their credentials is still in the bucket")
 }
 
 /// Marks every cached commit-signature verdict stale, so the next render

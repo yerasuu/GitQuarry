@@ -11,9 +11,10 @@ use crate::auth::access;
 use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
+use crate::storage::history::forget_deleted_history;
 use crate::storage::uid::Uid;
 use crate::validate;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use s3db::txn;
 use std::collections::BTreeMap;
 
@@ -128,7 +129,15 @@ async fn insert(
 /// and the caller isn't an admin (`caller_is_admin`, same "admin can manage
 /// anything" carve-out `access::can_manage_repo_settings` already applies
 /// elsewhere — otherwise there'd be no way to clean up an orphaned token
-/// after its owner account is deleted).
+/// after its owner account is deleted). Last, it forgets the copies s3db
+/// archived of revoked tokens: this one's and those any earlier revocation
+/// left behind.
+///
+/// # Errors
+///
+/// A failed delete, with the token still live. A failed purge of the
+/// archived copies, each holding a token's hash, with the token already
+/// revoked.
 pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admin: bool) -> Result<()> {
     let Some(token) = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, uid).await? else {
         return Ok(());
@@ -136,8 +145,12 @@ pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admi
     if &token.owner_uid != owner_uid && !caller_is_admin {
         return Ok(());
     }
-    let _ = PersonalAccessToken::delete(ctx.backend().as_ref(), &ctx.cipher, uid).await;
+    PersonalAccessToken::delete(ctx.backend().as_ref(), &ctx.cipher, uid)
+        .await
+        .context("couldn't delete the token, it is still active")?;
     let _ = token.release_token_hash(ctx.backend().as_ref()).await;
     access::remove_owner_index(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid, &token.uid).await;
-    Ok(())
+    forget_deleted_history(ctx.backend().as_ref(), &PersonalAccessToken::COLLECTION)
+        .await
+        .context("token revoked, but a sealed copy of its hash is still in the bucket")
 }

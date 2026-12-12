@@ -5,7 +5,7 @@ use crate::crypto::Cipher;
 use crate::storage::Backend;
 use crate::storage::Cas;
 use crate::storage::uid::Uid;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -133,11 +133,18 @@ pub async fn put_user(backend: &dyn Backend, cipher: &Cipher, user: &User, expec
     user.put(backend, cipher, expected_etag).await
 }
 
-/// Best-effort delete of a user's own object — called as the first,
-/// authoritative step of deleting a user (every lookup path fails closed
-/// immediately, regardless of index-cleanup lag on the entries below).
-pub async fn delete_user_object(backend: &dyn Backend, cipher: &Cipher, username: &str) {
-    let _ = User::delete(backend, cipher, username).await;
+/// Deletes a user's own object — the first, authoritative step of deleting
+/// a user (every lookup path fails closed immediately, regardless of
+/// index-cleanup lag on the entries below).
+///
+/// # Errors
+///
+/// The bucket refused the delete: the user still exists, so the caller
+/// must not go on to release their index entries.
+pub async fn delete_user_object(backend: &dyn Backend, cipher: &Cipher, username: &str) -> Result<()> {
+    User::delete(backend, cipher, username)
+        .await
+        .with_context(|| format!("couldn't delete user {username}, the account still exists"))
 }
 
 /// Every username with a `.conf/users/<name>.json` object — cheap, key-only

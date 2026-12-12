@@ -5,7 +5,7 @@
 //! item each file declares is re-exported here so call sites use
 //! `access::xxx` uniformly.
 
-mod history;
+pub(crate) mod history;
 pub mod peer_tokens;
 mod peers;
 mod tokens;

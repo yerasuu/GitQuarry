@@ -3,6 +3,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::list_all_keys;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::account;
 use reqwest::StatusCode;
@@ -308,4 +309,68 @@ async fn an_api_token_is_refused_over_git_http() {
     assert_eq!(whoami(&ctx, &secret).await, axum::http::StatusCode::OK);
     assert_eq!(fetch_refs(&base, "alice/proj", &secret).await, StatusCode::UNAUTHORIZED);
     assert_eq!(push(&base, "alice/proj", &secret).await, StatusCode::UNAUTHORIZED);
+}
+
+/// Every key under `.conf/pat` whose name or opened object contains `hash`.
+async fn keys_holding(ctx: &AppContext, hash: &str) -> Vec<String> {
+    let backend = ctx.backend();
+    let mut found = Vec::new();
+    for key in list_all_keys(backend.as_ref(), ".conf/pat").await.unwrap() {
+        let (sealed, _etag) = backend.get(&key).await.unwrap();
+        let plain = ctx.cipher.open(&key, &sealed).unwrap();
+        if key.contains(hash) || plain.windows(hash.len()).any(|window| window == hash.as_bytes()) {
+            found.push(key);
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn revoking_a_pat_leaves_no_copy_of_its_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let (owner_uid, repo_uid) = make_alice(&ctx).await;
+    let scopes = BTreeMap::from([(repo_uid, Permission::Developer)]);
+    let (token, _secret) = domain::pat::create(&ctx, &owner_uid, "laptop", scopes, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!keys_holding(&ctx, &token.token_hash).await.is_empty());
+
+    domain::pat::revoke(&ctx, &owner_uid, token.uid.as_str(), false)
+        .await
+        .unwrap();
+
+    assert_eq!(keys_holding(&ctx, &token.token_hash).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn revoking_a_pat_purges_the_copy_an_earlier_revocation_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let (owner_uid, repo_uid) = make_alice(&ctx).await;
+    let scopes = BTreeMap::from([(repo_uid, Permission::Developer)]);
+    let create = |label: &'static str| domain::pat::create(&ctx, &owner_uid, label, scopes.clone(), None);
+    let (old, _) = create("old").await.unwrap().unwrap();
+    // Revoked the way a server without the purge did, keeping the archive.
+    PersonalAccessToken::delete(ctx.backend().as_ref(), &ctx.cipher, old.uid.as_str())
+        .await
+        .unwrap();
+    old.release_token_hash(ctx.backend().as_ref()).await.unwrap();
+    assert!(!keys_holding(&ctx, &old.token_hash).await.is_empty());
+    let (kept, _) = create("kept").await.unwrap().unwrap();
+    let (other, _) = create("other").await.unwrap().unwrap();
+
+    domain::pat::revoke(&ctx, &owner_uid, other.uid.as_str(), false)
+        .await
+        .unwrap();
+
+    assert_eq!(keys_holding(&ctx, &old.token_hash).await, Vec::<String>::new());
+    assert!(
+        access::get_pat(ctx.backend().as_ref(), &ctx.cipher, kept.uid.as_str())
+            .await
+            .unwrap()
+            .is_some(),
+        "a live token is left alone"
+    );
 }
