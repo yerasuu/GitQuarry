@@ -1886,6 +1886,7 @@ name = "gitquarry-gpg"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "gitquarry-config",
  "tempfile",
  "tokio",
  "tracing",
@@ -1902,6 +1903,7 @@ dependencies = [
  "anyhow",
  "axum",
  "futures",
+ "gitquarry-config",
  "gitquarry-core",
  "gitquarry-forge-clients",
  "gitquarry-i18n",

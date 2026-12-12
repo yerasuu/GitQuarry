@@ -34,7 +34,7 @@ use tokio::process::Command;
 /// Symbolic ref HEAD points to (`refs/heads/main`), or None if the repo is
 /// empty / HEAD doesn't point to anything resolvable.
 pub async fn resolve_head(git_dir: &Path) -> Result<Option<String>> {
-    let out = Command::new("git")
+    let out = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .args(["symbolic-ref", "-q", "HEAD"])
         .output()
@@ -53,7 +53,7 @@ pub async fn resolve_head(git_dir: &Path) -> Result<Option<String>> {
     // created looks like, e.g. right after `/_new`, before the first push.
     // Without this check that unborn ref would be handed to `ls-tree`/`log`
     // downstream as if it named a real commit and fail loudly.
-    let verify = Command::new("git")
+    let verify = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .args(["rev-parse", "--verify", "-q", "--end-of-options", &head])
         .stdout(std::process::Stdio::null())
@@ -69,7 +69,7 @@ pub async fn resolve_head(git_dir: &Path) -> Result<Option<String>> {
 /// before it's trusted enough to write into the manifest.
 pub async fn resolve_commit(git_dir: &Path, rev: &str) -> Result<Option<String>> {
     let spec = format!("{rev}^{{commit}}");
-    let out = Command::new("git")
+    let out = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .args(["rev-parse", "--verify", "-q", "--end-of-options", &spec])
         .output()

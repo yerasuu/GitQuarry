@@ -25,7 +25,7 @@ pub(super) const SMALL_OUTPUT: u64 = 64 << 10;
 /// order. `--literal-pathspecs` so that a path argument is never a glob or a
 /// pathspec magic word.
 pub(super) async fn run_capped(git_dir: &Path, args: &[&OsStr], max_bytes: u64) -> Result<(Vec<u8>, bool)> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     isolate(cmd.as_std_mut())?;
     cmd.env("GIT_DIR", git_dir)
         .arg("--literal-pathspecs")
@@ -92,7 +92,7 @@ fn describe(args: &[&OsStr]) -> String {
 /// `served`.
 pub(super) async fn init_workspace(dir: &Path, served: &Path, object_format: &str) -> Result<()> {
     let format = format!("--object-format={object_format}");
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     isolate(cmd.as_std_mut())?;
     let out = cmd
         .args(["init", "--bare", "--quiet", &format, "--end-of-options"])
@@ -216,7 +216,7 @@ pub(super) fn parse_name_status(out: &[u8], cut: bool, max: usize) -> (Vec<Chang
 /// `git merge-base` then exits 1 with nothing on stdout, which is an answer,
 /// not a failure.
 pub(super) async fn merge_base(git_dir: &Path, a: &str, b: &str) -> Result<Option<String>> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     isolate(cmd.as_std_mut())?;
     cmd.env("GIT_DIR", git_dir)
         .args(["merge-base", "--end-of-options", a, b])

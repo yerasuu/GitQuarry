@@ -438,6 +438,28 @@ pub(crate) struct RepoRef<'a> {
     pub uid: &'a crate::storage::uid::Uid,
 }
 
+/// What the `pre-receive` hook reads from its environment besides the
+/// `GITQUARRY_*` variables set explicitly: the XDG dirs that
+/// `config::resolve_local_dir` and the cache dir resolution derive the bucket's
+/// spool and cache from, which must land where this process's did; `RUST_LOG`
+/// for its log file; [`gitquarry_config::NETWORK_ENV`] for its S3 client.
+const HOOK_ENV: [&str; 3] = ["XDG_DATA_HOME", "XDG_CACHE_HOME", "RUST_LOG"];
+
+/// The hook reloads the config (`GITQUARRY_CONFIG`) and has to resolve its
+/// `env:` secret sources the same way this process did, so it gets those
+/// variables too: a `file:` source it reads itself, but nothing else could
+/// hand it an `env:` one short of writing the secret somewhere. Only
+/// receive-pack runs the hook; upload-pack runs nothing that needs them.
+fn add_hook_env(cmd: &mut Command, git_subcmd: &str) {
+    if git_subcmd != "receive-pack" {
+        return;
+    }
+    let cmd = cmd.as_std_mut();
+    gitquarry_config::inherit(cmd, &HOOK_ENV);
+    gitquarry_config::inherit(cmd, &gitquarry_config::NETWORK_ENV);
+    gitquarry_config::inherit_env_sources(cmd);
+}
+
 /// Builds and starts `git upload-pack`/`git receive-pack` against an
 /// already-open mirror, with the same env vars the `pre-receive` hook needs
 /// to find the bucket (`GITQUARRY_BUCKET`, `GITQUARRY_REPO_UID`,
@@ -471,7 +493,7 @@ pub(crate) fn spawn_git_subcommand(
     // No `--end-of-options`: upload-pack/receive-pack don't accept it. Not
     // needed anyway, `mirror.path` is absolute and we build it ourselves
     // from an already-sanitized name, it never starts with '-'.
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     cmd.arg(git_subcmd)
         .arg(&mirror.path)
         .env("GIT_DIR", &mirror.path)
@@ -488,6 +510,7 @@ pub(crate) fn spawn_git_subcommand(
     if let Some(actor) = actor {
         cmd.env("GITQUARRY_ACTOR", actor);
     }
+    add_hook_env(&mut cmd, git_subcmd);
     // Killed when the server drops it — at the latest when the process
     // exits after a drain — rather than left running orphaned against a
     // mirror nobody holds the lock for any more. Safe for receive-pack too:
@@ -518,7 +541,7 @@ pub(crate) fn spawn_git_subcommand_http(
     advertise_refs: bool,
     actor: Option<&str>,
 ) -> Result<Child> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     cmd.arg(git_subcmd).arg("--stateless-rpc");
     if advertise_refs {
         cmd.arg("--advertise-refs");
@@ -537,6 +560,7 @@ pub(crate) fn spawn_git_subcommand_http(
     if let Some(actor) = actor {
         cmd.env("GITQUARRY_ACTOR", actor);
     }
+    add_hook_env(&mut cmd, git_subcmd);
     // See `spawn_git_subcommand` for why receive-pack can be killed too.
     cmd.kill_on_drop(true);
     cmd.spawn()

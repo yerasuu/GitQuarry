@@ -1,8 +1,10 @@
 //! Where each gitquarry binary finds its TOML config file, and how it reads
 //! one. Each binary keeps its own schema and validation; only the lookup
 //! and the read/parse step, with their error wording, live here, along with
-//! [`Secret`], the type of every secret value in those schemas.
+//! [`Secret`], the type of every secret value in those schemas, and
+//! [`child_command`], the environment every child process starts from.
 
+mod child_env;
 mod perms;
 mod secret;
 
@@ -13,6 +15,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use tracing::warn;
 
+pub use child_env::{NETWORK_ENV, child_command, inherit, inherit_env_sources};
 pub use secret::{Secret, literal_source};
 
 /// The names one binary's config file goes by.
@@ -60,7 +63,7 @@ impl ConfigFile {
         if cwd_candidate.is_file() {
             return Some(absolutize(cwd_candidate));
         }
-        let out = std::process::Command::new("git")
+        let out = child_command("git")
             .args(["rev-parse", "--show-toplevel"])
             .output()
             .ok()?;

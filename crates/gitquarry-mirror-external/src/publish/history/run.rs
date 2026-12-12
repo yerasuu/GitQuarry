@@ -518,7 +518,7 @@ async fn unchanged(
 /// `git merge-base --is-ancestor` in the publish repo, which holds every
 /// public commit of the epoch.
 async fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
-    let status = tokio::process::Command::new("git")
+    let status = tokio::process::Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", repo)
         .args(["merge-base", "--is-ancestor", "--end-of-options", ancestor, descendant])
         .stdout(std::process::Stdio::null())

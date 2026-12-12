@@ -21,37 +21,13 @@ use tokio::process::Command;
 /// every clone/push of the repo — for as long as the process lives.
 const GIT_OP_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// The only variables of this process's environment [`isolate`] lets through
-/// besides `PATH`.
-const PASSTHROUGH_ENV: [&str; 8] = [
-    "HTTPS_PROXY",
-    "HTTP_PROXY",
-    "NO_PROXY",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "https_proxy",
-    "http_proxy",
-    "no_proxy",
-];
-
-/// Strips `cmd` to what a git touching untrusted objects may see (§4): none
-/// of this process's environment but `PATH` and [`PASSTHROUGH_ENV`] (its
-/// other credentials, a `GIT_*` variable, askpass settings), and no user or
-/// system git config, so only the flags and `GIT_DIR` the caller sets next
-/// configure it. Call it before setting anything else on `cmd`, since it
-/// clears the environment.
-///
-/// [`PASSTHROUGH_ENV`] holds the proxy and TLS-trust settings that libcurl,
-/// which git's HTTP transport uses, reads from the environment: without them an
-/// instance behind a proxy or with a private CA can't fetch at all. The
-/// lowercase proxy forms are listed because curl takes them over the
-/// uppercase ones, and `http_proxy` exists only in lowercase
-/// ([curl: environment](https://curl.se/docs/manpage.html), proxy section);
-/// `SSL_CERT_FILE`/`SSL_CERT_DIR` are the CA bundle locations curl accepts
-/// ([curl: CA certificates](https://curl.se/docs/sslcerts.html)).
-/// A proxy URL can carry credentials: they are the operator's own
-/// configuration and go to git only, so nothing here or in the callers logs
-/// an environment value.
+/// Narrows `cmd`, built by [`gitquarry_config::child_command`], to what a git
+/// touching untrusted objects may see (§4): no user or system git config, so
+/// only the flags and `GIT_DIR` the caller sets next configure it, plus the
+/// proxy and TLS-trust settings of [`gitquarry_config::NETWORK_ENV`], without
+/// which an instance behind a proxy or with a private CA can't fetch at all.
+/// Nothing here or in the callers logs an environment value, since a proxy URL
+/// can carry the operator's credentials.
 ///
 /// `GIT_CONFIG_NOSYSTEM`/`GIT_CONFIG_GLOBAL`:
 /// [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-GITCONFIGNOSYSTEM).
@@ -69,24 +45,16 @@ pub(crate) fn isolate(cmd: &mut std::process::Command) -> Result<()> {
             EMPTY_HOME.get_or_init(|| made)
         }
     };
-    cmd.env_clear()
-        .env("HOME", home.path())
+    cmd.env("HOME", home.path())
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0");
-    if let Some(path) = std::env::var_os("PATH") {
-        cmd.env("PATH", path);
-    }
-    for name in PASSTHROUGH_ENV {
-        if let Some(value) = std::env::var_os(name) {
-            cmd.env(name, value);
-        }
-    }
+    gitquarry_config::inherit(cmd, &gitquarry_config::NETWORK_ENV);
     Ok(())
 }
 
 async fn run(git_dir: Option<&Path>, args: &[&OsStr]) -> Result<Vec<u8>> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     if let Some(dir) = git_dir {
         cmd.env("GIT_DIR", dir);
     }
@@ -145,7 +113,13 @@ fn credential_args() -> [&'static OsStr; 8] {
 /// `url` stays the plain `https://host/owner/repo` the mirror stored, so
 /// neither argv nor an error string can leak the credential.
 async fn run_authed(git_dir: Option<&Path>, token: &str, args: &[&OsStr]) -> Result<Vec<u8>> {
-    run_authed_with(Command::new("git"), git_dir, token, args).await
+    run_authed_with(
+        Command::from(gitquarry_config::child_command("git")),
+        git_dir,
+        token,
+        args,
+    )
+    .await
 }
 
 async fn run_authed_with(mut cmd: Command, git_dir: Option<&Path>, token: &str, args: &[&OsStr]) -> Result<Vec<u8>> {
@@ -154,6 +128,7 @@ async fn run_authed_with(mut cmd: Command, git_dir: Option<&Path>, token: &str, 
     if let Some(dir) = git_dir {
         cmd.env("GIT_DIR", dir);
     }
+    gitquarry_config::inherit(cmd.as_std_mut(), &gitquarry_config::NETWORK_ENV);
     cmd.env(TOKEN_ENV, token);
     // Belt and braces with `credential.interactive=false`: without this a
     // forge that rejects the token can leave git waiting on a terminal
@@ -537,7 +512,7 @@ async fn fetch_untrusted_unbounded(quarantine: &Path, url: &str, token: &str, re
     args.push(OsStr::new(url));
     args.extend(refspecs.iter().map(OsStr::new));
     // §4, see [`isolate`].
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     isolate(cmd.as_std_mut())?;
     run_authed_with(cmd, Some(quarantine), token, &args)
         .await

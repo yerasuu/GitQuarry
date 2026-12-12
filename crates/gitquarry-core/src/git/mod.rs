@@ -42,7 +42,7 @@ use tokio::process::Command;
 /// Takes an explicit `git_dir` instead of inheriting the environment because
 /// the server handles several repos at once in the same process.
 async fn run(git_dir: Option<&Path>, args: &[&OsStr]) -> Result<Vec<u8>> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     if let Some(dir) = git_dir {
         cmd.env("GIT_DIR", dir);
     }
@@ -96,7 +96,7 @@ pub(crate) async fn run_capped(git_dir: Option<&Path>, args: &[&OsStr], max_byte
 pub(crate) async fn run_truncating(git_dir: Option<&Path>, args: &[&OsStr], max_bytes: u64) -> Result<(Vec<u8>, bool)> {
     use tokio::io::AsyncReadExt;
 
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     if let Some(dir) = git_dir {
         cmd.env("GIT_DIR", dir);
     }
@@ -170,7 +170,7 @@ pub fn scratch_dir(git_dir: &Path) -> Result<tempfile::TempDir> {
 /// called — this only asks whether the connection between them exists, not
 /// how to make it exist.
 pub async fn is_ancestor(git_dir: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
-    let status = Command::new("git")
+    let status = Command::from(gitquarry_config::child_command("git"))
         .current_dir(git_dir)
         .args(["merge-base", "--is-ancestor", "--end-of-options"])
         .args([ancestor, descendant])
@@ -195,7 +195,7 @@ pub async fn is_ancestor(git_dir: &Path, ancestor: &str, descendant: &str) -> Re
 /// `Ok(false)` for any refusal by git (a missing object, a sha that names
 /// nothing); `Err` only when git can't be run.
 pub async fn objects_complete(git_dir: &Path, sha: &str) -> Result<bool> {
-    let status = Command::new("git")
+    let status = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .args([
             "rev-list",
@@ -354,7 +354,7 @@ pub async fn merge_tree(
     args.push("--end-of-options".to_string());
     args.push(ours.to_string());
     args.push(theirs.to_string());
-    let out = Command::new("git")
+    let out = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .args(&args)
         .output()
@@ -447,7 +447,7 @@ pub async fn commit_tree(
     }
     args.push(OsStr::new("-m"));
     args.push(OsStr::new(message));
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     cmd.env("GIT_DIR", git_dir)
         .args(&args)
         .env("GIT_AUTHOR_NAME", author.0)
@@ -658,7 +658,7 @@ pub async fn oversized_new_blobs(
         shas.push('\n');
     }
 
-    let mut child = Command::new("git")
+    let mut child = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .arg("cat-file")
         .arg("--batch-check=%(objectname) %(objecttype) %(objectsize)")
@@ -734,7 +734,7 @@ async fn pack_objects_from_rev_list(
     }
 
     let prefix = out_dir.join("pack");
-    let mut child = Command::new("git")
+    let mut child = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .arg("pack-objects")
         .arg(&prefix)
@@ -873,7 +873,7 @@ pub(crate) async fn apply_ref_changes(git_dir: &Path, updates: &[(String, String
         script.push('\n');
     }
 
-    let mut child = Command::new("git")
+    let mut child = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .arg("update-ref")
         .arg("--stdin")

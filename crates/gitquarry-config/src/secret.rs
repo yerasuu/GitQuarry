@@ -132,7 +132,10 @@ pub(crate) fn resolve(raw: &str) -> Result<String, String> {
     }
     let value = if let Some(name) = raw.strip_prefix("env:") {
         match std::env::var(name) {
-            Ok(value) => value,
+            Ok(value) => {
+                crate::child_env::note_env_source(name);
+                value
+            }
             Err(std::env::VarError::NotPresent) => {
                 return Err(format!(
                     "secret source `{raw}`: environment variable `{name}` is not set"

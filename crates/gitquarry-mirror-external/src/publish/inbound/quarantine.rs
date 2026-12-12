@@ -166,7 +166,7 @@ fn git(quarantine: &Path, args: &[&str]) -> Result<String> {
 }
 
 fn git_command(quarantine: &Path) -> Result<Command> {
-    let mut cmd = Command::new("git");
+    let mut cmd = gitquarry_config::child_command("git");
     isolate(&mut cmd)?;
     cmd.env("GIT_DIR", quarantine);
     Ok(cmd)

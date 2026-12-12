@@ -7,6 +7,7 @@ description = "External-forge ref/MR mirror sync (GitHub/GitLab/Codeberg) -- a l
 license.workspace = true
 
 [dependencies]
+gitquarry-config = { workspace = true }
 gitquarry-core = { workspace = true }
 gitquarry-forge-clients = { workspace = true }
 gitquarry-i18n = { workspace = true }

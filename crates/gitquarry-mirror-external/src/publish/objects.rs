@@ -121,7 +121,7 @@ impl Drop for ObjectReader {
 /// A git on `git_dir` with [`isolate`]d environment: the repositories read
 /// here include the inbound quarantine, which holds what a stranger sent.
 fn isolated_git(git_dir: &Path) -> Result<Command> {
-    let mut cmd = Command::new("git");
+    let mut cmd = gitquarry_config::child_command("git");
     isolate(&mut cmd)?;
     cmd.env("GIT_DIR", git_dir);
     Ok(cmd)
@@ -349,7 +349,7 @@ pub(crate) fn split_ident(value: &[u8]) -> Option<Ident<'_>> {
 
 /// Commits reachable from `tip`, parents before children.
 pub(crate) fn topo_order(git_dir: &Path, tip: &Oid) -> Result<Vec<Oid>> {
-    let out = Command::new("git")
+    let out = gitquarry_config::child_command("git")
         .env("GIT_DIR", git_dir)
         .args(["rev-list", "--topo-order", "--reverse", "--end-of-options"])
         .arg(to_hex(tip))
@@ -365,7 +365,7 @@ pub(crate) fn topo_order(git_dir: &Path, tip: &Oid) -> Result<Vec<Oid>> {
 /// and whether older ones were left out. The oldest commit of a truncated
 /// window has parents outside it.
 pub(crate) fn topo_order_newest(git_dir: &Path, tip: &Oid, limit: usize) -> Result<(Vec<Oid>, bool)> {
-    let out = Command::new("git")
+    let out = gitquarry_config::child_command("git")
         .env("GIT_DIR", git_dir)
         .args(["rev-list", "--topo-order", "--reverse"])
         // One past the limit, only to learn whether there is more.
@@ -400,7 +400,7 @@ pub(crate) struct LocalRef {
 }
 
 pub(crate) fn list_branches_and_tags(git_dir: &Path) -> Result<Vec<LocalRef>> {
-    let out = Command::new("git")
+    let out = gitquarry_config::child_command("git")
         .env("GIT_DIR", git_dir)
         .args([
             "for-each-ref",
@@ -443,7 +443,7 @@ pub(crate) fn list_branches_and_tags(git_dir: &Path) -> Result<Vec<LocalRef>> {
 /// has (a private branch force-pushed and collected) is skipped rather than
 /// an error: it then simply excludes nothing.
 pub(crate) fn commits_since(git_dir: &Path, tip: &Oid, known: &[Oid]) -> Result<Vec<(Oid, Vec<Oid>)>> {
-    let out = Command::new("git")
+    let out = gitquarry_config::child_command("git")
         .env("GIT_DIR", git_dir)
         .args([
             "rev-list",
@@ -475,7 +475,7 @@ pub(crate) fn count_reachable(git_dir: &Path, tips: &[Oid]) -> Result<usize> {
     if tips.is_empty() {
         return Ok(0);
     }
-    let out = Command::new("git")
+    let out = gitquarry_config::child_command("git")
         .env("GIT_DIR", git_dir)
         .args(["rev-list", "--count", "--end-of-options"])
         .args(tips.iter().map(to_hex))

@@ -346,7 +346,7 @@ fn host_summary(host: &GateReport) -> Option<String> {
 }
 
 async fn has_commit(repo: &Path, sha: &str) -> Result<bool> {
-    let status = tokio::process::Command::new("git")
+    let status = tokio::process::Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", repo)
         .args(["cat-file", "-e", "--end-of-options"])
         .arg(format!("{sha}^{{commit}}"))

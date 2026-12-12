@@ -10,12 +10,12 @@ use anyhow::{Context, Result, bail};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 pub(super) fn init_scratch(repo: &Path) -> Result<()> {
     // SHA-1 named explicitly: the ids here are computed as SHA-1, and a
     // global `init.defaultObjectFormat` must not change what gets written.
-    let mut cmd = Command::new("git");
+    let mut cmd = gitquarry_config::child_command("git");
     isolate(&mut cmd)?;
     let out = cmd
         .args(["init", "--bare", "--quiet", "--object-format=sha1", "--end-of-options"])
@@ -55,7 +55,7 @@ pub(super) fn write_objects(
         ObjectKind::Commit => "commit",
         ObjectKind::Tag => "tag",
     };
-    let mut child = Command::new("git")
+    let mut child = gitquarry_config::child_command("git")
         .env("GIT_DIR", repo)
         .args(["hash-object", "-w", "--no-filters", "--stdin-paths", "-t", type_name])
         .stdin(Stdio::piped())
@@ -111,7 +111,7 @@ pub(super) fn write_objects(
 
 /// Every object in `repo`, whatever put it there.
 pub(super) fn written_by(repo: &Path) -> Result<HashSet<Oid>> {
-    let out = Command::new("git")
+    let out = gitquarry_config::child_command("git")
         .env("GIT_DIR", repo)
         .args(["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"])
         .output()
@@ -152,7 +152,7 @@ pub(super) fn pack_objects(repo: &Path, objects: &[Oid], out_dir: &Path) -> Resu
     if objects.is_empty() {
         return Ok(None);
     }
-    let mut child = Command::new("git")
+    let mut child = gitquarry_config::child_command("git")
         .env("GIT_DIR", repo)
         .args(["pack-objects", "-q"])
         .arg(out_dir.join("pack"))
@@ -203,7 +203,7 @@ pub(super) struct Presence {
 
 impl Presence {
     pub(super) fn open(repo: &Path) -> Result<Self> {
-        let mut child = Command::new("git")
+        let mut child = gitquarry_config::child_command("git")
             .env("GIT_DIR", repo)
             .args(["cat-file", "--batch-check=%(objectname)"])
             .stdin(Stdio::piped())
