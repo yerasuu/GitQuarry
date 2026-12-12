@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use tracing::warn;
 
 // Which storage driver a bucket uses, and that driver's connection
 // parameters, now live in the `s3db` crate (it needs them to build a
@@ -467,10 +466,9 @@ impl Config {
 }
 
 /// Creates `path` with permissions readable only by the owner from the
-/// start (unlike `warn_if_world_readable`, which just warns after the fact
-/// for a config an operator wrote by hand) — this file holds S3 credentials
-/// and the bucket passphrase. `create_new` doubles as a TOCTOU guard: fails
-/// instead of overwriting if something raced us and created `path` first.
+/// start, since this file holds S3 credentials and the bucket passphrase.
+/// `create_new` doubles as a TOCTOU guard: fails instead of overwriting if
+/// something raced us and created `path` first.
 fn write_new_private_file(path: &Path, contents: &str) -> Result<()> {
     use std::io::Write;
     let mut opts = std::fs::OpenOptions::new();
@@ -532,30 +530,4 @@ fn bucket_dir_name(name: &str) -> String {
     name.chars()
         .map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' })
         .collect()
-}
-
-/// The config stores credentials in plain text. If anyone on the system can
-/// read it, we warn: we don't abort because it might be intentional (a
-/// single-user container), but total silence would be worse.
-///
-/// Only called by server startup, not `load_from`: the remote helper and the
-/// hook run one process per git command and would repeat the warning on
-/// every push.
-pub fn warn_if_world_readable(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(path) {
-            let mode = meta.permissions().mode();
-            if mode & 0o077 != 0 {
-                warn!(
-                    path = %path.display(),
-                    mode = %format_args!("{:o}", mode & 0o777),
-                    "config file holds credentials but is not private; consider `chmod 600`"
-                );
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = path;
 }

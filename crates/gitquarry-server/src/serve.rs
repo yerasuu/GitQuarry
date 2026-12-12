@@ -190,7 +190,6 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let allow_push_create = conf.allow_push_create();
         let trust_forwarded_for = conf.trust_forwarded_for();
         let api_cfg = conf.api().clone();
-        config::warn_if_world_readable(&config_path);
         // Without --bucket: whatever `default_bucket` names, or the single
         // configured bucket. Buckets that exist only as a backup destination
         // or a mirror target are never served, so a config with several is
