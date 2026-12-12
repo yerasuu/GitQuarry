@@ -141,12 +141,16 @@ impl std::error::Error for RestorableRecords {}
 ///
 /// The records go first: if the purge fails the mirror is still listed and
 /// the deletion can be retried, rather than leaving records nobody lists.
+/// Last, the copies s3db archives of a deleted mirror record, token
+/// included, are forgotten: this mirror's and those any earlier deletion in
+/// the repo left behind.
 ///
 /// # Errors
 ///
 /// An invalid `mirror_id`; [`RestorableRecords`] without the confirmation,
 /// with nothing deleted; a bucket error, or a purge the bucket didn't
-/// finish.
+/// finish. A failed purge of the archived copies comes after the mirror is
+/// gone, so it is reported with the mirror already deleted.
 pub async fn delete(
     ctx: &AppContext,
     uid: &Uid,
@@ -171,6 +175,13 @@ pub async fn delete(
     // remove that one.
     purged += purge(backend.as_ref(), &prefix).await?;
     refresh_mirrors_enabled_index(ctx, uid).await?;
+    // An error rather than a warning although the mirror is already gone:
+    // what is left is a live forge credential, so the user has to learn the
+    // deletion didn't finish (and may want to revoke the token) instead of
+    // reading "mirror removed".
+    access::forget_deleted_mirror_history(backend.as_ref(), uid)
+        .await
+        .context("forgetting the deleted mirror's archived copies")?;
     Ok(Some(MirrorRecords {
         total: purged,
         ..records

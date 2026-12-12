@@ -31,7 +31,7 @@ use crate::validate::{
     validate_identity_email, validate_identity_name, validate_mirror_label, validate_mirror_token, validate_mirror_url,
     validate_publish_patterns, validate_publish_ref_pattern, validate_sha, validate_spdx_id, validate_tree_path,
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Cas, REPOS_PREFIX};
@@ -232,8 +232,12 @@ pub fn validate_publish_mirror(mirror: &PublishMirror) -> Result<()> {
     Ok(())
 }
 
+fn publish_mirrors_prefix(uid: &Uid) -> String {
+    format!("{REPOS_PREFIX}/{uid}/publish-mirrors")
+}
+
 fn publish_mirrors_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/publish-mirrors"))
+    Collection::new_owned(publish_mirrors_prefix(uid))
 }
 
 /// Creates a new publish mirror, minting its id: whatever `mirror.id` held
@@ -330,16 +334,23 @@ pub async fn list_with_etags(ctx: &AppContext, uid: &Uid) -> Result<Vec<(Publish
 }
 
 /// Deletes the mirror and its run log; what it already published stays on
-/// the public remote.
+/// the public remote. The copies s3db archives of a deleted mirror record,
+/// both tokens included, are forgotten too: this mirror's and those any
+/// earlier deletion in the repo left behind.
 ///
 /// # Errors
 ///
 /// Fails if the bucket refuses the delete; a mirror that is already gone is
-/// not an error.
+/// not an error. Also fails, with the mirror already deleted, when archived
+/// copies are still in the bucket after their purge: they hold live
+/// credentials, so the user has to learn the deletion didn't finish.
 pub async fn delete(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<()> {
-    publish_mirrors_collection(uid)
-        .delete(ctx.backend().as_ref(), &ctx.cipher, mirror_id)
-        .await?;
+    let backend = ctx.backend();
+    let collection = publish_mirrors_collection(uid);
+    collection.delete(backend.as_ref(), &ctx.cipher, mirror_id).await?;
+    crate::access::forget_deleted_history(backend.as_ref(), &collection, &publish_mirrors_prefix(uid))
+        .await
+        .context("forgetting the deleted publish mirror's archived copies")?;
     log::delete(ctx, uid, mirror_id).await?;
     crate::domain::refresh_mirrors_enabled_index(ctx, uid).await
 }
