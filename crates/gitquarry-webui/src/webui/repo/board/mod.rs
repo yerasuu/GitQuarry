@@ -277,6 +277,16 @@ pub async fn render_board(
                         }
                     }
                     details {
+                        summary { (t::rename_column_summary(locale)) }
+                        form method="post" action="/_board/rename_column" {
+                            (PreEscaped(&csrf_html))
+                            input type="hidden" name="repo" value=(repo_name);
+                            input type="hidden" name="column" value=(column_index);
+                            input name="name" size="30" value=(column.name);
+                            button type="submit" { (t::rename_column_button(locale)) }
+                        }
+                    }
+                    details {
                         summary { (t::column_settings_summary(locale)) }
                         form method="post" action="/_board/column_settings" {
                             (PreEscaped(&csrf_html))
@@ -354,4 +364,5 @@ mod handlers;
 pub(crate) use handlers::{
     handler_add_card_post, handler_add_column_post, handler_column_settings_post, handler_move_card_down_post,
     handler_move_card_to_column_post, handler_move_card_up_post, handler_remove_card_post, handler_remove_column_post,
+    handler_rename_column_post,
 };

@@ -125,6 +125,50 @@ pub(crate) async fn handler_add_column_post(
 }
 
 #[derive(serde::Deserialize)]
+pub(crate) struct RenameColumnForm {
+    repo: String,
+    column: usize,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    csrf: String,
+}
+
+pub(crate) async fn handler_rename_column_post(
+    State(ctx): State_,
+    headers: HeaderMap,
+    Form(form): Form<RenameColumnForm>,
+) -> Result<Response, AppError> {
+    let me = match require_login(&ctx, &headers, &format!("/{}", url_encode(&form.repo))).await {
+        Ok(u) => u,
+        Err(resp) => return Ok(*resp),
+    };
+    require_csrf(&headers, &form.csrf)?;
+    let locale = effective_locale(&ctx, &headers).await;
+    let (resolved, name) = resolve_target(&ctx, &headers, &form.repo, locale).await?;
+    require_developer_permission(&ctx, &me, &name, locale).await?;
+    let Some(tracker) = &ctx.tracker else {
+        return Err(tracker_unavailable(locale));
+    };
+
+    let ok = tracker_client::rename_board_column(tracker, &resolved.uid, form.column, &form.name)
+        .await
+        .map_err(tracker_client::app_error)?;
+    check_ok(ok, locale)?;
+
+    gitquarry_core::storage::audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &me.username,
+        "board.rename_column",
+        &name,
+        Some(form.name.trim().to_string()),
+    )
+    .await;
+    Ok(Redirect::to(&repo_link(&name, "board", "").to_string()).into_response())
+}
+
+#[derive(serde::Deserialize)]
 pub(crate) struct ColumnSettingsForm {
     repo: String,
     column: usize,

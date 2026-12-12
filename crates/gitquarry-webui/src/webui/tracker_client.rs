@@ -329,6 +329,20 @@ pub(crate) async fn add_board_column(tracker: &TrackerLink, uid: &Uid, name: &st
     .await
 }
 
+pub(crate) async fn rename_board_column(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    column_index: usize,
+    name: &str,
+) -> Result<bool> {
+    post(
+        tracker,
+        endpoint(tracker, uid, &["board", "columns", &column_index.to_string(), "rename"])?,
+        &RenameBoardColumnRequest { name: name.to_string() },
+    )
+    .await
+}
+
 pub(crate) async fn set_board_column_settings(
     tracker: &TrackerLink,
     uid: &Uid,

@@ -7,6 +7,8 @@ msg!(no_columns_hint() { Locale::Es => "(sin columnas todavia)", Locale::En => "
 msg!(new_column_heading() { Locale::Es => "nueva columna", Locale::En => "new column" });
 msg!(new_column_placeholder() { Locale::Es => "nombre de la columna", Locale::En => "column name" });
 msg!(add_column_button() { Locale::Es => "agregar columna", Locale::En => "add column" });
+msg!(rename_column_summary() { Locale::Es => "renombrar columna", Locale::En => "rename column" });
+msg!(rename_column_button() { Locale::Es => "renombrar", Locale::En => "rename" });
 msg!(remove_column_button() { Locale::Es => "borrar columna", Locale::En => "delete column" });
 
 msg!(add_card_summary() { Locale::Es => "agregar tarjeta", Locale::En => "add card" });

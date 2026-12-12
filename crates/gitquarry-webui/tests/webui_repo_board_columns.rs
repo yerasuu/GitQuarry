@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
+use gitquarry_test_support::{Session, TrackerFixture, post_form, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue};
 use gitquarry_tracker::storage::board::CardRef;
 use std::sync::Arc;
@@ -19,6 +19,11 @@ async fn session_as(f: &TrackerFixture, name: &str, perm: Permission) -> (axum::
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
     let session = Session::login(&app, name).await;
     (app, session)
+}
+
+async fn column_names(f: &TrackerFixture) -> Vec<String> {
+    let (b, _etag) = board::get(&f.tracker, &f.target).await.unwrap();
+    b.columns.into_iter().map(|c| c.name).collect()
 }
 
 async fn columns(f: &TrackerFixture, names: &[&str]) {
@@ -81,4 +86,94 @@ async fn the_same_note_text_can_be_added_twice() {
     }
     let (b, _etag) = board::get(&f.tracker, &f.target).await.unwrap();
     assert_eq!(b.columns[0].cards.len(), 2);
+}
+
+#[tokio::test]
+async fn a_developer_renames_a_column_and_it_is_audited() {
+    let f = tracker_fixture(&[]).await;
+    columns(&f, &["todo", "done"]).await;
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+
+    let page = dev.get(&app, "/team/proj?view=board").await;
+    assert!(page.body.contains(r#"action="/_board/rename_column""#), "{}", page.body);
+
+    let resp = dev
+        .post(
+            &app,
+            "/_board/rename_column",
+            &[("repo", "team/proj"), ("column", "1"), ("name", " shipped ")],
+        )
+        .await;
+    assert!(resp.status.is_redirection(), "{}: {}", resp.status, resp.body);
+    assert_eq!(column_names(&f).await, ["todo", "shipped"]);
+
+    let entries = gitquarry_core::storage::audit::list_recent(&f.ctx.backend(), &f.ctx.cipher)
+        .await
+        .unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.action == "board.rename_column" && e.detail.as_deref() == Some("shipped")),
+        "{entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn renaming_to_an_empty_name_or_a_missing_column_is_refused() {
+    let f = tracker_fixture(&[]).await;
+    columns(&f, &["todo"]).await;
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+
+    let resp = dev
+        .post(
+            &app,
+            "/_board/rename_column",
+            &[("repo", "team/proj"), ("column", "0"), ("name", "  ")],
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{}", resp.body);
+    let resp = dev
+        .post(
+            &app,
+            "/_board/rename_column",
+            &[("repo", "team/proj"), ("column", "5"), ("name", "x")],
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::NOT_FOUND, "{}", resp.body);
+    assert_eq!(column_names(&f).await, ["todo"]);
+}
+
+#[tokio::test]
+async fn a_reporter_cannot_rename_a_column() {
+    let f = tracker_fixture(&[]).await;
+    columns(&f, &["todo"]).await;
+    let (app, reporter) = session_as(&f, "rita", Permission::Reporter).await;
+
+    let resp = reporter
+        .post(
+            &app,
+            "/_board/rename_column",
+            &[("repo", "team/proj"), ("column", "0"), ("name", "x")],
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::FORBIDDEN, "{}", resp.body);
+    assert_eq!(column_names(&f).await, ["todo"]);
+}
+
+#[tokio::test]
+async fn renaming_without_the_csrf_token_is_refused() {
+    let f = tracker_fixture(&[]).await;
+    columns(&f, &["todo"]).await;
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+
+    let resp = post_form(
+        &app,
+        "/_board/rename_column",
+        Some(&dev.cookie),
+        &[("repo", "team/proj"), ("column", "0"), ("name", "x")],
+    )
+    .await;
+    assert!(resp.status.is_client_error(), "{}: {}", resp.status, resp.body);
+    assert_ne!(resp.status, StatusCode::NOT_FOUND, "{}", resp.body);
+    assert_eq!(column_names(&f).await, ["todo"]);
 }
