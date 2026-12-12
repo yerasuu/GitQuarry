@@ -52,7 +52,12 @@ fn render_milestone_row(
             p { strong { "#" (milestone.number) " " (milestone.title) } }
             p class="muted" { (t::progress_summary(locale, milestone.open_issues, milestone.closed_issues)) }
             @if !milestone.due_date.is_empty() {
-                p class="muted" { (t::due_date_prefix(locale)) (milestone.due_date) }
+                p class="muted" {
+                    (t::due_date_prefix(locale)) (milestone.due_date)
+                    @if milestone.overdue {
+                        " " strong class="overdue" { (t::overdue_marker(locale)) }
+                    }
+                }
             }
             @if !milestone.description.is_empty() {
                 p { (milestone.description) }

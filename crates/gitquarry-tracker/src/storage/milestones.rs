@@ -32,9 +32,9 @@ pub struct MilestoneMeta {
     /// Markdown, same rendering path as an issue's body.
     #[serde(default)]
     pub description: String,
-    /// Free text, not a parsed date — same "store and display, don't
-    /// validate the format" tolerance a release's own notes field has.
-    /// Empty means no due date set.
+    /// `YYYY-MM-DD` since `domain::milestone` validates it on write. A value
+    /// stored before that may be free text and still loads as typed. Empty
+    /// means no due date set.
     #[serde(default)]
     pub due_date: String,
     #[serde(default)]

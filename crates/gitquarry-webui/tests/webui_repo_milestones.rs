@@ -199,3 +199,38 @@ async fn milestones_bulk_refuses_a_selection_over_the_cap() {
     let page = carol.post(&app, "/_milestones/bulk", &fields).await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
 }
+
+#[tokio::test]
+async fn an_open_milestone_past_its_due_date_is_marked_overdue() {
+    let f = tracker_fixture(&[]).await;
+    let create = |title: &'static str, due: &'static str| {
+        gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, title, "", due)
+    };
+    create("stale", "2020-01-01").await.unwrap();
+    create("distant", "2999-01-01").await.unwrap();
+    let closed = create("shipped", "2020-02-02").await.unwrap();
+    gitquarry_tracker::domain::milestone::close(&f.tracker, &f.target, closed.number, Locale::En)
+        .await
+        .unwrap();
+
+    let html = view(&f, "view=milestones", None).await;
+    assert_eq!(html.matches("(overdue)").count(), 1, "{html}");
+    let marker = html.find("(overdue)").unwrap();
+    assert!(
+        html[..marker].rfind("stale").is_some_and(|at| marker - at < 400),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn milestones_are_listed_soonest_due_first() {
+    let f = tracker_fixture(&[]).await;
+    for (title, due) in [("later", "2998-06-01"), ("nodate", ""), ("sooner", "2997-01-01")] {
+        gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, title, "", due)
+            .await
+            .unwrap();
+    }
+    let html = view(&f, "view=milestones", None).await;
+    let at = |title: &str| html.find(&format!("#{title}")).or_else(|| html.find(title)).unwrap();
+    assert!(at("sooner") < at("later") && at("later") < at("nodate"), "{html}");
+}

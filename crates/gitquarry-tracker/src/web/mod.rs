@@ -125,11 +125,13 @@ fn comment_dto(id: String, comment: IssueComment) -> IssueCommentDto {
 }
 
 fn milestone_summary(m: MilestoneMeta) -> MilestoneSummaryDto {
+    let overdue = milestone::is_overdue(&m, &milestone::today());
     MilestoneSummaryDto {
         number: m.number,
         title: m.title,
         description: m.description,
         due_date: m.due_date,
+        overdue,
         status: match m.status {
             MilestoneStatus::Open => gitquarry_wire::tracker::MilestoneStatus::Open,
             MilestoneStatus::Closed => gitquarry_wire::tracker::MilestoneStatus::Closed,

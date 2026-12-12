@@ -22,8 +22,10 @@ use gitquarry_wire::time::now_stamp;
 use s3db::Cas;
 
 mod counts;
+mod date;
 
 pub use counts::{bump_counts, list_reconciled, recount};
+pub use date::{is_iso_date, is_overdue, today};
 
 /// Same cap as an issue title: both are one heading-sized line.
 const MAX_TITLE_BYTES: usize = 256;
@@ -33,19 +35,24 @@ const MAX_TITLE_BYTES: usize = 256;
 /// issue body still fits a long release plan.
 const MAX_DESCRIPTION_BYTES: usize = 16 * 1024;
 
-/// A date as typed into a 20-column field (`2026-12-31`, `Q3 2026`); only
-/// ever displayed, never parsed.
-const MAX_DUE_DATE_BYTES: usize = 32;
-
 /// Returns the trimmed title and due date, the empty due date meaning none.
-fn validate_fields(title: &str, description: &str, due_date: &str) -> Result<(String, String)> {
+/// A due date must be a real `YYYY-MM-DD` day, except `unchanged`: the value
+/// the milestone already stores, which an edit of another field resubmits
+/// as it was and which may be free text from before validation.
+fn validate_fields(
+    title: &str,
+    description: &str,
+    due_date: &str,
+    unchanged: Option<&str>,
+    locale: Locale,
+) -> Result<(String, String)> {
     let title = validate_line("milestone title", title, MAX_TITLE_BYTES)?;
     validate_text("milestone description", description, MAX_DESCRIPTION_BYTES)?;
-    let due_date = match due_date.trim() {
-        "" => String::new(),
-        due_date => validate_line("due date", due_date, MAX_DUE_DATE_BYTES)?,
-    };
-    Ok((title, due_date))
+    let due_date = due_date.trim();
+    if !due_date.is_empty() && unchanged != Some(due_date) && !is_iso_date(due_date) {
+        bail!(DomainError::Invalid(i18n::invalid_due_date(locale)));
+    }
+    Ok((title, due_date.to_string()))
 }
 
 pub async fn create(
@@ -55,7 +62,7 @@ pub async fn create(
     description: &str,
     due_date: &str,
 ) -> Result<MilestoneMeta> {
-    let (title, due_date) = validate_fields(title, description, due_date)?;
+    let (title, due_date) = validate_fields(title, description, due_date, None, Locale::En)?;
     let number = milestones::next_milestone_number(state.backend.as_ref(), &state.cipher, &target.uid).await?;
     let stamp = now_stamp();
     let milestone = MilestoneMeta {
@@ -94,12 +101,12 @@ pub async fn edit(
     due_date: &str,
     locale: Locale,
 ) -> Result<Cas> {
-    let (title, due_date) = validate_fields(title, description, due_date)?;
     let (milestone, etag) =
         milestones::get_milestone(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
     let Some(mut milestone) = milestone else {
         bail!(DomainError::NotFound(i18n::milestone_not_found(locale, number)));
     };
+    let (title, due_date) = validate_fields(title, description, due_date, Some(&milestone.due_date), locale)?;
     milestone.title = title;
     milestone.description = description.to_string();
     milestone.due_date = due_date;
@@ -114,9 +121,23 @@ pub async fn edit(
     .await
 }
 
-/// Every milestone on `target`, newest-first — open and closed both.
+/// Dated milestones first, by date; the sort is stable, so undated ones keep
+/// the storage order, newest-first.
+fn due_order(milestone: &MilestoneMeta) -> (bool, &str) {
+    if is_iso_date(&milestone.due_date) {
+        (false, &milestone.due_date)
+    } else {
+        (true, "")
+    }
+}
+
+/// Every milestone on `target`, open and closed both, soonest due date
+/// first. Undated ones, and those whose stored due date predates validation
+/// and isn't a date, come last, newest-first.
 pub async fn list(state: &TrackerState, target: &TrackerTarget) -> Result<Vec<MilestoneMeta>> {
-    milestones::list_milestones(&state.backend, &state.cipher, &target.uid).await
+    let mut all = milestones::list_milestones(&state.backend, &state.cipher, &target.uid).await?;
+    all.sort_by(|a, b| due_order(a).cmp(&due_order(b)));
+    Ok(all)
 }
 
 /// `Err` if `number` doesn't exist or isn't currently in `expected` status —

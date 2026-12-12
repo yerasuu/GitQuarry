@@ -2,7 +2,7 @@ mod common;
 
 use common::{test_state, test_target};
 use gitquarry_tracker::domain::milestone::*;
-use gitquarry_tracker::storage::milestones::MilestoneStatus;
+use gitquarry_tracker::storage::milestones::{MilestoneMeta, MilestoneStatus};
 
 #[tokio::test]
 async fn create_rejects_an_empty_title() {
@@ -196,9 +196,147 @@ async fn create_and_edit_cap_title_description_and_due_date() {
         .unwrap_err();
     assert!(is_invalid(&err));
     assert_eq!(
-        edit(&state, &target, milestone.number, "v1", "", "Q3 2026", locale)
+        edit(&state, &target, milestone.number, "v1", "", "2027-01-15", locale)
             .await
             .unwrap(),
         s3db::Cas::Ok
     );
+}
+
+#[tokio::test]
+async fn due_date_must_be_a_real_iso_day_on_create_and_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let locale = gitquarry_i18n::Locale::En;
+
+    for bad in [
+        "Q3 2026",
+        "2026-13-01",
+        "2026-02-29",
+        "2100-02-29",
+        "2026-04-31",
+        "2026-00-10",
+        "2026-1-1",
+        "26-01-01",
+        "2026/01/01",
+        "2026-01-0１",
+    ] {
+        let err = create(&state, &target, "v1", "", bad).await.unwrap_err();
+        assert!(is_invalid(&err), "{bad}: {err:#}");
+    }
+    for good in ["2024-02-29", "2000-02-29", "2026-12-31", " 2026-01-31 "] {
+        create(&state, &target, "v1", "", good).await.unwrap();
+    }
+
+    let milestone = create(&state, &target, "v2", "", "").await.unwrap();
+    let err = edit(&state, &target, milestone.number, "v2", "", "2025-02-29", locale)
+        .await
+        .unwrap_err();
+    assert!(is_invalid(&err));
+    assert_eq!(
+        get(&state, &target, milestone.number).await.unwrap().unwrap().due_date,
+        ""
+    );
+}
+
+#[tokio::test]
+async fn a_free_text_due_date_stored_earlier_still_loads_and_survives_an_unrelated_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let locale = gitquarry_i18n::Locale::En;
+    let legacy = MilestoneMeta {
+        number: 1,
+        title: "old".to_string(),
+        due_date: "Q3 2026".to_string(),
+        ..MilestoneMeta::default()
+    };
+    gitquarry_tracker::storage::milestones::put_milestone(
+        state.backend.as_ref(),
+        &state.cipher,
+        &target.uid,
+        &legacy,
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(get(&state, &target, 1).await.unwrap().unwrap().due_date, "Q3 2026");
+    assert_eq!(list(&state, &target).await.unwrap()[0].due_date, "Q3 2026");
+
+    edit(&state, &target, 1, "renamed", "", "Q3 2026", locale)
+        .await
+        .unwrap();
+    let renamed = get(&state, &target, 1).await.unwrap().unwrap();
+    assert_eq!(
+        (renamed.title.as_str(), renamed.due_date.as_str()),
+        ("renamed", "Q3 2026")
+    );
+
+    let err = edit(&state, &target, 1, "renamed", "", "Q4 2026", locale)
+        .await
+        .unwrap_err();
+    assert!(is_invalid(&err));
+}
+
+#[tokio::test]
+async fn list_orders_by_due_date_with_undated_and_free_text_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    create(&state, &target, "late", "", "2027-06-01").await.unwrap();
+    create(&state, &target, "undated", "", "").await.unwrap();
+    create(&state, &target, "soon", "", "2026-01-15").await.unwrap();
+    gitquarry_tracker::storage::milestones::put_milestone(
+        state.backend.as_ref(),
+        &state.cipher,
+        &target.uid,
+        &MilestoneMeta {
+            number: 99,
+            title: "text".to_string(),
+            due_date: "next spring".to_string(),
+            ..MilestoneMeta::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    create(&state, &target, "undated newer", "", "").await.unwrap();
+
+    let titles: Vec<_> = list(&state, &target)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.title)
+        .collect();
+    assert_eq!(titles, ["soon", "late", "text", "undated newer", "undated"]);
+}
+
+#[tokio::test]
+async fn only_an_open_milestone_past_its_due_date_is_overdue() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let past = create(&state, &target, "past", "", "2020-01-01").await.unwrap();
+    let today = today();
+    let due_today = create(&state, &target, "today", "", &today).await.unwrap();
+    let future = create(&state, &target, "future", "", "2999-01-01").await.unwrap();
+    let undated = create(&state, &target, "undated", "", "").await.unwrap();
+    let free_text = MilestoneMeta {
+        due_date: "Q1 2020".to_string(),
+        ..MilestoneMeta::default()
+    };
+
+    assert!(is_overdue(&past, &today));
+    assert!(!is_overdue(&due_today, &today));
+    assert!(!is_overdue(&future, &today));
+    assert!(!is_overdue(&undated, &today));
+    assert!(!is_overdue(&free_text, &today));
+
+    close(&state, &target, past.number, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    let closed = get(&state, &target, past.number).await.unwrap().unwrap();
+    assert!(!is_overdue(&closed, &today));
 }

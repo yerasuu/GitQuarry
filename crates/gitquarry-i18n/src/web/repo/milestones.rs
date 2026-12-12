@@ -8,6 +8,7 @@ msg!(no_closed_milestones_hint() { Locale::Es => "(sin milestones cerrados)", Lo
 msg!(open_milestones_heading() { Locale::Es => "abiertos", Locale::En => "open" });
 msg!(closed_milestones_heading() { Locale::Es => "cerrados", Locale::En => "closed" });
 msg!(due_date_prefix() { Locale::Es => "vence: ", Locale::En => "due: " });
+msg!(overdue_marker() { Locale::Es => "(vencido)", Locale::En => "(overdue)" });
 msg!(progress_summary(open: u32, closed: u32) {
     Locale::Es => "{open} issue(s) abierto(s) · {closed} cerrado(s)",
     Locale::En => "{open} open issue(s) · {closed} closed",

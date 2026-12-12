@@ -72,6 +72,13 @@ gitquarry_i18n::msg!(
 );
 
 gitquarry_i18n::msg!(
+    invalid_due_date() {
+        Locale::Es => "la fecha de vencimiento debe ser una fecha real con formato AAAA-MM-DD",
+        Locale::En => "the due date must be a real date written YYYY-MM-DD",
+    }
+);
+
+gitquarry_i18n::msg!(
     board_column_not_found() {
         Locale::Es => "esa columna ya no existe",
         Locale::En => "that column no longer exists",

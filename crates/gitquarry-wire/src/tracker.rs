@@ -263,6 +263,10 @@ pub struct MilestoneSummaryDto {
     pub description: String,
     #[serde(default)]
     pub due_date: String,
+    /// Open and past its `due_date`; computed by tracker so every reader
+    /// agrees on the day. An older tracker omits it, which reads as `false`.
+    #[serde(default)]
+    pub overdue: bool,
     #[serde(default)]
     pub status: MilestoneStatus,
     #[serde(default)]
