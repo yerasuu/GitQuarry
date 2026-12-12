@@ -738,6 +738,21 @@ grace or by an admin, both confirmed by typing the repo's name) removes the
 whole `repos/<uid>/` prefix, records included, so it needs no confirmation of
 its own per mirror.
 
+**The token's archived copies** (#336). `Collection::delete` archives the
+removed mirror object, forge token included, under
+`repos/<uid>/mirrors/.history/<id>/`, outside the prefix above. Last in
+`domain::delete`, `access::forget_deleted_history` forgets the history of
+every name there that is no longer a live mirror
+(`Collection::forget_history_version`), so a copy an earlier deletion left,
+before #336 or by a purge that failed, goes with the next deletion in the
+repo. `publish::delete` does the same under `repos/<uid>/publish-mirrors/`
+for both of a publish mirror's tokens. The history is listed again
+afterwards, since s3db's forget doesn't report a refused delete, and a copy
+still there fails the deletion with the mirror already gone. The tombstone
+under `.deleted/` keeps only dates and an etag, no token. Editing a mirror,
+its token included, writes with plain `put`, which archives nothing, so a
+replaced token leaves no copy (`tests/mirror_token_history.rs`).
+
 **Restore** (`deletion::restore_deleted_ref`, `preview_restore`; module
 `deletion/restore.rs`). The request names side and exact ref, and optionally
 the sha; without it the newest restorable record of that side and ref is

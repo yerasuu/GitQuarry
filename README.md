@@ -516,6 +516,10 @@ records can still restore a ref, the first click only shows how many there
 are and asks for a second confirmation, since once they are gone nothing can
 be restored and `gitquarry repack` no longer keeps their objects. The
 deletion is audited as `mirror.delete` with the number of records purged.
+The sealed copy the storage keeps of a deleted mirror, forge token included,
+is purged as well, for external and publish mirrors alike, and so is any such
+copy an earlier deletion in the same repo left behind. Changing a mirror's
+token keeps no copy of the old one.
 
 `sync_priority` orders one repo's mirrors in each sweep, highest first and
 equal priorities by mirror id: a ref a higher mirror pulls is already here
