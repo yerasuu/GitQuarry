@@ -208,3 +208,95 @@ fn an_issue_without_relations_serializes_without_their_keys() {
         assert!(value.get(key).is_none(), "{key} written: {value}");
     }
 }
+
+#[tokio::test]
+async fn blocks_writes_the_other_side_and_removing_it_clears_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let n = issues(&state, &target, 3).await;
+
+    set(&state, &target, n[0], None, &[n[1]], &[n[2]], None).await.unwrap();
+    assert_eq!(stored(&state, &target, n[0]).await.blocks, vec![n[1]]);
+    assert_eq!(stored(&state, &target, n[1]).await.blocked_by, vec![n[0]]);
+    assert_eq!(stored(&state, &target, n[2]).await.blocks, vec![n[0]]);
+
+    set(&state, &target, n[0], None, &[], &[], None).await.unwrap();
+    for number in &n {
+        let issue = stored(&state, &target, *number).await;
+        assert!(
+            issue.blocks.is_empty() && issue.blocked_by.is_empty(),
+            "#{number}: {issue:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn editing_the_other_side_keeps_the_pair_symmetric() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let n = issues(&state, &target, 2).await;
+
+    set(&state, &target, n[1], None, &[], &[n[0]], None).await.unwrap();
+    assert_eq!(stored(&state, &target, n[0]).await.blocks, vec![n[1]]);
+    // Removed from the side that didn't add it.
+    set(&state, &target, n[0], None, &[], &[], None).await.unwrap();
+    assert!(stored(&state, &target, n[1]).await.blocked_by.is_empty());
+}
+
+/// What a crash between the two writes leaves behind, written by hand.
+async fn one_sided(state: &TrackerState, target: &TrackerTarget, number: u64, blocks: Vec<u64>) {
+    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number)
+        .await
+        .unwrap();
+    let issue = IssueMeta {
+        blocks,
+        ..issue.unwrap()
+    };
+    let cas = issues::put_issue(
+        state.backend.as_ref(),
+        &state.cipher,
+        &target.uid,
+        &issue,
+        etag.as_deref(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cas, Cas::Ok);
+}
+
+#[tokio::test]
+async fn saving_either_side_again_finishes_a_one_sided_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let n = issues(&state, &target, 2).await;
+
+    // A link whose mirror write never landed, finished from the other side by
+    // re-saving what it now shows (the union: it is blocked by n[0]).
+    one_sided(&state, &target, n[0], vec![n[1]]).await;
+    set(&state, &target, n[1], None, &[], &[n[0]], None).await.unwrap();
+    assert_eq!(stored(&state, &target, n[1]).await.blocked_by, vec![n[0]]);
+    assert_eq!(stored(&state, &target, n[0]).await.blocks, vec![n[1]]);
+
+    // An unlink whose mirror write never landed: n[1] still says blocked by
+    // n[0]. Saving n[0] with nothing clears the leftover half.
+    one_sided(&state, &target, n[0], Vec::new()).await;
+    set(&state, &target, n[0], None, &[], &[], None).await.unwrap();
+    assert!(stored(&state, &target, n[1]).await.blocked_by.is_empty());
+}
+
+#[tokio::test]
+async fn linking_an_issue_whose_other_side_is_full_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let n = issues(&state, &target, 52).await;
+    set(&state, &target, n[0], None, &[], &n[2..52], None).await.unwrap();
+    assert_eq!(stored(&state, &target, n[0]).await.blocked_by.len(), 50);
+
+    let message = invalid(set(&state, &target, n[1], None, &[n[0]], &[], None).await);
+    assert!(message.contains(&format!("#{}", n[0])), "{message}");
+    assert!(stored(&state, &target, n[1]).await.blocks.is_empty());
+}

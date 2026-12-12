@@ -20,6 +20,9 @@ const MAX_PARENT_DEPTH: usize = 32;
 
 const MAX_ESTIMATE: u32 = 1000;
 
+/// Same bound as the issue counter's (`storage::issues`).
+const MIRROR_MAX_RETRIES: u32 = 8;
+
 /// Replaces all four fields at once; an empty list or `None` clears one.
 pub struct RelationsEdit<'a> {
     pub parent: Option<u64>,
@@ -66,13 +69,129 @@ fn check_parent(number: u64, parent: u64, by_number: &HashMap<u64, &IssueMeta>, 
     )))
 }
 
+/// Which list of the *other* issue mirrors a list of the edited one.
+#[derive(Clone, Copy)]
+enum Mirror {
+    /// The edited issue's `blocks` lists it, so it lists the edited issue
+    /// in its `blocked_by`.
+    BlockedBy,
+    Blocks,
+}
+
+impl Mirror {
+    fn list(self, issue: &IssueMeta) -> &Vec<u64> {
+        match self {
+            Mirror::BlockedBy => &issue.blocked_by,
+            Mirror::Blocks => &issue.blocks,
+        }
+    }
+
+    fn list_mut(self, issue: &mut IssueMeta) -> &mut Vec<u64> {
+        match self {
+            Mirror::BlockedBy => &mut issue.blocked_by,
+            Mirror::Blocks => &mut issue.blocks,
+        }
+    }
+}
+
+/// Refuses linking an issue whose own mirror list is already full: the
+/// mirror write would otherwise push it past the cap its own edit form
+/// enforces, and that form could then never be saved unchanged.
+fn check_room(
+    number: u64,
+    list: &[u64],
+    mirror: Mirror,
+    by_number: &HashMap<u64, &IssueMeta>,
+    locale: Locale,
+) -> Result<()> {
+    for other in list {
+        let Some(theirs) = by_number.get(other).map(|issue| mirror.list(issue)) else {
+            continue;
+        };
+        if !theirs.contains(&number) && theirs.len() >= MAX_DEPENDENCIES {
+            bail!(DomainError::Invalid(i18n::relation_target_full(
+                locale,
+                *other,
+                MAX_DEPENDENCIES
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Makes `other`'s `mirror` list hold `number` exactly when `linked`, with
+/// its own get/CAS-put retry loop. Writes nothing when it already agrees, so
+/// re-saving an unchanged edit costs reads only. Never fails the edit that
+/// called it, whose own write has landed by then: a give-up is logged and
+/// the pair left one-sided, which readers already tolerate.
+async fn sync_mirror(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    other: u64,
+    mirror: Mirror,
+    number: u64,
+    linked: bool,
+) {
+    for attempt in 1..=MIRROR_MAX_RETRIES {
+        let (issue, etag) = match issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, other).await {
+            Ok(found) => found,
+            Err(e) => {
+                tracing::warn!(target: "gitquarry_tracker::domain::issue", repo = %target.uid, issue = number, other, error = %format!("{e:#}"), "reading the other side of a dependency failed; the pair stays one-sided");
+                return;
+            }
+        };
+        let Some(mut issue) = issue else {
+            return;
+        };
+        let list = mirror.list_mut(&mut issue);
+        if list.contains(&number) == linked {
+            return;
+        }
+        if linked {
+            list.push(number);
+        } else {
+            list.retain(|n| *n != number);
+        }
+        issue.updated_at = now_stamp();
+        match issues::put_issue(
+            state.backend.as_ref(),
+            &state.cipher,
+            &target.uid,
+            &issue,
+            etag.as_deref(),
+        )
+        .await
+        {
+            Ok(Cas::Ok) => return,
+            Ok(Cas::Conflict) if attempt < MIRROR_MAX_RETRIES => crate::storage::cas_retry_backoff(attempt).await,
+            Ok(Cas::Conflict) => break,
+            Err(e) => {
+                tracing::warn!(target: "gitquarry_tracker::domain::issue", repo = %target.uid, issue = number, other, error = %format!("{e:#}"), "writing the other side of a dependency failed; the pair stays one-sided");
+                return;
+            }
+        }
+    }
+    tracing::warn!(target: "gitquarry_tracker::domain::issue", repo = %target.uid, issue = number, other, "too many CAS conflicts on the other side of a dependency; the pair stays one-sided");
+}
+
 /// Sets `number`'s parent, dependencies and estimate. Every number named
 /// must be an issue of `target` (the only collection consulted, so another
 /// repo's issue can't be named), other than `number` itself, at most once
 /// across both dependency lists, and a parent must not close a loop.
 ///
-/// Reads every issue of the repo once to validate against, so it costs what
-/// the issue list does.
+/// `blocks`/`blocked_by` are kept symmetric: once this issue's own CAS write
+/// lands, each issue on the other side of a pair that changed gets its
+/// mirror list rewritten under its own CAS retry loop. There is no
+/// transaction across two objects, so a crash, a storage error or a CAS
+/// give-up between the two writes leaves a pair one-sided. Readers take the
+/// union of both sides (`relations`), so a half-done link shows as linked
+/// and a half-done unlink still shows as linked; saving either issue again
+/// finishes it, since the pairs rewritten here are every pair either side
+/// mentions, not only those this edit changed. `Cas::Conflict` means this
+/// issue changed under the edit and nothing at all was written.
+///
+/// Reads every issue of the repo once to validate against and to find those
+/// half-done pairs, so it costs what the issue list does.
 pub async fn edit_relations(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -101,22 +220,61 @@ pub async fn edit_relations(
     if let Some(parent) = edit.parent {
         check_parent(number, parent, &by_number, locale)?;
     }
+    check_room(number, edit.blocks, Mirror::BlockedBy, &by_number, locale)?;
+    check_room(number, edit.blocked_by, Mirror::Blocks, &by_number, locale)?;
 
     let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
+    let pairs = |mirror: Mirror, ours: &[u64], new: &[u64]| -> BTreeSet<u64> {
+        all.iter()
+            .filter(|other| mirror.list(other).contains(&number))
+            .map(|other| other.number)
+            .chain(ours.iter().chain(new).copied())
+            .filter(|other| *other != number)
+            .collect()
+    };
+    let blocks_pairs = pairs(Mirror::BlockedBy, &issue.blocks, edit.blocks);
+    let blocked_by_pairs = pairs(Mirror::Blocks, &issue.blocked_by, edit.blocked_by);
+
     issue.parent = edit.parent;
     issue.blocks = edit.blocks.to_vec();
     issue.blocked_by = edit.blocked_by.to_vec();
     issue.estimate = edit.estimate;
     issue.updated_at = now_stamp();
-    issues::put_issue(
+    let cas = issues::put_issue(
         state.backend.as_ref(),
         &state.cipher,
         &target.uid,
         &issue,
         etag.as_deref(),
     )
-    .await
+    .await?;
+    if cas != Cas::Ok {
+        return Ok(cas);
+    }
+    for other in blocks_pairs {
+        sync_mirror(
+            state,
+            target,
+            other,
+            Mirror::BlockedBy,
+            number,
+            edit.blocks.contains(&other),
+        )
+        .await;
+    }
+    for other in blocked_by_pairs {
+        sync_mirror(
+            state,
+            target,
+            other,
+            Mirror::Blocks,
+            number,
+            edit.blocked_by.contains(&other),
+        )
+        .await;
+    }
+    Ok(cas)
 }

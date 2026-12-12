@@ -147,3 +147,10 @@ gitquarry_i18n::msg!(
         Locale::En => "the estimate is 0 to {max} points, or empty for none",
     }
 );
+
+gitquarry_i18n::msg!(
+    relation_target_full(number: u64, max: usize) {
+        Locale::Es => "#{number} ya tiene el maximo de {max} dependencias en ese sentido",
+        Locale::En => "#{number} already has the maximum of {max} dependencies that way",
+    }
+);
