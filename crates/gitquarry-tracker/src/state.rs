@@ -24,5 +24,3 @@ pub struct TrackerState {
 pub struct TrackerTarget {
     pub uid: gitquarry_wire::Uid,
 }
-
-pub type State_ = axum::extract::State<Arc<TrackerState>>;
