@@ -41,6 +41,14 @@ pub struct BoardCard {
 pub struct BoardColumn {
     pub name: String,
     pub cards: Vec<BoardCard>,
+    /// A [`gitquarry_wire::tracker::WorkflowState::id`]: an issue card moved
+    /// or added here is transitioned to it. Checked against the workflow
+    /// only when set; a state deleted from the workflow afterwards leaves
+    /// the id here and the column behaves as unbound. Omitted from the JSON
+    /// when `None`, so an unbound column stores exactly what it did before
+    /// the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_state: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

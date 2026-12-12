@@ -114,6 +114,10 @@ pub struct BoardCardDto {
 pub struct BoardColumnDto {
     pub name: String,
     pub cards: Vec<BoardCardDto>,
+    /// May name a state the repo has since deleted; the column then acts
+    /// unbound.
+    #[serde(default)]
+    pub bound_state: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -201,6 +205,12 @@ pub struct AddBoardColumnRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RenameBoardColumnRequest {
     pub name: String,
+}
+
+/// Replaces a column's settings whole: `None` clears each one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoardColumnSettingsRequest {
+    pub bound_state: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -74,6 +74,7 @@ async fn board_shows_a_broken_reference_hint_for_a_dangling_card() {
                 id: 0,
                 card: CardRef::Issue(999),
             }],
+            ..Default::default()
         }],
         next_card_id: 1,
     };

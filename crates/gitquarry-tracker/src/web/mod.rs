@@ -139,6 +139,7 @@ fn board_dto(board: Board) -> BoardStateDto {
             .into_iter()
             .map(|c: BoardColumn| BoardColumnDto {
                 name: c.name,
+                bound_state: c.bound_state,
                 cards: c
                     .cards
                     .into_iter()
@@ -432,6 +433,22 @@ async fn handler_board_rename_column(
     }
 }
 
+async fn handler_board_column_settings(
+    State(state): State<Arc<TrackerState>>,
+    Path(column_index): Path<usize>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<BoardColumnSettingsRequest>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match board::set_column_settings(&state, &target, column_index, req.bound_state.as_deref(), API_LOCALE).await {
+        Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
 async fn handler_board_remove_column(
     State(state): State<Arc<TrackerState>>,
     Path(column_index): Path<usize>,
@@ -672,6 +689,10 @@ pub fn router(state: Arc<TrackerState>) -> Router {
         .route(
             "/_internal/board/columns/{column_index}/rename",
             post(handler_board_rename_column),
+        )
+        .route(
+            "/_internal/board/columns/{column_index}/settings",
+            post(handler_board_column_settings),
         )
         .route(
             "/_internal/board/columns/{column_index}/remove",

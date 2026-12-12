@@ -20,7 +20,7 @@ use crate::domain::issue;
 use crate::domain::{DomainError, validate_line, validate_text};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
-use crate::storage::board::{self, Board, BoardCard, CardRef};
+use crate::storage::board::{self, Board, BoardCard, BoardColumn, CardRef};
 use anyhow::{Result, bail};
 use s3db::Cas;
 
@@ -52,9 +52,9 @@ pub async fn add_column(state: &TrackerState, target: &TrackerTarget, name: &str
     if board.columns.len() >= MAX_COLUMNS {
         bail!(DomainError::Invalid(format!("too many columns (max {MAX_COLUMNS})")));
     }
-    board.columns.push(crate::storage::board::BoardColumn {
+    board.columns.push(BoardColumn {
         name,
-        cards: Vec::new(),
+        ..BoardColumn::default()
     });
     board::put_board(
         state.backend.as_ref(),
@@ -79,6 +79,37 @@ pub async fn rename_column(
         bail!(DomainError::NotFound(i18n::board_column_not_found(locale)));
     };
     column.name = name;
+    board::put_board(
+        state.backend.as_ref(),
+        &state.cipher,
+        &target.uid,
+        &board,
+        etag.as_deref(),
+    )
+    .await
+}
+
+/// Replaces `column_index`'s settings. `bound_state` must be a state of the
+/// repo's workflow now; cards already in the column are left as they are,
+/// the board view marks any whose issue is in another state.
+pub async fn set_column_settings(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    column_index: usize,
+    bound_state: Option<&str>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Cas> {
+    if let Some(id) = bound_state {
+        let states = issue::workflow_states(state, target).await?;
+        if !states.iter().any(|s| s.id == id) {
+            bail!(DomainError::Invalid(i18n::unknown_workflow_state(locale, id)));
+        }
+    }
+    let (mut board, etag) = board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await?;
+    let Some(column) = board.columns.get_mut(column_index) else {
+        bail!(DomainError::NotFound(i18n::board_column_not_found(locale)));
+    };
+    column.bound_state = bound_state.map(str::to_string);
     board::put_board(
         state.backend.as_ref(),
         &state.cipher,
