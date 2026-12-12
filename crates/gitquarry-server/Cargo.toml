@@ -43,6 +43,9 @@ toml = { workspace = true }
 gitquarry-config = { workspace = true }
 # Compares the setup wizard's one-time token (setup.rs) in constant time.
 subtle = { workspace = true }
+# `rotate internal-token` (rotate.rs): the OS random source and the token's encoding.
+rand = { workspace = true }
+base64 = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

@@ -22,6 +22,8 @@
 //! - `config check`: run by the deploy script before it starts a release,
 //!   and by operators; validates the config and opens each bucket without
 //!   writing anything — see [`gitquarry::config_check`].
+//! - `rotate internal-token`: human-run, writes a new module token to a
+//!   new 0600 file and prints how to roll it out — see [`gitquarry::rotate`].
 //! - `fsck`: human-run, checks for stray objects — see [`gitquarry_domain::commands::fsck`].
 //! - `repack`: human-run, consolidates a repo's packs, keeping the objects of
 //!   refs an external mirror deleted that can still be restored — see
@@ -79,6 +81,10 @@ async fn main() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("release-compat") {
         let args: Vec<String> = std::env::args().skip(2).collect();
         return gitquarry::release_compat::run(&args);
+    }
+    if std::env::args().nth(1).as_deref() == Some("rotate") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        return gitquarry::rotate::run(&args);
     }
     // Before any subscriber: it installs its own, which prints the loader's
     // warnings as check lines on stdout.
