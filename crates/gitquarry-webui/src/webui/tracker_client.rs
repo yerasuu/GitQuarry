@@ -215,6 +215,17 @@ pub(crate) async fn reopen_issue(tracker: &TrackerLink, uid: &Uid, number: u64) 
     .await
 }
 
+pub(crate) async fn transition_issue(tracker: &TrackerLink, uid: &Uid, number: u64, state: &str) -> Result<bool> {
+    post(
+        tracker,
+        endpoint(tracker, uid, &["issues", &number.to_string(), "transition"])?,
+        &TransitionIssueRequest {
+            state: state.to_string(),
+        },
+    )
+    .await
+}
+
 pub(crate) async fn list_issue_comments(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<Vec<IssueCommentDto>> {
     Ok(get(
         tracker,

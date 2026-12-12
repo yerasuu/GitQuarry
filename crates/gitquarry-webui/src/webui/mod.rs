@@ -376,6 +376,10 @@ fn tracker_routes(router: Router<Arc<AppContext>>) -> Router<Arc<AppContext>> {
         .route("/_issues/edit", axum::routing::post(repo::issues::handler_edit_post))
         .route("/_issues/close", axum::routing::post(repo::issues::handler_close_post))
         .route(
+            "/_issues/transition",
+            axum::routing::post(repo::issues::handler_transition_post),
+        )
+        .route(
             "/_issues/reopen",
             axum::routing::post(repo::issues::handler_reopen_post),
         )

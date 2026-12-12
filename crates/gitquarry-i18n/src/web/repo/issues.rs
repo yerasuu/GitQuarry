@@ -28,6 +28,8 @@ msg!(opened_by_prefix() { Locale::Es => "abierto por ", Locale::En => "opened by
 msg!(opened_by_middle() { Locale::Es => " el ", Locale::En => " on " });
 msg!(close_button() { Locale::Es => "cerrar", Locale::En => "close" });
 msg!(reopen_button() { Locale::Es => "reabrir", Locale::En => "reopen" });
+msg!(state_label() { Locale::Es => "estado", Locale::En => "state" });
+msg!(move_to_state_button() { Locale::Es => "mover", Locale::En => "move" });
 
 msg!(edit_heading() { Locale::Es => "editar issue", Locale::En => "edit issue" });
 msg!(labels_label() { Locale::Es => "etiquetas", Locale::En => "labels" });

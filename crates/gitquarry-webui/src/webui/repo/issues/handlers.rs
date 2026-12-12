@@ -182,10 +182,11 @@ async fn async_issue_actions_response(
         )));
     };
     let can_manage = super::can_manage(ctx, headers, repo_name, &issue.author).await?;
-    Ok(
-        Html(super::render_issue_actions(&issue, can_manage, repo_name, &csrf_field(headers), locale).into_string())
-            .into_response(),
+    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    Ok(Html(
+        super::render_issue_actions(&issue, &config, can_manage, repo_name, &csrf_field(headers), locale).into_string(),
     )
+    .into_response())
 }
 
 #[derive(serde::Deserialize)]
@@ -272,6 +273,60 @@ pub(crate) async fn handler_reopen_post(
         "issue.reopen",
         &format!("{name}#{}", form.number),
         None,
+    )
+    .await;
+    if headers.contains_key(ASYNC_HEADER) {
+        return async_issue_actions_response(&ctx, &headers, &resolved, &name, form.number, locale).await;
+    }
+    Ok(Redirect::to(&repo_link(&name, "issue", "").number(form.number).to_string()).into_response())
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct IssueTransitionForm {
+    repo: String,
+    number: u64,
+    /// A workflow state id; tracker refuses one the repo doesn't have.
+    state: String,
+    #[serde(default)]
+    csrf: String,
+}
+
+/// Same author-or-`Developer` bar as close/reopen: a transition into a
+/// terminal state is a close by another name.
+pub(crate) async fn handler_transition_post(
+    State(ctx): State_,
+    headers: HeaderMap,
+    Form(form): Form<IssueTransitionForm>,
+) -> Result<Response, AppError> {
+    let me = match require_login(&ctx, &headers, &format!("/{}", url_encode(&form.repo))).await {
+        Ok(u) => u,
+        Err(resp) => return Ok(*resp),
+    };
+    require_csrf(&headers, &form.csrf)?;
+    let locale = effective_locale(&ctx, &headers).await;
+    let (resolved, name) = resolve_target(&ctx, &headers, &form.repo, locale).await?;
+    require_manage_permission(&ctx, &me, &resolved, &name, form.number, locale).await?;
+    let Some(tracker) = &ctx.tracker else {
+        return Err(tracker_unavailable(locale));
+    };
+
+    let ok = tracker_client::transition_issue(tracker, &resolved.uid, form.number, &form.state)
+        .await
+        .map_err(tracker_client::app_error)?;
+    if !ok {
+        return Err(AppError::bad_request(anyhow::anyhow!(
+            "{}",
+            gitquarry_i18n::shared::cas_conflict(locale)
+        )));
+    }
+
+    gitquarry_core::storage::audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &me.username,
+        "issue.transition",
+        &format!("{name}#{}", form.number),
+        Some(form.state),
     )
     .await;
     if headers.contains_key(ASYNC_HEADER) {

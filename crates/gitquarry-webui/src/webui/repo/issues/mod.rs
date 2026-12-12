@@ -15,6 +15,7 @@ use crate::webui::{AppError, csrf_field, repo_link, tracker_client, url_encode};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{IssueCommentDto, IssueStatus, IssueSummary, MilestoneStatus};
@@ -34,6 +35,21 @@ fn status_label(status: IssueStatus, locale: Locale) -> String {
     }
 }
 
+/// What the issue's state reads as. A repo still on the default pair shows
+/// the localized open/closed it always showed (the pair's stored names are
+/// English); a customized one shows the state's own name, or the bare id of
+/// a state deleted while the issue was in it.
+fn state_label(issue: &IssueSummary, config: &RepoConfig, locale: Locale) -> String {
+    if config.workflow_states.is_empty() || issue.state.is_empty() {
+        return status_label(issue.status, locale);
+    }
+    config
+        .workflow_states
+        .iter()
+        .find(|s| s.id == issue.state)
+        .map_or_else(|| issue.state.clone(), |s| s.name.clone())
+}
+
 /// Same `styler` badge variants the pulls-list status pill already uses —
 /// open is `.badge.ok`, closed stays the neutral bare `.badge` (no merged
 /// state for an issue).
@@ -44,12 +60,15 @@ fn status_badge_class(status: IssueStatus) -> &'static str {
     }
 }
 
-/// Status line + close/reopen button, wrapped in `#issue-actions` — same
-/// `data-async`/`data-async-target` fragment shape
-/// `webui::repo::pulls::render_pr_actions` already uses, so closing/
-/// reopening an issue refreshes just this block instead of the whole page.
+/// State line, state selector and close/reopen button, wrapped in
+/// `#issue-actions` — same `data-async`/`data-async-target` fragment shape
+/// `webui::repo::pulls::render_pr_actions` already uses, so a change of
+/// state refreshes just this block instead of the whole page. The selector
+/// only appears once the repo has its own workflow: on the default pair it
+/// would just repeat the close/reopen button.
 fn render_issue_actions(
     issue: &IssueSummary,
+    config: &RepoConfig,
     can_manage: bool,
     repo_name: &str,
     csrf_html: &str,
@@ -57,7 +76,20 @@ fn render_issue_actions(
 ) -> Markup {
     html! {
         div id="issue-actions" {
-            p class="muted" { (status_label(issue.status, locale)) }
+            p class="muted" { (state_label(issue, config, locale)) }
+            @if can_manage && !config.workflow_states.is_empty() {
+                form method="post" action="/_issues/transition" class="inline-form" data-async data-async-target="#issue-actions" {
+                    (PreEscaped(csrf_html))
+                    input type="hidden" name="repo" value=(repo_name);
+                    input type="hidden" name="number" value=(issue.number);
+                    select name="state" aria-label=(t::state_label(locale)) {
+                        @for state in &config.workflow_states {
+                            option value=(state.id) selected[state.id == issue.state] { (state.name) }
+                        }
+                    }
+                    button type="submit" { (t::move_to_state_button(locale)) }
+                }
+            }
             @if can_manage {
                 @match issue.status {
                     IssueStatus::Open => {
@@ -135,6 +167,7 @@ pub async fn render_issues_list(
         return Err(tracker_unavailable(locale));
     };
     let mut issues = tracker_client::list_issues(tracker, &target.uid, None).await?;
+    let (config, _etag) = target.remote.get_repo_config().await?;
     match status {
         "open" => issues.retain(|issue| issue.status == IssueStatus::Open),
         "closed" => issues.retain(|issue| issue.status == IssueStatus::Closed),
@@ -188,7 +221,7 @@ pub async fn render_issues_list(
                             td { input type="checkbox" name="numbers" value=(issue.number); }
                             td { (issue.number) }
                             td { a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) } }
-                            td { span class=(status_badge_class(issue.status)) { (status_label(issue.status, locale)) } }
+                            td { span class=(status_badge_class(issue.status)) { (state_label(issue, &config, locale)) } }
                             td { (crate::webui::identicon::account_avatar(&issue.author, avatars.get(&issue.author).map(String::as_str))) " " (issue.author) }
                         }
                     }
@@ -215,7 +248,7 @@ pub async fn render_issues_list(
                     tr {
                         td { (issue.number) }
                         td { a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) } }
-                        td { span class=(status_badge_class(issue.status)) { (status_label(issue.status, locale)) } }
+                        td { span class=(status_badge_class(issue.status)) { (state_label(issue, &config, locale)) } }
                         td { (crate::webui::identicon::account_avatar(&issue.author, avatars.get(&issue.author).map(String::as_str))) " " (issue.author) }
                     }
                 }
@@ -388,7 +421,7 @@ pub async fn render_issue_detail(
         @if !issue.body.is_empty() {
             p { (PreEscaped(&body_html)) }
         }
-        (render_issue_actions(&issue, can_manage, repo_name, &csrf_html, locale))
+        (render_issue_actions(&issue, &config, can_manage, repo_name, &csrf_html, locale))
 
         @if can_manage {
             h4 { (t::edit_heading(locale)) }
@@ -470,5 +503,5 @@ mod handlers;
 
 pub(crate) use handlers::{
     handler_bulk_post, handler_close_post, handler_comment_delete_post, handler_comment_edit_post,
-    handler_comment_post, handler_create_post, handler_edit_post, handler_reopen_post,
+    handler_comment_post, handler_create_post, handler_edit_post, handler_reopen_post, handler_transition_post,
 };
