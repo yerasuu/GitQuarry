@@ -1226,15 +1226,14 @@ async fn merge_succeeds_cleanly_and_updates_the_manifest_and_mr_status() {
     );
 }
 
-/// `merge`'s own half of the tracker binary split
-/// (`docs/tracker-binary-split-concept.md`): with `ctx.tracker` configured,
-/// a successful merge pushes `POST /_internal/tracker/merge-request-merged`
-/// carrying the MR's own title/description — `gitquarry-tracker`'s own
-/// `close_referenced_by_merge_request` (tested against that payload shape
-/// directly in its own crate) is what actually parses the "closes #N"
-/// keyword on the receiving end.
-#[tokio::test]
-async fn merge_pushes_a_notification_to_a_configured_tracker() {
+/// Merges `feature` into `main` with a stand-in tracker configured and
+/// returns the merged notification it received, if any. `default_branch` is
+/// the manifest's `head`; the push is fire-and-forget (`tokio::spawn`), so
+/// this polls for it instead of asserting right after `merge` returns.
+async fn merged_notification(
+    default_branch: &str,
+    close_issues_on: gitquarry_core::storage::entities::CloseIssuesOn,
+) -> (Uid, Option<gitquarry_wire::tracker::MergeRequestMergedNotification>) {
     use axum::Json;
     use axum::extract::State;
     use std::sync::{Arc, Mutex};
@@ -1270,7 +1269,14 @@ async fn merge_pushes_a_notification_to_a_configured_tracker() {
         ..ctx(dir.path())
     };
     let target = test_target(&ctx);
-    init_target_mirror(&ctx, &target, false).await;
+    let (main_sha, _) = init_target_mirror(&ctx, &target, false).await;
+    put_branch(&target, default_branch, &main_sha).await;
+    let (mut manifest, etag) = target.remote.get_manifest().await.unwrap();
+    manifest.head = Some(format!("refs/heads/{default_branch}"));
+    target.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    gitquarry_core::domain::repo::set_close_issues_on(&ctx, &target, close_issues_on)
+        .await
+        .unwrap();
     let new = NewMergeRequest {
         source_repo: &target.uid,
         source_branch: "feature",
@@ -1292,23 +1298,58 @@ async fn merge_pushes_a_notification_to_a_configured_tracker() {
     .await
     .unwrap();
 
-    // The push is fire-and-forget (`tokio::spawn`), not awaited by `merge`
-    // itself — poll with a timeout instead of asserting immediately.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
         if let Some(notification) = captured.0.lock().unwrap().clone() {
-            assert_eq!(notification.repo_uid, target.uid);
-            assert_eq!(notification.mr_number, 1);
-            assert_eq!(notification.title, "Add widget");
-            assert_eq!(notification.description, "Closes: #7");
-            return;
+            return (target.uid, Some(notification));
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "merge never pushed a notification to the configured tracker"
-        );
+        if std::time::Instant::now() >= deadline {
+            return (target.uid, None);
+        }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+}
+
+/// `merge`'s own half of the tracker binary split
+/// (`docs/tracker-binary-split-concept.md`): with `ctx.tracker` configured,
+/// a merge into the default branch pushes `POST
+/// /_internal/tracker/merge-request-merged` carrying the MR's own
+/// title/description — `gitquarry-tracker`'s own
+/// `close_referenced_by_merge_request` (tested against that payload shape
+/// directly in its own crate) is what actually parses the "closes #N"
+/// keyword on the receiving end.
+#[tokio::test]
+async fn merge_into_the_default_branch_pushes_a_notification_to_a_configured_tracker() {
+    let (uid, notification) =
+        merged_notification("main", gitquarry_core::storage::entities::CloseIssuesOn::DefaultBranch).await;
+    let notification = notification.expect("merge never pushed a notification to the configured tracker");
+    assert_eq!(notification.repo_uid, uid);
+    assert_eq!(notification.mr_number, 1);
+    assert_eq!(notification.title, "Add widget");
+    assert_eq!(notification.description, "Closes: #7");
+}
+
+/// kb #168: by default only a merge into the default branch closes the
+/// issues an MR names, so a merge into any other branch tells tracker
+/// nothing.
+#[tokio::test]
+async fn merge_into_another_branch_closes_nothing_by_default() {
+    let (_, notification) = merged_notification(
+        "release",
+        gitquarry_core::storage::entities::CloseIssuesOn::DefaultBranch,
+    )
+    .await;
+    assert!(notification.is_none());
+}
+
+#[tokio::test]
+async fn merge_into_another_branch_closes_issues_with_any_branch() {
+    let (_, notification) =
+        merged_notification("release", gitquarry_core::storage::entities::CloseIssuesOn::AnyBranch).await;
+    assert_eq!(
+        notification.expect("any_branch must still notify").description,
+        "Closes: #7"
+    );
 }
 
 /// A merge lands code on the target branch exactly like a real push does —

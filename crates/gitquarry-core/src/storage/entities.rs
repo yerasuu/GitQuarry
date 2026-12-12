@@ -485,6 +485,41 @@ pub struct RepoConfig {
     /// order only); defaults are [`gitquarry_wire::tracker::default_issue_kinds`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issue_kinds: Vec<IssueChoice>,
+    /// Which merges close the issues a merged MR's text names (`closes #N`),
+    /// applied by `domain::merge_request::merge`. Not written while it is the
+    /// default, so a repo that never chose stays what an older release wrote;
+    /// a release without this field reads a config that has it fine, but
+    /// drops it on its next write of the config, which puts the repo back on
+    /// [`CloseIssuesOn::DefaultBranch`].
+    #[serde(default, skip_serializing_if = "CloseIssuesOn::is_default_branch")]
+    pub close_issues_on: CloseIssuesOn,
+}
+
+/// kb #168: the default follows GitHub, where a merge into a feature or
+/// release branch leaves the issue open until the work reaches the default
+/// branch.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseIssuesOn {
+    #[default]
+    DefaultBranch,
+    AnyBranch,
+}
+
+impl CloseIssuesOn {
+    pub fn is_default_branch(&self) -> bool {
+        *self == Self::DefaultBranch
+    }
+
+    /// `default_ref` is `Manifest::head` before the merge; a repo with none
+    /// has no default branch for a merge to reach, so nothing closes under
+    /// [`Self::DefaultBranch`].
+    pub fn closes_on(self, target_ref: &str, default_ref: Option<&str>) -> bool {
+        match self {
+            Self::AnyBranch => true,
+            Self::DefaultBranch => default_ref == Some(target_ref),
+        }
+    }
 }
 
 impl RepoConfig {

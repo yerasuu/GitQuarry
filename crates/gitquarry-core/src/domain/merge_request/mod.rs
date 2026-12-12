@@ -21,6 +21,7 @@ use crate::auth::access;
 use crate::git;
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
+use crate::storage::entities::RepoConfig;
 use crate::storage::merge_requests::{
     self, CommentAnchor, MergeRequestMeta, MergeStrategy, MrComment, MrReview, MrStatus, ReviewVerdict,
 };
@@ -1086,14 +1087,13 @@ const CODEOWNERS_PATH: &str = "CODEOWNERS";
 /// uses — a missing file just means no path-based requirements, not an
 /// error.
 async fn missing_required_reviewers(
-    target: &ResolvedRepo,
+    repo_config: &RepoConfig,
     git_dir: &Path,
     mr: &MergeRequestMeta,
     target_sha: &str,
     head_sha: &str,
     summary: &ReviewSummary,
 ) -> Result<Option<Vec<String>>> {
-    let (repo_config, _etag) = target.remote.get_repo_config().await?;
     let mut required: BTreeSet<String> = repo_config.required_reviewers.clone();
 
     if let Ok(bytes) = git::browse::read_blob(git_dir, target_sha, CODEOWNERS_PATH).await {
@@ -1191,7 +1191,10 @@ pub async fn merge(
         );
     }
 
-    if let Some(missing) = missing_required_reviewers(target, git_dir, &mr, &target_sha, &head_sha, &summary).await? {
+    let (repo_config, _etag) = target.remote.get_repo_config().await?;
+    if let Some(missing) =
+        missing_required_reviewers(&repo_config, git_dir, &mr, &target_sha, &head_sha, &summary).await?
+    {
         bail!(
             "{}",
             gitquarry_i18n::shared::merge_request::merge_request_missing_required_reviewers(
@@ -1248,6 +1251,9 @@ pub async fn merge(
             .await?;
     }
 
+    let closes_issues = repo_config
+        .close_issues_on
+        .closes_on(&target_ref, manifest.head.as_deref());
     let mut new_manifest = manifest;
     new_manifest.refs.insert(target_ref.clone(), merge_sha.clone());
     let cas = target
@@ -1291,8 +1297,10 @@ pub async fn merge(
     // Best-effort, same tolerance every other cross-process notification in
     // this codebase has (e.g. `mirror::gc::touch_last_access`): a merge that
     // already landed on the target branch must never fail because tracker
-    // happened to be unreachable.
-    if let Some(tracker) = &ctx.tracker {
+    // happened to be unreachable. The close rule is applied here, not in
+    // tracker, because only core holds the repo config and `Manifest::head`;
+    // not pushing at all also keeps an older tracker from closing anything.
+    if let Some(tracker) = ctx.tracker.as_ref().filter(|_| closes_issues) {
         let notification = gitquarry_wire::tracker::MergeRequestMergedNotification {
             repo_uid: target.uid.clone(),
             mr_number: number,

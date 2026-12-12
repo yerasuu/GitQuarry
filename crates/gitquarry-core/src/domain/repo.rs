@@ -415,6 +415,7 @@ pub async fn fork(
         pack_bytes: source_config.pack_bytes,
         lfs_bytes: source_config.lfs_bytes,
         required_reviewers: Default::default(),
+        close_issues_on: Default::default(),
         is_template: false,
         protected_branches: Default::default(),
         protected_tags: Default::default(),
@@ -544,6 +545,7 @@ pub async fn create_from_template(
         pack_bytes: source_config.pack_bytes,
         lfs_bytes: source_config.lfs_bytes,
         required_reviewers: Default::default(),
+        close_issues_on: Default::default(),
         is_template: false,
         protected_branches: Default::default(),
         protected_tags: Default::default(),
@@ -1139,6 +1141,23 @@ pub async fn set_lfs_max_blob_size(
     )
     .await?;
     Ok((cas, value))
+}
+
+pub async fn set_close_issues_on(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    value: storage::entities::CloseIssuesOn,
+) -> Result<Cas> {
+    let (mut config, etag) = resolved.remote.get_repo_config().await?;
+    config.close_issues_on = value;
+    storage::settings::put_repo_config(
+        ctx.backend().as_ref(),
+        resolved.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
 }
 
 /// Sets (or, `perm: None`, clears) one user's explicit `Permission` for

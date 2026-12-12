@@ -93,6 +93,7 @@ pub async fn seed_from_remote(
         pack_bytes: 0,
         lfs_bytes: 0,
         required_reviewers: Default::default(),
+        close_issues_on: Default::default(),
         is_template: false,
         protected_branches: Default::default(),
         protected_tags: Default::default(),

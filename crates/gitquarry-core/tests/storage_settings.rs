@@ -338,3 +338,21 @@ fn a_repo_config_that_never_edited_its_issue_fields_uses_and_writes_the_defaults
     assert!(written.get("issue_priorities").is_none(), "{written}");
     assert!(written.get("issue_kinds").is_none(), "{written}");
 }
+
+/// kb #168: a config written before the setting existed gets the owner's
+/// chosen default (only merges into the default branch close issues), and
+/// only a repo that picked `any_branch` writes the key at all.
+#[test]
+fn a_repo_config_without_close_issues_on_closes_only_on_the_default_branch() {
+    use gitquarry_core::storage::entities::{CloseIssuesOn, RepoConfig};
+    let mut config: RepoConfig = serde_json::from_str(r#"{"uid":"u1","full_name":"acme/proj","labels":[]}"#).unwrap();
+    assert_eq!(config.close_issues_on, CloseIssuesOn::DefaultBranch);
+    let written = serde_json::to_value(&config).unwrap();
+    assert!(written.get("close_issues_on").is_none(), "{written}");
+
+    config.close_issues_on = CloseIssuesOn::AnyBranch;
+    let written = serde_json::to_value(&config).unwrap();
+    assert_eq!(written["close_issues_on"], "any_branch");
+    let read: RepoConfig = serde_json::from_value(written).unwrap();
+    assert_eq!(read.close_issues_on, CloseIssuesOn::AnyBranch);
+}
