@@ -1,4 +1,4 @@
-# Tracker (issues + pull requests + board + milestones)
+# Tracker (issues + merge requests + board + milestones)
 
 ## Context
 
@@ -23,64 +23,110 @@ Two structural gaps block everything else:
 Everything below is sequenced so Phase 0 fixes both before anything else
 (sprints, dependencies, automation) is built on top of them.
 
+## Status
+
+Written as a plan; this section is what the tree implements now. Tracker code
+lives in `crates/gitquarry-tracker` (its own binary, see
+`docs/tracker-binary-split-concept.md`), the DTOs in `crates/gitquarry-wire/src/tracker.rs`,
+the per-repo settings that tracker reads in `gitquarry-core`. The phase sections
+below keep the original design text; each one opens with its own status line.
+
+Built:
+
+- **Phase 0** (workflow states), **Phase 1 partly** (bound board columns and the
+  advisory WIP limit; no sprints, backlog or swimlanes), **Phase 2** (parent,
+  dependencies, estimate), plus two things the plan never had: per-repo issue
+  priorities and kinds, and `!N` merge request mentions.
+- From Phase 5, only bulk close/reopen (`/_issues/bulk`, `/_milestones/bulk`,
+  at most `MAX_BULK_ITEMS = 100` rows) and a single `ISSUE_TEMPLATE.md`.
+
+Not built (nothing in the tree, checked by grep for the names below):
+
+- **Phase 3**: transition history (`IssueTransition` ring on `IssueMeta`),
+  `counts_by_state`, burndown/cumulative-flow reports, saved filters. (The
+  `IssueTransition` struct in `domain/board.rs` is unrelated: it reports the
+  state change a card move caused, so webui can audit it.)
+- **Phase 4**: automation (`AutomationRule`, the `RepoEvent` consumer). Tracker
+  already forwards `IssueOpened`/`IssueClosed`/`IssueReopened` to core's bus
+  (`POST /_internal/tracker/event`), so the source side exists; no tracker rule
+  consumes it.
+- **Phase 1 leftovers**: `MilestoneMeta.start_date`/`is_sprint`, the backlog view,
+  swimlanes.
+- **Phase 5 leftovers**: bulk label/assign, `.gitquarry/ISSUE_TEMPLATE/*.md`,
+  multiple boards per repo, `board_managers`.
+- Open board tasks: cross-repo references (#358) and an index for the read-time
+  scans described under Phase 2 (#359).
+
 ## Design decisions (settled, not open)
 
 | Question | Decision | Why |
 |---|---|---|
-| Workflow states | New `RepoConfig.workflow_states: Vec<WorkflowState> { id, name, terminal: bool }`, embedded directly in `RepoConfig` — same pattern `labels: Vec<Label>` already uses, not a new `s3db` entity. | A small, bounded, repo-scoped list with no independent lifecycle of its own — exactly the shape `Label` already established; a dedicated collection would be the wrong tool per `CLAUDE.md`'s own `s3db` guidance. |
-| Issue status | `IssueMeta.status` becomes a `String` state id, validated against `RepoConfig.workflow_states` at write time (same "labels must exist in `RepoConfig.labels`" rule `domain::issue::edit` already applies). `IssueStatus::{Open,Closed}` stays alive as a *derived* value from the current state's `terminal` flag. | Every existing consumer of open/closed (milestone `open_issues`/`closed_issues` counters, search filters, PR `closes #N` auto-close) keeps reading a boolean — they don't need to learn the full per-repo state set, only Phase 0's transition code does. |
-| `domain::issue::close`/`reopen` | Replaced by one `transition(ctx, target, number, to_state, locale)`, validated against the repo's configured states (illegal transition = rejected, no state graph/edges in v1 — any state to any state is allowed, same "keep it simple until someone needs more" posture the rest of the domain layer follows). `close`/`reopen` become thin callers passing the repo's first/last `terminal` state. | Existing callers (webui issue-detail close/reopen buttons, PR merge auto-close) don't need to change signature at the call site, only what state id gets passed. |
-| Board ↔ workflow binding | `BoardColumn` gains `bound_state: Option<String>`. Moving a card whose `CardRef` is `Issue(n)` into a bound column calls `domain::issue::transition` server-side as part of the same move; an unbound column (or a `PullRequest`/`Note` card) behaves exactly as today. | Makes the board a *view* over real issue state instead of a second, driftable copy of it — the core fix Phase 0 exists for. Opt-in per column (not forced) because a board is also used today for pure planning columns that don't map to a status. |
-| Sprint | No new entity. `MilestoneMeta` gains `start_date: String` (same free-text tolerance `due_date` already has) and `is_sprint: bool`. | A milestone is already "a bucket of issues with a due date and open/closed counters" — exactly what a sprint is. A parallel `Sprint` entity would need its own numbering counter and its own field on every `IssueMeta`, duplicating what `milestone: Option<u64>` already does. |
-| Epic / hierarchy | `IssueMeta` gains `parent: Option<u64>` (an issue number in the same repo). An "epic" is just an issue with children pointing at it — no separate `IssueType` enum in v1. | Mirrors how `milestone: Option<u64>` already resolves by number (`domain::milestone::get_milestone`); avoids a second hierarchy concept (issue type *and* parent link) when one field covers it. |
-| Dependencies | `IssueMeta` gains `blocks: Vec<u64>` / `blocked_by: Vec<u64>`, kept symmetric (adding one side writes the other) and validated at edit time the same way `labels`/`assignees`/`milestone` already are. | Closes the gap `feature-compare.md` flags — today the only cross-issue relationship is the PR `closes #N` keyword at merge time. |
-| Estimation | `IssueMeta` gains `estimate: Option<u32>` — unitless story points, not hours. | Deliberately *not* time tracking (worklogs, timers) — a separate, larger feature with its own UI, out of scope here (see below). Points are enough to drive velocity/burndown in Phase 3. |
-| Transition history | New `IssueTransition { at, from_state, to_state, by }`, appended to a bounded ring on `IssueMeta` (cap 50, oldest evicted — same shape `WebhookDelivery` already uses). | The one thing Phase 3's burndown/cycle-time charts need that nothing today records: *when* an issue moved between states, not just its current one. |
-| Automation | New consumer of the internal `RepoEvent` bus `docs/webhooks-concept.md` Phase 1 already designs (`events::emit`), not a new event source. Rules v1: fixed trigger/action pairs (`pull_request.merged → transition issue to <state>`, `label added → move card to <column>`), not a generic rule DSL. | One event bus, three consumers (webhooks, CI, tracker automation) — building a second emission point here would repeat exactly the mistake that doc's Phase 1 comment already calls out. A fixed pair list ships something useful without a rule-engine design pass nobody's asked for yet. |
-| Reporting | Computed from `IssueTransition` history + per-state counts (`MilestoneMeta.open_issues`/`closed_issues` generalized to per-state) on read. No separate analytics store/materialized view in v1. | Same "best-effort counter, self-heals" tolerance the codebase already applies to `open_issues`/`pack_bytes`/`fork_count` — a dashboard that's occasionally one issue stale is an acceptable trade against standing up a new storage concern. |
+| Workflow states | New `RepoConfig.workflow_states: Vec<WorkflowState> { id, name, terminal: bool }`, embedded directly in `RepoConfig` (`gitquarry-core/src/storage/entities.rs`; the `WorkflowState` type itself lives in `gitquarry-wire`, tracker reads the effective list over `GET /_internal/repos/workflow-states`) — same pattern `labels: Vec<Label>` already uses, not a new `s3db` entity. | A small, bounded, repo-scoped list with no independent lifecycle of its own — exactly the shape `Label` already established; a dedicated collection would be the wrong tool per `CLAUDE.md`'s own `s3db` guidance. |
+| Issue status | `IssueMeta` gains `state: String`, a state id validated against the repo's workflow when written. `status: IssueStatus` was *not* turned into a string: it stays stored, kept in step with `state` by `IssueMeta::set_state` so an older tracker build still reads a correct open/closed, and `IssueMeta::status(&states)` derives it from the current state's `terminal` flag. An issue stored before `state` existed has it empty and `IssueMeta::state_id()` maps its old `status` onto the default pair; a state id the workflow no longer has reads as open. | Every existing consumer of open/closed (milestone `open_issues`/`closed_issues` counters, search filters, PR `closes #N` auto-close) keeps reading a boolean — they don't need to learn the full per-repo state set, only Phase 0's transition code does. |
+| `domain::issue::close`/`reopen` | `transition(state, target, number, to_state, locale)` is added next to them, validated against the repo's configured states (an unknown state, or the state the issue is already in, is rejected; no state graph/edges in v1 — any state to any state is allowed, same "keep it simple until someone needs more" posture the rest of the domain layer follows). `close`/`reopen` stay, as thin callers that move an open issue to the repo's first terminal state / a closed one to its first non-terminal state, and still refuse an issue already in the status they would produce. | Existing callers (webui issue-detail close/reopen buttons, PR merge auto-close) don't need to change signature at the call site, only what state id gets passed. |
+| Board ↔ workflow binding | `BoardColumn` gains `bound_state: Option<String>`. Moving a card whose `CardRef` is `Issue(n)` into a bound column, or adding one there, calls `domain::issue::transition` inside tracker's `domain::board` (`follow_bound_state`) before the board write; an unbound column, a bound state the workflow no longer has, or a `MergeRequest`/`Note` card behaves exactly as today. The webui layer records an `issue.transition` audit entry next to `board.move_card` when a move did transition the issue. Binding is checked against the workflow when set (`set_column_settings`). The two writes are two objects, so they are not atomic: a refused transition leaves the card where it was, a lost board CAS after a successful transition leaves the issue moved and the card not. | Makes the board a *view* over real issue state instead of a second, driftable copy of it — the core fix Phase 0 exists for. Opt-in per column (not forced) because a board is also used today for pure planning columns that don't map to a status. Drift is shown, not repaired: when an issue changes state elsewhere (its own page, a merge) its card stays in its column and the board view marks it with an "issue is in: <state>" warning badge; nothing moves cards on its own. Per-column `wip_limit` (1 to 999) is advisory: an over-limit column gets a danger badge and still accepts cards. |
+| Sprint (not built) | No new entity. `MilestoneMeta` gains `start_date: String` (same free-text tolerance `due_date` already has) and `is_sprint: bool`. | A milestone is already "a bucket of issues with a due date and open/closed counters" — exactly what a sprint is. A parallel `Sprint` entity would need its own numbering counter and its own field on every `IssueMeta`, duplicating what `milestone: Option<u64>` already does. |
+| Epic / hierarchy | `IssueMeta` gains `parent: Option<u64>` (an issue number in the same repo), stored on the child only; children are found by scanning issues for it, and the parent chain is walked to at most 32 levels because two concurrent edits can each pass the cycle check and close a loop. An "epic" is just an issue with children pointing at it — no separate `IssueType` enum in v1. | Mirrors how `milestone: Option<u64>` already resolves by number (`domain::milestone::get_milestone`); avoids a second hierarchy concept (issue type *and* parent link) when one field covers it. |
+| Dependencies | `IssueMeta` gains `blocks: Vec<u64>` / `blocked_by: Vec<u64>` (up to 50 each), kept symmetric by writing the other issue's side too (`domain::issue::relations::edit_relations`, its own route `POST /_internal/issues/{number}/relations`, not part of `edit`). The mirror is a second write, so after a crash between the two the pair can disagree: readers take the union of both sides rather than trusting either. Self-references, duplicates and a number listed in both lists are refused. | Closes the gap `feature-compare.md` flags — today the only cross-issue relationship is the PR `closes #N` keyword at merge time. |
+| Estimation | `IssueMeta` gains `estimate: Option<u32>` — unitless story points, not hours, at most 1000. | Deliberately *not* time tracking (worklogs, timers) — a separate, larger feature with its own UI, out of scope here (see below). Points are enough to drive velocity/burndown in Phase 3. |
+| Priority and kind (added after the plan) | `IssueMeta.priority`/`kind: Option<String>`, ids from per-repo `RepoConfig.issue_priorities`/`issue_kinds` (`IssueChoice { id, name }`, defaults in `gitquarry-wire`; list order is priority order, first highest). Checked against the effective lists when written, unless the issue already holds that id; an id dropped later reads bare and sorts as unset. A priority or kind some issue holds can't be dropped from the settings. | Same shape as workflow states: ids stored on the issue, names free to rename, core owns the list and asks tracker which ids are in use. |
+| `#N` vs `!N` | In an issue body `#N` mentions issue N and `!N` mentions merge request N; neither is a mention of the other kind. "Mentioned in" lists are computed at read time from issue bodies (comments are not scanned; newest 500 issues; a longer history says the list is partial), no index. | Mirrors the markdown linker (`webui::markdown::scan_number_mentions`); an index is board task #359. |
+| Transition history (not built) | New `IssueTransition { at, from_state, to_state, by }`, appended to a bounded ring on `IssueMeta` (cap 50, oldest evicted — same shape `WebhookDelivery` already uses). | The one thing Phase 3's burndown/cycle-time charts need that nothing today records: *when* an issue moved between states, not just its current one. |
+| Automation (not built) | New consumer of the internal `RepoEvent` bus `docs/webhooks-concept.md` Phase 1 already designs (`events::emit`), not a new event source. Rules v1: fixed trigger/action pairs (`pull_request.merged → transition issue to <state>`, `label added → move card to <column>`), not a generic rule DSL. | One event bus, three consumers (webhooks, CI, tracker automation) — building a second emission point here would repeat exactly the mistake that doc's Phase 1 comment already calls out. A fixed pair list ships something useful without a rule-engine design pass nobody's asked for yet. |
+| Reporting (not built) | Computed from `IssueTransition` history + per-state counts (`MilestoneMeta.open_issues`/`closed_issues` generalized to per-state) on read. No separate analytics store/materialized view in v1. | Same "best-effort counter, self-heals" tolerance the codebase already applies to `open_issues`/`pack_bytes`/`fork_count` — a dashboard that's occasionally one issue stale is an acceptable trade against standing up a new storage concern. |
 
 ## Implementation
 
-### Phase 0 — workflow states + status model rework (blocking)
+### Phase 0 — workflow states + status model rework (blocking) — built
 
-- `storage/entities.rs`: `WorkflowState { id, name, terminal: bool }`, `RepoConfig.workflow_states: Vec<WorkflowState>` (default: two states, `open`/`terminal=false` and `closed`/`terminal=true`, so an un-migrated repo behaves exactly as today).
-- `storage/issues/mod.rs`: `IssueMeta.status` becomes `String`; `IssueStatus` enum kept only as the derived open/closed helper (`IssueMeta::is_open(&self, states: &[WorkflowState]) -> bool`).
-- `domain/issue.rs`: `close`/`reopen` replaced by `transition`; both existing names become thin wrappers so callers in `webui/repo/issues/` don't change shape.
-- Migration: an `IssueMeta` read with the old enum-shaped `status` deserializes via a `#[serde(alias)]`/manual fallback into the default two-state ids, one time, on next write — no bulk migration command needed given the default states reproduce old behavior exactly.
-- Repo settings: new "workflow" section (mirrors the existing `labels` settings page) to add/rename/reorder/delete states, guarded so a state referenced by an open issue can't be deleted out from under it.
+- `gitquarry-wire/src/tracker.rs`: `WorkflowState { id, name, terminal }`, `default_workflow_states()` (`open` non-terminal, `closed` terminal; `OPEN_STATE_ID`/`CLOSED_STATE_ID`). `gitquarry-core/src/storage/entities.rs`: `RepoConfig.workflow_states`, empty until a repo edits its workflow, read through `effective_workflow_states()`, so an un-migrated repo behaves exactly as before.
+- `gitquarry-tracker/src/storage/issues.rs`: `IssueMeta.state` added, `IssueStatus` kept and kept in sync (see the design table); `IssueMeta::state_id`/`is_open`/`status`/`set_state`.
+- `gitquarry-tracker/src/domain/issue/mod.rs`: `transition`, with `close`/`reopen` as wrappers; `state_ids_in_use`.
+- Migration: no `#[serde(alias)]` and no rewrite. A stored issue with an empty `state` is read through its `status`; every write sets `state`. No bulk migration command.
+- Internal routes this added: core serves `GET /_internal/repos/workflow-states?uid=` (`gitquarry-core/src/tracker_api.rs`); tracker serves `POST /_internal/issues/{number}/transition` and `GET /_internal/issues/state-ids` (the ids some issue is in).
+- Repo settings: a "workflow" page (`webui/repo_settings/workflow.rs`, logic in `gitquarry-core/src/domain/workflow.rs`) edited as text, one `id | name` or `id | name | terminal` line per state, in display order, at most 32, at least one terminal and one non-terminal. Add, rename and reorder are free; a state some issue is in can be neither dropped nor switched between terminal and non-terminal (checked with `state-ids`; without a tracker every current state counts as in use).
 
-### Phase 1 — board becomes a real view + sprint/backlog
+### Phase 1 — board becomes a real view + sprint/backlog — board half built, sprint/backlog not
 
-- `storage/board.rs`: `BoardColumn.bound_state: Option<String>`.
-- `webui/repo/board/handlers.rs`'s `move_to_column` handler: when the moved card is `CardRef::Issue` and the destination column has `bound_state`, call `domain::issue::transition` in the same request before returning.
-- `storage/milestones/mod.rs`: `MilestoneMeta.start_date`, `is_sprint`.
-- New backlog view (`webui/repo/issues/`): issues with no `milestone` set, or with a non-sprint milestone — the "not yet planned" pool.
-- Board gains swimlanes (group cards by assignee, client-side row grouping over the existing column data — no new storage) and a per-column WIP soft-limit (a count shown, not enforced — enforcing would need a hard reject on `add_card`/`move_to_column`, deliberately left advisory in v1).
+Built:
 
-### Phase 2 — hierarchy, dependencies, estimation
+- `gitquarry-tracker/src/storage/board.rs`: `BoardColumn.bound_state: Option<String>` and `wip_limit: Option<u32>`, both omitted from the stored JSON when `None`, so a board stored before them loads unchanged.
+- The bound-column transition runs in `gitquarry-tracker/src/domain/board.rs` (`follow_bound_state`, from `move_card_to_column` and `add_card`), not in the webui handler: `webui/repo/board/handlers.rs` only forwards the move and writes the audit entries.
+- `set_column_settings` (`POST /_internal/board/columns/{column_index}/settings`, webui `/_board/column_settings`) replaces both settings; the board view shows the bound state, the card count against the limit, and the drift badge described in the design table.
+- Columns can be added, renamed, reordered (left/right) and removed when empty; the same issue or merge request can be on a board once (a duplicate is refused, notes are not compared; boards that already hold duplicates still load).
 
-- `storage/issues/mod.rs`: `parent`, `blocks`, `blocked_by`, `estimate` fields.
-- `domain/issue.rs::edit`: validate `parent`/`blocks`/`blocked_by` resolve to real issues in the same repo (same shape the existing `milestone` validation already has); write the symmetric side of `blocks`/`blocked_by` in the same CAS-edit.
-- Issue detail view: parent breadcrumb, child-issue list (query by `parent == this.number`, same "resolve at read time" tolerance `milestone`'s back-reference already accepts), blocked-by banner.
+Not built:
 
-### Phase 3 — transition history + reporting
+- `storage/milestones.rs`: `MilestoneMeta.start_date`, `is_sprint`.
+- The backlog view and swimlanes.
+
+### Phase 2 — hierarchy, dependencies, estimation — built
+
+- `gitquarry-tracker/src/storage/issues.rs`: `parent`, `blocks`, `blocked_by`, `estimate`, skipped when empty so an issue that never used them is stored as before (a tracker build older than these fields reads such an issue but drops them when it rewrites it).
+- `gitquarry-tracker/src/domain/issue/relations.rs`: `edit_relations` (route `POST /_internal/issues/{number}/relations`, webui `/_issues/relations`) validates that parent and dependency numbers are real issues of the same repo, refuses a parent cycle, and writes the mirror side of `blocks`/`blocked_by` (see the design table for the crash window and union-on-read). `relations` (`GET` on the same path) returns ancestors, children (at most 100, then partial) and both dependency lists.
+- Issue page: parent breadcrumb, child list, blocked-by banner naming the blockers still open, estimate.
+- `gitquarry-tracker/src/domain/issue/mentions.rs`: incoming `#N` mentions of an issue and `!N` mentions of a merge request (`GET /_internal/merge-requests/{number}/mentions`), shown on the issue and merge request pages.
+- Priority and kind: `edit` validates them against `RepoConfig.issue_priorities`/`issue_kinds` (core serves `GET /_internal/repos/issue-fields?uid=`; tracker serves `GET /_internal/issues/field-ids`, the ids some issue holds, for core's settings check). The issue list filters and sorts by them.
+- Reopening or closing through a transition pushes `IssueClosed` (entering a terminal state) or `IssueReopened` (leaving one) to core only when the move crosses the open/closed line; core re-emits them as `IssueAction::Closed`/`Reopened`.
+
+### Phase 3 — transition history + reporting (not built)
 
 - `storage/issues/mod.rs`: `IssueMeta.transitions: Vec<IssueTransition>` (capped ring), appended inside `domain::issue::transition`.
 - `MilestoneMeta`: generalize `open_issues`/`closed_issues` to `counts_by_state: BTreeMap<String, u32>`, maintained the same incremental way the two existing counters already are.
 - New sprint/milestone report view: burndown (remaining `estimate` sum over time, derived from transition timestamps crossing into a terminal state), simple cumulative-flow (count per state per day, computed from transition history on read — no background aggregation job in v1).
 - Saved filters: a `SavedFilter { name, query }` list on the repo (embedded, `RepoConfig`-adjacent, same reasoning as `workflow_states`), `query` a small structured filter (status/assignee/label/milestone AND-only) — not a full JQL-style parser.
 
-### Phase 4 — automation
+### Phase 4 — automation (not built)
 
-- New `tracker::automation` consumer registered against the `RepoEvent` bus (`docs/webhooks-concept.md` Phase 1).
+- New automation consumer against core's `RepoEvent` bus (`docs/webhooks-concept.md` Phase 1). Since the binary split tracker is a separate process, so the consumer receives events forwarded over loopback rather than registering on `ctx.events` (`docs/tracker-binary-split-concept.md`).
 - Fixed rule set v1: `AutomationRule { trigger: PrMerged | LabelAdded(String) | IssueTransitioned(String), action: TransitionIssue(String) | MoveCardToColumn(usize) }`, stored per repo (embedded list, same shape as `SavedFilter`).
 - Settings UI: add/remove rules from the fixed trigger/action pairs above (dropdowns, not free text) — a v2 generic rule builder is explicitly deferred, see below.
 
-### Phase 5 — bulk actions, templates, multi-board, per-board permissions
+### Phase 5 — bulk actions, templates, multi-board, per-board permissions (bulk close/reopen and one issue template built)
 
-- Bulk issue actions (multi-select on the issues list → close/reopen/label/assign N at once).
-- Issue templates (`.gitquarry/ISSUE_TEMPLATE/*.md`, same discovery idea the PR-template gap already names in `feature-compare.md`).
-- Multiple named boards per repo (`Board` keyed by name instead of the current single implicit board) with independent column sets.
+- Bulk issue actions (multi-select on the issues list → close/reopen/label/assign N at once). Built: close/reopen only, for issues, milestones and merge requests; label/assign remain.
+- Issue templates (`.gitquarry/ISSUE_TEMPLATE/*.md`, same discovery idea the PR-template gap already names in `feature-compare.md`). Built today: one `ISSUE_TEMPLATE.md` read from the repo (`webui/repo/mod.rs`, `read_repo_template`); the directory form is not.
+- Multiple named boards per repo (today one board per repo: `Board` is one object under `repos/<uid>/board`) (`Board` keyed by name instead of the current single implicit board) with independent column sets.
 - Per-board manage permission (today board management is flat `Developer+` repo-wide) — a `board_managers: Vec<String>` override list, same shape `RepoConfig`'s other override lists already use.
 
 ## Explicitly out of scope
@@ -93,21 +139,28 @@ Everything below is sequenced so Phase 0 fixes both before anything else
 
 ## Critical files (new/touched)
 
-- `crates/gitquarry-core/src/storage/entities.rs` (`WorkflowState`, `RepoConfig.workflow_states`, `SavedFilter`, `AutomationRule`)
-- `crates/gitquarry-core/src/storage/issues/mod.rs` (`status: String`, `parent`, `blocks`, `blocked_by`, `estimate`, `transitions`)
-- `crates/gitquarry-core/src/storage/milestones/mod.rs` (`start_date`, `is_sprint`, `counts_by_state`)
-- `crates/gitquarry-core/src/storage/board.rs` (`BoardColumn.bound_state`)
-- `crates/gitquarry-core/src/domain/issue.rs` (`transition` replacing `close`/`reopen`, hierarchy/dependency validation)
-- `crates/gitquarry-core/src/domain/milestone.rs` (`counts_by_state` bump logic)
-- `crates/gitquarry-core/src/tracker/automation.rs` (new, Phase 4 — `RepoEvent` consumer)
-- `crates/gitquarry-webui/src/webui/repo/board/handlers.rs` (`move_to_column` → `domain::issue::transition` call)
-- `crates/gitquarry-webui/src/webui/repo/issues/` (backlog view, bulk actions, templates, workflow settings page)
-- `crates/gitquarry-webui/src/webui/repo/milestones/` (sprint report view)
+Built:
+
+- `crates/gitquarry-wire/src/tracker.rs` (`WorkflowState`, `IssueChoice`, `IssueSummary`, relation/board/transition DTOs, `TrackerEventKind`)
+- `crates/gitquarry-core/src/storage/entities.rs` (`RepoConfig.workflow_states`, `issue_priorities`, `issue_kinds`)
+- `crates/gitquarry-core/src/domain/workflow.rs`, `domain/issue_fields.rs` (settings-side validation, in-use guards)
+- `crates/gitquarry-core/src/tracker_api.rs` (what tracker asks core: labels, workflow states, issue fields, user exists, merge request lookup, event intake)
+- `crates/gitquarry-tracker/src/storage/{issues,board,milestones}.rs` (`IssueMeta`, `BoardColumn.bound_state`/`wip_limit`)
+- `crates/gitquarry-tracker/src/domain/issue/{mod,relations,mentions}.rs` (`transition`, relations, mentions)
+- `crates/gitquarry-tracker/src/domain/board.rs` (`follow_bound_state`, column settings, rename, reorder, duplicate check)
+- `crates/gitquarry-tracker/src/web/mod.rs` (the loopback routes)
+- `crates/gitquarry-webui/src/webui/repo/board/{mod,handlers}.rs` (board view and forms, audit entries), `repo/issues/` (issue page, relations, bulk), `repo_settings/{workflow,issue_fields}.rs`, `tracker_client.rs`
+
+Still to come (names are the plan's):
+
+- `MilestoneMeta` fields and report view under `crates/gitquarry-webui/src/webui/repo/milestones/`; `counts_by_state` in `crates/gitquarry-tracker/src/domain/milestone.rs`
+- the transition ring in `storage/issues.rs`, `SavedFilter`/`AutomationRule` (embedded in the repo config, in core)
+- the automation consumer (in `gitquarry-tracker`, fed by `POST /_internal/tracker/event`'s counterpart)
 
 ## Verification
 
-- `cargo test` at each phase boundary — Phase 0's migration fallback (old enum-shaped `status` deserializing into the default two states) gets a direct unit test before anything else builds on it.
-- Phase 1: integration test asserting a bound-column move actually flips the issue's `status`, and that an unbound column move doesn't.
+- `cargo test` at each phase boundary — Phase 0's fallback (an issue stored with only `status` reading as the default pair's state) is covered in `crates/gitquarry-tracker/tests/storage_issues.rs`.
+- Phase 1: integration test asserting a bound-column move actually flips the issue's state, and that an unbound column move doesn't (`crates/gitquarry-tracker/tests/domain_board_workflow.rs`, `crates/gitquarry-webui/tests/webui_repo_board_workflow.rs`).
 - Phase 2: dependency validation tests (self-reference rejected, cross-repo reference rejected, symmetric `blocks`/`blocked_by` write).
 - Phase 3: burndown/cumulative-flow computed from a scripted transition history, checked against hand-computed expected output.
 - `cargo clippy --all` / `cargo fmt --check`, `unsafe_code = forbid` — no exception.
