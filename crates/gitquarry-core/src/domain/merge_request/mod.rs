@@ -28,6 +28,7 @@ use crate::storage::merge_requests::{
 use crate::storage::remote::Remote;
 use crate::storage::uid::Uid;
 use anyhow::{Result, bail};
+use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1314,15 +1315,15 @@ pub async fn merge(
         let req = tracker
             .http
             .post(&url)
-            .header("x-internal-token", &tracker.internal_token)
-            .header(
-                gitquarry_wire::WIRE_VERSION_HEADER,
-                gitquarry_wire::WIRE_PROTOCOL_VERSION,
-            )
+            .signed(&tracker.internal_token)
             .json(&notification);
         tokio::spawn(async move {
-            if let Err(e) = req.send().await {
-                warn!(error = %e, "couldn't notify gitquarry-tracker of a merged MR");
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => {}
+                Ok(resp) => {
+                    warn!(status = %resp.status(), "gitquarry-tracker refused the merged-MR notification");
+                }
+                Err(e) => warn!(error = %e, "couldn't notify gitquarry-tracker of a merged MR"),
             }
         });
     }

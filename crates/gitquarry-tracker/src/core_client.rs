@@ -189,8 +189,14 @@ impl CoreClient {
             tracing::warn!(target: "gitquarry_tracker::core_client", "core_internal_url is not a valid URL");
             return;
         };
-        if let Err(e) = self.post_request(&url).json(event).send().await {
-            tracing::warn!(target: "gitquarry_tracker::core_client", %url, error = %format!("{e:#}"), "couldn't push event to core");
+        match self.post_request(&url).json(event).send().await {
+            Ok(resp) if resp.status().is_success() => {}
+            Ok(resp) => {
+                tracing::warn!(target: "gitquarry_tracker::core_client", %url, status = %resp.status(), "core refused the pushed event");
+            }
+            Err(e) => {
+                tracing::warn!(target: "gitquarry_tracker::core_client", %url, error = %format!("{e:#}"), "couldn't push event to core");
+            }
         }
     }
 }

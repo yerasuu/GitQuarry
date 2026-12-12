@@ -7,9 +7,8 @@
 
 use crate::app::FederationLink;
 use gitquarry_wire::Uid;
+use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use serde::{Deserialize, Serialize};
-
-const INTERNAL_TOKEN_HEADER: &str = "x-internal-token";
 
 #[derive(Serialize)]
 struct TokenResolveRequest<'a> {
@@ -48,7 +47,7 @@ pub async fn resolve_token(federation: &FederationLink, secret: &str, repo_uid: 
     let Ok(resp) = federation
         .http
         .post(&url)
-        .header(INTERNAL_TOKEN_HEADER, &federation.internal_token)
+        .signed(&federation.internal_token)
         .json(&TokenResolveRequest { secret, repo_uid })
         .send()
         .await
