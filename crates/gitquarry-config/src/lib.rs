@@ -1,10 +1,15 @@
 //! Where each gitquarry binary finds its TOML config file, and how it reads
 //! one. Each binary keeps its own schema and validation; only the lookup
-//! and the read/parse step, with their error wording, live here.
+//! and the read/parse step, with their error wording, live here, along with
+//! [`Secret`], the type of every secret value in those schemas.
 
-use anyhow::{Context, Result};
+mod secret;
+
+use anyhow::{Context, Result, anyhow};
 use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
+
+pub use secret::{Secret, literal_source};
 
 /// The names one binary's config file goes by.
 #[derive(Debug)]
@@ -81,14 +86,24 @@ fn absolutize(path: PathBuf) -> PathBuf {
 
 /// Reads `path` and parses it as `T`, with no validation beyond the schema.
 ///
+/// Secret sources (`env:`, `file:`, see [`Secret`]) are resolved here: in the
+/// [`Secret`] fields of `T`, and in the `access_key_id`/`secret_access_key`
+/// of any table with a `driver` key (an `s3db` backend).
+///
 /// # Errors
 ///
 /// `couldn't read config <path> (<read_hint>)` when the file can't be read,
 /// so `read_hint` should tell the operator how to create one;
-/// `invalid config in <path>` when it isn't valid TOML for `T`, with the
-/// parser's message as the cause.
+/// `invalid config in <path>` when it isn't valid TOML for `T` or a secret
+/// source can't be resolved, with the parser's message (or the source and
+/// its key) as the cause.
 pub fn load_toml<T: DeserializeOwned>(path: &Path, read_hint: &str) -> Result<T> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("couldn't read config {} ({read_hint})", path.display()))?;
-    toml::from_str(&text).with_context(|| format!("invalid config in {}", path.display()))
+    let invalid = || format!("invalid config in {}", path.display());
+    let mut table: toml::Table = text.parse().with_context(invalid)?;
+    secret::resolve_backend_secrets(&mut table, "")
+        .map_err(|e| anyhow!(e))
+        .with_context(invalid)?;
+    table.try_into().with_context(invalid)
 }
