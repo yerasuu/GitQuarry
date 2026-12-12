@@ -22,6 +22,7 @@ pub struct FakeCore {
     pub workflow_states: Arc<Mutex<Vec<gitquarry_wire::tracker::WorkflowState>>>,
     /// Empty lists answer the defaults, as core does.
     pub issue_fields: Arc<Mutex<gitquarry_wire::tracker::IssueFieldChoices>>,
+    pub events: Arc<Mutex<Vec<gitquarry_wire::tracker::TrackerEventKind>>>,
 }
 
 async fn handler_issue_fields(State(fake): State<FakeCore>) -> axum::Json<gitquarry_wire::tracker::IssueFieldChoices> {
@@ -77,7 +78,11 @@ async fn handler_merge_request(
     }
 }
 
-async fn handler_event(_body: axum::body::Bytes) -> StatusCode {
+async fn handler_event(
+    State(fake): State<FakeCore>,
+    axum::Json(event): axum::Json<gitquarry_wire::tracker::TrackerEvent>,
+) -> StatusCode {
+    fake.events.lock().unwrap().push(event.kind);
     StatusCode::OK
 }
 

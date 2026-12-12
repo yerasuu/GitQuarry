@@ -718,3 +718,44 @@ async fn edit_caps_the_number_of_labels_and_assignees() {
         Cas::Ok
     );
 }
+
+#[tokio::test]
+async fn crossing_the_terminal_boundary_pushes_closed_or_reopened_and_staying_pushes_nothing() {
+    use gitquarry_wire::tracker::{TrackerEventKind, WorkflowState};
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let state_of = |id: &str, terminal| WorkflowState {
+        id: id.to_string(),
+        name: id.to_string(),
+        terminal,
+    };
+    *fake.workflow_states.lock().unwrap() = vec![
+        state_of("open", false),
+        state_of("doing", false),
+        state_of("done", true),
+        state_of("wontfix", true),
+    ];
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    let en = gitquarry_i18n::Locale::En;
+    let n = issue.number;
+
+    transition(&state, &target, n, "doing", en).await.unwrap();
+    assert_eq!(fake.events.lock().unwrap().len(), 1, "only the IssueOpened from create");
+    transition(&state, &target, n, "done", en).await.unwrap();
+    transition(&state, &target, n, "wontfix", en).await.unwrap();
+    transition(&state, &target, n, "doing", en).await.unwrap();
+    close(&state, &target, n, en).await.unwrap();
+    reopen(&state, &target, n, en).await.unwrap();
+
+    assert_eq!(
+        *fake.events.lock().unwrap(),
+        [
+            TrackerEventKind::IssueOpened { number: n },
+            TrackerEventKind::IssueClosed { number: n },
+            TrackerEventKind::IssueReopened { number: n },
+            TrackerEventKind::IssueClosed { number: n },
+            TrackerEventKind::IssueReopened { number: n },
+        ]
+    );
+}

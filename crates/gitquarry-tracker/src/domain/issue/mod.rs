@@ -439,7 +439,8 @@ pub async fn edit(
 /// Moves `number` to `to_state`, any state to any other (no transition
 /// graph in this version). `Err` if `to_state` isn't in the repo's workflow,
 /// `number` doesn't exist, or it is already in that state. Milestone
-/// counters move, and `IssueClosed` is pushed, only when the move crosses
+/// counters move, and `IssueClosed` (entering a terminal state) or
+/// `IssueReopened` (leaving one) is pushed, only when the move crosses
 /// between a non-terminal and a terminal state.
 pub async fn transition(
     state: &TrackerState,
@@ -493,15 +494,18 @@ async fn move_to(
         let (open_delta, closed_delta) = if to.terminal { (-1, 1) } else { (1, -1) };
         crate::domain::milestone::bump_counts(state, target, milestone, open_delta, closed_delta).await;
     }
-    if to.terminal {
-        state
-            .core
-            .push_event(&gitquarry_wire::tracker::TrackerEvent {
-                repo_uid: target.uid.clone(),
-                kind: gitquarry_wire::tracker::TrackerEventKind::IssueClosed { number },
-            })
-            .await;
-    }
+    let kind = if to.terminal {
+        gitquarry_wire::tracker::TrackerEventKind::IssueClosed { number }
+    } else {
+        gitquarry_wire::tracker::TrackerEventKind::IssueReopened { number }
+    };
+    state
+        .core
+        .push_event(&gitquarry_wire::tracker::TrackerEvent {
+            repo_uid: target.uid.clone(),
+            kind,
+        })
+        .await;
     Ok(cas)
 }
 
