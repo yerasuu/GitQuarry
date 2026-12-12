@@ -3,19 +3,27 @@
 //! meanwhile, a request past the grace is cut, and a second signal doesn't wait.
 
 use gitquarry_test_support::module_process::{HeldRequest, ModuleProcess};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 /// Core's answer to every permission question: yes. The publish asks it
-/// before it reads the body, which is what keeps the request in flight.
-async fn fake_core() -> String {
+/// before it reads the body, which is what keeps the request in flight, so
+/// the returned `Notify` fires once the server has the request in hand.
+async fn fake_core() -> (String, Arc<Notify>) {
+    let asked = Arc::new(Notify::new());
+    let signal = Arc::clone(&asked);
     let app = axum::Router::new().route(
         "/_internal/artifacts/namespace-permission",
-        axum::routing::post(|| async { axum::Json(serde_json::json!({ "ok": true })) }),
+        axum::routing::post(move || async move {
+            signal.notify_one();
+            axum::Json(serde_json::json!({ "ok": true }))
+        }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/_internal", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    url
+    (url, asked)
 }
 
 const EXE: &str = env!("CARGO_BIN_EXE_gitquarry-artifacts");
@@ -50,9 +58,10 @@ x-gitquarry-caller: alice
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_in_flight_finishes_and_the_process_exits_cleanly() {
     let dir = tempfile::tempdir().unwrap();
-    let core = fake_core().await;
+    let (core, asked) = fake_core().await;
     let mut module = start(dir.path(), &core, 30);
     let held = hold(module.port);
+    asked.notified().await;
 
     module.sigterm();
     module.wait_refusing();
@@ -79,9 +88,10 @@ async fn a_request_in_flight_finishes_and_the_process_exits_cleanly() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_past_the_grace_is_cut_and_the_process_exits() {
     let dir = tempfile::tempdir().unwrap();
-    let core = fake_core().await;
+    let (core, asked) = fake_core().await;
     let mut module = start(dir.path(), &core, 1);
     let held = hold(module.port);
+    asked.notified().await;
 
     let began = Instant::now();
     module.sigterm();
@@ -96,9 +106,10 @@ async fn a_request_past_the_grace_is_cut_and_the_process_exits() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_signal_exits_at_once() {
     let dir = tempfile::tempdir().unwrap();
-    let core = fake_core().await;
+    let (core, asked) = fake_core().await;
     let mut module = start(dir.path(), &core, 60);
     let _held = hold(module.port);
+    asked.notified().await;
 
     module.sigterm();
     module.wait_refusing();
