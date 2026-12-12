@@ -3,6 +3,7 @@ members = [
     "crates/gitquarry-wire",
     "crates/gitquarry-gpg",
     "crates/gitquarry-i18n",
+    "crates/gitquarry-config",
     "crates/gitquarry-auth-crypto",
     "crates/gitquarry-core",
     "crates/gitquarry-domain",
@@ -43,6 +44,7 @@ license = "AGPL-3.0-or-later"
 # A member adds only the features it needs on top (`{ workspace = true,
 # features = [..] }`). A dependency one member uses stays in that member.
 gitquarry-auth-crypto = { path = "crates/gitquarry-auth-crypto" }
+gitquarry-config = { path = "crates/gitquarry-config" }
 gitquarry-core = { path = "crates/gitquarry-core" }
 gitquarry-domain = { path = "crates/gitquarry-domain" }
 gitquarry-forge-clients = { path = "crates/gitquarry-forge-clients" }

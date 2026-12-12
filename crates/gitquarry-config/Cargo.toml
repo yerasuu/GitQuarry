@@ -1,0 +1,22 @@
+[package]
+name = "gitquarry-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Locating and reading the TOML config file of each gitquarry binary (gitquarry, federation, tracker, artifacts)"
+license.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+dirs = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

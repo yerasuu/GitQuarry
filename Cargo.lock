@@ -1773,6 +1773,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gitquarry-config"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "serde",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "gitquarry-core"
 version = "0.7.0"
 dependencies = [
