@@ -175,6 +175,16 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 # max_response_bytes = 1048576   # per response body (4096 to 8388608)
 ```
 
+Every secret, here and in the federation, tracker and artifacts configs
+(`passphrase`, `internal_token`, and a bucket's `access_key_id` and
+`secret_access_key`), can be a literal, `env:NAME` (environment variable
+`NAME`) or `file:/abs/path` (the file's contents minus one trailing newline, as
+Docker secrets and systemd credentials write them). A missing variable, a
+missing, unreadable or empty file, or a relative path stops startup with an
+error naming the key and the source, never the value. A literal that itself
+starts with `env:`, `file:` or `literal:` takes a `literal:` prefix, removed
+once: `"literal:env:x"` is the value `env:x`.
+
 Writes that can't reach the bucket right away are spooled locally and replayed
 by the server, at startup and every minute. Each bucket's spool lives under the
 user's data dir (`~/.local/share/gitquarry/<bucket>` on Linux) unless

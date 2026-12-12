@@ -5,6 +5,13 @@
 ##
 ## The storage keys below are the same ones gitquarry.toml uses for the bucket
 ## core serves; artifacts owns its own key prefix inside it.
+##
+## Secrets (passphrase, internal_token, access_key_id, secret_access_key)
+## can also come from "env:NAME" (an environment variable) or
+## "file:/abs/path" (a file, minus one trailing newline), e.g.
+## passphrase = "file:/run/secrets/gitquarry-passphrase". A missing or empty
+## source stops startup. A literal that starts with env:, file: or literal:
+## is written with a literal: prefix ("literal:env:x" is the value env:x).
 driver = "s3"
 bucket = "gitquarry-test"
 endpoint_url = "http://localhost:9090"

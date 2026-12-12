@@ -15,6 +15,13 @@
 ## its own. `internal_token` must match core's own `[federation].internal_token`
 ## exactly -- the shared secret both sides use to authenticate loopback
 ## calls to each other.
+##
+## Secrets (passphrase, internal_token, access_key_id, secret_access_key)
+## can also come from "env:NAME" (an environment variable) or
+## "file:/abs/path" (a file, minus one trailing newline), e.g.
+## passphrase = "file:/run/secrets/gitquarry-passphrase". A missing or empty
+## source stops startup. A literal that starts with env:, file: or literal:
+## is written with a literal: prefix ("literal:env:x" is the value env:x).
 
 driver = "s3"
 bucket = "gitquarry-test"

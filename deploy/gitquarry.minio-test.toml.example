@@ -10,6 +10,13 @@
 ## The credentials/passphrase below are fixed, throwaway, and match the
 ## fixed test credentials in docker-compose.minio.yml -- fine for a local
 ## bucket nobody else can reach, never use these for anything real.
+##
+## Secrets (passphrase, internal_token, access_key_id, secret_access_key)
+## can also come from "env:NAME" (an environment variable) or
+## "file:/abs/path" (a file, minus one trailing newline), e.g.
+## passphrase = "file:/run/secrets/gitquarry-passphrase". A missing or empty
+## source stops startup. A literal that starts with env:, file: or literal:
+## is written with a literal: prefix ("literal:env:x" is the value env:x).
 
 ## Seconds a SIGTERM drain waits for running clones and pushes (1 to 3600,
 ## default 120). Top-level, so it must stay above the first [section].
