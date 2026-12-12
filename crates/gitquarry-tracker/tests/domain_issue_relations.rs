@@ -420,17 +420,18 @@ async fn only_the_500_newest_bodies_are_scanned_and_the_cut_is_flagged() {
 }
 
 #[tokio::test]
-async fn a_merge_request_number_shared_with_an_issue_has_no_mentions_of_its_own() {
+async fn a_merge_request_is_mentioned_by_bang_and_never_by_hash() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
-    seeded(&state, &target, 1, "fixed by #7, see also #1").await;
+    seeded(&state, &target, 1, "fixed by !7, see also #1 and #3").await;
+    seeded(&state, &target, 2, "not a mention: a!3, !30, ![img](x)").await;
 
     let mr = merge_request_mentions(&state, &target, 7).await.unwrap();
     assert_eq!(numbers(&mr.issues), vec![1]);
-    // `#1` links to issue 1, so it is not a mention of merge request 1.
+    // `#3` names issue 3, so it is not a mention of merge request 3.
     assert!(
-        merge_request_mentions(&state, &target, 1)
+        merge_request_mentions(&state, &target, 3)
             .await
             .unwrap()
             .issues

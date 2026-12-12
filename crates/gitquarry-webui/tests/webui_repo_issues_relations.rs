@@ -264,12 +264,10 @@ async fn a_merge_request_page_lists_the_issues_that_mention_its_number() {
     let mr = gitquarry_core::domain::merge_request::create(&f.ctx, &f.repo, new, Locale::En)
         .await
         .unwrap();
-    // Stored straight under number 5, so no issue shares the merge request's
-    // number and `#N` there means the merge request.
     let mention = gitquarry_tracker::storage::issues::IssueMeta {
         number: 5,
         title: "Waiting on the merge".to_string(),
-        body: format!("lands with #{}", mr.number),
+        body: format!("lands with !{}", mr.number),
         ..Default::default()
     };
     gitquarry_tracker::storage::issues::put_issue(
