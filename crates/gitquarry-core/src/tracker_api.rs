@@ -49,6 +49,7 @@ pub async fn run_server(bind: &str, ctx: Arc<AppContext>, accepted: AcceptedToke
 fn router(ctx: Arc<AppContext>) -> Router {
     Router::new()
         .route("/_internal/repos/labels", get(handler_repo_labels))
+        .route("/_internal/repos/workflow-states", get(handler_repo_workflow_states))
         .route("/_internal/users/exists", get(handler_user_exists))
         .route("/_internal/tracker/merge-request", get(handler_tracker_merge_request))
         .route("/_internal/tracker/event", post(handler_tracker_event))
@@ -94,6 +95,34 @@ async fn handler_repo_labels(
             StatusCode::OK,
             &RepoLabelsResponse {
                 labels: config.labels.into_iter().map(|l| l.name).collect(),
+            },
+        ),
+        Ok((_, None)) => json_error(StatusCode::NOT_FOUND, "no such repo"),
+        Err(e) => storage_failure("reading the repo config", &e),
+    }
+}
+
+#[derive(Serialize)]
+struct RepoWorkflowStatesResponse<'a> {
+    states: &'a [storage::entities::WorkflowState],
+}
+
+/// `GET /_internal/repos/workflow-states?uid=` — the states tracker
+/// validates a transition against and derives open/closed from. Always the
+/// effective list: a repo that never edited its workflow answers the
+/// default pair, so tracker never needs to know an empty list's meaning.
+async fn handler_repo_workflow_states(
+    State(ctx): State<Arc<AppContext>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(uid) = params.get("uid") else {
+        return json_error(StatusCode::BAD_REQUEST, "missing ?uid=");
+    };
+    match storage::settings::get_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
+        Ok((config, Some(_))) => json_response(
+            StatusCode::OK,
+            &RepoWorkflowStatesResponse {
+                states: &config.effective_workflow_states(),
             },
         ),
         Ok((_, None)) => json_error(StatusCode::NOT_FOUND, "no such repo"),

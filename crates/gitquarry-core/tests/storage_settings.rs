@@ -296,3 +296,24 @@ async fn release_then_claim_succeeds_under_a_fresh_etag() {
         Some(new_uid)
     );
 }
+
+/// A config written before workflow states (no `workflow_states` key) reads
+/// back with the open/closed pair, and one that never edited them is
+/// written without the key, so an older release reads exactly what it
+/// always did.
+#[test]
+fn a_repo_config_that_never_edited_its_workflow_uses_and_writes_the_default_pair() {
+    use gitquarry_core::storage::entities::RepoConfig;
+    let old: RepoConfig = serde_json::from_str(r#"{"uid":"u1","full_name":"acme/proj","labels":[]}"#).unwrap();
+    assert!(old.workflow_states.is_empty());
+    let effective = old.effective_workflow_states();
+    assert_eq!(
+        effective
+            .iter()
+            .map(|s| (s.id.as_str(), s.terminal))
+            .collect::<Vec<_>>(),
+        vec![("open", false), ("closed", true)]
+    );
+    let written = serde_json::to_value(&old).unwrap();
+    assert!(written.get("workflow_states").is_none(), "{written}");
+}

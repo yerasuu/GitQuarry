@@ -437,6 +437,7 @@ pub async fn fork(
         // label vocabulary is safe (unlike `domain::remote_fork`, where the
         // peer's label names have no guaranteed local meaning).
         labels: source_config.labels.clone(),
+        workflow_states: source_config.workflow_states.clone(),
     };
     // `copy_all_to` just copied the source's own `config.json` to `dest`
     // too, so the CAS etag to write against is whatever that copy landed
@@ -554,6 +555,7 @@ pub async fn create_from_template(
         watcher_count: 0,
         primary_language: source_config.primary_language.clone(),
         labels: source_config.labels.clone(),
+        workflow_states: source_config.workflow_states.clone(),
     };
     let (_copied_config, copied_etag) = dest.remote.get_repo_config().await?;
     let _ = storage::settings::put_repo_config(

@@ -12,6 +12,7 @@ use crate::storage::REPOS_PREFIX;
 use crate::storage::thread::{append_to_thread, list_thread};
 use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
+use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID, WorkflowState};
 use s3db::Collection;
 use s3db::{Backend, Cas};
 use s3db_crypto::Cipher;
@@ -34,6 +35,17 @@ pub struct IssueMeta {
     /// Markdown, same rendering path as a PR description.
     #[serde(default)]
     pub body: String,
+    /// The id of a state in the repo's workflow
+    /// (`gitquarry_wire::tracker::WorkflowState`), validated against it when
+    /// written. Empty on an issue stored before workflow states existed:
+    /// read it through [`IssueMeta::state_id`], which falls back to
+    /// [`Self::status`].
+    #[serde(default)]
+    pub state: String,
+    /// What a release without workflow states reads as the issue's status,
+    /// kept in step with [`Self::state`] by [`IssueMeta::set_state`] so
+    /// rolling back doesn't lose or reopen anything. Nothing here reads it,
+    /// except [`IssueMeta::state_id`] on an issue that predates `state`.
     #[serde(default)]
     pub status: IssueStatus,
     #[serde(default)]
@@ -63,6 +75,48 @@ pub struct IssueMeta {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+}
+
+impl IssueMeta {
+    /// The issue's workflow state id. An issue stored before workflow states
+    /// existed maps its old `Open`/`Closed` onto the ids of the default
+    /// pair, which is the workflow every repo started with; no stored issue
+    /// is ever rewritten for this.
+    pub fn state_id(&self) -> &str {
+        if !self.state.is_empty() {
+            return &self.state;
+        }
+        match self.status {
+            IssueStatus::Open => OPEN_STATE_ID,
+            IssueStatus::Closed => CLOSED_STATE_ID,
+        }
+    }
+
+    /// Open unless its state is terminal in `states`. A state id `states`
+    /// doesn't have (deleted while an issue was moving into it) counts as
+    /// open, so the issue stays in front of someone instead of vanishing
+    /// into the closed list.
+    pub fn is_open(&self, states: &[WorkflowState]) -> bool {
+        let id = self.state_id();
+        !states.iter().any(|s| s.id == id && s.terminal)
+    }
+
+    pub fn status(&self, states: &[WorkflowState]) -> IssueStatus {
+        if self.is_open(states) {
+            IssueStatus::Open
+        } else {
+            IssueStatus::Closed
+        }
+    }
+
+    pub fn set_state(&mut self, state: &WorkflowState) {
+        self.state.clone_from(&state.id);
+        self.status = if state.terminal {
+            IssueStatus::Closed
+        } else {
+            IssueStatus::Open
+        };
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]

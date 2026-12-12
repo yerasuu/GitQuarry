@@ -147,6 +147,7 @@ pub async fn create(
         number,
         title,
         body: body.to_string(),
+        state: String::new(),
         status: IssueStatus::Open,
         author: author.to_string(),
         assignees: Vec::new(),

@@ -20,6 +20,7 @@ fn sample(number: u64) -> IssueMeta {
         number,
         title: "Something is broken".to_string(),
         body: "steps to reproduce".to_string(),
+        state: String::new(),
         status: IssueStatus::Open,
         author: "alice".to_string(),
         assignees: Vec::new(),
@@ -184,4 +185,88 @@ async fn comments_are_scoped_per_issue_number() {
 
     assert_eq!(list_issue_comments(&backend, &cipher, &uid, 1).await.unwrap().len(), 1);
     assert_eq!(list_issue_comments(&backend, &cipher, &uid, 2).await.unwrap().len(), 0);
+}
+
+fn in_progress() -> gitquarry_wire::tracker::WorkflowState {
+    gitquarry_wire::tracker::WorkflowState {
+        id: "in-progress".to_string(),
+        name: "In progress".to_string(),
+        terminal: false,
+    }
+}
+
+/// The exact shape every issue had before workflow states: `status` as a
+/// bare enum variant name, no `state` key.
+#[tokio::test]
+async fn an_issue_stored_before_workflow_states_reads_back_in_the_default_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let uid = Uid::new();
+    for (number, status) in [(1, "Open"), (2, "Closed")] {
+        let old = serde_json::json!({
+            "number": number,
+            "title": "old issue",
+            "body": "",
+            "status": status,
+            "author": "alice",
+            "assignees": [],
+            "labels": [],
+            "milestone": null,
+            "created_at": "2024-01-01T00:00:00Z",
+            "updated_at": "2024-01-01T00:00:00Z",
+        });
+        issues_collection(&uid)
+            .put(&backend, &cipher, &number.to_string(), &old, None)
+            .await
+            .unwrap();
+    }
+    let defaults = gitquarry_wire::tracker::default_workflow_states();
+
+    let (open, _) = get_issue(&backend, &cipher, &uid, 1).await.unwrap();
+    let open = open.unwrap();
+    assert_eq!(open.state_id(), "open");
+    assert!(open.is_open(&defaults));
+
+    let (closed, _) = get_issue(&backend, &cipher, &uid, 2).await.unwrap();
+    let closed = closed.unwrap();
+    assert_eq!(closed.state_id(), "closed");
+    assert!(!closed.is_open(&defaults));
+}
+
+/// A release without workflow states only reads `status`: it has to keep
+/// saying `Closed` for an issue in any terminal state.
+#[tokio::test]
+async fn setting_a_state_keeps_the_status_an_older_release_reads_in_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let uid = Uid::new();
+    let wont_fix = gitquarry_wire::tracker::WorkflowState {
+        id: "wont-fix".to_string(),
+        name: "Won't fix".to_string(),
+        terminal: true,
+    };
+    let mut issue = sample(1);
+    issue.set_state(&wont_fix);
+    put_issue(&backend, &cipher, &uid, &issue, None).await.unwrap();
+
+    let (raw, _) = issues_collection(&uid)
+        .get::<serde_json::Value>(&backend, &cipher, "1")
+        .await
+        .unwrap();
+    let raw = raw.unwrap();
+    assert_eq!(raw["state"], "wont-fix");
+    assert_eq!(raw["status"], "Closed");
+
+    issue.set_state(&in_progress());
+    assert_eq!(issue.status, IssueStatus::Open);
+}
+
+#[test]
+fn an_issue_in_a_state_the_repo_no_longer_has_counts_as_open() {
+    let mut issue = sample(1);
+    issue.set_state(&in_progress());
+    let states = gitquarry_wire::tracker::default_workflow_states();
+    assert_eq!(issue.state_id(), "in-progress");
+    assert!(issue.is_open(&states));
+    assert_eq!(issue.status(&states), IssueStatus::Open);
 }

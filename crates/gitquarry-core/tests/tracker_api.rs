@@ -228,3 +228,72 @@ async fn a_tracker_event_is_accepted_and_garbage_is_a_400() {
     let bad = client.post(&url).signed(TOKEN).body("not json").send().await.unwrap();
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn workflow_states_of_a_repo_that_never_edited_them_are_the_default_pair() {
+    let server = Server::start().await;
+    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let (config, etag) = repo.remote.get_repo_config().await.unwrap();
+    storage::settings::put_repo_config(
+        server.ctx.backend().as_ref(),
+        repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &server.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let (status, json) = server
+        .get("/repos/workflow-states", &[("uid", repo.uid.as_str())])
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        json["states"],
+        serde_json::json!([
+            {"id": "open", "name": "Open", "terminal": false},
+            {"id": "closed", "name": "Closed", "terminal": true},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn workflow_states_answer_the_saved_list_in_order() {
+    let server = Server::start().await;
+    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
+    config.workflow_states = vec![
+        storage::entities::WorkflowState {
+            id: "todo".to_string(),
+            name: "To do".to_string(),
+            terminal: false,
+        },
+        storage::entities::WorkflowState {
+            id: "done".to_string(),
+            name: "Done".to_string(),
+            terminal: true,
+        },
+    ];
+    storage::settings::put_repo_config(
+        server.ctx.backend().as_ref(),
+        repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &server.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let (status, json) = server
+        .get("/repos/workflow-states", &[("uid", repo.uid.as_str())])
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["states"][0]["id"], "todo");
+    assert_eq!(json["states"][1]["id"], "done");
+    assert_eq!(json["states"][1]["terminal"], true);
+}
+
+#[tokio::test]
+async fn workflow_states_of_a_missing_repo_are_a_404() {
+    let server = Server::start().await;
+    let (status, _) = server.get("/repos/workflow-states", &[("uid", "nope")]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

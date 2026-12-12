@@ -463,7 +463,28 @@ pub struct RepoConfig {
     /// its own small struct rather than reusing that shape.
     #[serde(default)]
     pub labels: Vec<Label>,
+    /// The repo's issue workflow, in display order, edited via
+    /// `webui::repo_settings::workflow`. Empty means the repo never edited
+    /// it and uses [`gitquarry_wire::tracker::default_workflow_states`]; a
+    /// saved list always holds at least one terminal and one non-terminal
+    /// state, so it is never empty. Not written while empty, so a repo that
+    /// never customized it stays exactly what an older release wrote.
+    /// Read it through [`RepoConfig::effective_workflow_states`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflow_states: Vec<WorkflowState>,
 }
+
+impl RepoConfig {
+    pub fn effective_workflow_states(&self) -> std::borrow::Cow<'_, [WorkflowState]> {
+        if self.workflow_states.is_empty() {
+            std::borrow::Cow::Owned(gitquarry_wire::tracker::default_workflow_states())
+        } else {
+            std::borrow::Cow::Borrowed(&self.workflow_states)
+        }
+    }
+}
+
+pub use gitquarry_wire::tracker::WorkflowState;
 
 /// One entry in a repo's issue-label vocabulary. `color` is always
 /// `#rrggbb` (validated by `validate::validate_hex_color` at the settings

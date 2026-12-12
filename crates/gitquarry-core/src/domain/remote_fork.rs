@@ -109,6 +109,7 @@ pub async fn seed_from_remote(
         watcher_count: 0,
         primary_language: None,
         labels: Vec::new(),
+        workflow_states: Vec::new(),
     };
     let _ = storage::settings::put_repo_config(
         ctx.backend().as_ref(),

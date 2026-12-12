@@ -7,6 +7,44 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The id every issue written before workflow states existed is in while
+/// open, and the non-terminal half of [`default_workflow_states`].
+pub const OPEN_STATE_ID: &str = "open";
+/// The closed counterpart of [`OPEN_STATE_ID`].
+pub const CLOSED_STATE_ID: &str = "closed";
+
+/// One state of a repo's issue workflow, stored in core's
+/// `RepoConfig.workflow_states` and read by tracker over
+/// `GET /_internal/repos/workflow-states`. `id` never changes once created
+/// (issues store it), `name` is free to rename. Whether an issue counts as
+/// open or closed (milestone counters, the open/closed filters, `closes #N`)
+/// is `terminal`, nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowState {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub terminal: bool,
+}
+
+/// What a repo that never edited its workflow uses: the `open`/`closed` pair
+/// issues had before states were configurable, so such a repo behaves
+/// exactly as it did.
+pub fn default_workflow_states() -> Vec<WorkflowState> {
+    vec![
+        WorkflowState {
+            id: OPEN_STATE_ID.to_string(),
+            name: "Open".to_string(),
+            terminal: false,
+        },
+        WorkflowState {
+            id: CLOSED_STATE_ID.to_string(),
+            name: "Closed".to_string(),
+            terminal: true,
+        },
+    ]
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IssueStatus {
     #[default]
