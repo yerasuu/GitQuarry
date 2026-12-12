@@ -20,7 +20,7 @@ fn parses_an_s3_bucket_with_driver_tag() {
     "#;
     let config = load(toml).unwrap();
     let cfg = config.bucket("main").unwrap();
-    assert_eq!(cfg.passphrase, "hunter2");
+    assert_eq!(cfg.passphrase.expose(), "hunter2");
     let BackendConfig::S3(params) = &cfg.backend else {
         panic!("expected driver s3");
     };
@@ -400,4 +400,86 @@ fn the_readme_example_loads_with_allow_push_create_at_top_level() {
     let config = load(example).unwrap();
     assert!(config.allow_push_create());
     assert!(config.bucket("myrepo").is_ok());
+}
+
+/// Writes a one-bucket `gitquarry.toml` over the local bucket `data` in `dir`
+/// with `passphrase` as written, and loads it.
+fn local_bucket_config(dir: &std::path::Path, passphrase: &str) -> Config {
+    let path = dir.join("gitquarry.toml");
+    std::fs::write(
+        &path,
+        format!(
+            "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = \"{}\"\npassphrase = \"{passphrase}\"\n\
+             [buckets.main.resilience]\nlocal_dir = \"spool\"\n",
+            dir.join("data").display()
+        ),
+    )
+    .unwrap();
+    Config::load_from(&path).unwrap()
+}
+
+/// Bootstraps (or reopens) the bucket's key under its configured passphrase
+/// and returns its cipher.
+async fn open_bucket(config: &Config) -> anyhow::Result<gitquarry_core::crypto::Cipher> {
+    let bucket = config.bucket("main").unwrap();
+    let backend = gitquarry_core::storage::build_backend(bucket).unwrap().backend;
+    gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket.passphrase.expose()).await
+}
+
+#[tokio::test]
+async fn a_passphrase_from_a_file_opens_the_bucket_sealed_with_the_literal() {
+    use gitquarry_core::crypto::CompressionStrategy;
+    let dir = tempfile::tempdir().unwrap();
+    let literal = open_bucket(&local_bucket_config(dir.path(), "correct horse"))
+        .await
+        .unwrap();
+    let sealed = literal.seal("probe", b"payload", CompressionStrategy::None).unwrap();
+    drop(literal);
+
+    let good = dir.path().join("passphrase");
+    std::fs::write(&good, "correct horse\n").unwrap();
+    let config = local_bucket_config(dir.path(), &format!("file:{}", good.display()));
+    assert_eq!(config.bucket("main").unwrap().passphrase.expose(), "correct horse");
+    let from_file = open_bucket(&config).await.unwrap();
+    assert_eq!(from_file.open("probe", &sealed).unwrap(), b"payload");
+    drop(from_file);
+
+    let wrong = dir.path().join("wrong");
+    std::fs::write(&wrong, "battery staple\n").unwrap();
+    let config = local_bucket_config(dir.path(), &format!("file:{}", wrong.display()));
+    assert!(open_bucket(&config).await.is_err());
+}
+
+#[test]
+fn a_missing_credential_source_fails_the_load_without_showing_other_secrets() {
+    let toml = r#"
+        [buckets.main]
+        driver = "s3"
+        bucket = "my-bucket"
+        access_key_id = "AKIA-LITERAL"
+        secret_access_key = "file:/gitquarry-test/absent"
+        passphrase = "hunter2"
+    "#;
+    let err = format!("{:#}", load(toml).unwrap_err());
+    assert!(err.contains("`file:/gitquarry-test/absent`"), "{err}");
+    assert!(err.contains("buckets.main.secret_access_key"), "{err}");
+    assert!(!err.contains("AKIA-LITERAL") && !err.contains("hunter2"), "{err}");
+}
+
+#[test]
+fn write_new_keeps_a_passphrase_that_looks_like_a_source_literal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gitquarry.toml");
+    let bucket = BucketConfig {
+        backend: BackendConfig::Local(LocalParams {
+            bucket: dir.path().join("data").display().to_string(),
+            engine: LocalEngine::Redb,
+        }),
+        passphrase: "env:NOT_A_VARIABLE".to_string().into(),
+        resilience: Default::default(),
+    };
+    Config::write_new(&path, "main", &bucket).unwrap();
+
+    let config = Config::load_from(&path).unwrap();
+    assert_eq!(config.bucket("main").unwrap().passphrase.expose(), "env:NOT_A_VARIABLE");
 }

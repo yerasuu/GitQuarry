@@ -5,8 +5,9 @@
 //! `docs/webui-crate-split-concept.md`).
 
 use anyhow::{Context, Result, bail};
-use gitquarry_config::ConfigFile;
+use gitquarry_config::{ConfigFile, Secret};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use tracing::warn;
@@ -31,7 +32,7 @@ const CONFIG_FILE: ConfigFile = ConfigFile {
     global_name: "config.toml",
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct BucketConfig {
     #[serde(flatten)]
     pub backend: BackendConfig,
@@ -41,7 +42,7 @@ pub struct BucketConfig {
     /// must never be able to read anything in the clear. Never stored on
     /// the backend; only the salt derived from it (see
     /// [`crate::crypto::bootstrap`]).
-    pub passphrase: String,
+    pub passphrase: Secret,
     /// Concurrency caps, retry/backoff, circuit breaker, and the
     /// cross-request raw-bytes LRU (`resilience.cache.*`) that
     /// [`crate::storage::build_backend`] wraps this bucket's driver in.
@@ -66,7 +67,7 @@ pub struct FederationSection {
     /// Shared secret gating every `/_internal/*` request, manually kept
     /// identical to `gitquarry-federation.toml`'s own `internal_token` — no
     /// auto-generation, no filesystem coupling between the two configs.
-    pub internal_token: String,
+    pub internal_token: Secret,
     /// `gitquarry-federation`'s own loopback address (its `listen`) —
     /// where core forwards the outbound proxy routes (`/_peers`,
     /// `/_profile/*/tokens`, `/_api/*`, ...) it registers on its public
@@ -89,7 +90,7 @@ pub struct TrackerSection {
     pub internal_bind: String,
     /// Shared secret gating that server, manually kept identical to
     /// `gitquarry-tracker.toml`'s own `internal_token`.
-    pub internal_token: String,
+    pub internal_token: Secret,
     /// `gitquarry-tracker`'s own loopback address (its `listen`) — where
     /// `webui` forwards issue/board/milestone CRUD, and where core pushes a
     /// PR-merge notification for issue auto-close.
@@ -108,7 +109,7 @@ pub struct ArtifactsSection {
     pub internal_bind: String,
     /// Shared secret gating that server, manually kept identical to
     /// `gitquarry-artifacts.toml`'s own `internal_token`.
-    pub internal_token: String,
+    pub internal_token: Secret,
     /// `gitquarry-artifacts`'s own loopback address (its `listen`), as a full
     /// `http://host:port` base URL.
     pub artifacts_url: String,
@@ -255,7 +256,18 @@ struct RawConfig {
 /// bound it doesn't need.
 #[derive(Serialize)]
 struct RawConfigOut<'a> {
-    buckets: BTreeMap<&'a str, &'a BucketConfig>,
+    buckets: BTreeMap<&'a str, BucketConfigOut<'a>>,
+}
+
+/// [`BucketConfig`] as written. [`Secret`] has no `Serialize`, so the one
+/// place that writes a passphrase to disk does it here, escaped so a value
+/// such as `env:x` reads back as itself rather than as a source.
+#[derive(Serialize)]
+struct BucketConfigOut<'a> {
+    #[serde(flatten)]
+    backend: &'a BackendConfig,
+    passphrase: Cow<'a, str>,
+    resilience: &'a ResilienceConfig,
 }
 
 #[derive(Debug)]
@@ -287,7 +299,7 @@ impl Config {
         for (name, bucket) in &mut raw.buckets {
             bucket.resilience.local_dir = resolve_local_dir(name, &bucket.resilience.local_dir, path);
             resolve_cache_dir(name, &mut bucket.resilience.cache.backing);
-            if bucket.passphrase.trim().is_empty() {
+            if bucket.passphrase.expose().trim().is_empty() {
                 bail!(
                     "[buckets.{name}] in {} has no `passphrase` (mandatory: encrypts everything \
                      uploaded to this bucket)",
@@ -298,7 +310,7 @@ impl Config {
         // An empty secret would compare equal to an empty `X-Internal-Token`
         // header, letting any loopback caller through.
         if let Some(federation) = &raw.federation
-            && federation.internal_token.trim().is_empty()
+            && federation.internal_token.expose().trim().is_empty()
         {
             bail!(
                 "[federation] in {} has an empty `internal_token` (mandatory: must match gitquarry-federation.toml's)",
@@ -306,7 +318,7 @@ impl Config {
             );
         }
         if let Some(tracker) = &raw.tracker
-            && tracker.internal_token.trim().is_empty()
+            && tracker.internal_token.expose().trim().is_empty()
         {
             bail!(
                 "[tracker] in {} has an empty `internal_token` (mandatory: must match gitquarry-tracker.toml's)",
@@ -314,7 +326,7 @@ impl Config {
             );
         }
         if let Some(artifacts) = &raw.artifacts
-            && artifacts.internal_token.trim().is_empty()
+            && artifacts.internal_token.expose().trim().is_empty()
         {
             bail!(
                 "[artifacts] in {} has an empty `internal_token` (mandatory: must match gitquarry-artifacts.toml's)",
@@ -443,8 +455,12 @@ impl Config {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).with_context(|| format!("creating directory {}", parent.display()))?;
         }
-        let mut buckets = BTreeMap::new();
-        buckets.insert(bucket_name, bucket_cfg);
+        let bucket = BucketConfigOut {
+            backend: &bucket_cfg.backend,
+            passphrase: gitquarry_config::literal_source(bucket_cfg.passphrase.expose()),
+            resilience: &bucket_cfg.resilience,
+        };
+        let buckets = BTreeMap::from([(bucket_name, bucket)]);
         let text = toml::to_string_pretty(&RawConfigOut { buckets }).context("serializing gitquarry.toml")?;
         write_new_private_file(path, &text)
     }

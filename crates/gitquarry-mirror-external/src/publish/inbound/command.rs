@@ -138,7 +138,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let bucket_cfg = conf.bucket(&bucket)?.clone();
     let backend = storage::build_backend(&bucket_cfg)?.backend;
     let cipher = Arc::new(
-        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), &bucket_cfg.passphrase).await?,
+        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket_cfg.passphrase.expose())
+            .await?,
     );
     let uid = storage::settings::resolve_repo_name(backend.as_ref(), &cipher, &args.repo)
         .await?

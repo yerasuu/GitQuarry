@@ -13,7 +13,7 @@
 //! `/_internal/*` for permission lookups).
 
 use anyhow::{Context, Result, bail};
-use gitquarry_config::ConfigFile;
+use gitquarry_config::{ConfigFile, Secret};
 use gitquarry_wire::shutdown::Grace;
 use s3db::BackendConfig;
 use serde::Deserialize;
@@ -96,10 +96,10 @@ fn default_core_connect_timeout_secs() -> u64 {
 pub struct Config {
     #[serde(flatten)]
     pub backend: BackendConfig,
-    pub passphrase: String,
+    pub passphrase: Secret,
     pub listen: String,
     pub core_internal_url: String,
-    pub internal_token: String,
+    pub internal_token: Secret,
     #[serde(default = "default_max_blob_bytes")]
     pub max_blob_bytes: u64,
     #[serde(default = "default_quota_bytes")]
@@ -169,13 +169,13 @@ impl Config {
 
     pub fn load_from(path: &Path) -> Result<Self> {
         let config: Config = gitquarry_config::load_toml(path, "see gitquarry-artifacts.toml.example")?;
-        if config.passphrase.trim().is_empty() {
+        if config.passphrase.expose().trim().is_empty() {
             bail!(
                 "{} has no `passphrase` (mandatory: must match gitquarry-core's own bucket passphrase)",
                 path.display()
             );
         }
-        if config.internal_token.trim().is_empty() {
+        if config.internal_token.expose().trim().is_empty() {
             bail!(
                 "{} has no `internal_token` (mandatory: must match gitquarry-core's [artifacts].internal_token)",
                 path.display()

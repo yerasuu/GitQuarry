@@ -215,12 +215,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
         // wrong key would leave every operation failing to decrypt, better
         // to cut it off here with a clear message than after binding any
         // port.
-        let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), &bucket_cfg.passphrase)
-            .await
-            .context(
-                "couldn't reach the storage backend to read/create the bucket's encryption config \
+        let cipher =
+            gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket_cfg.passphrase.expose())
+                .await
+                .context(
+                    "couldn't reach the storage backend to read/create the bucket's encryption config \
                  (retries already exhausted -- check the endpoint is up and reachable, not just this process)",
-            )?;
+                )?;
         // Config exists and connects fine, but the bucket itself has never
         // had an admin user created (infra-as-code wrote `gitquarry.toml`
         // ahead of the first real deploy, or it points at a brand-new
@@ -460,7 +461,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         .map(|f| -> Result<_> {
             Ok(gitquarry_core::app::FederationLink {
                 base_url: f.federation_url.clone(),
-                internal_token: f.internal_token.clone(),
+                internal_token: f.internal_token.expose().to_owned(),
                 http: gitquarry_wire::ipc::loopback_client().context("building the HTTP client for federation")?,
             })
         })
@@ -470,7 +471,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         .map(|t| -> Result<_> {
             Ok(gitquarry_core::app::TrackerLink {
                 base_url: t.tracker_url.clone(),
-                internal_token: t.internal_token.clone(),
+                internal_token: t.internal_token.expose().to_owned(),
                 http: gitquarry_wire::ipc::loopback_client().context("building the HTTP client for the tracker")?,
             })
         })
@@ -480,7 +481,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         .map(|a| -> Result<_> {
             Ok(gitquarry_core::app::ArtifactsLink {
                 base_url: a.artifacts_url.clone(),
-                internal_token: a.internal_token.clone(),
+                internal_token: a.internal_token.expose().to_owned(),
                 http: gitquarry_wire::ipc::streaming_loopback_client()
                     .context("building the HTTP client for artifacts")?,
                 max_request_bytes: gitquarry_core::app::ARTIFACTS_MAX_REQUEST_BYTES,
@@ -607,8 +608,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let internal_ctx = Arc::clone(&ctx);
         let internal_bind = federation.internal_bind.clone();
         tokio::spawn(async move {
-            if let Err(e) =
-                gitquarry_core::internal_api::run_server(&internal_bind, internal_ctx, federation.internal_token).await
+            if let Err(e) = gitquarry_core::internal_api::run_server(
+                &internal_bind,
+                internal_ctx,
+                federation.internal_token.expose().to_owned(),
+            )
+            .await
             {
                 error!(error = %format!("{e:#}"), "fatal: internal API server failed");
                 std::process::exit(1);
@@ -621,8 +626,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let internal_ctx = Arc::clone(&ctx);
         let internal_bind = tracker.internal_bind.clone();
         tokio::spawn(async move {
-            if let Err(e) =
-                gitquarry_core::tracker_api::run_server(&internal_bind, internal_ctx, tracker.internal_token).await
+            if let Err(e) = gitquarry_core::tracker_api::run_server(
+                &internal_bind,
+                internal_ctx,
+                tracker.internal_token.expose().to_owned(),
+            )
+            .await
             {
                 tracing::error!(error = %format!("{e:#}"), "fatal: internal API server (tracker) failed");
                 std::process::exit(1);
@@ -633,8 +642,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let internal_ctx = Arc::clone(&ctx);
         let internal_bind = artifacts.internal_bind.clone();
         tokio::spawn(async move {
-            if let Err(e) =
-                gitquarry_core::artifacts_api::run_server(&internal_bind, internal_ctx, artifacts.internal_token).await
+            if let Err(e) = gitquarry_core::artifacts_api::run_server(
+                &internal_bind,
+                internal_ctx,
+                artifacts.internal_token.expose().to_owned(),
+            )
+            .await
             {
                 tracing::error!(error = %format!("{e:#}"), "fatal: internal API server (artifacts) failed");
                 std::process::exit(1);

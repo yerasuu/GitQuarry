@@ -14,7 +14,7 @@
 //! specifically the `tracker`-scoped instance of it).
 
 use anyhow::{Result, bail};
-use gitquarry_config::ConfigFile;
+use gitquarry_config::{ConfigFile, Secret};
 use gitquarry_wire::shutdown::Grace;
 use s3db::BackendConfig;
 use serde::Deserialize;
@@ -30,10 +30,10 @@ const CONFIG_FILE: ConfigFile = ConfigFile {
 pub struct Config {
     #[serde(flatten)]
     pub backend: BackendConfig,
-    pub passphrase: String,
+    pub passphrase: Secret,
     pub listen: String,
     pub core_internal_url: String,
-    pub internal_token: String,
+    pub internal_token: Secret,
     /// How long a SIGTERM or SIGINT lets in-flight requests finish before the
     /// process exits (`shutdown_grace_secs`, 1 to 3600, default 120).
     #[serde(rename = "shutdown_grace_secs", default)]
@@ -43,13 +43,13 @@ pub struct Config {
 impl Config {
     pub fn load_from(path: &Path) -> Result<Self> {
         let config: Config = gitquarry_config::load_toml(path, "see gitquarry-tracker.toml.example")?;
-        if config.passphrase.trim().is_empty() {
+        if config.passphrase.expose().trim().is_empty() {
             bail!(
                 "{} has no `passphrase` (mandatory: must match gitquarry-core's own bucket passphrase)",
                 path.display()
             );
         }
-        if config.internal_token.trim().is_empty() {
+        if config.internal_token.expose().trim().is_empty() {
             bail!(
                 "{} has no `internal_token` (mandatory: must match gitquarry-core's [tracker].internal_token)",
                 path.display()

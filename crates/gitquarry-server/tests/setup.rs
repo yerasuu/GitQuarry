@@ -119,7 +119,7 @@ fn s3_prefill() -> Prefill {
                 path_style: true,
                 allow_insecure_http: false,
             }),
-            passphrase: "hunter2".to_string(),
+            passphrase: "hunter2".to_string().into(),
             resilience: Default::default(),
         },
     }
@@ -270,7 +270,7 @@ async fn a_prefilled_local_resubmit_with_a_blank_passphrase_keeps_the_stored_one
                 bucket: bucket_str.clone(),
                 engine: LocalEngine::Redb,
             }),
-            passphrase: "stored passphrase".to_string(),
+            passphrase: "stored passphrase".to_string().into(),
             resilience: Default::default(),
         },
     };
@@ -281,7 +281,7 @@ async fn a_prefilled_local_resubmit_with_a_blank_passphrase_keeps_the_stored_one
     let (status, _) = wizard.post(&fields).await;
     assert_eq!(status, 200);
     let outcome = wizard.handle.await.unwrap().unwrap();
-    assert_eq!(outcome.bucket_cfg.passphrase, "stored passphrase");
+    assert_eq!(outcome.bucket_cfg.passphrase.expose(), "stored passphrase");
 }
 
 #[tokio::test]
@@ -400,7 +400,7 @@ async fn a_prefilled_local_resubmit_keeps_the_engine_already_on_disk() {
                 bucket: bucket_str.clone(),
                 engine: files,
             }),
-            passphrase: "hunter2".to_string(),
+            passphrase: "hunter2".to_string().into(),
             resilience: Default::default(),
         },
     };

@@ -200,7 +200,8 @@ pub(crate) async fn open(bucket: Option<String>, mirrors_root: &std::path::Path)
     let bucket_cfg = conf.bucket(&bucket)?.clone();
     let backend = storage::build_backend(&bucket_cfg)?.backend;
     let cipher =
-        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), &bucket_cfg.passphrase).await?;
+        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket_cfg.passphrase.expose())
+            .await?;
     gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
     Ok(AppContext {
         bucket,

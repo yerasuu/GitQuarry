@@ -297,7 +297,7 @@ async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<WizardOutco
     // rule as a blank secret (see `same_destination`).
     let passphrase = match &state.prefill {
         Some(p) if form.passphrase.trim().is_empty() && same_destination(&backend_cfg, &p.bucket_cfg.backend) => {
-            p.bucket_cfg.passphrase.clone()
+            p.bucket_cfg.passphrase.expose().to_owned()
         }
         _ => form.passphrase.clone(),
     };
@@ -307,7 +307,7 @@ async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<WizardOutco
     ensure!(!passphrase.trim().is_empty(), "passphrase can't be empty");
     let bucket_cfg = BucketConfig {
         backend: backend_cfg,
-        passphrase,
+        passphrase: passphrase.into(),
         resilience: Default::default(),
     };
 
@@ -323,7 +323,8 @@ async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<WizardOutco
     // that doesn't match a bucket already used before, all fail clearly
     // right here instead of writing a config that can't actually connect.
     let cipher =
-        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), &bucket_cfg.passphrase).await?;
+        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket_cfg.passphrase.expose())
+            .await?;
 
     seed_admin_user(
         backend.as_ref(),

@@ -40,18 +40,21 @@ async fn run() -> Result<()> {
     let shutdown = ModuleShutdown::install()?;
 
     let backend = s3db::build_backend(&config.backend)?;
-    let cipher = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), &config.passphrase).await?;
+    let cipher = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), config.passphrase.expose()).await?;
 
     let state = Arc::new(TrackerState {
         backend,
         cipher: Arc::new(cipher),
-        core: CoreClient::new(config.core_internal_url.clone(), config.internal_token.clone())?,
+        core: CoreClient::new(
+            config.core_internal_url.clone(),
+            config.internal_token.expose().to_owned(),
+        )?,
     });
 
     web::run_server(
         &config.listen,
         state,
-        config.internal_token,
+        config.internal_token.expose().to_owned(),
         &shutdown,
         config.shutdown_grace,
     )

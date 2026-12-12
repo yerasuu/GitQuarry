@@ -53,7 +53,7 @@ async fn run() -> Result<()> {
     }
 
     let backend = s3db::build_backend(&config.backend)?;
-    let cipher = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), &config.passphrase).await?;
+    let cipher = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), config.passphrase.expose()).await?;
 
     let self_announce = match (&config.own_web_base_url, &config.own_git_base_url) {
         (Some(web), Some(git)) => Some(GossipCandidateWire {
@@ -76,7 +76,10 @@ async fn run() -> Result<()> {
     let state = Arc::new(FederationState {
         backend,
         cipher: Arc::new(cipher),
-        core: CoreClient::new(config.core_internal_url.clone(), config.internal_token.clone())?,
+        core: CoreClient::new(
+            config.core_internal_url.clone(),
+            config.internal_token.expose().to_owned(),
+        )?,
         backend_config: config.backend.clone(),
         gossip: Arc::new(GossipTable::default()),
         self_announce,
@@ -111,7 +114,7 @@ async fn run() -> Result<()> {
     web::run_server(
         &config.listen,
         state,
-        config.internal_token,
+        config.internal_token.expose().to_owned(),
         &shutdown,
         config.shutdown_grace,
     )

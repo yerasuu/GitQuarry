@@ -82,7 +82,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let bucket_cfg = conf.bucket(&bucket)?.clone();
     let backend = storage::build_backend(&bucket_cfg)?.backend;
     let cipher = Arc::new(
-        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), &bucket_cfg.passphrase).await?,
+        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket_cfg.passphrase.expose())
+            .await?,
     );
 
     let stored = migrations::ensure_readable(backend.as_ref(), &cipher).await?;
