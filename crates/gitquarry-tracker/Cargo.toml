@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 gitquarry-wire = { workspace = true }
+gitquarry-config = { workspace = true }
 gitquarry-i18n = { workspace = true }
 
 s3db = { workspace = true, features = ["streaming"] }
@@ -20,9 +21,7 @@ reqwest = { workspace = true }
 
 serde = { workspace = true }
 serde_json = { workspace = true }
-toml = { workspace = true }
 anyhow = { workspace = true }
-dirs = { workspace = true }
 rand = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

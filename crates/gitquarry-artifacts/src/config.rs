@@ -1,8 +1,8 @@
 //! `gitquarry-artifacts.toml` loading — a separate file from
 //! `gitquarry-core`'s own `gitquarry.toml`, same env>cwd>gitroot>userglobal
-//! resolution order, reimplemented locally against `s3db::BackendConfig`
-//! rather than depending on `gitquarry-core`'s config module (this crate
-//! never depends on that crate at all — same "talks to core only over
+//! resolution order through `gitquarry-config`, never through
+//! `gitquarry-core`'s config module (this crate never depends on that
+//! crate at all — same "talks to core only over
 //! loopback HTTP" posture `gitquarry-federation`/`gitquarry-tracker` already
 //! establish).
 //!
@@ -13,6 +13,7 @@
 //! `/_internal/*` for permission lookups).
 
 use anyhow::{Context, Result, bail};
+use gitquarry_config::ConfigFile;
 use gitquarry_wire::shutdown::Grace;
 use s3db::BackendConfig;
 use serde::Deserialize;
@@ -20,7 +21,11 @@ use std::net::SocketAddr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-const CONFIG_NAME: &str = "gitquarry-artifacts.toml";
+const CONFIG_FILE: ConfigFile = ConfigFile {
+    env_var: "GITQUARRY_ARTIFACTS_CONFIG",
+    local_name: "gitquarry-artifacts.toml",
+    global_name: "gitquarry-artifacts.toml",
+};
 
 /// Largest single blob accepted: 1 MiB to 4 GiB, default 256 MiB.
 pub const MAX_BLOB_BYTES_RANGE: RangeInclusive<u64> = (1 << 20)..=(4 << 30);
@@ -163,13 +168,7 @@ impl Config {
     }
 
     pub fn load_from(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| {
-            format!(
-                "couldn't read config {} (see gitquarry-artifacts.toml.example)",
-                path.display()
-            )
-        })?;
-        let config: Config = toml::from_str(&text).with_context(|| format!("invalid config in {}", path.display()))?;
+        let config: Config = gitquarry_config::load_toml(path, "see gitquarry-artifacts.toml.example")?;
         if config.passphrase.trim().is_empty() {
             bail!(
                 "{} has no `passphrase` (mandatory: must match gitquarry-core's own bucket passphrase)",
@@ -252,45 +251,6 @@ impl Config {
     /// Same resolution order as `gitquarry-core`'s own config: explicit env
     /// var > cwd > git repo root > user global.
     pub fn resolve_path() -> Result<PathBuf> {
-        if let Some(from_env) = std::env::var_os("GITQUARRY_ARTIFACTS_CONFIG") {
-            return Ok(absolutize(PathBuf::from(from_env)));
-        }
-        if let Some(local) = find_local_config() {
-            return Ok(local);
-        }
-        let base = dirs::config_dir().context("couldn't find the system config directory")?;
-        Ok(base.join("gitquarry").join(CONFIG_NAME))
+        CONFIG_FILE.resolve_path()
     }
-}
-
-fn absolutize(path: PathBuf) -> PathBuf {
-    if path.is_absolute() {
-        return path;
-    }
-    match std::env::current_dir() {
-        Ok(cwd) => cwd.join(path),
-        // Left relative since an unreadable cwd leaves nothing to anchor it
-        // to; whatever opens the path next reports the real failure.
-        Err(_) => path,
-    }
-}
-
-fn find_local_config() -> Option<PathBuf> {
-    let cwd_candidate = PathBuf::from(CONFIG_NAME);
-    if cwd_candidate.is_file() {
-        return Some(absolutize(cwd_candidate));
-    }
-    let out = std::process::Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let root = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if root.is_empty() {
-        return None;
-    }
-    let candidate = PathBuf::from(root).join(CONFIG_NAME);
-    candidate.is_file().then_some(candidate)
 }

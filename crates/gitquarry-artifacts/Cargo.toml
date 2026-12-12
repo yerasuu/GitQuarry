@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 gitquarry-wire = { workspace = true }
+gitquarry-config = { workspace = true }
 s3db = { workspace = true, features = ["streaming"] }
 s3db-crypto = { workspace = true }
 
@@ -18,9 +19,7 @@ reqwest = { workspace = true }
 
 serde = { workspace = true }
 serde_json = { workspace = true }
-toml = { workspace = true }
 anyhow = { workspace = true }
-dirs = { workspace = true }
 sha2 = { workspace = true }
 # npm's `dist.shasum` is a sha1 and its `_attachments` are base64.
 sha1 = { workspace = true }
