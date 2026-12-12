@@ -258,3 +258,110 @@ async fn a_milestone_description_renders_as_sanitised_markdown_with_mentions() {
     assert!(!html.contains("<script>alert(1)"), "{html}");
     assert!(!html.contains("javascript:"), "{html}");
 }
+
+#[tokio::test]
+async fn the_milestones_page_shows_counts_derived_from_the_issues() {
+    let f = tracker_fixture(&[]).await;
+    let milestone = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "", "")
+        .await
+        .unwrap();
+    let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
+        .await
+        .unwrap();
+    gitquarry_tracker::domain::issue::edit(
+        &f.tracker,
+        &f.target,
+        issue.number,
+        gitquarry_tracker::domain::issue::IssueEdit {
+            title: "Bug",
+            body: "b",
+            labels_csv: "",
+            assignees_csv: "",
+            milestone: Some(milestone.number),
+            fields: Default::default(),
+        },
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    let (stored, etag) = gitquarry_tracker::storage::milestones::get_milestone(
+        f.tracker.backend.as_ref(),
+        &f.tracker.cipher,
+        &f.target.uid,
+        milestone.number,
+    )
+    .await
+    .unwrap();
+    let mut stored = stored.unwrap();
+    stored.open_issues = 9;
+    gitquarry_tracker::storage::milestones::put_milestone(
+        f.tracker.backend.as_ref(),
+        &f.tracker.cipher,
+        &f.target.uid,
+        &stored,
+        etag.as_deref(),
+    )
+    .await
+    .unwrap();
+
+    let html = view(&f, "view=milestones", None).await;
+    assert!(html.contains("1 open issue(s) · 0 closed"), "{html}");
+    let healed = gitquarry_tracker::domain::milestone::get(&f.tracker, &f.target, milestone.number)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(healed.open_issues, 1);
+}
+
+#[tokio::test]
+async fn issue_edit_form_still_offers_the_closed_milestone_the_issue_holds() {
+    let f = tracker_fixture(&[]).await;
+    let held = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "", "")
+        .await
+        .unwrap();
+    let other = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v0.9", "", "")
+        .await
+        .unwrap();
+    let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
+        .await
+        .unwrap();
+    gitquarry_tracker::domain::issue::edit(
+        &f.tracker,
+        &f.target,
+        issue.number,
+        gitquarry_tracker::domain::issue::IssueEdit {
+            title: "Bug",
+            body: "b",
+            labels_csv: "",
+            assignees_csv: "",
+            milestone: Some(held.number),
+            fields: Default::default(),
+        },
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    for number in [held.number, other.number] {
+        gitquarry_tracker::domain::milestone::close(&f.tracker, &f.target, number, Locale::En)
+            .await
+            .unwrap();
+    }
+    gitquarry_test_support::user(&f.ctx, "carol", false).await;
+    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let session = Session::login(&app, "carol").await;
+
+    let html = view(
+        &f,
+        &format!("view=issue&number={}", issue.number),
+        Some(&session.cookie),
+    )
+    .await;
+    assert!(html.contains(&format!(r#"value="{}" selected"#, held.number)), "{html}");
+    assert!(
+        !html.contains(&format!(r#"<option value="{}""#, other.number)),
+        "{html}"
+    );
+}

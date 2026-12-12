@@ -162,7 +162,7 @@ pub async fn render_milestones_list(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let milestones = tracker_client::list_milestones(tracker, &target.uid).await?;
+    let milestones = tracker_client::list_milestones_reconciled(tracker, &target.uid).await?;
     let mut descriptions = std::collections::HashMap::with_capacity(milestones.len());
     for milestone in milestones.iter().filter(|m| !m.description.is_empty()) {
         let html = render_description(ctx, target, repo_name, &milestone.description).await;
@@ -217,23 +217,16 @@ pub async fn render_milestones_list(
     .into_string())
 }
 
-/// A `<select>` of currently-open milestones plus a "none" option — used
-/// by `webui::repo::issues::render_issue_detail`'s edit form. Closed
-/// milestones aren't offered here (assigning to an already-closed
-/// milestone is unusual enough to not be worth the extra `<option>`s), but
-/// an issue that already points at one still shows its title in the
-/// detail page's own read-only summary line regardless of status — that
-/// lookup happens inline in `render_issue_detail`, not through a helper
-/// here.
-pub fn render_milestone_select(
-    open_milestones: &[MilestoneSummaryDto],
-    selected: Option<u64>,
-    locale: Locale,
-) -> Markup {
+/// A `<select>` of the milestones it is given plus a "none" option — used
+/// by `webui::repo::issues::render_issue_detail`'s edit form, which passes
+/// the open ones and the issue's current one. A closed milestone can't be
+/// newly assigned (`domain::issue::edit` refuses it), so it appears only when
+/// the issue already holds it.
+pub fn render_milestone_select(milestones: &[MilestoneSummaryDto], selected: Option<u64>, locale: Locale) -> Markup {
     html! {
         select name="milestone" {
             option value="" selected[selected.is_none()] { (t::no_milestone_option(locale)) }
-            @for milestone in open_milestones {
+            @for milestone in milestones {
                 option value=(milestone.number) selected[selected == Some(milestone.number)] {
                     "#" (milestone.number) " " (milestone.title)
                 }

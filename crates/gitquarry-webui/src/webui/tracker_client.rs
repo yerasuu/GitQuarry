@@ -451,6 +451,15 @@ pub(crate) async fn list_milestones(tracker: &TrackerLink, uid: &Uid) -> Result<
         .unwrap_or_default())
 }
 
+/// [`list_milestones`] with the stored issue counters recomputed from the
+/// issues first. That reads every issue of the repo, so only the milestones
+/// page asks for it, not every view that just needs the milestone titles.
+pub(crate) async fn list_milestones_reconciled(tracker: &TrackerLink, uid: &Uid) -> Result<Vec<MilestoneSummaryDto>> {
+    let mut url = endpoint(tracker, uid, &["milestones"])?;
+    url.query_pairs_mut().append_pair("reconcile", "1");
+    Ok(get(tracker, url).await?.unwrap_or_default())
+}
+
 pub(crate) async fn get_milestone(
     tracker: &TrackerLink,
     uid: &Uid,

@@ -687,7 +687,12 @@ async fn handler_milestone_list(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match milestone::list_reconciled(&state, &target).await {
+    let listed = if params.contains_key("reconcile") {
+        milestone::list_reconciled(&state, &target).await
+    } else {
+        milestone::list(&state, &target).await
+    };
+    match listed {
         Ok(milestones) => Json(milestones.into_iter().map(milestone_summary).collect::<Vec<_>>()).into_response(),
         Err(e) => error_response(e),
     }
