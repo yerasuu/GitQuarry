@@ -1,15 +1,12 @@
 //! The `board` view: one kanban board per repo, columns of cards pointing
-//! at an issue, an MR, or a freeform note. Reordering within a column is
-//! still plain forms (swap up/down — the backend has no "move to this
-//! exact position" call to drive anything richer). Moving a card to a
-//! *different* column can now also be done by dragging it there
-//! (`app.js`'s `dragstart`/`dragover`/`drop` listeners, keyed off
-//! `draggable`/`data-column-index` below) — an optimistic DOM move plus a
-//! fire-and-forget POST to the same `/_board/move_to_column` form already
-//! rendered per card, no new route. The manual "move to column" `<select>`
-//! form stays as the no-JS fallback either way. The `/_board*` mutation
-//! handlers these forms POST to live in [`handlers`], same top-level-route
-//! shape `webui::repo::issues`/`milestones` use.
+//! at an issue, an MR, or a freeform note. Everything is plain forms, no
+//! JavaScript: reordering within a column swaps a card with its neighbor
+//! (the backend has no "move to this exact position" call), and a card
+//! changes column through a `<select>` form POSTing to `/_board/move_to_column`.
+//! The `draggable`/`data-column-index` attributes rendered below are inert:
+//! no script listens for them.
+//! The `/_board*` mutation handlers these forms POST to live in [`handlers`],
+//! same top-level-route shape `webui::repo::issues`/`milestones` use.
 //!
 //! Every read here except the `CardRef::MergeRequest` case goes through
 //! `ctx.tracker` (`webui::tracker_client`) — `gitquarry-tracker` is its own
