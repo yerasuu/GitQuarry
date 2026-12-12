@@ -20,6 +20,7 @@ s3db-crypto = { workspace = true }
 
 # Plain DTOs shared with the gitquarry-federation binary
 gitquarry-wire = { workspace = true }
+gitquarry-config = { workspace = true }
 
 # git-smart-HTTP
 axum = { workspace = true, features = ["multipart"] }

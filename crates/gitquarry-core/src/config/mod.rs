@@ -5,6 +5,7 @@
 //! `docs/webui-crate-split-concept.md`).
 
 use anyhow::{Context, Result, bail};
+use gitquarry_config::ConfigFile;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -21,8 +22,14 @@ pub use s3db::{BackendConfig, LocalEngine, LocalParams, R2Params, ResilienceConf
 /// root, NOT under `.conf/`: `.conf/` is for everything else (remote config
 /// on the bucket side in the storage backend, see
 /// `storage::settings`/`auth::access`/`crypto::bootstrap` — a different
-/// namespace, backend keys, not local filesystem).
-const LOCAL_CONFIG_NAME: &str = "gitquarry.toml";
+/// namespace, backend keys, not local filesystem). The user global one is
+/// `config.toml`, unlike the module binaries, whose global file keeps their
+/// local name.
+const CONFIG_FILE: ConfigFile = ConfigFile {
+    env_var: "GITQUARRY_CONFIG",
+    local_name: "gitquarry.toml",
+    global_name: "config.toml",
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BucketConfig {
@@ -270,14 +277,7 @@ pub struct Config {
 
 impl Config {
     pub fn load_from(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| {
-            format!(
-                "couldn't read config {} (create the file with [buckets.<name>] sections)",
-                path.display()
-            )
-        })?;
-        let mut raw: RawConfig =
-            toml::from_str(&text).with_context(|| format!("invalid config in {}", path.display()))?;
+        let mut raw: RawConfig = gitquarry_config::load_toml(path, "create the file with [buckets.<name>] sections")?;
         if raw.buckets.is_empty() {
             bail!(
                 "config {} has no buckets: add a [buckets.<name>] section",
@@ -399,12 +399,14 @@ impl Config {
         self.shutdown_unready
     }
 
-    /// Config path that would be used per the usual resolution order. Useful
+    /// Config path that would be used per the usual resolution order
+    /// (`GITQUARRY_CONFIG` > `gitquarry.toml` in cwd > at the git root >
+    /// `<config dir>/gitquarry/config.toml`, see [`ConfigFile::resolve_path`]). Useful
     /// for propagating it explicitly via `GITQUARRY_CONFIG` to subprocesses
     /// (e.g. git hooks) that run with a different cwd and wouldn't resolve it
     /// the same way.
     pub fn resolve_path() -> Result<PathBuf> {
-        resolve_path()
+        CONFIG_FILE.resolve_path()
     }
 
     /// Which bucket to work on when no `--bucket` was given: whatever
@@ -540,54 +542,4 @@ pub fn warn_if_world_readable(path: &Path) {
     }
     #[cfg(not(unix))]
     let _ = path;
-}
-
-/// Resolution order: explicit env var > `gitquarry.toml` in cwd >
-/// `gitquarry.toml` at the git repo root (`git rev-parse --show-toplevel`)
-/// > user global config (`~/.config/gitquarry/config.toml`).
-fn resolve_path() -> Result<PathBuf> {
-    // Always absolute: whoever resolves it (e.g. the server) usually passes
-    // it to subprocesses (git hooks) that run with a different cwd than the
-    // current one.
-    if let Some(from_env) = std::env::var_os("GITQUARRY_CONFIG") {
-        return Ok(absolutize(PathBuf::from(from_env)));
-    }
-    if let Some(local) = find_local_config() {
-        return Ok(local);
-    }
-    let base = dirs::config_dir().context("couldn't find the system config directory")?;
-    Ok(base.join("gitquarry").join("config.toml"))
-}
-
-fn absolutize(path: PathBuf) -> PathBuf {
-    if path.is_absolute() {
-        return path;
-    }
-    match std::env::current_dir() {
-        Ok(cwd) => cwd.join(path),
-        // Left relative since an unreadable cwd leaves nothing to anchor it
-        // to; whatever opens the path next reports the real failure.
-        Err(_) => path,
-    }
-}
-
-fn find_local_config() -> Option<PathBuf> {
-    let cwd_candidate = PathBuf::from(LOCAL_CONFIG_NAME);
-    if cwd_candidate.is_file() {
-        return Some(absolutize(cwd_candidate));
-    }
-
-    let out = std::process::Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let root = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if root.is_empty() {
-        return None;
-    }
-    let candidate = PathBuf::from(root).join(LOCAL_CONFIG_NAME);
-    candidate.is_file().then_some(candidate)
 }
