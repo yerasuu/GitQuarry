@@ -13,8 +13,8 @@ use gitquarry_i18n::shared::issue_fields as t;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write;
 
-/// Each entry is an `<option>` on every issue form and a filter link on the
-/// list; past a handful neither ranks nor sorts anything.
+/// Each entry is an `<option>` on every issue form and in the list filter;
+/// past a handful neither ranks nor sorts anything.
 pub const MAX_ISSUE_CHOICES: usize = 16;
 
 /// Rendered inside a badge on every list row.
