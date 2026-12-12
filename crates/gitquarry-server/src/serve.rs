@@ -73,6 +73,10 @@ retry the operation\" message. A second signal exits at once.
 'gitquarry healthcheck [--url URL] [--timeout SECS]' GETs /_readyz and
 exits 0 when it answers 200, 1 otherwise -- for a container HEALTHCHECK.
 
+'gitquarry config check [--config PATH]' validates the config, its secret
+sources and each bucket's passphrase without starting or writing anything
+-- see that command with --help.
+
 'gitquarry fsck [--bucket NAME] [--apply]' looks for objects that gitquarry
 doesn't write inside a repo's prefix -- see that command with --help.
 

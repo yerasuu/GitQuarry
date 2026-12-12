@@ -37,6 +37,10 @@ reqwest = { workspace = true }
 gitquarry-wire = { workspace = true }
 
 serde = { workspace = true }
+# `config check` reads the file as plain TOML to name each secret's source
+# kind, and module config files through the shared loader.
+toml = { workspace = true }
+gitquarry-config = { workspace = true }
 # Compares the setup wizard's one-time token (setup.rs) in constant time.
 subtle = { workspace = true }
 anyhow = { workspace = true }

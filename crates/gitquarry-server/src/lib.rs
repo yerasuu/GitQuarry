@@ -2,6 +2,7 @@
 //! integration tests can link against this crate — a plain binary target
 //! has no rlib to link against.
 
+pub mod config_check;
 pub mod healthcheck;
 mod instance_lock;
 pub mod mirror_sync;
