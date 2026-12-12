@@ -60,8 +60,14 @@ pub struct IssueSummary {
     pub title: String,
     #[serde(default)]
     pub body: String,
+    /// Derived from [`Self::state`]'s `terminal` flag by tracker, which is
+    /// what every open/closed consumer reads.
     #[serde(default)]
     pub status: IssueStatus,
+    /// The issue's [`WorkflowState::id`]; may name a state the repo has
+    /// since deleted, which reads as open.
+    #[serde(default)]
+    pub state: String,
     #[serde(default)]
     pub author: String,
     #[serde(default)]
@@ -160,6 +166,11 @@ pub struct EditIssueRequest {
     pub labels_csv: String,
     pub assignees_csv: String,
     pub milestone: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransitionIssueRequest {
+    pub state: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

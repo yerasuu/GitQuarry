@@ -71,15 +71,16 @@ fn target_from(params: &HashMap<String, String>) -> Result<TrackerTarget, Box<Re
     }
 }
 
-fn issue_summary(issue: IssueMeta) -> IssueSummary {
+fn issue_summary(issue: IssueMeta, states: &[WorkflowState]) -> IssueSummary {
     IssueSummary {
-        number: issue.number,
-        title: issue.title,
-        body: issue.body,
-        status: match issue.status {
+        status: match issue.status(states) {
             IssueStatus::Open => gitquarry_wire::tracker::IssueStatus::Open,
             IssueStatus::Closed => gitquarry_wire::tracker::IssueStatus::Closed,
         },
+        state: issue.state_id().to_string(),
+        number: issue.number,
+        title: issue.title,
+        body: issue.body,
         author: issue.author,
         assignees: issue.assignees,
         labels: issue.labels,
@@ -167,8 +168,18 @@ async fn handler_issue_list(
         "closed" => Some(IssueStatus::Closed),
         _ => None,
     });
+    let states = match issue::workflow_states(&state, &target).await {
+        Ok(states) => states,
+        Err(e) => return error_response(e),
+    };
     match issue::list(&state, &target, status_filter).await {
-        Ok(issues) => Json(issues.into_iter().map(issue_summary).collect::<Vec<_>>()).into_response(),
+        Ok(issues) => Json(
+            issues
+                .into_iter()
+                .map(|issue| issue_summary(issue, &states))
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
         Err(e) => error_response(e),
     }
 }
@@ -182,8 +193,12 @@ async fn handler_issue_get(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let states = match issue::workflow_states(&state, &target).await {
+        Ok(states) => states,
+        Err(e) => return error_response(e),
+    };
     match issue::get(&state, &target, number).await {
-        Ok(Some(issue)) => Json(issue_summary(issue)).into_response(),
+        Ok(Some(issue)) => Json(issue_summary(issue, &states)).into_response(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "no such issue"),
         Err(e) => error_response(e),
     }
@@ -198,8 +213,12 @@ async fn handler_issue_create(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let states = match issue::workflow_states(&state, &target).await {
+        Ok(states) => states,
+        Err(e) => return error_response(e),
+    };
     match issue::create(&state, &target, &req.title, &req.body, &req.actor).await {
-        Ok(issue) => Json(issue_summary(issue)).into_response(),
+        Ok(issue) => Json(issue_summary(issue, &states)).into_response(),
         Err(e) => error_response(e),
     }
 }
@@ -252,6 +271,22 @@ async fn handler_issue_reopen(
         Err(resp) => return *resp,
     };
     match issue::reopen(&state, &target, number, API_LOCALE).await {
+        Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+async fn handler_issue_transition(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<TransitionIssueRequest>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::transition(&state, &target, number, &req.state, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -604,6 +639,7 @@ pub fn router(state: Arc<TrackerState>) -> Router {
         .route("/_internal/issues/{number}/edit", post(handler_issue_edit))
         .route("/_internal/issues/{number}/close", post(handler_issue_close))
         .route("/_internal/issues/{number}/reopen", post(handler_issue_reopen))
+        .route("/_internal/issues/{number}/transition", post(handler_issue_transition))
         .route(
             "/_internal/issues/{number}/comments",
             get(handler_issue_comments_list).post(handler_issue_comment_add),

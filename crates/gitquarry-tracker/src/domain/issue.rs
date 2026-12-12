@@ -10,8 +10,9 @@ use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueComment, IssueMeta, IssueStatus};
 use crate::storage::milestones;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use gitquarry_i18n::Locale;
+use gitquarry_wire::tracker::WorkflowState;
 use s3db::Cas;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -141,21 +142,20 @@ pub async fn create(
 ) -> Result<IssueMeta> {
     let title = validate_issue_title(title)?;
     validate_body(body)?;
+    let states = workflow_states(state, target).await?;
+    let initial = first_state(&states, false)?;
     let number = issues::next_issue_number(state.backend.as_ref(), &state.cipher, &target.uid).await?;
     let stamp = now_stamp();
-    let issue = IssueMeta {
+    let mut issue = IssueMeta {
         number,
         title,
         body: body.to_string(),
-        state: String::new(),
-        status: IssueStatus::Open,
         author: author.to_string(),
-        assignees: Vec::new(),
-        labels: Vec::new(),
-        milestone: None,
         created_at: stamp.clone(),
         updated_at: stamp,
+        ..IssueMeta::default()
     };
+    issue.set_state(initial);
     let cas = issues::put_issue(state.backend.as_ref(), &state.cipher, &target.uid, &issue, None).await?;
     if cas != Cas::Ok {
         bail!("issue number collision — the counter is supposed to guarantee this never happens");
@@ -175,6 +175,23 @@ pub async fn get(state: &TrackerState, target: &TrackerTarget, number: u64) -> R
     Ok(issue)
 }
 
+/// The repo's workflow as core holds it, in display order, never empty.
+/// Open/closed is derived from it on every read, so anything that reports a
+/// status needs this alongside the issues.
+pub async fn workflow_states(state: &TrackerState, target: &TrackerTarget) -> Result<Vec<WorkflowState>> {
+    state.core.workflow_states(target.uid.as_str()).await
+}
+
+/// The first terminal (or non-terminal) state in display order. Core only
+/// saves a workflow with at least one of each, so a miss is a broken
+/// config, not a request to refuse.
+fn first_state(states: &[WorkflowState], terminal: bool) -> Result<&WorkflowState> {
+    states
+        .iter()
+        .find(|s| s.terminal == terminal)
+        .with_context(|| format!("the repo's workflow has no state with terminal={terminal}"))
+}
+
 /// Every issue on `target`, newest-first, optionally narrowed to one status.
 pub async fn list(
     state: &TrackerState,
@@ -183,7 +200,8 @@ pub async fn list(
 ) -> Result<Vec<IssueMeta>> {
     let mut issues = issues::list_issues(&state.backend, &state.cipher, &target.uid).await?;
     if let Some(status) = status_filter {
-        issues.retain(|issue| issue.status == status);
+        let states = workflow_states(state, target).await?;
+        issues.retain(|issue| issue.status(&states) == status);
     }
     Ok(issues)
 }
@@ -277,7 +295,11 @@ pub async fn edit(
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
     let old_milestone = issue.milestone;
-    let status = issue.status;
+    let was_open = if old_milestone == edit.milestone {
+        None
+    } else {
+        Some(issue.is_open(&workflow_states(state, target).await?))
+    };
     issue.title = title;
     issue.body = edit.body.to_string();
     issue.labels = labels;
@@ -295,11 +317,10 @@ pub async fn edit(
     // Only once the reassignment itself actually landed — a `Cas::Conflict`
     // means this edit never happened, so the milestone counts must stay
     // exactly as they were.
-    if cas == Cas::Ok && old_milestone != edit.milestone {
-        let (open_delta, closed_delta) = match status {
-            IssueStatus::Open => (-1, 0),
-            IssueStatus::Closed => (0, -1),
-        };
+    if cas == Cas::Ok
+        && let Some(was_open) = was_open
+    {
+        let (open_delta, closed_delta) = if was_open { (-1, 0) } else { (0, -1) };
         if let Some(old) = old_milestone {
             crate::domain::milestone::bump_counts(state, target, old, open_delta, closed_delta).await;
         }
@@ -310,25 +331,47 @@ pub async fn edit(
     Ok(cas)
 }
 
-/// `Err` if `number` doesn't exist or isn't currently in `expected` status —
-/// no reopening an already-open issue, no closing an already-closed one.
-async fn transition(
+/// Moves `number` to `to_state`, any state to any other (no transition
+/// graph in this version). `Err` if `to_state` isn't in the repo's workflow,
+/// `number` doesn't exist, or it is already in that state. Milestone
+/// counters move, and `IssueClosed` is pushed, only when the move crosses
+/// between a non-terminal and a terminal state.
+pub async fn transition(
     state: &TrackerState,
     target: &TrackerTarget,
     number: u64,
-    expected: IssueStatus,
-    next: IssueStatus,
+    to_state: &str,
+    locale: Locale,
+) -> Result<Cas> {
+    let states = workflow_states(state, target).await?;
+    let Some(to) = states.iter().find(|s| s.id == to_state) else {
+        bail!(DomainError::Invalid(i18n::unknown_workflow_state(locale, to_state)));
+    };
+    move_to(state, target, number, &states, to, None, locale).await
+}
+
+/// `required`: the derived status the issue must be in first — `close` and
+/// `reopen` refuse an issue that already is what they would make it, even
+/// in another state of the same kind.
+async fn move_to(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    states: &[WorkflowState],
+    to: &WorkflowState,
+    required: Option<IssueStatus>,
     locale: Locale,
 ) -> Result<Cas> {
     let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
-    if issue.status != expected {
+    if required.is_some_and(|r| issue.status(states) != r) || issue.state_id() == to.id {
         bail!(DomainError::Invalid(i18n::issue_wrong_status(locale)));
     }
+    let was_open = issue.is_open(states);
     let milestone = issue.milestone;
-    issue.status = next;
+    issue.set_state(to);
     issue.updated_at = now_stamp();
     let cas = issues::put_issue(
         state.backend.as_ref(),
@@ -338,21 +381,14 @@ async fn transition(
         etag.as_deref(),
     )
     .await?;
-    if cas == Cas::Ok
-        && let Some(number) = milestone
-    {
-        let (open_delta, closed_delta) = match next {
-            IssueStatus::Closed => (-1, 1),
-            IssueStatus::Open => (1, -1),
-        };
-        crate::domain::milestone::bump_counts(state, target, number, open_delta, closed_delta).await;
+    if cas != Cas::Ok || was_open != to.terminal {
+        return Ok(cas);
     }
-    Ok(cas)
-}
-
-pub async fn close(state: &TrackerState, target: &TrackerTarget, number: u64, locale: Locale) -> Result<Cas> {
-    let cas = transition(state, target, number, IssueStatus::Open, IssueStatus::Closed, locale).await?;
-    if cas == Cas::Ok {
+    if let Some(milestone) = milestone {
+        let (open_delta, closed_delta) = if to.terminal { (-1, 1) } else { (1, -1) };
+        crate::domain::milestone::bump_counts(state, target, milestone, open_delta, closed_delta).await;
+    }
+    if to.terminal {
         state
             .core
             .push_event(&gitquarry_wire::tracker::TrackerEvent {
@@ -364,8 +400,18 @@ pub async fn close(state: &TrackerState, target: &TrackerTarget, number: u64, lo
     Ok(cas)
 }
 
+/// Moves an open issue to the repo's first terminal state.
+pub async fn close(state: &TrackerState, target: &TrackerTarget, number: u64, locale: Locale) -> Result<Cas> {
+    let states = workflow_states(state, target).await?;
+    let to = first_state(&states, true)?;
+    move_to(state, target, number, &states, to, Some(IssueStatus::Open), locale).await
+}
+
+/// Moves a closed issue to the repo's first non-terminal state.
 pub async fn reopen(state: &TrackerState, target: &TrackerTarget, number: u64, locale: Locale) -> Result<Cas> {
-    transition(state, target, number, IssueStatus::Closed, IssueStatus::Open, locale).await
+    let states = workflow_states(state, target).await?;
+    let to = first_state(&states, false)?;
+    move_to(state, target, number, &states, to, Some(IssueStatus::Closed), locale).await
 }
 
 /// The `POST /_internal/tracker/merge-request-merged` handler's own logic —

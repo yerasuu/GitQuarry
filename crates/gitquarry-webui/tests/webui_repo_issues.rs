@@ -343,10 +343,19 @@ async fn issue_edit_shows_a_tracker_refusal_verbatim() {
 
 #[tokio::test]
 async fn issue_edit_hides_a_tracker_failure_behind_the_generic_message() {
-    // The fixture's tracker reaches core at a port nothing listens on, so
-    // validating a label fails inside tracker.
+    // An issue object that no longer decrypts fails inside tracker, whose
+    // error text must stay out of the page.
     let f = tracker_fixture(&[]).await;
     let (app, session, number, _) = commented_issue(&f).await;
+    let key = gitquarry_tracker::storage::issues::issues_collection(&f.target.uid)
+        .key(&number.to_string())
+        .unwrap();
+    let backend = f.ctx.backend();
+    let (_, etag) = backend.get(&key).await.unwrap();
+    backend
+        .put_cas(&key, b"not a sealed object".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
     let number_field = number.to_string();
     let fields = [
         ("repo", "team/proj"),

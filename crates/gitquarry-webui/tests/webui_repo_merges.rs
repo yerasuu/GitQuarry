@@ -128,7 +128,7 @@ async fn merge_detail_404s_for_a_nonexistent_number() {
 async fn merge_detail_links_a_hash_mention_that_resolves_to_an_issue() {
     let dir = tempfile::tempdir().unwrap();
     let base = gitquarry_test_support::ctx(dir.path());
-    let (tracker_state, link) = gitquarry_test_support::spawn_tracker(&base).await;
+    let (tracker_state, link, core_port) = gitquarry_test_support::spawn_tracker(&base).await;
     let f = fixture_on(
         dir,
         AppContext {
@@ -137,6 +137,7 @@ async fn merge_detail_links_a_hash_mention_that_resolves_to_an_issue() {
         },
     )
     .await;
+    gitquarry_test_support::serve_core_tracker_api(Arc::clone(&f.ctx), core_port).await;
     let ttarget = gitquarry_tracker::state::TrackerTarget {
         uid: f.repo.uid.clone(),
     };

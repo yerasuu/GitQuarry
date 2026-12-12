@@ -16,6 +16,17 @@ use http_body_util::BodyExt;
 use std::sync::Arc;
 use tower::ServiceExt;
 
+fn set_workflow(fake: &common::FakeCore, states: &[(&str, bool)]) {
+    *fake.workflow_states.lock().unwrap() = states
+        .iter()
+        .map(|(id, terminal)| gitquarry_wire::tracker::WorkflowState {
+            id: (*id).to_string(),
+            name: id.to_uppercase(),
+            terminal: *terminal,
+        })
+        .collect();
+}
+
 async fn call(
     state: &Arc<TrackerState>,
     method: Method,
@@ -180,4 +191,54 @@ async fn a_malformed_merge_body_is_rejected_before_the_handler() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn a_transition_moves_the_issue_and_its_summary_carries_the_state_and_derived_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, &[("todo", false), ("done", true)]);
+    let target = test_target();
+    let created = issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    let uid = target.uid;
+
+    let (status, body) = call(
+        &state,
+        Method::POST,
+        &format!("/_internal/issues/{}/transition?uid={uid}", created.number),
+        Some(serde_json::json!({ "state": "done" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, "true");
+
+    let (status, body) = call(
+        &state,
+        Method::GET,
+        &format!("/_internal/issues/{}?uid={uid}", created.number),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let summary: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(summary["state"], "done");
+    assert_eq!(summary["status"], "Closed");
+}
+
+#[tokio::test]
+async fn a_transition_to_an_unknown_state_is_a_400() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let created = issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    let uid = target.uid;
+    let (status, body) = call(
+        &state,
+        Method::POST,
+        &format!("/_internal/issues/{}/transition?uid={uid}", created.number),
+        Some(serde_json::json!({ "state": "nope" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("nope"), "{body}");
 }

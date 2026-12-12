@@ -265,7 +265,7 @@ async fn every_configured_module_answering_is_ready() {
     let dir = tempfile::tempdir().unwrap();
     let federation_dir = tempfile::tempdir().unwrap();
     let base = ctx(dir.path());
-    let (_tracker, tracker) = gitquarry_test_support::spawn_tracker(&base).await;
+    let (_tracker, tracker, _core_port) = gitquarry_test_support::spawn_tracker(&base).await;
     let federation = serve(gitquarry_federation::web::router(
         gitquarry_test_support::federation_state(federation_dir.path(), "http://127.0.0.1:1"),
     ))

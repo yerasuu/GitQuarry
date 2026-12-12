@@ -4,9 +4,9 @@
 //! deploy (`docs/tracker-binary-split-concept.md`). Not a hand-rolled fake,
 //! so the tests exercise the real loopback contract.
 //!
-//! Tracker's own client back into core points at a port nothing listens on:
-//! every fixture leaves labels and assignees empty, so tracker never calls
-//! core's `/_internal/*` to validate them.
+//! Tracker's own client back into core reaches core's real `tracker_api`
+//! ([`serve_core_tracker_api`]), so the workflow states tracker derives
+//! open/closed from are the repo's own.
 
 use crate::Work;
 use gitquarry_core::app::{AppContext, ResolvedRepo, TrackerLink};
@@ -16,14 +16,25 @@ use gitquarry_tracker::core_client::CoreClient;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use std::sync::Arc;
 
+/// Where tracker expects core's `tracker_api`; nothing listens there until
+/// [`serve_core_tracker_api`] is called with the finished `AppContext`.
+pub struct CoreApiPort(u16);
+
 /// Tracker's own state (to seed data straight through
 /// `gitquarry_tracker::domain::*`) and the link `AppContext::tracker` points
-/// at, both over `base`'s backend and cipher.
-pub async fn spawn_tracker(base: &AppContext) -> (TrackerState, TrackerLink) {
+/// at, both over `base`'s backend and cipher. Every issue read or write
+/// calls back into core, so it fails until the returned port is served.
+pub async fn spawn_tracker(base: &AppContext) -> (TrackerState, TrackerLink, CoreApiPort) {
+    // `tracker_api::run_server` only takes an address, so a free port is
+    // found by binding and releasing it first.
+    let core_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("reserving a port for core's tracker API")
+        .port();
     let state = TrackerState {
         backend: Arc::clone(&base.backend),
         cipher: Arc::clone(&base.cipher),
-        core: CoreClient::new("http://127.0.0.1:1".to_string(), "unused".to_string())
+        core: CoreClient::new(format!("http://127.0.0.1:{core_port}/_internal"), "unused".to_string())
             .expect("building the tracker's core client"),
     };
     // `router()` rather than `run_server`, which only adds the
@@ -41,7 +52,29 @@ pub async fn spawn_tracker(base: &AppContext) -> (TrackerState, TrackerLink) {
         internal_token: "unused".to_string(),
         http: reqwest::Client::new(),
     };
-    (state, link)
+    (state, link, CoreApiPort(core_port))
+}
+
+/// Core's real `tracker_api` over `ctx`, on the port [`spawn_tracker`]
+/// pointed tracker at; returns once it accepts connections.
+pub async fn serve_core_tracker_api(ctx: Arc<AppContext>, port: CoreApiPort) {
+    let CoreApiPort(port) = port;
+    tokio::spawn(async move {
+        gitquarry_core::tracker_api::run_server(
+            &format!("127.0.0.1:{port}"),
+            ctx,
+            gitquarry_wire::ipc::AcceptedTokens::new("unused".to_string(), None),
+        )
+        .await
+        .expect("serving core's tracker API");
+    });
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("core's tracker API never started listening on {port}");
 }
 
 /// A public `team/proj` whose first commit holds `files`, on an instance
@@ -58,11 +91,12 @@ pub struct TrackerFixture {
 pub async fn tracker_fixture(files: &[(&str, &str)]) -> TrackerFixture {
     let dir = tempfile::tempdir().expect("creating the fixture dir");
     let base = crate::ctx(dir.path());
-    let (tracker, link) = spawn_tracker(&base).await;
+    let (tracker, link, core_port) = spawn_tracker(&base).await;
     let ctx = Arc::new(AppContext {
         tracker: Some(link),
         ..base
     });
+    serve_core_tracker_api(Arc::clone(&ctx), core_port).await;
     let repo = repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
         .await
         .expect("creating team/proj")

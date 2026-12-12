@@ -23,6 +23,13 @@ gitquarry_i18n::msg!(
 );
 
 gitquarry_i18n::msg!(
+    unknown_workflow_state(id: &str) {
+        Locale::Es => "no existe el estado \"{id}\" en el flujo de este repo",
+        Locale::En => "no state \"{id}\" in this repo's workflow",
+    }
+);
+
+gitquarry_i18n::msg!(
     unknown_label(name: &str) {
         Locale::Es => "no existe la etiqueta \"{name}\" en este repo",
         Locale::En => "no such label \"{name}\" on this repo",

@@ -1,6 +1,6 @@
 //! Shared test fixtures: a `TrackerState` backed by a real `LocalBackend`
 //! plus a tiny in-memory stand-in for `gitquarry-core`'s own
-//! `/_internal/{repos/labels,users/exists,tracker/merge-request}`, limited
+//! `/_internal/{repos/labels,repos/workflow-states,users/exists,tracker/merge-request}`, limited
 //! to what tracker's domain layer actually calls.
 
 use axum::Router;
@@ -17,6 +17,17 @@ pub struct FakeCore {
     pub labels: Arc<Mutex<HashSet<String>>>,
     pub users: Arc<Mutex<HashSet<String>>>,
     pub merge_requests: Arc<Mutex<HashSet<u64>>>,
+    /// Empty answers the default pair, same as core for a repo that never
+    /// edited its workflow.
+    pub workflow_states: Arc<Mutex<Vec<gitquarry_wire::tracker::WorkflowState>>>,
+}
+
+async fn handler_workflow_states(State(fake): State<FakeCore>) -> axum::Json<serde_json::Value> {
+    let mut states = fake.workflow_states.lock().unwrap().clone();
+    if states.is_empty() {
+        states = gitquarry_wire::tracker::default_workflow_states();
+    }
+    axum::Json(serde_json::json!({ "states": states }))
 }
 
 async fn handler_labels(
@@ -61,6 +72,7 @@ pub async fn fake_core() -> (CoreClient, FakeCore) {
     let fake = FakeCore::default();
     let app = Router::new()
         .route("/repos/labels", get(handler_labels))
+        .route("/repos/workflow-states", get(handler_workflow_states))
         .route("/users/exists", get(handler_user_exists))
         .route("/tracker/merge-request", get(handler_merge_request))
         .route("/tracker/event", axum::routing::post(handler_event))
