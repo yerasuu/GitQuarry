@@ -71,7 +71,7 @@ async fn board_with_an_issue(f: &TrackerFixture) -> u64 {
 }
 
 async fn bind(f: &TrackerFixture, column: usize, state: &str) {
-    board::set_column_settings(&f.tracker, &f.target, column, Some(state), Locale::En)
+    board::set_column_settings(&f.tracker, &f.target, column, Some(state), None, Locale::En)
         .await
         .unwrap();
 }
@@ -265,4 +265,89 @@ async fn a_column_bound_to_a_deleted_state_says_so_and_still_renders() {
     assert!(html.contains("no longer exists; this column doesn"), "{html}");
     assert!(html.contains("doing"), "{html}");
     assert!(!html.contains(r#"value="doing""#), "{html}");
+}
+
+async fn set_wip(f: &TrackerFixture, column: usize, limit: Option<u32>) {
+    board::set_column_settings(&f.tracker, &f.target, column, None, limit, Locale::En)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn each_column_shows_its_card_count_and_wip_limit() {
+    let f = tracker_fixture(&[]).await;
+    board_with_an_issue(&f).await;
+    board::add_card(&f.tracker, &f.target, 0, CardRef::Note("x".to_string()), Locale::En)
+        .await
+        .unwrap();
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+    let html = page(&app, &dev).await;
+    assert!(html.contains(r#"Backlog <span class="badge">2</span>"#), "{html}");
+    assert!(html.contains(r#"Doing <span class="badge">0</span>"#), "{html}");
+
+    set_wip(&f, 0, Some(3)).await;
+    set_wip(&f, 1, Some(1)).await;
+    let html = page(&app, &dev).await;
+    assert!(html.contains(r#"Backlog <span class="badge">2 / 3</span>"#), "{html}");
+    assert!(html.contains(r#"Doing <span class="badge">0 / 1</span>"#), "{html}");
+    assert!(
+        html.contains(r#"name="wip_limit" min="1" max="999" value="3""#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn a_column_over_its_wip_limit_is_flagged_and_still_takes_cards() {
+    let f = tracker_fixture(&[]).await;
+    board_with_an_issue(&f).await;
+    set_wip(&f, 1, Some(1)).await;
+    board::add_card(&f.tracker, &f.target, 1, CardRef::Note("x".to_string()), Locale::En)
+        .await
+        .unwrap();
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+
+    let resp = dev
+        .post(
+            &app,
+            "/_board/move_to_column",
+            &[("repo", "team/proj"), ("card_id", "0"), ("to_column", "1")],
+        )
+        .await;
+    assert!(resp.status.is_redirection(), "{}: {}", resp.status, resp.body);
+    let html = page(&app, &dev).await;
+    assert!(
+        html.contains(r#"Doing <span class="badge danger" title="this column is over its WIP limit">2 / 1</span>"#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn the_settings_form_sets_and_clears_the_wip_limit_and_refuses_bad_ones() {
+    let f = tracker_fixture(&[]).await;
+    board_with_an_issue(&f).await;
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+    let post = |limit: &'static str| {
+        let (app, dev) = (&app, &dev);
+        async move {
+            dev.post(
+                app,
+                "/_board/column_settings",
+                &[("repo", "team/proj"), ("column", "1"), ("wip_limit", limit)],
+            )
+            .await
+        }
+    };
+    let limit = || async {
+        let (b, _etag) = board::get(&f.tracker, &f.target).await.unwrap();
+        b.columns[1].wip_limit
+    };
+
+    assert!(post("4").await.status.is_redirection());
+    assert_eq!(limit().await, Some(4));
+    for bad in ["0", "1000", "four", "-1"] {
+        assert_eq!(post(bad).await.status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(limit().await, Some(4), "{bad}");
+    }
+    assert!(post("").await.status.is_redirection());
+    assert_eq!(limit().await, None);
 }

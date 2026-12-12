@@ -30,6 +30,15 @@ msg!(move_to_column_option(target: usize) {
 msg!(column_settings_summary() { Locale::Es => "ajustes de la columna", Locale::En => "column settings" });
 msg!(bound_state_label() { Locale::Es => "estado del issue", Locale::En => "issue state" });
 msg!(bound_state_none() { Locale::Es => "(ninguno)", Locale::En => "(none)" });
+msg!(wip_limit_label() { Locale::Es => "limite WIP (vacio: sin limite)", Locale::En => "WIP limit (empty: none)" });
+msg!(wip_limit_invalid() {
+    Locale::Es => "el limite WIP tiene que ser un numero entero",
+    Locale::En => "the WIP limit must be a whole number",
+});
+msg!(wip_over_limit_title() {
+    Locale::Es => "esta columna supera su limite WIP",
+    Locale::En => "this column is over its WIP limit",
+});
 msg!(save_column_settings_button() { Locale::Es => "guardar", Locale::En => "save" });
 msg!(bound_state_hint(state: &str) {
     Locale::Es => "mueve los issues a: {state}",

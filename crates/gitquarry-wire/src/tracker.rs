@@ -118,6 +118,8 @@ pub struct BoardColumnDto {
     /// unbound.
     #[serde(default)]
     pub bound_state: Option<String>,
+    #[serde(default)]
+    pub wip_limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -211,6 +213,8 @@ pub struct RenameBoardColumnRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoardColumnSettingsRequest {
     pub bound_state: Option<String>,
+    #[serde(default)]
+    pub wip_limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

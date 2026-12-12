@@ -72,6 +72,13 @@ gitquarry_i18n::msg!(
 );
 
 gitquarry_i18n::msg!(
+    board_wip_limit_out_of_range(max: u32) {
+        Locale::Es => "el limite WIP va de 1 a {max}, o vacio para no tener",
+        Locale::En => "the WIP limit is 1 to {max}, or empty for none",
+    }
+);
+
+gitquarry_i18n::msg!(
     board_card_not_found() {
         Locale::Es => "esa tarjeta ya no existe",
         Locale::En => "that card no longer exists",

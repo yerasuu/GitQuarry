@@ -42,6 +42,10 @@ const MAX_COLUMNS: usize = 16;
 /// 400 KiB; boards past this belong in issues and milestones.
 const MAX_CARDS: usize = 200;
 
+/// A WIP limit is advisory, so this only rules out values that can't be
+/// one: a column can never hold more than [`MAX_CARDS`] anyway.
+const MAX_WIP_LIMIT: u32 = 999;
+
 pub async fn get(state: &TrackerState, target: &TrackerTarget) -> Result<(Board, Option<String>)> {
     board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await
 }
@@ -91,14 +95,23 @@ pub async fn rename_column(
 
 /// Replaces `column_index`'s settings. `bound_state` must be a state of the
 /// repo's workflow now; cards already in the column are left as they are,
-/// the board view marks any whose issue is in another state.
+/// the board view marks any whose issue is in another state. `wip_limit`
+/// is `1..=999`; a column already over it is accepted, the limit only
+/// changes how the column is shown.
 pub async fn set_column_settings(
     state: &TrackerState,
     target: &TrackerTarget,
     column_index: usize,
     bound_state: Option<&str>,
+    wip_limit: Option<u32>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
+    if wip_limit.is_some_and(|limit| !(1..=MAX_WIP_LIMIT).contains(&limit)) {
+        bail!(DomainError::Invalid(i18n::board_wip_limit_out_of_range(
+            locale,
+            MAX_WIP_LIMIT
+        )));
+    }
     if let Some(id) = bound_state {
         let states = issue::workflow_states(state, target).await?;
         if !states.iter().any(|s| s.id == id) {
@@ -110,6 +123,7 @@ pub async fn set_column_settings(
         bail!(DomainError::NotFound(i18n::board_column_not_found(locale)));
     };
     column.bound_state = bound_state.map(str::to_string);
+    column.wip_limit = wip_limit;
     board::put_board(
         state.backend.as_ref(),
         &state.cipher,

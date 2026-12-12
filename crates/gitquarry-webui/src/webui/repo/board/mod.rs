@@ -248,7 +248,17 @@ pub async fn render_board(
         }
         columns_markup.push(html! {
             div class="board-column" data-column-index=(column_index) {
-                h4 { (column.name) }
+                h4 {
+                    (column.name) " "
+                    @let count = column.cards.len();
+                    @match column.wip_limit {
+                        Some(limit) if count > limit as usize => {
+                            span class="badge danger" title=(t::wip_over_limit_title(locale)) { (count) " / " (limit) }
+                        }
+                        Some(limit) => span class="badge" { (count) " / " (limit) },
+                        None => span class="badge" { (count) },
+                    }
+                }
                 @if let Some(id) = &column.bound_state {
                     p class="muted" {
                         @match bound {
@@ -285,6 +295,10 @@ pub async fn render_board(
                                         }
                                     }
                                 }
+                            }
+                            div class="field" {
+                                label { (t::wip_limit_label(locale)) }
+                                input type="number" name="wip_limit" min="1" max="999" value=[column.wip_limit];
                             }
                             p { button type="submit" { (t::save_column_settings_button(locale)) } }
                         }

@@ -321,6 +321,7 @@ pub(crate) async fn set_board_column_settings(
     uid: &Uid,
     column_index: usize,
     bound_state: Option<&str>,
+    wip_limit: Option<u32>,
 ) -> Result<bool> {
     post(
         tracker,
@@ -331,6 +332,7 @@ pub(crate) async fn set_board_column_settings(
         )?,
         &BoardColumnSettingsRequest {
             bound_state: bound_state.map(str::to_string),
+            wip_limit,
         },
     )
     .await

@@ -140,6 +140,7 @@ fn board_dto(board: Board) -> BoardStateDto {
             .map(|c: BoardColumn| BoardColumnDto {
                 name: c.name,
                 bound_state: c.bound_state,
+                wip_limit: c.wip_limit,
                 cards: c
                     .cards
                     .into_iter()
@@ -443,7 +444,16 @@ async fn handler_board_column_settings(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match board::set_column_settings(&state, &target, column_index, req.bound_state.as_deref(), API_LOCALE).await {
+    match board::set_column_settings(
+        &state,
+        &target,
+        column_index,
+        req.bound_state.as_deref(),
+        req.wip_limit,
+        API_LOCALE,
+    )
+    .await
+    {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }

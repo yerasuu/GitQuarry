@@ -132,6 +132,9 @@ pub(crate) struct ColumnSettingsForm {
     /// repo's workflow doesn't have.
     #[serde(default)]
     bound_state: String,
+    /// Empty for no limit; tracker checks the range.
+    #[serde(default)]
+    wip_limit: String,
     #[serde(default)]
     csrf: String,
 }
@@ -154,7 +157,16 @@ pub(crate) async fn handler_column_settings_post(
     };
 
     let bound_state = Some(form.bound_state.trim()).filter(|s| !s.is_empty());
-    let ok = tracker_client::set_board_column_settings(tracker, &resolved.uid, form.column, bound_state)
+    let wip_limit = match form.wip_limit.trim() {
+        "" => None,
+        raw => Some(raw.parse::<u32>().map_err(|_| {
+            AppError::bad_request(anyhow::anyhow!(
+                "{}",
+                gitquarry_i18n::web::repo::board::wip_limit_invalid(locale)
+            ))
+        })?),
+    };
+    let ok = tracker_client::set_board_column_settings(tracker, &resolved.uid, form.column, bound_state, wip_limit)
         .await
         .map_err(tracker_client::app_error)?;
     check_ok(ok, locale)?;
