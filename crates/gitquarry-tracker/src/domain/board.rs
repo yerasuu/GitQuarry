@@ -148,7 +148,9 @@ pub async fn remove_column(
 
 /// `Issue`/`MergeRequest` cards must point at a real, existing issue/MR in
 /// this same repo (checked here, not left to the caller) — a dangling
-/// number would otherwise render as a permanently broken link.
+/// number would otherwise render as a permanently broken link. An `Issue`
+/// card added to a bound column moves its issue first, as
+/// [`move_card_to_column`] does.
 pub async fn add_card(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -181,6 +183,10 @@ pub async fn add_card(
     let Some(column) = board.columns.get_mut(column_index) else {
         bail!(DomainError::NotFound(i18n::board_column_not_found(locale)));
     };
+    let cas = follow_bound_state(state, target, column, &card, locale).await?;
+    if cas != Cas::Ok {
+        return Ok(cas);
+    }
     let id = board.next_card_id;
     column.cards.push(BoardCard { id, card });
     board.next_card_id += 1;
@@ -203,8 +209,43 @@ fn locate_card(board: &Board, card_id: u64) -> Option<(usize, usize)> {
     None
 }
 
+/// Transitions the issue behind an `Issue` card to `column`'s bound state,
+/// the step that keeps a bound column a view over issue state rather than a
+/// second copy of it. Nothing to do (`Cas::Ok`) for any other card, an
+/// unbound column, a bound state the workflow no longer has, or an issue
+/// already in that state (which `issue::transition` would refuse).
+///
+/// Runs before the board write, so a refused transition leaves the card
+/// where it was. The reverse can't be made atomic across two objects: if
+/// the board write then loses its CAS, the issue has moved and the card
+/// hasn't, which the board view shows as a state mismatch on the card.
+async fn follow_bound_state(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    column: &BoardColumn,
+    card: &CardRef,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Cas> {
+    let (CardRef::Issue(number), Some(bound)) = (card, column.bound_state.as_deref()) else {
+        return Ok(Cas::Ok);
+    };
+    let states = issue::workflow_states(state, target).await?;
+    if !states.iter().any(|s| s.id == bound) {
+        return Ok(Cas::Ok);
+    }
+    let Some(current) = issue::get(state, target, *number).await? else {
+        bail!(DomainError::NotFound(i18n::issue_not_found(locale, *number)));
+    };
+    if current.state_id() == bound {
+        return Ok(Cas::Ok);
+    }
+    issue::transition(state, target, *number, bound, locale).await
+}
+
 /// Moves `card_id` to the end of `to_column_index`'s list — always appends,
-/// never a specific position.
+/// never a specific position. An `Issue` card moved into a bound column
+/// transitions its issue first; if that fails the card stays put and the
+/// error is returned.
 pub async fn move_card_to_column(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -216,8 +257,19 @@ pub async fn move_card_to_column(
     let Some((from_column, from_pos)) = locate_card(&board, card_id) else {
         bail!(DomainError::NotFound(i18n::board_card_not_found(locale)));
     };
-    if board.columns.get(to_column_index).is_none() {
+    let Some(to_column) = board.columns.get(to_column_index) else {
         bail!(DomainError::NotFound(i18n::board_column_not_found(locale)));
+    };
+    let cas = follow_bound_state(
+        state,
+        target,
+        to_column,
+        &board.columns[from_column].cards[from_pos].card,
+        locale,
+    )
+    .await?;
+    if cas != Cas::Ok {
+        return Ok(cas);
     }
     let card = board.columns[from_column].cards.remove(from_pos);
     board.columns[to_column_index].cards.push(card);

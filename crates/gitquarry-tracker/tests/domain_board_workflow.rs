@@ -1,4 +1,5 @@
-//! Board columns bound to a workflow state: the setting itself, and how a
+//! Board columns bound to a workflow state: the setting, how moving or
+//! adding an issue card into a bound column moves the issue, and how a
 //! board stored before the field existed still reads.
 
 mod common;
@@ -7,9 +8,11 @@ use common::{test_state, test_target};
 use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::board::*;
+use gitquarry_tracker::domain::{issue, milestone};
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::REPOS_PREFIX;
-use gitquarry_tracker::storage::board::CardRef;
+use gitquarry_tracker::storage::board::{BoardCard, CardRef};
+use gitquarry_tracker::storage::issues::IssueStatus;
 use s3db::{Cas, Collection};
 
 const WORKFLOW: &[(&str, bool)] = &[("todo", false), ("doing", false), ("done", true)];
@@ -131,4 +134,192 @@ async fn an_unbound_column_is_stored_without_the_bound_state_key() {
     let raw = raw.unwrap();
     assert!(raw["columns"][0].get("bound_state").is_none(), "{raw}");
     assert_eq!(raw["columns"][1]["bound_state"], "doing", "{raw}");
+}
+
+async fn state_of(state: &TrackerState, target: &TrackerTarget, number: u64) -> String {
+    issue::get(state, target, number)
+        .await
+        .unwrap()
+        .unwrap()
+        .state_id()
+        .to_string()
+}
+
+async fn column_of(state: &TrackerState, target: &TrackerTarget, card_id: u64) -> usize {
+    let (board, _etag) = get(state, target).await.unwrap();
+    board
+        .columns
+        .iter()
+        .position(|c| c.cards.iter().any(|card| card.id == card_id))
+        .unwrap()
+}
+
+/// Columns `todo` (unbound), `doing` and `done`, the last two bound to the
+/// states of the same name, and one issue card in `todo`.
+async fn bound_board(state: &TrackerState, target: &TrackerTarget) -> u64 {
+    for name in ["todo", "doing", "done"] {
+        add_column(state, target, name).await.unwrap();
+    }
+    set_column_settings(state, target, 1, Some("doing"), Locale::En)
+        .await
+        .unwrap();
+    set_column_settings(state, target, 2, Some("done"), Locale::En)
+        .await
+        .unwrap();
+    let number = issue::create(state, target, "Bug", "b", "alice").await.unwrap().number;
+    add_card(state, target, 0, CardRef::Issue(number), Locale::En)
+        .await
+        .unwrap();
+    number
+}
+
+#[tokio::test]
+async fn moving_an_issue_card_into_a_bound_column_transitions_the_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let number = bound_board(&state, &target).await;
+    let m = milestone::create(&state, &target, "v1", "", "").await.unwrap().number;
+    let edit = issue::IssueEdit {
+        title: "Bug",
+        body: "b",
+        labels_csv: "",
+        assignees_csv: "",
+        milestone: Some(m),
+    };
+    issue::edit(&state, &target, number, edit, Locale::En).await.unwrap();
+    assert_eq!(state_of(&state, &target, number).await, "todo");
+
+    assert_eq!(
+        move_card_to_column(&state, &target, 0, 1, Locale::En).await.unwrap(),
+        Cas::Ok
+    );
+    assert_eq!(column_of(&state, &target, 0).await, 1);
+    assert_eq!(state_of(&state, &target, number).await, "doing");
+
+    move_card_to_column(&state, &target, 0, 2, Locale::En).await.unwrap();
+    let closed = issue::get(&state, &target, number).await.unwrap().unwrap();
+    assert_eq!(closed.state_id(), "done");
+    assert_eq!(closed.status, IssueStatus::Closed);
+    let m = milestone::get(&state, &target, m).await.unwrap().unwrap();
+    assert_eq!((m.open_issues, m.closed_issues), (0, 1));
+}
+
+#[tokio::test]
+async fn moving_into_an_unbound_column_leaves_the_issue_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let number = bound_board(&state, &target).await;
+    move_card_to_column(&state, &target, 0, 1, Locale::En).await.unwrap();
+
+    move_card_to_column(&state, &target, 0, 0, Locale::En).await.unwrap();
+    assert_eq!(column_of(&state, &target, 0).await, 0);
+    assert_eq!(state_of(&state, &target, number).await, "doing");
+}
+
+#[tokio::test]
+async fn an_issue_already_in_the_bound_state_just_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let number = bound_board(&state, &target).await;
+    issue::transition(&state, &target, number, "doing", Locale::En)
+        .await
+        .unwrap();
+
+    move_card_to_column(&state, &target, 0, 1, Locale::En).await.unwrap();
+    assert_eq!(column_of(&state, &target, 0).await, 1);
+    assert_eq!(state_of(&state, &target, number).await, "doing");
+}
+
+#[tokio::test]
+async fn a_note_card_moves_into_a_bound_column_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let number = bound_board(&state, &target).await;
+    add_card(&state, &target, 0, CardRef::Note("ship it".to_string()), Locale::En)
+        .await
+        .unwrap();
+
+    move_card_to_column(&state, &target, 1, 2, Locale::En).await.unwrap();
+    assert_eq!(column_of(&state, &target, 1).await, 2);
+    assert_eq!(state_of(&state, &target, number).await, "todo");
+}
+
+#[tokio::test]
+async fn adding_an_issue_card_to_a_bound_column_transitions_the_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    bound_board(&state, &target).await;
+    let other = issue::create(&state, &target, "Other", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+
+    add_card(&state, &target, 1, CardRef::Issue(other), Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(state_of(&state, &target, other).await, "doing");
+}
+
+/// A card whose issue is gone can't be transitioned, so it can't enter a
+/// bound column; it still moves between unbound ones.
+#[tokio::test]
+async fn a_refused_transition_leaves_the_card_where_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    add_column(&state, &target, "todo").await.unwrap();
+    add_column(&state, &target, "doing").await.unwrap();
+    set_column_settings(&state, &target, 1, Some("doing"), Locale::En)
+        .await
+        .unwrap();
+    let (mut board, etag) = get(&state, &target).await.unwrap();
+    board.columns[0].cards.push(BoardCard {
+        id: 0,
+        card: CardRef::Issue(999),
+    });
+    board.next_card_id = 1;
+    gitquarry_tracker::storage::board::put_board(
+        state.backend.as_ref(),
+        &state.cipher,
+        &target.uid,
+        &board,
+        etag.as_deref(),
+    )
+    .await
+    .unwrap();
+
+    let err = move_card_to_column(&state, &target, 0, 1, Locale::En)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err.downcast_ref::<DomainError>(), Some(DomainError::NotFound(_))),
+        "{err:#}"
+    );
+    assert_eq!(column_of(&state, &target, 0).await, 0);
+}
+
+#[tokio::test]
+async fn a_column_bound_to_a_deleted_state_acts_unbound() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let number = bound_board(&state, &target).await;
+    set_workflow(&fake, &[("todo", false), ("done", true)]);
+
+    move_card_to_column(&state, &target, 0, 1, Locale::En).await.unwrap();
+    assert_eq!(column_of(&state, &target, 0).await, 1);
+    assert_eq!(state_of(&state, &target, number).await, "todo");
+    assert_eq!(bound_state_of(&state, &target, 1).await.as_deref(), Some("doing"));
 }
