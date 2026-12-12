@@ -33,6 +33,7 @@ use crate::validate::{
 };
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::AppContext;
+use gitquarry_core::storage::history::forget_deleted_history;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Cas, REPOS_PREFIX};
 use s3db::Collection;
@@ -232,12 +233,8 @@ pub fn validate_publish_mirror(mirror: &PublishMirror) -> Result<()> {
     Ok(())
 }
 
-fn publish_mirrors_prefix(uid: &Uid) -> String {
-    format!("{REPOS_PREFIX}/{uid}/publish-mirrors")
-}
-
 fn publish_mirrors_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(publish_mirrors_prefix(uid))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/publish-mirrors"))
 }
 
 /// Creates a new publish mirror, minting its id: whatever `mirror.id` held
@@ -348,7 +345,7 @@ pub async fn delete(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<()> 
     let backend = ctx.backend();
     let collection = publish_mirrors_collection(uid);
     collection.delete(backend.as_ref(), &ctx.cipher, mirror_id).await?;
-    crate::access::forget_deleted_history(backend.as_ref(), &collection, &publish_mirrors_prefix(uid))
+    forget_deleted_history(backend.as_ref(), &collection)
         .await
         .context("forgetting the deleted publish mirror's archived copies")?;
     log::delete(ctx, uid, mirror_id).await?;

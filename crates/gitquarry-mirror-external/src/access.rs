@@ -17,8 +17,9 @@ use crate::validate::{
 };
 use anyhow::{Result, bail};
 use gitquarry_core::crypto::Cipher;
+use gitquarry_core::storage::history::forget_deleted_history;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX, list_all_keys};
+use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -507,12 +508,8 @@ pub fn generate_mirror_id() -> String {
     format!("{:016x}", rand::random::<u64>())
 }
 
-fn mirrors_prefix(uid: &Uid) -> String {
-    format!("{REPOS_PREFIX}/{uid}/mirrors")
-}
-
 fn mirrors_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(mirrors_prefix(uid))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors"))
 }
 
 /// Forgets every copy of a deleted external mirror that s3db archived:
@@ -524,64 +521,7 @@ fn mirrors_collection(uid: &Uid) -> Collection {
 ///
 /// See [`forget_deleted_history`].
 pub(crate) async fn forget_deleted_mirror_history(backend: &dyn Backend, uid: &Uid) -> Result<()> {
-    forget_deleted_history(backend, &mirrors_collection(uid), &mirrors_prefix(uid)).await
-}
-
-/// Forgets the archived versions (`<prefix>/.history/<name>/`) of every
-/// `name` that is no longer a live entry of `collection`, whose prefix is
-/// `prefix`. A mirror's record holds its forge token, so its archived copy
-/// is a credential at rest. Mirror records are only ever written with plain
-/// `put`, which archives nothing, so only a deletion leaves such a copy.
-///
-/// Sweeps every deleted name rather than only the one just deleted, so a
-/// purge that failed before, or a mirror deleted before this purge existed,
-/// is cleaned by the next deletion in the repo: the web UI answers a second
-/// delete of a mirror already gone with a 404, so that mirror's own
-/// deletion can't be retried.
-///
-/// # Errors
-///
-/// A bucket error, or archived copies still listed after the purge:
-/// `forget_history_version` doesn't report a delete the bucket refused, so
-/// the listing is checked again rather than trusted.
-pub(crate) async fn forget_deleted_history(backend: &dyn Backend, collection: &Collection, prefix: &str) -> Result<()> {
-    let live: BTreeSet<String> = collection
-        .list_names(backend)
-        .await?
-        .into_iter()
-        .filter(|name| !name.contains('/'))
-        .collect();
-    let deleted = deleted_with_history(backend, prefix, &live).await?;
-    for name in &deleted {
-        for version in collection.list_versions(backend, name).await? {
-            collection.forget_history_version(backend, name, &version).await?;
-        }
-    }
-    let left = deleted_with_history(backend, prefix, &live).await?;
-    if !left.is_empty() {
-        bail!(
-            "archived copies of {} deleted mirror(s), forge token included, are still under {prefix}/.history/; \
-             deleting any mirror of this repo retries the purge",
-            left.len()
-        );
-    }
-    Ok(())
-}
-
-/// The names under `<prefix>/.history/` that aren't in `live`.
-async fn deleted_with_history(
-    backend: &dyn Backend,
-    prefix: &str,
-    live: &BTreeSet<String>,
-) -> Result<BTreeSet<String>> {
-    let history = format!("{prefix}/.history/");
-    Ok(list_all_keys(backend, &history)
-        .await?
-        .iter()
-        .filter_map(|key| key.strip_prefix(&history)?.split_once('/').map(|(name, _)| name))
-        .filter(|name| !live.contains(*name))
-        .map(str::to_string)
-        .collect())
+    forget_deleted_history(backend, &mirrors_collection(uid)).await
 }
 
 /// Creates (`expected_etag: None`) or updates (`expected_etag: Some(...)`,

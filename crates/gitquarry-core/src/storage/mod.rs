@@ -1,6 +1,7 @@
 pub mod audit;
 pub mod commit_sig;
 pub mod entities;
+pub mod history;
 pub mod lfs_locks;
 pub mod merge_requests;
 pub mod remote;
