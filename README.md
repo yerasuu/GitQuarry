@@ -26,9 +26,11 @@ unencrypted.
   outlives its deletion.
 - **Web UI** — summary, refs, tree, blob with syntax highlighting, log, commit
   diff, compare, blame, stats, activity feed, releases with assets, per-repo
-  settings. Markdown with fenced highlighting and GitHub-style alerts; Atom
-  feeds and patch/rawdiff/snapshot exports; light/dark themes; English and
-  Spanish. Server-rendered, with JavaScript as progressive enhancement only.
+  settings. Markdown with fenced highlighting and GitHub-style alerts, where
+  `#N` links issue N and `!N` merge request N of the same repo (only
+  `closes #N` closes anything on merge); Atom feeds and patch/rawdiff/snapshot
+  exports; light/dark themes; English and Spanish. Server-rendered, with
+  JavaScript as progressive enhancement only.
 - **Merge requests** — reviews, inline comments, required reviewers, merge /
   squash / rebase / fast-forward, and conflict reports that hand you the
   commands to resolve locally. With the tracker on, a merged MR closes the
