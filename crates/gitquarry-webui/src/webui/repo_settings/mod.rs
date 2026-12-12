@@ -33,6 +33,7 @@
 //! (assembles one section's sub-nav + markup, called by both that POST
 //! handler and `repo::handler_repo`'s own GET dispatch).
 
+mod close_issues;
 mod danger_zone;
 mod default_branch;
 mod general;
@@ -297,6 +298,9 @@ pub(crate) async fn handler_repo_conf_post(
         "set_topics" => topics::save_topics(&ctx, &resolved, &name, &form, &actor).await?,
         "set_required_reviewers" => {
             required_reviewers::save_required_reviewers(&ctx, &resolved, &name, &form, &actor, locale).await?
+        }
+        "set_close_issues_on" => {
+            close_issues::save_close_issues_on(&ctx, &resolved, &name, &form, &actor, locale).await?
         }
         "set_labels" => labels::save_labels(&ctx, &resolved, &name, &form, &actor).await?,
         "set_workflow_states" => workflow::save_workflow(&ctx, &resolved, &name, &form, &actor, locale).await?,
@@ -580,6 +584,9 @@ pub(crate) struct RepoConfForm {
     /// Comma-separated usernames — only read by `set_required_reviewers`.
     #[serde(default)]
     required_reviewers: String,
+    /// `default_branch` or `any_branch` — only read by `set_close_issues_on`.
+    #[serde(default)]
+    close_issues_on: String,
     /// `"name:#color, name:#color, ..."` — only read by `set_labels`.
     #[serde(default)]
     labels: String,
@@ -864,7 +871,7 @@ fn section_for_action(action: &str) -> &'static str {
         "set_protected_tags" => "settings_protected_tags",
         "set_require_signed_commits" => "settings_signed_commits",
         "set_topics" => "settings_topics",
-        "set_required_reviewers" => "settings_reviewers",
+        "set_required_reviewers" | "set_close_issues_on" => "settings_reviewers",
         "set_labels" => "settings_labels",
         "set_workflow_states" => "settings_workflow",
         "set_issue_priorities" | "set_issue_kinds" => "settings_issue_fields",
@@ -1068,13 +1075,16 @@ pub(crate) fn render_settings_section(
             locale,
         ),
         "settings_topics" => topics::render_topics_form(repo_name, config, csrf, retry_for("set_topics"), locale),
-        "settings_reviewers" => required_reviewers::render_required_reviewers_form(
-            repo_name,
-            config,
-            csrf,
-            retry_for("set_required_reviewers"),
-            locale,
-        ),
+        "settings_reviewers" => html! {
+            (required_reviewers::render_required_reviewers_form(
+                repo_name,
+                config,
+                csrf,
+                retry_for("set_required_reviewers"),
+                locale,
+            ))
+            (close_issues::render_close_issues_form(repo_name, config, csrf, retry_for("set_close_issues_on"), locale))
+        },
         "settings_labels" => labels::render_labels_form(repo_name, config, csrf, retry_for("set_labels"), locale),
         "settings_workflow" => {
             workflow::render_workflow_form(repo_name, config, csrf, retry_for("set_workflow_states"), locale)

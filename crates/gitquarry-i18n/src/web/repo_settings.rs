@@ -93,6 +93,22 @@ msg!(required_reviewers_prose() {
 });
 msg!(required_reviewers_placeholder() { Locale::Es => "alice, bob", Locale::En => "alice, bob" });
 
+msg!(close_issues_heading() { Locale::Es => "cierre de issues al mergear", Locale::En => "closing issues on merge" });
+msg!(close_issues_prose() {
+    Locale::Es => "Un MR mergeado cierra los issues que su título o descripción nombran con closes #N (o fixes, resolves). Por defecto solo los cierra un merge a la rama por defecto, como en GitHub; un merge a otra rama los deja abiertos.",
+    Locale::En => "A merged MR closes the issues its title or description names with closes #N (or fixes, resolves). By default only a merge into the default branch closes them, as on GitHub; a merge into another branch leaves them open.",
+});
+msg!(close_issues_default_branch() {
+    Locale::Es => "solo merges a la rama por defecto",
+    Locale::En => "only merges into the default branch",
+});
+msg!(close_issues_any_branch() { Locale::Es => "merges a cualquier rama", Locale::En => "merges into any branch" });
+msg!(close_issues_saved() { Locale::Es => "cierre de issues actualizado.", Locale::En => "issue closing updated." });
+msg!(close_issues_unknown(value: &str) {
+    Locale::Es => "regla de cierre de issues desconocida: {value}",
+    Locale::En => "unknown issue-closing rule: {value}",
+});
+
 msg!(labels_heading() { Locale::Es => "etiquetas", Locale::En => "labels" });
 msg!(labels_prose() {
     Locale::Es => "Vocabulario de etiquetas asignables a issues y merge requests de este repo, formato nombre:#color separado por comas.",

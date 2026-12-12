@@ -1,6 +1,7 @@
 //! A repo's `?view=settings*` pages and the one `POST /{repo}` all of its
 //! sub-forms share, driven through `webui::router` as a browser would.
 
+mod close_issues;
 mod danger_zone;
 mod default_branch;
 mod general;
