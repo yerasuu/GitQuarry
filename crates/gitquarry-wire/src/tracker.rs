@@ -130,6 +130,9 @@ pub struct IssueRelationsDto {
     pub blocked_by: Vec<IssueRefDto>,
     #[serde(default)]
     pub blocks: Vec<IssueRefDto>,
+    /// Issues whose body mentions this issue's `#N`.
+    #[serde(default)]
+    pub mentioned_in: IssueRefsDto,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]

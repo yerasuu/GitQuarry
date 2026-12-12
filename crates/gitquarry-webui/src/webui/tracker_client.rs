@@ -166,6 +166,16 @@ pub(crate) async fn issue_relations(
     .await
 }
 
+/// Issues of the repo mentioning merge request `number` as `#N`.
+pub(crate) async fn merge_request_mentions(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<IssueRefsDto> {
+    Ok(get(
+        tracker,
+        endpoint(tracker, uid, &["merge-requests", &number.to_string(), "mentions"])?,
+    )
+    .await?
+    .unwrap_or_default())
+}
+
 pub(crate) async fn create_issue(
     tracker: &TrackerLink,
     uid: &Uid,

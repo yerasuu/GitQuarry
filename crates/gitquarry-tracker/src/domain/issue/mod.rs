@@ -17,8 +17,10 @@ use s3db::Cas;
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod mentions;
 mod relations;
 
+pub use mentions::merge_request_mentions;
 pub use relations::{IssueRef, IssueRefs, IssueRelations, RelationsEdit, edit_relations, relations};
 
 /// Duplicated from `gitquarry_core::storage::audit::format_unix_secs` — same

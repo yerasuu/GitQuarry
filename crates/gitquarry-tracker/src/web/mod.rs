@@ -300,9 +300,25 @@ async fn handler_issue_relations(
             children: issue_refs_dto(relations.children),
             blocked_by: relations.blocked_by.into_iter().map(issue_ref_dto).collect(),
             blocks: relations.blocks.into_iter().map(issue_ref_dto).collect(),
+            mentioned_in: issue_refs_dto(relations.mentioned_in),
         })
         .into_response(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "no such issue"),
+        Err(e) => error_response(e),
+    }
+}
+
+async fn handler_merge_request_mentions(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::merge_request_mentions(&state, &target, number).await {
+        Ok(refs) => Json(issue_refs_dto(refs)).into_response(),
         Err(e) => error_response(e),
     }
 }
@@ -764,6 +780,10 @@ pub fn router(state: Arc<TrackerState>) -> Router {
         .route(
             "/_internal/issues/{number}/comments/{comment_id}/delete",
             post(handler_issue_comment_delete),
+        )
+        .route(
+            "/_internal/merge-requests/{number}/mentions",
+            get(handler_merge_request_mentions),
         )
         .route("/_internal/board", get(handler_board_get))
         .route("/_internal/board/columns", post(handler_board_add_column))

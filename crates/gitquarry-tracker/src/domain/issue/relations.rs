@@ -7,6 +7,7 @@ use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueMeta, IssueStatus};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
+use gitquarry_wire::tracker::WorkflowState;
 use s3db::Cas;
 use std::collections::{BTreeSet, HashMap};
 
@@ -310,6 +311,17 @@ pub struct IssueRelations {
     /// number first.
     pub blocked_by: Vec<IssueRef>,
     pub blocks: Vec<IssueRef>,
+    /// Issues whose body mentions `#N` for this issue (see
+    /// `mentions::mentioned_in` for what is and isn't scanned).
+    pub mentioned_in: IssueRefs,
+}
+
+pub(super) fn issue_ref(issue: &IssueMeta, states: &[WorkflowState]) -> IssueRef {
+    IssueRef {
+        number: issue.number,
+        title: issue.title.clone(),
+        status: issue.status(states),
+    }
 }
 
 /// `None` if `number` doesn't exist. Reads every issue of the repo once
@@ -322,11 +334,7 @@ pub async fn relations(state: &TrackerState, target: &TrackerTarget, number: u64
     let Some(issue) = by_number.get(&number) else {
         return Ok(None);
     };
-    let to_ref = |issue: &IssueMeta| IssueRef {
-        number: issue.number,
-        title: issue.title.clone(),
-        status: issue.status(&states),
-    };
+    let to_ref = |issue: &IssueMeta| issue_ref(issue, &states);
 
     let mut ancestors = Vec::new();
     let mut visited = BTreeSet::from([number]);
@@ -365,5 +373,6 @@ pub async fn relations(state: &TrackerState, target: &TrackerTarget, number: u64
         children,
         blocked_by: linked(Mirror::Blocks, &issue.blocked_by),
         blocks: linked(Mirror::BlockedBy, &issue.blocks),
+        mentioned_in: super::mentions::mentioned_in(&all, number, &states),
     }))
 }

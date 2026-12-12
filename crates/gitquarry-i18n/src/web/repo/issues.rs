@@ -57,6 +57,11 @@ msg!(estimate_not_a_number(raw: &str) {
     Locale::Es => "\"{raw}\" no es una estimacion valida (un entero de puntos)",
     Locale::En => "\"{raw}\" is not a valid estimate (a whole number of points)",
 });
+msg!(mentioned_in_label() { Locale::Es => "mencionado en", Locale::En => "mentioned in" });
+msg!(mentions_partial_hint(max: usize) {
+    Locale::Es => "(busqueda parcial: solo se revisan los {max} issues mas recientes)",
+    Locale::En => "(partial search: only the {max} newest issues are checked)",
+});
 msg!(list_partial_hint() {
     Locale::Es => "(lista incompleta: solo se muestran los primeros)",
     Locale::En => "(partial list: only the first ones are shown)",

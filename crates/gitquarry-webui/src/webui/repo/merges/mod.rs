@@ -736,6 +736,17 @@ pub(super) async fn render_merge_detail(
     };
     #[cfg(not(feature = "tracker"))]
     let (milestone_title, milestone_field): (Option<String>, Markup) = (None, html! {});
+    #[cfg(feature = "tracker")]
+    let mentioned_in = match &ctx.tracker {
+        Some(tracker) => super::issues::render_mentioned_in(
+            &crate::webui::tracker_client::merge_request_mentions(tracker, &target.uid, mr.number).await?,
+            repo_name,
+            locale,
+        ),
+        None => html! {},
+    };
+    #[cfg(not(feature = "tracker"))]
+    let mentioned_in = html! {};
     let thread_htmls: Vec<String> = thread_indexes
         .iter()
         .map(|&index| comment_bodies[index].clone())
@@ -771,6 +782,7 @@ pub(super) async fn render_merge_detail(
         @if !mr.description.is_empty() {
             div class="readme plain" { (PreEscaped(&description_html)) }
         }
+        (mentioned_in)
         @if let Some(paths) = &conflicts {
             (render_conflict_notice(repo_name, &mr, paths, locale))
         }

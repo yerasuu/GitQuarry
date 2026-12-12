@@ -375,3 +375,65 @@ async fn a_blockers_status_follows_its_current_state() {
     let blocked = relations(&state, &target, n[1]).await.unwrap().unwrap();
     assert_eq!(blocked.blocked_by[0].status, IssueStatus::Closed);
 }
+
+async fn seeded(state: &TrackerState, target: &TrackerTarget, number: u64, body: &str) {
+    let issue = IssueMeta {
+        number,
+        title: format!("Issue {number}"),
+        body: body.to_string(),
+        ..IssueMeta::default()
+    };
+    issues::put_issue(state.backend.as_ref(), &state.cipher, &target.uid, &issue, None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn mentioned_in_lists_bodies_that_reference_the_number_as_a_mention() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    seeded(&state, &target, 2, "the target, mentioning itself: #2").await;
+    seeded(&state, &target, 3, "depends on #2.").await;
+    seeded(&state, &target, 4, "#2").await;
+    seeded(&state, &target, 5, "not a mention: abc#2, #20, #21").await;
+
+    let target_issue = relations(&state, &target, 2).await.unwrap().unwrap();
+    assert_eq!(numbers(&target_issue.mentioned_in.issues), vec![4, 3]);
+    assert!(!target_issue.mentioned_in.partial);
+}
+
+#[tokio::test]
+async fn only_the_500_newest_bodies_are_scanned_and_the_cut_is_flagged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    seeded(&state, &target, 1, "too old to be scanned: #501").await;
+    seeded(&state, &target, 2, "see #501").await;
+    for number in 3..=501 {
+        seeded(&state, &target, number, "").await;
+    }
+
+    let newest = relations(&state, &target, 501).await.unwrap().unwrap();
+    assert_eq!(numbers(&newest.mentioned_in.issues), vec![2]);
+    assert!(newest.mentioned_in.partial);
+}
+
+#[tokio::test]
+async fn a_merge_request_number_shared_with_an_issue_has_no_mentions_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    seeded(&state, &target, 1, "fixed by #7, see also #1").await;
+
+    let mr = merge_request_mentions(&state, &target, 7).await.unwrap();
+    assert_eq!(numbers(&mr.issues), vec![1]);
+    // `#1` links to issue 1, so it is not a mention of merge request 1.
+    assert!(
+        merge_request_mentions(&state, &target, 1)
+            .await
+            .unwrap()
+            .issues
+            .is_empty()
+    );
+}

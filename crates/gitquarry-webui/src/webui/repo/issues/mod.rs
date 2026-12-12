@@ -19,7 +19,7 @@ use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{
-    IssueCommentDto, IssueRefDto, IssueRelationsDto, IssueStatus, IssueSummary, MilestoneStatus,
+    IssueCommentDto, IssueRefDto, IssueRefsDto, IssueRelationsDto, IssueStatus, IssueSummary, MilestoneStatus,
 };
 use maud::{Markup, PreEscaped, html};
 
@@ -127,6 +127,22 @@ fn issue_ref_links<'a>(refs: impl IntoIterator<Item = &'a IssueRefDto>, repo_nam
     }
 }
 
+/// Mirrors tracker's own scan cap (`domain::issue::mentions`), only to
+/// word the partial notice; tracker decides when the list is partial.
+const MENTION_SCAN_CAP: usize = 500;
+
+/// The issues mentioning an issue or merge request, for both detail pages.
+pub(super) fn render_mentioned_in(refs: &IssueRefsDto, repo_name: &str, locale: Locale) -> Markup {
+    html! {
+        @if !refs.issues.is_empty() || refs.partial {
+            p class="muted" id="mentioned-in" {
+                (t::mentioned_in_label(locale)) ": " (issue_ref_links(&refs.issues, repo_name, locale))
+                @if refs.partial { " " (t::mentions_partial_hint(locale, MENTION_SCAN_CAP)) }
+            }
+        }
+    }
+}
+
 fn render_ancestors(issue: &IssueSummary, relations: &IssueRelationsDto, repo_name: &str, locale: Locale) -> Markup {
     html! {
         @if !relations.ancestors.is_empty() {
@@ -176,6 +192,7 @@ fn render_relations(issue: &IssueSummary, relations: &IssueRelationsDto, repo_na
                 @if relations.children.partial { " " (t::list_partial_hint(locale)) }
             }
         }
+        (render_mentioned_in(&relations.mentioned_in, repo_name, locale))
     }
 }
 

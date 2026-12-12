@@ -231,3 +231,60 @@ async fn someone_who_cannot_edit_the_issue_gets_a_403_and_no_form() {
     assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
     assert_eq!(stored(&f, n[1]).await.parent, None);
 }
+
+#[tokio::test]
+async fn an_issue_page_lists_the_issues_that_mention_it() {
+    let f = tracker_fixture(&[]).await;
+    let target = issues(&f, &["Target"]).await[0];
+    let mention = issue::create(&f.tracker, &f.target, "Mentions it", &format!("see #{target}"), "alice")
+        .await
+        .unwrap()
+        .number;
+
+    let html = detail(&f, target).await;
+    assert!(html.contains(r#"id="mentioned-in""#), "{html}");
+    assert!(html.contains(&format!("#{mention} Mentions it</a> (open)")), "{html}");
+    assert!(!detail(&f, mention).await.contains(r#"id="mentioned-in""#));
+}
+
+#[tokio::test]
+async fn a_merge_request_page_lists_the_issues_that_mention_its_number() {
+    let f = tracker_fixture(&[("f.txt", "hello\n")]).await;
+    gitquarry_test_support::git(f.work.path(), &["checkout", "--quiet", "-b", "feature"]).await;
+    f.work.commit(&[("f.txt", "hello\nworld\n")], "add world").await;
+    f.work.push(&f.repo, "refs/heads/main").await;
+    let new = gitquarry_core::domain::merge_request::NewMergeRequest {
+        source_repo: &f.repo.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Add world",
+        description: "",
+        author: "alice",
+    };
+    let mr = gitquarry_core::domain::merge_request::create(&f.ctx, &f.repo, new, Locale::En)
+        .await
+        .unwrap();
+    // Stored straight under number 5, so no issue shares the merge request's
+    // number and `#N` there means the merge request.
+    let mention = gitquarry_tracker::storage::issues::IssueMeta {
+        number: 5,
+        title: "Waiting on the merge".to_string(),
+        body: format!("lands with #{}", mr.number),
+        ..Default::default()
+    };
+    gitquarry_tracker::storage::issues::put_issue(
+        f.tracker.backend.as_ref(),
+        &f.tracker.cipher,
+        &f.target.uid,
+        &mention,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let page = Session::get_as(&app, &format!("/team/proj?view=merge&number={}", mr.number), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains(r#"id="mentioned-in""#), "{}", page.body);
+    assert!(page.body.contains("#5 Waiting on the merge</a>"), "{}", page.body);
+}
