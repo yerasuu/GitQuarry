@@ -8,7 +8,6 @@ use axum::http::HeaderMap;
 use gitquarry_wire::artifacts::{
     CALLER_HEADER, NAMESPACE_HEADER, NamespaceOwner, NamespacePermissionRequest, OWNER_HEADER, PermissionLevel,
 };
-use gitquarry_wire::ipc::token_matches;
 
 /// Downloading needs read access to the namespace, as cloning its repos does.
 pub(crate) const READ: PermissionLevel = PermissionLevel::Reporter;
@@ -34,7 +33,7 @@ impl Caller {
     /// on a route mounted outside it. 400 for a missing or malformed owner,
     /// which core's proxy should never forward.
     pub(crate) fn from_headers(headers: &HeaderMap, state: &ArtifactsState) -> Result<Self, ApiError> {
-        if !token_matches(headers, &state.internal_token) {
+        if !state.accepted_tokens.matches(headers) {
             return Err(ApiError::new(
                 ErrorCode::Unauthenticated,
                 "missing or invalid internal token",

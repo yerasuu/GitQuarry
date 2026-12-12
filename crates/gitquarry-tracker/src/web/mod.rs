@@ -21,6 +21,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use gitquarry_wire::ipc::AcceptedTokens;
 use gitquarry_wire::shutdown::{Grace, ModuleShutdown};
 use gitquarry_wire::tracker::*;
 use serde::Serialize;
@@ -663,13 +664,14 @@ pub fn router(state: Arc<TrackerState>) -> Router {
 pub async fn run_server(
     bind: &str,
     state: Arc<TrackerState>,
-    internal_token: String,
+    accepted: AcceptedTokens,
     shutdown: &ModuleShutdown,
     grace: Grace,
 ) -> Result<()> {
+    let accepted = Arc::new(accepted);
     let app = router(state).layer(axum::middleware::from_fn(move |req, next| {
-        let token = internal_token.clone();
-        async move { gitquarry_wire::ipc::require_internal_token(&token, req, next).await }
+        let accepted = Arc::clone(&accepted);
+        async move { gitquarry_wire::ipc::require_internal_token(&accepted, req, next).await }
     }));
     let listener = tokio::net::TcpListener::bind(bind)
         .await

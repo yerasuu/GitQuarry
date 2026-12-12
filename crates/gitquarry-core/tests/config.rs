@@ -291,6 +291,33 @@ fn reads_an_artifacts_section() {
 }
 
 #[test]
+fn rejects_a_blank_internal_token_previous_in_every_module_section() {
+    let sections = [
+        ("federation", "federation_url"),
+        ("tracker", "tracker_url"),
+        ("artifacts", "artifacts_url"),
+    ];
+    for (section, url_key) in sections {
+        let toml = format!(
+            r#"
+            [buckets.main]
+            driver = "local"
+            bucket = "/tmp/gq"
+            passphrase = "hunter2"
+
+            [{section}]
+            internal_bind = "127.0.0.1:8090"
+            internal_token = "t"
+            internal_token_previous = "  "
+            {url_key} = "http://127.0.0.1:8181"
+            "#
+        );
+        let err = load(&toml).unwrap_err();
+        assert!(err.to_string().contains("internal_token_previous"), "{err}");
+    }
+}
+
+#[test]
 fn rejects_a_federation_section_with_a_blank_internal_token() {
     for token in ["", "   "] {
         let toml = format!(

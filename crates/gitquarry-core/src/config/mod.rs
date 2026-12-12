@@ -6,6 +6,7 @@
 
 use anyhow::{Context, Result, bail};
 use gitquarry_config::{ConfigFile, Secret};
+use gitquarry_wire::ipc::AcceptedTokens;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -67,6 +68,10 @@ pub struct FederationSection {
     /// identical to `gitquarry-federation.toml`'s own `internal_token` — no
     /// auto-generation, no filesystem coupling between the two configs.
     pub internal_token: Secret,
+    /// During a rotation, the token `internal_token` replaces: still accepted
+    /// on the loopback listener, never sent (`docs/secret-rotation.md`).
+    #[serde(default)]
+    pub internal_token_previous: Option<Secret>,
     /// `gitquarry-federation`'s own loopback address (its `listen`) —
     /// where core forwards the outbound proxy routes (`/_peers`,
     /// `/_profile/*/tokens`, `/_api/*`, ...) it registers on its public
@@ -90,6 +95,10 @@ pub struct TrackerSection {
     /// Shared secret gating that server, manually kept identical to
     /// `gitquarry-tracker.toml`'s own `internal_token`.
     pub internal_token: Secret,
+    /// During a rotation, the token `internal_token` replaces: still accepted
+    /// on the loopback listener, never sent (`docs/secret-rotation.md`).
+    #[serde(default)]
+    pub internal_token_previous: Option<Secret>,
     /// `gitquarry-tracker`'s own loopback address (its `listen`) — where
     /// `webui` forwards issue/board/milestone CRUD, and where core pushes a
     /// PR-merge notification for issue auto-close.
@@ -109,9 +118,47 @@ pub struct ArtifactsSection {
     /// Shared secret gating that server, manually kept identical to
     /// `gitquarry-artifacts.toml`'s own `internal_token`.
     pub internal_token: Secret,
+    /// During a rotation, the token `internal_token` replaces: still accepted
+    /// on the loopback listener, never sent (`docs/secret-rotation.md`).
+    #[serde(default)]
+    pub internal_token_previous: Option<Secret>,
     /// `gitquarry-artifacts`'s own loopback address (its `listen`), as a full
     /// `http://host:port` base URL.
     pub artifacts_url: String,
+}
+
+impl FederationSection {
+    /// What core's loopback listener for this module accepts.
+    pub fn accepted_tokens(&self) -> AcceptedTokens {
+        accepted_tokens(&self.internal_token, self.internal_token_previous.as_ref())
+    }
+}
+
+impl TrackerSection {
+    /// What core's loopback listener for this module accepts.
+    pub fn accepted_tokens(&self) -> AcceptedTokens {
+        accepted_tokens(&self.internal_token, self.internal_token_previous.as_ref())
+    }
+}
+
+impl ArtifactsSection {
+    /// What core's loopback listener for this module accepts.
+    pub fn accepted_tokens(&self) -> AcceptedTokens {
+        accepted_tokens(&self.internal_token, self.internal_token_previous.as_ref())
+    }
+}
+
+fn is_blank(current: &Secret, previous: Option<&Secret>) -> bool {
+    std::iter::once(current)
+        .chain(previous)
+        .any(|token| token.expose().trim().is_empty())
+}
+
+fn accepted_tokens(current: &Secret, previous: Option<&Secret>) -> AcceptedTokens {
+    AcceptedTokens::new(
+        current.expose().to_owned(),
+        previous.map(|previous| previous.expose().to_owned()),
+    )
 }
 
 /// `[api]` in `gitquarry.toml`: how much one client may ask of `/_api/v1`
@@ -309,26 +356,26 @@ impl Config {
         // An empty secret would compare equal to an empty `X-Internal-Token`
         // header, letting any loopback caller through.
         if let Some(federation) = &raw.federation
-            && federation.internal_token.expose().trim().is_empty()
+            && is_blank(&federation.internal_token, federation.internal_token_previous.as_ref())
         {
             bail!(
-                "[federation] in {} has an empty `internal_token` (mandatory: must match gitquarry-federation.toml's)",
+                "[federation] in {} has an empty `internal_token` or `internal_token_previous` (mandatory: must match gitquarry-federation.toml's)",
                 path.display()
             );
         }
         if let Some(tracker) = &raw.tracker
-            && tracker.internal_token.expose().trim().is_empty()
+            && is_blank(&tracker.internal_token, tracker.internal_token_previous.as_ref())
         {
             bail!(
-                "[tracker] in {} has an empty `internal_token` (mandatory: must match gitquarry-tracker.toml's)",
+                "[tracker] in {} has an empty `internal_token` or `internal_token_previous` (mandatory: must match gitquarry-tracker.toml's)",
                 path.display()
             );
         }
         if let Some(artifacts) = &raw.artifacts
-            && artifacts.internal_token.expose().trim().is_empty()
+            && is_blank(&artifacts.internal_token, artifacts.internal_token_previous.as_ref())
         {
             bail!(
-                "[artifacts] in {} has an empty `internal_token` (mandatory: must match gitquarry-artifacts.toml's)",
+                "[artifacts] in {} has an empty `internal_token` or `internal_token_previous` (mandatory: must match gitquarry-artifacts.toml's)",
                 path.display()
             );
         }

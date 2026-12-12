@@ -22,6 +22,7 @@
 use crate::validate::{PeerTransport, validate_web_base_url};
 use anyhow::{Context, Result, bail};
 use gitquarry_config::{ConfigFile, Secret};
+use gitquarry_wire::ipc::AcceptedTokens;
 use gitquarry_wire::shutdown::Grace;
 use s3db::BackendConfig;
 use serde::Deserialize;
@@ -73,6 +74,10 @@ pub struct Config {
     pub listen: String,
     pub core_internal_url: String,
     pub internal_token: Secret,
+    /// During a rotation, the token `internal_token` replaces: still accepted
+    /// on `listen`, never sent to core (`docs/secret-rotation.md`).
+    #[serde(default)]
+    pub internal_token_previous: Option<Secret>,
     /// `https://<this instance's own public host>` — told to other
     /// instances during gossip so they know how to reach *this* one back.
     /// `None` (the default) means gossip bootstrap/announce-handling is
@@ -146,6 +151,16 @@ pub struct Config {
 }
 
 impl Config {
+    /// What this module's listener accepts.
+    pub fn accepted_tokens(&self) -> AcceptedTokens {
+        AcceptedTokens::new(
+            self.internal_token.expose().to_owned(),
+            self.internal_token_previous
+                .as_ref()
+                .map(|previous| previous.expose().to_owned()),
+        )
+    }
+
     pub fn load_from(path: &Path) -> Result<Self> {
         let config: Config = gitquarry_config::load_toml(path, "see gitquarry-federation.toml.example")?;
         if config.passphrase.expose().trim().is_empty() {
@@ -157,6 +172,16 @@ impl Config {
         if config.internal_token.expose().trim().is_empty() {
             bail!(
                 "{} has no `internal_token` (mandatory: must match gitquarry-core's [federation].internal_token)",
+                path.display()
+            );
+        }
+        if config
+            .internal_token_previous
+            .as_ref()
+            .is_some_and(|previous| previous.expose().trim().is_empty())
+        {
+            bail!(
+                "{} has an empty `internal_token_previous` (remove the key when no rotation is under way)",
                 path.display()
             );
         }

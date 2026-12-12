@@ -6,7 +6,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::entities::{Group, User};
 use gitquarry_i18n::Locale;
-use gitquarry_wire::ipc::SignedRequestBuilderExt;
+use gitquarry_wire::ipc::{AcceptedTokens, SignedRequestBuilderExt};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -33,9 +33,13 @@ impl Server {
             .port();
         let server_ctx = Arc::clone(&ctx);
         tokio::spawn(async move {
-            gitquarry_core::artifacts_api::run_server(&format!("127.0.0.1:{port}"), server_ctx, TOKEN.to_string())
-                .await
-                .unwrap();
+            gitquarry_core::artifacts_api::run_server(
+                &format!("127.0.0.1:{port}"),
+                server_ctx,
+                AcceptedTokens::new(TOKEN.to_string(), None),
+            )
+            .await
+            .unwrap();
         });
         for _ in 0..100 {
             if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {

@@ -51,7 +51,7 @@ async fn run() -> Result<()> {
         Arc::new(cipher),
         core,
         config.limits(),
-        config.internal_token.expose().to_owned(),
+        config.accepted_tokens(),
     ));
 
     web::run_server(&config.listen, state, &shutdown, config.shutdown_grace).await

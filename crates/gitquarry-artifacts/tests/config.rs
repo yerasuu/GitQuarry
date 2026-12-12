@@ -21,6 +21,12 @@ fn load(contents: &str) -> anyhow::Result<Config> {
 }
 
 #[test]
+fn load_from_rejects_a_blank_internal_token_previous() {
+    let err = load(&format!("{VALID}internal_token_previous = \"\"\n")).unwrap_err();
+    assert!(err.to_string().contains("internal_token_previous"), "{err}");
+}
+
+#[test]
 fn load_from_rejects_a_missing_key() {
     let without_listen = VALID.replace("listen = \"127.0.0.1:9092\"", "");
     assert!(load(&without_listen).is_err());

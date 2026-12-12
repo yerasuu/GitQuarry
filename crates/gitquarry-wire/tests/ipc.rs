@@ -1,5 +1,5 @@
 use axum::http::{HeaderMap, HeaderValue};
-use gitquarry_wire::ipc::{INTERNAL_TOKEN_HEADER, token_matches, wire_version_matches};
+use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER, wire_version_matches};
 
 fn with_token(token: &str) -> HeaderMap {
     let mut headers = HeaderMap::new();
@@ -9,11 +9,22 @@ fn with_token(token: &str) -> HeaderMap {
 
 #[test]
 fn token_matches_only_the_exact_secret() {
-    assert!(token_matches(&with_token("s3cret-token"), "s3cret-token"));
-    assert!(!token_matches(&with_token("s3cret-tokeN"), "s3cret-token"));
-    assert!(!token_matches(&with_token("s3cret"), "s3cret-token"));
-    assert!(!token_matches(&with_token("s3cret-token-and-more"), "s3cret-token"));
-    assert!(!token_matches(&HeaderMap::new(), "s3cret-token"));
+    let accepted = AcceptedTokens::new("s3cret-token".to_owned(), None);
+    assert!(accepted.matches(&with_token("s3cret-token")));
+    assert!(!accepted.matches(&with_token("s3cret-tokeN")));
+    assert!(!accepted.matches(&with_token("s3cret")));
+    assert!(!accepted.matches(&with_token("s3cret-token-and-more")));
+    assert!(!accepted.matches(&HeaderMap::new()));
+}
+
+#[test]
+fn during_a_rotation_both_tokens_match_and_nothing_else() {
+    let accepted = AcceptedTokens::new("new-token".to_owned(), Some("old-token".to_owned()));
+    assert!(accepted.matches(&with_token("new-token")));
+    assert!(accepted.matches(&with_token("old-token")));
+    assert!(!accepted.matches(&with_token("third-token")));
+    assert!(!accepted.matches(&with_token("")));
+    assert!(!accepted.matches(&HeaderMap::new()));
 }
 
 #[test]

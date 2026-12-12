@@ -8,7 +8,7 @@ use gitquarry_core::storage;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::remote::Manifest;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_wire::ipc::{INTERNAL_TOKEN_HEADER, SignedRequestBuilderExt};
+use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER, SignedRequestBuilderExt};
 use reqwest::StatusCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,9 +34,13 @@ impl Server {
             .port();
         let server_ctx = Arc::clone(&ctx);
         tokio::spawn(async move {
-            gitquarry_core::tracker_api::run_server(&format!("127.0.0.1:{port}"), server_ctx, TOKEN.to_string())
-                .await
-                .unwrap();
+            gitquarry_core::tracker_api::run_server(
+                &format!("127.0.0.1:{port}"),
+                server_ctx,
+                AcceptedTokens::new(TOKEN.to_string(), None),
+            )
+            .await
+            .unwrap();
         });
         for _ in 0..100 {
             if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {

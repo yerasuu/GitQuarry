@@ -8,6 +8,7 @@
 //! framing, and core is the only legitimate caller of any route here,
 //! public-API-shaped or not.
 
+use gitquarry_wire::ipc::AcceptedTokens;
 use gitquarry_wire::shutdown::{Grace, ModuleShutdown};
 
 mod api;
@@ -127,13 +128,14 @@ pub fn router(state: Arc<FederationState>) -> Router {
 pub async fn run_server(
     bind: &str,
     state: Arc<FederationState>,
-    internal_token: String,
+    accepted: AcceptedTokens,
     shutdown: &ModuleShutdown,
     grace: Grace,
 ) -> Result<()> {
+    let accepted = Arc::new(accepted);
     let app = router(state).layer(axum::middleware::from_fn(move |req, next| {
-        let token = internal_token.clone();
-        async move { gitquarry_wire::ipc::require_internal_token(&token, req, next).await }
+        let accepted = Arc::clone(&accepted);
+        async move { gitquarry_wire::ipc::require_internal_token(&accepted, req, next).await }
     }));
     let listener = tokio::net::TcpListener::bind(bind)
         .await

@@ -19,7 +19,7 @@ use gitquarry_artifacts::core_client::CoreClient;
 use gitquarry_artifacts::state::ArtifactsState;
 use gitquarry_artifacts::web::router;
 use gitquarry_wire::artifacts::{CALLER_HEADER, NAMESPACE_HEADER, OWNER_HEADER};
-use gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER;
+use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER};
 use gitquarry_wire::{WIRE_PROTOCOL_VERSION, WIRE_VERSION_HEADER};
 use s3db::{LocalBackend, LocalEngine, LocalParams};
 use sha1::{Digest, Sha1};
@@ -90,7 +90,7 @@ async fn a_large_publish_never_holds_its_tarball_in_memory() {
         Arc::new(cipher),
         CoreClient::new(fake_core().await, TOKEN.to_string()).unwrap(),
         limits,
-        TOKEN.to_string(),
+        AcceptedTokens::new(TOKEN.to_string(), None),
     ));
     let app = router(state);
 

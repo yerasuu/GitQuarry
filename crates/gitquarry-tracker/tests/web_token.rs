@@ -4,7 +4,7 @@
 mod common;
 
 use common::{test_state, test_target};
-use gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER;
+use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER};
 use gitquarry_wire::shutdown::{Grace, ModuleShutdown};
 use gitquarry_wire::{WIRE_PROTOCOL_VERSION, WIRE_VERSION_HEADER};
 use reqwest::StatusCode;
@@ -26,7 +26,14 @@ async fn serve_with_token() -> (String, tempfile::TempDir) {
         let bind = bind.clone();
         async move {
             let shutdown = ModuleShutdown::default();
-            gitquarry_tracker::web::run_server(&bind, state, TOKEN.to_string(), &shutdown, Grace::default()).await
+            gitquarry_tracker::web::run_server(
+                &bind,
+                state,
+                AcceptedTokens::new(TOKEN.to_string(), None),
+                &shutdown,
+                Grace::default(),
+            )
+            .await
         }
     });
     for _ in 0..100 {

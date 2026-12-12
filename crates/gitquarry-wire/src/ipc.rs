@@ -13,18 +13,44 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use std::time::Duration;
-use subtle::ConstantTimeEq;
+use subtle::{Choice, ConstantTimeEq};
 
 /// Header carrying the shared secret every loopback call authenticates
 /// with — same value every existing copy already used.
 pub const INTERNAL_TOKEN_HEADER: &str = "x-internal-token";
 
-/// Constant-time over the token bytes, so a caller probing the loopback
-/// port can't recover the shared secret byte by byte from response timing.
-pub fn token_matches(headers: &HeaderMap, expected: &str) -> bool {
-    headers
-        .get(INTERNAL_TOKEN_HEADER)
-        .is_some_and(|got| bool::from(got.as_bytes().ct_eq(expected.as_bytes())))
+/// The `internal_token` values a loopback listener accepts: the current one,
+/// and during a rotation the one it replaces, so the processes of a pair can
+/// be restarted one at a time (`docs/secret-rotation.md`). What a process
+/// sends is always the current one, never this.
+///
+/// No `Debug`, so it can't end up in a log.
+#[derive(Clone)]
+pub struct AcceptedTokens {
+    current: String,
+    previous: Option<String>,
+}
+
+impl AcceptedTokens {
+    pub fn new(current: String, previous: Option<String>) -> Self {
+        AcceptedTokens { current, previous }
+    }
+
+    /// Constant-time over the token bytes, so a caller probing the loopback
+    /// port can't recover a secret byte by byte from response timing. Both
+    /// tokens are always compared, so the timing doesn't tell which matched.
+    pub fn matches(&self, headers: &HeaderMap) -> bool {
+        let Some(got) = headers.get(INTERNAL_TOKEN_HEADER) else {
+            return false;
+        };
+        let got = got.as_bytes();
+        let current = got.ct_eq(self.current.as_bytes());
+        let previous = self
+            .previous
+            .as_ref()
+            .map_or(Choice::from(0), |previous| got.ct_eq(previous.as_bytes()));
+        bool::from(current | previous)
+    }
 }
 
 /// `true` unless the caller's `gitquarry-wire` build doesn't match this
@@ -95,10 +121,10 @@ pub fn json_error(status: StatusCode, message: &str) -> Response {
 }
 
 /// The middleware every loopback listener in this codebase layers onto its
-/// router: reject with 401 on a missing/wrong `X-Internal-Token`, 409 on a
-/// wire-version mismatch, otherwise pass through unchanged.
-pub async fn require_internal_token(expected: &str, req: Request, next: Next) -> Response {
-    if !token_matches(req.headers(), expected) {
+/// router: reject with 401 on an `X-Internal-Token` missing or not in
+/// `accepted`, 409 on a wire-version mismatch, otherwise pass through unchanged.
+pub async fn require_internal_token(accepted: &AcceptedTokens, req: Request, next: Next) -> Response {
+    if !accepted.matches(req.headers()) {
         return json_error(StatusCode::UNAUTHORIZED, "missing or invalid internal token");
     }
     if !wire_version_matches(req.headers()) {

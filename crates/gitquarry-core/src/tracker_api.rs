@@ -27,14 +27,16 @@ use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use gitquarry_wire::ipc::AcceptedTokens;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub async fn run_server(bind: &str, ctx: Arc<AppContext>, internal_token: String) -> Result<()> {
+pub async fn run_server(bind: &str, ctx: Arc<AppContext>, accepted: AcceptedTokens) -> Result<()> {
+    let accepted = Arc::new(accepted);
     let app = router(ctx).layer(axum::middleware::from_fn(move |req, next| {
-        let token = internal_token.clone();
-        async move { gitquarry_wire::ipc::require_internal_token(&token, req, next).await }
+        let accepted = Arc::clone(&accepted);
+        async move { gitquarry_wire::ipc::require_internal_token(&accepted, req, next).await }
     }));
     let listener = tokio::net::TcpListener::bind(bind)
         .await

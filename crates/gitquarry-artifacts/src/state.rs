@@ -5,6 +5,7 @@
 
 use crate::config::Limits;
 use crate::core_client::CoreClient;
+use gitquarry_wire::ipc::AcceptedTokens;
 use s3db::{Backend, Cipher};
 use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
@@ -15,9 +16,10 @@ pub struct ArtifactsState {
     pub cipher: Arc<Cipher>,
     pub core: CoreClient,
     pub limits: Limits,
-    /// The shared secret every request to [`crate::web::router`] must carry,
-    /// which is also what makes its identity headers trustworthy.
-    pub internal_token: String,
+    /// The shared secret (current, or previous during a rotation) every
+    /// request to [`crate::web::router`] must carry, which is also what makes
+    /// its identity headers trustworthy.
+    pub accepted_tokens: Arc<AcceptedTokens>,
     downloads: Arc<Semaphore>,
     publishes: Arc<Semaphore>,
 }
@@ -39,7 +41,7 @@ impl ArtifactsState {
         cipher: Arc<Cipher>,
         core: CoreClient,
         limits: Limits,
-        internal_token: String,
+        accepted_tokens: AcceptedTokens,
     ) -> Self {
         ArtifactsState {
             backend,
@@ -48,7 +50,7 @@ impl ArtifactsState {
             downloads: semaphore(limits.max_concurrent_downloads),
             publishes: semaphore(limits.max_concurrent_publishes),
             limits,
-            internal_token,
+            accepted_tokens: Arc::new(accepted_tokens),
         }
     }
 

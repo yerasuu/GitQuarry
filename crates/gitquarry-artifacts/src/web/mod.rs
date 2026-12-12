@@ -76,9 +76,9 @@ async fn handler_unmatched() -> ApiError {
 
 /// Every route, behind the internal-token check
 /// ([`gitquarry_wire::ipc::require_internal_token`]) against
-/// `state.internal_token`.
+/// `state.accepted_tokens`.
 pub fn router(state: Arc<ArtifactsState>) -> Router {
-    let token = state.internal_token.clone();
+    let accepted = Arc::clone(&state.accepted_tokens);
     Router::new()
         .route("/_internal/health", get(handler_health))
         .route(
@@ -96,8 +96,8 @@ pub fn router(state: Arc<ArtifactsState>) -> Router {
         .fallback(handler_unmatched)
         .with_state(state)
         .layer(axum::middleware::from_fn(move |req, next| {
-            let token = token.clone();
-            async move { gitquarry_wire::ipc::require_internal_token(&token, req, next).await }
+            let accepted = Arc::clone(&accepted);
+            async move { gitquarry_wire::ipc::require_internal_token(&accepted, req, next).await }
         }))
 }
 

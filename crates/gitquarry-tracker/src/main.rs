@@ -54,7 +54,7 @@ async fn run() -> Result<()> {
     web::run_server(
         &config.listen,
         state,
-        config.internal_token.expose().to_owned(),
+        config.accepted_tokens(),
         &shutdown,
         config.shutdown_grace,
     )

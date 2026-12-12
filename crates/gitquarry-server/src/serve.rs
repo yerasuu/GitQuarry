@@ -611,12 +611,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let internal_ctx = Arc::clone(&ctx);
         let internal_bind = federation.internal_bind.clone();
         tokio::spawn(async move {
-            if let Err(e) = gitquarry_core::internal_api::run_server(
-                &internal_bind,
-                internal_ctx,
-                federation.internal_token.expose().to_owned(),
-            )
-            .await
+            if let Err(e) =
+                gitquarry_core::internal_api::run_server(&internal_bind, internal_ctx, federation.accepted_tokens())
+                    .await
             {
                 error!(error = %format!("{e:#}"), "fatal: internal API server failed");
                 std::process::exit(1);
@@ -629,12 +626,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let internal_ctx = Arc::clone(&ctx);
         let internal_bind = tracker.internal_bind.clone();
         tokio::spawn(async move {
-            if let Err(e) = gitquarry_core::tracker_api::run_server(
-                &internal_bind,
-                internal_ctx,
-                tracker.internal_token.expose().to_owned(),
-            )
-            .await
+            if let Err(e) =
+                gitquarry_core::tracker_api::run_server(&internal_bind, internal_ctx, tracker.accepted_tokens()).await
             {
                 tracing::error!(error = %format!("{e:#}"), "fatal: internal API server (tracker) failed");
                 std::process::exit(1);
@@ -645,12 +638,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let internal_ctx = Arc::clone(&ctx);
         let internal_bind = artifacts.internal_bind.clone();
         tokio::spawn(async move {
-            if let Err(e) = gitquarry_core::artifacts_api::run_server(
-                &internal_bind,
-                internal_ctx,
-                artifacts.internal_token.expose().to_owned(),
-            )
-            .await
+            if let Err(e) =
+                gitquarry_core::artifacts_api::run_server(&internal_bind, internal_ctx, artifacts.accepted_tokens())
+                    .await
             {
                 tracing::error!(error = %format!("{e:#}"), "fatal: internal API server (artifacts) failed");
                 std::process::exit(1);

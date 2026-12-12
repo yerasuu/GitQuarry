@@ -27,6 +27,7 @@ use axum::routing::post;
 use gitquarry_wire::artifacts::{
     NamespaceOwner, NamespacePermissionRequest, NamespacePermissionResponse, PermissionLevel,
 };
+use gitquarry_wire::ipc::AcceptedTokens;
 use std::sync::Arc;
 
 /// Serves the artifacts routes on `bind` until the listener fails.
@@ -34,10 +35,11 @@ use std::sync::Arc;
 /// # Errors
 ///
 /// When `bind` can't be bound, or the server stops with an I/O error.
-pub async fn run_server(bind: &str, ctx: Arc<AppContext>, internal_token: String) -> Result<()> {
+pub async fn run_server(bind: &str, ctx: Arc<AppContext>, accepted: AcceptedTokens) -> Result<()> {
+    let accepted = Arc::new(accepted);
     let app = router(ctx).layer(axum::middleware::from_fn(move |req, next| {
-        let token = internal_token.clone();
-        async move { gitquarry_wire::ipc::require_internal_token(&token, req, next).await }
+        let accepted = Arc::clone(&accepted);
+        async move { gitquarry_wire::ipc::require_internal_token(&accepted, req, next).await }
     }));
     let listener = tokio::net::TcpListener::bind(bind)
         .await

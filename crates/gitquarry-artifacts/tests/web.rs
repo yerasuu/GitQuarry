@@ -10,7 +10,7 @@ use gitquarry_artifacts::web::router;
 use gitquarry_wire::artifacts::{
     CALLER_HEADER, NAMESPACE_HEADER, NamespaceOwner, NamespacePermissionRequest, OWNER_HEADER, PermissionLevel,
 };
-use gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER;
+use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER};
 use gitquarry_wire::{WIRE_PROTOCOL_VERSION, WIRE_VERSION_HEADER};
 use s3db::{LocalBackend, LocalEngine, LocalParams};
 use sha2::{Digest, Sha256};
@@ -118,7 +118,7 @@ async fn env_with(limits: Limits, core_url: String) -> Env {
         Arc::new(cipher),
         CoreClient::new(core_url, TOKEN.to_string()).unwrap(),
         limits,
-        TOKEN.to_string(),
+        AcceptedTokens::new(TOKEN.to_string(), None),
     ));
     Env {
         app: router(Arc::clone(&state)),
