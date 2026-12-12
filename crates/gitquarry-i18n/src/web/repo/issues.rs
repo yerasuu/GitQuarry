@@ -44,6 +44,19 @@ msg!(blocks_label() { Locale::Es => "bloquea a", Locale::En => "blocks" });
 msg!(children_label() { Locale::Es => "issues hijos", Locale::En => "child issues" });
 msg!(estimate_label() { Locale::Es => "estimacion", Locale::En => "estimate" });
 msg!(estimate_points(points: u32) { Locale::Es => "{points} puntos", Locale::En => "{points} points" });
+msg!(relations_heading() { Locale::Es => "jerarquia y dependencias", Locale::En => "hierarchy and dependencies" });
+msg!(parent_label() { Locale::Es => "issue padre", Locale::En => "parent issue" });
+msg!(parent_placeholder() { Locale::Es => "numero de issue, vacio para ninguno", Locale::En => "issue number, empty for none" });
+msg!(issue_numbers_placeholder() { Locale::Es => "numeros de issue separados por comas", Locale::En => "comma-separated issue numbers" });
+msg!(estimate_placeholder() { Locale::Es => "puntos de 0 a 1000, vacio para ninguno", Locale::En => "0 to 1000 points, empty for none" });
+msg!(not_an_issue_number(raw: &str) {
+    Locale::Es => "\"{raw}\" no es un numero de issue",
+    Locale::En => "\"{raw}\" is not an issue number",
+});
+msg!(estimate_not_a_number(raw: &str) {
+    Locale::Es => "\"{raw}\" no es una estimacion valida (un entero de puntos)",
+    Locale::En => "\"{raw}\" is not a valid estimate (a whole number of points)",
+});
 msg!(list_partial_hint() {
     Locale::Es => "(lista incompleta: solo se muestran los primeros)",
     Locale::En => "(partial list: only the first ones are shown)",

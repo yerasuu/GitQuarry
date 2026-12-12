@@ -105,3 +105,129 @@ async fn the_blocked_banner_follows_the_blockers_state() {
     assert!(!html.contains(r#"id="issue-blocked""#), "{html}");
     assert!(html.contains(&format!("#{} Blocker</a> (closed)", n[0])), "{html}");
 }
+
+async fn login(f: &TrackerFixture, name: &str) -> (axum::Router, Session) {
+    gitquarry_test_support::user(&f.ctx, name, false).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let session = Session::login(&app, name).await;
+    (app, session)
+}
+
+async fn stored(f: &TrackerFixture, number: u64) -> gitquarry_tracker::storage::issues::IssueMeta {
+    issue::get(&f.tracker, &f.target, number).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn the_author_saves_the_relations_form_and_sees_it_prefilled() {
+    let f = tracker_fixture(&[]).await;
+    let n = issues(&f, &["Epic", "Blocker", "Mine"]).await;
+    let (app, alice) = login(&f, "alice").await;
+    let number = n[2].to_string();
+    let parent = format!("#{}", n[0]);
+    let blocked_by = format!(" #{} ", n[1]);
+
+    let page = alice
+        .post(
+            &app,
+            "/_issues/relations",
+            &[
+                ("repo", "team/proj"),
+                ("number", &number),
+                ("parent", &parent),
+                ("blocked_by", &blocked_by),
+                ("blocks", ""),
+                ("estimate", "3"),
+            ],
+        )
+        .await;
+    assert!(page.status.is_redirection(), "{}: {}", page.status, page.body);
+    let mine = stored(&f, n[2]).await;
+    assert_eq!(mine.parent, Some(n[0]));
+    assert_eq!(mine.blocked_by, vec![n[1]]);
+    assert_eq!(mine.estimate, Some(3));
+    assert_eq!(stored(&f, n[1]).await.blocks, vec![n[2]]);
+
+    let html = Session::get_as(
+        &app,
+        &format!("/team/proj?view=issue&number={}", n[2]),
+        Some(alice.cookie.as_str()),
+    )
+    .await
+    .body;
+    assert!(html.contains(r#"action="/_issues/relations""#), "{html}");
+    assert!(
+        html.contains(&format!(r#"name="parent" size="10" value="{}""#, n[0])),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(r#"name="blocked_by" size="40" value="{}""#, n[1])),
+        "{html}"
+    );
+    assert!(html.contains(r#"value="3""#), "{html}");
+
+    // Cleared again with blank fields.
+    let page = alice
+        .post(
+            &app,
+            "/_issues/relations",
+            &[("repo", "team/proj"), ("number", &number)],
+        )
+        .await;
+    assert!(page.status.is_redirection(), "{}: {}", page.status, page.body);
+    let mine = stored(&f, n[2]).await;
+    assert_eq!((mine.parent, mine.blocked_by.len(), mine.estimate), (None, 0, None));
+    assert!(stored(&f, n[1]).await.blocks.is_empty());
+}
+
+#[tokio::test]
+async fn a_bad_number_or_a_tracker_refusal_is_a_400_and_writes_nothing() {
+    let f = tracker_fixture(&[]).await;
+    let n = issues(&f, &["Mine"]).await;
+    let (app, alice) = login(&f, "alice").await;
+    let number = n[0].to_string();
+
+    for (field, value) in [
+        ("blocks", "1, two"),
+        ("estimate", "lots"),
+        ("parent", &number),
+        ("estimate", "1001"),
+    ] {
+        let page = alice
+            .post(
+                &app,
+                "/_issues/relations",
+                &[("repo", "team/proj"), ("number", &number), (field, value)],
+            )
+            .await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{field}={value}: {}", page.body);
+    }
+    let mine = stored(&f, n[0]).await;
+    assert_eq!((mine.parent, mine.blocks.len(), mine.estimate), (None, 0, None));
+}
+
+#[tokio::test]
+async fn someone_who_cannot_edit_the_issue_gets_a_403_and_no_form() {
+    let f = tracker_fixture(&[]).await;
+    let n = issues(&f, &["Epic", "Mine"]).await;
+    let (app, bob) = login(&f, "bob").await;
+    let number = n[1].to_string();
+    let parent = n[0].to_string();
+
+    let html = Session::get_as(
+        &app,
+        &format!("/team/proj?view=issue&number={}", n[1]),
+        Some(bob.cookie.as_str()),
+    )
+    .await
+    .body;
+    assert!(!html.contains(r#"action="/_issues/relations""#), "{html}");
+    let page = bob
+        .post(
+            &app,
+            "/_issues/relations",
+            &[("repo", "team/proj"), ("number", &number), ("parent", &parent)],
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert_eq!(stored(&f, n[1]).await.parent, None);
+}

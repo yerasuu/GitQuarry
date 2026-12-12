@@ -210,6 +210,20 @@ pub(crate) async fn edit_issue(
     .await
 }
 
+pub(crate) async fn edit_issue_relations(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    number: u64,
+    edit: &EditIssueRelationsRequest,
+) -> Result<bool> {
+    post(
+        tracker,
+        endpoint(tracker, uid, &["issues", &number.to_string(), "relations"])?,
+        edit,
+    )
+    .await
+}
+
 pub(crate) async fn close_issue(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<bool> {
     post(
         tracker,

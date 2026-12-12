@@ -179,6 +179,54 @@ fn render_relations(issue: &IssueSummary, relations: &IssueRelationsDto, repo_na
     }
 }
 
+fn number_list(refs: &[IssueRefDto]) -> String {
+    let mut list = String::new();
+    for issue in refs {
+        if !list.is_empty() {
+            list.push_str(", ");
+        }
+        list.push_str(&issue.number.to_string());
+    }
+    list
+}
+
+/// Prefilled from [`IssueRelationsDto`], not the issue's own stored lists,
+/// so it shows both sides of a one-sided pair and saving it unchanged
+/// finishes that pair (`gitquarry_tracker::domain::issue::edit_relations`).
+fn render_relations_form(
+    issue: &IssueSummary,
+    relations: &IssueRelationsDto,
+    repo_name: &str,
+    csrf_html: &str,
+    locale: Locale,
+) -> Markup {
+    html! {
+        h4 { (t::relations_heading(locale)) }
+        form method="post" action="/_issues/relations" {
+            (PreEscaped(csrf_html))
+            input type="hidden" name="repo" value=(repo_name);
+            input type="hidden" name="number" value=(issue.number);
+            div class="field" {
+                label for="issue-parent" { (t::parent_label(locale)) }
+                input id="issue-parent" name="parent" size="10" value=(issue.parent.map(|n| n.to_string()).unwrap_or_default()) placeholder=(t::parent_placeholder(locale));
+            }
+            div class="field" {
+                label for="issue-blocked-by" { (t::blocked_by_label(locale)) }
+                input id="issue-blocked-by" name="blocked_by" size="40" value=(number_list(&relations.blocked_by)) placeholder=(t::issue_numbers_placeholder(locale));
+            }
+            div class="field" {
+                label for="issue-blocks" { (t::blocks_label(locale)) }
+                input id="issue-blocks" name="blocks" size="40" value=(number_list(&relations.blocks)) placeholder=(t::issue_numbers_placeholder(locale));
+            }
+            div class="field" {
+                label for="issue-estimate" { (t::estimate_label(locale)) }
+                input id="issue-estimate" name="estimate" type="number" min="0" max="1000" value=(issue.estimate.map(|n| n.to_string()).unwrap_or_default()) placeholder=(t::estimate_placeholder(locale));
+            }
+            p { button type="submit" { (t::save_button(locale)) } }
+        }
+    }
+}
+
 /// `status` is one of `"open"`/`"closed"`/`"all"`; an unrecognized value
 /// behaves like `"all"` (see [`render_issues_list`]'s own filter).
 fn status_tabs(repo_name: &str, status: &str, q: Option<&str>, locale: Locale) -> Markup {
@@ -521,6 +569,7 @@ pub async fn render_issue_detail(
                 }
                 p { button type="submit" { (t::save_button(locale)) } }
             }
+            (render_relations_form(&issue, &relations, repo_name, &csrf_html, locale))
         }
 
         h4 { (t::comments_heading(locale)) }
@@ -573,5 +622,6 @@ mod handlers;
 
 pub(crate) use handlers::{
     handler_bulk_post, handler_close_post, handler_comment_delete_post, handler_comment_edit_post,
-    handler_comment_post, handler_create_post, handler_edit_post, handler_reopen_post, handler_transition_post,
+    handler_comment_post, handler_create_post, handler_edit_post, handler_relations_post, handler_reopen_post,
+    handler_transition_post,
 };
