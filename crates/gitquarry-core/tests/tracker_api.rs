@@ -297,3 +297,61 @@ async fn workflow_states_of_a_missing_repo_are_a_404() {
     let (status, _) = server.get("/repos/workflow-states", &[("uid", "nope")]).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn issue_fields_of_a_repo_that_never_edited_them_are_the_defaults() {
+    let server = Server::start().await;
+    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let (config, etag) = repo.remote.get_repo_config().await.unwrap();
+    storage::settings::put_repo_config(
+        server.ctx.backend().as_ref(),
+        repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &server.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let (status, json) = server.get("/repos/issue-fields", &[("uid", repo.uid.as_str())]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        json["priorities"][0],
+        serde_json::json!({"id": "urgent", "name": "Urgent"})
+    );
+    assert_eq!(json["priorities"].as_array().unwrap().len(), 4);
+    assert_eq!(json["kinds"][2], serde_json::json!({"id": "task", "name": "Task"}));
+}
+
+#[tokio::test]
+async fn issue_fields_answer_the_saved_lists_in_order() {
+    let server = Server::start().await;
+    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
+    let choice = |id: &str, name: &str| storage::entities::IssueChoice {
+        id: id.to_string(),
+        name: name.to_string(),
+    };
+    config.issue_priorities = vec![choice("p0", "P0"), choice("p1", "P1")];
+    config.issue_kinds = vec![choice("chore", "Chore")];
+    storage::settings::put_repo_config(
+        server.ctx.backend().as_ref(),
+        repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &server.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let (status, json) = server.get("/repos/issue-fields", &[("uid", repo.uid.as_str())]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["priorities"][0]["id"], "p0");
+    assert_eq!(json["priorities"][1]["id"], "p1");
+    assert_eq!(json["kinds"], serde_json::json!([{"id": "chore", "name": "Chore"}]));
+}
+
+#[tokio::test]
+async fn issue_fields_of_a_missing_repo_are_a_404() {
+    let server = Server::start().await;
+    let (status, _) = server.get("/repos/issue-fields", &[("uid", "nope")]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

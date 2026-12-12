@@ -438,6 +438,8 @@ pub async fn fork(
         // peer's label names have no guaranteed local meaning).
         labels: source_config.labels.clone(),
         workflow_states: source_config.workflow_states.clone(),
+        issue_priorities: source_config.issue_priorities.clone(),
+        issue_kinds: source_config.issue_kinds.clone(),
     };
     // `copy_all_to` just copied the source's own `config.json` to `dest`
     // too, so the CAS etag to write against is whatever that copy landed
@@ -556,6 +558,8 @@ pub async fn create_from_template(
         primary_language: source_config.primary_language.clone(),
         labels: source_config.labels.clone(),
         workflow_states: source_config.workflow_states.clone(),
+        issue_priorities: source_config.issue_priorities.clone(),
+        issue_kinds: source_config.issue_kinds.clone(),
     };
     let (_copied_config, copied_etag) = dest.remote.get_repo_config().await?;
     let _ = storage::settings::put_repo_config(

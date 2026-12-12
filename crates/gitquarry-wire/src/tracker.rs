@@ -45,6 +45,63 @@ pub fn default_workflow_states() -> Vec<WorkflowState> {
     ]
 }
 
+/// One entry of a repo's issue priorities or kinds, stored in core's
+/// `RepoConfig.issue_priorities`/`issue_kinds`. Same contract as
+/// [`WorkflowState`]: issues store `id`, so it never changes once created,
+/// and `name` is free to rename. In the priority list, list order is
+/// priority order, first highest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueChoice {
+    pub id: String,
+    pub name: String,
+}
+
+fn choices(entries: &[(&str, &str)]) -> Vec<IssueChoice> {
+    entries
+        .iter()
+        .map(|(id, name)| IssueChoice {
+            id: (*id).to_string(),
+            name: (*name).to_string(),
+        })
+        .collect()
+}
+
+/// What a repo that never edited its priorities offers.
+pub fn default_issue_priorities() -> Vec<IssueChoice> {
+    choices(&[
+        ("urgent", "Urgent"),
+        ("high", "High"),
+        ("medium", "Medium"),
+        ("low", "Low"),
+    ])
+}
+
+/// What a repo that never edited its kinds offers.
+pub fn default_issue_kinds() -> Vec<IssueChoice> {
+    choices(&[("bug", "Bug"), ("feature", "Feature"), ("task", "Task")])
+}
+
+/// `GET /_internal/repos/issue-fields` (tracker → core): the repo's
+/// effective priorities and kinds, defaults already applied, so neither list
+/// is ever empty.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IssueFieldChoices {
+    #[serde(default)]
+    pub priorities: Vec<IssueChoice>,
+    #[serde(default)]
+    pub kinds: Vec<IssueChoice>,
+}
+
+/// `GET /_internal/issues/field-ids` (webui → tracker): every priority and
+/// kind id at least one issue holds, what the settings page refuses to drop.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IssueFieldIdsInUse {
+    #[serde(default)]
+    pub priorities: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub kinds: std::collections::BTreeSet<String>,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IssueStatus {
     #[default]
@@ -87,6 +144,13 @@ pub struct IssueSummary {
     pub blocked_by: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<u32>,
+    /// An [`IssueChoice::id`] of the repo's priorities; may name one the
+    /// repo has since removed, which a page shows as the bare id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    /// As [`Self::priority`], for the repo's kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]

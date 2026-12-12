@@ -50,6 +50,7 @@ fn router(ctx: Arc<AppContext>) -> Router {
     Router::new()
         .route("/_internal/repos/labels", get(handler_repo_labels))
         .route("/_internal/repos/workflow-states", get(handler_repo_workflow_states))
+        .route("/_internal/repos/issue-fields", get(handler_repo_issue_fields))
         .route("/_internal/users/exists", get(handler_user_exists))
         .route("/_internal/tracker/merge-request", get(handler_tracker_merge_request))
         .route("/_internal/tracker/event", post(handler_tracker_event))
@@ -123,6 +124,29 @@ async fn handler_repo_workflow_states(
             StatusCode::OK,
             &RepoWorkflowStatesResponse {
                 states: &config.effective_workflow_states(),
+            },
+        ),
+        Ok((_, None)) => json_error(StatusCode::NOT_FOUND, "no such repo"),
+        Err(e) => storage_failure("reading the repo config", &e),
+    }
+}
+
+/// `GET /_internal/repos/issue-fields?uid=` — the priorities and kinds
+/// tracker validates an issue's fields against and sorts priorities by.
+/// Effective lists, like the workflow states above.
+async fn handler_repo_issue_fields(
+    State(ctx): State<Arc<AppContext>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(uid) = params.get("uid") else {
+        return json_error(StatusCode::BAD_REQUEST, "missing ?uid=");
+    };
+    match storage::settings::get_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
+        Ok((config, Some(_))) => json_response(
+            StatusCode::OK,
+            &gitquarry_wire::tracker::IssueFieldChoices {
+                priorities: config.effective_issue_priorities().into_owned(),
+                kinds: config.effective_issue_kinds().into_owned(),
             },
         ),
         Ok((_, None)) => json_error(StatusCode::NOT_FOUND, "no such repo"),

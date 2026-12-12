@@ -30,6 +30,8 @@ fn sample(number: u64) -> IssueMeta {
         blocks: Vec::new(),
         blocked_by: Vec::new(),
         estimate: None,
+        priority: None,
+        kind: None,
         created_at: "2024-01-01T00:00:00Z".to_string(),
         updated_at: "2024-01-01T00:00:00Z".to_string(),
     }
@@ -273,4 +275,58 @@ fn an_issue_in_a_state_the_repo_no_longer_has_counts_as_open() {
     assert_eq!(issue.state_id(), "in-progress");
     assert!(issue.is_open(&states));
     assert_eq!(issue.status(&states), IssueStatus::Open);
+}
+
+/// An issue stored before priority and kind existed has neither, and one
+/// that never set them is written without the keys, so it stays exactly
+/// what an older tracker wrote.
+#[tokio::test]
+async fn an_issue_without_priority_or_kind_loads_and_is_written_without_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let uid = Uid::new();
+    let old = serde_json::json!({
+        "number": 1,
+        "title": "old issue",
+        "status": "Open",
+        "author": "alice",
+        "created_at": "2024-01-01T00:00:00Z",
+        "updated_at": "2024-01-01T00:00:00Z",
+    });
+    issues_collection(&uid)
+        .put(&backend, &cipher, "1", &old, None)
+        .await
+        .unwrap();
+    let (issue, etag) = get_issue(&backend, &cipher, &uid, 1).await.unwrap();
+    let issue = issue.unwrap();
+    assert_eq!(issue.priority, None);
+    assert_eq!(issue.kind, None);
+
+    put_issue(&backend, &cipher, &uid, &issue, etag.as_deref())
+        .await
+        .unwrap();
+    let (raw, _) = issues_collection(&uid)
+        .get::<serde_json::Value>(&backend, &cipher, "1")
+        .await
+        .unwrap();
+    let raw = raw.unwrap();
+    assert!(raw.get("priority").is_none(), "{raw}");
+    assert!(raw.get("kind").is_none(), "{raw}");
+}
+
+#[tokio::test]
+async fn priority_and_kind_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let uid = Uid::new();
+    let issue = IssueMeta {
+        priority: Some("urgent".to_string()),
+        kind: Some("bug".to_string()),
+        ..sample(1)
+    };
+    put_issue(&backend, &cipher, &uid, &issue, None).await.unwrap();
+    let (read, _) = get_issue(&backend, &cipher, &uid, 1).await.unwrap();
+    let read = read.unwrap();
+    assert_eq!(read.priority.as_deref(), Some("urgent"));
+    assert_eq!(read.kind.as_deref(), Some("bug"));
 }

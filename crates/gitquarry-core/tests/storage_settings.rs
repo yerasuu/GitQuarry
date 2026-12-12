@@ -317,3 +317,24 @@ fn a_repo_config_that_never_edited_its_workflow_uses_and_writes_the_default_pair
     let written = serde_json::to_value(&old).unwrap();
     assert!(written.get("workflow_states").is_none(), "{written}");
 }
+
+/// Same discipline as the workflow: a config with no `issue_priorities` or
+/// `issue_kinds` key offers the defaults and is written back without them.
+#[test]
+fn a_repo_config_that_never_edited_its_issue_fields_uses_and_writes_the_defaults() {
+    use gitquarry_core::storage::entities::RepoConfig;
+    let old: RepoConfig = serde_json::from_str(r#"{"uid":"u1","full_name":"acme/proj","labels":[]}"#).unwrap();
+    assert!(old.issue_priorities.is_empty());
+    assert!(old.issue_kinds.is_empty());
+    let ids = |choices: &[gitquarry_core::storage::entities::IssueChoice]| {
+        choices.iter().map(|c| c.id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(&old.effective_issue_priorities()),
+        ["urgent", "high", "medium", "low"]
+    );
+    assert_eq!(ids(&old.effective_issue_kinds()), ["bug", "feature", "task"]);
+    let written = serde_json::to_value(&old).unwrap();
+    assert!(written.get("issue_priorities").is_none(), "{written}");
+    assert!(written.get("issue_kinds").is_none(), "{written}");
+}

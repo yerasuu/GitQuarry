@@ -86,6 +86,8 @@ fn issue_summary(issue: IssueMeta, states: &[WorkflowState]) -> IssueSummary {
         blocks: issue.blocks,
         blocked_by: issue.blocked_by,
         estimate: issue.estimate,
+        priority: issue.priority,
+        kind: issue.kind,
         created_at: issue.created_at,
         updated_at: issue.updated_at,
     }

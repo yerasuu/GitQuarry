@@ -472,6 +472,19 @@ pub struct RepoConfig {
     /// Read it through [`RepoConfig::effective_workflow_states`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workflow_states: Vec<WorkflowState>,
+    /// The priorities an issue can carry, highest first, edited via
+    /// `webui::repo_settings::issue_fields`. Same empty-means-default and
+    /// not-written-while-empty discipline as [`Self::workflow_states`]
+    /// ([`gitquarry_wire::tracker::default_issue_priorities`]); read it
+    /// through [`RepoConfig::effective_issue_priorities`]. A release without
+    /// this field reads a config that has it fine, but drops it on its next
+    /// write of the config, which puts the repo back on the defaults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issue_priorities: Vec<IssueChoice>,
+    /// As [`Self::issue_priorities`], for issue kinds (order is display
+    /// order only); defaults are [`gitquarry_wire::tracker::default_issue_kinds`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issue_kinds: Vec<IssueChoice>,
 }
 
 impl RepoConfig {
@@ -482,9 +495,25 @@ impl RepoConfig {
             std::borrow::Cow::Borrowed(&self.workflow_states)
         }
     }
+
+    pub fn effective_issue_priorities(&self) -> std::borrow::Cow<'_, [IssueChoice]> {
+        if self.issue_priorities.is_empty() {
+            std::borrow::Cow::Owned(gitquarry_wire::tracker::default_issue_priorities())
+        } else {
+            std::borrow::Cow::Borrowed(&self.issue_priorities)
+        }
+    }
+
+    pub fn effective_issue_kinds(&self) -> std::borrow::Cow<'_, [IssueChoice]> {
+        if self.issue_kinds.is_empty() {
+            std::borrow::Cow::Owned(gitquarry_wire::tracker::default_issue_kinds())
+        } else {
+            std::borrow::Cow::Borrowed(&self.issue_kinds)
+        }
+    }
 }
 
-pub use gitquarry_wire::tracker::WorkflowState;
+pub use gitquarry_wire::tracker::{IssueChoice, WorkflowState};
 
 /// One entry in a repo's issue-label vocabulary. `color` is always
 /// `#rrggbb` (validated by `validate::validate_hex_color` at the settings

@@ -96,6 +96,17 @@ pub struct IssueMeta {
     /// Unitless story points, not time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<u32>,
+    /// An `IssueChoice::id` from the repo's effective priorities, checked
+    /// against them when written (`domain::issue::edit`). The id may later
+    /// be removed from the set; readers then show it bare and sort it as
+    /// unset. Skipped when `None` like the fields above, with the same
+    /// consequence: a tracker built before this field drops it (and
+    /// [`Self::kind`]) when it rewrites the issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    /// As [`Self::priority`], from the repo's effective kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]

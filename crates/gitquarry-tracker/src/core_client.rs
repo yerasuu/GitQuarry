@@ -7,7 +7,7 @@
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::MergeRequestMeta;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
-use gitquarry_wire::tracker::WorkflowState;
+use gitquarry_wire::tracker::{IssueFieldChoices, WorkflowState};
 use serde::Deserialize;
 
 #[derive(Clone)]
@@ -116,6 +116,23 @@ impl CoreClient {
             .await
             .with_context(|| CoreUnavailable(format!("core's response from {url} wasn't valid JSON")))?;
         Ok(body.states)
+    }
+
+    /// `GET /_internal/repos/issue-fields?uid=` — the repo's effective
+    /// priorities (highest first) and kinds, neither ever empty.
+    pub async fn issue_fields(&self, uid: &str) -> Result<IssueFieldChoices> {
+        let url = self.url("/repos/issue-fields", &[("uid", uid)])?;
+        let resp = self
+            .get_request(&url)
+            .send()
+            .await
+            .with_context(|| CoreUnavailable(format!("couldn't reach core at {url}")))?;
+        if !resp.status().is_success() {
+            bail!(CoreUnavailable(format!("core at {url} returned {}", resp.status())));
+        }
+        resp.json()
+            .await
+            .with_context(|| CoreUnavailable(format!("core's response from {url} wasn't valid JSON")))
     }
 
     /// `GET /_internal/users/exists?username=` — the assignee-exists check
