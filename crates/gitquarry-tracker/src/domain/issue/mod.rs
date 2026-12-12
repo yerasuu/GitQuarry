@@ -104,6 +104,8 @@ const CLOSING_KEYWORDS: &[&str] = &[
     "closes", "closed", "close", "fixes", "fixed", "fix", "resolves", "resolved", "resolve",
 ];
 
+/// Only `#N` follows a keyword here: `closes !N` names a merge request, which
+/// a merge never closes, so it is ignored rather than read as issue N.
 fn closing_issue_numbers(text: &str) -> Vec<u64> {
     let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();

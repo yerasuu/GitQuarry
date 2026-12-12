@@ -567,6 +567,29 @@ async fn close_referenced_by_merge_request_ignores_a_bare_hash_mention() {
     assert_eq!(untouched.status, IssueStatus::Open);
 }
 
+/// `!N` is a merge request (kb #169), so a closing keyword before one closes
+/// nothing, not even the issue that happens to share the number.
+#[tokio::test]
+async fn close_referenced_by_merge_request_ignores_a_bang_mention() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+
+    close_referenced_by_merge_request(
+        &state,
+        &target,
+        "Add widget",
+        &format!("Closes !{}", issue.number),
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
+
+    let untouched = get(&state, &target, issue.number).await.unwrap().unwrap();
+    assert_eq!(untouched.status, IssueStatus::Open);
+}
+
 #[tokio::test]
 async fn delete_comment_allows_a_moderator_to_remove_someone_elses() {
     let dir = tempfile::tempdir().unwrap();
