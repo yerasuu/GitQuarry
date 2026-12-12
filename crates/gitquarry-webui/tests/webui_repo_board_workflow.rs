@@ -1,0 +1,268 @@
+#![cfg(feature = "tracker")]
+//! Board columns bound to workflow states, driven through `webui::router`
+//! against a real tracker and core: the column settings form, moves that
+//! transition the issue, and how a card whose issue moved elsewhere shows.
+
+use axum::http::StatusCode;
+use gitquarry_core::auth::domain::user;
+use gitquarry_core::auth::entities::Permission;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
+use gitquarry_tracker::domain::{board, issue};
+use gitquarry_tracker::storage::board::CardRef;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+const WORKFLOW: &str = "todo | To do\ndoing | In progress\ndone | Done | terminal";
+
+async fn customize(f: &TrackerFixture, workflow: &str) {
+    gitquarry_core::domain::workflow::set_states(&f.ctx, &f.repo, workflow, &BTreeSet::new(), Locale::En)
+        .await
+        .unwrap();
+}
+
+async fn session_as(f: &TrackerFixture, name: &str, perm: Permission) -> (axum::Router, Session) {
+    gitquarry_test_support::user(&f.ctx, name, false).await;
+    user::set_repo_perm(&f.ctx, name, "team/proj", Some(perm), Locale::En)
+        .await
+        .unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let session = Session::login(&app, name).await;
+    (app, session)
+}
+
+async fn page(app: &axum::Router, session: &Session) -> String {
+    let page = session.get(app, "/team/proj?view=board").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    page.body
+}
+
+async fn state_of(f: &TrackerFixture, number: u64) -> String {
+    issue::get(&f.tracker, &f.target, number)
+        .await
+        .unwrap()
+        .unwrap()
+        .state_id()
+        .to_string()
+}
+
+async fn column_of(f: &TrackerFixture, card_id: u64) -> usize {
+    let (b, _etag) = board::get(&f.tracker, &f.target).await.unwrap();
+    b.columns
+        .iter()
+        .position(|c| c.cards.iter().any(|card| card.id == card_id))
+        .unwrap()
+}
+
+/// Columns `Backlog` (unbound) and `Doing`, one issue card (id 0) in
+/// `Backlog`; `Doing` is left unbound for the test to bind.
+async fn board_with_an_issue(f: &TrackerFixture) -> u64 {
+    customize(f, WORKFLOW).await;
+    board::add_column(&f.tracker, &f.target, "Backlog").await.unwrap();
+    board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
+    let number = issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+    board::add_card(&f.tracker, &f.target, 0, CardRef::Issue(number), Locale::En)
+        .await
+        .unwrap();
+    number
+}
+
+async fn bind(f: &TrackerFixture, column: usize, state: &str) {
+    board::set_column_settings(&f.tracker, &f.target, column, Some(state), Locale::En)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_developer_binds_a_column_from_its_settings_form() {
+    let f = tracker_fixture(&[]).await;
+    board_with_an_issue(&f).await;
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+
+    let html = page(&app, &dev).await;
+    assert!(html.contains(r#"action="/_board/column_settings""#), "{html}");
+    assert!(html.contains(r#"<option value="doing">In progress</option>"#), "{html}");
+
+    let resp = dev
+        .post(
+            &app,
+            "/_board/column_settings",
+            &[("repo", "team/proj"), ("column", "1"), ("bound_state", "doing")],
+        )
+        .await;
+    assert!(resp.status.is_redirection(), "{}: {}", resp.status, resp.body);
+    let html = page(&app, &dev).await;
+    assert!(html.contains("moves issues to: In progress"), "{html}");
+    assert!(
+        html.contains(r#"<option value="doing" selected>In progress</option>"#),
+        "{html}"
+    );
+
+    dev.post(
+        &app,
+        "/_board/column_settings",
+        &[("repo", "team/proj"), ("column", "1"), ("bound_state", "")],
+    )
+    .await;
+    let (b, _etag) = board::get(&f.tracker, &f.target).await.unwrap();
+    assert_eq!(b.columns[1].bound_state, None);
+}
+
+#[tokio::test]
+async fn binding_a_state_the_repo_does_not_have_is_a_400() {
+    let f = tracker_fixture(&[]).await;
+    board_with_an_issue(&f).await;
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+    let resp = dev
+        .post(
+            &app,
+            "/_board/column_settings",
+            &[("repo", "team/proj"), ("column", "1"), ("bound_state", "closed")],
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{}", resp.body);
+    let (b, _etag) = board::get(&f.tracker, &f.target).await.unwrap();
+    assert_eq!(b.columns[1].bound_state, None);
+}
+
+#[tokio::test]
+async fn moving_a_card_into_a_bound_column_moves_its_issue() {
+    let f = tracker_fixture(&[]).await;
+    let number = board_with_an_issue(&f).await;
+    bind(&f, 1, "doing").await;
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+
+    let resp = dev
+        .post(
+            &app,
+            "/_board/move_to_column",
+            &[("repo", "team/proj"), ("card_id", "0"), ("to_column", "1")],
+        )
+        .await;
+    assert!(resp.status.is_redirection(), "{}: {}", resp.status, resp.body);
+    assert_eq!(column_of(&f, 0).await, 1);
+    assert_eq!(state_of(&f, number).await, "doing");
+}
+
+#[tokio::test]
+async fn adding_an_issue_card_to_a_bound_column_moves_its_issue() {
+    let f = tracker_fixture(&[]).await;
+    board_with_an_issue(&f).await;
+    bind(&f, 1, "doing").await;
+    let other = issue::create(&f.tracker, &f.target, "Other", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+
+    let other_field = other.to_string();
+    let resp = dev
+        .post(
+            &app,
+            "/_board/add_card",
+            &[
+                ("repo", "team/proj"),
+                ("column", "1"),
+                ("kind", "issue"),
+                ("value", &other_field),
+            ],
+        )
+        .await;
+    assert!(resp.status.is_redirection(), "{}: {}", resp.status, resp.body);
+    assert_eq!(state_of(&f, other).await, "doing");
+}
+
+#[tokio::test]
+async fn a_reporter_can_neither_move_the_card_nor_its_issue() {
+    let f = tracker_fixture(&[]).await;
+    let number = board_with_an_issue(&f).await;
+    bind(&f, 1, "doing").await;
+    let (app, reporter) = session_as(&f, "rita", Permission::Reporter).await;
+
+    let resp = reporter
+        .post(
+            &app,
+            "/_board/move_to_column",
+            &[("repo", "team/proj"), ("card_id", "0"), ("to_column", "1")],
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::FORBIDDEN, "{}", resp.body);
+    let resp = reporter
+        .post(
+            &app,
+            "/_board/column_settings",
+            &[("repo", "team/proj"), ("column", "0"), ("bound_state", "done")],
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::FORBIDDEN, "{}", resp.body);
+    assert_eq!(column_of(&f, 0).await, 0);
+    assert_eq!(state_of(&f, number).await, "todo");
+}
+
+/// The issue moved from its own page while its card sat in a bound column:
+/// the card stays where it is and says where the issue really is.
+#[tokio::test]
+async fn a_card_whose_issue_moved_elsewhere_is_marked() {
+    let f = tracker_fixture(&[]).await;
+    let number = board_with_an_issue(&f).await;
+    bind(&f, 1, "doing").await;
+    board::move_card_to_column(&f.tracker, &f.target, 0, 1, Locale::En)
+        .await
+        .unwrap();
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+    assert!(!page(&app, &dev).await.contains("issue is in:"));
+
+    issue::transition(&f.tracker, &f.target, number, "done", Locale::En)
+        .await
+        .unwrap();
+    let html = page(&app, &dev).await;
+    assert!(
+        html.contains(r#"<span class="badge warn">issue is in: Done</span>"#),
+        "{html}"
+    );
+    assert_eq!(column_of(&f, 0).await, 1);
+
+    // Moving it back into its bound column puts the issue back too.
+    dev.post(
+        &app,
+        "/_board/move_to_column",
+        &[("repo", "team/proj"), ("card_id", "0"), ("to_column", "0")],
+    )
+    .await;
+    dev.post(
+        &app,
+        "/_board/move_to_column",
+        &[("repo", "team/proj"), ("card_id", "0"), ("to_column", "1")],
+    )
+    .await;
+    assert_eq!(state_of(&f, number).await, "doing");
+    assert!(!page(&app, &dev).await.contains("issue is in:"));
+}
+
+#[tokio::test]
+async fn a_card_in_an_unbound_column_is_never_marked() {
+    let f = tracker_fixture(&[]).await;
+    let number = board_with_an_issue(&f).await;
+    issue::transition(&f.tracker, &f.target, number, "done", Locale::En)
+        .await
+        .unwrap();
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+    assert!(!page(&app, &dev).await.contains("issue is in:"));
+}
+
+#[tokio::test]
+async fn a_column_bound_to_a_deleted_state_says_so_and_still_renders() {
+    let f = tracker_fixture(&[]).await;
+    board_with_an_issue(&f).await;
+    bind(&f, 1, "doing").await;
+    customize(&f, "todo | To do\ndone | Done | terminal").await;
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+
+    let html = page(&app, &dev).await;
+    assert!(html.contains("no longer exists; this column doesn"), "{html}");
+    assert!(html.contains("doing"), "{html}");
+    assert!(!html.contains(r#"value="doing""#), "{html}");
+}

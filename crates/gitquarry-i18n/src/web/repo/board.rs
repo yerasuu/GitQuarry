@@ -27,6 +27,23 @@ msg!(move_to_column_option(target: usize) {
     Locale::En => "column {target}",
 });
 
+msg!(column_settings_summary() { Locale::Es => "ajustes de la columna", Locale::En => "column settings" });
+msg!(bound_state_label() { Locale::Es => "estado del issue", Locale::En => "issue state" });
+msg!(bound_state_none() { Locale::Es => "(ninguno)", Locale::En => "(none)" });
+msg!(save_column_settings_button() { Locale::Es => "guardar", Locale::En => "save" });
+msg!(bound_state_hint(state: &str) {
+    Locale::Es => "mueve los issues a: {state}",
+    Locale::En => "moves issues to: {state}",
+});
+msg!(bound_state_missing(id: &str) {
+    Locale::Es => "el estado \"{id}\" ya no existe; esta columna no mueve issues",
+    Locale::En => "state \"{id}\" no longer exists; this column doesn't move issues",
+});
+msg!(state_differs_badge(state: &str) {
+    Locale::Es => "el issue esta en: {state}",
+    Locale::En => "issue is in: {state}",
+});
+
 msg!(closed_badge() { Locale::Es => "cerrado", Locale::En => "closed" });
 msg!(merged_badge() { Locale::Es => "mergeado", Locale::En => "merged" });
 msg!(broken_reference_hint() { Locale::Es => "(referencia rota)", Locale::En => "(broken reference)" });

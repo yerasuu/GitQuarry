@@ -23,10 +23,11 @@ use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain;
+use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::board as t;
 use gitquarry_wire::MrStatus;
-use gitquarry_wire::tracker::{BoardCardDto, CardRefDto, IssueStatus};
+use gitquarry_wire::tracker::{BoardCardDto, CardRefDto, IssueStatus, WorkflowState};
 use maud::{Markup, PreEscaped, html};
 
 fn tracker_unavailable(locale: Locale) -> AppError {
@@ -55,13 +56,33 @@ async fn can_manage(ctx: &AppContext, headers: &HeaderMap, repo_name: &str) -> R
     Ok(perm >= Some(Permission::Developer))
 }
 
+/// The default pair's stored names are English, so a repo that never edited
+/// its workflow shows the localized open/closed its issue pages show.
+fn state_name(config: &RepoConfig, state: &WorkflowState, locale: Locale) -> String {
+    if !config.workflow_states.is_empty() {
+        return state.name.clone();
+    }
+    if state.terminal {
+        gitquarry_i18n::web::repo::issues::closed_status(locale)
+    } else {
+        gitquarry_i18n::web::repo::issues::open_status(locale)
+    }
+}
+
 async fn render_card_body(
     ctx: &AppContext,
     target: &ResolvedRepo,
-    repo_name: &str,
     card: &CardRefDto,
-    locale: Locale,
+    render: &CardRenderCtx<'_>,
 ) -> Markup {
+    let CardRenderCtx {
+        repo_name,
+        config,
+        states,
+        bound,
+        locale,
+        ..
+    } = *render;
     match card {
         CardRefDto::Issue(number) => {
             let issue = match &ctx.tracker {
@@ -72,12 +93,27 @@ async fn render_card_body(
                 None => None,
             };
             match issue {
-                Some(issue) => html! {
-                    a href=(repo_link(repo_name, "issue", "").number(*number).to_string()) { "#" (number) " " (issue.title) }
-                    @if issue.status == IssueStatus::Closed {
-                        " " span class="badge" { (t::closed_badge(locale)) }
+                Some(issue) => {
+                    // The board never rewrites itself to follow an issue moved
+                    // elsewhere (issue page, `closes #N`), so a card in a bound
+                    // column can disagree with its issue; say so rather than
+                    // pretend the column is the truth.
+                    let differs = bound.filter(|b| b.id != issue.state).map(|_| {
+                        states
+                            .iter()
+                            .find(|s| s.id == issue.state)
+                            .map_or_else(|| issue.state.clone(), |s| state_name(config, s, locale))
+                    });
+                    html! {
+                        a href=(repo_link(repo_name, "issue", "").number(*number).to_string()) { "#" (number) " " (issue.title) }
+                        @if issue.status == IssueStatus::Closed {
+                            " " span class="badge" { (t::closed_badge(locale)) }
+                        }
+                        @if let Some(state) = differs {
+                            " " span class="badge warn" { (t::state_differs_badge(locale, &state)) }
+                        }
                     }
-                },
+                }
                 None => html! { em { (t::broken_reference_hint(locale)) } },
             }
         }
@@ -102,6 +138,11 @@ async fn render_card_body(
 #[derive(Clone, Copy)]
 struct CardRenderCtx<'a> {
     repo_name: &'a str,
+    config: &'a RepoConfig,
+    states: &'a [WorkflowState],
+    /// The column's bound state, `None` when unbound or bound to a state the
+    /// workflow no longer has.
+    bound: Option<&'a WorkflowState>,
     column_count: usize,
     column_index: usize,
     can_manage: bool,
@@ -122,8 +163,9 @@ async fn render_card(
         can_manage,
         csrf_html,
         locale,
+        ..
     } = *render;
-    let body = render_card_body(ctx, target, repo_name, &card.card, locale).await;
+    let body = render_card_body(ctx, target, &card.card, render).await;
     html! {
         div class="commit-meta" draggable=[can_manage.then_some("true")] {
             p { (body) }
@@ -177,6 +219,8 @@ pub async fn render_board(
         return Err(tracker_unavailable(locale));
     };
     let board = tracker_client::get_board(tracker, &target.uid).await?;
+    let (config, _etag) = target.remote.get_repo_config().await?;
+    let states = config.effective_workflow_states();
     let can_manage = can_manage(ctx, headers, repo_name).await?;
     let csrf_html = csrf_field(headers);
     let column_count = board.columns.len();
@@ -184,8 +228,15 @@ pub async fn render_board(
     let mut columns_markup = Vec::with_capacity(column_count);
     for (column_index, column) in board.columns.iter().enumerate() {
         let mut cards_markup = Vec::with_capacity(column.cards.len());
+        let bound = column
+            .bound_state
+            .as_deref()
+            .and_then(|id| states.iter().find(|s| s.id == id));
         let render_ctx = CardRenderCtx {
             repo_name,
+            config: &config,
+            states: &states,
+            bound,
             column_count,
             column_index,
             can_manage,
@@ -198,6 +249,14 @@ pub async fn render_board(
         columns_markup.push(html! {
             div class="board-column" data-column-index=(column_index) {
                 h4 { (column.name) }
+                @if let Some(id) = &column.bound_state {
+                    p class="muted" {
+                        @match bound {
+                            Some(state) => (t::bound_state_hint(locale, &state_name(&config, state, locale))),
+                            None => (t::bound_state_missing(locale, id)),
+                        }
+                    }
+                }
                 @for card in &cards_markup {
                     (card)
                 }
@@ -208,6 +267,26 @@ pub async fn render_board(
                             input type="hidden" name="repo" value=(repo_name);
                             input type="hidden" name="column" value=(column_index);
                             button type="submit" { (t::remove_column_button(locale)) }
+                        }
+                    }
+                    details {
+                        summary { (t::column_settings_summary(locale)) }
+                        form method="post" action="/_board/column_settings" {
+                            (PreEscaped(&csrf_html))
+                            input type="hidden" name="repo" value=(repo_name);
+                            input type="hidden" name="column" value=(column_index);
+                            div class="field" {
+                                label { (t::bound_state_label(locale)) }
+                                select name="bound_state" {
+                                    option value="" { (t::bound_state_none(locale)) }
+                                    @for state in states.iter() {
+                                        option value=(state.id) selected[bound.is_some_and(|b| b.id == state.id)] {
+                                            (state_name(&config, state, locale))
+                                        }
+                                    }
+                                }
+                            }
+                            p { button type="submit" { (t::save_column_settings_button(locale)) } }
                         }
                     }
                     details {
@@ -262,6 +341,6 @@ pub async fn render_board(
 mod handlers;
 
 pub(crate) use handlers::{
-    handler_add_card_post, handler_add_column_post, handler_move_card_down_post, handler_move_card_to_column_post,
-    handler_move_card_up_post, handler_remove_card_post, handler_remove_column_post,
+    handler_add_card_post, handler_add_column_post, handler_column_settings_post, handler_move_card_down_post,
+    handler_move_card_to_column_post, handler_move_card_up_post, handler_remove_card_post, handler_remove_column_post,
 };

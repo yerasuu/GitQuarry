@@ -316,6 +316,26 @@ pub(crate) async fn add_board_column(tracker: &TrackerLink, uid: &Uid, name: &st
     .await
 }
 
+pub(crate) async fn set_board_column_settings(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    column_index: usize,
+    bound_state: Option<&str>,
+) -> Result<bool> {
+    post(
+        tracker,
+        endpoint(
+            tracker,
+            uid,
+            &["board", "columns", &column_index.to_string(), "settings"],
+        )?,
+        &BoardColumnSettingsRequest {
+            bound_state: bound_state.map(str::to_string),
+        },
+    )
+    .await
+}
+
 pub(crate) async fn remove_board_column(tracker: &TrackerLink, uid: &Uid, column_index: usize) -> Result<bool> {
     post(
         tracker,

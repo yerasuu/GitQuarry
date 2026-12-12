@@ -125,6 +125,53 @@ pub(crate) async fn handler_add_column_post(
 }
 
 #[derive(serde::Deserialize)]
+pub(crate) struct ColumnSettingsForm {
+    repo: String,
+    column: usize,
+    /// A workflow state id, or empty to unbind; tracker refuses an id the
+    /// repo's workflow doesn't have.
+    #[serde(default)]
+    bound_state: String,
+    #[serde(default)]
+    csrf: String,
+}
+
+pub(crate) async fn handler_column_settings_post(
+    State(ctx): State_,
+    headers: HeaderMap,
+    Form(form): Form<ColumnSettingsForm>,
+) -> Result<Response, AppError> {
+    let me = match require_login(&ctx, &headers, &format!("/{}", url_encode(&form.repo))).await {
+        Ok(u) => u,
+        Err(resp) => return Ok(*resp),
+    };
+    require_csrf(&headers, &form.csrf)?;
+    let locale = effective_locale(&ctx, &headers).await;
+    let (resolved, name) = resolve_target(&ctx, &headers, &form.repo, locale).await?;
+    require_developer_permission(&ctx, &me, &name, locale).await?;
+    let Some(tracker) = &ctx.tracker else {
+        return Err(tracker_unavailable(locale));
+    };
+
+    let bound_state = Some(form.bound_state.trim()).filter(|s| !s.is_empty());
+    let ok = tracker_client::set_board_column_settings(tracker, &resolved.uid, form.column, bound_state)
+        .await
+        .map_err(tracker_client::app_error)?;
+    check_ok(ok, locale)?;
+
+    gitquarry_core::storage::audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &me.username,
+        "board.column_settings",
+        &name,
+        bound_state.map(str::to_string),
+    )
+    .await;
+    Ok(Redirect::to(&repo_link(&name, "board", "").to_string()).into_response())
+}
+
+#[derive(serde::Deserialize)]
 pub(crate) struct ColumnActionForm {
     repo: String,
     column: usize,

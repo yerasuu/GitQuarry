@@ -154,3 +154,8 @@ async fn board_move_down_404s_for_an_outsider_on_a_private_repo() {
 async fn board_move_to_column_404s_for_an_outsider_on_a_private_repo() {
     assert_hidden_from_an_outsider("/_board/move_to_column", &[("card_id", "0"), ("to_column", "0")]).await;
 }
+
+#[tokio::test]
+async fn board_column_settings_404s_for_an_outsider_on_a_private_repo() {
+    assert_hidden_from_an_outsider("/_board/column_settings", &[("column", "0"), ("bound_state", "")]).await;
+}

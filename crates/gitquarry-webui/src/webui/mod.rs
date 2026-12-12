@@ -421,6 +421,10 @@ fn tracker_routes(router: Router<Arc<AppContext>>) -> Router<Arc<AppContext>> {
             axum::routing::post(repo::board::handler_add_column_post),
         )
         .route(
+            "/_board/column_settings",
+            axum::routing::post(repo::board::handler_column_settings_post),
+        )
+        .route(
             "/_board/remove_column",
             axum::routing::post(repo::board::handler_remove_column_post),
         )
