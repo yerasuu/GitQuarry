@@ -685,7 +685,7 @@ async fn handler_milestone_list(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match milestone::list(&state, &target).await {
+    match milestone::list_reconciled(&state, &target).await {
         Ok(milestones) => Json(milestones.into_iter().map(milestone_summary).collect::<Vec<_>>()).into_response(),
         Err(e) => error_response(e),
     }

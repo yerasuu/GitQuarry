@@ -9,7 +9,8 @@
 //! Unlike a label or an assignee, a milestone *does* carry a back-reference:
 //! [`MilestoneMeta::open_issues`]/`closed_issues`, maintained incrementally
 //! by [`bump_counts`] from `domain::issue::edit` (milestone reassignment)
-//! and `domain::issue::transition` (status change).
+//! and `domain::issue::transition` (status change), and recomputed from the
+//! issues by [`recount`]/[`list_reconciled`] when they have drifted.
 
 use crate::domain::{DomainError, validate_line, validate_text};
 use crate::i18n;
@@ -19,6 +20,10 @@ use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
 use s3db::Cas;
+
+mod counts;
+
+pub use counts::{bump_counts, list_reconciled, recount};
 
 /// Same cap as an issue title: both are one heading-sized line.
 const MAX_TITLE_BYTES: usize = 256;
@@ -166,32 +171,4 @@ pub async fn reopen(state: &TrackerState, target: &TrackerTarget, number: u64, l
         locale,
     )
     .await
-}
-
-/// Best-effort read/modify/CAS-write against `number`'s own
-/// `open_issues`/`closed_issues`. Deltas are signed so one call can express
-/// a move between buckets, clamped at zero. A no-op, not an error, if
-/// `number` doesn't resolve.
-pub async fn bump_counts(
-    state: &TrackerState,
-    target: &TrackerTarget,
-    number: u64,
-    open_delta: i32,
-    closed_delta: i32,
-) {
-    let Ok((Some(mut milestone), etag)) =
-        milestones::get_milestone(state.backend.as_ref(), &state.cipher, &target.uid, number).await
-    else {
-        return;
-    };
-    milestone.open_issues = (i64::from(milestone.open_issues) + i64::from(open_delta)).max(0) as u32;
-    milestone.closed_issues = (i64::from(milestone.closed_issues) + i64::from(closed_delta)).max(0) as u32;
-    let _ = milestones::put_milestone(
-        state.backend.as_ref(),
-        &state.cipher,
-        &target.uid,
-        &milestone,
-        etag.as_deref(),
-    )
-    .await;
 }
