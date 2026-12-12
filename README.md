@@ -186,7 +186,8 @@ starts with `env:`, `file:` or `literal:` takes a `literal:` prefix, removed
 once: `"literal:env:x"` is the value `env:x`. On unix a `file:` secret that
 group or others can write stops startup, and one they can only read logs a
 warning (Docker mounts secrets 0444); a config holding a literal secret is held
-to the same rule.
+to the same rule. `gitquarry config check` runs all of this without starting
+the server.
 
 Writes that can't reach the bucket right away are spooled locally and replayed
 by the server, at startup and every minute. Each bucket's spool lives under the
@@ -439,6 +440,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry mirror force --repo OWNER/NAME --mirror ID --ref REF --direction local\|remote [--apply --confirm-ref REF [--confirm-head]]` | Overwrite one side of a diverged ref. `--direction` names the side that is **overwritten**: `remote` = this repo wins (the remote's ref is replaced), `local` = the remote wins (this repo's ref is replaced). Without `--apply` only the preview (both shas, the commits the overwritten side loses). `--apply` needs `--confirm-ref` equal to `--ref`, plus `--confirm-head` for the default branch, and overwrites exactly the shas the same run's preview showed (refuses if a side moved). Protected refs are never forced; 10 forces per mirror per 24 h; the overwritten sha stays restorable; audited as `mirror.ref.force` by `operator`. Exit 0 done, 1 refused or failed |
 | `gitquarry migrate [--apply]` | Report (or run) pending bucket data migrations; the server runs these itself at startup and leaves contract ones (below) |
 | `gitquarry migrate --contract [--apply --previous-release-retired]` | Report (or run) the contract migrations, once no process of the previous release is left |
+| `gitquarry config check [--config PATH]` | Validate the config without starting or writing anything: resolve every secret source and check file modes, open each bucket with its passphrase (one not initialised yet is reported, not created), validate `[federation]`, `[tracker]` and `[artifacts]` and read the modules' own configs when found. One `ok`/`warn`/`fail` line per check, secret sources by kind only (`literal`, `env:NAME`, `file:PATH`); exit 0 nothing failed, 1 a check failed, 2 bad arguments. The deploy script's config gate |
 | `gitquarry release-compat <tag-changelog/vX.Y.Z.md>` | Print `rolling` or `stop-the-world` as a release declares it; exit 0 valid, 1 invalid, 2 unreadable |
 | `gitquarry backup [--dest DEST] [--minimal \| --with-derived] [--snapshot-blobs]` | Replicate the bucket and snapshot its config to the backup destination |
 | `gitquarry restore --list` / `restore <snapshot-id> [--apply]` | List snapshots, or write one back over the live data |

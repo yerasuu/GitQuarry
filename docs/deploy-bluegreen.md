@@ -79,22 +79,29 @@ Rolling (the default):
    `verify-release.sh` vouched for, fed to the new binary's
    `gitquarry release-compat`. `stop-the-world` without `--stop-the-world`
    is refused (exit 1); a missing or invalid declaration too.
-4. **Data revisions.** `gitquarry migrate` (dry run) with the new binary:
+4. **Config check.** `gitquarry config check` with the new binary and the
+   instance's config: every `env:`/`file:` secret source resolves, file
+   modes pass, each bucket opens with its passphrase, the module sections
+   are valid. It writes nothing; a bucket with no encryption config yet is
+   reported `not initialised` and passes. Any `fail` line (exit 1) refuses
+   the release; its `warn` and `fail` lines are shown, never a secret value.
+   A release older than the command fails this gate too.
+5. **Data revisions.** `gitquarry migrate` (dry run) with the new binary:
    its data revision and the bucket's reader floor; a binary that can't read
    the bucket fails here. The previous release's revision comes from
    `$STATE_DIR/revisions/<tag>`, else from its own `migrate`, else stays
    unknown (warning: no automatic rollback this time).
-5. **Start** the idle colour (cleared first) on the new release.
-6. **Ready.** Poll its `/_readyz` until 200, up to `READY_TIMEOUT`.
-7. **Smoke.** `smoke.sh` against the colour's direct ports.
-8. **Flip** traffic to it; `$STATE_DIR/active` follows.
-9. **Drain.** `stop` the old colour (SIGTERM, drain, bounded by
+6. **Start** the idle colour (cleared first) on the new release.
+7. **Ready.** Poll its `/_readyz` until 200, up to `READY_TIMEOUT`.
+8. **Smoke.** `smoke.sh` against the colour's direct ports.
+9. **Flip** traffic to it; `$STATE_DIR/active` follows.
+10. **Drain.** `stop` the old colour (SIGTERM, drain, bounded by
    `STOP_TIMEOUT`). Its release stays installed.
-10. **Watch.** Poll the new colour's `/_readyz` every `WATCH_INTERVAL` for
+11. **Watch.** Poll the new colour's `/_readyz` every `WATCH_INTERVAL` for
     `WATCH_MINUTES`; `WATCH_FAILURES` failures in a row end the window.
 
-A failure in 1 to 7 stops the new colour and exits 1; the old one was never
-touched. A failure in 10 rolls back when the reader floor allows it:
+A failure in 1 to 8 stops the new colour and exits 1; the old one was never
+touched. A failure in 11 rolls back when the reader floor allows it:
 `min_reader` (read again now, with the new binary, so what the failed
 release wrote counts) must not exceed the previous release's data revision
 (release-compat.md, rule 5). Then the old colour restarts on its release,
@@ -106,8 +113,8 @@ reader floor is 3, above v0.7.0's data revision 2: only a backup goes back`.
 ### Stop-the-world short cut
 
 `--stop-the-world` is the documented short stop for a release that can't run
-next to the previous one (release-compat.md): after steps 1 to 4 it stops
-the old colour first (downtime starts), then 5 to 8 as above. A gate failure
+next to the previous one (release-compat.md): after steps 1 to 5 it stops
+the old colour first (downtime starts), then 6 to 9 as above. A gate failure
 then stops the new colour and restarts the old one if the reader floor
 allows it (exit 3), else exits 4. A failure in the watch window after such a
 flip never rolls back on its own (exit 4): the previous release may not
@@ -171,7 +178,7 @@ table). Without it the first deploy has no automatic rollback.
 | `start COLOUR TAG` | start `COLOUR` on `TAG` with its own mirrors and cache dir (the instance lock refuses a shared one); return once launched |
 | `stop COLOUR` | SIGTERM, wait for the drain, return once it is gone; succeed when it isn't running |
 | `flip COLOUR` | send every new connection to `COLOUR`; connections already open stay where they are |
-| `run COLOUR TAG ARGS...` | run `gitquarry ARGS` of release `TAG` with the instance's config, stdin passed through, without serving (`migrate`, `release-compat /dev/stdin`) |
+| `run COLOUR TAG ARGS...` | run `gitquarry ARGS` of release `TAG` with the instance's config, stdin passed through, without serving (`release-compat /dev/stdin`, `config check`, `migrate`) |
 
 `scripts/deploy/runtime-compose.sh` implements it over
 `deploy/docker-compose.bluegreen.yml`: `install` loads `gitquarry-image.tar`
@@ -209,6 +216,9 @@ reads the target port per connection stands in for the proxy:
 - a good release takes over while `git ls-remote` loops over ssh and HTTP
   through the switch, without one failed call; the old process is gone and
   its release kept;
+- a config the new release's `gitquarry config check` rejects (a passphrase
+  that doesn't open the bucket) stops the deploy before `migrate` or any
+  start, naming neither passphrase;
 - a release whose `/_readyz` answers 503 (a configured tracker that is down)
   is stopped before the flip, the old colour never touched;
 - a crash in the watch window rolls back to the old colour;

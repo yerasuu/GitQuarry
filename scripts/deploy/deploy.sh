@@ -1,7 +1,8 @@
 #!/bin/sh
 # Blue/green deploy of one GitQuarry release on this host, run by an
 # external runner over ssh (kb #309). Verifies the release, refuses a
-# rolling deploy of a stop-the-world release, starts the idle colour next to
+# rolling deploy of a stop-the-world release, checks the configuration with
+# the new binary (`gitquarry config check`), starts the idle colour next to
 # the serving one, gates it on /_readyz and smoke.sh, flips traffic, drains
 # the old colour, then watches the new one and rolls back when the reader
 # floor allows it. Contract, state layout and runtime adapters:
@@ -311,26 +312,27 @@ deploy: plan for $TAG ($mode), now serving $OLD on $OLD_TAG
   1. fetch $TAG into a fresh temp dir and verify it with verify-release.sh against $SIGNERS
   2. install it through the runtime adapter, keeping every earlier release
   3. read compat from tag-changelog/$TAG.md at the verified commit; refuse stop-the-world without --stop-the-world
-  4. read the data revision and reader floor with the new binary (gitquarry migrate, dry run)
+  4. check the configuration with the new binary (gitquarry config check)
+  5. read the data revision and reader floor with the new binary (gitquarry migrate, dry run)
 PLAN
     if [ "$STW" = 1 ]; then
         cat <<PLAN
-  5. stop $OLD (SIGTERM, drain up to ${STOP_TIMEOUT}s): downtime starts
-  6. start $NEW on $TAG, wait for $(web_of "$NEW")/_readyz (up to ${READY_TIMEOUT}s)
-  7. smoke.sh --web $(web_of "$NEW") --ssh $(ssh_of "$NEW") --repo $SMOKE_REPO
-  8. flip traffic to $NEW
-  9. watch $(web_of "$NEW")/_readyz for $WATCH_MINUTES min; no automatic rollback after a stop-the-world flip
-on a gate failure in 6-7: stop $NEW and restart $OLD on $OLD_TAG if the reader floor allows it (exit 3), else exit 4
+  6. stop $OLD (SIGTERM, drain up to ${STOP_TIMEOUT}s): downtime starts
+  7. start $NEW on $TAG, wait for $(web_of "$NEW")/_readyz (up to ${READY_TIMEOUT}s)
+  8. smoke.sh --web $(web_of "$NEW") --ssh $(ssh_of "$NEW") --repo $SMOKE_REPO
+  9. flip traffic to $NEW
+ 10. watch $(web_of "$NEW")/_readyz for $WATCH_MINUTES min; no automatic rollback after a stop-the-world flip
+on a gate failure in 7-8: stop $NEW and restart $OLD on $OLD_TAG if the reader floor allows it (exit 3), else exit 4
 PLAN
     else
         cat <<PLAN
-  5. start $NEW on $TAG, wait for $(web_of "$NEW")/_readyz (up to ${READY_TIMEOUT}s)
-  6. smoke.sh --web $(web_of "$NEW") --ssh $(ssh_of "$NEW") --repo $SMOKE_REPO
-  7. flip traffic to $NEW
-  8. stop $OLD (SIGTERM, drain up to ${STOP_TIMEOUT}s), keeping its release installed
-  9. watch $(web_of "$NEW")/_readyz for $WATCH_MINUTES min ($WATCH_FAILURES failures in a row, every ${WATCH_INTERVAL}s)
-on a gate failure in 1-6: stop $NEW, $OLD is never touched (exit 1)
-on a failure in 9: back to $OLD on $OLD_TAG if the reader floor allows it (exit 3), else exit 4
+  6. start $NEW on $TAG, wait for $(web_of "$NEW")/_readyz (up to ${READY_TIMEOUT}s)
+  7. smoke.sh --web $(web_of "$NEW") --ssh $(ssh_of "$NEW") --repo $SMOKE_REPO
+  8. flip traffic to $NEW
+  9. stop $OLD (SIGTERM, drain up to ${STOP_TIMEOUT}s), keeping its release installed
+ 10. watch $(web_of "$NEW")/_readyz for $WATCH_MINUTES min ($WATCH_FAILURES failures in a row, every ${WATCH_INTERVAL}s)
+on a gate failure in 1-7: stop $NEW, $OLD is never touched (exit 1)
+on a failure in 10: back to $OLD on $OLD_TAG if the reader floor allows it (exit 3), else exit 4
 PLAN
     fi
     exit 0
@@ -621,7 +623,21 @@ if [ "$COMPAT" = stop-the-world ] && [ "$STW" = 0 ]; then
     finish 1 "gate failed: $TAG declares compat: stop-the-world; rerun with --stop-the-world for a short stop (docs/deploy-bluegreen.md); $OLD untouched"
 fi
 
-# 3. Data revisions: the new one, and the old one for the rollback rule.
+# 3. The configuration as the new release reads it. Before the migrate dry
+# run below, which bootstraps a bucket that has no encryption config yet:
+# the check only reads, and reports such a bucket as not initialised.
+rt run "$NEW" "$TAG" config check
+cc_rc=$?
+grep -E '^(warn|fail) ' "$WORK/rt.out" >"$WORK/check.out"
+show "$WORK/check.out" 40
+if [ "$cc_rc" != 0 ]; then
+    # No check line at all: the binary failed before checking anything.
+    [ -s "$WORK/check.out" ] || show "$WORK/rt.out"
+    finish 1 "gate failed: gitquarry config check of $TAG failed; $OLD untouched"
+fi
+say "config check passed"
+
+# 4. Data revisions: the new one, and the old one for the rollback rule.
 if ! data_version "$NEW" "$TAG"; then
     show "$WORK/rt.out"
     finish 1 "gate failed: $TAG cannot read the bucket's data version; $OLD untouched"
@@ -638,7 +654,7 @@ fi
 
 if probe "$OLD"; then :; else say "warning: $OLD is not ready before the deploy ($READYZ)"; fi
 
-# 4. Start the idle colour. Stop-the-world stops the serving one first.
+# 5. Start the idle colour. Stop-the-world stops the serving one first.
 if [ "$STW" = 1 ]; then
     PHASE=old-stopped
     say "stopping $OLD (stop-the-world: downtime starts)"
@@ -667,7 +683,7 @@ say "$NEW is ready"
 smoke "$NEW" || gate_failed "smoke test failed on $NEW"
 hook_audit gates-passed "colour=$NEW" "tag=$TAG"
 
-# 5. Flip, then drain the old colour (rolling: it served until now).
+# 6. Flip, then drain the old colour (rolling: it served until now).
 rt_or_show flip "$NEW" || gate_failed "flip to $NEW failed"
 PHASE=flipped
 put_state active "$NEW"
@@ -682,7 +698,7 @@ if [ "$STW" = 0 ]; then
     hook_audit drained "colour=$OLD"
 fi
 
-# 6. Watch the new colour.
+# 7. Watch the new colour.
 if [ "$WATCH_MINUTES" -gt 0 ]; then
     PHASE=watching
     say "watching $NEW for $WATCH_MINUTES min"

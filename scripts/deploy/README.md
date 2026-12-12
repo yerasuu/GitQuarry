@@ -109,9 +109,10 @@ codes) for the deploy script: [docs/release-signing.md](../../docs/release-signi
 
 `deploy.sh` is what the runner calls, over ssh with a key whose `command=`
 is the script (`--from-ssh`): verify the release, check its `compat:`
-declaration, start the idle colour, gate it on `/_readyz` and `smoke.sh`,
-flip, drain the old colour, watch, and roll back when the reader floor
-allows it. `runtime-compose.sh` is its adapter for
+declaration, check the configuration with the new binary (`gitquarry config
+check`: secret sources, file modes, each bucket's passphrase), start the idle
+colour, gate it on `/_readyz` and `smoke.sh`, flip, drain the old colour,
+watch, and roll back when the reader floor allows it. `runtime-compose.sh` is its adapter for
 `deploy/docker-compose.bluegreen.yml` and Traefik.
 
 ```sh

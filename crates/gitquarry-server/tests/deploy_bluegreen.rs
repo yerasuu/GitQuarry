@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const PASSPHRASE: &str = "hunter2";
+const WRONG_PASSPHRASE: &str = "wrong-passphrase-6d1f";
 const REPO: &str = "alice/canary";
 const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/deploy");
 const BASE_IMAGE: &str = "rust@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -626,6 +627,7 @@ async fn a_good_release_takes_over_with_no_refused_connection() {
         run.text
     );
     assert!(run.text.contains("PASS push-canary"), "{}", run.text);
+    assert!(run.text.contains("deploy: config check passed"), "{}", run.text);
     assert!(
         failures.is_empty(),
         "{} failed git calls, first: {}",
@@ -653,6 +655,9 @@ async fn a_good_release_takes_over_with_no_refused_connection() {
         "the previous release was not kept"
     );
     let calls = f.calls();
+    let check = calls.find("run green v1.1.0 config check").unwrap();
+    let migrate = calls.find("run green v1.1.0 migrate").unwrap();
+    assert!(check < migrate, "the config check ran after migrate: {calls}");
     let order: Vec<&str> = calls.lines().map(|l| l.split(' ').next().unwrap()).collect();
     let flip = calls.lines().position(|l| l == "flip green").unwrap();
     let stop_blue = calls.lines().position(|l| l == "stop blue").unwrap();
@@ -688,6 +693,47 @@ async fn a_release_that_never_gets_ready_is_stopped_before_the_flip() {
     assert!(f.pid("green").is_none(), "green still runs");
     let calls = f.calls();
     assert!(!calls.contains("flip") && !calls.contains("stop blue"), "{calls}");
+}
+
+/// The new release's `gitquarry config check` gates the deploy: here the
+/// config no longer opens the bucket (blue read the good one at its start),
+/// and the deploy stops before `migrate` or any start, naming neither
+/// passphrase.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_that_fails_the_check_stops_the_deploy_before_any_start() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new(false).await;
+    f.bootstrap();
+    let config = f.root().join("gitquarry.toml");
+    let wrong = read(&config).replace(PASSPHRASE, WRONG_PASSPHRASE);
+    gitquarry_test_support::private_file::write_private(&config, wrong).unwrap();
+
+    let run = f.deploy(&["--tag", "v1.1.0"]);
+
+    assert_eq!(run.code, Some(1), "{}", run.text);
+    assert!(run.text.contains("fail bucket main:"), "{}", run.text);
+    assert!(
+        run.text
+            .contains("gate failed: gitquarry config check of v1.1.0 failed; blue untouched"),
+        "{}",
+        run.text
+    );
+    assert!(
+        !run.text.contains(PASSPHRASE) && !run.text.contains(WRONG_PASSPHRASE),
+        "a passphrase leaked:\n{}",
+        run.text
+    );
+    f.assert_no_secret(&run);
+    let calls = f.calls();
+    assert!(calls.contains("run green v1.1.0 config check"), "{calls}");
+    assert!(
+        !calls.contains("start") && !calls.contains("stop") && !calls.contains(" migrate"),
+        "{calls}"
+    );
+    assert_eq!(f.state("active"), "blue");
+    assert!(f.ready(f.ports.blue_web), "blue stopped serving");
 }
 
 /// Waits for the flip to green, then kills green, as a crash inside the
