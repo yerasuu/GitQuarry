@@ -20,9 +20,10 @@
 //! "an opaque secret linking this instance to another one" shape, no need
 //! for a second mechanism.
 
-use crate::time::{format_unix_secs, now_secs};
+use crate::time::now_secs;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::Uid;
+use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cipher, Collection};
 use serde::{Deserialize, Serialize};
 

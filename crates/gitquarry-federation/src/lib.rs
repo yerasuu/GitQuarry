@@ -21,6 +21,6 @@ pub mod instance_client;
 pub mod rate_limit;
 pub mod sister;
 pub mod state;
-pub mod time;
+mod time;
 pub mod validate;
 pub mod web;

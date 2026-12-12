@@ -20,10 +20,11 @@
 
 use crate::access;
 use crate::entities::{Peer, PeerAccessLevel};
-use crate::time::{format_unix_secs, now_secs};
+use crate::time::now_secs;
 use crate::validate::{PeerTransport, validate_git_base_url};
 use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
+use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cas, Cipher};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;

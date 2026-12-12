@@ -1,12 +1,12 @@
 //! An issue's parent, dependencies and estimate.
 
-use super::now_stamp;
 use crate::domain::DomainError;
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueMeta, IssueStatus};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
+use gitquarry_wire::time::now_stamp;
 use gitquarry_wire::tracker::WorkflowState;
 use s3db::Cas;
 use std::collections::{BTreeSet, HashMap};

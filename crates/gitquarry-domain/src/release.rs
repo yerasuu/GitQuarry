@@ -12,11 +12,10 @@ use anyhow::{Context, Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::git;
 use gitquarry_core::storage::Cas;
-use gitquarry_core::storage::audit::format_unix_secs;
 use gitquarry_core::storage::remote::{AssetMeta, ReleaseMeta, unique_asset_object};
+use gitquarry_wire::time::now_stamp;
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Lowercase hex — same tiny local helper `git::lfs` has, not worth a shared
 /// utility module for four lines.
@@ -26,14 +25,6 @@ fn encode_hex(bytes: &[u8]) -> String {
         let _ = write!(s, "{b:02x}");
         s
     })
-}
-
-fn now_stamp() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    format_unix_secs(secs)
 }
 
 async fn tag_exists(resolved: &ResolvedRepo, tag: &str) -> Result<bool> {

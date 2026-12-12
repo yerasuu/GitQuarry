@@ -29,7 +29,6 @@
 //! read them, and ignore a version with no time, so a packument that left
 //! them out would let a version published a minute ago through.
 
-use super::iso::format_unix_secs;
 use super::{DEFAULT_REGISTRY_URL, FORMAT};
 use crate::error::Refused;
 use crate::state::ArtifactsState;
@@ -45,6 +44,7 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use futures::{StreamExt, TryStreamExt};
 use gitquarry_wire::artifacts::NPM_REGISTRY_URL_HEADER;
+use gitquarry_wire::time::format_unix_secs;
 use serde_json::{Map, Value};
 use std::sync::Arc;
 

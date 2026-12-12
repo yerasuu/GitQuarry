@@ -6,9 +6,10 @@ use crate::access;
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::instance_client::verify_instance;
 use crate::sister::{self, BanAction, BanEventWire};
-use crate::time::{format_unix_secs, now_secs};
+use crate::time::now_secs;
 use crate::validate::{PeerTransport, validate_git_base_url, validate_web_base_url};
 use anyhow::{Result, bail};
+use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cas, Cipher};
 
 /// Create-only: `Ok(None)` if a peer with this `name` already exists.

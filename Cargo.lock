@@ -1840,6 +1840,7 @@ dependencies = [
  "gitquarry-gpg",
  "gitquarry-i18n",
  "gitquarry-test-support",
+ "gitquarry-wire",
  "sha2 0.11.0",
  "tempfile",
  "tokio",

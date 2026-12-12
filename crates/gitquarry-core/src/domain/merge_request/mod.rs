@@ -20,7 +20,6 @@ use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::git;
 use crate::storage::Cas;
-use crate::storage::audit::format_unix_secs;
 use crate::storage::entities::RepoConfig;
 use crate::storage::merge_requests::{
     self, CommentAnchor, MergeRequestMeta, MergeStrategy, MrComment, MrReview, MrStatus, ReviewVerdict,
@@ -29,18 +28,11 @@ use crate::storage::remote::Remote;
 use crate::storage::uid::Uid;
 use anyhow::{Result, bail};
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
+use gitquarry_wire::time::now_stamp;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::warn;
-
-fn now_stamp() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    format_unix_secs(secs)
-}
 
 /// `GIT_AUTHOR_DATE`/`GIT_COMMITTER_DATE` want `<unix-seconds> <tz-offset>`,
 /// not the ISO 8601 shape [`now_stamp`] gives every other timestamp in this

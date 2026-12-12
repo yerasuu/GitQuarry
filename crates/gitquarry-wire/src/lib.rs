@@ -12,6 +12,7 @@ pub mod ipc;
 mod merge_request;
 mod repo;
 pub mod shutdown;
+pub mod time;
 pub mod tls;
 pub mod tracker;
 mod uid;

@@ -10,6 +10,7 @@ license.workspace = true
 gitquarry-core = { workspace = true }
 gitquarry-i18n = { workspace = true }
 gitquarry-gpg = { workspace = true }
+gitquarry-wire = { workspace = true }
 anyhow = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }

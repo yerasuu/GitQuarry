@@ -4,9 +4,10 @@
 
 use crate::access;
 use crate::entities::AccessToken;
-use crate::time::{format_unix_secs, now_secs};
+use crate::time::now_secs;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::Uid;
+use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cas, Cipher, txn};
 use std::collections::BTreeSet;
 
