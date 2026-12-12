@@ -3,11 +3,15 @@
 //! and the read/parse step, with their error wording, live here, along with
 //! [`Secret`], the type of every secret value in those schemas.
 
+mod perms;
 mod secret;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use tracing::warn;
 
 pub use secret::{Secret, literal_source};
 
@@ -90,20 +94,50 @@ fn absolutize(path: PathBuf) -> PathBuf {
 /// [`Secret`] fields of `T`, and in the `access_key_id`/`secret_access_key`
 /// of any table with a `driver` key (an `s3db` backend).
 ///
+/// On unix, when any of those secrets is written as a literal, the mode of
+/// `path` matters too: group or other write is refused, any other group or
+/// other bit logs one warning. A file whose secrets are all sources is not
+/// checked. Modes are the target's when a path is a symlink.
+///
 /// # Errors
 ///
 /// `couldn't read config <path> (<read_hint>)` when the file can't be read,
 /// so `read_hint` should tell the operator how to create one;
 /// `invalid config in <path>` when it isn't valid TOML for `T` or a secret
-/// source can't be resolved, with the parser's message (or the source and
-/// its key) as the cause.
+/// source can't be resolved (including a `file:` source group or others can
+/// write), with the parser's message (or the source and its key) as the
+/// cause; an error naming `path` and its mode when it holds a literal secret
+/// and group or others can write it.
 pub fn load_toml<T: DeserializeOwned>(path: &Path, read_hint: &str) -> Result<T> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("couldn't read config {} ({read_hint})", path.display()))?;
+    let unreadable = || format!("couldn't read config {} ({read_hint})", path.display());
+    let mut file = File::open(path).with_context(unreadable)?;
+    let mode = perms::mode(&file).with_context(unreadable)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).with_context(unreadable)?;
     let invalid = || format!("invalid config in {}", path.display());
     let mut table: toml::Table = text.parse().with_context(invalid)?;
-    secret::resolve_backend_secrets(&mut table, "")
-        .map_err(|e| anyhow!(e))
-        .with_context(invalid)?;
-    table.try_into().with_context(invalid)
+    let (config, literal_seen) = secret::scoped(|| {
+        secret::resolve_backend_secrets(&mut table, "")
+            .map_err(|e| anyhow!(e))
+            .with_context(invalid)?;
+        table.try_into().with_context(invalid)
+    });
+    let config = config?;
+    if literal_seen && let Some(mode) = mode {
+        if mode & perms::GROUP_OTHER_WRITE != 0 {
+            bail!(
+                "config {} has mode {mode:04o} and holds literal secrets: group or others can write it \
+                 (`chmod go-w`, or move the secrets to `env:`/`file:` sources)",
+                path.display()
+            );
+        }
+        if mode & perms::GROUP_OTHER_ANY != 0 {
+            warn!(
+                path = %path.display(),
+                mode = %format_args!("{mode:04o}"),
+                "config holds literal secrets and is not private; consider `chmod 600` or `env:`/`file:` sources"
+            );
+        }
+    }
+    Ok(config)
 }

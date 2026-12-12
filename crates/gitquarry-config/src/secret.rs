@@ -14,16 +14,61 @@
 //! Sources apply to every [`Secret`] field, and to the S3/R2 credentials of an
 //! `s3db` backend table (any table with a `driver` key): `access_key_id` and
 //! `secret_access_key`.
+//!
+//! On unix a `file:` source is refused when group or others can write it, and
+//! warned about once per load when they can read it. Its mode is the target's
+//! when the path is a symlink.
 
+use crate::perms;
 use serde::{Deserialize, Deserializer};
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fmt;
-use std::path::Path;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use tracing::warn;
 
 /// `BackendConfig` is defined in `s3db` with plain `String` fields, so its
 /// credentials can't be [`Secret`]s: these keys are resolved on the parsed
 /// TOML before it reaches that type, and keep their type there.
 const BACKEND_SECRET_KEYS: [&str; 2] = ["access_key_id", "secret_access_key"];
+
+/// What one config load learns while its secrets resolve. `Deserialize` takes
+/// no context, so [`Secret`] fields report here instead, which holds because
+/// deserialisation runs synchronously on the loading thread.
+#[derive(Default)]
+struct LoadScope {
+    literal_seen: bool,
+    warned: HashSet<PathBuf>,
+}
+
+thread_local! {
+    static SCOPE: RefCell<Option<LoadScope>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` in a fresh [`LoadScope`] and reports whether any secret it
+/// resolved was a literal.
+pub(crate) fn scoped<T>(f: impl FnOnce() -> T) -> (T, bool) {
+    let outer = SCOPE.replace(Some(LoadScope::default()));
+    let result = f();
+    let scope = SCOPE.replace(outer);
+    (result, scope.is_some_and(|scope| scope.literal_seen))
+}
+
+fn note_literal() {
+    SCOPE.with_borrow_mut(|scope| {
+        if let Some(scope) = scope {
+            scope.literal_seen = true;
+        }
+    });
+}
+
+/// Outside a scope every call warns, since there is no load to dedupe within.
+fn first_warning_for(path: &Path) -> bool {
+    SCOPE.with_borrow_mut(|scope| scope.as_mut().is_none_or(|scope| scope.warned.insert(path.to_owned())))
+}
 
 /// A secret config value, already resolved from its source.
 ///
@@ -82,6 +127,7 @@ pub fn literal_source(value: &str) -> Cow<'_, str> {
 /// never holds a resolved value.
 pub(crate) fn resolve(raw: &str) -> Result<String, String> {
     if let Some(literal) = raw.strip_prefix("literal:") {
+        note_literal();
         return Ok(literal.to_owned());
     }
     let value = if let Some(name) = raw.strip_prefix("env:") {
@@ -101,6 +147,7 @@ pub(crate) fn resolve(raw: &str) -> Result<String, String> {
     } else if let Some(path) = raw.strip_prefix("file:") {
         read_file(raw, Path::new(path))?
     } else {
+        note_literal();
         return Ok(raw.to_owned());
     };
     if value.is_empty() {
@@ -115,7 +162,27 @@ fn read_file(raw: &str, path: &Path) -> Result<String, String> {
     if !path.is_absolute() {
         return Err(format!("secret source `{raw}`: the path must be absolute"));
     }
-    let mut text = std::fs::read_to_string(path).map_err(|e| format!("secret source `{raw}`: {e}"))?;
+    let io_err = |e| format!("secret source `{raw}`: {e}");
+    let mut file = File::open(path).map_err(io_err)?;
+    if let Some(mode) = perms::mode(&file).map_err(io_err)? {
+        if mode & perms::GROUP_OTHER_WRITE != 0 {
+            return Err(format!(
+                "secret source `{raw}`: mode {mode:04o} lets group or others write it (`chmod go-w`)"
+            ));
+        }
+        // Only warned about, not refused: Docker and compose mount secrets
+        // 0444 by default, and refusing those would break the main way CI/CD
+        // hands secrets in.
+        if mode & perms::GROUP_OTHER_READ != 0 && first_warning_for(path) {
+            warn!(
+                path = %path.display(),
+                mode = %format_args!("{mode:04o}"),
+                "secret file is readable by group or others; consider `chmod 600`"
+            );
+        }
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text).map_err(io_err)?;
     if text.ends_with('\n') {
         text.pop();
         if text.ends_with('\r') {
