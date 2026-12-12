@@ -368,6 +368,23 @@ pub struct MoveBoardCardRequest {
     pub to_column_index: usize,
 }
 
+/// Answer to a card move. `transitioned` is the issue whose state the move
+/// changed (its card entered a bound column), so the caller can audit that
+/// change; it is set even when `ok` is false, because the transition is
+/// already stored when the board write loses its race.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoveBoardCardResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub transitioned: Option<TransitionedIssueDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransitionedIssueDto {
+    pub number: u64,
+    pub state: String,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub enum ReorderDirection {
     Up,

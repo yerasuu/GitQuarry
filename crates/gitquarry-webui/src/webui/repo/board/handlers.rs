@@ -409,10 +409,21 @@ pub(crate) async fn handler_move_card_to_column_post(
         return Err(tracker_unavailable(locale));
     };
 
-    let ok = tracker_client::move_board_card(tracker, &resolved.uid, form.card_id, form.to_column)
+    let moved = tracker_client::move_board_card(tracker, &resolved.uid, form.card_id, form.to_column)
         .await
         .map_err(tracker_client::app_error)?;
-    check_ok(ok, locale)?;
+    if let Some(transitioned) = moved.transitioned {
+        gitquarry_core::storage::audit::record(
+            ctx.backend().as_ref(),
+            &ctx.cipher,
+            &me.username,
+            "issue.transition",
+            &format!("{name}#{}", transitioned.number),
+            Some(transitioned.state),
+        )
+        .await;
+    }
+    check_ok(moved.ok, locale)?;
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),

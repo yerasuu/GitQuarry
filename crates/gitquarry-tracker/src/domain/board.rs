@@ -197,7 +197,7 @@ pub async fn add_card(
     let Some(column) = board.columns.get_mut(column_index) else {
         bail!(DomainError::NotFound(i18n::board_column_not_found(locale)));
     };
-    let cas = follow_bound_state(state, target, column, &card, locale).await?;
+    let (cas, _) = follow_bound_state(state, target, column, &card, locale).await?;
     if cas != Cas::Ok {
         return Ok(cas);
     }
@@ -223,11 +223,28 @@ fn locate_card(board: &Board, card_id: u64) -> Option<(usize, usize)> {
     None
 }
 
+/// An issue's state changed because its card entered a bound column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueTransition {
+    pub number: u64,
+    pub state: String,
+}
+
+/// Outcome of [`move_card_to_column`]. `transition` is set whenever the
+/// issue changed state, even if `cas` says the board write then lost its
+/// race: the transition is already stored, so the caller still has to
+/// account for it.
+#[derive(Debug)]
+pub struct CardMove {
+    pub cas: Cas,
+    pub transition: Option<IssueTransition>,
+}
+
 /// Transitions the issue behind an `Issue` card to `column`'s bound state,
 /// the step that keeps a bound column a view over issue state rather than a
-/// second copy of it. Nothing to do (`Cas::Ok`) for any other card, an
-/// unbound column, a bound state the workflow no longer has, or an issue
-/// already in that state (which `issue::transition` would refuse).
+/// second copy of it. Nothing to do (`Cas::Ok`, no transition) for any other
+/// card, an unbound column, a bound state the workflow no longer has, or an
+/// issue already in that state (which `issue::transition` would refuse).
 ///
 /// Runs before the board write, so a refused transition leaves the card
 /// where it was. The reverse can't be made atomic across two objects: if
@@ -239,21 +256,26 @@ async fn follow_bound_state(
     column: &BoardColumn,
     card: &CardRef,
     locale: gitquarry_i18n::Locale,
-) -> Result<Cas> {
+) -> Result<(Cas, Option<IssueTransition>)> {
     let (CardRef::Issue(number), Some(bound)) = (card, column.bound_state.as_deref()) else {
-        return Ok(Cas::Ok);
+        return Ok((Cas::Ok, None));
     };
     let states = issue::workflow_states(state, target).await?;
     if !states.iter().any(|s| s.id == bound) {
-        return Ok(Cas::Ok);
+        return Ok((Cas::Ok, None));
     }
     let Some(current) = issue::get(state, target, *number).await? else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, *number)));
     };
     if current.state_id() == bound {
-        return Ok(Cas::Ok);
+        return Ok((Cas::Ok, None));
     }
-    issue::transition(state, target, *number, bound, locale).await
+    let cas = issue::transition(state, target, *number, bound, locale).await?;
+    let transition = (cas == Cas::Ok).then(|| IssueTransition {
+        number: *number,
+        state: bound.to_string(),
+    });
+    Ok((cas, transition))
 }
 
 /// Moves `card_id` to the end of `to_column_index`'s list — always appends,
@@ -266,7 +288,7 @@ pub async fn move_card_to_column(
     card_id: u64,
     to_column_index: usize,
     locale: gitquarry_i18n::Locale,
-) -> Result<Cas> {
+) -> Result<CardMove> {
     let (mut board, etag) = board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await?;
     let Some((from_column, from_pos)) = locate_card(&board, card_id) else {
         bail!(DomainError::NotFound(i18n::board_card_not_found(locale)));
@@ -274,7 +296,7 @@ pub async fn move_card_to_column(
     let Some(to_column) = board.columns.get(to_column_index) else {
         bail!(DomainError::NotFound(i18n::board_column_not_found(locale)));
     };
-    let cas = follow_bound_state(
+    let (cas, transition) = follow_bound_state(
         state,
         target,
         to_column,
@@ -283,18 +305,19 @@ pub async fn move_card_to_column(
     )
     .await?;
     if cas != Cas::Ok {
-        return Ok(cas);
+        return Ok(CardMove { cas, transition });
     }
     let card = board.columns[from_column].cards.remove(from_pos);
     board.columns[to_column_index].cards.push(card);
-    board::put_board(
+    let cas = board::put_board(
         state.backend.as_ref(),
         &state.cipher,
         &target.uid,
         &board,
         etag.as_deref(),
     )
-    .await
+    .await?;
+    Ok(CardMove { cas, transition })
 }
 
 /// Swaps `card_id` with its neighbor one position earlier (`up`) or later

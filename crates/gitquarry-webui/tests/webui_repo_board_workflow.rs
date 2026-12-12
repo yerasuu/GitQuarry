@@ -147,6 +147,57 @@ async fn moving_a_card_into_a_bound_column_moves_its_issue() {
     assert_eq!(state_of(&f, number).await, "doing");
 }
 
+async fn audited(f: &TrackerFixture) -> Vec<(String, String, Option<String>)> {
+    gitquarry_core::storage::audit::list_recent(&f.ctx.backend(), &f.ctx.cipher)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.action, e.target, e.detail))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_bound_move_is_audited_as_a_move_and_as_an_issue_transition() {
+    let f = tracker_fixture(&[]).await;
+    let number = board_with_an_issue(&f).await;
+    bind(&f, 1, "doing").await;
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+
+    dev.post(
+        &app,
+        "/_board/move_to_column",
+        &[("repo", "team/proj"), ("card_id", "0"), ("to_column", "1")],
+    )
+    .await;
+    let entries = audited(&f).await;
+    assert!(entries.iter().any(|(a, ..)| a == "board.move_card"), "{entries:?}");
+    assert!(
+        entries.contains(&(
+            "issue.transition".to_string(),
+            format!("team/proj#{number}"),
+            Some("doing".to_string())
+        )),
+        "{entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_plain_move_is_not_audited_as_a_transition() {
+    let f = tracker_fixture(&[]).await;
+    board_with_an_issue(&f).await;
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+
+    dev.post(
+        &app,
+        "/_board/move_to_column",
+        &[("repo", "team/proj"), ("card_id", "0"), ("to_column", "1")],
+    )
+    .await;
+    let entries = audited(&f).await;
+    assert!(entries.iter().any(|(a, ..)| a == "board.move_card"), "{entries:?}");
+    assert!(!entries.iter().any(|(a, ..)| a == "issue.transition"), "{entries:?}");
+}
+
 #[tokio::test]
 async fn adding_an_issue_card_to_a_bound_column_moves_its_issue() {
     let f = tracker_fixture(&[]).await;

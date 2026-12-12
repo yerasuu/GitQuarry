@@ -608,7 +608,14 @@ async fn handler_board_move_card(
         Err(resp) => return *resp,
     };
     match board::move_card_to_column(&state, &target, card_id, req.to_column_index, API_LOCALE).await {
-        Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Ok(moved) => Json(MoveBoardCardResponse {
+            ok: moved.cas == s3db::Cas::Ok,
+            transitioned: moved.transition.map(|t| TransitionedIssueDto {
+                number: t.number,
+                state: t.state,
+            }),
+        })
+        .into_response(),
         Err(e) => error_response(e),
     }
 }

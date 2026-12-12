@@ -195,7 +195,10 @@ async fn moving_an_issue_card_into_a_bound_column_transitions_the_issue() {
     assert_eq!(state_of(&state, &target, number).await, "todo");
 
     assert_eq!(
-        move_card_to_column(&state, &target, 0, 1, Locale::En).await.unwrap(),
+        move_card_to_column(&state, &target, 0, 1, Locale::En)
+            .await
+            .unwrap()
+            .cas,
         Cas::Ok
     );
     assert_eq!(column_of(&state, &target, 0).await, 1);
@@ -373,4 +376,44 @@ async fn a_wip_limit_never_refuses_a_card() {
     move_card_to_column(&state, &target, 0, 1, Locale::En).await.unwrap();
     move_card_to_column(&state, &target, 1, 1, Locale::En).await.unwrap();
     assert_eq!(get(&state, &target).await.unwrap().0.columns[1].cards.len(), 3);
+}
+
+#[tokio::test]
+async fn a_move_reports_the_transition_it_caused_and_only_that() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let number = bound_board(&state, &target).await;
+
+    let moved = move_card_to_column(&state, &target, 0, 1, Locale::En).await.unwrap();
+    assert_eq!(
+        moved.transition,
+        Some(IssueTransition {
+            number,
+            state: "doing".to_string()
+        })
+    );
+
+    // Back to the unbound column, then into the bound one with the issue
+    // already in its state: the card moves, the issue doesn't.
+    let back = move_card_to_column(&state, &target, 0, 0, Locale::En).await.unwrap();
+    assert_eq!(back.transition, None);
+    let again = move_card_to_column(&state, &target, 0, 1, Locale::En).await.unwrap();
+    assert_eq!(again.transition, None);
+}
+
+#[tokio::test]
+async fn moving_a_note_into_a_bound_column_reports_no_transition() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    bound_board(&state, &target).await;
+    add_card(&state, &target, 0, CardRef::Note("ship it".to_string()), Locale::En)
+        .await
+        .unwrap();
+
+    let moved = move_card_to_column(&state, &target, 1, 1, Locale::En).await.unwrap();
+    assert_eq!(moved.transition, None);
 }
