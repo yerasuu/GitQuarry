@@ -401,8 +401,17 @@ pub struct TrackerEvent {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackerEventKind {
-    IssueOpened { number: u64 },
-    IssueClosed { number: u64 },
+    IssueOpened {
+        number: u64,
+    },
+    IssueClosed {
+        number: u64,
+    },
+    /// Added after `IssueClosed`: a core that predates it answers 400 (the
+    /// tracker only logs transport errors), so the event is lost, never mis-read.
+    IssueReopened {
+        number: u64,
+    },
 }
 
 /// `POST /_internal/tracker/merge-request-merged` (core → tracker): pushed

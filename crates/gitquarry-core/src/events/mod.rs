@@ -80,6 +80,7 @@ pub enum MergeRequestAction {
 pub enum IssueAction {
     Opened,
     Closed,
+    Reopened,
 }
 
 /// Carries just the ids/shas needed to identify what changed, not full

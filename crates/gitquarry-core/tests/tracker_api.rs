@@ -230,6 +230,35 @@ async fn a_tracker_event_is_accepted_and_garbage_is_a_400() {
 }
 
 #[tokio::test]
+async fn a_tracker_event_reaches_the_bus_with_its_action() {
+    use gitquarry_core::events::{IssueAction, RepoEvent};
+    let server = Server::start().await;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    server.ctx.events.register(Arc::new(move |event| {
+        if let RepoEvent::Issue { number, action, .. } = event {
+            sink.lock().unwrap().push((number, action));
+        }
+    }));
+    let url = format!("{}/tracker/event", server.base);
+    let client = reqwest::Client::new();
+    for (kind, number) in [("IssueOpened", 1), ("IssueClosed", 2), ("IssueReopened", 3)] {
+        let event = serde_json::json!({ "repo_uid": "0123456789abcdef0123456789abcdef", "kind": { kind: { "number": number } } });
+        let ok = client.post(&url).signed(TOKEN).json(&event).send().await.unwrap();
+        assert_eq!(ok.status(), StatusCode::OK, "{kind}");
+    }
+    let seen = seen.lock().unwrap();
+    assert!(matches!(
+        seen.as_slice(),
+        [
+            (1, IssueAction::Opened),
+            (2, IssueAction::Closed),
+            (3, IssueAction::Reopened)
+        ]
+    ));
+}
+
+#[tokio::test]
 async fn workflow_states_of_a_repo_that_never_edited_them_are_the_default_pair() {
     let server = Server::start().await;
     let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();

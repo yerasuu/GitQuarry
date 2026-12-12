@@ -206,7 +206,7 @@ async fn handler_tracker_merge_request(
 }
 
 /// `POST /_internal/tracker/event` — `gitquarry-tracker`'s own outbound
-/// domain events (issue opened/closed), re-emitted onto core's own
+/// domain events (issue opened/closed/reopened), re-emitted onto core's own
 /// [`crate::events::EventBus`] so it stays the single source of truth for
 /// "one event source, many consumers" (webhooks, future automation) —
 /// `docs/tracker-binary-split-concept.md`.
@@ -214,13 +214,16 @@ async fn handler_tracker_event(State(ctx): State<Arc<AppContext>>, body: Bytes) 
     let Ok(event) = serde_json::from_slice::<gitquarry_wire::tracker::TrackerEvent>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    let action = match event.kind {
-        gitquarry_wire::tracker::TrackerEventKind::IssueOpened { .. } => crate::events::IssueAction::Opened,
-        gitquarry_wire::tracker::TrackerEventKind::IssueClosed { .. } => crate::events::IssueAction::Closed,
-    };
-    let number = match event.kind {
-        gitquarry_wire::tracker::TrackerEventKind::IssueOpened { number }
-        | gitquarry_wire::tracker::TrackerEventKind::IssueClosed { number } => number,
+    let (action, number) = match event.kind {
+        gitquarry_wire::tracker::TrackerEventKind::IssueOpened { number } => {
+            (crate::events::IssueAction::Opened, number)
+        }
+        gitquarry_wire::tracker::TrackerEventKind::IssueClosed { number } => {
+            (crate::events::IssueAction::Closed, number)
+        }
+        gitquarry_wire::tracker::TrackerEventKind::IssueReopened { number } => {
+            (crate::events::IssueAction::Reopened, number)
+        }
     };
     crate::events::emit(
         &ctx,
