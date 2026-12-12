@@ -111,6 +111,24 @@ msg!(save_workflow_confirm() {
 });
 msg!(workflow_saved() { Locale::Es => "flujo de issues actualizado.", Locale::En => "issue workflow updated." });
 
+msg!(issue_fields_heading() { Locale::Es => "prioridades y tipos", Locale::En => "priorities and kinds" });
+msg!(issue_fields_prose() {
+    Locale::Es => "Prioridades y tipos que puede llevar un issue, uno por linea: id | nombre. Las prioridades van de mayor a menor; ordenar por prioridad sigue este orden. Vacio vuelve a los valores por defecto. Una entrada que usa algun issue no se puede borrar.",
+    Locale::En => "The priorities and kinds an issue can carry, one per line: id | name. Priorities go from highest to lowest; sorting by priority follows this order. Empty goes back to the defaults. An entry any issue uses can't be deleted.",
+});
+msg!(issue_priorities_label() { Locale::Es => "prioridades", Locale::En => "priorities" });
+msg!(issue_kinds_label() { Locale::Es => "tipos", Locale::En => "kinds" });
+msg!(save_issue_priorities_confirm() {
+    Locale::Es => "¿guardar las prioridades de issues?",
+    Locale::En => "save the issue priorities?",
+});
+msg!(save_issue_kinds_confirm() {
+    Locale::Es => "¿guardar los tipos de issues?",
+    Locale::En => "save the issue kinds?",
+});
+msg!(issue_priorities_saved() { Locale::Es => "prioridades de issues actualizadas.", Locale::En => "issue priorities updated." });
+msg!(issue_kinds_saved() { Locale::Es => "tipos de issues actualizados.", Locale::En => "issue kinds updated." });
+
 msg!(lfs_limit_heading() { Locale::Es => "limite de tamano (LFS)", Locale::En => "size limit (LFS)" });
 msg!(lfs_limit_prose() {
     Locale::Es => "Rechaza un push que introduzca un blob por encima de este tamano y no convertido a puntero LFS. Vacio: sin limite.",

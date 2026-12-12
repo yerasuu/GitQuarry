@@ -14,6 +14,7 @@
 //! `webui`/`server` do.
 
 pub mod commit_signature;
+pub mod issue_fields;
 pub mod merge_request;
 pub mod remote_fork;
 pub mod repo;

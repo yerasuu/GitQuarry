@@ -4,6 +4,7 @@
 mod danger_zone;
 mod default_branch;
 mod general;
+mod issue_fields;
 mod labels;
 mod lfs_limit;
 mod mirror_delete;

@@ -12,7 +12,7 @@ use crate::storage::issues::{self, IssueComment, IssueMeta, IssueStatus};
 use crate::storage::milestones;
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::Locale;
-use gitquarry_wire::tracker::WorkflowState;
+use gitquarry_wire::tracker::{IssueFieldIdsInUse, WorkflowState};
 use s3db::Cas;
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -284,6 +284,18 @@ pub async fn state_ids_in_use(state: &TrackerState, target: &TrackerTarget) -> R
         .iter()
         .map(|issue| issue.state_id().to_string())
         .collect())
+}
+
+/// Every priority and kind id at least one issue on `target` holds, open or
+/// closed — what core's settings check before dropping an entry. Same full
+/// scan and same skip-what-fails-to-read tolerance as [`state_ids_in_use`].
+pub async fn field_ids_in_use(state: &TrackerState, target: &TrackerTarget) -> Result<IssueFieldIdsInUse> {
+    let mut in_use = IssueFieldIdsInUse::default();
+    for issue in issues::list_issues(&state.backend, &state.cipher, &target.uid).await? {
+        in_use.priorities.extend(issue.priority);
+        in_use.kinds.extend(issue.kind);
+    }
+    Ok(in_use)
 }
 
 /// Bundled so [`edit`] doesn't cross clippy's `too_many_arguments`.

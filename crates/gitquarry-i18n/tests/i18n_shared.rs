@@ -43,3 +43,14 @@ fn a_workflow_refusal_differs_by_locale_and_names_the_state() {
     assert_ne!(es, en);
     assert!(es.contains("\"doing\"") && en.contains("\"doing\""));
 }
+
+#[test]
+fn an_issue_field_refusal_differs_by_locale_and_names_the_entry() {
+    use gitquarry_i18n::shared::issue_fields::{kind_in_use, priority_in_use};
+    for msg in [priority_in_use, kind_in_use] {
+        let es = msg(Locale::Es, "p4");
+        let en = msg(Locale::En, "p4");
+        assert_ne!(es, en);
+        assert!(es.contains("\"p4\"") && en.contains("\"p4\""));
+    }
+}

@@ -200,6 +200,27 @@ pub fn validate_workflow_state_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// An issue priority or kind id (`RepoConfig.issue_priorities`/
+/// `issue_kinds`): stored on every issue that has it and sent back from a
+/// `<select>` and a `?priority=`/`?kind=` filter, so the same short
+/// lowercase slug as a workflow state id. Never `none`: the list filter
+/// reserves it for "unset".
+pub const MAX_ISSUE_CHOICE_ID_LEN: usize = 32;
+
+pub fn validate_issue_choice_id(id: &str) -> Result<()> {
+    let ok = !id.is_empty()
+        && id != "none"
+        && id.len() <= MAX_ISSUE_CHOICE_ID_LEN
+        && id.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !ok {
+        bail!("invalid issue priority or kind id (a-z, 0-9, '-', max {MAX_ISSUE_CHOICE_ID_LEN}, not none): {id}");
+    }
+    Ok(())
+}
+
 /// Empty = root.
 pub fn validate_tree_path(path: &str) -> Result<()> {
     if path.is_empty() {

@@ -149,6 +149,13 @@ pub(crate) async fn issue_state_ids(tracker: &TrackerLink, uid: &Uid) -> Result<
         .unwrap_or_default())
 }
 
+/// Every priority and kind id some issue on `uid` holds, open or closed.
+pub(crate) async fn issue_field_ids(tracker: &TrackerLink, uid: &Uid) -> Result<IssueFieldIdsInUse> {
+    Ok(get(tracker, endpoint(tracker, uid, &["issues", "field-ids"])?)
+        .await?
+        .unwrap_or_default())
+}
+
 pub(crate) async fn get_issue(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<Option<IssueSummary>> {
     get(tracker, endpoint(tracker, uid, &["issues", &number.to_string()])?).await
 }
