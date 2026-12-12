@@ -107,6 +107,13 @@ gitquarry_i18n::msg!(
 );
 
 gitquarry_i18n::msg!(
+    board_card_already_on_board() {
+        Locale::Es => "esa tarjeta ya esta en el tablero; muevela en vez de agregarla otra vez",
+        Locale::En => "that card is already on the board; move it instead of adding it again",
+    }
+);
+
+gitquarry_i18n::msg!(
     not_comment_author() {
         Locale::Es => "solo quien escribio el comentario puede editarlo o borrarlo",
         Locale::En => "only the comment's own author can edit or delete it",

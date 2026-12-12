@@ -163,8 +163,11 @@ pub async fn remove_column(
 /// `Issue`/`MergeRequest` cards must point at a real, existing issue/MR in
 /// this same repo (checked here, not left to the caller) — a dangling
 /// number would otherwise render as a permanently broken link. An `Issue`
-/// card added to a bound column moves its issue first, as
-/// [`move_card_to_column`] does.
+/// or `MergeRequest` already on the board, in any column, is refused:
+/// that card is moved, not added again. `Note` cards are freeform text and
+/// never compared. A board that already holds duplicates still loads and
+/// every other operation keeps working on it. An `Issue` card added to a
+/// bound column moves its issue first, as [`move_card_to_column`] does.
 pub async fn add_card(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -193,6 +196,9 @@ pub async fn add_card(
         bail!(DomainError::Invalid(format!(
             "too many cards on the board (max {MAX_CARDS})"
         )));
+    }
+    if !matches!(card, CardRef::Note(_)) && board.columns.iter().flat_map(|c| &c.cards).any(|c| c.card == card) {
+        bail!(DomainError::Invalid(i18n::board_card_already_on_board(locale)));
     }
     let Some(column) = board.columns.get_mut(column_index) else {
         bail!(DomainError::NotFound(i18n::board_column_not_found(locale)));
