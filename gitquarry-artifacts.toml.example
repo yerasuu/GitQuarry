@@ -33,6 +33,9 @@ core_internal_url = "http://127.0.0.1:8091/_internal"
 
 ## Required, non-empty: must match core's [artifacts].internal_token.
 internal_token = "local-test-internal-token-not-secret"
+## Optional, only while rotating internal_token: also accepted, never sent
+## (docs/secret-rotation.md).
+# internal_token_previous = "file:/run/secrets/internal-token-previous"
 
 ## Limits. Defaults shown; a value outside its range stops startup.
 # max_blob_bytes = 268435456         # largest single blob (1 MiB to 4 GiB)

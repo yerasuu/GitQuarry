@@ -42,4 +42,5 @@ passphrase = "local-test-passphrase-not-secret"
 # [federation]
 # internal_bind = "127.0.0.1:8091"
 # internal_token = "local-test-internal-token-not-secret"
+# internal_token_previous = "file:/run/secrets/federation-token-previous"  # only while rotating (docs/secret-rotation.md)
 # federation_url = "http://127.0.0.1:8181"

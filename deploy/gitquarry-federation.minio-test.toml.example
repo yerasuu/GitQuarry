@@ -42,6 +42,9 @@ listen = "127.0.0.1:8181"
 core_internal_url = "http://127.0.0.1:8091"
 
 internal_token = "local-test-internal-token-not-secret"
+## Optional, only while rotating internal_token: also accepted, never sent
+## (docs/secret-rotation.md).
+# internal_token_previous = "file:/run/secrets/internal-token-previous"
 
 ## Optional: only needed to let this instance initiate gossip (it always
 ## answers an incoming announce regardless). Set both to this instance's

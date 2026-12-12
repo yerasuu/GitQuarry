@@ -176,7 +176,7 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 ```
 
 Every secret, here and in the federation, tracker and artifacts configs
-(`passphrase`, `internal_token`, and a bucket's `access_key_id` and
+(`passphrase`, `internal_token`, `internal_token_previous`, and a bucket's `access_key_id` and
 `secret_access_key`), can be a literal, `env:NAME` (environment variable
 `NAME`) or `file:/abs/path` (the file's contents minus one trailing newline, as
 Docker secrets and systemd credentials write them). A missing variable, a
@@ -188,6 +188,12 @@ group or others can write stops startup, and one they can only read logs a
 warning (Docker mounts secrets 0444); a config holding a literal secret is held
 to the same rule. `gitquarry config check` runs all of this without starting
 the server.
+
+A module's `internal_token` can change without stopping both sides of the pair
+at once: each side also accepts `internal_token_previous` when it is set, while
+it always sends `internal_token`. `gitquarry rotate internal-token --out FILE`
+writes a new token to a new 0600 file and prints the three phases that roll it
+out; see [docs/secret-rotation.md](docs/secret-rotation.md).
 
 Writes that can't reach the bucket right away are spooled locally and replayed
 by the server, at startup and every minute. Each bucket's spool lives under the
@@ -282,6 +288,7 @@ To run it alongside, add an `[artifacts]` section to `gitquarry.toml`:
 [artifacts]
 internal_bind = "127.0.0.1:8093"           # core's loopback API for artifacts
 internal_token = "..."                     # non-empty, same as gitquarry-artifacts.toml's
+# internal_token_previous = "..."          # only while rotating, see docs/secret-rotation.md
 artifacts_url = "http://127.0.0.1:9092"    # gitquarry-artifacts' own listen
 ```
 
@@ -441,6 +448,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry migrate [--apply]` | Report (or run) pending bucket data migrations; the server runs these itself at startup and leaves contract ones (below) |
 | `gitquarry migrate --contract [--apply --previous-release-retired]` | Report (or run) the contract migrations, once no process of the previous release is left |
 | `gitquarry config check [--config PATH]` | Validate the config without starting or writing anything: resolve every secret source and check file modes, open each bucket with its passphrase (one not initialised yet is reported, not created), validate `[federation]`, `[tracker]` and `[artifacts]` and read the modules' own configs when found. One `ok`/`warn`/`fail` line per check, secret sources by kind only (`literal`, `env:NAME`, `file:PATH`); exit 0 nothing failed, 1 a check failed, 2 bad arguments. The deploy script's config gate |
+| `gitquarry rotate internal-token --out FILE` | Write a new 256-bit module `internal_token` (URL-safe base64) to FILE, created 0600 and never overwritten, and print the three phases that roll it out with `internal_token_previous` ([docs/secret-rotation.md](docs/secret-rotation.md)). Never prints the token or edits a config; exit 0 written, 1 not written, 2 bad arguments |
 | `gitquarry release-compat <tag-changelog/vX.Y.Z.md>` | Print `rolling` or `stop-the-world` as a release declares it; exit 0 valid, 1 invalid, 2 unreadable |
 | `gitquarry backup [--dest DEST] [--minimal \| --with-derived] [--snapshot-blobs]` | Replicate the bucket and snapshot its config to the backup destination |
 | `gitquarry restore --list` / `restore <snapshot-id> [--apply]` | List snapshots, or write one back over the live data |
