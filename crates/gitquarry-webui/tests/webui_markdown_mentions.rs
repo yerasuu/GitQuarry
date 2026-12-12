@@ -2,9 +2,9 @@
 //! survives on its way to the MR page.
 //!
 //! Two things had to hold at once, and they merge against each other: the
-//! body is markdown written by a person, and `#123` in it should reach a
+//! body is markdown written by a person, and `!123` in it should reach a
 //! merge request. Substituting the link into the *source text* satisfies the
-//! second and breaks the first, because a `#123` inside a code fence is not
+//! second and breaks the first, because a `!123` inside a code fence is not
 //! a mention. So the substitution happens on the parsed event stream, and
 //! these pin the cases that distinguishes.
 
@@ -16,8 +16,8 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, Work, ctx, git};
 use std::sync::Arc;
 
-/// What `#1` becomes once it resolves to MR #1 of `team/proj`.
-const MR1_LINK: &str = r#"<a href="/team/proj?view=merge&amp;number=1">#1</a>"#;
+/// What `!1` becomes once it resolves to MR 1 of `team/proj`.
+const MR1_LINK: &str = r#"<a href="/team/proj?view=merge&amp;number=1">!1</a>"#;
 
 struct Fixture {
     _dirs: (tempfile::TempDir, Work),
@@ -79,7 +79,7 @@ async fn description(body: &str) -> String {
 
 #[tokio::test]
 async fn a_mention_in_prose_becomes_a_link() {
-    let html = description("see #1 for the fix").await;
+    let html = description("see !1 for the fix").await;
 
     assert!(html.contains(MR1_LINK), "{html}");
 }
@@ -88,27 +88,27 @@ async fn a_mention_in_prose_becomes_a_link() {
 /// author wrote those characters on purpose.
 #[tokio::test]
 async fn a_mention_inside_a_code_fence_stays_literal() {
-    let html = description("```\ngit show #1\n```").await;
+    let html = description("```\ngit show !1\n```").await;
 
     assert!(!html.contains("<a href"), "{html}");
-    assert!(html.contains("git show #1"), "{html}");
+    assert!(html.contains("git show !1"), "{html}");
 }
 
 /// Same for a backtick span, which the parser hands over as its own event
 /// rather than as text.
 #[tokio::test]
 async fn a_mention_inside_inline_code_stays_literal() {
-    let html = description("run `deploy --mr #1` first").await;
+    let html = description("run `deploy --mr !1` first").await;
 
     assert!(!html.contains("<a href"), "{html}");
-    assert!(html.contains("<code>deploy --mr #1</code>"), "{html}");
+    assert!(html.contains("<code>deploy --mr !1</code>"), "{html}");
 }
 
 /// An `<a>` inside an `<a>` isn't valid HTML, and the author already said
 /// where that text should point.
 #[tokio::test]
 async fn a_mention_inside_an_existing_link_is_left_alone() {
-    let html = description("[see #1](https://example.com/x)").await;
+    let html = description("[see !1](https://example.com/x)").await;
 
     assert_eq!(html.matches("<a href").count(), 1, "{html}");
     assert!(html.contains("https://example.com/x"), "{html}");
@@ -117,11 +117,11 @@ async fn a_mention_inside_an_existing_link_is_left_alone() {
 /// A number that names no merge request is not a dead link.
 #[tokio::test]
 async fn an_unresolved_number_stays_plain_text() {
-    let html = description("see #999 and #1").await;
+    let html = description("see !999 and !1").await;
 
     assert_eq!(html.matches("<a href").count(), 1, "{html}");
     assert!(html.contains(MR1_LINK), "{html}");
-    assert!(html.contains("#999"), "{html}");
+    assert!(html.contains("!999"), "{html}");
 }
 
 /// The regression that started this: a body written as a list used to reach
@@ -135,7 +135,7 @@ async fn a_comment_written_as_markdown_renders_as_markdown() {
         &f.repo,
         1,
         "bob",
-        "Highlights:\n\n- first\n- second\n\n`inline code` and **bold**, see #1.",
+        "Highlights:\n\n- first\n- second\n\n`inline code` and **bold**, see !1.",
         Locale::En,
     )
     .await
@@ -153,8 +153,33 @@ async fn a_comment_written_as_markdown_renders_as_markdown() {
 /// way: a body is still untrusted text from anyone who can comment.
 #[tokio::test]
 async fn raw_html_in_a_body_is_still_stripped() {
-    let html = description("hello <script>alert(1)</script> world, see #1").await;
+    let html = description("hello <script>alert(1)</script> world, see !1").await;
 
     assert!(!html.contains("<script"), "{html}");
     assert!(html.contains("hello"), "{html}");
+}
+
+/// `#N` names an issue only (kb #169). With no issue 1 it stays text even
+/// though merge request 1 exists.
+#[tokio::test]
+async fn a_hash_mention_never_resolves_to_a_merge_request() {
+    let html = description("see #1").await;
+
+    assert!(!html.contains("<a href"), "{html}");
+    assert!(html.contains("see #1"), "{html}");
+}
+
+/// `!` only starts a mention when digits follow it and no word precedes it:
+/// an image, emphatic prose or a `!` inside a word or URL is not one.
+#[tokio::test]
+async fn a_bang_that_is_not_a_mention_stays_literal() {
+    let html = description(
+        "![shot](https://example.com/s.png) !important a!1 <https://example.com/!1> [x](https://example.com/!1)",
+    )
+    .await;
+
+    assert!(!html.contains(">!1</a>"), "{html}");
+    assert!(html.contains("a!1"), "{html}");
+    assert!(html.contains("!important"), "{html}");
+    assert!(html.contains(r#"<img src="https://example.com/s.png""#), "{html}");
 }

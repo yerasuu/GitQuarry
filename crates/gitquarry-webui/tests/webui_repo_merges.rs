@@ -125,7 +125,7 @@ async fn merge_detail_404s_for_a_nonexistent_number() {
 // `resolve_number_mentions`'s issue-lookup half itself.
 #[cfg(feature = "tracker")]
 #[tokio::test]
-async fn merge_detail_links_a_hash_mention_that_resolves_to_an_issue() {
+async fn merge_detail_links_hash_to_the_issue_and_bang_to_the_merge_request_of_one_number() {
     let dir = tempfile::tempdir().unwrap();
     let base = gitquarry_test_support::ctx(dir.path());
     let (tracker_state, link, core_port) = gitquarry_test_support::spawn_tracker(&base).await;
@@ -149,7 +149,7 @@ async fn merge_detail_links_a_hash_mention_that_resolves_to_an_issue() {
         source_branch: "feature",
         target_branch: "main",
         title: "Add widget",
-        description: "fixes #1",
+        description: "fixes #1, follows up !1",
         author: "alice",
     };
     merge_request::create(&f.ctx, &f.repo, new, Locale::En).await.unwrap();
@@ -157,6 +157,10 @@ async fn merge_detail_links_a_hash_mention_that_resolves_to_an_issue() {
     let html = detail(&f, None).await;
     assert!(
         html.contains(r#"<a href="/team/proj?view=issue&amp;number=1">#1</a>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<a href="/team/proj?view=merge&amp;number=1">!1</a>"#),
         "{html}"
     );
 }
