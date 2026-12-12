@@ -741,7 +741,8 @@ its own per mirror.
 **The token's archived copies** (#336). `Collection::delete` archives the
 removed mirror object, forge token included, under
 `repos/<uid>/mirrors/.history/<id>/`, outside the prefix above. Last in
-`domain::delete`, `access::forget_deleted_history` forgets the history of
+`domain::delete`, `gitquarry_core::storage::history::forget_deleted_history`
+(shared with user deletion and token revocation, #338) forgets the history of
 every name there that is no longer a live mirror
 (`Collection::forget_history_version`), so a copy an earlier deletion left,
 before #336 or by a purge that failed, goes with the next deletion in the

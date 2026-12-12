@@ -20,7 +20,10 @@ unencrypted.
   There is no `git://` daemon and no direct-to-bucket remote helper.
 - **Encrypted at rest, always** — XChaCha20Poly1305 under an Argon2id-derived
   per-bucket key. Mandatory, with no opt-out; the storage provider sees object
-  names and nothing else.
+  names and nothing else. Deleting a user, revoking a personal or federation
+  access token, or unlinking a peer credential also purges the sealed copy the
+  storage keeps of the deleted record, so no password hash, TOTP seed or token
+  outlives its deletion.
 - **Web UI** — summary, refs, tree, blob with syntax highlighting, log, commit
   diff, compare, blame, stats, activity feed, releases with assets, per-repo
   settings. Markdown with fenced highlighting and GitHub-style alerts; Atom
