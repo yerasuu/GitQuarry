@@ -1,6 +1,7 @@
 //! An issue's priority and kind as the issue views show, pick and filter
 //! them, against the repo's effective lists.
 
+use super::IssueListQuery;
 use gitquarry_core::storage::entities::{IssueChoice, RepoConfig};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
@@ -99,6 +100,30 @@ impl<'a> FieldChoices<'a> {
         }
     }
 
+    /// The list filter's `<select>`: any, none, then each entry. A
+    /// `selected` id not in the list (a stale link) is kept as an option so
+    /// the form shows what is being filtered on.
+    pub(super) fn filter_select(&self, field: IssueField, selected: Option<&str>, locale: Locale) -> Markup {
+        let (name, label, any) = match field {
+            IssueField::Priority => ("priority", t::priority_label(locale), t::any_priority_option(locale)),
+            IssueField::Kind => ("kind", t::kind_label(locale), t::any_kind_option(locale)),
+        };
+        let list = self.list(field);
+        let orphan = selected.filter(|id| *id != NONE && !list.iter().any(|c| c.id == *id));
+        html! {
+            select name=(name) aria-label=(label) {
+                option value="" selected[selected.is_none()] { (any) }
+                option value=(NONE) selected[selected == Some(NONE)] { (t::no_choice_option(locale)) }
+                @for c in list {
+                    option value=(c.id) selected[selected == Some(c.id.as_str())] { (self.name(field, &c.id, locale)) }
+                }
+                @if let Some(id) = orphan {
+                    option value=(id) selected { (id) }
+                }
+            }
+        }
+    }
+
     /// Priority and kind badges, each preceded by a space, or nothing for
     /// an issue with neither.
     pub(super) fn badges(&self, issue: &IssueSummary, locale: Locale) -> Markup {
@@ -116,4 +141,34 @@ impl<'a> FieldChoices<'a> {
 /// A form's `priority`/`kind` value: the empty "none" option is `None`.
 pub(super) fn submitted(raw: &str) -> Option<&str> {
     Some(raw.trim()).filter(|v| !v.is_empty())
+}
+
+/// The filter value for "no priority/kind"; `validate_issue_choice_id`
+/// keeps it from ever being a real id.
+const NONE: &str = "none";
+
+fn matches(value: Option<&String>, filter: Option<&str>) -> bool {
+    match filter {
+        None => true,
+        Some(NONE) => value.is_none(),
+        Some(id) => value.is_some_and(|v| v == id),
+    }
+}
+
+/// Keeps the issues `query`'s priority and kind filters match and, with
+/// `sort_by_priority`, orders them by the repo's priority list (first is
+/// highest). Unset priorities and ids no longer in the list sort last; the
+/// sort is stable, so ties keep the listing's newest-first order.
+pub(super) fn narrow_and_sort(issues: &mut Vec<IssueSummary>, query: &IssueListQuery<'_>, choices: &FieldChoices<'_>) {
+    issues.retain(|issue| matches(issue.priority.as_ref(), query.priority) && matches(issue.kind.as_ref(), query.kind));
+    if query.sort_by_priority {
+        let priorities = choices.list(IssueField::Priority);
+        issues.sort_by_key(|issue| {
+            issue
+                .priority
+                .as_ref()
+                .and_then(|id| priorities.iter().position(|c| &c.id == id))
+                .unwrap_or(usize::MAX)
+        });
+    }
 }

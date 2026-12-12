@@ -40,6 +40,11 @@ msg!(milestone_label() { Locale::Es => "milestone", Locale::En => "milestone" })
 msg!(priority_label() { Locale::Es => "prioridad", Locale::En => "priority" });
 msg!(kind_label() { Locale::Es => "tipo", Locale::En => "kind" });
 msg!(no_choice_option() { Locale::Es => "(ninguno)", Locale::En => "(none)" });
+msg!(any_priority_option() { Locale::Es => "cualquier prioridad", Locale::En => "any priority" });
+msg!(any_kind_option() { Locale::Es => "cualquier tipo", Locale::En => "any kind" });
+msg!(sort_label() { Locale::Es => "ordenar", Locale::En => "sort" });
+msg!(sort_newest_option() { Locale::Es => "mas recientes", Locale::En => "newest" });
+msg!(sort_priority_option() { Locale::Es => "por prioridad", Locale::En => "by priority" });
 msg!(priority_urgent() { Locale::Es => "Urgente", Locale::En => "Urgent" });
 msg!(priority_high() { Locale::Es => "Alta", Locale::En => "High" });
 msg!(priority_medium() { Locale::Es => "Media", Locale::En => "Medium" });

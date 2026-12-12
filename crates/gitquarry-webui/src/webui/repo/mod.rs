@@ -47,7 +47,7 @@ use board::render_board;
 use commit::render_commit;
 use compare::render_compare;
 #[cfg(feature = "tracker")]
-use issues::{NewIssueDraft, render_issue_detail, render_issues_list, render_new_issue_form};
+use issues::{IssueListQuery, NewIssueDraft, render_issue_detail, render_issues_list, render_new_issue_form};
 use log::render_log;
 use merges::{NewMergeFormValues, render_merge_detail, render_merges_list, render_new_merge_form};
 #[cfg(feature = "tracker")]
@@ -997,7 +997,21 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
             if let Some(q) = q {
                 validate::validate_query(q).map_err(AppError::bad_request)?;
             }
-            render_issues_list(a.ctx, a.resolved, a.name, status, q, a.headers, a.locale).await
+            let choice = |key: &str| -> Result<Option<&str>, AppError> {
+                let value = a.params.get(key).filter(|v| !v.is_empty()).map(String::as_str);
+                if let Some(id) = value.filter(|v| *v != "none") {
+                    validate::validate_issue_choice_id(id).map_err(AppError::bad_request)?;
+                }
+                Ok(value)
+            };
+            let query = IssueListQuery {
+                status,
+                q,
+                priority: choice("priority")?,
+                kind: choice("kind")?,
+                sort_by_priority: a.params.get("sort").is_some_and(|s| s == "priority"),
+            };
+            render_issues_list(a.ctx, a.resolved, a.name, &query, a.headers, a.locale).await
         }
         "issue" => {
             let number = require_number(a.params, a.locale)?;

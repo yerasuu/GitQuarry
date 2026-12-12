@@ -225,3 +225,98 @@ async fn a_custom_name_shows_and_a_removed_id_shows_bare() {
         "{html}"
     );
 }
+
+/// Issue numbers in the order a list page shows them.
+fn listed(html: &str) -> Vec<u64> {
+    html.split("?view=issue&amp;number=")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next()?.parse().ok())
+        .collect()
+}
+
+async fn list(app: &axum::Router, query: &str) -> Vec<u64> {
+    listed(&page(app, None, &format!("/team/proj?view=issues{query}")).await)
+}
+
+#[tokio::test]
+async fn the_list_filters_by_priority_and_kind_including_none() {
+    let f = tracker_fixture(&[]).await;
+    let urgent_bug = issue_with(&f, "A", Some("urgent"), Some("bug")).await;
+    let low_task = issue_with(&f, "B", Some("low"), Some("task")).await;
+    let bare = issue_with(&f, "C", None, None).await;
+    let urgent_task = issue_with(&f, "D", Some("urgent"), Some("task")).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+
+    assert_eq!(list(&app, "&priority=urgent").await, [urgent_task, urgent_bug]);
+    assert_eq!(list(&app, "&kind=task").await, [urgent_task, low_task]);
+    assert_eq!(list(&app, "&priority=urgent&kind=task").await, [urgent_task]);
+    assert_eq!(list(&app, "&priority=none").await, [bare]);
+    assert_eq!(list(&app, "&kind=none").await, [bare]);
+    assert_eq!(list(&app, "&priority=").await.len(), 4);
+}
+
+#[tokio::test]
+async fn sorting_by_priority_follows_the_configured_order_with_unset_last() {
+    let f = tracker_fixture(&[]).await;
+    let low = issue_with(&f, "A", Some("low"), None).await;
+    let unset = issue_with(&f, "B", None, None).await;
+    let urgent = issue_with(&f, "C", Some("urgent"), None).await;
+    let medium = issue_with(&f, "D", Some("medium"), None).await;
+    let urgent_newer = issue_with(&f, "E", Some("urgent"), None).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+
+    assert_eq!(
+        list(&app, "&sort=priority").await,
+        [urgent_newer, urgent, medium, low, unset]
+    );
+
+    // Reordering the repo's list reorders the sort; an id no longer in the
+    // list sorts with the unset ones.
+    gitquarry_core::domain::issue_fields::set_choices(
+        &f.ctx,
+        &f.repo,
+        IssueField::Priority,
+        "low | Low\nurgent | Urgent",
+        &BTreeSet::new(),
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    let html = page(&app, None, "/team/proj?view=issues&sort=priority").await;
+    assert!(
+        html.contains(r#"<option value="priority" selected>by priority</option>"#),
+        "{html}"
+    );
+    assert_eq!(listed(&html), [low, urgent_newer, urgent, medium, unset]);
+}
+
+#[tokio::test]
+async fn status_tabs_keep_the_priority_kind_and_sort_params() {
+    let f = tracker_fixture(&[]).await;
+    issue_with(&f, "A", Some("high"), Some("bug")).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let html = page(
+        &app,
+        None,
+        "/team/proj?view=issues&q=A&priority=high&kind=bug&sort=priority",
+    )
+    .await;
+    assert!(
+        html.contains(
+            "/team/proj?view=issues&amp;status=closed&amp;q=A&amp;priority=high&amp;kind=bug&amp;sort=priority"
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<option value="high" selected>High</option>"#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_priority_filter_is_a_400() {
+    let f = tracker_fixture(&[]).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let page = Session::get_as(&app, "/team/proj?view=issues&priority=Not%20An%20Id", None).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+}

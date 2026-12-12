@@ -247,10 +247,42 @@ fn render_relations_form(
     }
 }
 
+/// The issue list's query string, validated by the caller.
+#[derive(Clone, Copy)]
+pub struct IssueListQuery<'a> {
+    /// `"open"`/`"closed"`; anything else (including `"all"`) shows every
+    /// issue.
+    pub status: &'a str,
+    pub q: Option<&'a str>,
+    /// A priority id, or `"none"` for issues without one.
+    pub priority: Option<&'a str>,
+    /// A kind id, or `"none"` for issues without one.
+    pub kind: Option<&'a str>,
+    pub sort_by_priority: bool,
+}
+
+impl IssueListQuery<'_> {
+    /// Every parameter but `status`, as `&key=value` pairs, so a status tab
+    /// keeps the rest of the view.
+    fn suffix_without_status(&self) -> String {
+        let mut suffix = String::new();
+        for (key, value) in [("q", self.q), ("priority", self.priority), ("kind", self.kind)] {
+            if let Some(value) = value {
+                suffix.push_str(&format!("&{key}={}", url_encode(value)));
+            }
+        }
+        if self.sort_by_priority {
+            suffix.push_str("&sort=priority");
+        }
+        suffix
+    }
+}
+
 /// `status` is one of `"open"`/`"closed"`/`"all"`; an unrecognized value
 /// behaves like `"all"` (see [`render_issues_list`]'s own filter).
-fn status_tabs(repo_name: &str, status: &str, q: Option<&str>, locale: Locale) -> Markup {
-    let q_suffix = q.map(|q| format!("&q={}", url_encode(q))).unwrap_or_default();
+fn status_tabs(repo_name: &str, query: &IssueListQuery<'_>, locale: Locale) -> Markup {
+    let q_suffix = query.suffix_without_status();
+    let status = query.status;
     let tabs: Vec<(&str, String, String)> = [
         ("open", t::open_status(locale)),
         ("closed", t::closed_status(locale)),
@@ -278,24 +310,25 @@ fn status_tabs(repo_name: &str, status: &str, q: Option<&str>, locale: Locale) -
     }
 }
 
-/// `status` narrows to `"open"`/`"closed"`, anything else (including
-/// `"all"`) shows every issue. `q`, when given, further keeps only issues
+/// `query.status` narrows to `"open"`/`"closed"`, anything else (including
+/// `"all"`) shows every issue. `query.q`, when given, further keeps only issues
 /// whose title or body contains it (case-insensitive) — same
 /// substring-`retain()` shape `auth::web::users::handler_users_get`/
 /// `groups::handler_groups_get` already use for their own `?q=` filters,
 /// applied at this layer rather than tracker's own list query for the same
 /// reason: a repo's issue count is small enough that filtering the
 /// already-fetched `Vec` in place is simpler than adding a text-search
-/// parameter to the loopback call.
+/// parameter to the loopback call. Priority, kind and the priority sort
+/// are applied here for the same reason (`fields::narrow_and_sort`).
 pub async fn render_issues_list(
     ctx: &AppContext,
     target: &ResolvedRepo,
     repo_name: &str,
-    status: &str,
-    q: Option<&str>,
+    query: &IssueListQuery<'_>,
     headers: &HeaderMap,
     locale: Locale,
 ) -> Result<String, AppError> {
+    let IssueListQuery { status, q, .. } = *query;
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
@@ -320,21 +353,28 @@ pub async fn render_issues_list(
     .await;
     let logged_in = login::current_user(ctx, headers).await.is_some();
     let can_bulk_manage = can_moderate_comments(ctx, headers, repo_name).await?;
-    let narrowed = q.is_some() || status != "open";
+    let choices = FieldChoices::new(&config);
+    fields::narrow_and_sort(&mut issues, query, &choices);
+    let narrowed = q.is_some() || status != "open" || query.priority.is_some() || query.kind.is_some();
     let no_matches_hint = if narrowed {
         t::no_matches_hint(locale)
     } else {
         t::no_issues_yet_hint(locale)
     };
     let csrf_html = csrf_field(headers);
-    let choices = FieldChoices::new(&config);
 
     Ok(html! {
-        (status_tabs(repo_name, status, q, locale))
+        (status_tabs(repo_name, query, locale))
         form method="get" action=(format!("/{}", url_encode(repo_name))) {
             input type="hidden" name="view" value="issues";
             input type="hidden" name="status" value=(status);
             input name="q" value=(q.unwrap_or("")) placeholder=(t::search_issues_placeholder(locale));
+            (choices.filter_select(IssueField::Priority, query.priority, locale))
+            (choices.filter_select(IssueField::Kind, query.kind, locale))
+            select name="sort" aria-label=(t::sort_label(locale)) {
+                option value="" { (t::sort_newest_option(locale)) }
+                option value="priority" selected[query.sort_by_priority] { (t::sort_priority_option(locale)) }
+            }
             button type="submit" { (t::search_button(locale)) }
         }
         @if can_bulk_manage {
