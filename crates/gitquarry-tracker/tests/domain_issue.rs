@@ -759,3 +759,100 @@ async fn crossing_the_terminal_boundary_pushes_closed_or_reopened_and_staying_pu
         ]
     );
 }
+
+fn edit_with_milestone(title: &str, milestone: Option<u64>) -> IssueEdit<'_> {
+    IssueEdit {
+        title,
+        body: "b",
+        labels_csv: "",
+        assignees_csv: "",
+        milestone,
+        fields: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn edit_refuses_a_closed_milestone_and_leaves_the_issue_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let locale = gitquarry_i18n::Locale::En;
+    let milestone = gitquarry_tracker::domain::milestone::create(&state, &target, "v1.0", "", "")
+        .await
+        .unwrap();
+    gitquarry_tracker::domain::milestone::close(&state, &target, milestone.number, locale)
+        .await
+        .unwrap();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+
+    let err = edit(
+        &state,
+        &target,
+        issue.number,
+        edit_with_milestone("Renamed", Some(milestone.number)),
+        locale,
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(
+        err.downcast_ref::<gitquarry_tracker::domain::DomainError>(),
+        Some(gitquarry_tracker::domain::DomainError::Invalid(message)) if message.contains("closed")
+    ));
+    let unchanged = get(&state, &target, issue.number).await.unwrap().unwrap();
+    assert_eq!((unchanged.title.as_str(), unchanged.milestone), ("Bug", None));
+}
+
+#[tokio::test]
+async fn an_issue_keeps_its_closed_milestone_through_an_edit_that_does_not_move_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let locale = gitquarry_i18n::Locale::En;
+    let milestone = gitquarry_tracker::domain::milestone::create(&state, &target, "v1.0", "", "")
+        .await
+        .unwrap();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    edit(
+        &state,
+        &target,
+        issue.number,
+        edit_with_milestone("Bug", Some(milestone.number)),
+        locale,
+    )
+    .await
+    .unwrap();
+    gitquarry_tracker::domain::milestone::close(&state, &target, milestone.number, locale)
+        .await
+        .unwrap();
+
+    edit(
+        &state,
+        &target,
+        issue.number,
+        edit_with_milestone("Renamed", Some(milestone.number)),
+        locale,
+    )
+    .await
+    .unwrap();
+    let kept = get(&state, &target, issue.number).await.unwrap().unwrap();
+    assert_eq!(
+        (kept.title.as_str(), kept.milestone),
+        ("Renamed", Some(milestone.number))
+    );
+
+    // Moving off the closed milestone is still allowed.
+    edit(
+        &state,
+        &target,
+        issue.number,
+        edit_with_milestone("Renamed", None),
+        locale,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get(&state, &target, issue.number).await.unwrap().unwrap().milestone,
+        None
+    );
+}

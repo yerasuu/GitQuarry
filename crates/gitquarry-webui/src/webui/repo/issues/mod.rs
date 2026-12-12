@@ -586,9 +586,11 @@ pub async fn render_issue_detail(
         .milestone
         .and_then(|number| milestones.iter().find(|m| m.number == number))
         .map(|m| format!("#{} {}", m.number, m.title));
-    let open_milestones: Vec<_> = milestones
+    // The one the issue already holds stays selectable even when closed;
+    // otherwise saving this form would silently clear it.
+    let selectable_milestones: Vec<_> = milestones
         .into_iter()
-        .filter(|m| m.status == MilestoneStatus::Open)
+        .filter(|m| m.status == MilestoneStatus::Open || issue.milestone == Some(m.number))
         .collect();
     let csrf_html = csrf_field(headers);
     let choices = FieldChoices::new(&config);
@@ -649,7 +651,7 @@ pub async fn render_issue_detail(
                 }
                 div class="field" {
                     label { (t::milestone_label(locale)) }
-                    (super::milestones::render_milestone_select(&open_milestones, issue.milestone, locale))
+                    (super::milestones::render_milestone_select(&selectable_milestones, issue.milestone, locale))
                 }
                 (choices.select(IssueField::Priority, issue.priority.as_deref(), locale))
                 (choices.select(IssueField::Kind, issue.kind.as_deref(), locale))

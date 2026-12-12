@@ -9,7 +9,7 @@ use crate::domain::DomainError;
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueComment, IssueMeta, IssueStatus};
-use crate::storage::milestones;
+use crate::storage::milestones::{self, MilestoneStatus};
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
@@ -286,7 +286,8 @@ pub struct IssueEdit<'a> {
 /// One combined edit: title, body, labels, assignees, milestone, priority
 /// and kind all change together in a single get-etag/mutate/CAS-put. A
 /// priority or kind must be in the repo's effective set unless it is the
-/// one the issue already holds. Every label in
+/// one the issue already holds, and a closed milestone is refused unless it
+/// is the one the issue already holds. Every label in
 /// `edit.labels_csv` must already exist in `target`'s label vocabulary
 /// (checked via `state.core.repo_labels`, no longer a direct `RepoConfig`
 /// read now that tracker is out-of-process), every assignee in
@@ -346,21 +347,33 @@ pub async fn edit(
         assignees.push(username.to_string());
     }
 
-    if let Some(milestone_number) = edit.milestone {
-        let (milestone, _etag) =
-            milestones::get_milestone(state.backend.as_ref(), &state.cipher, &target.uid, milestone_number).await?;
-        if milestone.is_none() {
-            bail!(DomainError::Invalid(i18n::milestone_not_found(
-                locale,
-                milestone_number
-            )));
+    let requested_milestone = match edit.milestone {
+        Some(milestone_number) => {
+            let (milestone, _etag) =
+                milestones::get_milestone(state.backend.as_ref(), &state.cipher, &target.uid, milestone_number).await?;
+            let Some(milestone) = milestone else {
+                bail!(DomainError::Invalid(i18n::milestone_not_found(
+                    locale,
+                    milestone_number
+                )));
+            };
+            Some(milestone)
         }
-    }
+        None => None,
+    };
 
     let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
+    // An issue already on a closed milestone keeps it through unrelated
+    // edits: only moving an issue onto one is refused.
+    if let Some(milestone) = requested_milestone
+        && milestone.status == MilestoneStatus::Closed
+        && issue.milestone != Some(milestone.number)
+    {
+        bail!(DomainError::Invalid(i18n::milestone_closed(locale, milestone.number)));
+    }
     let current = IssueFields {
         priority: issue.priority.as_deref(),
         kind: issue.kind.as_deref(),
