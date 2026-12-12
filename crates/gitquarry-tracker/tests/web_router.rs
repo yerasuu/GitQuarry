@@ -242,3 +242,41 @@ async fn a_transition_to_an_unknown_state_is_a_400() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("nope"), "{body}");
 }
+
+#[tokio::test]
+async fn a_created_issue_carries_its_priority_and_kind_in_the_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let uid = test_target().uid;
+    let (status, body) = call(
+        &state,
+        Method::POST,
+        &format!("/_internal/issues?uid={uid}"),
+        Some(serde_json::json!({ "title": "Bug", "body": "b", "actor": "alice", "priority": "high", "kind": "bug" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let summary: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(summary["priority"], "high");
+    assert_eq!(summary["kind"], "bug");
+}
+
+#[tokio::test]
+async fn an_edit_with_an_unknown_kind_is_a_400_with_its_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let created = issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    let uid = target.uid;
+    let (status, body) = call(
+        &state,
+        Method::POST,
+        &format!("/_internal/issues/{}/edit?uid={uid}", created.number),
+        Some(serde_json::json!({
+            "title": "Bug", "body": "b", "labels_csv": "", "assignees_csv": "", "milestone": null, "kind": "epic",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("epic"), "{body}");
+}

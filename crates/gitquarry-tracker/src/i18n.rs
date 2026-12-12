@@ -30,6 +30,20 @@ gitquarry_i18n::msg!(
 );
 
 gitquarry_i18n::msg!(
+    unknown_priority(id: &str) {
+        Locale::Es => "no existe la prioridad \"{id}\" en este repo",
+        Locale::En => "no such priority \"{id}\" on this repo",
+    }
+);
+
+gitquarry_i18n::msg!(
+    unknown_kind(id: &str) {
+        Locale::Es => "no existe el tipo \"{id}\" en este repo",
+        Locale::En => "no such kind \"{id}\" on this repo",
+    }
+);
+
+gitquarry_i18n::msg!(
     unknown_label(name: &str) {
         Locale::Es => "no existe la etiqueta \"{name}\" en este repo",
         Locale::En => "no such label \"{name}\" on this repo",

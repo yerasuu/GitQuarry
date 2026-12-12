@@ -280,8 +280,14 @@ pub struct CreateIssueRequest {
     pub title: String,
     pub body: String,
     pub actor: String,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
+/// Replaces every field it carries; `None` clears `milestone`, `priority`
+/// and `kind`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditIssueRequest {
     pub title: String,
@@ -289,6 +295,10 @@ pub struct EditIssueRequest {
     pub labels_csv: String,
     pub assignees_csv: String,
     pub milestone: Option<u64>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 /// Replaces an issue's parent, dependencies and estimate whole: an empty

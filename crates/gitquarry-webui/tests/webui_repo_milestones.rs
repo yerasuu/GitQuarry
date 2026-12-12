@@ -69,6 +69,7 @@ async fn issue_edit_form_marks_the_current_milestone_selected() {
             labels_csv: "",
             assignees_csv: "",
             milestone: Some(current.number),
+            fields: Default::default(),
         },
         Locale::En,
     )

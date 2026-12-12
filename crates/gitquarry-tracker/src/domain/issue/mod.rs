@@ -140,6 +140,45 @@ fn closing_issue_numbers(text: &str) -> Vec<u64> {
     numbers
 }
 
+/// An issue's priority and kind ids, each `None` for unset. Every `Some` id
+/// must be in the repo's effective set (`RepoConfig.issue_priorities`/
+/// `issue_kinds`, defaults applied) when written.
+#[derive(Default, Clone, Copy)]
+pub struct IssueFields<'a> {
+    pub priority: Option<&'a str>,
+    pub kind: Option<&'a str>,
+}
+
+/// Owned, validated [`IssueFields`]. An id equal to the one the issue
+/// already holds (`current`) passes unchecked, so an issue whose priority or
+/// kind was removed from the set can still be edited without touching it.
+/// Asks core for the sets only when there is an id to check.
+async fn validate_fields(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    fields: IssueFields<'_>,
+    current: IssueFields<'_>,
+    locale: Locale,
+) -> Result<(Option<String>, Option<String>)> {
+    let priority = fields.priority.filter(|id| current.priority != Some(*id));
+    let kind = fields.kind.filter(|id| current.kind != Some(*id));
+    if priority.is_some() || kind.is_some() {
+        let choices = state.core.issue_fields(target.uid.as_str()).await?;
+        if let Some(id) = priority
+            && !choices.priorities.iter().any(|c| c.id == id)
+        {
+            bail!(DomainError::Invalid(i18n::unknown_priority(locale, id)));
+        }
+        if let Some(id) = kind
+            && !choices.kinds.iter().any(|c| c.id == id)
+        {
+            bail!(DomainError::Invalid(i18n::unknown_kind(locale, id)));
+        }
+    }
+    Ok((fields.priority.map(str::to_string), fields.kind.map(str::to_string)))
+}
+
+/// [`create_with_fields`] with neither priority nor kind set.
 pub async fn create(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -147,8 +186,25 @@ pub async fn create(
     body: &str,
     author: &str,
 ) -> Result<IssueMeta> {
+    create_with_fields(state, target, title, body, author, IssueFields::default(), Locale::En).await
+}
+
+/// # Errors
+///
+/// An invalid title or body, a priority or kind id outside the repo's
+/// effective sets (nothing is written then), or a failed core or storage call.
+pub async fn create_with_fields(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    title: &str,
+    body: &str,
+    author: &str,
+    fields: IssueFields<'_>,
+    locale: Locale,
+) -> Result<IssueMeta> {
     let title = validate_issue_title(title)?;
     validate_body(body)?;
+    let (priority, kind) = validate_fields(state, target, fields, IssueFields::default(), locale).await?;
     let states = workflow_states(state, target).await?;
     let initial = first_state(&states, false)?;
     let number = issues::next_issue_number(state.backend.as_ref(), &state.cipher, &target.uid).await?;
@@ -158,6 +214,8 @@ pub async fn create(
         title,
         body: body.to_string(),
         author: author.to_string(),
+        priority,
+        kind,
         created_at: stamp.clone(),
         updated_at: stamp,
         ..IssueMeta::default()
@@ -238,10 +296,14 @@ pub struct IssueEdit<'a> {
     /// `None` clears the milestone; `Some(number)` must resolve to a real
     /// milestone on `target`.
     pub milestone: Option<u64>,
+    /// Replaced whole like the fields above: `None` clears each one.
+    pub fields: IssueFields<'a>,
 }
 
-/// One combined edit: title, body, labels, and assignees all change
-/// together in a single get-etag/mutate/CAS-put. Every label in
+/// One combined edit: title, body, labels, assignees, milestone, priority
+/// and kind all change together in a single get-etag/mutate/CAS-put. A
+/// priority or kind must be in the repo's effective set unless it is the
+/// one the issue already holds. Every label in
 /// `edit.labels_csv` must already exist in `target`'s label vocabulary
 /// (checked via `state.core.repo_labels`, no longer a direct `RepoConfig`
 /// read now that tracker is out-of-process), every assignee in
@@ -316,6 +378,11 @@ pub async fn edit(
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
+    let current = IssueFields {
+        priority: issue.priority.as_deref(),
+        kind: issue.kind.as_deref(),
+    };
+    let (priority, kind) = validate_fields(state, target, edit.fields, current, locale).await?;
     let old_milestone = issue.milestone;
     let was_open = if old_milestone == edit.milestone {
         None
@@ -327,6 +394,8 @@ pub async fn edit(
     issue.labels = labels;
     issue.assignees = assignees;
     issue.milestone = edit.milestone;
+    issue.priority = priority;
+    issue.kind = kind;
     issue.updated_at = now_stamp();
     let cas = issues::put_issue(
         state.backend.as_ref(),

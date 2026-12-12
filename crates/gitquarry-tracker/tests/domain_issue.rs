@@ -153,6 +153,7 @@ async fn edit_rejects_an_unknown_label() {
             labels_csv: "nonexistent",
             assignees_csv: "",
             milestone: None,
+            fields: Default::default(),
         },
         gitquarry_i18n::Locale::En,
     )
@@ -177,6 +178,7 @@ async fn edit_rejects_an_unknown_assignee() {
             labels_csv: "",
             assignees_csv: "nobody",
             milestone: None,
+            fields: Default::default(),
         },
         gitquarry_i18n::Locale::En,
     )
@@ -202,6 +204,7 @@ async fn edit_rejects_an_assignee_that_smuggles_a_second_query_parameter() {
             labels_csv: "",
             assignees_csv: "x&username=admin",
             milestone: None,
+            fields: Default::default(),
         },
         gitquarry_i18n::Locale::En,
     )
@@ -228,6 +231,7 @@ async fn edit_updates_title_body_labels_and_assignees() {
             labels_csv: "bug",
             assignees_csv: "bob",
             milestone: None,
+            fields: Default::default(),
         },
         gitquarry_i18n::Locale::En,
     )
@@ -259,6 +263,7 @@ async fn edit_rejects_an_unknown_milestone() {
             labels_csv: "",
             assignees_csv: "",
             milestone: Some(999),
+            fields: Default::default(),
         },
         gitquarry_i18n::Locale::En,
     )
@@ -286,6 +291,7 @@ async fn edit_assigns_and_clears_a_milestone() {
             labels_csv: "",
             assignees_csv: "",
             milestone: Some(milestone.number),
+            fields: Default::default(),
         },
         gitquarry_i18n::Locale::En,
     )
@@ -306,6 +312,7 @@ async fn edit_assigns_and_clears_a_milestone() {
             labels_csv: "",
             assignees_csv: "",
             milestone: None,
+            fields: Default::default(),
         },
         gitquarry_i18n::Locale::En,
     )
@@ -351,6 +358,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
             labels_csv: "",
             assignees_csv: "",
             milestone: Some(m1.number),
+            fields: Default::default(),
         },
         gitquarry_i18n::Locale::En,
     )
@@ -383,6 +391,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
             labels_csv: "",
             assignees_csv: "",
             milestone: Some(m2.number),
+            fields: Default::default(),
         },
         gitquarry_i18n::Locale::En,
     )
@@ -404,6 +413,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
             labels_csv: "",
             assignees_csv: "",
             milestone: None,
+            fields: Default::default(),
         },
         gitquarry_i18n::Locale::En,
     )
@@ -623,6 +633,7 @@ async fn a_body_or_comment_past_64_kib_is_rejected() {
         labels_csv: "",
         assignees_csv: "",
         milestone: None,
+        fields: Default::default(),
     };
     assert!(
         edit(&state, &target, issue.number, edit_body(&too_long), locale)
@@ -663,6 +674,7 @@ async fn edit_caps_the_number_of_labels_and_assignees() {
                     labels_csv: &labels_csv,
                     assignees_csv: &assignees_csv,
                     milestone: None,
+                    fields: Default::default(),
                 },
                 locale,
             )

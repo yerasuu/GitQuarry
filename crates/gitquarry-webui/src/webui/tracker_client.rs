@@ -190,6 +190,8 @@ pub(crate) async fn create_issue(
             title: title.to_string(),
             body: body.to_string(),
             actor: actor.to_string(),
+            priority: None,
+            kind: None,
         },
     )
     .await
@@ -215,6 +217,8 @@ pub(crate) async fn edit_issue(
             labels_csv: labels_csv.to_string(),
             assignees_csv: assignees_csv.to_string(),
             milestone,
+            priority: None,
+            kind: None,
         },
     )
     .await

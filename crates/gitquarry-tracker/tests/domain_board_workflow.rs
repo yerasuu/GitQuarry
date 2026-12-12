@@ -189,6 +189,7 @@ async fn moving_an_issue_card_into_a_bound_column_transitions_the_issue() {
         labels_csv: "",
         assignees_csv: "",
         milestone: Some(m),
+        fields: Default::default(),
     };
     issue::edit(&state, &target, number, edit, Locale::En).await.unwrap();
     assert_eq!(state_of(&state, &target, number).await, "todo");

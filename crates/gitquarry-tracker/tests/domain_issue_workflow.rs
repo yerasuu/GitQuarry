@@ -49,6 +49,7 @@ async fn issue_on_a_milestone(state: &TrackerState, target: &TrackerTarget) -> (
         labels_csv: "",
         assignees_csv: "",
         milestone: Some(m.number),
+        fields: Default::default(),
     };
     assert_eq!(
         edit_issue(state, target, issue.number, edit).await,

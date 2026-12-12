@@ -258,7 +258,11 @@ async fn handler_issue_create(
         Ok(states) => states,
         Err(e) => return error_response(e),
     };
-    match issue::create(&state, &target, &req.title, &req.body, &req.actor).await {
+    let fields = issue::IssueFields {
+        priority: req.priority.as_deref(),
+        kind: req.kind.as_deref(),
+    };
+    match issue::create_with_fields(&state, &target, &req.title, &req.body, &req.actor, fields, API_LOCALE).await {
         Ok(issue) => Json(issue_summary(issue, &states)).into_response(),
         Err(e) => error_response(e),
     }
@@ -280,6 +284,10 @@ async fn handler_issue_edit(
         labels_csv: &req.labels_csv,
         assignees_csv: &req.assignees_csv,
         milestone: req.milestone,
+        fields: issue::IssueFields {
+            priority: req.priority.as_deref(),
+            kind: req.kind.as_deref(),
+        },
     };
     match issue::edit(&state, &target, number, edit, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),

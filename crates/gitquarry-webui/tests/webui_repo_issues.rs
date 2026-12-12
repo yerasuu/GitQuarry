@@ -247,6 +247,7 @@ async fn issue_detail_shows_its_assigned_milestone() {
             labels_csv: "",
             assignees_csv: "",
             milestone: Some(milestone.number),
+            fields: Default::default(),
         },
         Locale::En,
     )
