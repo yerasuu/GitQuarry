@@ -15,6 +15,7 @@ use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
 use gitquarry_wire::tracker::{CardRefDto, ReorderDirection};
+use std::sync::Arc;
 
 fn tracker_unavailable(locale: Locale) -> AppError {
     AppError::service_unavailable(anyhow::anyhow!(
@@ -233,6 +234,57 @@ pub(crate) struct ColumnActionForm {
     column: usize,
     #[serde(default)]
     csrf: String,
+}
+
+async fn reorder_column(
+    ctx: Arc<AppContext>,
+    headers: HeaderMap,
+    form: ColumnActionForm,
+    direction: ReorderDirection,
+) -> Result<Response, AppError> {
+    let me = match require_login(&ctx, &headers, &format!("/{}", url_encode(&form.repo))).await {
+        Ok(u) => u,
+        Err(resp) => return Ok(*resp),
+    };
+    require_csrf(&headers, &form.csrf)?;
+    let locale = effective_locale(&ctx, &headers).await;
+    let (resolved, name) = resolve_target(&ctx, &headers, &form.repo, locale).await?;
+    require_developer_permission(&ctx, &me, &name, locale).await?;
+    let Some(tracker) = &ctx.tracker else {
+        return Err(tracker_unavailable(locale));
+    };
+
+    let ok = tracker_client::reorder_board_column(tracker, &resolved.uid, form.column, direction)
+        .await
+        .map_err(tracker_client::app_error)?;
+    check_ok(ok, locale)?;
+
+    gitquarry_core::storage::audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &me.username,
+        "board.move_column",
+        &name,
+        Some(format!("column {} {direction:?}", form.column)),
+    )
+    .await;
+    Ok(Redirect::to(&repo_link(&name, "board", "").to_string()).into_response())
+}
+
+pub(crate) async fn handler_move_column_up_post(
+    State(ctx): State_,
+    headers: HeaderMap,
+    Form(form): Form<ColumnActionForm>,
+) -> Result<Response, AppError> {
+    reorder_column(ctx, headers, form, ReorderDirection::Up).await
+}
+
+pub(crate) async fn handler_move_column_down_post(
+    State(ctx): State_,
+    headers: HeaderMap,
+    Form(form): Form<ColumnActionForm>,
+) -> Result<Response, AppError> {
+    reorder_column(ctx, headers, form, ReorderDirection::Down).await
 }
 
 pub(crate) async fn handler_remove_column_post(

@@ -159,3 +159,14 @@ async fn board_move_to_column_404s_for_an_outsider_on_a_private_repo() {
 async fn board_column_settings_404s_for_an_outsider_on_a_private_repo() {
     assert_hidden_from_an_outsider("/_board/column_settings", &[("column", "0"), ("bound_state", "")]).await;
 }
+
+#[tokio::test]
+async fn board_rename_column_404s_for_an_outsider_on_a_private_repo() {
+    assert_hidden_from_an_outsider("/_board/rename_column", &[("column", "0"), ("name", "x")]).await;
+}
+
+#[tokio::test]
+async fn board_move_column_404s_for_an_outsider_on_a_private_repo() {
+    assert_hidden_from_an_outsider("/_board/move_column_up", &[("column", "0")]).await;
+    assert_hidden_from_an_outsider("/_board/move_column_down", &[("column", "0")]).await;
+}

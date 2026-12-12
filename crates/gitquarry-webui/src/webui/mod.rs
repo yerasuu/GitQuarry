@@ -429,6 +429,14 @@ fn tracker_routes(router: Router<Arc<AppContext>>) -> Router<Arc<AppContext>> {
             axum::routing::post(repo::board::handler_rename_column_post),
         )
         .route(
+            "/_board/move_column_up",
+            axum::routing::post(repo::board::handler_move_column_up_post),
+        )
+        .route(
+            "/_board/move_column_down",
+            axum::routing::post(repo::board::handler_move_column_down_post),
+        )
+        .route(
             "/_board/column_settings",
             axum::routing::post(repo::board::handler_column_settings_post),
         )

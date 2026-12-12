@@ -268,6 +268,20 @@ pub async fn render_board(
                     (card)
                 }
                 @if can_manage {
+                    @if column_count > 1 {
+                        form method="post" action="/_board/move_column_up" class="inline-form" {
+                            (PreEscaped(&csrf_html))
+                            input type="hidden" name="repo" value=(repo_name);
+                            input type="hidden" name="column" value=(column_index);
+                            button type="submit" title=(t::move_column_up_title(locale)) { "←" }
+                        }
+                        form method="post" action="/_board/move_column_down" class="inline-form" {
+                            (PreEscaped(&csrf_html))
+                            input type="hidden" name="repo" value=(repo_name);
+                            input type="hidden" name="column" value=(column_index);
+                            button type="submit" title=(t::move_column_down_title(locale)) { "→" }
+                        }
+                    }
                     @if column.cards.is_empty() {
                         form method="post" action="/_board/remove_column" class="inline-form" {
                             (PreEscaped(&csrf_html))
@@ -363,6 +377,6 @@ mod handlers;
 
 pub(crate) use handlers::{
     handler_add_card_post, handler_add_column_post, handler_column_settings_post, handler_move_card_down_post,
-    handler_move_card_to_column_post, handler_move_card_up_post, handler_remove_card_post, handler_remove_column_post,
-    handler_rename_column_post,
+    handler_move_card_to_column_post, handler_move_card_up_post, handler_move_column_down_post,
+    handler_move_column_up_post, handler_remove_card_post, handler_remove_column_post, handler_rename_column_post,
 };

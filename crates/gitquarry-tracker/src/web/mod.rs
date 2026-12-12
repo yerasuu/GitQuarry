@@ -541,6 +541,26 @@ async fn handler_board_rename_column(
     }
 }
 
+async fn handler_board_reorder_column(
+    State(state): State<Arc<TrackerState>>,
+    Path(column_index): Path<usize>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(direction): Json<ReorderDirection>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let result = match direction {
+        ReorderDirection::Up => board::move_column_up(&state, &target, column_index, API_LOCALE).await,
+        ReorderDirection::Down => board::move_column_down(&state, &target, column_index, API_LOCALE).await,
+    };
+    match result {
+        Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
 async fn handler_board_column_settings(
     State(state): State<Arc<TrackerState>>,
     Path(column_index): Path<usize>,
@@ -822,6 +842,10 @@ pub fn router(state: Arc<TrackerState>) -> Router {
         .route(
             "/_internal/board/columns/{column_index}/rename",
             post(handler_board_rename_column),
+        )
+        .route(
+            "/_internal/board/columns/{column_index}/reorder",
+            post(handler_board_reorder_column),
         )
         .route(
             "/_internal/board/columns/{column_index}/settings",

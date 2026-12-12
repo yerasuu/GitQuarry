@@ -134,6 +134,56 @@ pub async fn set_column_settings(
     .await
 }
 
+/// Swaps `column_index` with the column one position earlier (`up`) or later
+/// (`down`), cards and settings included — a no-op (not an error) at either
+/// end, like [`move_card_up`]. Column indexes are positions, so a form
+/// submitted before this ran addresses whatever column sits there now.
+async fn swap_columns(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    column_index: usize,
+    delta: isize,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Cas> {
+    let (mut board, etag) = board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await?;
+    if column_index >= board.columns.len() {
+        bail!(DomainError::NotFound(i18n::board_column_not_found(locale)));
+    }
+    let Some(new_index) = column_index
+        .checked_add_signed(delta)
+        .filter(|&i| i < board.columns.len())
+    else {
+        return Ok(Cas::Ok);
+    };
+    board.columns.swap(column_index, new_index);
+    board::put_board(
+        state.backend.as_ref(),
+        &state.cipher,
+        &target.uid,
+        &board,
+        etag.as_deref(),
+    )
+    .await
+}
+
+pub async fn move_column_up(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    column_index: usize,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Cas> {
+    swap_columns(state, target, column_index, -1, locale).await
+}
+
+pub async fn move_column_down(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    column_index: usize,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Cas> {
+    swap_columns(state, target, column_index, 1, locale).await
+}
+
 /// Refuses a non-empty column — see [`crate::storage::board::CardRef`]'s own
 /// doc comment on why a `Note` card can't just be discarded silently.
 pub async fn remove_column(

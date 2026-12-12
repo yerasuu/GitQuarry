@@ -177,3 +177,107 @@ async fn renaming_without_the_csrf_token_is_refused() {
     assert_ne!(resp.status, StatusCode::NOT_FOUND, "{}", resp.body);
     assert_eq!(column_names(&f).await, ["todo"]);
 }
+
+#[tokio::test]
+async fn a_developer_reorders_columns_and_the_edges_hold() {
+    let f = tracker_fixture(&[]).await;
+    columns(&f, &["a", "b", "c"]).await;
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+
+    let page = dev.get(&app, "/team/proj?view=board").await;
+    assert!(
+        page.body.contains(r#"action="/_board/move_column_up""#),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains(r#"action="/_board/move_column_down""#),
+        "{}",
+        page.body
+    );
+
+    let down = |column: &'static str| {
+        let (app, dev) = (&app, &dev);
+        async move {
+            let resp = dev
+                .post(
+                    app,
+                    "/_board/move_column_down",
+                    &[("repo", "team/proj"), ("column", column)],
+                )
+                .await;
+            assert!(resp.status.is_redirection(), "{}: {}", resp.status, resp.body);
+        }
+    };
+    down("0").await;
+    assert_eq!(column_names(&f).await, ["b", "a", "c"]);
+    down("2").await;
+    assert_eq!(column_names(&f).await, ["b", "a", "c"]);
+
+    let up = dev
+        .post(
+            &app,
+            "/_board/move_column_up",
+            &[("repo", "team/proj"), ("column", "2")],
+        )
+        .await;
+    assert!(up.status.is_redirection(), "{}: {}", up.status, up.body);
+    assert_eq!(column_names(&f).await, ["b", "c", "a"]);
+    let up = dev
+        .post(
+            &app,
+            "/_board/move_column_up",
+            &[("repo", "team/proj"), ("column", "0")],
+        )
+        .await;
+    assert!(up.status.is_redirection(), "{}: {}", up.status, up.body);
+    assert_eq!(column_names(&f).await, ["b", "c", "a"]);
+
+    let entries = gitquarry_core::storage::audit::list_recent(&f.ctx.backend(), &f.ctx.cipher)
+        .await
+        .unwrap();
+    assert!(entries.iter().any(|e| e.action == "board.move_column"), "{entries:?}");
+}
+
+#[tokio::test]
+async fn a_reporter_cannot_reorder_columns_and_a_missing_column_is_a_404() {
+    let f = tracker_fixture(&[]).await;
+    columns(&f, &["a", "b"]).await;
+    let (app, reporter) = session_as(&f, "rita", Permission::Reporter).await;
+    let resp = reporter
+        .post(
+            &app,
+            "/_board/move_column_down",
+            &[("repo", "team/proj"), ("column", "0")],
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::FORBIDDEN, "{}", resp.body);
+
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+    let resp = dev
+        .post(
+            &app,
+            "/_board/move_column_up",
+            &[("repo", "team/proj"), ("column", "7")],
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::NOT_FOUND, "{}", resp.body);
+    assert_eq!(column_names(&f).await, ["a", "b"]);
+}
+
+#[tokio::test]
+async fn reordering_columns_without_the_csrf_token_is_refused() {
+    let f = tracker_fixture(&[]).await;
+    columns(&f, &["a", "b"]).await;
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+    let resp = post_form(
+        &app,
+        "/_board/move_column_down",
+        Some(&dev.cookie),
+        &[("repo", "team/proj"), ("column", "0")],
+    )
+    .await;
+    assert!(resp.status.is_client_error(), "{}: {}", resp.status, resp.body);
+    assert_ne!(resp.status, StatusCode::NOT_FOUND, "{}", resp.body);
+    assert_eq!(column_names(&f).await, ["a", "b"]);
+}

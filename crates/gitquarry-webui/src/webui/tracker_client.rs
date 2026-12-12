@@ -343,6 +343,24 @@ pub(crate) async fn rename_board_column(
     .await
 }
 
+pub(crate) async fn reorder_board_column(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    column_index: usize,
+    direction: ReorderDirection,
+) -> Result<bool> {
+    post(
+        tracker,
+        endpoint(
+            tracker,
+            uid,
+            &["board", "columns", &column_index.to_string(), "reorder"],
+        )?,
+        &direction,
+    )
+    .await
+}
+
 pub(crate) async fn set_board_column_settings(
     tracker: &TrackerLink,
     uid: &Uid,
