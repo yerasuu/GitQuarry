@@ -112,6 +112,31 @@ fn absolutize(path: PathBuf) -> PathBuf {
 /// cause; an error naming `path` and its mode when it holds a literal secret
 /// and group or others can write it.
 pub fn load_toml<T: DeserializeOwned>(path: &Path, read_hint: &str) -> Result<T> {
+    load(path, read_hint, Readable::Warn)
+}
+
+/// [`load_toml`] without its warnings for a config or `file:` secret that
+/// group or others can read; every error stays. For a process that loads the
+/// config once per run and repeats it on every run (the pre-receive hook, a
+/// new process per push), where the long-running server's own load and
+/// `gitquarry config check` already report the same mode.
+///
+/// # Errors
+///
+/// Those of [`load_toml`].
+pub fn load_toml_quiet<T: DeserializeOwned>(path: &Path, read_hint: &str) -> Result<T> {
+    load(path, read_hint, Readable::Quiet)
+}
+
+/// What a load does about secrets that group or others can read; writable
+/// ones are refused either way.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Readable {
+    Warn,
+    Quiet,
+}
+
+fn load<T: DeserializeOwned>(path: &Path, read_hint: &str, readable: Readable) -> Result<T> {
     let unreadable = || format!("couldn't read config {} ({read_hint})", path.display());
     let mut file = File::open(path).with_context(unreadable)?;
     let mode = perms::mode(&file).with_context(unreadable)?;
@@ -119,7 +144,7 @@ pub fn load_toml<T: DeserializeOwned>(path: &Path, read_hint: &str) -> Result<T>
     file.read_to_string(&mut text).with_context(unreadable)?;
     let invalid = || format!("invalid config in {}", path.display());
     let mut table: toml::Table = text.parse().with_context(invalid)?;
-    let (config, literal_seen) = secret::scoped(|| {
+    let (config, literal_seen) = secret::scoped(readable, || {
         secret::resolve_backend_secrets(&mut table, "")
             .map_err(|e| anyhow!(e))
             .with_context(invalid)?;
@@ -134,7 +159,7 @@ pub fn load_toml<T: DeserializeOwned>(path: &Path, read_hint: &str) -> Result<T>
                 path.display()
             );
         }
-        if mode & perms::GROUP_OTHER_ANY != 0 {
+        if mode & perms::GROUP_OTHER_ANY != 0 && readable == Readable::Warn {
             warn!(
                 path = %path.display(),
                 mode = %format_args!("{mode:04o}"),

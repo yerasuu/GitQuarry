@@ -16,10 +16,11 @@
 //! `secret_access_key`.
 //!
 //! On unix a `file:` source is refused when group or others can write it, and
-//! warned about once per load when they can read it. Its mode is the target's
-//! when the path is a symlink.
+//! warned about once per load when they can read it (never in a load through
+//! [`crate::load_toml_quiet`]). Its mode is the target's when the path is a
+//! symlink.
 
-use crate::perms;
+use crate::{Readable, perms};
 use serde::{Deserialize, Deserializer};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -38,9 +39,9 @@ const BACKEND_SECRET_KEYS: [&str; 2] = ["access_key_id", "secret_access_key"];
 /// What one config load learns while its secrets resolve. `Deserialize` takes
 /// no context, so [`Secret`] fields report here instead, which holds because
 /// deserialisation runs synchronously on the loading thread.
-#[derive(Default)]
 struct LoadScope {
     literal_seen: bool,
+    readable: Readable,
     warned: HashSet<PathBuf>,
 }
 
@@ -50,8 +51,12 @@ thread_local! {
 
 /// Runs `f` in a fresh [`LoadScope`] and reports whether any secret it
 /// resolved was a literal.
-pub(crate) fn scoped<T>(f: impl FnOnce() -> T) -> (T, bool) {
-    let outer = SCOPE.replace(Some(LoadScope::default()));
+pub(crate) fn scoped<T>(readable: Readable, f: impl FnOnce() -> T) -> (T, bool) {
+    let outer = SCOPE.replace(Some(LoadScope {
+        literal_seen: false,
+        readable,
+        warned: HashSet::new(),
+    }));
     let result = f();
     let scope = SCOPE.replace(outer);
     (result, scope.is_some_and(|scope| scope.literal_seen))
@@ -65,9 +70,14 @@ fn note_literal() {
     });
 }
 
-/// Outside a scope every call warns, since there is no load to dedupe within.
+/// Never true in a [`Readable::Quiet`] load. Outside a scope every call warns,
+/// since there is no load to dedupe within.
 fn first_warning_for(path: &Path) -> bool {
-    SCOPE.with_borrow_mut(|scope| scope.as_mut().is_none_or(|scope| scope.warned.insert(path.to_owned())))
+    SCOPE.with_borrow_mut(|scope| {
+        scope
+            .as_mut()
+            .is_none_or(|scope| scope.readable == Readable::Warn && scope.warned.insert(path.to_owned()))
+    })
 }
 
 /// A secret config value, already resolved from its source.

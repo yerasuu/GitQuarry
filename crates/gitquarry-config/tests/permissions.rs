@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use gitquarry_config::{Secret, load_toml};
+use gitquarry_config::{Secret, load_toml, load_toml_quiet};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io;
@@ -81,10 +81,18 @@ impl io::Write for Logs {
 
 /// Loads `path` under a subscriber of its own and returns what it logged.
 fn load<T: serde::de::DeserializeOwned>(path: &Path) -> (anyhow::Result<T>, String) {
+    logged(|| load_toml(path, "unused"))
+}
+
+fn load_quiet<T: serde::de::DeserializeOwned>(path: &Path) -> (anyhow::Result<T>, String) {
+    logged(|| load_toml_quiet(path, "unused"))
+}
+
+fn logged<T>(f: impl FnOnce() -> T) -> (T, String) {
     let logs = Logs::default();
     let writer = logs.clone();
     let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).finish();
-    let result = tracing::subscriber::with_default(subscriber, || load_toml(path, "unused"));
+    let result = tracing::subscriber::with_default(subscriber, f);
     let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     (result, text)
 }
@@ -208,4 +216,42 @@ fn a_config_without_literal_secrets_is_not_checked() {
     let (cfg, logs) = load::<NoSecrets>(&config);
     assert!(cfg.is_ok());
     assert_eq!(logs, "");
+}
+
+#[test]
+fn a_quiet_load_of_a_readable_config_with_a_literal_secret_does_not_warn() {
+    let dir = Dir::new();
+    let config = dir.config("token = \"literal-value\"", 0o644);
+    let (app, logs) = load_quiet::<App>(&config);
+    assert_eq!(app.unwrap().token.expose(), "literal-value");
+    assert_eq!(logs, "");
+
+    let (app, logs) = load::<App>(&config);
+    assert!(app.is_ok());
+    assert_eq!(warnings(&logs), 1, "{logs}");
+}
+
+#[test]
+fn a_quiet_load_still_refuses_a_writable_config_with_a_literal_secret() {
+    let dir = Dir::new();
+    let config = dir.config("token = \"literal-value\"", 0o664);
+    let (app, _) = load_quiet::<App>(&config);
+    let err = format!("{:#}", app.unwrap_err());
+    assert!(err.contains("0664"), "{err}");
+}
+
+#[test]
+fn a_quiet_load_of_a_readable_secret_file_does_not_warn_and_refuses_a_writable_one() {
+    let dir = Dir::new();
+    let readable = dir.secret(0o644);
+    let config = dir.config(&format!("token = \"file:{}\"", readable.display()), 0o600);
+    let (app, logs) = load_quiet::<App>(&config);
+    assert_eq!(app.unwrap().token.expose(), CONTENTS);
+    assert_eq!(logs, "");
+
+    let writable = dir.secret(0o666);
+    let config = dir.config(&format!("token = \"file:{}\"", writable.display()), 0o600);
+    let (app, _) = load_quiet::<App>(&config);
+    let err = format!("{:#}", app.unwrap_err());
+    assert!(err.contains("0666"), "{err}");
 }
