@@ -73,10 +73,7 @@ fn target_from(params: &HashMap<String, String>) -> Result<TrackerTarget, Box<Re
 
 fn issue_summary(issue: IssueMeta, states: &[WorkflowState]) -> IssueSummary {
     IssueSummary {
-        status: match issue.status(states) {
-            IssueStatus::Open => gitquarry_wire::tracker::IssueStatus::Open,
-            IssueStatus::Closed => gitquarry_wire::tracker::IssueStatus::Closed,
-        },
+        status: status_dto(issue.status(states)),
         state: issue.state_id().to_string(),
         number: issue.number,
         title: issue.title,
@@ -91,6 +88,28 @@ fn issue_summary(issue: IssueMeta, states: &[WorkflowState]) -> IssueSummary {
         estimate: issue.estimate,
         created_at: issue.created_at,
         updated_at: issue.updated_at,
+    }
+}
+
+fn status_dto(status: IssueStatus) -> gitquarry_wire::tracker::IssueStatus {
+    match status {
+        IssueStatus::Open => gitquarry_wire::tracker::IssueStatus::Open,
+        IssueStatus::Closed => gitquarry_wire::tracker::IssueStatus::Closed,
+    }
+}
+
+fn issue_ref_dto(issue: issue::IssueRef) -> IssueRefDto {
+    IssueRefDto {
+        number: issue.number,
+        title: issue.title,
+        status: status_dto(issue.status),
+    }
+}
+
+fn issue_refs_dto(refs: issue::IssueRefs) -> IssueRefsDto {
+    IssueRefsDto {
+        issues: refs.issues.into_iter().map(issue_ref_dto).collect(),
+        partial: refs.partial,
     }
 }
 
@@ -262,6 +281,28 @@ async fn handler_issue_edit(
     };
     match issue::edit(&state, &target, number, edit, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+async fn handler_issue_relations(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::relations(&state, &target, number).await {
+        Ok(Some(relations)) => Json(IssueRelationsDto {
+            ancestors: relations.ancestors.into_iter().map(issue_ref_dto).collect(),
+            children: issue_refs_dto(relations.children),
+            blocked_by: relations.blocked_by.into_iter().map(issue_ref_dto).collect(),
+            blocks: relations.blocks.into_iter().map(issue_ref_dto).collect(),
+        })
+        .into_response(),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such issue"),
         Err(e) => error_response(e),
     }
 }
@@ -707,7 +748,7 @@ pub fn router(state: Arc<TrackerState>) -> Router {
         .route("/_internal/issues/{number}/edit", post(handler_issue_edit))
         .route(
             "/_internal/issues/{number}/relations",
-            post(handler_issue_edit_relations),
+            get(handler_issue_relations).post(handler_issue_edit_relations),
         )
         .route("/_internal/issues/{number}/close", post(handler_issue_close))
         .route("/_internal/issues/{number}/reopen", post(handler_issue_reopen))

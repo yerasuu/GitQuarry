@@ -37,6 +37,17 @@ msg!(labels_placeholder() { Locale::Es => "separadas por comas", Locale::En => "
 msg!(assignees_label() { Locale::Es => "asignados", Locale::En => "assignees" });
 msg!(assignees_placeholder() { Locale::Es => "usuarios separados por comas", Locale::En => "comma-separated usernames" });
 msg!(milestone_label() { Locale::Es => "milestone", Locale::En => "milestone" });
+msg!(hierarchy_nav_label() { Locale::Es => "jerarquia del issue", Locale::En => "issue hierarchy" });
+msg!(blocked_banner() { Locale::Es => "bloqueado por", Locale::En => "blocked by" });
+msg!(blocked_by_label() { Locale::Es => "bloqueado por", Locale::En => "blocked by" });
+msg!(blocks_label() { Locale::Es => "bloquea a", Locale::En => "blocks" });
+msg!(children_label() { Locale::Es => "issues hijos", Locale::En => "child issues" });
+msg!(estimate_label() { Locale::Es => "estimacion", Locale::En => "estimate" });
+msg!(estimate_points(points: u32) { Locale::Es => "{points} puntos", Locale::En => "{points} points" });
+msg!(list_partial_hint() {
+    Locale::Es => "(lista incompleta: solo se muestran los primeros)",
+    Locale::En => "(partial list: only the first ones are shown)",
+});
 msg!(save_button() { Locale::Es => "guardar", Locale::En => "save" });
 
 msg!(comments_heading() { Locale::Es => "comentarios", Locale::En => "comments" });

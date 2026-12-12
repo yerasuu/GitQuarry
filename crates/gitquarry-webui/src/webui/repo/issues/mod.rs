@@ -18,7 +18,9 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::{IssueCommentDto, IssueStatus, IssueSummary, MilestoneStatus};
+use gitquarry_wire::tracker::{
+    IssueCommentDto, IssueRefDto, IssueRelationsDto, IssueStatus, IssueSummary, MilestoneStatus,
+};
 use maud::{Markup, PreEscaped, html};
 
 fn tracker_unavailable(locale: Locale) -> AppError {
@@ -109,6 +111,69 @@ fn render_issue_actions(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// `#N title (status)` links, comma-separated.
+fn issue_ref_links<'a>(refs: impl IntoIterator<Item = &'a IssueRefDto>, repo_name: &str, locale: Locale) -> Markup {
+    html! {
+        @for (i, issue) in refs.into_iter().enumerate() {
+            @if i > 0 { ", " }
+            a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { "#" (issue.number) " " (issue.title) }
+            " (" (status_label(issue.status, locale)) ")"
+        }
+    }
+}
+
+fn render_ancestors(issue: &IssueSummary, relations: &IssueRelationsDto, repo_name: &str, locale: Locale) -> Markup {
+    html! {
+        @if !relations.ancestors.is_empty() {
+            nav aria-label=(t::hierarchy_nav_label(locale)) {
+                ol class="breadcrumb" {
+                    @for ancestor in &relations.ancestors {
+                        li class="breadcrumb-item" {
+                            a href=(repo_link(repo_name, "issue", "").number(ancestor.number).to_string()) { "#" (ancestor.number) " " (ancestor.title) }
+                        }
+                        li class="breadcrumb-sep" aria-hidden="true" { "/" }
+                    }
+                    li class="breadcrumb-item current" aria-current="page" { "#" (issue.number) }
+                }
+            }
+        }
+    }
+}
+
+/// The banner naming the blockers still open, the estimate, and the
+/// dependency and child lists. The banner follows each blocker's state at
+/// render time, so closing a blocker clears it with no write to the
+/// blocked issue.
+fn render_relations(issue: &IssueSummary, relations: &IssueRelationsDto, repo_name: &str, locale: Locale) -> Markup {
+    let open_blockers: Vec<&IssueRefDto> = relations
+        .blocked_by
+        .iter()
+        .filter(|blocker| blocker.status == IssueStatus::Open)
+        .collect();
+    html! {
+        @if !open_blockers.is_empty() {
+            div class="alert alert-warn" id="issue-blocked" {
+                span class="alert-body" { (t::blocked_banner(locale)) " " (issue_ref_links(open_blockers, repo_name, locale)) }
+            }
+        }
+        @if let Some(points) = issue.estimate {
+            p class="muted" { (t::estimate_label(locale)) ": " (t::estimate_points(locale, points)) }
+        }
+        @if !relations.blocked_by.is_empty() {
+            p class="muted" { (t::blocked_by_label(locale)) ": " (issue_ref_links(&relations.blocked_by, repo_name, locale)) }
+        }
+        @if !relations.blocks.is_empty() {
+            p class="muted" { (t::blocks_label(locale)) ": " (issue_ref_links(&relations.blocks, repo_name, locale)) }
+        }
+        @if !relations.children.issues.is_empty() {
+            p class="muted" {
+                (t::children_label(locale)) ": " (issue_ref_links(&relations.children.issues, repo_name, locale))
+                @if relations.children.partial { " " (t::list_partial_hint(locale)) }
             }
         }
     }
@@ -374,6 +439,9 @@ pub async fn render_issue_detail(
             gitquarry_i18n::shared::tracker::issue_not_found(locale, number)
         )));
     };
+    let relations = tracker_client::issue_relations(tracker, &target.uid, number)
+        .await?
+        .unwrap_or_default();
     let can_manage = can_manage(ctx, headers, repo_name, &issue.author).await?;
     let can_moderate_comments = can_moderate_comments(ctx, headers, repo_name).await?;
     let comments: Vec<IssueCommentDto> = tracker_client::list_issue_comments(tracker, &target.uid, number).await?;
@@ -402,7 +470,9 @@ pub async fn render_issue_detail(
     }
 
     Ok(html! {
+        (render_ancestors(&issue, &relations, repo_name, locale))
         h3 { "#" (issue.number) " " (issue.title) }
+        (render_relations(&issue, &relations, repo_name, locale))
         p class="muted" { (t::opened_by_prefix(locale)) (issue.author) (t::opened_by_middle(locale)) (issue.created_at) }
         @if !issue.labels.is_empty() {
             p {

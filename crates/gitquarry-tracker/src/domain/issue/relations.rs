@@ -4,7 +4,7 @@ use super::now_stamp;
 use crate::domain::DomainError;
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
-use crate::storage::issues::{self, IssueMeta};
+use crate::storage::issues::{self, IssueMeta, IssueStatus};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use s3db::Cas;
@@ -19,6 +19,9 @@ const MAX_DEPENDENCIES: usize = 50;
 const MAX_PARENT_DEPTH: usize = 32;
 
 const MAX_ESTIMATE: u32 = 1000;
+
+/// Children shown on an issue page; past this the list says it is partial.
+const MAX_CHILDREN: usize = 100;
 
 /// Same bound as the issue counter's (`storage::issues`).
 const MIRROR_MAX_RETRIES: u32 = 8;
@@ -277,4 +280,90 @@ pub async fn edit_relations(
         .await;
     }
     Ok(cas)
+}
+
+/// Another issue as an issue page lists it, with its status derived from
+/// its current workflow state.
+#[derive(Debug)]
+pub struct IssueRef {
+    pub number: u64,
+    pub title: String,
+    pub status: IssueStatus,
+}
+
+/// A list cut at a fixed size; `partial` says the cut happened.
+#[derive(Debug, Default)]
+pub struct IssueRefs {
+    pub issues: Vec<IssueRef>,
+    pub partial: bool,
+}
+
+/// What an issue page shows about the issues around one issue.
+#[derive(Debug)]
+pub struct IssueRelations {
+    /// Root first, ending with the direct parent. Stops at a parent that no
+    /// longer reads, at a loop, or after `MAX_PARENT_DEPTH` levels.
+    pub ancestors: Vec<IssueRef>,
+    /// Lowest number first.
+    pub children: IssueRefs,
+    /// The union of both sides of each pair (see [`edit_relations`]), lowest
+    /// number first.
+    pub blocked_by: Vec<IssueRef>,
+    pub blocks: Vec<IssueRef>,
+}
+
+/// `None` if `number` doesn't exist. Reads every issue of the repo once
+/// (there is no index of parents or dependencies), the same scan the issue
+/// list makes; a number that no longer reads is left out.
+pub async fn relations(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Option<IssueRelations>> {
+    let all = issues::list_issues(&state.backend, &state.cipher, &target.uid).await?;
+    let states = super::workflow_states(state, target).await?;
+    let by_number: HashMap<u64, &IssueMeta> = all.iter().map(|issue| (issue.number, issue)).collect();
+    let Some(issue) = by_number.get(&number) else {
+        return Ok(None);
+    };
+    let to_ref = |issue: &IssueMeta| IssueRef {
+        number: issue.number,
+        title: issue.title.clone(),
+        status: issue.status(&states),
+    };
+
+    let mut ancestors = Vec::new();
+    let mut visited = BTreeSet::from([number]);
+    let mut next = issue.parent;
+    while let Some(parent) = next
+        && ancestors.len() < MAX_PARENT_DEPTH
+        && visited.insert(parent)
+        && let Some(parent) = by_number.get(&parent)
+    {
+        ancestors.push(to_ref(parent));
+        next = parent.parent;
+    }
+    ancestors.reverse();
+
+    let mut children = all.iter().rev().filter(|other| other.parent == Some(number));
+    let shown = children.by_ref().take(MAX_CHILDREN).map(&to_ref).collect();
+    let children = IssueRefs {
+        issues: shown,
+        partial: children.next().is_some(),
+    };
+
+    let linked = |mirror: Mirror, ours: &[u64]| -> Vec<IssueRef> {
+        all.iter()
+            .filter(|other| mirror.list(other).contains(&number))
+            .map(|other| other.number)
+            .chain(ours.iter().copied())
+            .filter(|other| *other != number)
+            .collect::<BTreeSet<u64>>()
+            .iter()
+            .filter_map(|other| by_number.get(other))
+            .map(|other| to_ref(other))
+            .collect()
+    };
+    Ok(Some(IssueRelations {
+        ancestors,
+        children,
+        blocked_by: linked(Mirror::Blocks, &issue.blocked_by),
+        blocks: linked(Mirror::BlockedBy, &issue.blocks),
+    }))
 }

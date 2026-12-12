@@ -153,6 +153,19 @@ pub(crate) async fn get_issue(tracker: &TrackerLink, uid: &Uid, number: u64) -> 
     get(tracker, endpoint(tracker, uid, &["issues", &number.to_string()])?).await
 }
 
+/// `None` if `number` doesn't exist.
+pub(crate) async fn issue_relations(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    number: u64,
+) -> Result<Option<IssueRelationsDto>> {
+    get(
+        tracker,
+        endpoint(tracker, uid, &["issues", &number.to_string(), "relations"])?,
+    )
+    .await
+}
+
 pub(crate) async fn create_issue(
     tracker: &TrackerLink,
     uid: &Uid,

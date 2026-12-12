@@ -93,6 +93,45 @@ pub struct IssueSummary {
     pub updated_at: String,
 }
 
+/// Another issue as an issue page lists it: enough to link it and say
+/// whether it is still open.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct IssueRefDto {
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub status: IssueStatus,
+}
+
+/// A list cut at a fixed size. `partial` says the cut happened, so a page
+/// can say the list is incomplete instead of passing it off as everything.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct IssueRefsDto {
+    #[serde(default)]
+    pub issues: Vec<IssueRefDto>,
+    #[serde(default)]
+    pub partial: bool,
+}
+
+/// What an issue page shows about the issues around it, worked out by
+/// tracker from one scan of the repo's issues at read time.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct IssueRelationsDto {
+    /// Root first, ending with the direct parent.
+    #[serde(default)]
+    pub ancestors: Vec<IssueRefDto>,
+    #[serde(default)]
+    pub children: IssueRefsDto,
+    /// Both sides of each pair: an issue listing this one in its `blocks`
+    /// is here even if this one's `blocked_by` lost it.
+    #[serde(default)]
+    pub blocked_by: Vec<IssueRefDto>,
+    #[serde(default)]
+    pub blocks: Vec<IssueRefDto>,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct IssueCommentDto {
     /// The thread storage key — what a follow-up edit/delete addresses this

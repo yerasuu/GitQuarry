@@ -5,7 +5,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::issue::*;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
-use gitquarry_tracker::storage::issues::{self, IssueMeta};
+use gitquarry_tracker::storage::issues::{self, IssueMeta, IssueStatus};
 use s3db::Cas;
 
 async fn issues(state: &TrackerState, target: &TrackerTarget, count: usize) -> Vec<u64> {
@@ -299,4 +299,79 @@ async fn linking_an_issue_whose_other_side_is_full_is_refused() {
     let message = invalid(set(&state, &target, n[1], None, &[n[0]], &[], None).await);
     assert!(message.contains(&format!("#{}", n[0])), "{message}");
     assert!(stored(&state, &target, n[1]).await.blocks.is_empty());
+}
+
+fn numbers(refs: &[IssueRef]) -> Vec<u64> {
+    refs.iter().map(|r| r.number).collect()
+}
+
+#[tokio::test]
+async fn relations_list_ancestors_root_first_and_children_lowest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let n = issues(&state, &target, 4).await;
+    set(&state, &target, n[1], Some(n[0]), &[], &[], None).await.unwrap();
+    set(&state, &target, n[3], Some(n[1]), &[], &[], None).await.unwrap();
+    set(&state, &target, n[2], Some(n[1]), &[], &[], None).await.unwrap();
+
+    let leaf = relations(&state, &target, n[3]).await.unwrap().unwrap();
+    assert_eq!(numbers(&leaf.ancestors), vec![n[0], n[1]]);
+    assert_eq!(leaf.ancestors[0].title, "Issue 0");
+    let middle = relations(&state, &target, n[1]).await.unwrap().unwrap();
+    assert_eq!(numbers(&middle.children.issues), vec![n[2], n[3]]);
+    assert!(!middle.children.partial);
+    assert!(relations(&state, &target, 99).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn more_than_a_hundred_children_are_cut_and_marked_partial() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let epic = issues(&state, &target, 1).await[0];
+    for number in 2..=102 {
+        let child = IssueMeta {
+            number,
+            title: format!("Child {number}"),
+            parent: Some(epic),
+            ..IssueMeta::default()
+        };
+        issues::put_issue(state.backend.as_ref(), &state.cipher, &target.uid, &child, None)
+            .await
+            .unwrap();
+    }
+    let epic = relations(&state, &target, epic).await.unwrap().unwrap();
+    assert_eq!(epic.children.issues.len(), 100);
+    assert_eq!(epic.children.issues[0].number, 2);
+    assert!(epic.children.partial);
+}
+
+#[tokio::test]
+async fn a_one_sided_pair_shows_from_both_sides() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let n = issues(&state, &target, 2).await;
+    one_sided(&state, &target, n[0], vec![n[1]]).await;
+
+    let blocker = relations(&state, &target, n[0]).await.unwrap().unwrap();
+    assert_eq!(numbers(&blocker.blocks), vec![n[1]]);
+    let blocked = relations(&state, &target, n[1]).await.unwrap().unwrap();
+    assert_eq!(numbers(&blocked.blocked_by), vec![n[0]]);
+}
+
+#[tokio::test]
+async fn a_blockers_status_follows_its_current_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let n = issues(&state, &target, 2).await;
+    set(&state, &target, n[1], None, &[], &[n[0]], None).await.unwrap();
+
+    let blocked = relations(&state, &target, n[1]).await.unwrap().unwrap();
+    assert_eq!(blocked.blocked_by[0].status, IssueStatus::Open);
+    close(&state, &target, n[0], Locale::En).await.unwrap();
+    let blocked = relations(&state, &target, n[1]).await.unwrap().unwrap();
+    assert_eq!(blocked.blocked_by[0].status, IssueStatus::Closed);
 }

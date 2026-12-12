@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod relations;
 
-pub use relations::{RelationsEdit, edit_relations};
+pub use relations::{IssueRef, IssueRefs, IssueRelations, RelationsEdit, edit_relations, relations};
 
 /// Duplicated from `gitquarry_core::storage::audit::format_unix_secs` — same
 /// "cheap to duplicate a few lines" reasoning as `storage::thread`.
