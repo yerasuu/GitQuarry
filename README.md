@@ -31,7 +31,11 @@ unencrypted.
   Spanish. Server-rendered, with JavaScript as progressive enhancement only.
 - **Merge requests** — reviews, inline comments, required reviewers, merge /
   squash / rebase / fast-forward, and conflict reports that hand you the
-  commands to resolve locally.
+  commands to resolve locally. With the tracker on, a merged MR closes the
+  issues its title or description names (`closes #N`, `fixes #N`,
+  `resolves #N`) only when it merges into the default branch, as on GitHub;
+  the repo's settings (required reviewers page) can make a merge into any
+  branch close them too.
 - **Accounts and permissions** — SSH keys, password and OIDC login, passkeys
   (a physical security key, or the device, a password manager or wallet, or
   a phone) to sign in alone or in place of the code, TOTP two-factor with
