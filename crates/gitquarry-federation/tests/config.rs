@@ -12,7 +12,7 @@ fn rejects_a_config_missing_the_passphrase() {
         "#;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry-federation.toml");
-    std::fs::write(&path, toml).unwrap();
+    gitquarry_test_support::private_file::write_private(&path, toml).unwrap();
     let err = Config::load_from(&path).unwrap_err();
     assert!(err.to_string().contains("passphrase"));
 }
@@ -29,7 +29,7 @@ const MINIMAL: &str = r#"
 fn load(extra: &str) -> anyhow::Result<Config> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry-federation.toml");
-    std::fs::write(&path, format!("{MINIMAL}\n{extra}")).unwrap();
+    gitquarry_test_support::private_file::write_private(&path, format!("{MINIMAL}\n{extra}")).unwrap();
     Config::load_from(&path)
 }
 

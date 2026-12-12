@@ -3,7 +3,7 @@ use gitquarry_core::config::*;
 fn load(toml: &str) -> anyhow::Result<Config> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry.toml");
-    std::fs::write(&path, toml).unwrap();
+    gitquarry_test_support::private_file::write_private(&path, toml).unwrap();
     Config::load_from(&path)
 }
 
@@ -69,7 +69,7 @@ fn rejects_a_bucket_missing_the_driver_tag() {
 fn default_bucket_picks_the_served_one_among_several() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &path,
         r#"
         default_bucket = "main"
@@ -94,7 +94,7 @@ fn default_bucket_picks_the_served_one_among_several() {
 fn several_buckets_without_a_default_leave_the_choice_to_the_caller() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &path,
         r#"
         [buckets.main]
@@ -117,7 +117,7 @@ fn several_buckets_without_a_default_leave_the_choice_to_the_caller() {
 fn a_single_bucket_still_needs_no_default() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &path,
         r#"
         [buckets.main]
@@ -137,7 +137,7 @@ fn a_single_bucket_still_needs_no_default() {
 fn rejects_a_default_bucket_naming_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &path,
         r#"
         default_bucket = "mian"
@@ -406,7 +406,7 @@ fn the_readme_example_loads_with_allow_push_create_at_top_level() {
 /// with `passphrase` as written, and loads it.
 fn local_bucket_config(dir: &std::path::Path, passphrase: &str) -> Config {
     let path = dir.join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &path,
         format!(
             "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = \"{}\"\npassphrase = \"{passphrase}\"\n\
@@ -437,7 +437,7 @@ async fn a_passphrase_from_a_file_opens_the_bucket_sealed_with_the_literal() {
     drop(literal);
 
     let good = dir.path().join("passphrase");
-    std::fs::write(&good, "correct horse\n").unwrap();
+    gitquarry_test_support::private_file::write_private(&good, "correct horse\n").unwrap();
     let config = local_bucket_config(dir.path(), &format!("file:{}", good.display()));
     assert_eq!(config.bucket("main").unwrap().passphrase.expose(), "correct horse");
     let from_file = open_bucket(&config).await.unwrap();
@@ -445,7 +445,7 @@ async fn a_passphrase_from_a_file_opens_the_bucket_sealed_with_the_literal() {
     drop(from_file);
 
     let wrong = dir.path().join("wrong");
-    std::fs::write(&wrong, "battery staple\n").unwrap();
+    gitquarry_test_support::private_file::write_private(&wrong, "battery staple\n").unwrap();
     let config = local_bucket_config(dir.path(), &format!("file:{}", wrong.display()));
     assert!(open_bucket(&config).await.is_err());
 }

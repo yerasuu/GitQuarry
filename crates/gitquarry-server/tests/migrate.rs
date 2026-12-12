@@ -8,7 +8,7 @@ fn empty_bucket(dir: &Path) -> (PathBuf, PathBuf) {
     let bucket = dir.join("bucket");
     std::fs::create_dir(&bucket).unwrap();
     let config = dir.join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &config,
         format!(
             "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = \"hunter2\"\n",

@@ -55,7 +55,7 @@ impl Fixture {
     async fn new() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("gitquarry.toml");
-        std::fs::write(
+        gitquarry_test_support::private_file::write_private(
             &config,
             format!(
                 "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",

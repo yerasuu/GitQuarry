@@ -498,8 +498,8 @@ async fn seed(root: &Path, key_pub: &str, unlisted: bool) {
         "[buckets.main]\ndriver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
         bucket.to_string_lossy()
     );
-    std::fs::write(&config_path, &config).unwrap();
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(&config_path, &config).unwrap();
+    gitquarry_test_support::private_file::write_private(
         root.join("broken.toml"),
         format!(
             "{config}\n[tracker]\ninternal_bind = \"127.0.0.1:{}\"\ninternal_token = \"0123456789abcdef0123456789abcdef\"\ntracker_url = \"http://127.0.0.1:{}\"\n",

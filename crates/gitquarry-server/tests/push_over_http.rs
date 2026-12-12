@@ -20,7 +20,7 @@ async fn server_ctx(root: &Path) -> AppContext {
     let bucket = root.join("bucket");
     std::fs::create_dir(&bucket).unwrap();
     let config_path = root.join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &config_path,
         format!(
             "[buckets.main]\ndriver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",

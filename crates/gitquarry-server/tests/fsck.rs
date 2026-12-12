@@ -53,7 +53,7 @@ async fn apply_deletes_only_folder_placeholders_and_never_unexpected_data() {
         }
     }
     let config = dir.path().join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &config,
         format!(
             "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = \"hunter2\"\n",

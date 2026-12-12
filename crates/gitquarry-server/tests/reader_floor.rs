@@ -40,7 +40,7 @@ async fn bucket_with_floor(dir: &Path, min_reader: u32) -> (PathBuf, Vec<(String
     let bucket = dir.join("bucket");
     std::fs::create_dir(&bucket).unwrap();
     let config = dir.join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &config,
         format!(
             "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",

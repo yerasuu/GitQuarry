@@ -64,7 +64,7 @@ async fn open_ctx(root: &Path) -> AppContext {
 async fn seed(root: &Path) -> PathBuf {
     let bucket = root.join("bucket");
     std::fs::create_dir(&bucket).unwrap();
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         root.join("gitquarry.toml"),
         format!(
             "[buckets.main]\ndriver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",

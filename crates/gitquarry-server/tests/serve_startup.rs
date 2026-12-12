@@ -27,7 +27,7 @@ async fn an_unreadable_bucket_config_fails_startup_instead_of_using_defaults() {
     let bucket = dir.path().join("bucket");
     std::fs::create_dir(&bucket).unwrap();
     let config = dir.path().join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &config,
         format!(
             "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",

@@ -98,7 +98,7 @@ impl Fixture {
 
         let bucket = dir.path().join("bucket");
         std::fs::create_dir(&bucket).unwrap();
-        std::fs::write(
+        gitquarry_test_support::private_file::write_private(
             dir.path().join("gitquarry.toml"),
             format!(
                 "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",

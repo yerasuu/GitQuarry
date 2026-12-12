@@ -12,7 +12,7 @@ const VALID: &str = r#"
 fn load(extra: &str) -> anyhow::Result<Config> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry-tracker.toml");
-    std::fs::write(&path, format!("{VALID}\n{extra}")).unwrap();
+    gitquarry_test_support::private_file::write_private(&path, format!("{VALID}\n{extra}")).unwrap();
     Config::load_from(&path)
 }
 

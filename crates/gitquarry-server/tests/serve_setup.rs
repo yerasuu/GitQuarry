@@ -58,7 +58,7 @@ async fn a_prefilled_wizard_over_a_local_redb_bucket_completes_and_hands_off() {
     let bucket = dir.path().join("bucket");
     std::fs::create_dir(&bucket).unwrap();
     let config = dir.path().join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &config,
         format!(
             "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = \"hunter2\"\n",

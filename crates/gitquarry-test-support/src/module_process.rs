@@ -37,7 +37,7 @@ impl ModuleProcess {
         let bucket = dir.join("bucket");
         std::fs::create_dir_all(&bucket).expect("creating the bucket dir");
         let config = dir.join("module.toml");
-        std::fs::write(
+        crate::private_file::write_private(
             &config,
             format!(
                 "driver = \"local\"\nbucket = {:?}\npassphrase = \"secret\"\nlisten = \"127.0.0.1:{port}\"\n\

@@ -7,6 +7,7 @@
 pub mod authenticator;
 mod git;
 pub mod module_process;
+pub mod private_file;
 mod tracker;
 mod web;
 

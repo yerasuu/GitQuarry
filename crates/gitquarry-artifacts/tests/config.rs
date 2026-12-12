@@ -2,7 +2,7 @@ use gitquarry_artifacts::config::Config;
 
 fn write_config(dir: &std::path::Path, contents: &str) -> std::path::PathBuf {
     let path = dir.join("gitquarry-artifacts.toml");
-    std::fs::write(&path, contents).unwrap();
+    gitquarry_test_support::private_file::write_private(&path, contents).unwrap();
     path
 }
 
