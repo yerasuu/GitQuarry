@@ -41,6 +41,9 @@ pub async fn get(
     access::get_peer_credential(backend, cipher, user_uid, peer_name).await
 }
 
-pub async fn delete(backend: &dyn Backend, cipher: &Cipher, user_uid: &Uid, peer_name: &str) {
-    access::delete_peer_credential(backend, cipher, user_uid, peer_name).await;
+/// # Errors
+///
+/// See [`access::delete_peer_credential`].
+pub async fn delete(backend: &dyn Backend, cipher: &Cipher, user_uid: &Uid, peer_name: &str) -> Result<()> {
+    access::delete_peer_credential(backend, cipher, user_uid, peer_name).await
 }

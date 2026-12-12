@@ -3,7 +3,7 @@ use gitquarry_federation::domain::peer_credential::*;
 use gitquarry_federation::entities::Peer;
 use gitquarry_test_support::{backend, cipher};
 use gitquarry_wire::Uid;
-use s3db::{Backend, Cipher};
+use s3db::{Backend, Cipher, Collection, list_all_keys};
 
 async fn seed_peer(backend: &dyn Backend, cipher: &Cipher, name: &str) {
     let peer = Peer {
@@ -81,7 +81,77 @@ async fn list_and_delete_roundtrip() {
         vec!["acme", "other"]
     );
 
-    delete(backend, &cipher, &user_uid, "acme").await;
+    delete(backend, &cipher, &user_uid, "acme").await.unwrap();
     assert!(get(backend, &cipher, &user_uid, "acme").await.unwrap().is_none());
     assert!(get(backend, &cipher, &user_uid, "other").await.unwrap().is_some());
+}
+
+/// Every key under `.conf/` whose name or opened object contains `secret`.
+async fn keys_holding(backend: &dyn Backend, cipher: &Cipher, secret: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for key in list_all_keys(backend, ".conf/").await.unwrap() {
+        let (sealed, _etag) = backend.get(&key).await.unwrap();
+        let plain = cipher.open(&key, &sealed).unwrap();
+        if key.contains(secret) || plain.windows(secret.len()).any(|window| window == secret.as_bytes()) {
+            found.push(key);
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn deleting_a_credential_leaves_no_copy_of_its_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    seed_peer(backend, &cipher, "acme").await;
+    let user_uid = Uid::new();
+    set(backend, &cipher, &user_uid, "acme", "token_337_must_vanish", "a")
+        .await
+        .unwrap();
+    assert_eq!(keys_holding(backend, &cipher, "token_337_must_vanish").await.len(), 1);
+
+    delete(backend, &cipher, &user_uid, "acme").await.unwrap();
+
+    assert_eq!(
+        keys_holding(backend, &cipher, "token_337_must_vanish").await,
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_credential_purges_the_copy_an_earlier_deletion_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    seed_peer(backend, &cipher, "acme").await;
+    seed_peer(backend, &cipher, "old").await;
+    seed_peer(backend, &cipher, "kept").await;
+    let user_uid = Uid::new();
+    set(backend, &cipher, &user_uid, "old", "token_337_old", "old")
+        .await
+        .unwrap();
+    // Deleted the way a server without the purge did, keeping the archive.
+    Collection::new_owned(format!(".conf/peer-tokens/{user_uid}"))
+        .delete(backend, &cipher, "old")
+        .await
+        .unwrap();
+    assert!(!keys_holding(backend, &cipher, "token_337_old").await.is_empty());
+    set(backend, &cipher, &user_uid, "kept", "token_337_kept", "kept")
+        .await
+        .unwrap();
+    set(backend, &cipher, &user_uid, "acme", "token_337_acme", "acme")
+        .await
+        .unwrap();
+
+    delete(backend, &cipher, &user_uid, "acme").await.unwrap();
+
+    assert_eq!(
+        keys_holding(backend, &cipher, "token_337_old").await,
+        Vec::<String>::new()
+    );
+    let kept = get(backend, &cipher, &user_uid, "kept").await.unwrap().unwrap();
+    assert_eq!(kept.secret, "token_337_kept", "a live credential is left alone");
 }

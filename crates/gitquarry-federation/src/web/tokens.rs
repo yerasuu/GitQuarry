@@ -121,8 +121,12 @@ pub(crate) async fn handler_tokens_post(
             }
         }
         "unlink_peer" => {
-            domain::peer_credential::delete(state.backend.as_ref(), &state.cipher, &user_uid, form.peer.trim()).await;
-            "credential unlinked.".to_string()
+            match domain::peer_credential::delete(state.backend.as_ref(), &state.cipher, &user_uid, form.peer.trim())
+                .await
+            {
+                Ok(()) => "credential unlinked.".to_string(),
+                Err(e) => format!("unlink failed: {e:#}"),
+            }
         }
         other => format!("unknown action: {other}"),
     };

@@ -21,7 +21,7 @@
 //! for a second mechanism.
 
 use crate::time::{format_unix_secs, now_secs};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use gitquarry_wire::Uid;
 use s3db::{Backend, Cipher, Collection};
 use serde::{Deserialize, Serialize};
@@ -120,8 +120,30 @@ pub async fn list_peer_credentials(
     Ok(out)
 }
 
-pub async fn delete_peer_credential(backend: &dyn Backend, cipher: &Cipher, user_uid: &Uid, peer_name: &str) {
-    let _ = peer_tokens_collection(user_uid)
+/// Unlinks the credential `user_uid` holds for `peer_name`, then forgets
+/// the copies s3db archived of it: this one's and those any earlier
+/// deletion of this user's credentials left behind. A no-op for a
+/// credential that doesn't exist, apart from that sweep.
+///
+/// # Errors
+///
+/// A failed delete, with the credential still linked. A failed purge of
+/// the archived copies, with the credential already unlinked: what is left
+/// is a secret another instance honours, so the user has to learn the
+/// unlink didn't finish (and may want to revoke it on that peer) instead of
+/// reading "credential unlinked".
+pub async fn delete_peer_credential(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    user_uid: &Uid,
+    peer_name: &str,
+) -> Result<()> {
+    let collection = peer_tokens_collection(user_uid);
+    collection
         .delete(backend, cipher, peer_name)
-        .await;
+        .await
+        .context("couldn't delete the credential, it is still linked")?;
+    super::history::forget_deleted_history(backend, &collection)
+        .await
+        .context("credential unlinked, but a sealed copy of its secret is still in the bucket")
 }
