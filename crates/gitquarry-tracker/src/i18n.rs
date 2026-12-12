@@ -98,3 +98,52 @@ gitquarry_i18n::msg!(
         Locale::En => "only the comment's own author can edit or delete it",
     }
 );
+
+gitquarry_i18n::msg!(
+    relation_to_itself() {
+        Locale::Es => "un issue no puede ser su propio padre ni depender de si mismo",
+        Locale::En => "an issue can't be its own parent or depend on itself",
+    }
+);
+
+gitquarry_i18n::msg!(
+    relation_unknown_issue(number: u64) {
+        Locale::Es => "no existe el issue #{number} en este repo",
+        Locale::En => "no issue #{number} on this repo",
+    }
+);
+
+gitquarry_i18n::msg!(
+    relation_listed_twice(number: u64) {
+        Locale::Es => "#{number} aparece dos veces entre las dependencias",
+        Locale::En => "#{number} is listed twice among the dependencies",
+    }
+);
+
+gitquarry_i18n::msg!(
+    relation_too_many(max: usize) {
+        Locale::Es => "demasiadas dependencias (maximo {max} por lista)",
+        Locale::En => "too many dependencies (max {max} per list)",
+    }
+);
+
+gitquarry_i18n::msg!(
+    parent_cycle(number: u64) {
+        Locale::Es => "#{number} ya cuelga de este issue; hacerlo su padre crearia un ciclo",
+        Locale::En => "#{number} already sits under this issue; making it the parent would form a loop",
+    }
+);
+
+gitquarry_i18n::msg!(
+    parent_chain_too_deep(max: usize) {
+        Locale::Es => "la jerarquia por encima de ese padre pasa de {max} niveles",
+        Locale::En => "the hierarchy above that parent is deeper than {max} levels",
+    }
+);
+
+gitquarry_i18n::msg!(
+    estimate_out_of_range(max: u32) {
+        Locale::Es => "la estimacion va de 0 a {max} puntos, o vacia para no tener",
+        Locale::En => "the estimate is 0 to {max} points, or empty for none",
+    }
+);

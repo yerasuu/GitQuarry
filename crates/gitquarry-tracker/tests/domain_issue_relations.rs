@@ -1,0 +1,210 @@
+mod common;
+
+use common::{test_state, test_target};
+use gitquarry_i18n::Locale;
+use gitquarry_tracker::domain::DomainError;
+use gitquarry_tracker::domain::issue::*;
+use gitquarry_tracker::state::{TrackerState, TrackerTarget};
+use gitquarry_tracker::storage::issues::{self, IssueMeta};
+use s3db::Cas;
+
+async fn issues(state: &TrackerState, target: &TrackerTarget, count: usize) -> Vec<u64> {
+    let mut numbers = Vec::with_capacity(count);
+    for i in 0..count {
+        numbers.push(
+            create(state, target, &format!("Issue {i}"), "", "alice")
+                .await
+                .unwrap()
+                .number,
+        );
+    }
+    numbers
+}
+
+async fn set(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    parent: Option<u64>,
+    blocks: &[u64],
+    blocked_by: &[u64],
+    estimate: Option<u32>,
+) -> anyhow::Result<Cas> {
+    let edit = RelationsEdit {
+        parent,
+        blocks,
+        blocked_by,
+        estimate,
+    };
+    edit_relations(state, target, number, edit, Locale::En).await
+}
+
+async fn stored(state: &TrackerState, target: &TrackerTarget, number: u64) -> IssueMeta {
+    get(state, target, number).await.unwrap().unwrap()
+}
+
+fn invalid(result: anyhow::Result<Cas>) -> String {
+    match result.expect_err("expected a refusal").downcast::<DomainError>() {
+        Ok(DomainError::Invalid(message)) => message,
+        other => panic!("expected DomainError::Invalid, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn parent_and_estimate_are_stored_and_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let n = issues(&state, &target, 2).await;
+
+    let cas = set(&state, &target, n[1], Some(n[0]), &[], &[], Some(5)).await.unwrap();
+    assert_eq!(cas, Cas::Ok);
+    let issue = stored(&state, &target, n[1]).await;
+    assert_eq!(issue.parent, Some(n[0]));
+    assert_eq!(issue.estimate, Some(5));
+
+    set(&state, &target, n[1], None, &[], &[], None).await.unwrap();
+    let issue = stored(&state, &target, n[1]).await;
+    assert_eq!(issue.parent, None);
+    assert_eq!(issue.estimate, None);
+}
+
+#[tokio::test]
+async fn a_number_that_is_no_issue_of_this_repo_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let other_repo = test_target();
+    let n = issues(&state, &target, 1).await;
+    let elsewhere = issues(&state, &other_repo, 3).await;
+
+    let message = invalid(set(&state, &target, n[0], Some(elsewhere[2]), &[], &[], None).await);
+    assert!(message.contains(&format!("#{}", elsewhere[2])), "{message}");
+    invalid(set(&state, &target, n[0], None, &[99], &[], None).await);
+    invalid(set(&state, &target, n[0], None, &[], &[99], None).await);
+    assert!(stored(&state, &target, n[0]).await.parent.is_none());
+}
+
+#[tokio::test]
+async fn editing_an_issue_that_does_not_exist_is_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    issues(&state, &target, 1).await;
+    let err = set(&state, &target, 7, None, &[], &[], None).await.unwrap_err();
+    assert!(matches!(
+        err.downcast_ref::<DomainError>(),
+        Some(DomainError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn an_issue_cannot_name_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let n = issues(&state, &target, 1).await;
+    invalid(set(&state, &target, n[0], Some(n[0]), &[], &[], None).await);
+    invalid(set(&state, &target, n[0], None, &[n[0]], &[], None).await);
+    invalid(set(&state, &target, n[0], None, &[], &[n[0]], None).await);
+}
+
+#[tokio::test]
+async fn a_parent_below_the_issue_is_refused_as_a_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let n = issues(&state, &target, 3).await;
+    // n[2] -> n[1] -> n[0]
+    set(&state, &target, n[1], Some(n[0]), &[], &[], None).await.unwrap();
+    set(&state, &target, n[2], Some(n[1]), &[], &[], None).await.unwrap();
+
+    let message = invalid(set(&state, &target, n[0], Some(n[2]), &[], &[], None).await);
+    assert!(message.contains("loop"), "{message}");
+    assert!(stored(&state, &target, n[0]).await.parent.is_none());
+}
+
+#[tokio::test]
+async fn a_parent_chain_deeper_than_the_bound_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let n = issues(&state, &target, 34).await;
+    for pair in n.windows(2).take(32) {
+        set(&state, &target, pair[1], Some(pair[0]), &[], &[], None)
+            .await
+            .unwrap();
+    }
+    let message = invalid(set(&state, &target, n[33], Some(n[32]), &[], &[], None).await);
+    assert!(message.contains("32"), "{message}");
+}
+
+#[tokio::test]
+async fn a_number_listed_twice_is_refused_within_and_across_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let n = issues(&state, &target, 2).await;
+    invalid(set(&state, &target, n[0], None, &[n[1], n[1]], &[], None).await);
+    invalid(set(&state, &target, n[0], None, &[n[1]], &[n[1]], None).await);
+}
+
+#[tokio::test]
+async fn more_than_fifty_dependencies_in_a_list_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let n = issues(&state, &target, 1).await;
+    let many: Vec<u64> = (100..151).collect();
+    let message = invalid(set(&state, &target, n[0], None, &many, &[], None).await);
+    assert!(message.contains("50"), "{message}");
+}
+
+#[tokio::test]
+async fn an_estimate_past_1000_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let n = issues(&state, &target, 1).await;
+    invalid(set(&state, &target, n[0], None, &[], &[], Some(1001)).await);
+    set(&state, &target, n[0], None, &[], &[], Some(1000)).await.unwrap();
+    set(&state, &target, n[0], None, &[], &[], Some(0)).await.unwrap();
+    assert_eq!(stored(&state, &target, n[0]).await.estimate, Some(0));
+}
+
+#[tokio::test]
+async fn an_issue_stored_before_these_fields_loads_with_none_of_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let old = serde_json::json!({
+        "number": 1,
+        "title": "Old",
+        "body": "",
+        "status": "Open",
+        "author": "alice",
+        "assignees": [],
+        "labels": [],
+        "milestone": null,
+        "created_at": "2025-01-01T00:00:00Z",
+        "updated_at": "2025-01-01T00:00:00Z",
+    });
+    issues::issues_collection(&target.uid)
+        .put(state.backend.as_ref(), &state.cipher, "1", &old, None)
+        .await
+        .unwrap();
+
+    let issue = stored(&state, &target, 1).await;
+    assert_eq!(issue.title, "Old");
+    assert_eq!(issue.parent, None);
+    assert!(issue.blocks.is_empty() && issue.blocked_by.is_empty());
+    assert_eq!(issue.estimate, None);
+}
+
+#[test]
+fn an_issue_without_relations_serializes_without_their_keys() {
+    let value = serde_json::to_value(IssueMeta::default()).unwrap();
+    for key in ["parent", "blocks", "blocked_by", "estimate"] {
+        assert!(value.get(key).is_none(), "{key} written: {value}");
+    }
+}

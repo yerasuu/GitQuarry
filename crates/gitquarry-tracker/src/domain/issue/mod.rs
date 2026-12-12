@@ -17,6 +17,10 @@ use s3db::Cas;
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod relations;
+
+pub use relations::{RelationsEdit, edit_relations};
+
 /// Duplicated from `gitquarry_core::storage::audit::format_unix_secs` — same
 /// "cheap to duplicate a few lines" reasoning as `storage::thread`.
 fn civil_from_days(z: i64) -> (i64, u32, u32) {

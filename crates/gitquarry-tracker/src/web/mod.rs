@@ -85,6 +85,10 @@ fn issue_summary(issue: IssueMeta, states: &[WorkflowState]) -> IssueSummary {
         assignees: issue.assignees,
         labels: issue.labels,
         milestone: issue.milestone,
+        parent: issue.parent,
+        blocks: issue.blocks,
+        blocked_by: issue.blocked_by,
+        estimate: issue.estimate,
         created_at: issue.created_at,
         updated_at: issue.updated_at,
     }
@@ -257,6 +261,28 @@ async fn handler_issue_edit(
         milestone: req.milestone,
     };
     match issue::edit(&state, &target, number, edit, API_LOCALE).await {
+        Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+async fn handler_issue_edit_relations(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<EditIssueRelationsRequest>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let edit = issue::RelationsEdit {
+        parent: req.parent,
+        blocks: &req.blocks,
+        blocked_by: &req.blocked_by,
+        estimate: req.estimate,
+    };
+    match issue::edit_relations(&state, &target, number, edit, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -679,6 +705,10 @@ pub fn router(state: Arc<TrackerState>) -> Router {
         .route("/_internal/issues/state-ids", get(handler_issue_state_ids))
         .route("/_internal/issues/{number}", get(handler_issue_get))
         .route("/_internal/issues/{number}/edit", post(handler_issue_edit))
+        .route(
+            "/_internal/issues/{number}/relations",
+            post(handler_issue_edit_relations),
+        )
         .route("/_internal/issues/{number}/close", post(handler_issue_close))
         .route("/_internal/issues/{number}/reopen", post(handler_issue_reopen))
         .route("/_internal/issues/{number}/transition", post(handler_issue_transition))

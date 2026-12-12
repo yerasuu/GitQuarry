@@ -71,6 +71,31 @@ pub struct IssueMeta {
     /// reference tolerance `labels`'s own doc comment describes.
     #[serde(default)]
     pub milestone: Option<u64>,
+    /// The issue this one is part of, in the same repo; an "epic" is just an
+    /// issue other issues name here. Children are never stored: they are
+    /// found by scanning for this field (`domain::issue::relations`).
+    /// Checked for cycles when written, but a read walking the chain still
+    /// stops after a bounded depth, since two concurrent edits can each pass
+    /// the check and close a loop between them.
+    ///
+    /// This and the three fields below are skipped when empty, so an issue
+    /// that never used them is stored exactly as before. A tracker built
+    /// before they existed reads such an issue fine, but drops all four when
+    /// it rewrites it (any edit, transition or close).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+    /// Issues this one blocks. Mirrors the other side's
+    /// [`Self::blocked_by`]; the pair can disagree after a crash between the
+    /// two writes (`domain::issue::edit_relations`), so readers take the
+    /// union of both sides rather than trusting either alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<u64>,
+    /// Issues blocking this one; see [`Self::blocks`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<u64>,
+    /// Unitless story points, not time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<u32>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]

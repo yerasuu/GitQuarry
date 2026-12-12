@@ -76,6 +76,17 @@ pub struct IssueSummary {
     pub labels: Vec<String>,
     #[serde(default)]
     pub milestone: Option<u64>,
+    /// As stored on this issue alone: `blocks`/`blocked_by` may lack the
+    /// half of a pair whose mirror write never landed. What a page displays
+    /// is [`IssueRelationsDto`], which reads both sides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<u32>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -172,6 +183,20 @@ pub struct EditIssueRequest {
     pub labels_csv: String,
     pub assignees_csv: String,
     pub milestone: Option<u64>,
+}
+
+/// Replaces an issue's parent, dependencies and estimate whole: an empty
+/// list or `None` clears that field.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EditIssueRelationsRequest {
+    #[serde(default)]
+    pub parent: Option<u64>,
+    #[serde(default)]
+    pub blocks: Vec<u64>,
+    #[serde(default)]
+    pub blocked_by: Vec<u64>,
+    #[serde(default)]
+    pub estimate: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
