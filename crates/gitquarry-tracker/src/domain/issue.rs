@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::tracker::WorkflowState;
 use s3db::Cas;
+use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Duplicated from `gitquarry_core::storage::audit::format_unix_secs` — same
@@ -204,6 +205,21 @@ pub async fn list(
         issues.retain(|issue| issue.status(&states) == status);
     }
     Ok(issues)
+}
+
+/// Every state id at least one issue on `target` is in, open or closed —
+/// what core's workflow settings check before deleting a state or flipping
+/// its `terminal` flag. A full scan (one get and decrypt per issue, run in
+/// parallel by `list_issues`): there is no per-state index, and it only runs
+/// when someone saves the workflow. An issue that fails to read is skipped,
+/// as in every listing; if it was the only one using a state, that state can
+/// be deleted under it and the issue then reads as open.
+pub async fn state_ids_in_use(state: &TrackerState, target: &TrackerTarget) -> Result<BTreeSet<String>> {
+    Ok(issues::list_issues(&state.backend, &state.cipher, &target.uid)
+        .await?
+        .iter()
+        .map(|issue| issue.state_id().to_string())
+        .collect())
 }
 
 /// Bundled so [`edit`] doesn't cross clippy's `too_many_arguments`.

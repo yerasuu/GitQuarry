@@ -181,6 +181,25 @@ pub fn validate_hex_color(color: &str) -> Result<()> {
     Ok(())
 }
 
+/// A workflow state id (`RepoConfig.workflow_states`): stored on every issue
+/// in that state and sent back from a `<select>`, so it is kept to a short
+/// lowercase slug. Never `Open`/`Closed`: those are the pre-workflow status
+/// names, and lowercase-only keeps the two from ever being confused.
+pub const MAX_WORKFLOW_STATE_ID_LEN: usize = 32;
+
+pub fn validate_workflow_state_id(id: &str) -> Result<()> {
+    let ok = !id.is_empty()
+        && id.len() <= MAX_WORKFLOW_STATE_ID_LEN
+        && id.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !ok {
+        bail!("invalid workflow state id (a-z, 0-9, '-', max {MAX_WORKFLOW_STATE_ID_LEN}): {id}");
+    }
+    Ok(())
+}
+
 /// Empty = root.
 pub fn validate_tree_path(path: &str) -> Result<()> {
     if path.is_empty() {

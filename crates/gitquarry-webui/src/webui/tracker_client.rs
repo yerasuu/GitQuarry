@@ -142,6 +142,13 @@ pub(crate) async fn list_issues(tracker: &TrackerLink, uid: &Uid, status: Option
     Ok(get(tracker, url).await?.unwrap_or_default())
 }
 
+/// Every workflow state id some issue on `uid` is in, open or closed.
+pub(crate) async fn issue_state_ids(tracker: &TrackerLink, uid: &Uid) -> Result<Vec<String>> {
+    Ok(get(tracker, endpoint(tracker, uid, &["issues", "state-ids"])?)
+        .await?
+        .unwrap_or_default())
+}
+
 pub(crate) async fn get_issue(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<Option<IssueSummary>> {
     get(tracker, endpoint(tracker, uid, &["issues", &number.to_string()])?).await
 }

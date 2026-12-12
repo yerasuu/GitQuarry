@@ -20,3 +20,4 @@ mod required_reviewers;
 mod sections;
 mod support;
 mod topics;
+mod workflow;

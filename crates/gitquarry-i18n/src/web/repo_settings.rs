@@ -100,6 +100,17 @@ msg!(labels_prose() {
 });
 msg!(labels_placeholder() { Locale::Es => "bug:#d73a4a, mejora:#a2eeef", Locale::En => "bug:#d73a4a, enhancement:#a2eeef" });
 
+msg!(workflow_heading() { Locale::Es => "flujo de issues", Locale::En => "issue workflow" });
+msg!(workflow_prose() {
+    Locale::Es => "Estados por los que pasa un issue, uno por linea y en orden: id | nombre, o id | nombre | terminal para los que lo cierran. Un issue nuevo entra en el primer estado no terminal; cerrar lleva al primer terminal. Un estado que usa algun issue no se puede borrar ni cambiar entre abierto y terminal.",
+    Locale::En => "The states an issue moves through, one per line and in order: id | name, or id | name | terminal for those that close it. A new issue starts in the first non-terminal state; closing moves it to the first terminal one. A state any issue is in can't be deleted or switched between open and terminal.",
+});
+msg!(save_workflow_confirm() {
+    Locale::Es => "¿guardar el flujo de issues?",
+    Locale::En => "save the issue workflow?",
+});
+msg!(workflow_saved() { Locale::Es => "flujo de issues actualizado.", Locale::En => "issue workflow updated." });
+
 msg!(lfs_limit_heading() { Locale::Es => "limite de tamano (LFS)", Locale::En => "size limit (LFS)" });
 msg!(lfs_limit_prose() {
     Locale::Es => "Rechaza un push que introduzca un blob por encima de este tamano y no convertido a puntero LFS. Vacio: sin limite.",

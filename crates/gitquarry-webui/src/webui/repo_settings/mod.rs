@@ -50,6 +50,7 @@ mod publish_mirrors;
 mod require_signed_commits;
 mod required_reviewers;
 mod topics;
+mod workflow;
 
 use super::{
     AppError, Flash, State_, csrf_field, effective_density, effective_locale, effective_theme, layout, render_flash,
@@ -296,6 +297,7 @@ pub(crate) async fn handler_repo_conf_post(
             required_reviewers::save_required_reviewers(&ctx, &resolved, &name, &form, &actor, locale).await?
         }
         "set_labels" => labels::save_labels(&ctx, &resolved, &name, &form, &actor).await?,
+        "set_workflow_states" => workflow::save_workflow(&ctx, &resolved, &name, &form, &actor, locale).await?,
         "set_lfs_max_blob_size" => lfs_limit::save_lfs_max_blob_size(&ctx, &resolved, &name, &form, &actor).await?,
         "add_mirror" | "edit_mirror" | "sync_mirror_now" => {
             mirrors::save_mirror(&ctx, &resolved, &name, &form, &actor, locale).await?
@@ -573,6 +575,10 @@ pub(crate) struct RepoConfForm {
     /// `"name:#color, name:#color, ..."` — only read by `set_labels`.
     #[serde(default)]
     labels: String,
+    /// One `id | name` or `id | name | terminal` line per state — only read
+    /// by `set_workflow_states`.
+    #[serde(default)]
+    workflow_states: String,
     /// `gitquarry_core::mirror::gc::parse_size` syntax (`"50M"`) — only read by
     /// `set_lfs_max_blob_size`. Empty clears it (feature off for this repo).
     #[serde(default)]
@@ -846,6 +852,7 @@ fn section_for_action(action: &str) -> &'static str {
         "set_topics" => "settings_topics",
         "set_required_reviewers" => "settings_reviewers",
         "set_labels" => "settings_labels",
+        "set_workflow_states" => "settings_workflow",
         "set_lfs_max_blob_size" => "settings_lfs",
         "set_perm" => "settings_permissions",
         "add_mirror"
@@ -877,13 +884,13 @@ fn section_for_action(action: &str) -> &'static str {
 /// `.settings-layout` too — same CSS, a second instance). Used to render as
 /// `project_subnav`'s horizontal tab row instead, which read fine for
 /// account settings' 6 entries but wrapped badly (or forced `table.tabs`'s
-/// own horizontal scroll) at this page's 14.
+/// own horizontal scroll) at this page's 15.
 /// `"settings"`, not `"settings_general"`: it's also `header_bar`'s
 /// top-level "Settings" tab target, so a bare `?view=settings` link (the
 /// tab itself, [`handler_repo_conf_post`]'s `restore_repo` redirect) lands
 /// on a real section instead of a dead end that'd need its own
 /// default-redirect.
-fn settings_sections(repo_name: &str, locale: gitquarry_i18n::Locale) -> [(&'static str, String, String); 14] {
+fn settings_sections(repo_name: &str, locale: gitquarry_i18n::Locale) -> [(&'static str, String, String); 15] {
     use gitquarry_i18n::web::repo_settings as t;
     let link = |view: &str| repo_link(repo_name, view, "").to_string();
     [
@@ -915,6 +922,11 @@ fn settings_sections(repo_name: &str, locale: gitquarry_i18n::Locale) -> [(&'sta
             t::required_reviewers_heading(locale),
         ),
         ("settings_labels", link("settings_labels"), t::labels_heading(locale)),
+        (
+            "settings_workflow",
+            link("settings_workflow"),
+            t::workflow_heading(locale),
+        ),
         ("settings_lfs", link("settings_lfs"), t::lfs_limit_heading(locale)),
         (
             "settings_permissions",
@@ -1044,6 +1056,9 @@ pub(crate) fn render_settings_section(
             locale,
         ),
         "settings_labels" => labels::render_labels_form(repo_name, config, csrf, retry_for("set_labels"), locale),
+        "settings_workflow" => {
+            workflow::render_workflow_form(repo_name, config, csrf, retry_for("set_workflow_states"), locale)
+        }
         "settings_lfs" => {
             lfs_limit::render_lfs_limit_form(repo_name, config, csrf, retry_for("set_lfs_max_blob_size"), locale)
         }

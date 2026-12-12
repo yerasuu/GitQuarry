@@ -184,6 +184,20 @@ async fn handler_issue_list(
     }
 }
 
+async fn handler_issue_state_ids(
+    State(state): State<Arc<TrackerState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::state_ids_in_use(&state, &target).await {
+        Ok(ids) => Json(ids).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
 async fn handler_issue_get(
     State(state): State<Arc<TrackerState>>,
     Path(number): Path<u64>,
@@ -635,6 +649,7 @@ pub fn router(state: Arc<TrackerState>) -> Router {
     Router::new()
         .route("/_internal/health", get(handler_health))
         .route("/_internal/issues", get(handler_issue_list).post(handler_issue_create))
+        .route("/_internal/issues/state-ids", get(handler_issue_state_ids))
         .route("/_internal/issues/{number}", get(handler_issue_get))
         .route("/_internal/issues/{number}/edit", post(handler_issue_edit))
         .route("/_internal/issues/{number}/close", post(handler_issue_close))
