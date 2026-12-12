@@ -72,7 +72,9 @@ struct HookCtx {
 }
 
 async fn build_remote(bucket: &str, repo_prefix: String, config_path: &Path) -> Result<HookCtx> {
-    let cfg = config::Config::load_from(config_path)?;
+    // The server warned about a readable config at startup; this process runs
+    // once per push and would repeat it into gitquarry-hook.log every time.
+    let cfg = config::Config::load_from_quiet(config_path)?;
     let bucket_cfg = cfg.bucket(bucket)?;
     let backend = crate::storage::build_backend(bucket_cfg)?.backend;
     let cipher = Arc::new(

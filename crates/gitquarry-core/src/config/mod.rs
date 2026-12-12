@@ -32,6 +32,8 @@ const CONFIG_FILE: ConfigFile = ConfigFile {
     global_name: "config.toml",
 };
 
+const READ_HINT: &str = "create the file with [buckets.<name>] sections";
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct BucketConfig {
     #[serde(flatten)]
@@ -335,7 +337,23 @@ pub struct Config {
 
 impl Config {
     pub fn load_from(path: &Path) -> Result<Self> {
-        let mut raw: RawConfig = gitquarry_config::load_toml(path, "create the file with [buckets.<name>] sections")?;
+        Self::from_raw(gitquarry_config::load_toml(path, READ_HINT)?, path)
+    }
+
+    /// [`Config::load_from`] without the warnings about a config or `file:`
+    /// secret group or others can read (see
+    /// [`gitquarry_config::load_toml_quiet`]); refusals and validation are the
+    /// same. Meant for the pre-receive hook, which would otherwise log them
+    /// once per push.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Config::load_from`].
+    pub fn load_from_quiet(path: &Path) -> Result<Self> {
+        Self::from_raw(gitquarry_config::load_toml_quiet(path, READ_HINT)?, path)
+    }
+
+    fn from_raw(mut raw: RawConfig, path: &Path) -> Result<Self> {
         if raw.buckets.is_empty() {
             bail!(
                 "config {} has no buckets: add a [buckets.<name>] section",
