@@ -17,7 +17,7 @@ use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::EditIssueRelationsRequest;
+use gitquarry_wire::tracker::{CreateIssueRequest, EditIssueRelationsRequest, EditIssueRequest};
 
 fn tracker_unavailable(locale: Locale) -> AppError {
     AppError::service_unavailable(anyhow::anyhow!(
@@ -99,6 +99,12 @@ pub(crate) struct NewIssueForm {
     title: String,
     #[serde(default)]
     body: String,
+    /// Empty is "none"; any other id is checked by tracker against the
+    /// repo's effective list.
+    #[serde(default)]
+    priority: String,
+    #[serde(default)]
+    kind: String,
     #[serde(default)]
     csrf: String,
 }
@@ -119,22 +125,28 @@ pub(crate) async fn handler_create_post(
         return Err(tracker_unavailable(locale));
     };
 
-    let issue = match tracker_client::create_issue(tracker, &resolved.uid, &form.title, &form.body, &me.username).await
-    {
+    let req = CreateIssueRequest {
+        priority: super::fields::submitted(&form.priority).map(str::to_string),
+        kind: super::fields::submitted(&form.kind).map(str::to_string),
+        title: form.title,
+        body: form.body,
+        actor: me.username,
+    };
+    let issue = match tracker_client::create_issue(tracker, &resolved.uid, &req).await {
         Ok(issue) => issue,
         Err(e) if !e.is::<tracker_client::Rejected>() => return Err(AppError::from(e)),
         Err(e) => {
             let topnav = login::topnav(&ctx, &headers).await;
-            let body = super::render_new_issue_form(
-                &name,
-                None,
-                &form.title,
-                &form.body,
-                Some(&e.to_string()),
-                &headers,
-                locale,
-            )
-            .into_string();
+            let (config, _etag) = resolved.remote.get_repo_config().await?;
+            let draft = super::NewIssueDraft {
+                title: &req.title,
+                body: &req.body,
+                priority: req.priority.as_deref(),
+                kind: req.kind.as_deref(),
+            };
+            let body =
+                super::render_new_issue_form(&name, None, &draft, &config, Some(&e.to_string()), &headers, locale)
+                    .into_string();
             return Ok(Html(layout(
                 "new issue",
                 "",
@@ -151,7 +163,7 @@ pub(crate) async fn handler_create_post(
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
         &ctx.cipher,
-        &me.username,
+        &req.actor,
         "issue.create",
         &format!("{name}#{}", issue.number),
         None,
@@ -434,6 +446,11 @@ pub(crate) struct EditIssueForm {
     /// 400ing.
     #[serde(default)]
     milestone: String,
+    /// Same "empty is none" convention as [`NewIssueForm`]'s.
+    #[serde(default)]
+    priority: String,
+    #[serde(default)]
+    kind: String,
     #[serde(default)]
     csrf: String,
 }
@@ -456,18 +473,18 @@ pub(crate) async fn handler_edit_post(
     };
 
     let milestone = form.milestone.trim().parse::<u64>().ok();
-    let ok = tracker_client::edit_issue(
-        tracker,
-        &resolved.uid,
-        form.number,
-        &form.title,
-        &form.body,
-        &form.labels,
-        &form.assignees,
+    let req = EditIssueRequest {
+        title: form.title,
+        body: form.body,
+        labels_csv: form.labels,
+        assignees_csv: form.assignees,
         milestone,
-    )
-    .await
-    .map_err(tracker_client::app_error)?;
+        priority: super::fields::submitted(&form.priority).map(str::to_string),
+        kind: super::fields::submitted(&form.kind).map(str::to_string),
+    };
+    let ok = tracker_client::edit_issue(tracker, &resolved.uid, form.number, &req)
+        .await
+        .map_err(tracker_client::app_error)?;
     if !ok {
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",

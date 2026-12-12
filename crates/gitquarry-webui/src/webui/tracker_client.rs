@@ -183,50 +183,15 @@ pub(crate) async fn merge_request_mentions(tracker: &TrackerLink, uid: &Uid, num
     .unwrap_or_default())
 }
 
-pub(crate) async fn create_issue(
-    tracker: &TrackerLink,
-    uid: &Uid,
-    title: &str,
-    body: &str,
-    actor: &str,
-) -> Result<IssueSummary> {
-    post(
-        tracker,
-        endpoint(tracker, uid, &["issues"])?,
-        &CreateIssueRequest {
-            title: title.to_string(),
-            body: body.to_string(),
-            actor: actor.to_string(),
-            priority: None,
-            kind: None,
-        },
-    )
-    .await
+pub(crate) async fn create_issue(tracker: &TrackerLink, uid: &Uid, req: &CreateIssueRequest) -> Result<IssueSummary> {
+    post(tracker, endpoint(tracker, uid, &["issues"])?, req).await
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn edit_issue(
-    tracker: &TrackerLink,
-    uid: &Uid,
-    number: u64,
-    title: &str,
-    body: &str,
-    labels_csv: &str,
-    assignees_csv: &str,
-    milestone: Option<u64>,
-) -> Result<bool> {
+pub(crate) async fn edit_issue(tracker: &TrackerLink, uid: &Uid, number: u64, req: &EditIssueRequest) -> Result<bool> {
     post(
         tracker,
         endpoint(tracker, uid, &["issues", &number.to_string(), "edit"])?,
-        &EditIssueRequest {
-            title: title.to_string(),
-            body: body.to_string(),
-            labels_csv: labels_csv.to_string(),
-            assignees_csv: assignees_csv.to_string(),
-            milestone,
-            priority: None,
-            kind: None,
-        },
+        req,
     )
     .await
 }

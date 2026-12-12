@@ -13,6 +13,7 @@
 use crate::auth::web::login;
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client, url_encode};
 use axum::http::HeaderMap;
+use fields::{FieldChoices, IssueField};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::entities::RepoConfig;
@@ -22,6 +23,8 @@ use gitquarry_wire::tracker::{
     IssueCommentDto, IssueRefDto, IssueRefsDto, IssueRelationsDto, IssueStatus, IssueSummary, MilestoneStatus,
 };
 use maud::{Markup, PreEscaped, html};
+
+mod fields;
 
 fn tracker_unavailable(locale: Locale) -> AppError {
     AppError::service_unavailable(anyhow::anyhow!(
@@ -324,6 +327,7 @@ pub async fn render_issues_list(
         t::no_issues_yet_hint(locale)
     };
     let csrf_html = csrf_field(headers);
+    let choices = FieldChoices::new(&config);
 
     Ok(html! {
         (status_tabs(repo_name, status, q, locale))
@@ -350,7 +354,7 @@ pub async fn render_issues_list(
                         tr {
                             td { input type="checkbox" name="numbers" value=(issue.number); }
                             td { (issue.number) }
-                            td { a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) } }
+                            td { a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) } (choices.badges(issue, locale)) }
                             td { span class=(status_badge_class(issue.status)) { (state_label(issue, &config, locale)) } }
                             td { (crate::webui::identicon::account_avatar(&issue.author, avatars.get(&issue.author).map(String::as_str))) " " (issue.author) }
                         }
@@ -377,7 +381,7 @@ pub async fn render_issues_list(
                 @for issue in &issues {
                     tr {
                         td { (issue.number) }
-                        td { a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) } }
+                        td { a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) } (choices.badges(issue, locale)) }
                         td { span class=(status_badge_class(issue.status)) { (state_label(issue, &config, locale)) } }
                         td { (crate::webui::identicon::account_avatar(&issue.author, avatars.get(&issue.author).map(String::as_str))) " " (issue.author) }
                     }
@@ -406,19 +410,27 @@ pub async fn render_issues_list(
 /// branch, if the file exists — pre-fills the body textarea the same way
 /// GitHub's own issue template does, editable/clearable before submit like
 /// any other pre-filled form field, never enforced at the handler.
-/// `title`/`body` are the submitted values to redisplay after a rejected
-/// `POST /_issues` (empty title, ...) — `""` for the plain GET landing,
-/// same shape `template` already prefilled `body` with before the form
-/// could fail. `error`, if `Some`, is that rejection's message.
+/// `draft` is the submitted values to redisplay after a rejected
+/// `POST /_issues` (empty title, unknown priority, ...) — all empty for the
+/// plain GET landing, same shape `template` already prefilled `body` with
+/// before the form could fail. `error`, if `Some`, is that rejection's
+/// message.
 pub fn render_new_issue_form(
     repo_name: &str,
     template: Option<&str>,
-    title: &str,
-    body: &str,
+    draft: &NewIssueDraft<'_>,
+    config: &RepoConfig,
     error: Option<&str>,
     headers: &HeaderMap,
     locale: Locale,
 ) -> Markup {
+    let NewIssueDraft {
+        title,
+        body,
+        priority,
+        kind,
+    } = *draft;
+    let choices = FieldChoices::new(config);
     html! {
         h3 { (t::new_issue_heading(locale)) }
         @if let Some(msg) = error {
@@ -435,9 +447,20 @@ pub fn render_new_issue_form(
                 label { (t::body_label(locale)) }
                 textarea name="body" rows="4" cols="60" { (if body.is_empty() { template.unwrap_or("") } else { body }) }
             }
+            (choices.select(IssueField::Priority, priority, locale))
+            (choices.select(IssueField::Kind, kind, locale))
             p { button type="submit" { (t::create_issue_button(locale)) } }
         }
     }
+}
+
+/// What the new-issue form shows filled in.
+#[derive(Default, Clone, Copy)]
+pub struct NewIssueDraft<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    pub priority: Option<&'a str>,
+    pub kind: Option<&'a str>,
 }
 
 /// `true` if the current session can edit/close/reopen this issue: its own
@@ -528,6 +551,7 @@ pub async fn render_issue_detail(
         .filter(|m| m.status == MilestoneStatus::Open)
         .collect();
     let csrf_html = csrf_field(headers);
+    let choices = FieldChoices::new(&config);
     let body_html = render_body(ctx, target, repo_name, &issue.body).await;
     let mut comment_htmls = Vec::with_capacity(comments.len());
     for comment in &comments {
@@ -539,6 +563,9 @@ pub async fn render_issue_detail(
         h3 { "#" (issue.number) " " (issue.title) }
         (render_relations(&issue, &relations, repo_name, locale))
         p class="muted" { (t::opened_by_prefix(locale)) (issue.author) (t::opened_by_middle(locale)) (issue.created_at) }
+        @if issue.priority.is_some() || issue.kind.is_some() {
+            p id="issue-fields" { (choices.badges(&issue, locale)) }
+        }
         @if !issue.labels.is_empty() {
             p {
                 @for name in &issue.labels {
@@ -584,6 +611,8 @@ pub async fn render_issue_detail(
                     label { (t::milestone_label(locale)) }
                     (super::milestones::render_milestone_select(&open_milestones, issue.milestone, locale))
                 }
+                (choices.select(IssueField::Priority, issue.priority.as_deref(), locale))
+                (choices.select(IssueField::Kind, issue.kind.as_deref(), locale))
                 p { button type="submit" { (t::save_button(locale)) } }
             }
             (render_relations_form(&issue, &relations, repo_name, &csrf_html, locale))

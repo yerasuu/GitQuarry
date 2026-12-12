@@ -47,7 +47,7 @@ use board::render_board;
 use commit::render_commit;
 use compare::render_compare;
 #[cfg(feature = "tracker")]
-use issues::{render_issue_detail, render_issues_list, render_new_issue_form};
+use issues::{NewIssueDraft, render_issue_detail, render_issues_list, render_new_issue_form};
 use log::render_log;
 use merges::{NewMergeFormValues, render_merge_detail, render_merges_list, render_new_merge_form};
 #[cfg(feature = "tracker")]
@@ -1005,7 +1005,17 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
         }
         "new_issue" => {
             let template = read_repo_template(a.resolved, a.mirror_path, "ISSUE_TEMPLATE.md").await;
-            Ok(render_new_issue_form(a.name, template.as_deref(), "", "", None, a.headers, a.locale).into_string())
+            let (config, _etag) = a.resolved.remote.get_repo_config().await?;
+            Ok(render_new_issue_form(
+                a.name,
+                template.as_deref(),
+                &NewIssueDraft::default(),
+                &config,
+                None,
+                a.headers,
+                a.locale,
+            )
+            .into_string())
         }
         "milestones" => render_milestones_list(a.ctx, a.resolved, a.name, a.headers, a.locale).await,
         "board" => render_board(a.ctx, a.resolved, a.name, a.headers, a.locale).await,

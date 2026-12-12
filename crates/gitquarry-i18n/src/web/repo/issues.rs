@@ -37,6 +37,16 @@ msg!(labels_placeholder() { Locale::Es => "separadas por comas", Locale::En => "
 msg!(assignees_label() { Locale::Es => "asignados", Locale::En => "assignees" });
 msg!(assignees_placeholder() { Locale::Es => "usuarios separados por comas", Locale::En => "comma-separated usernames" });
 msg!(milestone_label() { Locale::Es => "milestone", Locale::En => "milestone" });
+msg!(priority_label() { Locale::Es => "prioridad", Locale::En => "priority" });
+msg!(kind_label() { Locale::Es => "tipo", Locale::En => "kind" });
+msg!(no_choice_option() { Locale::Es => "(ninguno)", Locale::En => "(none)" });
+msg!(priority_urgent() { Locale::Es => "Urgente", Locale::En => "Urgent" });
+msg!(priority_high() { Locale::Es => "Alta", Locale::En => "High" });
+msg!(priority_medium() { Locale::Es => "Media", Locale::En => "Medium" });
+msg!(priority_low() { Locale::Es => "Baja", Locale::En => "Low" });
+msg!(kind_bug() { Locale::Es => "Error", Locale::En => "Bug" });
+msg!(kind_feature() { Locale::Es => "Funcionalidad", Locale::En => "Feature" });
+msg!(kind_task() { Locale::Es => "Tarea", Locale::En => "Task" });
 msg!(hierarchy_nav_label() { Locale::Es => "jerarquia del issue", Locale::En => "issue hierarchy" });
 msg!(blocked_banner() { Locale::Es => "bloqueado por", Locale::En => "blocked by" });
 msg!(blocked_by_label() { Locale::Es => "bloqueado por", Locale::En => "blocked by" });
