@@ -42,6 +42,7 @@ async fn can_manage(ctx: &AppContext, headers: &HeaderMap, repo_name: &str) -> R
 
 fn render_milestone_row(
     milestone: &MilestoneSummaryDto,
+    description_html: &str,
     can_manage: bool,
     repo_name: &str,
     csrf_html: &str,
@@ -60,7 +61,7 @@ fn render_milestone_row(
                 }
             }
             @if !milestone.description.is_empty() {
-                p { (milestone.description) }
+                div class="readme" { (PreEscaped(description_html)) }
             }
             @if can_manage {
                 @match milestone.status {
@@ -105,6 +106,13 @@ fn render_milestone_row(
             }
         }
     }
+}
+
+/// A milestone's description as HTML, with the same `#123`/`!123` mention
+/// resolution and untrusted-markdown stripping an issue body gets.
+async fn render_description(ctx: &AppContext, target: &ResolvedRepo, repo_name: &str, description: &str) -> String {
+    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, description).await;
+    crate::webui::markdown::render_with_mentions(description, &mentions)
 }
 
 /// A compact checkbox-per-milestone strip, separate from
@@ -155,6 +163,13 @@ pub async fn render_milestones_list(
         return Err(tracker_unavailable(locale));
     };
     let milestones = tracker_client::list_milestones(tracker, &target.uid).await?;
+    let mut descriptions = std::collections::HashMap::with_capacity(milestones.len());
+    for milestone in milestones.iter().filter(|m| !m.description.is_empty()) {
+        let html = render_description(ctx, target, repo_name, &milestone.description).await;
+        descriptions.insert(milestone.number, html);
+    }
+    let description_of =
+        |milestone: &MilestoneSummaryDto| descriptions.get(&milestone.number).cloned().unwrap_or_default();
     let (open, closed): (Vec<_>, Vec<_>) = milestones.into_iter().partition(|m| m.status == MilestoneStatus::Open);
     let can_manage = can_manage(ctx, headers, repo_name).await?;
     let csrf_html = csrf_field(headers);
@@ -169,14 +184,14 @@ pub async fn render_milestones_list(
             p class="muted" { (t::no_open_milestones_hint(locale)) }
         }
         @for milestone in &open {
-            (render_milestone_row(milestone, can_manage, repo_name, &csrf_html, locale))
+            (render_milestone_row(milestone, &description_of(milestone), can_manage, repo_name, &csrf_html, locale))
         }
         h4 { (t::closed_milestones_heading(locale)) }
         @if closed.is_empty() {
             p class="muted" { (t::no_closed_milestones_hint(locale)) }
         }
         @for milestone in &closed {
-            (render_milestone_row(milestone, can_manage, repo_name, &csrf_html, locale))
+            (render_milestone_row(milestone, &description_of(milestone), can_manage, repo_name, &csrf_html, locale))
         }
         @if can_manage {
             h4 { (t::new_milestone_heading(locale)) }

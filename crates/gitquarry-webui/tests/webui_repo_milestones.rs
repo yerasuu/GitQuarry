@@ -234,3 +234,27 @@ async fn milestones_are_listed_soonest_due_first() {
     let at = |title: &str| html.find(&format!("#{title}")).or_else(|| html.find(title)).unwrap();
     assert!(at("sooner") < at("later") && at("later") < at("nodate"), "{html}");
 }
+
+#[tokio::test]
+async fn a_milestone_description_renders_as_sanitised_markdown_with_mentions() {
+    let f = tracker_fixture(&[]).await;
+    gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Tracked", "b", "alice")
+        .await
+        .unwrap();
+    gitquarry_tracker::domain::milestone::create(
+        &f.tracker,
+        &f.target,
+        "v1.0",
+        "**ship it** see #1 and #77\n\n<script>alert(1)</script>\n\n[bad](javascript:alert(1))",
+        "",
+    )
+    .await
+    .unwrap();
+
+    let html = view(&f, "view=milestones", None).await;
+    assert!(html.contains("<strong>ship it</strong>"), "{html}");
+    assert!(html.contains(r#"<a href="#), "{html}");
+    assert!(html.contains("#77"), "{html}");
+    assert!(!html.contains("<script>alert(1)"), "{html}");
+    assert!(!html.contains("javascript:"), "{html}");
+}
