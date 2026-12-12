@@ -8,6 +8,7 @@ use anyhow::{Result, bail};
 /// The id becomes a path segment of the loopback call to the tracker, so
 /// anything else (a `/`, `?` or `#` first among them) is rejected before it
 /// can address another repo's comment.
+#[cfg(feature = "tracker")]
 pub(crate) fn validate_comment_id(id: &str) -> Result<()> {
     let well_formed = id.split_once('-').is_some_and(|(nanos, suffix)| {
         nanos.len() == 32

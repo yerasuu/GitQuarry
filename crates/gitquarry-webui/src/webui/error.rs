@@ -76,6 +76,7 @@ impl AppError {
     /// `[tracker]` compiled in (`feature = "tracker"`) but not configured for
     /// this deploy — every issue/board/milestone route hits this before
     /// forwarding anything to `ctx.tracker`.
+    #[cfg(feature = "tracker")]
     pub(crate) fn service_unavailable(error: anyhow::Error) -> Self {
         AppError {
             status: StatusCode::SERVICE_UNAVAILABLE,
