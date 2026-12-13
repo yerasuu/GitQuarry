@@ -29,8 +29,9 @@ usage: gitquarry config check [--config PATH]
 Validates the configuration without starting the server or writing to any
 bucket: resolves every secret source (env:, file:) and checks file modes as
 startup does, opens each bucket with its passphrase (an uninitialised bucket
-is reported, not created), and validates [federation], [tracker] and
-[artifacts], reading the module binaries' own config files when found.
+is reported, not created), validates [federation], [tracker] and
+[artifacts], reading the module binaries' own config files when found, and
+reports the [webhooks] destination policy.
 
 PATH defaults to the usual lookup: $GITQUARRY_CONFIG, ./gitquarry.toml, the
 git root's gitquarry.toml, then the user config dir.
@@ -207,6 +208,17 @@ async fn check(explicit: Option<PathBuf>, report: &mut Report) {
     for (module, file, section) in modules {
         check_module(module, &file, section, report);
     }
+
+    let state = if raw.contains_key("webhooks") {
+        "valid"
+    } else {
+        "absent"
+    };
+    report.line(
+        Status::Ok,
+        "webhooks",
+        format_args!("[webhooks] {state}: {}", config.webhooks()),
+    );
 }
 
 /// The file as plain TOML, read apart from the loader so the source kinds

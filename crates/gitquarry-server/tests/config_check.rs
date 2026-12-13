@@ -150,6 +150,10 @@ fn a_good_config_reports_every_check_ok() {
     assert_has(&out, "ok bucket main: the passphrase opens the bucket");
     assert_has(&out, "ok tracker: [tracker] valid");
     assert_has(&out, "ok federation: [federation] absent");
+    assert_has(
+        &out,
+        "ok webhooks: [webhooks] absent: https only; allow_hosts: none; allow_cidrs: none",
+    );
     // The module's own file is found in the cwd and only informs.
     assert_has(
         &out,
@@ -309,4 +313,36 @@ fn bad_arguments_exit_two() {
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", text(&out));
         assert!(out.stdout.is_empty(), "{args:?}: {}", text(&out));
     }
+}
+
+#[test]
+fn the_webhooks_policy_is_reported_and_a_bad_cidr_fails_the_load() {
+    let s = Setup::new();
+    s.initialise(&s.config(PASSPHRASE, ""));
+    let good = s.config(
+        PASSPHRASE,
+        "\n[webhooks]\nallow_hosts = [\"ci.internal\"]\nallow_cidrs = [\"10.20.0.0/16\"]\n",
+    );
+
+    let out = s.check(&good, |_| {});
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_clean(&out);
+    assert_has(
+        &out,
+        "ok webhooks: [webhooks] valid: https only; allow_hosts: ci.internal; allow_cidrs: 10.20.0.0/16",
+    );
+
+    let bad = s.config(PASSPHRASE, "\n[webhooks]\nallow_cidrs = [\"10.20.0.1/16\"]\n");
+
+    let out = s.check(&bad, |_| {});
+
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_clean(&out);
+    let fails = fail_lines(&out);
+    assert!(
+        fails.len() == 1 && fails[0].starts_with("fail load: ") && fails[0].contains("host bits"),
+        "{}",
+        text(&out)
+    );
 }

@@ -209,7 +209,28 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 # failed_auth_per_minute = 30    # per client address, missing or refused token (up to 300)
 # max_page_size = 100            # items per listing page (up to 100)
 # max_response_bytes = 1048576   # per response body (4096 to 8388608)
+
+# [webhooks]                       # where repo webhooks may be delivered
+# allow_http = false               # also accept http:// destinations
+# allow_hosts = []                 # exact host names trusted to resolve to private space
+# allow_cidrs = []                 # ranges or single addresses delivery may reach
 ```
+
+Repo webhooks are delivered from the server itself, so a destination is
+checked before any request leaves: `https://` only (`http://` with
+`allow_http`), no credentials in the URL, no fragment, at most 2048 bytes, a
+host given as a name, a dotted-quad IPv4 or a bracketed IPv6 address (shorthand
+forms such as `127.1` or `0x7f000001` are refused). The name is resolved and
+the destination refused if any address it resolves to is loopback,
+unspecified, private (RFC 1918, `fc00::/7`), CGNAT (`100.64.0.0/10`),
+link-local, multicast, broadcast, reserved, documentation or benchmarking, also
+when wrapped in an IPv4-mapped, IPv4-compatible, NAT64, 6to4 or Teredo IPv6
+address. `allow_cidrs` (e.g. `"10.20.0.0/16"`, host bits zero, `/0` refused)
+and `allow_hosts` (names, not addresses) open exactly what they list. Cloud
+metadata endpoints (`169.254.169.254`, `100.100.100.200`, `192.0.0.192`,
+`fd00:ec2::254`) stay refused even inside an allowed range or behind an allowed
+name, unless `allow_cidrs` lists that exact address. A malformed entry stops
+startup; `gitquarry config check` prints the policy in force.
 
 Every secret, here and in the federation, tracker and artifacts configs
 (`passphrase`, `internal_token`, `internal_token_previous`, and a bucket's `access_key_id` and
@@ -484,7 +505,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry mirror force --repo OWNER/NAME --mirror ID --ref REF --direction local\|remote [--apply --confirm-ref REF [--confirm-head]]` | Overwrite one side of a diverged ref. `--direction` names the side that is **overwritten**: `remote` = this repo wins (the remote's ref is replaced), `local` = the remote wins (this repo's ref is replaced). Without `--apply` only the preview (both shas, the commits the overwritten side loses). `--apply` needs `--confirm-ref` equal to `--ref`, plus `--confirm-head` for the default branch, and overwrites exactly the shas the same run's preview showed (refuses if a side moved). Protected refs are never forced; 10 forces per mirror per 24 h; the overwritten sha stays restorable; audited as `mirror.ref.force` by `operator`. Exit 0 done, 1 refused or failed |
 | `gitquarry migrate [--apply]` | Report (or run) pending bucket data migrations; the server runs these itself at startup and leaves contract ones (below) |
 | `gitquarry migrate --contract [--apply --previous-release-retired]` | Report (or run) the contract migrations, once no process of the previous release is left |
-| `gitquarry config check [--config PATH]` | Validate the config without starting or writing anything: resolve every secret source and check file modes, open each bucket with its passphrase (one not initialised yet is reported, not created), validate `[federation]`, `[tracker]` and `[artifacts]` and read the modules' own configs when found. One `ok`/`warn`/`fail` line per check, secret sources by kind only (`literal`, `env:NAME`, `file:PATH`); exit 0 nothing failed, 1 a check failed, 2 bad arguments. The deploy script's config gate |
+| `gitquarry config check [--config PATH]` | Validate the config without starting or writing anything: resolve every secret source and check file modes, open each bucket with its passphrase (one not initialised yet is reported, not created), validate `[federation]`, `[tracker]` and `[artifacts]` and read the modules' own configs when found, and print the `[webhooks]` destination policy. One `ok`/`warn`/`fail` line per check, secret sources by kind only (`literal`, `env:NAME`, `file:PATH`); exit 0 nothing failed, 1 a check failed, 2 bad arguments. The deploy script's config gate |
 | `gitquarry rotate internal-token --out FILE` | Write a new 256-bit module `internal_token` (URL-safe base64) to FILE, created 0600 and never overwritten, and print the three phases that roll it out with `internal_token_previous` ([docs/secret-rotation.md](docs/secret-rotation.md)). Never prints the token or edits a config; exit 0 written, 1 not written, 2 bad arguments |
 | `gitquarry release-compat <tag-changelog/vX.Y.Z.md>` | Print `rolling` or `stop-the-world` as a release declares it; exit 0 valid, 1 invalid, 2 unreadable |
 | `gitquarry backup [--dest DEST] [--minimal \| --with-derived] [--snapshot-blobs]` | Replicate the bucket and snapshot its config to the backup destination |
