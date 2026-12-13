@@ -29,6 +29,7 @@ fn a_request_in_flight_finishes_and_the_process_exits_cleanly() {
     let dir = tempfile::tempdir().unwrap();
     let mut module = start(dir.path(), 30);
     let held = hold(module.port);
+    held.wait_served(module.pid());
 
     module.sigterm();
     module.wait_refusing();
@@ -57,6 +58,7 @@ fn a_request_past_the_grace_is_cut_and_the_process_exits() {
     let dir = tempfile::tempdir().unwrap();
     let mut module = start(dir.path(), 1);
     let held = hold(module.port);
+    held.wait_served(module.pid());
 
     let began = Instant::now();
     module.sigterm();
@@ -72,7 +74,8 @@ fn a_request_past_the_grace_is_cut_and_the_process_exits() {
 fn a_second_signal_exits_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut module = start(dir.path(), 60);
-    let _held = hold(module.port);
+    let held = hold(module.port);
+    held.wait_served(module.pid());
 
     module.sigterm();
     module.wait_refusing();

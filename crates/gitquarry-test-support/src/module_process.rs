@@ -187,6 +187,53 @@ impl HeldRequest {
         }
     }
 
+    /// Waits until the module process `pid` has accepted this connection and
+    /// read everything sent so far, the point from which a SIGTERM finds the
+    /// request in flight instead of a connection still in the accept queue.
+    /// Reads the kernel's socket tables, so it returns at once off Linux.
+    pub fn wait_served(&self, pid: u32) {
+        if !Path::new("/proc/net/tcp").is_file() {
+            return;
+        }
+        let client = self.stream.local_addr().expect("reading the client address").port();
+        let server = self.stream.peer_addr().expect("reading the server address").port();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !Self::is_served(pid, client, server) {
+            assert!(Instant::now() < deadline, "the module never read the request");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The client's bytes are all acknowledged (so they reached the server's
+    /// socket), and the server's socket for this connection belongs to `pid`
+    /// and has an empty receive queue (so its process read them).
+    fn is_served(pid: u32, client: u16, server: u16) -> bool {
+        let table = std::fs::read_to_string("/proc/net/tcp").unwrap_or_default();
+        let (mut sent_acked, mut inode) = (false, None);
+        for row in table.lines().skip(1).map(|l| l.split_whitespace().collect::<Vec<_>>()) {
+            let &[_, local, remote, _, queues, _, _, _, _, socket_inode, ..] = row.as_slice() else {
+                continue;
+            };
+            let port = |addr: &str| addr.rsplit(':').next().and_then(|p| u16::from_str_radix(p, 16).ok());
+            let (tx, rx) = queues.split_once(':').unwrap_or_default();
+            match (port(local), port(remote)) {
+                (Some(l), Some(r)) if l == client && r == server => sent_acked = tx.trim_start_matches('0').is_empty(),
+                (Some(l), Some(r)) if l == server && r == client && rx.trim_start_matches('0').is_empty() => {
+                    inode = Some(socket_inode.to_string());
+                }
+                _ => {}
+            }
+        }
+        let Some(inode) = inode else { return false };
+        let wanted = format!("socket:[{inode}]");
+        sent_acked
+            && std::fs::read_dir(format!("/proc/{pid}/fd"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|t| t.to_string_lossy() == wanted))
+    }
+
     /// Sends the rest of the body and reads the response to the end; empty
     /// when the server closed the connection without answering.
     pub fn finish(mut self) -> String {
