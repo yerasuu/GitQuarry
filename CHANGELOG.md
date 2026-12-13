@@ -86,7 +86,7 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   artifacts processes now have a 2 s connect and a 15 s request timeout.
 - The tracker caps what it stores and renders: issue and comment bodies
   (64 KiB), labels (32), assignees (16), milestone fields, board columns
-  (16) and cards (200); at most 50 `#N` mentions per text are linked, and
+  (16) and cards (200); at most 50 `#N`/`!N` mentions per text are linked, and
   bulk close/reopen takes at most 100 items.
 - A mirror's credential is now shown nowhere after it is saved: the page
   says "token saved" instead of printing it once.
