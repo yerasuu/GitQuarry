@@ -76,6 +76,7 @@ pub(crate) fn error_cookie(headers: &axum::http::HeaderMap, message: &str) -> St
 /// A redirect to `to` that shows `message` there once, as an ok or an error
 /// flash: for a mutation whose outcome is worth reporting even when it
 /// didn't fail outright, such as a bulk action that worked on some items.
+#[cfg(feature = "tracker")]
 pub(crate) fn redirect(headers: &axum::http::HeaderMap, to: &str, ok: bool, message: &str) -> axum::response::Response {
     use axum::response::IntoResponse;
     let cookie = super::cookies::set_cookie(headers, FLASH_COOKIE, &encode(ok, message), 30);
