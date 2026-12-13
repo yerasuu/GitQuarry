@@ -23,7 +23,11 @@ unencrypted.
   names and nothing else. Deleting a user, revoking a personal or federation
   access token, or unlinking a peer credential also purges the sealed copy the
   storage keeps of the deleted record, so no password hash, TOTP seed or token
-  outlives its deletion.
+  outlives its deletion. Copies left by deletions made before that purge stay
+  until the next deletion in the same collection (for peer credentials and
+  mirrors, of the same user or repo); `gitquarry fsck --archived-credentials`
+  counts them per collection without touching anything, and with `--apply`
+  forgets them and counts again, exiting 1 if any copy is left.
 - **Web UI** — summary, refs, tree, blob with syntax highlighting, log, commit
   diff, compare, blame, stats, activity feed, releases with assets, per-repo
   settings. Markdown with fenced highlighting and GitHub-style alerts, where
@@ -449,6 +453,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | Command | What it does |
 | --- | --- |
 | `gitquarry fsck [--apply]` | Report (or remove) objects gitquarry never wrote inside a repo prefix |
+| `gitquarry fsck --archived-credentials [--apply]` | Count, per collection, the sealed copies the storage archived of deleted users, personal and federation access tokens, peer credentials and external or publish mirrors (counts only, never contents). `--apply` forgets them and counts again; exit 0 none left, 1 a copy is left or the bucket failed. Without `--apply` nothing changes |
 | `gitquarry repack <repo> [--max-pack-size BYTES] [--apply]` | Consolidate a repo's accumulated packs into as few as fit under the cap (1 GiB by default); keeps the objects of refs an external mirror deleted that can still be restored |
 | `gitquarry mirror deletions --repo OWNER/NAME [--mirror ID]` | List each external mirror's queued deletions and the records of those it applied (`restorable`, `restored`, `expired`) |
 | `gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side local\|remote [--apply]` | Recreate a branch or tag a mirror deleted, at its recorded sha, on the side it was deleted from; never over a ref that exists again. Without `--apply` it only says what it would do |
