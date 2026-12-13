@@ -310,6 +310,40 @@ async fn hold_ssh_upload_pack(server: &Server, key: &Path) -> tokio::process::Ch
     child
 }
 
+/// Waits until the server is spooling a push body: the spool is an unlinked
+/// temp file in the mirrors dir that the handler holds open from the moment
+/// it has the request until the body is in, so it is the one server-side
+/// proof that the held push is being served and not still unread.
+async fn wait_spooling(server: &Server, mirrors: &Path) {
+    let fds = PathBuf::from(format!("/proc/{}/fd", server.child.id()));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let spooling = std::fs::read_dir(&fds).unwrap().flatten().any(|fd| {
+            std::fs::read_link(fd.path())
+                .is_ok_and(|target| target.starts_with(mirrors) && target.to_string_lossy().ends_with(" (deleted)"))
+        });
+        if spooling {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the push never reached the server:\n{}",
+            server.log()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Waits until `/_readyz` reports the drain, which the server only does once
+/// it has handled the SIGTERM.
+async fn wait_unready(server: &Server) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while http_get(server.web_port, "/_readyz").await.0 != 503 {
+        assert!(Instant::now() < deadline, "never went unready:\n{}", server.log());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// No git, hook or ssh process the server started is left behind: each one
 /// has `root` (a mirror path or the hook's script) on its command line.
 fn assert_no_process_left(root: &Path) {
@@ -358,7 +392,7 @@ async fn a_request_in_flight_finishes_after_sigterm_and_the_server_exits_cleanly
     assert_no_process_left(dir.path());
 }
 
-/// A TCP relay to `upstream` that forwards the first `git-receive-pack`
+/// A TCP relay to `upstream` that forwards the first authenticated `git-receive-pack`
 /// POST's headers, reports it on `held`, and holds the body back until
 /// `release` turns true: a push the server has started serving but can't
 /// finish yet.
@@ -386,7 +420,11 @@ async fn hold_push_body(upstream: u16, held: oneshot::Sender<()>, release: watch
                         Ok(n) => n,
                     };
                     let chunk = &buf[..n];
-                    let is_push = chunk.starts_with(b"POST ") && chunk.windows(16).any(|w| w == b"git-receive-pack");
+                    // git's first POST goes out without credentials and is answered 401 at once; only the
+                    // retry with them is a push the server serves (and spools) until the body arrives.
+                    let is_push = chunk.starts_with(b"POST ")
+                        && chunk.windows(16).any(|w| w == b"git-receive-pack")
+                        && chunk.windows(15).any(|w| w == b"Authorization: ");
                     let first_push = if is_push { held.lock().unwrap().take() } else { None };
                     if let Some(tx) = first_push {
                         let end = chunk.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
@@ -430,8 +468,7 @@ async fn a_push_in_flight_lands_with_its_audit_entry_while_new_connections_are_r
         .await
         .unwrap()
         .unwrap();
-    // Lets hyper read the forwarded headers before the drain starts.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_spooling(&server, &dir.path().join("mirrors")).await;
 
     server.signal();
     server.wait_refusing().await;
@@ -552,7 +589,7 @@ async fn readyz_fails_while_both_ports_keep_serving_new_connections_through_the_
 
     server.signal();
     let signalled = Instant::now();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    wait_unready(&server).await;
     assert_eq!(
         http_get(server.web_port, "/_readyz").await,
         (503, "not ready: draining".to_string())
@@ -607,7 +644,7 @@ async fn a_second_signal_during_the_unready_phase_exits_without_waiting() {
     let mut server = Server::start(dir.path(), 60, 60).await;
 
     server.signal();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    wait_unready(&server).await;
     assert!(accepts(server.web_port).await, "{}", server.log());
     server.signal();
 
