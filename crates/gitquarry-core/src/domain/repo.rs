@@ -339,7 +339,10 @@ pub async fn purge(ctx: &AppContext, resolved: &ResolvedRepo, full_name: &str) -
 /// to a mirror of the source, and the copy has none. `publish-mirrors/` is
 /// the other credential holder (a forge token), and `publish-log/` its run
 /// record; neither is under `publish/`, so each needs its own entry.
-const NOT_INHERITED_BY_A_COPY: [&str; 7] = [
+///
+/// `webhooks/` holds each webhook's signing secret, and a copy would also
+/// keep telling the source's receivers about another repo's pushes.
+const NOT_INHERITED_BY_A_COPY: [&str; 8] = [
     "mirrors/",
     "merges/",
     "lfs-locks/",
@@ -347,6 +350,7 @@ const NOT_INHERITED_BY_A_COPY: [&str; 7] = [
     "publish/",
     "publish-mirrors/",
     "publish-log/",
+    "webhooks/",
 ];
 
 /// Strips [`NOT_INHERITED_BY_A_COPY`] from a freshly copied repo. Runs

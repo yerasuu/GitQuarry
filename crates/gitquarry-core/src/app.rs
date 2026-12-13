@@ -107,6 +107,9 @@ pub struct AppContext {
     /// socket address. `false` by default; see that field for why it can't
     /// be on unless a proxy owns the header.
     pub trust_forwarded_for: bool,
+    /// `config::Config::webhooks`: where repo webhooks may point, checked
+    /// when one is saved.
+    pub webhooks: crate::webhooks::DestinationPolicy,
     /// Clone/fetch flood tracker for `git::http`'s `info/refs`/`upload-pack`
     /// handlers — see [`GitRateLimiter`].
     pub git_rate_limiter: GitRateLimiter,

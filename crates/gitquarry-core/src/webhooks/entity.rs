@@ -1,0 +1,164 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fmt;
+use std::str::FromStr;
+
+/// Most webhooks one repo may hold.
+pub const MAX_WEBHOOKS_PER_REPO: usize = 20;
+
+/// Bounds of a user-supplied secret, in bytes.
+pub const MIN_SECRET_LEN: usize = 16;
+pub const MAX_SECRET_LEN: usize = 128;
+
+/// What a webhook is delivered for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookEvent {
+    Push,
+    Issue,
+    MergeRequest,
+}
+
+impl WebhookEvent {
+    pub const ALL: [WebhookEvent; 3] = [WebhookEvent::Push, WebhookEvent::Issue, WebhookEvent::MergeRequest];
+
+    /// The stored name, also the form value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WebhookEvent::Push => "push",
+            WebhookEvent::Issue => "issue",
+            WebhookEvent::MergeRequest => "merge_request",
+        }
+    }
+}
+
+impl fmt::Display for WebhookEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A webhook's id: 16 lowercase hex digits, generated server side. Parsing
+/// one is how an id taken from a request is validated before it names an
+/// S3 key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WebhookId(String);
+
+impl WebhookId {
+    pub(crate) fn generate() -> Self {
+        WebhookId(format!("{:016x}", rand::random::<u64>()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for WebhookId {
+    type Err = InvalidWebhookId;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.len() == 16 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            Ok(WebhookId(text.to_string()))
+        } else {
+            Err(InvalidWebhookId)
+        }
+    }
+}
+
+impl fmt::Display for WebhookId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A string that isn't a [`WebhookId`].
+#[derive(Debug)]
+pub struct InvalidWebhookId;
+
+impl fmt::Display for InvalidWebhookId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("not a webhook id")
+    }
+}
+
+impl std::error::Error for InvalidWebhookId {}
+
+/// The key a receiver verifies deliveries with. Its `Debug` prints
+/// `WebhookSecret(***)` and it has no `Display`, so a struct holding one can
+/// be logged or put in an error without leaking it; [`Self::expose`] is the
+/// only way to read it.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WebhookSecret(String);
+
+impl WebhookSecret {
+    /// 32 bytes from the same CSPRNG personal access tokens use, hex-encoded.
+    pub(crate) fn generate() -> Self {
+        let raw: [u8; 32] = rand::random();
+        WebhookSecret(raw.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    /// A user-chosen secret: [`MIN_SECRET_LEN`] to [`MAX_SECRET_LEN`] bytes
+    /// of printable ASCII without spaces, so it survives being pasted into a
+    /// form and a receiver's config unchanged.
+    pub(crate) fn own(text: &str) -> Result<Self, SecretError> {
+        if !(MIN_SECRET_LEN..=MAX_SECRET_LEN).contains(&text.len()) {
+            return Err(SecretError::Length);
+        }
+        if !text.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(SecretError::Characters);
+        }
+        Ok(WebhookSecret(text.to_string()))
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for WebhookSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WebhookSecret(***)")
+    }
+}
+
+/// Why a user-supplied secret is refused. Neither variant carries the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretError {
+    Length,
+    /// A space, control or non-ASCII character.
+    Characters,
+}
+
+/// One webhook as every list and get returns it: everything but the secret,
+/// which stays in the stored record and is only ever handed out once, by
+/// the create or rotate that set it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Webhook {
+    pub id: WebhookId,
+    pub url: String,
+    /// Never empty once stored.
+    pub events: BTreeSet<WebhookEvent>,
+    pub active: bool,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Deliveries failed in a row since the last success; delivery disables
+    /// the webhook once this reaches its limit.
+    pub consecutive_failures: u32,
+    /// Why delivery disabled the webhook, if it did.
+    pub disabled_reason: Option<String>,
+}
+
+/// The stored record. Written with plain `put` only, never `put_versioned`:
+/// an archived copy would be an old secret at rest; see
+/// [`crate::storage::history`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct StoredWebhook {
+    #[serde(flatten)]
+    pub(crate) hook: Webhook,
+    pub(crate) secret: WebhookSecret,
+}

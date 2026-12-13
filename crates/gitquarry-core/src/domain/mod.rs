@@ -18,4 +18,5 @@ pub mod issue_fields;
 pub mod merge_request;
 pub mod remote_fork;
 pub mod repo;
+pub mod webhook;
 pub mod workflow;

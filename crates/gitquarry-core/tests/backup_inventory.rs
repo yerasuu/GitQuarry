@@ -57,6 +57,19 @@ fn per_repo_entities_classify_as_entities() {
     assert_eq!(classify("repos/abc123/publish/m1/3/inverse/a7"), Class::Entities);
 }
 
+/// A webhook holds its signing secret: carried with every backup, like the
+/// mirror tokens, never skippable as derived.
+#[test]
+fn webhooks_classify_as_entities() {
+    for key in [
+        "repos/abc123/webhooks/0123456789abcdef.json",
+        "repos/abc123/webhooks/.history/0123456789abcdef/etag.json",
+        "repos/abc123/webhooks/.deleted/0123456789abcdef.json",
+    ] {
+        assert_eq!(classify(key), Class::Entities, "{key}");
+    }
+}
+
 #[test]
 fn a_publish_mirrors_own_packs_classify_as_git() {
     assert_eq!(

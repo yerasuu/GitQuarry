@@ -179,6 +179,19 @@ impl DestinationPolicy {
         Ok(addrs)
     }
 
+    /// [`Self::validate_url`] then [`Self::resolve`]: what saving a webhook
+    /// checks, and what delivery has to check again before every send, since
+    /// by then the name may resolve somewhere else.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::validate_url`] and [`Self::resolve`].
+    pub async fn check(&self, url: &str, resolver: &dyn Resolver) -> Result<CheckedDestination, DestinationError> {
+        let destination = self.validate_url(url)?;
+        let addresses = self.resolve(&destination, resolver).await?;
+        Ok(CheckedDestination { destination, addresses })
+    }
+
     fn check_address(&self, destination: &ParsedDestination, ip: IpAddr) -> Result<(), DestinationError> {
         let Some(class) = address::classify(ip) else {
             return Ok(());
@@ -245,6 +258,14 @@ impl ParsedDestination {
     pub fn port(&self) -> u16 {
         self.port
     }
+}
+
+/// A destination [`DestinationPolicy::check`] accepted, with the addresses
+/// a delivery must pin (see [`DestinationPolicy::resolve`]).
+#[derive(Debug)]
+pub struct CheckedDestination {
+    pub destination: ParsedDestination,
+    pub addresses: Vec<SocketAddr>,
 }
 
 /// How [`DestinationPolicy::resolve`] turns a host name into addresses;

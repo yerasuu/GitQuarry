@@ -43,7 +43,7 @@ pub enum Class {
     /// sibling of `repos/`, not nested under any repo.
     Avatars,
     /// Small mutable JSON: server settings, host/signing keys, users,
-    /// groups, PATs, repo configs, MR threads, mirror configs, artifact
+    /// groups, PATs, repo configs, MR threads, mirror configs, webhooks, artifact
     /// package metadata (`artifacts/pkg/**`), artifact quota
     /// accounting (`artifacts/quota/**`), and every index with no
     /// rebuild path (see [`classify_index`]).
@@ -205,6 +205,9 @@ fn classify_repo(rest: &str) -> Class {
         || tail.starts_with("mirrors/")
         || tail.starts_with("publish-mirrors/")
         || tail.starts_with("publish-log/")
+        // Webhooks hold their signing secrets, sealed like the mirror
+        // tokens above, and nothing could rebuild them.
+        || tail.starts_with("webhooks/")
         || tail == "board"
         || tail.starts_with("board/")
         || tail == "milestones"
