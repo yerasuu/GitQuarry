@@ -17,6 +17,7 @@ use gitquarry_wire::tracker::{IssueFieldIdsInUse, WorkflowState};
 use s3db::Cas;
 use std::collections::BTreeSet;
 
+mod index;
 mod mentions;
 mod relations;
 
@@ -192,7 +193,19 @@ pub async fn create_with_fields(
         ..IssueMeta::default()
     };
     issue.set_state(initial);
-    let cas = issues::put_issue(state.backend.as_ref(), &state.cipher, &target.uid, &issue, None).await?;
+    // An issue that names no other one needs no entry: a reader takes a
+    // missing entry as empty facts.
+    let indexed = !index::own_links(&issue).is_empty();
+    let marker = if indexed {
+        index::begin(state, target).await
+    } else {
+        None
+    };
+    let cas = issues::put_issue(state.backend.as_ref(), &state.cipher, &target.uid, &issue, None).await;
+    if indexed {
+        index::finish(state, target, marker, &[number]).await;
+    }
+    let cas = cas?;
     if cas != Cas::Ok {
         bail!("issue number collision — the counter is supposed to guarantee this never happens");
     }
@@ -385,6 +398,7 @@ pub async fn edit(
         kind: issue.kind.as_deref(),
     };
     let (priority, kind) = validate_fields(state, target, edit.fields, current, locale).await?;
+    let indexed_before = index::own_links(&issue);
     let old_milestone = issue.milestone;
     let was_open = if old_milestone == edit.milestone {
         None
@@ -399,6 +413,12 @@ pub async fn edit(
     issue.priority = priority;
     issue.kind = kind;
     issue.updated_at = now_stamp();
+    let indexed = index::own_links(&issue) != indexed_before;
+    let marker = if indexed {
+        index::begin(state, target).await
+    } else {
+        None
+    };
     let cas = issues::put_issue(
         state.backend.as_ref(),
         &state.cipher,
@@ -406,7 +426,11 @@ pub async fn edit(
         &issue,
         etag.as_deref(),
     )
-    .await?;
+    .await;
+    if indexed {
+        index::finish(state, target, marker, &[number]).await;
+    }
+    let cas = cas?;
     // Only once the reassignment itself actually landed — a `Cas::Conflict`
     // means this edit never happened, so the milestone counts must stay
     // exactly as they were.

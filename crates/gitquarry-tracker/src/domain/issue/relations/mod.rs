@@ -1,15 +1,21 @@
-//! An issue's parent, dependencies and estimate.
+//! An issue's parent, dependencies and estimate: editing them here, reading
+//! them for an issue page in [`view`].
 
 use crate::domain::DomainError;
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
-use crate::storage::issues::{self, IssueMeta, IssueStatus};
+use crate::storage::issues::{self, IssueMeta};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
-use gitquarry_wire::tracker::WorkflowState;
 use s3db::Cas;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
+
+mod view;
+
+pub(super) use view::issue_ref;
+pub use view::{IssueRef, IssueRefs, IssueRelations, relations};
 
 /// Per list. Every entry is a link on two issue pages and a mirror write
 /// when saved, so the cap bounds both.
@@ -20,9 +26,6 @@ const MAX_DEPENDENCIES: usize = 50;
 const MAX_PARENT_DEPTH: usize = 32;
 
 const MAX_ESTIMATE: u32 = 1000;
-
-/// Children shown on an issue page; past this the list says it is partial.
-const MAX_CHILDREN: usize = 100;
 
 /// Same bound as the issue counter's (`storage::issues`).
 const MIRROR_MAX_RETRIES: u32 = 8;
@@ -56,7 +59,7 @@ fn check_list(number: u64, list: &[u64], seen: &mut BTreeSet<u64>, locale: Local
 /// Refuses `parent` for `number` if `number` is already somewhere above it.
 /// Walks the snapshot `by_number`, so two concurrent edits can each pass and
 /// close a loop together; every reader bounds its walk for that reason.
-fn check_parent(number: u64, parent: u64, by_number: &HashMap<u64, &IssueMeta>, locale: Locale) -> Result<()> {
+fn check_parent(number: u64, parent: u64, by_number: &HashMap<u64, IssueMeta>, locale: Locale) -> Result<()> {
     let mut current = parent;
     for _ in 0..MAX_PARENT_DEPTH {
         if current == number {
@@ -105,7 +108,7 @@ fn check_room(
     number: u64,
     list: &[u64],
     mirror: Mirror,
-    by_number: &HashMap<u64, &IssueMeta>,
+    by_number: &HashMap<u64, IssueMeta>,
     locale: Locale,
 ) -> Result<()> {
     for other in list {
@@ -124,8 +127,9 @@ fn check_room(
 }
 
 /// Makes `other`'s `mirror` list hold `number` exactly when `linked`, with
-/// its own get/CAS-put retry loop. Writes nothing when it already agrees, so
-/// re-saving an unchanged edit costs reads only. Never fails the edit that
+/// its own get/CAS-put retry loop; whether it rewrote `other`. Writes
+/// nothing when it already agrees, so re-saving an unchanged edit costs
+/// reads only. Never fails the edit that
 /// called it, whose own write has landed by then: a give-up is logged and
 /// the pair left one-sided, which readers already tolerate.
 async fn sync_mirror(
@@ -135,21 +139,21 @@ async fn sync_mirror(
     mirror: Mirror,
     number: u64,
     linked: bool,
-) {
+) -> bool {
     for attempt in 1..=MIRROR_MAX_RETRIES {
         let (issue, etag) = match issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, other).await {
             Ok(found) => found,
             Err(e) => {
                 tracing::warn!(target: "gitquarry_tracker::domain::issue", repo = %target.uid, issue = number, other, error = %format!("{e:#}"), "reading the other side of a dependency failed; the pair stays one-sided");
-                return;
+                return false;
             }
         };
         let Some(mut issue) = issue else {
-            return;
+            return false;
         };
         let list = mirror.list_mut(&mut issue);
         if list.contains(&number) == linked {
-            return;
+            return false;
         }
         if linked {
             list.push(number);
@@ -166,16 +170,105 @@ async fn sync_mirror(
         )
         .await
         {
-            Ok(Cas::Ok) => return,
+            Ok(Cas::Ok) => return true,
             Ok(Cas::Conflict) if attempt < MIRROR_MAX_RETRIES => crate::storage::cas_retry_backoff(attempt).await,
             Ok(Cas::Conflict) => break,
             Err(e) => {
                 tracing::warn!(target: "gitquarry_tracker::domain::issue", repo = %target.uid, issue = number, other, error = %format!("{e:#}"), "writing the other side of a dependency failed; the pair stays one-sided");
-                return;
+                return false;
             }
         }
     }
     tracing::warn!(target: "gitquarry_tracker::domain::issue", repo = %target.uid, issue = number, other, "too many CAS conflicts on the other side of a dependency; the pair stays one-sided");
+    false
+}
+
+/// What [`edit_relations`] checks an edit against and may have to rewrite.
+struct Around {
+    /// The edited issue, every issue the edit names, and the new parent's
+    /// chain as far as a cycle check walks it.
+    by_number: HashMap<u64, IssueMeta>,
+    /// Issues whose `blocked_by` lists the edited issue.
+    in_blocked_by: BTreeSet<u64>,
+    /// Issues whose `blocks` lists the edited issue.
+    in_blocks: BTreeSet<u64>,
+}
+
+impl Around {
+    fn listing(&self, mirror: Mirror) -> &BTreeSet<u64> {
+        match mirror {
+            Mirror::BlockedBy => &self.in_blocked_by,
+            Mirror::Blocks => &self.in_blocks,
+        }
+    }
+}
+
+/// Every issue of the repo, read once.
+async fn around_by_scan(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Around> {
+    let all = issues::list_issues(&state.backend, &state.cipher, &target.uid).await?;
+    let listing = |mirror: Mirror| {
+        all.iter()
+            .filter(|other| mirror.list(other).contains(&number))
+            .map(|other| other.number)
+            .collect()
+    };
+    Ok(Around {
+        in_blocked_by: listing(Mirror::BlockedBy),
+        in_blocks: listing(Mirror::Blocks),
+        by_number: all.into_iter().map(|issue| (issue.number, issue)).collect(),
+    })
+}
+
+/// Only the issues the edit names, the parent chain and the edited issue's
+/// index entry; `None` when the index can't answer.
+async fn around_by_index(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    issue: &IssueMeta,
+    edit: &RelationsEdit<'_>,
+) -> Result<Option<Around>> {
+    let Some(links) = super::index::issue_links(state, target, issue).await else {
+        return Ok(None);
+    };
+    let named: Vec<u64> = edit
+        .parent
+        .iter()
+        .chain(edit.blocks)
+        .chain(edit.blocked_by)
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut by_number: HashMap<u64, IssueMeta> =
+        issues::get_issues(state.backend.as_ref(), &state.cipher, &target.uid, &named)
+            .await?
+            .into_iter()
+            .map(|other| (other.number, other))
+            .collect();
+    let number = issue.number;
+    by_number.insert(number, issue.clone());
+    let mut next = edit.parent;
+    for _ in 0..MAX_PARENT_DEPTH {
+        let Some(current) = next.filter(|n| *n != number) else {
+            break;
+        };
+        next = match by_number.entry(current) {
+            Entry::Occupied(known) => known.get().parent,
+            Entry::Vacant(slot) => {
+                let (found, _etag) =
+                    issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, current).await?;
+                let Some(found) = found else {
+                    break;
+                };
+                slot.insert(found).parent
+            }
+        };
+    }
+    Ok(Some(Around {
+        by_number,
+        in_blocked_by: links.listed_in_blocked_by,
+        in_blocks: links.listed_in_blocks,
+    }))
 }
 
 /// Sets `number`'s parent, dependencies and estimate. Every number named
@@ -194,8 +287,9 @@ async fn sync_mirror(
 /// mentions, not only those this edit changed. `Cas::Conflict` means this
 /// issue changed under the edit and nothing at all was written.
 ///
-/// Reads every issue of the repo once to validate against and to find those
-/// half-done pairs, so it costs what the issue list does.
+/// Reads only the issues the edit names, their parent chain and the issue
+/// index (`super::index`); when the index can't answer, every issue of the
+/// repo once instead, which costs what the issue list does.
 pub async fn edit_relations(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -213,8 +307,15 @@ pub async fn edit_relations(
     check_list(number, edit.blocks, &mut named, locale)?;
     check_list(number, edit.blocked_by, &mut named, locale)?;
 
-    let all = issues::list_issues(&state.backend, &state.cipher, &target.uid).await?;
-    let by_number: HashMap<u64, &IssueMeta> = all.iter().map(|issue| (issue.number, issue)).collect();
+    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let Some(mut issue) = issue else {
+        bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
+    };
+    let around = match around_by_index(state, target, &issue, &edit).await? {
+        Some(around) => around,
+        None => around_by_scan(state, target, number).await?,
+    };
+    let by_number = &around.by_number;
     if !by_number.contains_key(&number) {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     }
@@ -222,20 +323,18 @@ pub async fn edit_relations(
         bail!(DomainError::Invalid(i18n::relation_unknown_issue(locale, *missing)));
     }
     if let Some(parent) = edit.parent {
-        check_parent(number, parent, &by_number, locale)?;
+        check_parent(number, parent, by_number, locale)?;
     }
-    check_room(number, edit.blocks, Mirror::BlockedBy, &by_number, locale)?;
-    check_room(number, edit.blocked_by, Mirror::Blocks, &by_number, locale)?;
+    check_room(number, edit.blocks, Mirror::BlockedBy, by_number, locale)?;
+    check_room(number, edit.blocked_by, Mirror::Blocks, by_number, locale)?;
 
-    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
-    let Some(mut issue) = issue else {
-        bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
-    };
     let pairs = |mirror: Mirror, ours: &[u64], new: &[u64]| -> BTreeSet<u64> {
-        all.iter()
-            .filter(|other| mirror.list(other).contains(&number))
-            .map(|other| other.number)
-            .chain(ours.iter().chain(new).copied())
+        around
+            .listing(mirror)
+            .iter()
+            .chain(ours)
+            .chain(new)
+            .copied()
             .filter(|other| *other != number)
             .collect()
     };
@@ -247,132 +346,30 @@ pub async fn edit_relations(
     issue.blocked_by = edit.blocked_by.to_vec();
     issue.estimate = edit.estimate;
     issue.updated_at = now_stamp();
-    let cas = issues::put_issue(
+    let marker = super::index::begin(state, target).await;
+    let written = issues::put_issue(
         state.backend.as_ref(),
         &state.cipher,
         &target.uid,
         &issue,
         etag.as_deref(),
     )
-    .await?;
-    if cas != Cas::Ok {
-        return Ok(cas);
+    .await;
+    let mut changed = vec![number];
+    if matches!(written, Ok(Cas::Ok)) {
+        for other in blocks_pairs {
+            let linked = edit.blocks.contains(&other);
+            if sync_mirror(state, target, other, Mirror::BlockedBy, number, linked).await {
+                changed.push(other);
+            }
+        }
+        for other in blocked_by_pairs {
+            let linked = edit.blocked_by.contains(&other);
+            if sync_mirror(state, target, other, Mirror::Blocks, number, linked).await {
+                changed.push(other);
+            }
+        }
     }
-    for other in blocks_pairs {
-        sync_mirror(
-            state,
-            target,
-            other,
-            Mirror::BlockedBy,
-            number,
-            edit.blocks.contains(&other),
-        )
-        .await;
-    }
-    for other in blocked_by_pairs {
-        sync_mirror(
-            state,
-            target,
-            other,
-            Mirror::Blocks,
-            number,
-            edit.blocked_by.contains(&other),
-        )
-        .await;
-    }
-    Ok(cas)
-}
-
-/// Another issue as an issue page lists it, with its status derived from
-/// its current workflow state.
-#[derive(Debug)]
-pub struct IssueRef {
-    pub number: u64,
-    pub title: String,
-    pub status: IssueStatus,
-}
-
-/// A list cut at a fixed size; `partial` says the cut happened.
-#[derive(Debug, Default)]
-pub struct IssueRefs {
-    pub issues: Vec<IssueRef>,
-    pub partial: bool,
-}
-
-/// What an issue page shows about the issues around one issue.
-#[derive(Debug)]
-pub struct IssueRelations {
-    /// Root first, ending with the direct parent. Stops at a parent that no
-    /// longer reads, at a loop, or after `MAX_PARENT_DEPTH` levels.
-    pub ancestors: Vec<IssueRef>,
-    /// Lowest number first.
-    pub children: IssueRefs,
-    /// The union of both sides of each pair (see [`edit_relations`]), lowest
-    /// number first.
-    pub blocked_by: Vec<IssueRef>,
-    pub blocks: Vec<IssueRef>,
-    /// Issues whose body mentions `#N` for this issue (see
-    /// `mentions::mentioned_in` for what is and isn't scanned).
-    pub mentioned_in: IssueRefs,
-}
-
-pub(super) fn issue_ref(issue: &IssueMeta, states: &[WorkflowState]) -> IssueRef {
-    IssueRef {
-        number: issue.number,
-        title: issue.title.clone(),
-        status: issue.status(states),
-    }
-}
-
-/// `None` if `number` doesn't exist. Reads every issue of the repo once
-/// (there is no index of parents or dependencies), the same scan the issue
-/// list makes; a number that no longer reads is left out.
-pub async fn relations(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Option<IssueRelations>> {
-    let all = issues::list_issues(&state.backend, &state.cipher, &target.uid).await?;
-    let states = super::workflow_states(state, target).await?;
-    let by_number: HashMap<u64, &IssueMeta> = all.iter().map(|issue| (issue.number, issue)).collect();
-    let Some(issue) = by_number.get(&number) else {
-        return Ok(None);
-    };
-    let to_ref = |issue: &IssueMeta| issue_ref(issue, &states);
-
-    let mut ancestors = Vec::new();
-    let mut visited = BTreeSet::from([number]);
-    let mut next = issue.parent;
-    while let Some(parent) = next
-        && ancestors.len() < MAX_PARENT_DEPTH
-        && visited.insert(parent)
-        && let Some(parent) = by_number.get(&parent)
-    {
-        ancestors.push(to_ref(parent));
-        next = parent.parent;
-    }
-    ancestors.reverse();
-
-    let mut children = all.iter().rev().filter(|other| other.parent == Some(number));
-    let shown = children.by_ref().take(MAX_CHILDREN).map(&to_ref).collect();
-    let children = IssueRefs {
-        issues: shown,
-        partial: children.next().is_some(),
-    };
-
-    let linked = |mirror: Mirror, ours: &[u64]| -> Vec<IssueRef> {
-        all.iter()
-            .filter(|other| mirror.list(other).contains(&number))
-            .map(|other| other.number)
-            .chain(ours.iter().copied())
-            .filter(|other| *other != number)
-            .collect::<BTreeSet<u64>>()
-            .iter()
-            .filter_map(|other| by_number.get(other))
-            .map(|other| to_ref(other))
-            .collect()
-    };
-    Ok(Some(IssueRelations {
-        ancestors,
-        children,
-        blocked_by: linked(Mirror::Blocks, &issue.blocked_by),
-        blocks: linked(Mirror::BlockedBy, &issue.blocks),
-        mentioned_in: super::mentions::mentioned_in(&all, number, &states),
-    }))
+    super::index::finish(state, target, marker, &changed).await;
+    written
 }

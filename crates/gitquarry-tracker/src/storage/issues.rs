@@ -73,8 +73,10 @@ pub struct IssueMeta {
     #[serde(default)]
     pub milestone: Option<u64>,
     /// The issue this one is part of, in the same repo; an "epic" is just an
-    /// issue other issues name here. Children are never stored: they are
-    /// found by scanning for this field (`domain::issue::relations`).
+    /// issue other issues name here. Children are never stored on the
+    /// parent: they are found through the derived issue index
+    /// (`storage::issue_index`), or by scanning for this field when it can't
+    /// answer (`domain::issue::relations`).
     /// Checked for cycles when written, but a read walking the chain still
     /// stops after a bounded depth, since two concurrent edits can each pass
     /// the check and close a loop between them.

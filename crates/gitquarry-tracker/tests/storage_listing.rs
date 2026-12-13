@@ -50,11 +50,11 @@ async fn list_issues_bounds_reads_in_flight_and_sorts_newest_first() {
         (1..=MANY).rev().collect::<Vec<_>>()
     );
     assert!(
-        counting.max_in_flight() <= READ_CONCURRENCY,
+        counting.counts().max_in_flight <= READ_CONCURRENCY,
         "{}",
-        counting.max_in_flight()
+        counting.counts().max_in_flight
     );
-    assert!(counting.max_in_flight() > 1, "reads ran one at a time");
+    assert!(counting.counts().max_in_flight > 1, "reads ran one at a time");
 }
 
 #[tokio::test]
@@ -80,9 +80,9 @@ async fn list_issue_comments_bounds_reads_in_flight_and_keeps_thread_order() {
         (0..MANY).map(|i| format!("comment {i}")).collect::<Vec<_>>()
     );
     assert!(
-        counting.max_in_flight() <= READ_CONCURRENCY,
+        counting.counts().max_in_flight <= READ_CONCURRENCY,
         "{}",
-        counting.max_in_flight()
+        counting.counts().max_in_flight
     );
 }
 
@@ -98,7 +98,7 @@ async fn get_issues_reads_only_the_numbers_asked_for_in_their_order() {
         };
         put_issue(backend.as_ref(), &cipher, &uid, &issue, None).await.unwrap();
     }
-    let before = counting.gets();
+    let before = counting.counts().gets;
 
     let issues = get_issues(backend.as_ref(), &cipher, &uid, &[7, 3, 999, 12])
         .await
@@ -108,5 +108,5 @@ async fn get_issues_reads_only_the_numbers_asked_for_in_their_order() {
         issues.iter().map(|issue| issue.number).collect::<Vec<_>>(),
         vec![7, 3, 12]
     );
-    assert_eq!(counting.gets() - before, 4);
+    assert_eq!(counting.counts().gets - before, 4);
 }

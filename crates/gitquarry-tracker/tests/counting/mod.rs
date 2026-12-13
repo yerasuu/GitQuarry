@@ -24,13 +24,19 @@ impl CountingBackend {
         })
     }
 
-    pub fn gets(&self) -> usize {
-        self.gets.load(Ordering::SeqCst)
+    pub fn counts(&self) -> Counts {
+        Counts {
+            gets: self.gets.load(Ordering::SeqCst),
+            max_in_flight: self.max_in_flight.load(Ordering::SeqCst),
+        }
     }
+}
 
-    pub fn max_in_flight(&self) -> usize {
-        self.max_in_flight.load(Ordering::SeqCst)
-    }
+pub struct Counts {
+    /// Reads since the backend was wrapped.
+    pub gets: usize,
+    /// The most reads that were ever in flight at once.
+    pub max_in_flight: usize,
 }
 
 #[async_trait::async_trait]
