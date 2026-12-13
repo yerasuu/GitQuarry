@@ -4,5 +4,8 @@ crates/*/target/
 *.tar.gz
 node_modules/
 .env
-# Holds the bucket passphrase and S3 credentials, so it must never land in an image layer.
+# These hold the bucket passphrase and S3 credentials, so they must never land in an image layer.
 gitquarry.toml
+gitquarry-tracker.toml
+gitquarry-artifacts.toml
+gitquarry-federation.toml
