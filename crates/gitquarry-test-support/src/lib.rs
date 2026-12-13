@@ -12,7 +12,9 @@ mod tracker;
 mod web;
 
 pub use git::{Work, git};
-pub use tracker::{CoreApiPort, TrackerFixture, serve_core_tracker_api, spawn_tracker, tracker_fixture};
+pub use tracker::{
+    CoreApiPort, TrackerFixture, serve_core_tracker_api, spawn_counted_tracker, spawn_tracker, tracker_fixture,
+};
 pub use web::{Page, Session, post_form, send};
 
 use gitquarry_core::app::AppContext;

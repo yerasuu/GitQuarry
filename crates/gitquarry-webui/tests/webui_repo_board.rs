@@ -7,6 +7,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
 use gitquarry_tracker::storage::board::CardRef;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 async fn board(f: &TrackerFixture) -> String {
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -57,6 +58,36 @@ async fn board_shows_columns_and_cards() {
     // Anonymous viewer can't manage the board, so cards aren't draggable
     // either — same gate the move-up/down/to-column forms already use.
     assert!(!html.contains("draggable="), "{html}");
+}
+
+/// Tracker requests one board render makes with `cards` issue cards on it.
+async fn tracker_calls_for_a_board_of(cards: usize) -> usize {
+    let f = tracker_fixture(&[]).await;
+    gitquarry_tracker::domain::board::add_column(&f.tracker, &f.target, "todo")
+        .await
+        .unwrap();
+    for i in 0..cards {
+        let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, &format!("task {i}"), "", "alice")
+            .await
+            .unwrap();
+        gitquarry_tracker::domain::board::add_card(&f.tracker, &f.target, 0, CardRef::Issue(issue.number), Locale::En)
+            .await
+            .unwrap();
+    }
+    let before = f.tracker_calls.load(Ordering::SeqCst);
+    let html = board(&f).await;
+    for i in 0..cards {
+        assert!(html.contains(&format!("task {i}")), "{html}");
+    }
+    f.tracker_calls.load(Ordering::SeqCst) - before
+}
+
+#[tokio::test]
+async fn board_reads_its_issue_cards_in_one_call_whatever_their_number() {
+    let one = tracker_calls_for_a_board_of(1).await;
+    let many = tracker_calls_for_a_board_of(40).await;
+    assert_eq!(one, many, "one card: {one} calls, forty cards: {many} calls");
+    assert!(many <= 3, "{many} tracker calls for one board render");
 }
 
 #[tokio::test]

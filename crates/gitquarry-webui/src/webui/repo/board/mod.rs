@@ -24,8 +24,9 @@ use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::board as t;
 use gitquarry_wire::MrStatus;
-use gitquarry_wire::tracker::{BoardCardDto, CardRefDto, IssueStatus, WorkflowState};
+use gitquarry_wire::tracker::{BoardCardDto, CardRefDto, IssueStatus, IssueSummary, WorkflowState};
 use maud::{Markup, PreEscaped, html};
+use std::collections::{BTreeSet, HashMap};
 
 fn tracker_unavailable(locale: Locale) -> AppError {
     AppError::service_unavailable(anyhow::anyhow!(
@@ -76,44 +77,36 @@ async fn render_card_body(
         repo_name,
         config,
         states,
+        issues,
         bound,
         locale,
         ..
     } = *render;
     match card {
-        CardRefDto::Issue(number) => {
-            let issue = match &ctx.tracker {
-                Some(tracker) => tracker_client::get_issue(tracker, &target.uid, *number)
-                    .await
-                    .ok()
-                    .flatten(),
-                None => None,
-            };
-            match issue {
-                Some(issue) => {
-                    // The board never rewrites itself to follow an issue moved
-                    // elsewhere (issue page, `closes #N`), so a card in a bound
-                    // column can disagree with its issue; say so rather than
-                    // pretend the column is the truth.
-                    let differs = bound.filter(|b| b.id != issue.state).map(|_| {
-                        states
-                            .iter()
-                            .find(|s| s.id == issue.state)
-                            .map_or_else(|| issue.state.clone(), |s| state_name(config, s, locale))
-                    });
-                    html! {
-                        a href=(repo_link(repo_name, "issue", "").number(*number).to_string()) { "#" (number) " " (issue.title) }
-                        @if issue.status == IssueStatus::Closed {
-                            " " span class="badge" { (t::closed_badge(locale)) }
-                        }
-                        @if let Some(state) = differs {
-                            " " span class="badge warn" { (t::state_differs_badge(locale, &state)) }
-                        }
+        CardRefDto::Issue(number) => match issues.get(number) {
+            Some(issue) => {
+                // The board never rewrites itself to follow an issue moved
+                // elsewhere (issue page, `closes #N`), so a card in a bound
+                // column can disagree with its issue; say so rather than
+                // pretend the column is the truth.
+                let differs = bound.filter(|b| b.id != issue.state).map(|_| {
+                    states
+                        .iter()
+                        .find(|s| s.id == issue.state)
+                        .map_or_else(|| issue.state.clone(), |s| state_name(config, s, locale))
+                });
+                html! {
+                    a href=(repo_link(repo_name, "issue", "").number(*number).to_string()) { "#" (number) " " (issue.title) }
+                    @if issue.status == IssueStatus::Closed {
+                        " " span class="badge" { (t::closed_badge(locale)) }
+                    }
+                    @if let Some(state) = differs {
+                        " " span class="badge warn" { (t::state_differs_badge(locale, &state)) }
                     }
                 }
-                None => html! { em { (t::broken_reference_hint(locale)) } },
             }
-        }
+            None => html! { em { (t::broken_reference_hint(locale)) } },
+        },
         CardRefDto::MergeRequest(number) => match domain::merge_request::get(ctx, target, *number).await {
             Ok(Some(mr)) => html! {
                 a href=(repo_link(repo_name, "merge", "").number(*number).to_string()) { "#" (number) " " (mr.title) }
@@ -137,6 +130,10 @@ struct CardRenderCtx<'a> {
     repo_name: &'a str,
     config: &'a RepoConfig,
     states: &'a [WorkflowState],
+    /// Every issue a card on the board points at, read in one call before
+    /// any card renders; a card whose issue is missing here is a broken
+    /// reference.
+    issues: &'a HashMap<u64, IssueSummary>,
     /// The column's bound state, `None` when unbound or bound to a state the
     /// workflow no longer has.
     bound: Option<&'a WorkflowState>,
@@ -221,6 +218,26 @@ pub async fn render_board(
     let can_manage = can_manage(ctx, headers, repo_name).await?;
     let csrf_html = csrf_field(headers);
     let column_count = board.columns.len();
+    let numbers: Vec<u64> = board
+        .columns
+        .iter()
+        .flat_map(|column| &column.cards)
+        .filter_map(|card| match card.card {
+            CardRefDto::Issue(number) => Some(number),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let issues: HashMap<u64, IssueSummary> = if numbers.is_empty() {
+        HashMap::new()
+    } else {
+        tracker_client::issues_by_number(tracker, &target.uid, &numbers)
+            .await?
+            .into_iter()
+            .map(|issue| (issue.number, issue))
+            .collect()
+    };
 
     let mut columns_markup = Vec::with_capacity(column_count);
     for (column_index, column) in board.columns.iter().enumerate() {
@@ -233,6 +250,7 @@ pub async fn render_board(
             repo_name,
             config: &config,
             states: &states,
+            issues: &issues,
             bound,
             column_count,
             column_index,

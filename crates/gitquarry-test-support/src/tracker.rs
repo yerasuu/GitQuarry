@@ -15,6 +15,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_tracker::core_client::CoreClient;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Where tracker expects core's `tracker_api`; nothing listens there until
 /// [`serve_core_tracker_api`] is called with the finished `AppContext`.
@@ -25,6 +26,13 @@ pub struct CoreApiPort(u16);
 /// at, both over `base`'s backend and cipher. Every issue read or write
 /// calls back into core, so it fails until the returned port is served.
 pub async fn spawn_tracker(base: &AppContext) -> (TrackerState, TrackerLink, CoreApiPort) {
+    let (state, link, port, _calls) = spawn_counted_tracker(base).await;
+    (state, link, port)
+}
+
+/// [`spawn_tracker`], plus a count of every request the tracker has
+/// answered, for tests that bound how many calls a page makes.
+pub async fn spawn_counted_tracker(base: &AppContext) -> (TrackerState, TrackerLink, CoreApiPort, Arc<AtomicUsize>) {
     // `tracker_api::run_server` only takes an address, so a free port is
     // found by binding and releasing it first.
     let core_port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -39,7 +47,14 @@ pub async fn spawn_tracker(base: &AppContext) -> (TrackerState, TrackerLink, Cor
     };
     // `router()` rather than `run_server`, which only adds the
     // internal-token check: webui's client sends the header either way.
-    let app = gitquarry_tracker::web::router(Arc::new(state.clone()));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let app = gitquarry_tracker::web::router(Arc::new(state.clone())).layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            next.run(req)
+        },
+    ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("binding the tracker listener");
@@ -52,7 +67,7 @@ pub async fn spawn_tracker(base: &AppContext) -> (TrackerState, TrackerLink, Cor
         internal_token: "unused".to_string(),
         http: reqwest::Client::new(),
     };
-    (state, link, CoreApiPort(core_port))
+    (state, link, CoreApiPort(core_port), calls)
 }
 
 /// Core's real `tracker_api` over `ctx`, on the port [`spawn_tracker`]
@@ -86,12 +101,14 @@ pub struct TrackerFixture {
     pub repo: ResolvedRepo,
     pub tracker: TrackerState,
     pub target: TrackerTarget,
+    /// Requests the tracker has answered so far, from webui or anyone else.
+    pub tracker_calls: Arc<AtomicUsize>,
 }
 
 pub async fn tracker_fixture(files: &[(&str, &str)]) -> TrackerFixture {
     let dir = tempfile::tempdir().expect("creating the fixture dir");
     let base = crate::ctx(dir.path());
-    let (tracker, link, core_port) = spawn_tracker(&base).await;
+    let (tracker, link, core_port, tracker_calls) = spawn_counted_tracker(&base).await;
     let ctx = Arc::new(AppContext {
         tracker: Some(link),
         ..base
@@ -112,5 +129,6 @@ pub async fn tracker_fixture(files: &[(&str, &str)]) -> TrackerFixture {
         repo,
         tracker,
         target,
+        tracker_calls,
     }
 }
