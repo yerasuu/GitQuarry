@@ -372,10 +372,21 @@ pub(crate) async fn handler_add_card_post(
         _ => CardRefDto::Note(form.value.clone()),
     };
 
-    let ok = tracker_client::add_board_card(tracker, &resolved.uid, form.column, card)
+    let added = tracker_client::add_board_card(tracker, &resolved.uid, form.column, card)
         .await
         .map_err(tracker_client::app_error)?;
-    check_ok(ok, locale)?;
+    if let Some(transitioned) = added.transitioned {
+        gitquarry_core::storage::audit::record(
+            ctx.backend().as_ref(),
+            &ctx.cipher,
+            &me.username,
+            "issue.transition",
+            &format!("{name}#{}", transitioned.number),
+            Some(transitioned.state),
+        )
+        .await;
+    }
+    check_ok(added.ok, locale)?;
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),

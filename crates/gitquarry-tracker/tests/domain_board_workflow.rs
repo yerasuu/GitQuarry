@@ -417,3 +417,62 @@ async fn moving_a_note_into_a_bound_column_reports_no_transition() {
     let moved = move_card_to_column(&state, &target, 1, 1, Locale::En).await.unwrap();
     assert_eq!(moved.transition, None);
 }
+
+#[tokio::test]
+async fn adding_an_issue_card_reports_the_transition_it_caused_and_only_that() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    bound_board(&state, &target).await;
+    let other = issue::create(&state, &target, "Other", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+    let unbound = issue::create(&state, &target, "Third", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+
+    let added = add_card(&state, &target, 1, CardRef::Issue(other), Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(
+        added.transition,
+        Some(IssueTransition {
+            number: other,
+            state: "doing".to_string()
+        })
+    );
+
+    let plain = add_card(&state, &target, 0, CardRef::Issue(unbound), Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(plain.transition, None);
+
+    let note = add_card(&state, &target, 1, CardRef::Note("ship it".to_string()), Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(note.transition, None);
+}
+
+#[tokio::test]
+async fn adding_an_issue_already_in_the_bound_state_reports_no_transition() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    bound_board(&state, &target).await;
+    let other = issue::create(&state, &target, "Other", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+    issue::transition(&state, &target, other, "doing", Locale::En)
+        .await
+        .unwrap();
+
+    let added = add_card(&state, &target, 1, CardRef::Issue(other), Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(added.transition, None);
+}

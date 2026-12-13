@@ -421,7 +421,7 @@ pub(crate) async fn add_board_card(
     uid: &Uid,
     column_index: usize,
     card: CardRefDto,
-) -> Result<bool> {
+) -> Result<MoveBoardCardResponse> {
     post(
         tracker,
         endpoint(tracker, uid, &["board", "columns", &column_index.to_string(), "cards"])?,

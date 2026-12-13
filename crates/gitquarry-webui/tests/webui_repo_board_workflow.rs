@@ -226,6 +226,61 @@ async fn adding_an_issue_card_to_a_bound_column_moves_its_issue() {
     assert_eq!(state_of(&f, other).await, "doing");
 }
 
+async fn add_issue_card(f: &TrackerFixture, column: &str, number: u64) -> Vec<(String, String, Option<String>)> {
+    let (app, dev) = session_as(f, "dev", Permission::Developer).await;
+    let value = number.to_string();
+    let resp = dev
+        .post(
+            &app,
+            "/_board/add_card",
+            &[
+                ("repo", "team/proj"),
+                ("column", column),
+                ("kind", "issue"),
+                ("value", &value),
+            ],
+        )
+        .await;
+    assert!(resp.status.is_redirection(), "{}: {}", resp.status, resp.body);
+    audited(f).await
+}
+
+#[tokio::test]
+async fn adding_a_card_to_a_bound_column_is_audited_as_an_issue_transition() {
+    let f = tracker_fixture(&[]).await;
+    board_with_an_issue(&f).await;
+    bind(&f, 1, "doing").await;
+    let other = issue::create(&f.tracker, &f.target, "Other", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+
+    let entries = add_issue_card(&f, "1", other).await;
+    assert!(entries.iter().any(|(a, ..)| a == "board.add_card"), "{entries:?}");
+    assert!(
+        entries.contains(&(
+            "issue.transition".to_string(),
+            format!("team/proj#{other}"),
+            Some("doing".to_string())
+        )),
+        "{entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn adding_a_card_to_an_unbound_column_is_not_audited_as_a_transition() {
+    let f = tracker_fixture(&[]).await;
+    board_with_an_issue(&f).await;
+    let other = issue::create(&f.tracker, &f.target, "Other", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+
+    let entries = add_issue_card(&f, "1", other).await;
+    assert!(entries.iter().any(|(a, ..)| a == "board.add_card"), "{entries:?}");
+    assert!(!entries.iter().any(|(a, ..)| a == "issue.transition"), "{entries:?}");
+}
+
 #[tokio::test]
 async fn a_reporter_can_neither_move_the_card_nor_its_issue() {
     let f = tracker_fixture(&[]).await;

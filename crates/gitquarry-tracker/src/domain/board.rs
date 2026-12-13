@@ -224,7 +224,7 @@ pub async fn add_card(
     column_index: usize,
     card: CardRef,
     locale: gitquarry_i18n::Locale,
-) -> Result<Cas> {
+) -> Result<CardMove> {
     match &card {
         CardRef::Issue(number) => {
             if issue::get(state, target, *number).await?.is_none() {
@@ -253,21 +253,22 @@ pub async fn add_card(
     let Some(column) = board.columns.get_mut(column_index) else {
         bail!(DomainError::NotFound(i18n::board_column_not_found(locale)));
     };
-    let (cas, _) = follow_bound_state(state, target, column, &card, locale).await?;
+    let (cas, transition) = follow_bound_state(state, target, column, &card, locale).await?;
     if cas != Cas::Ok {
-        return Ok(cas);
+        return Ok(CardMove { cas, transition });
     }
     let id = board.next_card_id;
     column.cards.push(BoardCard { id, card });
     board.next_card_id += 1;
-    board::put_board(
+    let cas = board::put_board(
         state.backend.as_ref(),
         &state.cipher,
         &target.uid,
         &board,
         etag.as_deref(),
     )
-    .await
+    .await?;
+    Ok(CardMove { cas, transition })
 }
 
 fn locate_card(board: &Board, card_id: u64) -> Option<(usize, usize)> {
@@ -286,7 +287,7 @@ pub struct IssueTransition {
     pub state: String,
 }
 
-/// Outcome of [`move_card_to_column`]. `transition` is set whenever the
+/// Outcome of [`move_card_to_column`] and [`add_card`]. `transition` is set whenever the
 /// issue changed state, even if `cas` says the board write then lost its
 /// race: the transition is already stored, so the caller still has to
 /// account for it.

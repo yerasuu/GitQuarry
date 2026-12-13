@@ -387,7 +387,7 @@ pub struct MoveBoardCardRequest {
     pub to_column_index: usize,
 }
 
-/// Answer to a card move. `transitioned` is the issue whose state the move
+/// Answer to a card move or add. `transitioned` is the issue whose state it
 /// changed (its card entered a bound column), so the caller can audit that
 /// change; it is set even when `ok` is false, because the transition is
 /// already stored when the board write loses its race.
