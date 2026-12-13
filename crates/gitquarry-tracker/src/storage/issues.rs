@@ -8,9 +8,10 @@
 //! boundary in this version — no `gitquarry-wire` detour, the types just
 //! live here.
 
-use crate::storage::REPOS_PREFIX;
 use crate::storage::thread::{append_to_thread, list_thread};
+use crate::storage::{READ_CONCURRENCY, REPOS_PREFIX};
 use anyhow::{Result, bail};
+use futures::stream::{self, StreamExt};
 use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID, WorkflowState};
 use s3db::Collection;
@@ -240,26 +241,15 @@ pub async fn put_issue(
 /// `gitquarry_core::storage::merge_requests::list_merge_requests`.
 pub async fn list_issues(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: &Uid) -> Result<Vec<IssueMeta>> {
     let collection = issues_collection(uid);
-    let names: Vec<String> = collection
-        .list_names(backend.as_ref())
-        .await?
-        .into_iter()
-        .filter(|name| name != COUNTER_KEY && !name.contains('/'))
-        .collect();
-
-    let mut set = tokio::task::JoinSet::new();
-    for name in names {
-        let collection = collection.clone();
-        let backend = Arc::clone(backend);
-        let cipher = Arc::clone(cipher);
-        set.spawn(async move { collection.get::<IssueMeta>(backend.as_ref(), &cipher, &name).await });
-    }
-    let mut issues = Vec::new();
-    while let Some(result) = set.join_next().await {
-        if let Ok(Ok((Some(issue), _etag))) = result {
-            issues.push(issue);
-        }
-    }
+    let mut names = collection.list_names(backend.as_ref()).await?;
+    names.retain(|name| name != COUNTER_KEY && !name.contains('/'));
+    let collection = &collection;
+    let mut issues: Vec<IssueMeta> = stream::iter(names)
+        .map(|name| async move { collection.get::<IssueMeta>(backend.as_ref(), cipher, &name).await })
+        .buffer_unordered(READ_CONCURRENCY)
+        .filter_map(|result| async move { result.ok().and_then(|(issue, _etag)| issue) })
+        .collect()
+        .await;
     issues.sort_unstable_by_key(|issue| std::cmp::Reverse(issue.number));
     Ok(issues)
 }

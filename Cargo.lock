@@ -1955,7 +1955,9 @@ name = "gitquarry-tracker"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
+ "futures",
  "gitquarry-config",
  "gitquarry-i18n",
  "gitquarry-test-support",

@@ -14,6 +14,7 @@ gitquarry-i18n = { workspace = true }
 s3db = { workspace = true, features = ["streaming"] }
 s3db-crypto = { workspace = true }
 
+futures = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "fs"] }
 axum = { workspace = true }
 # Outbound calls to gitquarry-core's own loopback `/_internal/*` API.
@@ -27,6 +28,7 @@ tracing = { workspace = true }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
+async-trait = { workspace = true }
 gitquarry-test-support = { workspace = true }
 tempfile = { workspace = true }
 tower = { version = "0.5", features = ["util"] }

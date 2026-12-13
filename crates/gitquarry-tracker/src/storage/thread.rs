@@ -5,7 +5,9 @@
 //! `s3db::Backend`/`s3db_crypto::Cipher`/`s3db::Collection`, no
 //! `gitquarry-core`-specific logic at all.
 
+use super::READ_CONCURRENCY;
 use anyhow::{Result, bail};
+use futures::stream::{self, StreamExt};
 use s3db::{Backend, Cas, Collection};
 use s3db_crypto::Cipher;
 use serde::Serialize;
@@ -40,32 +42,29 @@ pub async fn append_to_thread<T: Serialize + Sync>(
     }
 }
 
-/// Every object in an append-only thread collection, oldest first, fetched
-/// concurrently but re-sorted by the original (already-chronological)
-/// listing order rather than by completion order.
-pub async fn list_thread<T: serde::de::DeserializeOwned + Default + Send + 'static>(
+/// Every object in an append-only thread collection, oldest first: fetched
+/// concurrently, at most [`READ_CONCURRENCY`] at a time, and yielded in the
+/// original (already-chronological) listing order rather than by completion
+/// order. An object that fails to read is left out.
+pub async fn list_thread<T: serde::de::DeserializeOwned + Default>(
     collection: Collection,
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
 ) -> Result<Vec<(String, T)>> {
     let names = collection.list_names(backend.as_ref()).await?;
-
-    let mut set = tokio::task::JoinSet::new();
-    for (index, name) in names.into_iter().enumerate() {
-        let collection = collection.clone();
-        let backend = Arc::clone(backend);
-        let cipher = Arc::clone(cipher);
-        set.spawn(async move {
-            let result = collection.get::<T>(backend.as_ref(), &cipher, &name).await;
-            (index, name, result)
-        });
-    }
-    let mut found = Vec::new();
-    while let Some(result) = set.join_next().await {
-        if let Ok((index, key, Ok((Some(value), _etag)))) = result {
-            found.push((index, key, value));
-        }
-    }
-    found.sort_unstable_by_key(|(index, _, _)| *index);
-    Ok(found.into_iter().map(|(_, key, value)| (key, value)).collect())
+    let collection = &collection;
+    Ok(stream::iter(names)
+        .map(|name| async move {
+            let result = collection.get::<T>(backend.as_ref(), cipher, &name).await;
+            (name, result)
+        })
+        .buffered(READ_CONCURRENCY)
+        .filter_map(|(name, result)| async move {
+            match result {
+                Ok((Some(value), _etag)) => Some((name, value)),
+                _ => None,
+            }
+        })
+        .collect()
+        .await)
 }

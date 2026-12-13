@@ -13,6 +13,11 @@ pub mod thread;
 /// (`docs/tracker-binary-split-concept.md`'s own reasoning).
 pub const REPOS_PREFIX: &str = "repos";
 
+/// Gets in flight at once when a listing reads one object per name. A repo
+/// with thousands of issues would otherwise open thousands of requests to
+/// the bucket from a single page view.
+const READ_CONCURRENCY: usize = 32;
+
 /// Duplicated from `gitquarry_core::storage::cas_retry_backoff` — same
 /// "cheap to duplicate a few lines" reasoning as [`thread`].
 pub async fn cas_retry_backoff(attempt: u32) {
