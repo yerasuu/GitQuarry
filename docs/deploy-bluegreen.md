@@ -205,6 +205,38 @@ Not implemented here, only called:
   that isn't the ssh client. The ssh client reads the exit status and the
   `result=` line.
 
+## Modules
+
+`deploy/docker-compose.bluegreen.yml` runs core only: the tracker and the
+artifacts registry are not covered, so an instance that uses them cannot be
+deployed with this script yet. Why, and what is open:
+
+- The module services of `deploy/docker-compose.yml` (profile `modules`)
+  share core's network namespace because everything between them is
+  loopback. Per colour that means two more services each (`network_mode:
+  service:gitquarry-COLOUR`) and `config check`, `/_readyz` and `smoke.sh`
+  would have to wait for them: `/_readyz` fails while a configured module is
+  down, so a colour whose `gitquarry.toml` has `[tracker]` or `[artifacts]`
+  never passes the gate without them.
+- The runtime adapter starts and stops only `gitquarry-COLOUR`
+  (`up -d --no-deps`, `stop`); it would need the module services in
+  `start`, `stop` and `run`, and a module must run the same release as its
+  colour (artifacts-concept.md), so each colour needs its own module
+  containers on its own image tag.
+- During the overlap the old and the new colour would each run a module
+  against the same bucket. Whether two tracker or artifacts processes may
+  write one bucket at once, and across two releases, is not established
+  (the tracker's index and relation writes are read-modify-write), so
+  nothing here assumes it. A safe plan needs that settled first, probably
+  with a stop-the-world step for the modules.
+
+Until then, an instance with modules runs `deploy/docker-compose.yml
+--profile modules` (a restart-style deploy), or the operator stops the
+modules and removes their sections before a blue/green deploy. For the
+plain compose file, each module needs `gitquarry-tracker.toml` or
+`gitquarry-artifacts.toml` next to `gitquarry.toml`, and `gitquarry.toml`
+needs the matching section with the same `internal_token` (README, Docker).
+
 ## What the tests prove, and what they don't
 
 `deploy_bluegreen.rs` runs the real script, `verify-release.sh`, `smoke.sh`

@@ -123,6 +123,27 @@ The image `HEALTHCHECK` runs `gitquarry healthcheck`, which GETs `/_readyz`
 on port 8080 (see [Health endpoints](#health-endpoints)). The container reads
 unhealthy while the setup wizard runs and from the first SIGTERM on.
 
+To run the tracker and the package registry, create `gitquarry-tracker.toml`
+and `gitquarry-artifacts.toml` next to `gitquarry.toml` (the artifacts one from
+`gitquarry-artifacts.toml.example`; the tracker's takes the same storage keys,
+`passphrase`, `listen`, `core_internal_url` and `internal_token`), add
+`[tracker]` and/or `[artifacts]` to `gitquarry.toml` with the same
+`internal_token` as each module file, and start the `modules` profile:
+
+```bash
+docker compose -f deploy/docker-compose.yml --profile modules up -d
+```
+
+Each module is a sibling container in core's network namespace, because
+module and core talk over loopback only: the module's `listen` and
+`core_internal_url` must match core's `tracker_url`/`artifacts_url` and
+`internal_bind`. Without `--profile modules` the compose file runs core
+alone. After recreating `gitquarry`, recreate the modules too
+(`up -d --force-recreate`): they stay attached to the old namespace.
+Core's `/_readyz` is 503 while a configured module is down. The module config
+files are in `.dockerignore`, so they never enter an image layer; federation
+is not part of the compose file.
+
 For blue/green, use `deploy/docker-compose.bluegreen.yml` instead (profiles
 `blue` and `green`). Both colours share the spool volume: each process spools
 to its own locked file, and a survivor replays what the other left queued
@@ -133,6 +154,8 @@ second server pointed at either refuses to start. The lock is `flock`, so it
 holds across containers on one host but not on NFS or across hosts. Only HTTP goes through Traefik: ssh is published on a host port per
 colour (2222 blue, 2223 green) until the ssh relay (#314) exists. The flip
 between colours is the deploy script's job (#309), not the compose file's.
+The blue/green file runs core only, no modules (see
+[docs/deploy-bluegreen.md](docs/deploy-bluegreen.md#modules)).
 
 ### From source
 
