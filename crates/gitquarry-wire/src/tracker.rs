@@ -305,6 +305,21 @@ pub struct EditIssueRequest {
     pub kind: Option<String>,
 }
 
+/// One field of an issue changed on its own
+/// (`POST /_internal/issues/{number}/change`): what a bulk action on the
+/// issue list applies to each selected issue. Tracker reads and writes the
+/// issue under one CAS, leaving every other field as stored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", content = "value", rename_all = "snake_case")]
+pub enum IssueChangeRequest {
+    AddLabel(String),
+    RemoveLabel(String),
+    /// `None` leaves the issue unassigned.
+    SetAssignee(Option<String>),
+    /// `None` takes the issue off its milestone.
+    SetMilestone(Option<u64>),
+}
+
 /// Replaces an issue's parent, dependencies and estimate whole: an empty
 /// list or `None` clears that field.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

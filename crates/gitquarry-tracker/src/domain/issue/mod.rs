@@ -17,10 +17,12 @@ use gitquarry_wire::tracker::{IssueFieldIdsInUse, WorkflowState};
 use s3db::Cas;
 use std::collections::BTreeSet;
 
+mod change;
 mod index;
 mod mentions;
 mod relations;
 
+pub use change::{IssueChange, change};
 pub use mentions::merge_request_mentions;
 pub use relations::{IssueRef, IssueRefs, IssueRelations, RelationsEdit, edit_relations, relations};
 
@@ -437,15 +439,27 @@ pub async fn edit(
     if cas == Cas::Ok
         && let Some(was_open) = was_open
     {
-        let (open_delta, closed_delta) = if was_open { (-1, 0) } else { (0, -1) };
-        if let Some(old) = old_milestone {
-            crate::domain::milestone::bump_counts(state, target, old, open_delta, closed_delta).await;
-        }
-        if let Some(new) = edit.milestone {
-            crate::domain::milestone::bump_counts(state, target, new, -open_delta, -closed_delta).await;
-        }
+        move_milestone_counts(state, target, was_open, old_milestone, edit.milestone).await;
     }
     Ok(cas)
+}
+
+/// Moves one issue's weight in the milestone counters from `old` to `new`,
+/// after a write that reassigned it has landed.
+async fn move_milestone_counts(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    was_open: bool,
+    old: Option<u64>,
+    new: Option<u64>,
+) {
+    let (open_delta, closed_delta) = if was_open { (-1, 0) } else { (0, -1) };
+    if let Some(old) = old {
+        crate::domain::milestone::bump_counts(state, target, old, open_delta, closed_delta).await;
+    }
+    if let Some(new) = new {
+        crate::domain::milestone::bump_counts(state, target, new, -open_delta, -closed_delta).await;
+    }
 }
 
 /// Moves `number` to `to_state`, any state to any other (no transition

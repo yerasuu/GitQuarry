@@ -327,6 +327,28 @@ async fn handler_issue_edit(
     }
 }
 
+async fn handler_issue_change(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<IssueChangeRequest>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let change = match &req {
+        IssueChangeRequest::AddLabel(name) => issue::IssueChange::AddLabel(name),
+        IssueChangeRequest::RemoveLabel(name) => issue::IssueChange::RemoveLabel(name),
+        IssueChangeRequest::SetAssignee(username) => issue::IssueChange::SetAssignee(username.as_deref()),
+        IssueChangeRequest::SetMilestone(number) => issue::IssueChange::SetMilestone(*number),
+    };
+    match issue::change(&state, &target, number, change, API_LOCALE).await {
+        Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
 async fn handler_issue_relations(
     State(state): State<Arc<TrackerState>>,
     Path(number): Path<u64>,
@@ -837,6 +859,7 @@ pub fn router(state: Arc<TrackerState>) -> Router {
         .route("/_internal/issues/field-ids", get(handler_issue_field_ids))
         .route("/_internal/issues/{number}", get(handler_issue_get))
         .route("/_internal/issues/{number}/edit", post(handler_issue_edit))
+        .route("/_internal/issues/{number}/change", post(handler_issue_change))
         .route(
             "/_internal/issues/{number}/relations",
             get(handler_issue_relations).post(handler_issue_edit_relations),

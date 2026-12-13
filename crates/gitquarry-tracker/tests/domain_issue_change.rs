@@ -1,0 +1,158 @@
+//! `domain::issue::change`: one field of an issue changed on its own, as a
+//! bulk action applies it.
+
+mod common;
+
+use common::{test_state, test_target};
+use gitquarry_i18n::Locale;
+use gitquarry_tracker::domain::DomainError;
+use gitquarry_tracker::domain::{issue, milestone};
+use issue::IssueChange;
+use s3db::Cas;
+
+fn refusal(e: &anyhow::Error) -> &DomainError {
+    e.downcast_ref::<DomainError>().expect("a domain refusal")
+}
+
+#[tokio::test]
+async fn labels_are_added_once_and_removed_leaving_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    fake.labels
+        .lock()
+        .unwrap()
+        .extend(["bug".to_string(), "docs".to_string()]);
+    let target = test_target();
+    let created = issue::create(&state, &target, "title", "the body", "alice")
+        .await
+        .unwrap();
+    let number = created.number;
+
+    for _ in 0..2 {
+        let cas = issue::change(&state, &target, number, IssueChange::AddLabel("bug"), Locale::En).await;
+        assert_eq!(cas.unwrap(), Cas::Ok);
+    }
+    issue::change(&state, &target, number, IssueChange::AddLabel("docs"), Locale::En)
+        .await
+        .unwrap();
+    issue::change(&state, &target, number, IssueChange::RemoveLabel("bug"), Locale::En)
+        .await
+        .unwrap();
+    issue::change(&state, &target, number, IssueChange::RemoveLabel("gone"), Locale::En)
+        .await
+        .unwrap();
+
+    let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+    assert_eq!(stored.labels, ["docs"]);
+    assert_eq!((stored.title.as_str(), stored.body.as_str()), ("title", "the body"));
+
+    let e = issue::change(&state, &target, number, IssueChange::AddLabel("nope"), Locale::En)
+        .await
+        .unwrap_err();
+    assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
+}
+
+#[tokio::test]
+async fn the_assignee_is_replaced_or_cleared_and_must_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    fake.users
+        .lock()
+        .unwrap()
+        .extend(["bob".to_string(), "carol".to_string()]);
+    let target = test_target();
+    let number = issue::create(&state, &target, "title", "", "alice")
+        .await
+        .unwrap()
+        .number;
+
+    for (assignee, expected) in [
+        (Some("bob"), vec!["bob"]),
+        (Some("carol"), vec!["carol"]),
+        (None, vec![]),
+    ] {
+        issue::change(&state, &target, number, IssueChange::SetAssignee(assignee), Locale::En)
+            .await
+            .unwrap();
+        let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+        assert_eq!(stored.assignees, expected);
+    }
+    let e = issue::change(
+        &state,
+        &target,
+        number,
+        IssueChange::SetAssignee(Some("mallory")),
+        Locale::En,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
+}
+
+#[tokio::test]
+async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let number = issue::create(&state, &target, "title", "", "alice")
+        .await
+        .unwrap()
+        .number;
+    let first = milestone::create(&state, &target, "v1", "", "").await.unwrap().number;
+    let second = milestone::create(&state, &target, "v2", "", "").await.unwrap().number;
+
+    issue::change(
+        &state,
+        &target,
+        number,
+        IssueChange::SetMilestone(Some(first)),
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    issue::change(
+        &state,
+        &target,
+        number,
+        IssueChange::SetMilestone(Some(second)),
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    let open_issues = |m: Option<gitquarry_tracker::storage::milestones::MilestoneMeta>| m.unwrap().open_issues;
+    assert_eq!(open_issues(milestone::get(&state, &target, first).await.unwrap()), 0);
+    assert_eq!(open_issues(milestone::get(&state, &target, second).await.unwrap()), 1);
+
+    milestone::close(&state, &target, first, Locale::En).await.unwrap();
+    let e = issue::change(
+        &state,
+        &target,
+        number,
+        IssueChange::SetMilestone(Some(first)),
+        Locale::En,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
+    let e = issue::change(&state, &target, number, IssueChange::SetMilestone(Some(99)), Locale::En)
+        .await
+        .unwrap_err();
+    assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
+
+    issue::change(&state, &target, number, IssueChange::SetMilestone(None), Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(open_issues(milestone::get(&state, &target, second).await.unwrap()), 0);
+    let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+    assert_eq!(stored.milestone, None);
+}
+
+#[tokio::test]
+async fn a_missing_issue_is_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let e = issue::change(&state, &test_target(), 7, IssueChange::SetAssignee(None), Locale::En)
+        .await
+        .unwrap_err();
+    assert!(matches!(refusal(&e), DomainError::NotFound(_)), "{e:#}");
+}
