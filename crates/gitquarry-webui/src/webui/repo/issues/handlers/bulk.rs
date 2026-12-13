@@ -1,14 +1,20 @@
 //! `/_issues/bulk`: one action applied to every issue selected on the list.
 
 use super::{resolve_target, tracker_unavailable};
+use crate::validate;
 use crate::webui::repo::bulk::BulkForm;
 use crate::webui::{AppError, State_, effective_locale, require_csrf, require_login, tracker_client, url_encode};
 use axum::extract::State;
 use axum::http::HeaderMap;
-use axum::response::{IntoResponse, Redirect, Response};
-use gitquarry_core::app::AppContext;
+use axum::response::Response;
+use futures::stream::{self, StreamExt};
+use gitquarry_core::app::{AppContext, TrackerLink};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::repo::issues as t;
+use gitquarry_wire::Uid;
+use gitquarry_wire::tracker::IssueChangeRequest;
+use std::collections::BTreeSet;
 
 /// `Err` if `me` isn't `Developer`+ on `repo_name` — unlike
 /// [`require_manage_permission`], no per-issue author exemption: a bulk
@@ -33,12 +39,125 @@ async fn require_developer_permission(
     Ok(())
 }
 
-/// Best-effort per issue: one bad number (already in the requested state,
-/// deleted mid-flight, whatever) doesn't abort the rest of the batch — the
-/// whole point of a bulk action is that most of a large selection
-/// succeeding is more useful than an all-or-nothing transaction over
-/// several unrelated issues. The redirect target's flash message has no
-/// per-item detail either way, so a partial failure is silent by design.
+/// Issues one bulk post changes at a time; the rest of the selection (at
+/// most `MAX_BULK_ITEMS`) waits its turn rather than all hitting tracker at
+/// once.
+const BULK_CONCURRENCY: usize = 8;
+
+/// What a bulk post asks for, checked before any issue is touched.
+enum BulkAction {
+    Close,
+    Reopen,
+    Change(IssueChangeRequest),
+}
+
+impl BulkAction {
+    /// Reads the action's own fields (`label`, `assignee`, `milestone`)
+    /// from the raw body, which [`BulkForm`] leaves alone since only this
+    /// list has them.
+    fn parse(action: &str, body: &[u8], locale: Locale) -> Result<Self, AppError> {
+        let field = |key: &str| {
+            form_urlencoded::parse(body)
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.trim().to_string())
+                .unwrap_or_default()
+        };
+        let bad = |e: anyhow::Error| AppError::bad_request(e);
+        let label = || -> Result<String, AppError> {
+            let name = field("label");
+            if name.is_empty() {
+                return Err(bad(anyhow::anyhow!("{}", t::bulk_label_required(locale))));
+            }
+            validate::validate_label_name(&name).map_err(bad)?;
+            Ok(name)
+        };
+        Ok(match action {
+            "close" => Self::Close,
+            "reopen" => Self::Reopen,
+            "add_label" => Self::Change(IssueChangeRequest::AddLabel(label()?)),
+            "remove_label" => Self::Change(IssueChangeRequest::RemoveLabel(label()?)),
+            "set_assignee" => {
+                let username = Some(field("assignee")).filter(|name| !name.is_empty());
+                if let Some(name) = &username {
+                    gitquarry_core::auth::access::validate_username(name).map_err(bad)?;
+                }
+                Self::Change(IssueChangeRequest::SetAssignee(username))
+            }
+            "set_milestone" => {
+                let raw = field("milestone");
+                let milestone = if raw.is_empty() {
+                    None
+                } else {
+                    Some(
+                        raw.parse()
+                            .map_err(|_| bad(anyhow::anyhow!("invalid milestone number {raw:?}")))?,
+                    )
+                };
+                Self::Change(IssueChangeRequest::SetMilestone(milestone))
+            }
+            other => {
+                return Err(bad(anyhow::anyhow!(
+                    "{}",
+                    gitquarry_i18n::shared::unknown_action(locale, other)
+                )));
+            }
+        })
+    }
+
+    /// What the audit entry records besides the counts.
+    fn detail(&self) -> String {
+        match self {
+            Self::Close | Self::Reopen => String::new(),
+            Self::Change(IssueChangeRequest::AddLabel(name) | IssueChangeRequest::RemoveLabel(name)) => {
+                format!(", label {name}")
+            }
+            Self::Change(IssueChangeRequest::SetAssignee(name)) => {
+                format!(", assignee {}", name.as_deref().unwrap_or("none"))
+            }
+            Self::Change(IssueChangeRequest::SetMilestone(number)) => {
+                format!(
+                    ", milestone {}",
+                    number.map_or_else(|| "none".to_string(), |n| n.to_string())
+                )
+            }
+        }
+    }
+}
+
+/// `Err` holds the reason shown for this issue: tracker's own refusal, a
+/// lost race, or a generic sentence for a failure whose text stays in the
+/// log.
+async fn apply(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    number: u64,
+    action: &BulkAction,
+    locale: Locale,
+) -> Result<(), String> {
+    let result = match action {
+        BulkAction::Close => tracker_client::close_issue(tracker, uid, number).await,
+        BulkAction::Reopen => tracker_client::reopen_issue(tracker, uid, number).await,
+        BulkAction::Change(change) => tracker_client::change_issue(tracker, uid, number, change).await,
+    };
+    match result {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(gitquarry_i18n::shared::cas_conflict(locale)),
+        Err(e) => match e.downcast_ref::<tracker_client::Rejected>() {
+            Some(rejected) => Err(rejected.to_string()),
+            None => {
+                tracing::warn!(target: "gitquarry_webui::repo::issues", issue = number, error = %format!("{e:#}"), "bulk action on an issue failed");
+                Err(gitquarry_i18n::shared::internal_error(locale))
+            }
+        },
+    }
+}
+
+/// Best-effort per issue: one refused or failed issue doesn't stop the rest,
+/// since most of a large selection succeeding is more useful than an
+/// all-or-nothing pass over unrelated issues. The list it redirects back to
+/// says how many changed and, for each one that didn't, its number and why.
+/// Every issue goes through tracker's own checks (a closed milestone, an
+/// unknown label or user), so a refusal there fails only that issue.
 pub(crate) async fn handler_bulk_post(
     State(ctx): State_,
     headers: HeaderMap,
@@ -57,24 +176,25 @@ pub(crate) async fn handler_bulk_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let action = BulkAction::parse(&form.action, &body, locale)?;
 
-    if !matches!(form.action.as_str(), "close" | "reopen") {
-        return Err(AppError::bad_request(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::unknown_action(locale, &form.action)
-        )));
-    }
-    let mut applied = 0usize;
-    for number in &form.numbers {
-        let result = if form.action == "close" {
-            tracker_client::close_issue(tracker, &resolved.uid, *number).await
-        } else {
-            tracker_client::reopen_issue(tracker, &resolved.uid, *number).await
-        };
-        if result.is_ok_and(|ok| ok) {
-            applied += 1;
-        }
-    }
+    let numbers: BTreeSet<u64> = form.numbers.iter().copied().collect();
+    let mut outcomes: Vec<(u64, Result<(), String>)> = stream::iter(numbers)
+        .map(|number| {
+            let action = &action;
+            let uid = &resolved.uid;
+            async move { (number, apply(tracker, uid, number, action, locale).await) }
+        })
+        .buffer_unordered(BULK_CONCURRENCY)
+        .collect()
+        .await;
+    outcomes.sort_unstable_by_key(|(number, _)| *number);
+    let total = outcomes.len();
+    let failures: Vec<String> = outcomes
+        .iter()
+        .filter_map(|(number, outcome)| outcome.as_ref().err().map(|reason| format!("#{number} ({reason})")))
+        .collect();
+    let changed = total - failures.len();
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
@@ -82,8 +202,14 @@ pub(crate) async fn handler_bulk_post(
         &me.username,
         &format!("issue.bulk_{}", form.action),
         &name,
-        Some(format!("{applied}/{} issue(s)", form.numbers.len())),
+        Some(format!("{changed}/{total} issue(s){}", action.detail())),
     )
     .await;
-    Ok(Redirect::to(&format!("/{}?view=issues", url_encode(&name))).into_response())
+    let back = format!("/{}?view=issues", url_encode(&name));
+    Ok(if failures.is_empty() {
+        crate::webui::flash::redirect(&headers, &back, true, &t::bulk_applied(locale, changed, total))
+    } else {
+        let message = t::bulk_partly_applied(locale, changed, total, &failures.join(", "));
+        crate::webui::flash::redirect(&headers, &back, false, &message)
+    })
 }

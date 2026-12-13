@@ -22,16 +22,17 @@ pub(crate) fn validate_comment_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Longer than any label a repo would define; the value is only compared
-/// against the labels issues carry, never stored or sent anywhere.
+/// Longer than any label a repo would define. A filter only compares it with
+/// the labels issues carry; a bulk action sends it to tracker, which checks
+/// it against the repo's labels.
 #[cfg(feature = "tracker")]
 const MAX_LABEL_FILTER_LEN: usize = 128;
 
-/// The issue list's `label=` filter.
+/// A label name from the issue list's filter or its bulk form.
 #[cfg(feature = "tracker")]
-pub(crate) fn validate_label_filter(name: &str) -> Result<()> {
+pub(crate) fn validate_label_name(name: &str) -> Result<()> {
     if name.len() > MAX_LABEL_FILTER_LEN || name.contains(|c: char| c.is_control()) {
-        bail!("invalid label filter (at most {MAX_LABEL_FILTER_LEN} bytes, no control characters)");
+        bail!("invalid label name (at most {MAX_LABEL_FILTER_LEN} bytes, no control characters)");
     }
     Ok(())
 }

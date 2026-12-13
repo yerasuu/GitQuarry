@@ -73,6 +73,15 @@ pub(crate) fn error_cookie(headers: &axum::http::HeaderMap, message: &str) -> St
     cookie
 }
 
+/// A redirect to `to` that shows `message` there once, as an ok or an error
+/// flash: for a mutation whose outcome is worth reporting even when it
+/// didn't fail outright, such as a bulk action that worked on some items.
+pub(crate) fn redirect(headers: &axum::http::HeaderMap, to: &str, ok: bool, message: &str) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let cookie = super::cookies::set_cookie(headers, FLASH_COOKIE, &encode(ok, message), 30);
+    ([cookie], axum::response::Redirect::to(to)).into_response()
+}
+
 /// `o`/`e` tag plus the percent-encoded message — cookie values can't hold
 /// `;`, `,` or whitespace raw.
 fn encode(ok: bool, message: &str) -> String {
@@ -81,9 +90,8 @@ fn encode(ok: bool, message: &str) -> String {
     format!("{}{encoded}", if ok { "o" } else { "e" })
 }
 
-/// Decodes what [`error_cookie`] set, `true` in the tuple meaning "ok"
-/// (nothing sets an ok flash across a redirect yet; the tag is there so
-/// one can without a cookie-format change).
+/// Decodes what [`error_cookie`] or [`redirect`] set, `true` in the tuple
+/// meaning "ok".
 pub(crate) fn from_cookie(headers: &axum::http::HeaderMap) -> Option<(bool, String)> {
     let raw = super::cookies::get_cookie(headers, FLASH_COOKIE)?;
     let (tag, encoded) = raw.split_at_checked(1)?;

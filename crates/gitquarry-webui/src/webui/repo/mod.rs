@@ -1010,7 +1010,7 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
             let param = |key: &str| a.params.get(key).map(|v| v.trim()).filter(|v| !v.is_empty());
             let label = param("label");
             if let Some(name) = label {
-                crate::validate::validate_label_filter(name).map_err(AppError::bad_request)?;
+                crate::validate::validate_label_name(name).map_err(AppError::bad_request)?;
             }
             let assignee = param("assignee");
             if let Some(name) = assignee.filter(|name| *name != "none") {

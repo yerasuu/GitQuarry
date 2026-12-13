@@ -13,6 +13,26 @@ msg!(search_button() { Locale::Es => "buscar", Locale::En => "search" });
 msg!(bulk_close_option() { Locale::Es => "cerrar", Locale::En => "close" });
 msg!(bulk_reopen_option() { Locale::Es => "reabrir", Locale::En => "reopen" });
 msg!(bulk_apply_button() { Locale::Es => "aplicar a los seleccionados", Locale::En => "apply to selected" });
+msg!(bulk_add_label_option() { Locale::Es => "poner la etiqueta", Locale::En => "add label" });
+msg!(bulk_remove_label_option() { Locale::Es => "quitar la etiqueta", Locale::En => "remove label" });
+msg!(bulk_set_assignee_option() { Locale::Es => "asignar a", Locale::En => "set assignee" });
+msg!(bulk_set_milestone_option() { Locale::Es => "mover al milestone", Locale::En => "set milestone" });
+msg!(bulk_assignee_placeholder() {
+    Locale::Es => "usuario (vacio desasigna)",
+    Locale::En => "user (empty unassigns)",
+});
+msg!(bulk_applied(changed: usize, total: usize) {
+    Locale::Es => "aplicado a {changed} de {total} issues",
+    Locale::En => "applied to {changed} of {total} issues",
+});
+msg!(bulk_partly_applied(changed: usize, total: usize, failures: &str) {
+    Locale::Es => "aplicado a {changed} de {total} issues; sin aplicar: {failures}",
+    Locale::En => "applied to {changed} of {total} issues; not applied: {failures}",
+});
+msg!(bulk_label_required() {
+    Locale::Es => "elige la etiqueta que poner o quitar",
+    Locale::En => "pick the label to add or remove",
+});
 
 msg!(open_status() { Locale::Es => "abierto", Locale::En => "open" });
 msg!(closed_status() { Locale::Es => "cerrado", Locale::En => "closed" });

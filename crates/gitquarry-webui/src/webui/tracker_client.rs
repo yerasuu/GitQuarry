@@ -205,6 +205,21 @@ pub(crate) async fn edit_issue(tracker: &TrackerLink, uid: &Uid, number: u64, re
     .await
 }
 
+/// `Ok(false)` if the issue changed under the write and nothing was written.
+pub(crate) async fn change_issue(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    number: u64,
+    change: &IssueChangeRequest,
+) -> Result<bool> {
+    post(
+        tracker,
+        endpoint(tracker, uid, &["issues", &number.to_string(), "change"])?,
+        change,
+    )
+    .await
+}
+
 pub(crate) async fn edit_issue_relations(
     tracker: &TrackerLink,
     uid: &Uid,

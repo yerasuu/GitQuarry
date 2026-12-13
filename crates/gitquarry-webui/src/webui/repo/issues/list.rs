@@ -8,7 +8,7 @@ use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::{IssueStatus, IssueSummary};
+use gitquarry_wire::tracker::{IssueStatus, IssueSummary, MilestoneStatus};
 use maud::{Markup, PreEscaped, html};
 
 /// Issues on one page of the list.
@@ -311,11 +311,34 @@ pub async fn render_issues_list(
                 }
                 }
                 @if !shown.is_empty() {
-                    p {
+                    // One action per submit; the fields beside it are read
+                    // only by the action that needs them.
+                    p id="issue-bulk-actions" {
                         select name="action" {
                             option value="close" { (t::bulk_close_option(locale)) }
                             option value="reopen" { (t::bulk_reopen_option(locale)) }
+                            option value="add_label" { (t::bulk_add_label_option(locale)) }
+                            option value="remove_label" { (t::bulk_remove_label_option(locale)) }
+                            option value="set_assignee" { (t::bulk_set_assignee_option(locale)) }
+                            option value="set_milestone" { (t::bulk_set_milestone_option(locale)) }
                         }
+                        " "
+                        select name="label" aria-label=(t::label_filter_label(locale)) {
+                            option value="" { "-" }
+                            @for name in &label_names {
+                                option value=(name) { (name) }
+                            }
+                        }
+                        " "
+                        input name="assignee" size="12" placeholder=(t::bulk_assignee_placeholder(locale));
+                        " "
+                        select name="milestone" aria-label=(t::milestone_filter_label(locale)) {
+                            option value="" { (t::no_choice_option(locale)) }
+                            @for milestone in milestones.iter().filter(|m| m.status == MilestoneStatus::Open) {
+                                option value=(milestone.number) { (milestone.title) }
+                            }
+                        }
+                        " "
                         button type="submit" { (t::bulk_apply_button(locale)) }
                     }
                 }
