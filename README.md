@@ -497,7 +497,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | Command | What it does |
 | --- | --- |
 | `gitquarry fsck [--apply]` | Report (or remove) objects gitquarry never wrote inside a repo prefix |
-| `gitquarry fsck --archived-credentials [--apply]` | Count, per collection, the sealed copies the storage archived of deleted users, personal and federation access tokens, peer credentials and external or publish mirrors (counts only, never contents). `--apply` forgets them and counts again; exit 0 none left, 1 a copy is left or the bucket failed. Without `--apply` nothing changes |
+| `gitquarry fsck --archived-credentials [--apply]` | Count, per collection, the sealed copies the storage archived of deleted users, personal and federation access tokens, peer credentials, external or publish mirrors and webhooks (counts only, never contents). `--apply` forgets them and counts again; exit 0 none left, 1 a copy is left or the bucket failed. Without `--apply` nothing changes |
 | `gitquarry repack <repo> [--max-pack-size BYTES] [--apply]` | Consolidate a repo's accumulated packs into as few as fit under the cap (1 GiB by default); keeps the objects of refs an external mirror deleted that can still be restored |
 | `gitquarry mirror deletions --repo OWNER/NAME [--mirror ID]` | List each external mirror's queued deletions and the records of those it applied (`restorable`, `restored`, `expired`) |
 | `gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side local\|remote [--apply]` | Recreate a branch or tag a mirror deleted, at its recorded sha, on the side it was deleted from; never over a ref that exists again. Without `--apply` it only says what it would do |
@@ -623,6 +623,35 @@ next time it writes the mirror, which every sync does, so after a downgrade
 every mirror syncs all tags with deletions, tag moves and automatic conflict
 resolution off, and keeps deletion records for 30 days. Set them again after
 upgrading back.
+
+## Webhook settings
+
+A repo's webhooks are set up in its settings, webhooks tab, and stored in the
+bucket under the repo (`repos/<uid>/webhooks`), sealed like everything else.
+The repo's owners and maintainers (and instance admins) can open the tab and
+manage them; anyone else is refused, and a private repo answers as if it
+didn't exist to those who can't see it. A repo has at most 20 webhooks.
+
+Each webhook stores a destination URL, checked against `[webhooks]` when it is
+saved (see Configuration), the events it is for (`push`, `issue`,
+`merge_request`, at least one), whether it is active, who created it and
+when, and a secret. Leave the secret field empty and the server generates one
+(32 random bytes, 64 hex digits) and shows it once, on the page that answers
+the create, sent `Cache-Control: no-store`: copy it then, it is never shown
+again. A secret of your own is 16 to 128 printable ASCII characters without
+spaces and is never shown back. After that the tab only says the secret is
+configured; "rotate secret" replaces it with a new generated one, shown once
+the same way. The list shows each destination without its query, the events,
+the state and the count of failed deliveries in a row.
+
+Creating, editing, rotating and deleting are audited as `webhook.create`,
+`webhook.update`, `webhook.rotate_secret` and `webhook.delete`, naming the
+repo, the webhook id and the destination's host only, never its path, query
+or secret. Rotating and deleting keep no copy of the old secret: the sealed
+copy the storage keeps of a deleted entry is purged, and `gitquarry fsck
+--archived-credentials` sweeps any left in `repos/*/webhooks`. A fork or a
+repo created from a template starts without the source's webhooks; purging a
+deleted repo removes them.
 
 ## Object format (SHA-1 and SHA-256)
 
