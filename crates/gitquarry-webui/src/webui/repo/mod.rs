@@ -839,6 +839,18 @@ pub(crate) async fn handler_repo(
         let forced_records = repo_settings::fetch_forced_records(&ctx, &resolved.uid, &mirrors_list).await?;
         let publish_mirrors_list = repo_settings::list_publish_mirrors(&ctx, &resolved.uid).await?;
         let webhooks_list = gitquarry_core::domain::webhook::list(&ctx, &resolved.uid).await?;
+        let delivery_log = match params.get("deliveries").filter(|_| view == "settings_webhooks") {
+            Some(raw) => match repo_settings::fetch_delivery_log(&ctx, &resolved.uid, raw).await? {
+                Some(log) => Some(log),
+                None => {
+                    return Err(AppError::not_found(anyhow::anyhow!(
+                        "{}",
+                        gitquarry_i18n::web::webhooks::unknown_webhook(locale)
+                    )));
+                }
+            },
+            None => None,
+        };
         let body = repo_settings::render_settings_section(
             view,
             &name,
@@ -857,6 +869,7 @@ pub(crate) async fn handler_repo(
                 forced_records: &forced_records,
                 publish_mirrors: &publish_mirrors_list,
                 webhooks: &webhooks_list,
+                webhook_deliveries: delivery_log.as_ref(),
             },
             repo_settings::PageChrome {
                 csrf: &crate::webui::csrf_field(&headers),

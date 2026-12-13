@@ -1,5 +1,6 @@
 //! A repo's "webhooks" settings section: the list, the create and edit
-//! forms, the secret shown once, and why a webhook is refused.
+//! forms, the secret shown once, why a webhook is refused, and each
+//! webhook's deliveries page with its redelivery.
 
 use super::super::{Locale, msg};
 
@@ -50,6 +51,8 @@ msg!(status_active() { Locale::Es => "activo", Locale::En => "active" });
 msg!(status_inactive() { Locale::Es => "inactivo", Locale::En => "inactive" });
 msg!(status_disabled(reason: &str) { Locale::Es => "desactivado: {reason}", Locale::En => "disabled: {reason}" });
 msg!(secret_configured() { Locale::Es => "configurado", Locale::En => "configured" });
+msg!(reason_too_many_failures() { Locale::Es => "demasiadas entregas fallidas", Locale::En => "too many failed deliveries" });
+msg!(deliveries_link() { Locale::Es => "entregas", Locale::En => "deliveries" });
 
 msg!(unknown_webhook() { Locale::Es => "ese webhook no existe", Locale::En => "no such webhook" });
 msg!(no_events() { Locale::Es => "un webhook necesita al menos un evento", Locale::En => "a webhook needs at least one event" });
@@ -96,4 +99,66 @@ msg!(url_no_addresses() { Locale::Es => "el host no resuelve a ninguna direcció
 msg!(url_forbidden(address: &str, class: &str) {
     Locale::Es => "el host resuelve a {address}, una dirección {class} a la que este servidor no entrega",
     Locale::En => "the host resolves to {address}, a {class} address this server doesn't deliver to",
+});
+
+msg!(deliveries_heading(host: &str) {
+    Locale::Es => "entregas del webhook de {host}",
+    Locale::En => "deliveries of the webhook for {host}",
+});
+msg!(deliveries_prose(max: usize) {
+    Locale::Es => "Las últimas {max} entregas, de la más reciente a la más antigua; las anteriores se borran. Nunca se muestran el cuerpo enviado, la firma, el secreto ni la respuesta del receptor. Una entrega fallida se reintenta a los 10 s, 1 min, 10 min, 1 h y 6 h (6 intentos en total); tras 20 entregas fallidas seguidas el webhook se desactiva. Reenviar pone en cola otra vez una entrega terminada, con el mismo id y el mismo cuerpo, firmada con el secreto actual.",
+    Locale::En => "The latest {max} deliveries, newest first; older ones are deleted. The body sent, its signature, the secret and the receiver's answer are never shown. A failed delivery is retried after 10 s, 1 min, 10 min, 1 h and 6 h (6 attempts in all); after 20 failed deliveries in a row the webhook is disabled. Redeliver queues a finished delivery again, with the same id and body, signed with the current secret.",
+});
+msg!(back_to_webhooks() { Locale::Es => "volver a los webhooks", Locale::En => "back to webhooks" });
+msg!(deliveries_none() { Locale::Es => "(sin entregas)", Locale::En => "(no deliveries yet)" });
+msg!(column_time() { Locale::Es => "fecha", Locale::En => "time" });
+msg!(column_event() { Locale::Es => "evento", Locale::En => "event" });
+msg!(column_attempts() { Locale::Es => "intentos", Locale::En => "attempts" });
+msg!(column_http_status() { Locale::Es => "código HTTP", Locale::En => "HTTP status" });
+msg!(column_duration() { Locale::Es => "duración", Locale::En => "duration" });
+msg!(column_error() { Locale::Es => "último error", Locale::En => "last error" });
+msg!(column_next_attempt() { Locale::Es => "próximo intento", Locale::En => "next attempt" });
+msg!(column_delivery_id() { Locale::Es => "id", Locale::En => "id" });
+msg!(duration_ms(ms: u64) { Locale::Es => "{ms} ms", Locale::En => "{ms} ms" });
+msg!(delivery_pending() { Locale::Es => "pendiente", Locale::En => "pending" });
+msg!(delivery_succeeded() { Locale::Es => "entregada", Locale::En => "succeeded" });
+msg!(delivery_failed() { Locale::Es => "fallida", Locale::En => "failed" });
+msg!(redelivery_marker() { Locale::Es => "reenvío", Locale::En => "redelivery" });
+msg!(failure_destination_refused() {
+    Locale::Es => "destino rechazado por la política de webhooks del servidor",
+    Locale::En => "destination refused by the server's webhook policy",
+});
+msg!(failure_dns() { Locale::Es => "el host no resolvió", Locale::En => "the host didn't resolve" });
+msg!(failure_connect() { Locale::Es => "no se pudo conectar", Locale::En => "couldn't connect" });
+msg!(failure_timeout() { Locale::Es => "se agotó el tiempo de espera", Locale::En => "timed out" });
+msg!(failure_redirect() {
+    Locale::Es => "respondió con una redirección, que nunca se sigue",
+    Locale::En => "answered with a redirect, which is never followed",
+});
+msg!(failure_http_status() {
+    Locale::Es => "respondió con un código fuera de 2xx",
+    Locale::En => "answered with a status outside 2xx",
+});
+msg!(failure_request() {
+    Locale::Es => "la petición falló (TLS o una respuesta rota)",
+    Locale::En => "the request failed (TLS or a broken response)",
+});
+msg!(failure_webhook_inactive() {
+    Locale::Es => "el webhook estaba desactivado",
+    Locale::En => "the webhook was disabled",
+});
+msg!(redeliver_button() { Locale::Es => "reenviar", Locale::En => "redeliver" });
+msg!(redelivery_queued() { Locale::Es => "entrega en cola de nuevo.", Locale::En => "delivery queued again." });
+msg!(redelivery_rate_limited(secs: u64) {
+    Locale::Es => "este webhook se reenvió hace un momento; vuelve a intentarlo en {secs} s",
+    Locale::En => "this webhook was redelivered moments ago; try again in {secs} s",
+});
+msg!(redelivery_pending() {
+    Locale::Es => "esa entrega aún está pendiente: no hay nada que reenviar",
+    Locale::En => "that delivery is still pending: there is nothing to redeliver",
+});
+msg!(unknown_delivery() { Locale::Es => "esa entrega no existe", Locale::En => "no such delivery" });
+msg!(redelivery_failed() {
+    Locale::Es => "no se pudo poner la entrega en cola; inténtalo de nuevo",
+    Locale::En => "couldn't queue the delivery again; try again",
 });

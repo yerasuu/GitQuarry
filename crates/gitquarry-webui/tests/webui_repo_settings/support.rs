@@ -4,6 +4,7 @@
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::webhooks::DestinationPolicy;
 use gitquarry_i18n::Locale;
 pub use gitquarry_test_support::{Page, Session};
 use std::sync::Arc;
@@ -21,8 +22,16 @@ impl Instance {
     /// who is a global admin, `alice` who owns `alice/proj` through its
     /// namespace, and the repo itself.
     pub async fn new() -> Self {
+        Self::with_webhooks(DestinationPolicy::default()).await
+    }
+
+    /// [`Self::new`] with `policy` as its `[webhooks]` section.
+    pub async fn with_webhooks(policy: DestinationPolicy) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+        let ctx = Arc::new(AppContext {
+            webhooks: policy,
+            ..gitquarry_test_support::ctx(dir.path())
+        });
         let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
         let instance = Self { _dir: dir, ctx, app };
         instance.user("root", true).await;

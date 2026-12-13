@@ -1,13 +1,20 @@
 //! Webhooks (#366): one row per webhook with its edit, rotate and delete
-//! forms, and the create form. A generated secret is rendered only in the
+//! forms, a link to its deliveries ([`deliveries`], #368), and the create
+//! form. A generated secret is rendered only in the
 //! response of the create or rotation that generated it ([`ShownSecret`]),
 //! which goes out `no-store`; every other render says it is configured and
 //! nothing more. Audit entries name the webhook by id and host only: the
 //! path or query of a destination may itself be a credential.
 
+mod deliveries;
+
+pub(super) use deliveries::redeliver;
+pub(crate) use deliveries::{DeliveryLog, fetch_delivery_log};
+
 use super::{FlashOutcome, RepoConfForm};
 use crate::webui::{AppError, copy_button, repo_link, settings_section};
 use gitquarry_core::domain::webhook::{self, Issued, NewWebhook, SecretChoice, WebhookChanges, WebhookError};
+use gitquarry_core::webhooks::delivery::DISABLED_REASON;
 use gitquarry_core::webhooks::{
     DestinationError, MAX_SECRET_LEN, MAX_URL_LEN, MAX_WEBHOOKS_PER_REPO, MIN_SECRET_LEN, SecretError, SystemResolver,
     Webhook, WebhookEvent, WebhookId, WebhookSecret,
@@ -191,14 +198,42 @@ fn host(url: &str) -> &str {
     }
 }
 
+/// `disabled_reason` as stored: the one reason delivery itself sets is
+/// translated, anything else is shown as written.
+fn disabled_reason(reason: &str, locale: Locale) -> String {
+    if reason == DISABLED_REASON {
+        t::reason_too_many_failures(locale)
+    } else {
+        reason.to_owned()
+    }
+}
+
+fn status_cell(hook: &Webhook, locale: Locale) -> Markup {
+    html! {
+        @if let Some(reason) = &hook.disabled_reason {
+            span class="badge" { (t::status_disabled(locale, &disabled_reason(reason, locale))) }
+        } @else if hook.active {
+            (t::status_active(locale))
+        } @else {
+            (t::status_inactive(locale))
+        }
+    }
+}
+
+/// With `log`, the deliveries page of that webhook instead of the list; a
+/// log whose webhook is no longer in `hooks` falls back to the list.
 pub(super) fn render_webhooks_section(
     repo_name: &str,
     hooks: &[Webhook],
+    log: Option<&DeliveryLog>,
     shown_secret: Option<&ShownSecret>,
     retry: Option<&RepoConfForm>,
     csrf: &str,
     locale: Locale,
 ) -> Markup {
+    if let Some((log, hook)) = log.and_then(|log| Some((log, hooks.iter().find(|h| h.id == log.webhook_id)?))) {
+        return deliveries::render(repo_name, hook, log, csrf, locale);
+    }
     let action = repo_link(repo_name, "settings", "").to_string();
     let retry_add = retry.filter(|f| f.action == "add_webhook");
     html! {
@@ -223,18 +258,12 @@ pub(super) fn render_webhooks_section(
                     tr {
                         td { code { (target(&hook.url)) } }
                         td { (hook.events.iter().map(|e| event_label(*e, locale)).collect::<Vec<_>>().join(", ")) }
-                        td {
-                            @if let Some(reason) = &hook.disabled_reason {
-                                (t::status_disabled(locale, reason))
-                            } @else if hook.active {
-                                (t::status_active(locale))
-                            } @else {
-                                (t::status_inactive(locale))
-                            }
-                        }
+                        td { (status_cell(hook, locale)) }
                         td { (t::secret_configured(locale)) }
                         td { (hook.consecutive_failures) }
                         td {
+                            a href=(deliveries::url(repo_name, &hook.id)) { (t::deliveries_link(locale)) }
+                            " "
                             form method="post" action=(&action) class="inline-form" data-async data-async-target="#repo-settings-body" data-confirm=(t::rotate_confirm(locale, host(&hook.url))) {
                                 (PreEscaped(csrf))
                                 input type="hidden" name="conf_action" value="rotate_webhook_secret";

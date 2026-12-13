@@ -22,5 +22,6 @@ mod required_reviewers;
 mod sections;
 mod support;
 mod topics;
+mod webhook_deliveries;
 mod webhooks;
 mod workflow;

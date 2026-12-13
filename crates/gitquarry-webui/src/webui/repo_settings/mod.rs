@@ -352,6 +352,7 @@ pub(crate) async fn handler_repo_conf_post(
             shown_secret = secret;
             outcome
         }
+        "redeliver_webhook" => webhooks::redeliver(&ctx, &resolved, &name, &form, &actor, locale).await,
         _ => general::save_conf(&ctx, &resolved, &name, &form, &actor).await?,
     };
     let is_async = headers.contains_key(super::ASYNC_HEADER);
@@ -402,6 +403,11 @@ pub(crate) async fn handler_repo_conf_post(
     let forced_records = mirror_force::fetch_forced_records(&ctx, &resolved.uid, &mirrors_list).await?;
     let publish_mirrors_list = publish_mirrors::list_publish_mirrors(&ctx, &resolved.uid).await?;
     let webhooks_list = gitquarry_core::domain::webhook::list(&ctx, &resolved.uid).await?;
+    let delivery_log = if form.action == "redeliver_webhook" {
+        webhooks::fetch_delivery_log(&ctx, &resolved.uid, &form.webhook_id).await?
+    } else {
+        None
+    };
     // Async (`data-async-target="#mirrors-section"`, see `super::ASYNC_HEADER`'s
     // own doc comment): `sync_mirror_now`/`delete_mirror` only ever change
     // this one section, and everything `render_mirrors_section` needs is
@@ -464,6 +470,7 @@ pub(crate) async fn handler_repo_conf_post(
                         forced_records: &forced_records,
                         publish_mirrors: &publish_mirrors_list,
                         webhooks: &webhooks_list,
+                        webhook_deliveries: delivery_log.as_ref(),
                     },
                     PageChrome {
                         csrf: &csrf_field(&headers),
@@ -518,6 +525,7 @@ pub(crate) async fn handler_repo_conf_post(
             forced_records: &forced_records,
             publish_mirrors: &publish_mirrors_list,
             webhooks: &webhooks_list,
+            webhook_deliveries: delivery_log.as_ref(),
         },
         PageChrome {
             csrf: &csrf_field(&headers),
@@ -816,9 +824,13 @@ pub(crate) struct RepoConfForm {
     /// history mirror's output needs.
     #[serde(default)]
     publish_confirm_epoch_bump: String,
-    /// Only read by `edit_webhook`/`rotate_webhook_secret`/`delete_webhook`.
+    /// Only read by `edit_webhook`/`rotate_webhook_secret`/`delete_webhook`/
+    /// `redeliver_webhook`.
     #[serde(default)]
     webhook_id: String,
+    /// Only read by `redeliver_webhook`.
+    #[serde(default)]
+    delivery_id: String,
     /// The fields below are only read by `add_webhook`/`edit_webhook`. One
     /// checkbox per event, present ("1") only if checked: a urlencoded form
     /// can't carry a list into one field here.
@@ -857,6 +869,7 @@ pub(crate) use mirror_deletions::fetch_deletion_records;
 pub(crate) use mirror_force::fetch_forced_records;
 pub(crate) use mirrors::fetch_mr_links_by_mirror;
 pub(crate) use publish_mirrors::list_publish_mirrors;
+pub(crate) use webhooks::{DeliveryLog, fetch_delivery_log};
 
 /// `manifest`/`granted` always travel together into [`render_settings_section`]
 /// too — this repo's own live branch list and its own permission grants —
@@ -881,6 +894,9 @@ pub(crate) struct RepoState<'a> {
     /// Each publish mirror with its etag, the edit form's CAS guard.
     pub publish_mirrors: &'a [publish_mirrors::ListedPublishMirror],
     pub webhooks: &'a [gitquarry_core::webhooks::Webhook],
+    /// Set on a webhook's deliveries page, which the webhooks section then
+    /// shows instead of its list.
+    pub webhook_deliveries: Option<&'a DeliveryLog>,
 }
 
 /// `csrf`/`message`/`locale` bundled so [`render_settings_section`] doesn't
@@ -951,7 +967,9 @@ fn section_for_action(action: &str) -> &'static str {
         | "delete_publish_mirror"
         | "preview_publish_mirror"
         | "publish_mirror_now" => "settings_publish",
-        "add_webhook" | "edit_webhook" | "rotate_webhook_secret" | "delete_webhook" => "settings_webhooks",
+        "add_webhook" | "edit_webhook" | "rotate_webhook_secret" | "delete_webhook" | "redeliver_webhook" => {
+            "settings_webhooks"
+        }
         "move_repo" => "settings_move",
         "delete_repo" | "purge_repo" => "settings_danger_zone",
         _ => "settings",
@@ -1074,6 +1092,7 @@ pub(crate) fn render_settings_section(
         forced_records,
         publish_mirrors,
         webhooks: webhooks_list,
+        webhook_deliveries,
     } = state;
     let PageChrome {
         csrf,
@@ -1187,9 +1206,15 @@ pub(crate) fn render_settings_section(
             csrf,
             locale,
         ),
-        "settings_webhooks" => {
-            webhooks::render_webhooks_section(repo_name, webhooks_list, webhook_secret, retry, csrf, locale)
-        }
+        "settings_webhooks" => webhooks::render_webhooks_section(
+            repo_name,
+            webhooks_list,
+            webhook_deliveries,
+            webhook_secret,
+            retry,
+            csrf,
+            locale,
+        ),
         "settings_move" => {
             move_repo::render_move_repo_form(repo_name, users, group_names, csrf, retry_for("move_repo"), locale)
         }
