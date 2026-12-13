@@ -47,7 +47,10 @@ use board::render_board;
 use commit::render_commit;
 use compare::render_compare;
 #[cfg(feature = "tracker")]
-use issues::{IssueListQuery, NewIssueDraft, render_issue_detail, render_issues_list, render_new_issue_form};
+use issues::{
+    IssueListQuery, IssueSort, MilestoneFilter, NewIssueDraft, render_issue_detail, render_issues_list,
+    render_new_issue_form,
+};
 use log::render_log;
 use merges::{NewMergeFormValues, render_merge_detail, render_merges_list, render_new_merge_form};
 #[cfg(feature = "tracker")]
@@ -1004,12 +1007,48 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
                 }
                 Ok(value)
             };
+            let param = |key: &str| a.params.get(key).map(|v| v.trim()).filter(|v| !v.is_empty());
+            let label = param("label");
+            if let Some(name) = label {
+                crate::validate::validate_label_filter(name).map_err(AppError::bad_request)?;
+            }
+            let assignee = param("assignee");
+            if let Some(name) = assignee.filter(|name| *name != "none") {
+                gitquarry_core::auth::access::validate_username(name).map_err(AppError::bad_request)?;
+            }
+            let author = param("author");
+            if let Some(name) = author {
+                gitquarry_core::auth::access::validate_username(name).map_err(AppError::bad_request)?;
+            }
+            let milestone = match param("milestone") {
+                None => None,
+                Some("none") => Some(MilestoneFilter::None),
+                Some(raw) => Some(MilestoneFilter::Number(raw.parse().map_err(|_| {
+                    AppError::bad_request(anyhow::anyhow!("invalid milestone filter {raw:?}"))
+                })?)),
+            };
+            let sort = param("sort").unwrap_or("");
+            let sort = IssueSort::parse(sort)
+                .ok_or_else(|| AppError::bad_request(anyhow::anyhow!("unknown issue sort {sort:?}")))?;
+            let page = match param("page") {
+                None => 1,
+                Some(raw) => raw
+                    .parse()
+                    .ok()
+                    .filter(|page| *page >= 1)
+                    .ok_or_else(|| AppError::bad_request(anyhow::anyhow!("invalid page {raw:?}")))?,
+            };
             let query = IssueListQuery {
                 status,
                 q,
                 priority: choice("priority")?,
                 kind: choice("kind")?,
-                sort_by_priority: a.params.get("sort").is_some_and(|s| s == "priority"),
+                label,
+                assignee,
+                milestone,
+                author,
+                sort,
+                page,
             };
             render_issues_list(a.ctx, a.resolved, a.name, &query, a.headers, a.locale).await
         }

@@ -1,7 +1,7 @@
 //! An issue's priority and kind as the issue views show, pick and filter
 //! them, against the repo's effective lists.
 
-use super::IssueListQuery;
+use super::{IssueListQuery, IssueSort};
 use gitquarry_core::storage::entities::{IssueChoice, RepoConfig};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
@@ -156,12 +156,12 @@ fn matches(value: Option<&String>, filter: Option<&str>) -> bool {
 }
 
 /// Keeps the issues `query`'s priority and kind filters match and, with
-/// `sort_by_priority`, orders them by the repo's priority list (first is
+/// [`IssueSort::Priority`], orders them by the repo's priority list (first is
 /// highest). Unset priorities and ids no longer in the list sort last; the
 /// sort is stable, so ties keep the listing's newest-first order.
 pub(super) fn narrow_and_sort(issues: &mut Vec<IssueSummary>, query: &IssueListQuery<'_>, choices: &FieldChoices<'_>) {
     issues.retain(|issue| matches(issue.priority.as_ref(), query.priority) && matches(issue.kind.as_ref(), query.kind));
-    if query.sort_by_priority {
+    if query.sort == IssueSort::Priority {
         let priorities = choices.list(IssueField::Priority);
         issues.sort_by_key(|issue| {
             issue

@@ -22,6 +22,20 @@ pub(crate) fn validate_comment_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Longer than any label a repo would define; the value is only compared
+/// against the labels issues carry, never stored or sent anywhere.
+#[cfg(feature = "tracker")]
+const MAX_LABEL_FILTER_LEN: usize = 128;
+
+/// The issue list's `label=` filter.
+#[cfg(feature = "tracker")]
+pub(crate) fn validate_label_filter(name: &str) -> Result<()> {
+    if name.len() > MAX_LABEL_FILTER_LEN || name.contains(|c: char| c.is_control()) {
+        bail!("invalid label filter (at most {MAX_LABEL_FILTER_LEN} bytes, no control characters)");
+    }
+    Ok(())
+}
+
 const MAX_NAMESPACE_LEN: usize = 255;
 
 /// The decoded `<namespace>` segment of a `/_packages/<namespace>/...` URL:

@@ -45,6 +45,27 @@ msg!(any_kind_option() { Locale::Es => "cualquier tipo", Locale::En => "any kind
 msg!(sort_label() { Locale::Es => "ordenar", Locale::En => "sort" });
 msg!(sort_newest_option() { Locale::Es => "mas recientes", Locale::En => "newest" });
 msg!(sort_priority_option() { Locale::Es => "por prioridad", Locale::En => "by priority" });
+msg!(sort_oldest_option() { Locale::Es => "mas antiguos", Locale::En => "oldest" });
+msg!(sort_updated_option() { Locale::Es => "actualizados recientemente", Locale::En => "recently updated" });
+msg!(any_label_option() { Locale::Es => "cualquier etiqueta", Locale::En => "any label" });
+msg!(any_milestone_option() { Locale::Es => "cualquier milestone", Locale::En => "any milestone" });
+msg!(label_filter_label() { Locale::Es => "etiqueta", Locale::En => "label" });
+msg!(milestone_filter_label() { Locale::Es => "milestone", Locale::En => "milestone" });
+msg!(assignee_filter_placeholder() {
+    Locale::Es => "asignado (o none)",
+    Locale::En => "assignee (or none)",
+});
+msg!(author_filter_placeholder() { Locale::Es => "autor", Locale::En => "author" });
+msg!(issue_count(count: usize) {
+    Locale::Es => "{count} issues",
+    Locale::En => "{count} issues",
+});
+msg!(page_of(page: usize, last: usize) {
+    Locale::Es => "pagina {page} de {last}",
+    Locale::En => "page {page} of {last}",
+});
+msg!(previous_page_link() { Locale::Es => "« anterior", Locale::En => "« previous" });
+msg!(next_page_link() { Locale::Es => "siguiente »", Locale::En => "next »" });
 msg!(priority_urgent() { Locale::Es => "Urgente", Locale::En => "Urgent" });
 msg!(priority_high() { Locale::Es => "Alta", Locale::En => "High" });
 msg!(priority_medium() { Locale::Es => "Media", Locale::En => "Medium" });

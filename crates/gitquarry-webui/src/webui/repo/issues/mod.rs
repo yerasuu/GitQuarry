@@ -27,7 +27,7 @@ use maud::{Markup, PreEscaped, html};
 mod fields;
 mod list;
 
-pub use list::{IssueListQuery, render_issues_list};
+pub use list::{IssueListQuery, IssueSort, MilestoneFilter, render_issues_list};
 
 fn tracker_unavailable(locale: Locale) -> AppError {
     AppError::service_unavailable(anyhow::anyhow!(
