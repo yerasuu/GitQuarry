@@ -52,8 +52,8 @@ pub enum Class {
     /// gets its own retention instead of the replica's never-prune rule.
     Audit,
     /// Caches and indexes that can be regenerated from the classes above:
-    /// per-repo search indexes, the commit-signature cache, and the four
-    /// indexes `gitquarry backfill-repo-index` repopulates. Skippable by
+    /// per-repo search and issue indexes, the commit-signature cache, and
+    /// the four indexes `gitquarry backfill-repo-index` repopulates. Skippable by
     /// configuration — the two that actually cost anything at scale are
     /// `search-index/` (per repo, grows with the tree) and `commit-sig/`
     /// (one object per commit ever verified).
@@ -214,7 +214,9 @@ fn classify_repo(rest: &str) -> Class {
     {
         return Class::Entities;
     }
-    if tail.starts_with("search-index/") {
+    // `gitquarry-tracker`'s issue index (`storage::issue_index`): rebuilt
+    // from the issues by the first view that finds it missing or unbuilt.
+    if tail.starts_with("search-index/") || tail.starts_with("issue-index/") {
         return Class::Derived;
     }
     Class::Unknown
