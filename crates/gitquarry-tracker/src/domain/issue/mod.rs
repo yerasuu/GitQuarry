@@ -211,6 +211,12 @@ pub async fn get(state: &TrackerState, target: &TrackerTarget, number: u64) -> R
     Ok(issue)
 }
 
+/// The issues among `numbers` that exist, in the order asked for, each read
+/// on its own rather than by scanning the repo.
+pub async fn get_many(state: &TrackerState, target: &TrackerTarget, numbers: &[u64]) -> Result<Vec<IssueMeta>> {
+    issues::get_issues(state.backend.as_ref(), &state.cipher, &target.uid, numbers).await
+}
+
 /// The repo's workflow as core holds it, in display order, never empty.
 /// Open/closed is derived from it on every read, so anything that reports a
 /// status needs this alongside the issues.

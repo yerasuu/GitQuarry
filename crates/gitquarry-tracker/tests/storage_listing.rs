@@ -5,7 +5,7 @@ mod counting;
 
 use counting::CountingBackend;
 use gitquarry_tracker::storage::issues::{
-    IssueComment, IssueMeta, add_issue_comment, list_issue_comments, list_issues, put_issue,
+    IssueComment, IssueMeta, add_issue_comment, get_issues, list_issue_comments, list_issues, put_issue,
 };
 use gitquarry_wire::Uid;
 use s3db::Backend;
@@ -84,4 +84,29 @@ async fn list_issue_comments_bounds_reads_in_flight_and_keeps_thread_order() {
         "{}",
         counting.max_in_flight()
     );
+}
+
+#[tokio::test]
+async fn get_issues_reads_only_the_numbers_asked_for_in_their_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (counting, backend, cipher) = counted(dir.path());
+    let uid = Uid::new();
+    for number in 1..=MANY {
+        let issue = IssueMeta {
+            number,
+            ..IssueMeta::default()
+        };
+        put_issue(backend.as_ref(), &cipher, &uid, &issue, None).await.unwrap();
+    }
+    let before = counting.gets();
+
+    let issues = get_issues(backend.as_ref(), &cipher, &uid, &[7, 3, 999, 12])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        issues.iter().map(|issue| issue.number).collect::<Vec<_>>(),
+        vec![7, 3, 12]
+    );
+    assert_eq!(counting.gets() - before, 4);
 }

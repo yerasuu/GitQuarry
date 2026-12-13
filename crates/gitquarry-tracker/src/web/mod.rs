@@ -184,6 +184,8 @@ fn board_dto(board: Board) -> BoardStateDto {
 
 // ---- issues ----
 
+/// `?numbers=1,2,3` reads only those issues, each with one get, instead of
+/// every issue of the repo: what a board needs for its cards.
 async fn handler_issue_list(
     State(state): State<Arc<TrackerState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -197,11 +199,25 @@ async fn handler_issue_list(
         "closed" => Some(IssueStatus::Closed),
         _ => None,
     });
+    let numbers = match params.get("numbers").map(|raw| validate::validate_issue_numbers(raw)) {
+        Some(Ok(numbers)) => Some(numbers),
+        Some(Err(e)) => return json_error(StatusCode::BAD_REQUEST, e.to_string()),
+        None => None,
+    };
     let states = match issue::workflow_states(&state, &target).await {
         Ok(states) => states,
         Err(e) => return error_response(e),
     };
-    match issue::list(&state, &target, status_filter).await {
+    let listed = match numbers {
+        Some(numbers) => issue::get_many(&state, &target, &numbers).await.map(|mut issues| {
+            if let Some(status) = status_filter {
+                issues.retain(|issue| issue.status(&states) == status);
+            }
+            issues
+        }),
+        None => issue::list(&state, &target, status_filter).await,
+    };
+    match listed {
         Ok(issues) => Json(
             issues
                 .into_iter()

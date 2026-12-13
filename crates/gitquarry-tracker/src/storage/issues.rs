@@ -11,7 +11,7 @@
 use crate::storage::thread::{append_to_thread, list_thread};
 use crate::storage::{READ_CONCURRENCY, REPOS_PREFIX};
 use anyhow::{Result, bail};
-use futures::stream::{self, StreamExt};
+use futures::stream::{self, StreamExt, TryStreamExt};
 use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID, WorkflowState};
 use s3db::Collection;
@@ -252,6 +252,30 @@ pub async fn list_issues(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: 
         .await;
     issues.sort_unstable_by_key(|issue| std::cmp::Reverse(issue.number));
     Ok(issues)
+}
+
+/// The issues among `numbers` that exist, in the order asked for; a number
+/// with no issue is left out. Costs one get per number rather than a scan
+/// of the repo, for a caller that already knows which issues it needs.
+///
+/// # Errors
+///
+/// The first read that fails, since a caller can't tell a missing issue from
+/// an unreadable one otherwise.
+pub async fn get_issues(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, numbers: &[u64]) -> Result<Vec<IssueMeta>> {
+    let collection = issues_collection(uid);
+    let collection = &collection;
+    let found: Vec<Option<IssueMeta>> = stream::iter(numbers.iter().copied())
+        .map(|number| async move {
+            let (issue, _etag) = collection
+                .get::<IssueMeta>(backend, cipher, &number.to_string())
+                .await?;
+            anyhow::Ok(issue)
+        })
+        .buffered(READ_CONCURRENCY)
+        .try_collect()
+        .await?;
+    Ok(found.into_iter().flatten().collect())
 }
 
 fn issue_comments_collection(uid: &Uid, number: u64) -> Collection {

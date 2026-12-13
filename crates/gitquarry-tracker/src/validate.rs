@@ -14,3 +14,24 @@ pub(crate) fn validate_uid(raw: &str) -> Result<Uid> {
     }
     Ok(Uid::from(raw.to_string()))
 }
+
+/// One issues-by-number call is one page's worth of cards (a board holds at
+/// most 200); past that it would be a scan by another name.
+const MAX_ISSUE_NUMBERS: usize = 200;
+
+/// A comma-separated list of issue numbers, duplicates dropped in place.
+pub(crate) fn validate_issue_numbers(raw: &str) -> Result<Vec<u64>> {
+    let mut numbers = Vec::new();
+    for part in raw.split(',').filter(|part| !part.is_empty()) {
+        let Ok(number) = part.parse::<u64>() else {
+            bail!("invalid issue number {part:?}");
+        };
+        if !numbers.contains(&number) {
+            numbers.push(number);
+        }
+        if numbers.len() > MAX_ISSUE_NUMBERS {
+            bail!("too many issue numbers (max {MAX_ISSUE_NUMBERS})");
+        }
+    }
+    Ok(numbers)
+}

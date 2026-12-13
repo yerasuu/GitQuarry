@@ -280,3 +280,43 @@ async fn an_edit_with_an_unknown_kind_is_a_400_with_its_message() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("epic"), "{body}");
 }
+
+#[tokio::test]
+async fn the_issue_list_reads_only_the_numbers_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    for title in ["one", "two", "three"] {
+        issue::create(&state, &target, title, "", "alice").await.unwrap();
+    }
+    let uid = &target.uid;
+
+    let (status, body) = call(
+        &state,
+        Method::GET,
+        &format!("/_internal/issues?uid={uid}&numbers=3,1,99,3"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let listed: Vec<gitquarry_wire::tracker::IssueSummary> = serde_json::from_str(&body).unwrap();
+    assert_eq!(listed.iter().map(|i| i.number).collect::<Vec<_>>(), vec![3, 1]);
+
+    let (status, _) = call(
+        &state,
+        Method::GET,
+        &format!("/_internal/issues?uid={uid}&numbers=1,x"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let too_many = (1..=201).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+    let (status, _) = call(
+        &state,
+        Method::GET,
+        &format!("/_internal/issues?uid={uid}&numbers={too_many}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
