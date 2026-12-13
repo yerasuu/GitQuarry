@@ -259,6 +259,8 @@ struct RawConfig {
     artifacts: Option<ArtifactsSection>,
     #[serde(default)]
     api: ApiSection,
+    #[serde(default)]
+    webhooks: crate::webhooks::DestinationPolicy,
     /// Which bucket this instance serves when no `--bucket` is passed. Only
     /// meaningful with several sections configured, which is the normal
     /// shape once a bucket exists purely as a backup destination
@@ -325,6 +327,7 @@ pub struct Config {
     tracker: Option<TrackerSection>,
     artifacts: Option<ArtifactsSection>,
     api: ApiSection,
+    webhooks: crate::webhooks::DestinationPolicy,
     default_bucket: Option<String>,
     allow_push_create: bool,
     trust_forwarded_for: bool,
@@ -423,6 +426,7 @@ impl Config {
             tracker: raw.tracker,
             artifacts: raw.artifacts,
             api: raw.api,
+            webhooks: raw.webhooks,
             default_bucket: raw.default_bucket,
             allow_push_create: raw.allow_push_create,
             trust_forwarded_for: raw.trust_forwarded_for,
@@ -453,6 +457,12 @@ impl Config {
     /// `[api]`, or its defaults when the section is absent.
     pub fn api(&self) -> &ApiSection {
         &self.api
+    }
+
+    /// `[webhooks]`, or the default policy (https only, no private
+    /// destination) when the section is absent.
+    pub fn webhooks(&self) -> &crate::webhooks::DestinationPolicy {
+        &self.webhooks
     }
 
     /// See `RawConfig::allow_push_create`'s doc comment.
