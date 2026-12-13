@@ -36,6 +36,44 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   `x-gitquarry-caller`, `-owner`, `-namespace` and `-npm-registry-url`
   headers). Upgrade both together; a publish through a core that predates
   the namespace header is refused.
+- Also behind the stop: 0.6.1 drops the tracker, board and mirror settings
+  this version adds whenever it saves those objects, misreads new mirror
+  records, and its tracker and registry processes don't speak to a 0.7.0
+  server. Run core, tracker and registry of the same release.
+- Merges close the issues they name (`closes #N`) only when merged into the
+  repo's default branch. To keep closing from any branch, set "merges that
+  close issues" to any branch in the repo settings.
+- `#N` links only issues and `!N` only merge requests; `#N` no longer falls
+  back to a merge request, and `closes !N` closes nothing.
+- Stricter tracker input: milestone due dates must be `YYYY-MM-DD` (old
+  free-text dates still load), issues can't be put on a closed milestone,
+  the same issue or merge request can't be on a board twice, and the issue
+  list answers 400 to an unknown sort, page or filter value.
+- Federation only talks to `https://` peers. An `http://` entry in
+  `seed_peers` stops federation starting, and stored `http://` peers get
+  nothing until re-added with `https://`; `allow_insecure_peers = true`
+  restores the old behaviour for a lab.
+- A tag can't be deleted (in the web UI, by push, or by a mirror) while it
+  has a release; delete the release first.
+- External mirrors no longer sync a tag that points somewhere else by
+  ancestry: it stays diverged until the mirror's "move tags" setting is on.
+- A config file that group or others can write and that holds a literal
+  secret is refused at startup (0.6.1 only warned): `chmod go-w`, or use
+  `env:`/`file:` sources. A secret that literally starts with `env:`,
+  `file:` or `literal:` must be written `literal:<value>`.
+- git and gpg run with a minimal environment (`PATH`, `HOME`, locale,
+  `TZ`, `TMPDIR`); proxies only reach mirror fetches and pushes. Settings
+  such as `GIT_SSH_COMMAND`, `SSH_AUTH_SOCK` or `GNUPGHOME` in the service
+  environment no longer apply.
+- Stopping the server drains it: about 5 s unready, up to 120 s for running
+  clones and pushes, then the rest is cut. Give the container a stop
+  timeout above 130 s (the compose files set 150 s).
+- The compose file keeps the write spool and mirrors in the
+  `gitquarry-spool` and `gitquarry-mirrors` volumes. Let the old container
+  stop cleanly before recreating it, or writes still queued in it are lost.
+- Each server needs its own mirrors directory and disk cache directory; a
+  second server on the same one refuses to start. A relative cache
+  directory now lives under the user cache directory.
 
 ### Added
 
@@ -79,6 +117,48 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   --snapshot-blobs` for one run) makes each snapshot self-contained, at the
   cost of a full extra copy per kept snapshot. Package metadata and blobs
   are part of backups.
+- Repo webhooks: push, issue and merge request events, signed with HMAC
+  SHA-256, retried up to 6 times over about 7 hours, disabled after 20
+  failed deliveries, with a deliveries page and redelivery in the repo
+  settings (Maintainers can manage them). Only public `https://`
+  destinations unless `[webhooks]` in `gitquarry.toml` allows more.
+- Issue workflow states per repo (Open/Closed by default), shown and
+  changed from the issue page, and board columns bound to a state with an
+  advisory WIP limit; columns can be renamed and reordered.
+- Issue parent, blocks/blocked-by and estimate; "mentioned in" lists on
+  issues and merge requests.
+- Issue priority and kind per repo, with filters and a priority sort.
+- The issue list filters by label, assignee, milestone, author, priority
+  and kind, sorts, pages (25 per page) and bulk-changes labels, assignee
+  and milestone.
+- Milestones flag overdue ones, sort by due date and render descriptions
+  as Markdown.
+- Issue webhooks and events report reopened issues.
+- External mirrors: tag filter, tag moves, deletion propagation (off,
+  confirm or automatic, with a per-run cap and a stop when the remote looks
+  empty), restore of deleted or overwritten refs, a side-by-side view of
+  diverged refs with a "force one side", automatic conflict levels and a
+  sync priority. CLI: `gitquarry mirror deletions|restore|diff|force`.
+- Secrets (passphrase, internal tokens, S3 keys) can come from
+  `env:NAME` or `file:/path` instead of the config text.
+- `gitquarry config check` validates the configuration without starting.
+- `internal_token_previous` and `gitquarry rotate internal-token` rotate
+  the server-module token without downtime.
+- `gitquarry fsck --archived-credentials` finds (and with `--apply`
+  removes) copies of deleted credentials kept by earlier versions.
+- `GET /_readyz` readiness probe and `gitquarry healthcheck`, used by the
+  image's `HEALTHCHECK`.
+- `shutdown_grace_secs` and `shutdown_unready_secs` in `gitquarry.toml`,
+  and `shutdown_grace_secs` in the module configs.
+- The image ships the tracker, registry and federation binaries; the
+  compose file starts tracker and registry with `--profile modules`.
+- Optional blue/green deploy tooling: a blue/green compose file and
+  `scripts/deploy/` (release signature and provenance check, smoke test,
+  deploy with health gate and rollback). Release verification fails until
+  the owner's key is in `deploy/release-signers`.
+- `gitquarry migrate --contract` for migrations that must wait until the
+  previous release is gone, and `gitquarry release-compat`, which reads a
+  release's `compat:` line.
 
 ### Changed
 
@@ -99,6 +179,10 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   `init.defaultObjectFormat` the server's git has; a repo already stored as
   SHA-256 stays SHA-256.
 - A federation `internal_token` that is empty is refused at startup.
+- The issue list, boards and relations read issues in bounded batches and
+  from a per-repo index instead of every issue at once.
+- `.dockerignore` keeps `gitquarry*.toml` configs (passphrase, S3 keys)
+  out of image builds.
 
 ### Fixed
 
@@ -132,6 +216,12 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   answering `busy`.
 - An unknown path on the registry answers a JSON `not_found` with a hint
   (a scoped npm name must be written `@scope%2Fname`) instead of an empty 404.
+- Milestone counts no longer drift under concurrent issue changes.
+- Federation fine-grained tokens now work as git credentials.
+- A mirror listing no longer breaks on the records a mirror keeps.
+- A dropped request no longer leaves a git process behind, and a push no
+  longer runs a half-written pre-receive hook.
+- The owner link of a subgroup repo goes to the group page.
 
 ### Security
 
@@ -155,6 +245,17 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   slow downloads are all bounded, and a package name or npm scope can't be
   reserved through another namespace.
 - API tokens can't be used for git, and git tokens can't be used on the API.
+- Webhook destinations are checked against private, loopback and cloud
+  metadata addresses at save and before each send, with the address pinned
+  and no redirects.
+- Federation sends no peer credential over plain `http://` and follows
+  redirects only to `https://`.
+- Deleting a user, token, peer credential, mirror or webhook also removes
+  the archived copy the bucket kept of it.
+- git and gpg children no longer see the server's environment (where
+  `env:` secrets live), and mirror fetches can't switch git to another
+  transport.
+- Config files and secret files that others can write are refused.
 
 ## [0.6.1] — 2026-11-06
 
