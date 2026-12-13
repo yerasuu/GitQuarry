@@ -15,7 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 const PASSPHRASE: &str = "hunter2";
@@ -113,12 +113,21 @@ fn tools_available() -> bool {
     .all(|(tool, arg)| Command::new(tool).arg(arg).output().is_ok())
 }
 
+/// A port below the kernel's ephemeral range (32768 and up), which a port
+/// handed out by `bind(0)` would come from. Every colour and switch port is
+/// picked well before its listener starts, and another test's server or an
+/// outgoing connection could take an ephemeral one in that window: the
+/// switch would then forward to a foreign ssh server, which refuses the
+/// canary key with `Permission denied (publickey)`.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: AtomicU16 = AtomicU16::new(20_000);
+    loop {
+        let port = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert!(port < 30_000, "out of test ports");
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn write_exec(path: &Path, text: &str) {
