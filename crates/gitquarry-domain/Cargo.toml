@@ -12,6 +12,7 @@ gitquarry-i18n = { workspace = true }
 gitquarry-gpg = { workspace = true }
 gitquarry-wire = { workspace = true }
 anyhow = { workspace = true }
+s3db = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["fs"] }

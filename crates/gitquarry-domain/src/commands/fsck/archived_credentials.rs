@@ -1,0 +1,146 @@
+//! `gitquarry fsck --archived-credentials`: the one-off sweep for sealed
+//! copies of deleted credentials that s3db archived under
+//! `<prefix>/.history/<name>/` before deletes purged them (#336-#338).
+//! Since then each delete sweeps its own collection, so what is left sits in
+//! a collection nobody has deleted from again; for the per-user and per-repo
+//! ones that may be never.
+//!
+//! Every collection here is one whose delete path already calls
+//! `forget_deleted_history`, which is what guarantees it is written with
+//! plain `put` and holds nothing under `.history/` worth keeping.
+
+use anyhow::{Context, Result, bail};
+use gitquarry_core::auth::entities::{PersonalAccessToken, User};
+use gitquarry_core::storage::history::{count_deleted_history, forget_deleted_history};
+use gitquarry_core::storage::{Backend, REPOS_PREFIX, list_all_keys};
+use s3db::Collection;
+use std::collections::BTreeSet;
+use tracing::{info, warn};
+
+/// `gitquarry_federation::entities::AccessToken`'s collection, written by
+/// the federation binary, which this crate can't depend on.
+const FEDERATION_TOKENS: &str = ".conf/tokens";
+/// `gitquarry_federation::access::peer_tokens`: one collection per user,
+/// `.conf/peer-tokens/<user_uid>`.
+const PEER_TOKENS_ROOT: &str = ".conf/peer-tokens";
+/// `gitquarry_mirror_external::access` and `::publish`: one collection per
+/// repo, `repos/<uid>/mirrors` and `repos/<uid>/publish-mirrors`.
+const EXTERNAL_MIRRORS: &str = "mirrors";
+const PUBLISH_MIRRORS: &str = "publish-mirrors";
+
+struct Swept {
+    label: &'static str,
+    collection: Collection,
+    copies: usize,
+}
+
+pub(super) async fn run(backend: &dyn Backend, apply: bool) -> Result<()> {
+    let found = scan(backend).await?;
+    let total: usize = found.iter().map(|swept| swept.copies).sum();
+    info!("total: {total} archived copies of deleted entries");
+    if total == 0 {
+        info!("nothing to purge, nothing was changed");
+        return Ok(());
+    }
+    if !apply {
+        info!("dry run: nothing was changed; run again with --apply to forget these copies");
+        return Ok(());
+    }
+
+    for swept in found.iter().filter(|swept| swept.copies > 0) {
+        // Keep going: the re-count below reports every collection still
+        // holding copies, not just the first that failed.
+        if let Err(e) = forget_deleted_history(backend, &swept.collection).await {
+            warn!(collection = %swept.collection.prefix, "purge failed: {e:#}");
+        }
+    }
+
+    info!("re-counting after the purge:");
+    let left: usize = scan(backend).await?.iter().map(|swept| swept.copies).sum();
+    if left > 0 {
+        bail!("{left} archived copies of deleted entries are still in the bucket after the purge");
+    }
+    info!("verified: {total} archived copies forgotten, none left");
+    Ok(())
+}
+
+/// Counts every credential collection and logs one line per collection, or
+/// per scope for the per-user and per-repo ones (a single `*` line when no
+/// scope has copies).
+async fn scan(backend: &dyn Backend) -> Result<Vec<Swept>> {
+    let mut found = Vec::new();
+    for (label, collection) in [
+        ("users", User::COLLECTION),
+        ("personal access tokens", PersonalAccessToken::COLLECTION),
+        ("federation access tokens", Collection::new(FEDERATION_TOKENS)),
+    ] {
+        let swept = count(backend, label, collection).await?;
+        report(&swept);
+        found.push(swept);
+    }
+
+    let peer_keys = list_all_keys(backend, &format!("{PEER_TOKENS_ROOT}/"))
+        .await
+        .context("listing peer credentials")?;
+    let repo_keys = list_all_keys(backend, &format!("{REPOS_PREFIX}/"))
+        .await
+        .context("listing repos")?;
+    for (label, keys, root, sub) in [
+        ("peer credentials", &peer_keys, PEER_TOKENS_ROOT, None),
+        ("external mirrors", &repo_keys, REPOS_PREFIX, Some(EXTERNAL_MIRRORS)),
+        ("publish mirrors", &repo_keys, REPOS_PREFIX, Some(PUBLISH_MIRRORS)),
+    ] {
+        let mut any = false;
+        for prefix in scopes_with_history(keys, root, sub) {
+            let swept = count(backend, label, Collection::new_owned(prefix)).await?;
+            if swept.copies > 0 {
+                report(&swept);
+                any = true;
+            }
+            found.push(swept);
+        }
+        if !any {
+            let scope = sub.map_or_else(|| format!("{root}/*"), |sub| format!("{root}/*/{sub}"));
+            info!("{label} {scope}: 0 archived copies of deleted entries");
+        }
+    }
+    Ok(found)
+}
+
+async fn count(backend: &dyn Backend, label: &'static str, collection: Collection) -> Result<Swept> {
+    let copies = count_deleted_history(backend, &collection)
+        .await
+        .with_context(|| format!("counting archived copies under {}/.history/", collection.prefix))?;
+    Ok(Swept {
+        label,
+        collection,
+        copies,
+    })
+}
+
+fn report(swept: &Swept) {
+    info!(
+        "{} {}: {} archived copies of deleted entries",
+        swept.label, swept.collection.prefix, swept.copies
+    );
+}
+
+/// The `<root>/<id>[/<sub>]` collection prefixes that have anything under
+/// their `.history/`, read from `keys` (a listing of `<root>/`). Found from
+/// the keys rather than from the live users or repos, so copies left in the
+/// scope of a user or repo that is itself gone are swept too.
+fn scopes_with_history(keys: &[String], root: &str, sub: Option<&str>) -> BTreeSet<String> {
+    keys.iter()
+        .filter_map(|key| {
+            let (id, rest) = key.strip_prefix(root)?.strip_prefix('/')?.split_once('/')?;
+            let rest = match sub {
+                Some(sub) => rest.strip_prefix(sub)?.strip_prefix('/')?,
+                None => rest,
+            };
+            rest.starts_with(".history/").then(|| match sub {
+                Some(sub) => format!("{root}/{id}/{sub}"),
+                None => format!("{root}/{id}"),
+            })
+        })
+        .collect()
+}

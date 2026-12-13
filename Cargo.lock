@@ -1841,6 +1841,7 @@ dependencies = [
  "gitquarry-i18n",
  "gitquarry-test-support",
  "gitquarry-wire",
+ "s3db",
  "sha2 0.11.0",
  "tempfile",
  "tokio",

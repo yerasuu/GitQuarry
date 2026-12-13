@@ -12,6 +12,11 @@
 //! - anything else unrecognized might be someone's real (if unusual) data —
 //!   reported only, never deleted automatically. Deleting real bucket data
 //!   without asking isn't this command's call to make.
+//!
+//! `--archived-credentials` runs a different check instead, see
+//! [`archived_credentials`].
+
+mod archived_credentials;
 
 use anyhow::{Context, Result, bail};
 use gitquarry_core::storage::Backend;
@@ -22,13 +27,21 @@ use tracing::{info, warn};
 const USAGE: &str = "\
 usage:
   gitquarry fsck [--bucket NAME] [--apply]
+  gitquarry fsck --archived-credentials [--bucket NAME] [--apply]
 
 Scans every repo under repos/ looking for objects that gitquarry doesn't
 write: empty-folder placeholders (key ending in '/', the same issue that
 broke the first migrate-repos-prefix run) are listed and, with --apply,
 deleted -- they're 0 bytes, gitquarry never writes one. Anything else
 unexpected is only reported, never auto-deleted: it could be real data
-even if unusual, this tool doesn't get to decide to delete it.";
+even if unusual, this tool doesn't get to decide to delete it.
+
+With --archived-credentials it scans nothing of the above and instead counts,
+per collection, the sealed copies the storage archived of deleted users,
+personal and federation access tokens, peer credentials and external or
+publish mirrors (deletes made before those were purged on delete). Counts
+only, never contents. --apply forgets them and counts again: exit 1 if any
+copy is left.";
 
 enum Finding {
     /// Zero-byte, key ends in `/` — safe to auto-delete with `--apply`.
@@ -40,11 +53,13 @@ enum Finding {
 pub async fn run(rest: &[String]) -> Result<()> {
     let mut bucket_arg: Option<String> = None;
     let mut apply = false;
+    let mut archived_credentials = false;
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--bucket" => bucket_arg = Some(it.next().cloned().context("--bucket needs a value")?),
             "--apply" => apply = true,
+            "--archived-credentials" => archived_credentials = true,
             "--help" | "-h" => {
                 println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
                 return Ok(());
@@ -65,6 +80,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
     };
     let bucket_cfg = conf.bucket(&bucket)?.clone();
     let backend = storage::build_backend(&bucket_cfg)?.backend;
+    if archived_credentials {
+        return archived_credentials::run(backend.as_ref(), apply).await;
+    }
 
     let repos = storage::remote::list_repo_paths(backend.as_ref()).await?;
     let mut markers = Vec::new();

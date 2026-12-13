@@ -1,0 +1,221 @@
+//! `gitquarry fsck --archived-credentials` run as the real binary against a
+//! local bucket holding the sealed copies s3db archived of credentials
+//! deleted before deletes purged them (#355): what a dry run reports, what
+//! `--apply` forgets, and what it must leave alone.
+
+use gitquarry_core::config::{LocalEngine, LocalParams};
+use gitquarry_core::storage::{Backend, list_all_keys};
+use gitquarry_test_support::{backend, cipher};
+use s3db::Collection;
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const SECRET: &str = "secret-marker-355-never-printed";
+
+/// One deleted entry per credential collection the sweep covers, as
+/// `(collection prefix, name)`.
+const DELETED: [(&str, &str); 6] = [
+    (".conf/users", "ghost"),
+    (".conf/pat", "pat-gone"),
+    (".conf/tokens", "fed-gone"),
+    (".conf/peer-tokens/u-alice", "peer-gone"),
+    ("repos/r-demo/mirrors", "0123456789abcdef"),
+    ("repos/r-demo/publish-mirrors", "fedcba9876543210"),
+];
+
+async fn put(b: &dyn Backend, prefix: &str, name: &str) {
+    let value = BTreeMap::from([("token", SECRET)]);
+    Collection::new_owned(prefix.to_string())
+        .put(b, &cipher(), name, &value, None)
+        .await
+        .unwrap();
+}
+
+async fn put_and_delete(b: &dyn Backend, prefix: &str, name: &str) {
+    put(b, prefix, name).await;
+    Collection::new_owned(prefix.to_string())
+        .delete(b, &cipher(), name)
+        .await
+        .unwrap();
+}
+
+/// Plants a leftover copy in every covered collection, plus what the sweep
+/// must not touch: live entries, the history of a name that is live again,
+/// and the history of a deleted entry in a collection that holds no
+/// credentials.
+async fn plant(b: &dyn Backend) {
+    for (prefix, name) in DELETED {
+        put_and_delete(b, prefix, name).await;
+    }
+    put(b, ".conf/users", "alice").await;
+    put(b, ".conf/peer-tokens/u-alice", "peer-live").await;
+    put(b, "repos/r-demo/mirrors", "aaaaaaaaaaaaaaaa").await;
+    put_and_delete(b, ".conf/users", "phoenix").await;
+    put(b, ".conf/users", "phoenix").await;
+    put_and_delete(b, ".conf/groups", "old-group").await;
+}
+
+fn config(dir: &Path, bucket: &Path, engine: &str) -> PathBuf {
+    let config = dir.join("gitquarry.toml");
+    gitquarry_test_support::private_file::write_private(
+        &config,
+        format!(
+            "[buckets.main]\ndriver = \"local\"\nengine = \"{engine}\"\nbucket = {:?}\npassphrase = \"hunter2\"\n",
+            bucket.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    config
+}
+
+fn fsck(config: &Path, args: &[&str]) -> (Output, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+        .args(["fsck", "--archived-credentials"])
+        .args(args)
+        .env("GITQUARRY_CONFIG", config)
+        .env("RUST_LOG", "info")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!text.contains(SECRET), "a secret reached the output:\n{text}");
+    (out, text)
+}
+
+async fn keys(bucket: &Path) -> Vec<String> {
+    list_all_keys(backend(bucket).as_ref(), "").await.unwrap()
+}
+
+fn is_swept(key: &str) -> bool {
+    DELETED
+        .iter()
+        .any(|(prefix, name)| key.starts_with(&format!("{prefix}/.history/{name}/")))
+}
+
+fn bucket(dir: &Path) -> PathBuf {
+    let bucket = dir.join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    bucket
+}
+
+#[tokio::test]
+async fn dry_run_counts_every_collection_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = bucket(dir.path());
+    // Dropped before the binary runs: redb holds an exclusive lock.
+    plant(backend(&bucket).as_ref()).await;
+    let config = config(dir.path(), &bucket, "redb");
+    let before = keys(&bucket).await;
+    assert_eq!(before.iter().filter(|key| is_swept(key)).count(), 2 * DELETED.len());
+
+    let (out, text) = fsck(&config, &[]);
+
+    assert!(out.status.success(), "{text}");
+    for line in [
+        "users .conf/users: 1 archived copies",
+        "personal access tokens .conf/pat: 1 archived copies",
+        "federation access tokens .conf/tokens: 1 archived copies",
+        "peer credentials .conf/peer-tokens/u-alice: 1 archived copies",
+        "external mirrors repos/r-demo/mirrors: 1 archived copies",
+        "publish mirrors repos/r-demo/publish-mirrors: 1 archived copies",
+        "total: 6 archived copies of deleted entries",
+        "dry run: nothing was changed; run again with --apply",
+    ] {
+        assert!(text.contains(line), "missing {line:?} in:\n{text}");
+    }
+    assert!(!text.contains(".conf/groups"), "{text}");
+    assert_eq!(keys(&bucket).await, before);
+}
+
+#[tokio::test]
+async fn apply_forgets_only_deleted_credentials_and_verifies() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = bucket(dir.path());
+    plant(backend(&bucket).as_ref()).await;
+    let config = config(dir.path(), &bucket, "redb");
+    let before = keys(&bucket).await;
+
+    let (out, text) = fsck(&config, &["--apply"]);
+
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("verified: 6 archived copies forgotten, none left"),
+        "{text}"
+    );
+    let kept: Vec<String> = before.into_iter().filter(|key| !is_swept(key)).collect();
+    assert_eq!(keys(&bucket).await, kept);
+    for key in [
+        ".conf/users/alice.json",
+        ".conf/peer-tokens/u-alice/peer-live.json",
+        "repos/r-demo/mirrors/aaaaaaaaaaaaaaaa.json",
+    ] {
+        assert!(kept.iter().any(|k| k == key), "{key} not in {kept:?}");
+    }
+    assert!(kept.iter().any(|k| k.starts_with(".conf/users/.history/phoenix/")));
+    assert!(kept.iter().any(|k| k.starts_with(".conf/groups/.history/old-group/")));
+
+    let b = backend(&bucket);
+    let (alice, _) = Collection::new(".conf/users")
+        .get::<BTreeMap<String, String>>(b.as_ref(), &cipher(), "alice")
+        .await
+        .unwrap();
+    assert_eq!(alice.unwrap()["token"], SECRET);
+    drop(b);
+
+    let (out, text) = fsck(&config, &[]);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("total: 0 archived copies"), "{text}");
+}
+
+#[tokio::test]
+async fn nothing_to_purge_reports_zero_and_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = bucket(dir.path());
+    put(backend(&bucket).as_ref(), ".conf/users", "alice").await;
+    let config = config(dir.path(), &bucket, "redb");
+    let before = keys(&bucket).await;
+
+    for args in [&[][..], &["--apply"][..]] {
+        let (out, text) = fsck(&config, args);
+        assert!(out.status.success(), "{text}");
+        for line in [
+            "users .conf/users: 0 archived copies",
+            "peer credentials .conf/peer-tokens/*: 0 archived copies",
+            "external mirrors repos/*/mirrors: 0 archived copies",
+            "total: 0 archived copies of deleted entries",
+            "nothing to purge, nothing was changed",
+        ] {
+            assert!(text.contains(line), "missing {line:?} in:\n{text}");
+        }
+    }
+    assert_eq!(keys(&bucket).await, before);
+}
+
+#[tokio::test]
+async fn apply_fails_when_a_copy_survives_the_purge() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = bucket(dir.path());
+    // The Files engine stores one file per key, so a read-only directory
+    // makes the bucket refuse exactly the deletes under it.
+    #[allow(deprecated)]
+    let files = s3db::LocalBackend::new(&LocalParams {
+        bucket: bucket.to_string_lossy().to_string(),
+        engine: LocalEngine::Files,
+    });
+    put_and_delete(&files, ".conf/users", "ghost").await;
+    let config = config(dir.path(), &bucket, "files");
+    let locked = bucket.join(".conf/users/.history/ghost");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let (out, text) = fsck(&config, &["--apply"]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("still in the bucket after the purge"), "{text}");
+}
