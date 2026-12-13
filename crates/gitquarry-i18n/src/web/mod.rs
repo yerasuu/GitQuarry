@@ -25,3 +25,4 @@ pub mod repo_settings;
 pub mod repos;
 pub mod search;
 pub mod settings;
+pub mod webhooks;

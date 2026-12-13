@@ -52,6 +52,7 @@ mod publish_mirrors;
 mod require_signed_commits;
 mod required_reviewers;
 mod topics;
+mod webhooks;
 mod workflow;
 
 use super::{
@@ -133,19 +134,20 @@ async fn touches_privileged_member(
 
 /// `None` if this request may proceed with the authority `form`'s action
 /// needs on `repo` ([`access::can_manage_repo_members_for`] or
-/// [`access::can_manage_repo_settings_for`], per [`needs_owner_tier`]);
-/// `Some(response)` is what to return instead. Global admins always
+/// [`access::can_manage_repo_settings_for`], per [`needs_owner_tier`]), or
+/// for a `form` of `None` (a GET of a section `Maintainer` may open) the
+/// settings tier; `Some(response)` is what to return instead. Global admins always
 /// qualify — folded into those two calls already, same as
 /// `super::settings::require_admin`. This is what lets a `Maintainer`/
 /// `Owner` grant on THIS repo manage it without needing `is_admin`. Same
 /// "no login configured leaves admin pages open" and "session but not
 /// entitled" split as that shared gate, just scoped to one repo's tier
 /// instead of the global flag.
-async fn require_repo_authority(
+pub(crate) async fn require_repo_authority(
     ctx: &gitquarry_core::app::AppContext,
     headers: &HeaderMap,
     repo: &str,
-    form: &RepoConfForm,
+    form: Option<&RepoConfForm>,
 ) -> Result<Option<Response>, AppError> {
     let login_configured = login::login_enforced(ctx).await;
     if !login_configured {
@@ -169,12 +171,14 @@ async fn require_repo_authority(
             Redirect::to(&format!("/_login?return_to={}", url_encode(&format!("/{repo}")))).into_response(),
         ));
     };
-    let allowed = if form.action == "purge_repo" {
+    let allowed = if form.is_some_and(|form| form.action == "purge_repo") {
         // Stricter than `needs_owner_tier`: skipping the grace window
         // entirely is an instance-admin call, not something a repo's own
         // Owner tier grants — see `domain::repo::purge`'s doc comment.
         user.is_admin
-    } else if needs_owner_tier(form) || touches_privileged_member(ctx, repo, form).await? {
+    } else if let Some(form) = form
+        && (needs_owner_tier(form) || touches_privileged_member(ctx, repo, form).await?)
+    {
         access::can_manage_repo_members_for(ctx.backend().as_ref(), &ctx.cipher, &user.username, repo).await?
     } else {
         access::can_manage_repo_settings_for(ctx.backend().as_ref(), &ctx.cipher, &user.username, repo).await?
@@ -201,7 +205,7 @@ pub(crate) async fn handler_repo_conf_post(
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
     let name = validate::sanitize_path(&raw_repo).map_err(AppError::bad_request)?;
-    if let Some(resp) = require_repo_authority(&ctx, &headers, &name, &form).await? {
+    if let Some(resp) = require_repo_authority(&ctx, &headers, &name, Some(&form)).await? {
         return Ok(resp);
     }
     let Some(resolved) = ctx.resolve_repo(&name).await? else {
@@ -221,6 +225,7 @@ pub(crate) async fn handler_repo_conf_post(
     let mut shown_diff = None;
     let mut shown_force = None;
     let mut shown_delete = None;
+    let mut shown_secret = None;
     let outcome = match form.action.as_str() {
         "delete_repo" if form.confirm_name.trim() != name => FlashOutcome::Invalid(
             gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(locale, &name),
@@ -342,6 +347,11 @@ pub(crate) async fn handler_repo_conf_post(
             shown_preview = preview;
             outcome
         }
+        "add_webhook" | "edit_webhook" | "rotate_webhook_secret" | "delete_webhook" => {
+            let (outcome, secret) = webhooks::save_webhook(&ctx, &resolved, &name, &form, &actor, locale).await?;
+            shown_secret = secret;
+            outcome
+        }
         _ => general::save_conf(&ctx, &resolved, &name, &form, &actor).await?,
     };
     let is_async = headers.contains_key(super::ASYNC_HEADER);
@@ -391,6 +401,7 @@ pub(crate) async fn handler_repo_conf_post(
     let deletion_records = mirror_deletions::fetch_deletion_records(&ctx, &resolved.uid, &mirrors_list).await?;
     let forced_records = mirror_force::fetch_forced_records(&ctx, &resolved.uid, &mirrors_list).await?;
     let publish_mirrors_list = publish_mirrors::list_publish_mirrors(&ctx, &resolved.uid).await?;
+    let webhooks_list = gitquarry_core::domain::webhook::list(&ctx, &resolved.uid).await?;
     // Async (`data-async-target="#mirrors-section"`, see `super::ASYNC_HEADER`'s
     // own doc comment): `sync_mirror_now`/`delete_mirror` only ever change
     // this one section, and everything `render_mirrors_section` needs is
@@ -432,39 +443,43 @@ pub(crate) async fn handler_repo_conf_post(
     // own doc comment) so `data-async-target="#repo-settings-body"` has
     // something to swap.
     if is_async {
-        return Ok(axum::response::Html(
-            render_settings_section(
-                section_for_action(&form.action),
-                &name,
-                &config,
-                owner_display.as_deref().unwrap_or(""),
-                Namespaces {
-                    users: &users,
-                    group_names: &group_names,
-                },
-                RepoState {
-                    manifest: &manifest,
-                    granted: &granted,
-                    mirrors: &mirrors_list,
-                    mr_links: &mr_links_by_mirror,
-                    deletion_records: &deletion_records,
-                    forced_records: &forced_records,
-                    publish_mirrors: &publish_mirrors_list,
-                },
-                PageChrome {
-                    csrf: &csrf_field(&headers),
-                    message: Some(flash),
-                    publish_preview: shown_preview.as_ref(),
-                    mirror_diff: shown_diff.as_ref(),
-                    mirror_force: shown_force.as_ref(),
-                    mirror_delete: shown_delete.as_ref(),
-                    retry: retry_form,
-                    locale,
-                },
-            )
-            .into_string(),
-        )
-        .into_response());
+        return Ok(one_time(
+            shown_secret.is_some(),
+            axum::response::Html(
+                render_settings_section(
+                    section_for_action(&form.action),
+                    &name,
+                    &config,
+                    owner_display.as_deref().unwrap_or(""),
+                    Namespaces {
+                        users: &users,
+                        group_names: &group_names,
+                    },
+                    RepoState {
+                        manifest: &manifest,
+                        granted: &granted,
+                        mirrors: &mirrors_list,
+                        mr_links: &mr_links_by_mirror,
+                        deletion_records: &deletion_records,
+                        forced_records: &forced_records,
+                        publish_mirrors: &publish_mirrors_list,
+                        webhooks: &webhooks_list,
+                    },
+                    PageChrome {
+                        csrf: &csrf_field(&headers),
+                        message: Some(flash),
+                        publish_preview: shown_preview.as_ref(),
+                        mirror_diff: shown_diff.as_ref(),
+                        mirror_force: shown_force.as_ref(),
+                        mirror_delete: shown_delete.as_ref(),
+                        webhook_secret: shown_secret.as_ref(),
+                        retry: retry_form,
+                        locale,
+                    },
+                )
+                .into_string(),
+            ),
+        ));
     }
     let density = effective_density(&ctx, &headers).await;
     let header = super::header_bar(
@@ -502,6 +517,7 @@ pub(crate) async fn handler_repo_conf_post(
             deletion_records: &deletion_records,
             forced_records: &forced_records,
             publish_mirrors: &publish_mirrors_list,
+            webhooks: &webhooks_list,
         },
         PageChrome {
             csrf: &csrf_field(&headers),
@@ -510,21 +526,38 @@ pub(crate) async fn handler_repo_conf_post(
             mirror_diff: shown_diff.as_ref(),
             mirror_force: shown_force.as_ref(),
             mirror_delete: shown_delete.as_ref(),
+            webhook_secret: shown_secret.as_ref(),
             retry: retry_form,
             locale,
         },
     )
     .into_string();
-    Ok(axum::response::Html(layout(
-        &name,
-        &header,
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        density,
-        locale,
+    Ok(one_time(
+        shown_secret.is_some(),
+        axum::response::Html(layout(
+            &name,
+            &header,
+            &body,
+            &topnav,
+            effective_theme(&ctx, &headers).await,
+            density,
+            locale,
+        )),
     ))
-    .into_response())
+}
+
+/// A response showing a webhook secret is `no-store` whoever asked for it:
+/// the session-keyed default (`webui::security_headers`) doesn't cover a
+/// first-boot bootstrap grant, and nothing may keep the secret around.
+fn one_time(secret_shown: bool, page: axum::response::Html<String>) -> Response {
+    let mut resp = page.into_response();
+    if secret_shown {
+        resp.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+    }
+    resp
 }
 
 #[derive(serde::Deserialize)]
@@ -783,6 +816,26 @@ pub(crate) struct RepoConfForm {
     /// history mirror's output needs.
     #[serde(default)]
     publish_confirm_epoch_bump: String,
+    /// Only read by `edit_webhook`/`rotate_webhook_secret`/`delete_webhook`.
+    #[serde(default)]
+    webhook_id: String,
+    /// The fields below are only read by `add_webhook`/`edit_webhook`. One
+    /// checkbox per event, present ("1") only if checked: a urlencoded form
+    /// can't carry a list into one field here.
+    #[serde(default)]
+    webhook_url: String,
+    #[serde(default)]
+    webhook_push: String,
+    #[serde(default)]
+    webhook_issue: String,
+    #[serde(default)]
+    webhook_merge_request: String,
+    /// Only read by `edit_webhook`. Checkbox, present ("1") only if checked.
+    #[serde(default)]
+    webhook_active: String,
+    /// Only read by `add_webhook`; empty generates one.
+    #[serde(default)]
+    webhook_secret: String,
 }
 
 /// `users`/`group_names` always travel together on this page — every
@@ -827,6 +880,7 @@ pub(crate) struct RepoState<'a> {
     pub forced_records: &'a std::collections::HashMap<String, Vec<gitquarry_mirror_external::force::ForcedOverwrite>>,
     /// Each publish mirror with its etag, the edit form's CAS guard.
     pub publish_mirrors: &'a [publish_mirrors::ListedPublishMirror],
+    pub webhooks: &'a [gitquarry_core::webhooks::Webhook],
 }
 
 /// `csrf`/`message`/`locale` bundled so [`render_settings_section`] doesn't
@@ -848,6 +902,9 @@ pub(crate) struct PageChrome<'a> {
     /// The confirmation a refused `delete_mirror` asks for, shown in that one
     /// response only, like `mirror_force`.
     pub(crate) mirror_delete: Option<&'a mirrors::ShownMirrorDelete>,
+    /// The secret an `add_webhook` or `rotate_webhook_secret` just
+    /// generated, shown in that one response only and never again.
+    pub(crate) webhook_secret: Option<&'a webhooks::ShownSecret>,
     /// `Some(&form)` only when the just-submitted action was rejected or
     /// hit a CAS conflict — lets whichever single sub-form actually failed
     /// re-render the user's own typed values instead of the stale stored
@@ -894,6 +951,7 @@ fn section_for_action(action: &str) -> &'static str {
         | "delete_publish_mirror"
         | "preview_publish_mirror"
         | "publish_mirror_now" => "settings_publish",
+        "add_webhook" | "edit_webhook" | "rotate_webhook_secret" | "delete_webhook" => "settings_webhooks",
         "move_repo" => "settings_move",
         "delete_repo" | "purge_repo" => "settings_danger_zone",
         _ => "settings",
@@ -906,13 +964,13 @@ fn section_for_action(action: &str) -> &'static str {
 /// `.settings-layout` too — same CSS, a second instance). Used to render as
 /// `project_subnav`'s horizontal tab row instead, which read fine for
 /// account settings' 6 entries but wrapped badly (or forced `table.tabs`'s
-/// own horizontal scroll) at this page's 16.
+/// own horizontal scroll) at this page's 17.
 /// `"settings"`, not `"settings_general"`: it's also `header_bar`'s
 /// top-level "Settings" tab target, so a bare `?view=settings` link (the
 /// tab itself, [`handler_repo_conf_post`]'s `restore_repo` redirect) lands
 /// on a real section instead of a dead end that'd need its own
 /// default-redirect.
-fn settings_sections(repo_name: &str, locale: gitquarry_i18n::Locale) -> [(&'static str, String, String); 16] {
+fn settings_sections(repo_name: &str, locale: gitquarry_i18n::Locale) -> [(&'static str, String, String); 17] {
     use gitquarry_i18n::web::repo_settings as t;
     let link = |view: &str| repo_link(repo_name, view, "").to_string();
     [
@@ -966,6 +1024,11 @@ fn settings_sections(repo_name: &str, locale: gitquarry_i18n::Locale) -> [(&'sta
             link("settings_publish"),
             gitquarry_i18n::web::publish_mirrors::heading(locale),
         ),
+        (
+            "settings_webhooks",
+            link("settings_webhooks"),
+            gitquarry_i18n::web::webhooks::heading(locale),
+        ),
         ("settings_move", link("settings_move"), t::move_repo_heading(locale)),
         (
             "settings_danger_zone",
@@ -1010,6 +1073,7 @@ pub(crate) fn render_settings_section(
         deletion_records,
         forced_records,
         publish_mirrors,
+        webhooks: webhooks_list,
     } = state;
     let PageChrome {
         csrf,
@@ -1018,6 +1082,7 @@ pub(crate) fn render_settings_section(
         mirror_diff,
         mirror_force,
         mirror_delete,
+        webhook_secret,
         retry,
         locale,
     } = chrome;
@@ -1122,6 +1187,9 @@ pub(crate) fn render_settings_section(
             csrf,
             locale,
         ),
+        "settings_webhooks" => {
+            webhooks::render_webhooks_section(repo_name, webhooks_list, webhook_secret, retry, csrf, locale)
+        }
         "settings_move" => {
             move_repo::render_move_repo_form(repo_name, users, group_names, csrf, retry_for("move_repo"), locale)
         }

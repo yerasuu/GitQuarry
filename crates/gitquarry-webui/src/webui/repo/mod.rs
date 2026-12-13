@@ -791,7 +791,21 @@ pub(crate) async fn handler_repo(
         // Private -> Public is reversible from, and (once logged in, if a
         // login method is configured — see the admin gate right below) this
         // is the trusted operator surface, not the anonymous-facing one.
-        if let Some(resp) = require_admin(&ctx, &headers, &format!("/{raw_repo}?view={view}")).await {
+        // Webhooks are the one section a repo's own `Maintainer` may open:
+        // every other section's GET stays admin-only. A private repo that
+        // section refuses answers as if it didn't exist, like any other view.
+        let refused = if view == "settings_webhooks" {
+            repo_settings::require_repo_authority(&ctx, &headers, &name, None).await?
+        } else {
+            require_admin(&ctx, &headers, &format!("/{raw_repo}?view={view}")).await
+        };
+        if let Some(resp) = refused {
+            if view == "settings_webhooks" && !can_view_repo(&ctx, &headers, &name, config.visibility).await? {
+                return Err(AppError::not_found(anyhow::anyhow!(
+                    "{}",
+                    gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
+                )));
+            }
             return Ok(resp);
         }
         let topnav = login::topnav(&ctx, &headers).await;
@@ -824,6 +838,7 @@ pub(crate) async fn handler_repo(
         let deletion_records = repo_settings::fetch_deletion_records(&ctx, &resolved.uid, &mirrors_list).await?;
         let forced_records = repo_settings::fetch_forced_records(&ctx, &resolved.uid, &mirrors_list).await?;
         let publish_mirrors_list = repo_settings::list_publish_mirrors(&ctx, &resolved.uid).await?;
+        let webhooks_list = gitquarry_core::domain::webhook::list(&ctx, &resolved.uid).await?;
         let body = repo_settings::render_settings_section(
             view,
             &name,
@@ -841,6 +856,7 @@ pub(crate) async fn handler_repo(
                 deletion_records: &deletion_records,
                 forced_records: &forced_records,
                 publish_mirrors: &publish_mirrors_list,
+                webhooks: &webhooks_list,
             },
             repo_settings::PageChrome {
                 csrf: &crate::webui::csrf_field(&headers),
@@ -849,6 +865,7 @@ pub(crate) async fn handler_repo(
                 mirror_diff: None,
                 mirror_force: None,
                 mirror_delete: None,
+                webhook_secret: None,
                 retry: None,
                 locale,
             },
