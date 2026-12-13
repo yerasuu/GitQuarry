@@ -1,13 +1,13 @@
 //! Data migration 3: records the reader floor on a bucket that already holds
 //! a `Visibility::Unlisted` repo.
 //!
-//! 0.7.0 stores `Unlisted` without raising any floor, since the floor didn't
-//! exist yet; every later `Unlisted` write raises it itself
-//! (`storage::settings::put_repo_config`). This pass covers what 0.7.0 left.
+//! Builds of the 0.7.0 cycle stored `Unlisted` without raising any floor,
+//! since the floor didn't exist yet; every later `Unlisted` write raises it itself
+//! (`storage::settings::put_repo_config`). This pass covers what they left.
 //!
 //! Raising the floor at startup is safe here although it is not in general
 //! (see the module docs of [`super`]): no binary that enforces the floor is
-//! below revision 3, so nothing that runs today is shut out, and 0.7.0
+//! below revision 3, so nothing that runs today is shut out, and 0.6.1
 //! itself ignores the field and keeps serving during a rolling update.
 //!
 //! Idempotent: a bucket already at the floor is left alone, and

@@ -98,15 +98,15 @@
 //!   stores a shape older readers can't decode
 //!   (`storage::settings::put_repo_config` for an `Unlisted` repo, before
 //!   the config itself is written), and by migration 3 for such data that
-//!   0.7.0 wrote before the floor existed. Raising it for any other reason
-//!   ends the overlap window with the previous release, so it belongs to an
-//!   explicit contract step run once no older process is left (#302), never
-//!   to a startup.
-//! - An absent field reads as `0`, so a bucket last written by 0.7.0 or
+//!   a build of the 0.7.0 cycle wrote before the floor existed. Raising it
+//!   for any other reason ends the overlap window with the previous release,
+//!   so it belongs to an explicit contract step run once no older process is
+//!   left (#302), never to a startup.
+//! - An absent field reads as `0`, so a bucket last written by 0.6.1 or
 //!   earlier opens exactly as before.
 //!
 //! Who this protects: only binaries that carry the check, i.e. data
-//! revision 3 and later. 0.7.0 and earlier ignore the field (serde skips
+//! revision 3 and later. 0.6.1 and earlier ignore the field (serde skips
 //! unknown fields), so they still start on any bucket; a 0.6.x binary on a
 //! bucket with an unlisted repo still fails when it decodes that repo's
 //! config, as it always did. For those, the floor is information for the
@@ -122,8 +122,8 @@
 //! |---|---|---|
 //! | 0 | before 0.5.0 | no counter |
 //! | 1 | 0.5.0 | migration `group-members` |
-//! | 2 | 0.6.0, 0.6.1, 0.7.0 | migration `repo-permission-index`; 0.7.0 also writes `Unlisted` |
-//! | 3 | first release with the reader floor | migration `reader-floor`; enforces `min_reader`; an `Unlisted` write records floor 3 |
+//! | 2 | 0.6.0, 0.6.1 | migration `repo-permission-index` |
+//! | 3 | 0.7.0, the first release with the reader floor | migration `reader-floor`; enforces `min_reader`; an `Unlisted` write records floor 3 |
 
 pub mod compat;
 pub mod group_members;
@@ -153,7 +153,7 @@ pub const CURRENT_DATA_VERSION: u32 = 3;
 pub const READER_FLOOR: u32 = 3;
 const _: () = assert!(READER_FLOOR <= CURRENT_DATA_VERSION);
 
-/// The data revision of the release before this one (0.7.0), the only one
+/// The data revision of the release before this one (0.6.1), the only one
 /// a rolling update runs this binary alongside. Raise it to the previous
 /// release's revision when cutting a release. Left behind it is only
 /// conservative: an older contract migration waits for the contract step
@@ -196,7 +196,7 @@ pub struct DataVersion {
     #[serde(default)]
     pub applied: Vec<AppliedMigration>,
     /// The lowest data revision that can safely read this bucket; see the
-    /// module docs. Absent (any bucket last written by 0.7.0 or earlier)
+    /// module docs. Absent (any bucket last written by 0.6.1 or earlier)
     /// reads as `0`: no floor.
     #[serde(default)]
     pub min_reader: u32,
@@ -393,11 +393,12 @@ pub enum Step {
 ///   0.5.x writes after the stamp lands without its entry again, but access
 ///   is decided from `User::repos`, so that only hides it from the grid, as
 ///   it was before; nothing the previous release does goes wrong.
-/// - `3` `reader-floor` (first release with the reader floor),
+/// - `3` `reader-floor` (0.7.0, the first release with the reader floor),
 ///   [`Phase::Expand`]: records floor [`READER_FLOOR`] on a bucket that
-///   already holds an `Unlisted` repo, which 0.7.0 wrote without one. 0.7.0
-///   ignores the field and every binary that enforces it is at revision 3 or
-///   later, so it shuts out no running process (see [`reader_floor`]).
+///   already holds an `Unlisted` repo, which a build of the 0.7.0 cycle
+///   wrote without one. 0.6.1 ignores the field and every binary that
+///   enforces it is at revision 3 or later, so it shuts out no running
+///   process (see [`reader_floor`]).
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,

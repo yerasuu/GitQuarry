@@ -806,7 +806,7 @@ async fn a_rollback_below_the_reader_floor_stops_for_a_human() {
     }
     let f = Fixture::new(true).await;
     f.bootstrap();
-    // As if blue ran a release from before the floor (0.7.0, revision 2)
+    // As if blue ran a release from before the floor (0.6.1, revision 2)
     // on a bucket that already holds an unlisted repo.
     std::fs::create_dir(f.root().join("state/revisions")).unwrap();
     std::fs::write(f.root().join("state/revisions/v1.0.0"), "2\n").unwrap();

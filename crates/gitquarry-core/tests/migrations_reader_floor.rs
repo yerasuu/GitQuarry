@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 const DATA_VERSION: Singleton = Singleton::new(".conf/data-version.json");
 
-/// `.conf/data-version.json` as 0.5.0 to 0.7.0 define it: no `min_reader`.
+/// `.conf/data-version.json` as 0.5.0 to 0.6.1 define it: no `min_reader`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PreFloorDataVersion {
     #[serde(default)]
@@ -222,7 +222,7 @@ async fn storing_an_unlisted_repo_raises_the_floor() {
     assert_eq!(floor(&other.backend()).await, READER_FLOOR);
 }
 
-/// A bucket 0.7.0 left behind: an unlisted repo and no floor. The startup
+/// A bucket a pre-floor build of the 0.7.0 cycle left behind: an unlisted repo and no floor. The startup
 /// migration records it; its dry run only reports it.
 #[tokio::test]
 async fn the_reader_floor_migration_covers_unlisted_repos_written_before_it() {
