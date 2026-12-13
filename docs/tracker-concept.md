@@ -54,8 +54,7 @@ Not built (nothing in the tree, checked by grep for the names below):
   swimlanes.
 - **Phase 5 leftovers**: bulk label/assign, `.gitquarry/ISSUE_TEMPLATE/*.md`,
   multiple boards per repo, `board_managers`.
-- Open board tasks: cross-repo references (#358) and an index for the read-time
-  scans described under Phase 2 (#359).
+- Open board task: cross-repo references (#358).
 
 ## Design decisions (settled, not open)
 
@@ -66,11 +65,12 @@ Not built (nothing in the tree, checked by grep for the names below):
 | `domain::issue::close`/`reopen` | `transition(state, target, number, to_state, locale)` is added next to them, validated against the repo's configured states (an unknown state, or the state the issue is already in, is rejected; no state graph/edges in v1 — any state to any state is allowed, same "keep it simple until someone needs more" posture the rest of the domain layer follows). `close`/`reopen` stay, as thin callers that move an open issue to the repo's first terminal state / a closed one to its first non-terminal state, and still refuse an issue already in the status they would produce. | Existing callers (webui issue-detail close/reopen buttons, PR merge auto-close) don't need to change signature at the call site, only what state id gets passed. |
 | Board ↔ workflow binding | `BoardColumn` gains `bound_state: Option<String>`. Moving a card whose `CardRef` is `Issue(n)` into a bound column, or adding one there, calls `domain::issue::transition` inside tracker's `domain::board` (`follow_bound_state`) before the board write; an unbound column, a bound state the workflow no longer has, or a `MergeRequest`/`Note` card behaves exactly as today. The webui layer records an `issue.transition` audit entry next to `board.move_card` when a move did transition the issue. Binding is checked against the workflow when set (`set_column_settings`). The two writes are two objects, so they are not atomic: a refused transition leaves the card where it was, a lost board CAS after a successful transition leaves the issue moved and the card not. | Makes the board a *view* over real issue state instead of a second, driftable copy of it — the core fix Phase 0 exists for. Opt-in per column (not forced) because a board is also used today for pure planning columns that don't map to a status. Drift is shown, not repaired: when an issue changes state elsewhere (its own page, a merge) its card stays in its column and the board view marks it with an "issue is in: <state>" warning badge; nothing moves cards on its own. Per-column `wip_limit` (1 to 999) is advisory: an over-limit column gets a danger badge and still accepts cards. |
 | Sprint (not built) | No new entity. `MilestoneMeta` gains `start_date: String` (same free-text tolerance `due_date` already has) and `is_sprint: bool`. | A milestone is already "a bucket of issues with a due date and open/closed counters" — exactly what a sprint is. A parallel `Sprint` entity would need its own numbering counter and its own field on every `IssueMeta`, duplicating what `milestone: Option<u64>` already does. |
-| Epic / hierarchy | `IssueMeta` gains `parent: Option<u64>` (an issue number in the same repo), stored on the child only; children are found by scanning issues for it, and the parent chain is walked to at most 32 levels because two concurrent edits can each pass the cycle check and close a loop. An "epic" is just an issue with children pointing at it — no separate `IssueType` enum in v1. | Mirrors how `milestone: Option<u64>` already resolves by number (`domain::milestone::get_milestone`); avoids a second hierarchy concept (issue type *and* parent link) when one field covers it. |
+| Epic / hierarchy | `IssueMeta` gains `parent: Option<u64>` (an issue number in the same repo), stored on the child only; children are found through the issue index (below), or by scanning issues for it when the index can't answer, and the parent chain is walked to at most 32 levels because two concurrent edits can each pass the cycle check and close a loop. An "epic" is just an issue with children pointing at it — no separate `IssueType` enum in v1. | Mirrors how `milestone: Option<u64>` already resolves by number (`domain::milestone::get_milestone`); avoids a second hierarchy concept (issue type *and* parent link) when one field covers it. |
 | Dependencies | `IssueMeta` gains `blocks: Vec<u64>` / `blocked_by: Vec<u64>` (up to 50 each), kept symmetric by writing the other issue's side too (`domain::issue::relations::edit_relations`, its own route `POST /_internal/issues/{number}/relations`, not part of `edit`). The mirror is a second write, so after a crash between the two the pair can disagree: readers take the union of both sides rather than trusting either. Self-references, duplicates and a number listed in both lists are refused. | Closes the gap `feature-compare.md` flags — today the only cross-issue relationship is the PR `closes #N` keyword at merge time. |
 | Estimation | `IssueMeta` gains `estimate: Option<u32>` — unitless story points, not hours, at most 1000. | Deliberately *not* time tracking (worklogs, timers) — a separate, larger feature with its own UI, out of scope here (see below). Points are enough to drive velocity/burndown in Phase 3. |
 | Priority and kind (added after the plan) | `IssueMeta.priority`/`kind: Option<String>`, ids from per-repo `RepoConfig.issue_priorities`/`issue_kinds` (`IssueChoice { id, name }`, defaults in `gitquarry-wire`; list order is priority order, first highest). Checked against the effective lists when written, unless the issue already holds that id; an id dropped later reads bare and sorts as unset. A priority or kind some issue holds can't be dropped from the settings. | Same shape as workflow states: ids stored on the issue, names free to rename, core owns the list and asks tracker which ids are in use. |
-| `#N` vs `!N` | In an issue body `#N` mentions issue N and `!N` mentions merge request N; neither is a mention of the other kind. "Mentioned in" lists are computed at read time from issue bodies (comments are not scanned; newest 500 issues; a longer history says the list is partial), no index. | Mirrors the markdown linker (`webui::markdown::scan_number_mentions`); an index is board task #359. |
+| `#N` vs `!N` | In an issue body `#N` mentions issue N and `!N` mentions merge request N; neither is a mention of the other kind. "Mentioned in" lists come from the issue index (newest 100 mentioning issues, then partial) or, when it can't answer, from a scan of issue bodies (newest 500 issues, then partial). Comments are never read for mentions, and a body counts its first 100 distinct numbers per sigil, on both paths. | Mirrors the markdown linker (`webui::markdown::scan_number_mentions`). |
+| Issue index (added after the plan, #359) | A derived per-repo index of reverse links, described under "Issue index" below; `IssueMeta` stays the truth and every reader falls back to the scan when the index can't vouch for its answer. | An issue page and a relations save used to read every issue of the repo; with the index they read the issue, its entry and the issues it names. |
 | Transition history (not built) | New `IssueTransition { at, from_state, to_state, by }`, appended to a bounded ring on `IssueMeta` (cap 50, oldest evicted — same shape `WebhookDelivery` already uses). | The one thing Phase 3's burndown/cycle-time charts need that nothing today records: *when* an issue moved between states, not just its current one. |
 | Automation (not built) | New consumer of the internal `RepoEvent` bus `docs/webhooks-concept.md` Phase 1 already designs (`events::emit`), not a new event source. Rules v1: fixed trigger/action pairs (`pull_request.merged → transition issue to <state>`, `label added → move card to <column>`), not a generic rule DSL. | One event bus, three consumers (webhooks, CI, tracker automation) — building a second emission point here would repeat exactly the mistake that doc's Phase 1 comment already calls out. A fixed pair list ships something useful without a rule-engine design pass nobody's asked for yet. |
 | Reporting (not built) | Computed from `IssueTransition` history + per-state counts (`MilestoneMeta.open_issues`/`closed_issues` generalized to per-state) on read. No separate analytics store/materialized view in v1. | Same "best-effort counter, self-heals" tolerance the codebase already applies to `open_issues`/`pack_bytes`/`fork_count` — a dashboard that's occasionally one issue stale is an acceptable trade against standing up a new storage concern. |
@@ -106,6 +106,7 @@ Not built:
 - `gitquarry-tracker/src/domain/issue/relations.rs`: `edit_relations` (route `POST /_internal/issues/{number}/relations`, webui `/_issues/relations`) validates that parent and dependency numbers are real issues of the same repo, refuses a parent cycle, and writes the mirror side of `blocks`/`blocked_by` (see the design table for the crash window and union-on-read). `relations` (`GET` on the same path) returns ancestors, children (at most 100, then partial) and both dependency lists.
 - Issue page: parent breadcrumb, child list, blocked-by banner naming the blockers still open, estimate.
 - `gitquarry-tracker/src/domain/issue/mentions.rs`: incoming `#N` mentions of an issue and `!N` mentions of a merge request (`GET /_internal/merge-requests/{number}/mentions`), shown on the issue and merge request pages.
+- `gitquarry-tracker/src/storage/issue_index.rs`, `src/domain/issue/index.rs`: the issue index (see "Issue index" below); `relations`, `edit_relations` and `merge_request_mentions` read through it.
 - Priority and kind: `edit` validates them against `RepoConfig.issue_priorities`/`issue_kinds` (core serves `GET /_internal/repos/issue-fields?uid=`; tracker serves `GET /_internal/issues/field-ids`, the ids some issue holds, for core's settings check). The issue list filters and sorts by them.
 - Reopening or closing through a transition pushes `IssueClosed` (entering a terminal state) or `IssueReopened` (leaving one) to core only when the move crosses the open/closed line; core re-emits them as `IssueAction::Closed`/`Reopened`.
 
@@ -129,6 +130,69 @@ Not built:
 - Multiple named boards per repo (today one board per repo: `Board` is one object under `repos/<uid>/board`) (`Board` keyed by name instead of the current single implicit board) with independent column sets.
 - Per-board manage permission (today board management is flat `Developer+` repo-wide) — a `board_managers: Vec<String>` override list, same shape `RepoConfig`'s other override lists already use.
 
+### Issue index
+
+Derived, never authoritative: `IssueMeta` is the truth, and the index only
+answers when it can vouch for the answer. Everything lives under
+`repos/<uid>/issue-index/`, sealed like every object, written with a plain CAS
+`put` (no history), holding issue and merge request numbers only:
+
+- `issues/<N>`: `IssueLinks` — `own` (what issue N itself says: parent,
+  blocks, blocked_by, the `#` and `!` numbers its body mentions) and the
+  reverse sets `children`, `listed_in_blocks`, `listed_in_blocked_by`,
+  `mentioned_by`. An entry can exist for a number no issue has yet (a body
+  mentions it first); an issue that names nothing needs no entry.
+- `merge-requests/<N>`: `MergeRequestLinks.mentioned_by` (issues whose body
+  mentions `!N`).
+- `state/`: `built-v1` once a full rebuild finished, and one
+  `pending-<millis>-<random>` marker per write in flight. A reader lists this
+  prefix once per view; its size doesn't follow the number of issues.
+
+Writes: `create`, `edit` (only when the body's mentions change) and
+`edit_relations` put a pending marker, write the issue, then reconcile each
+issue they changed (the edited one and every issue whose mirror list was
+rewritten): read the issue, diff its facts against `own`, add or remove it in
+every entry the old or new facts name (each under `Collection::update`'s CAS
+loop), CAS-write `own`, re-read the issue and repeat if it changed meanwhile.
+The marker comes out only once every reconcile converged. A failed or
+abandoned upkeep never fails the write.
+
+Reads (`relations`, `edit_relations`, `merge_request_mentions`): trusted only
+if `built-v1` is there and no marker is; then the issue's `own` must equal its
+current facts, and every issue the entry names must still point back (and
+read). Then a view reads the issue, its entry, the issues the entry names
+(children capped at 100, mentions at 100, dependencies at 50 per side by the
+edit caps) and the parent chain (at most 32) — the same count whatever the
+size of the repo. Anything else falls back to the full scan for that view.
+
+Self-healing: a reader that finds the index unbuilt, a marker older than ten
+minutes, an `own` that disagrees with its issue, or a named issue that no
+longer points back starts a background rebuild (one per repo per process; a
+failed one is not retried for a minute). The rebuild un-marks `built`, scans,
+rewrites every entry and drops the ones no longer implied, scans again, and
+marks the index built (removing markers older than ten minutes at its start)
+only if no issue's facts changed between the two scans; otherwise it leaves
+the index unbuilt for the next view to retry.
+
+Failure modes:
+
+- A repo with no index (any repo from before it, or after a failed rebuild)
+  answers every view by scan until the first rebuild finishes. Old repos need
+  no migration.
+- A crash between an issue write and its index update leaves the marker; views
+  scan until the marker is ten minutes old and then rebuild.
+- A write from a tracker build without the index (a rollback) leaves no marker.
+  Views of the issue it changed notice, since `own` disagrees, and so does any
+  view whose entry names an issue that no longer points back; but a link that
+  build *added* to some other issue is missed in that issue's lists until one
+  of those views triggers a rebuild. After rolling back and forward again,
+  viewing the issues edited in between heals the index.
+- A write whose issue put stalls for more than ten minutes and then lands after
+  a rebuild already removed its marker can leave a stale entry with no marker;
+  the checks above still catch it whenever a view reads the issues involved.
+- The index never makes a view fail: an error reading it is logged and the
+  view scans.
+
 ## Explicitly out of scope
 
 - **Time tracking** (worklogs, timers, hours-vs-estimate burn) — a separate, larger feature (needs its own UI surface and a hours-logged data model); `estimate` (Phase 2) is points-only on purpose.
@@ -145,8 +209,8 @@ Built:
 - `crates/gitquarry-core/src/storage/entities.rs` (`RepoConfig.workflow_states`, `issue_priorities`, `issue_kinds`)
 - `crates/gitquarry-core/src/domain/workflow.rs`, `domain/issue_fields.rs` (settings-side validation, in-use guards)
 - `crates/gitquarry-core/src/tracker_api.rs` (what tracker asks core: labels, workflow states, issue fields, user exists, merge request lookup, event intake)
-- `crates/gitquarry-tracker/src/storage/{issues,board,milestones}.rs` (`IssueMeta`, `BoardColumn.bound_state`/`wip_limit`)
-- `crates/gitquarry-tracker/src/domain/issue/{mod,relations,mentions}.rs` (`transition`, relations, mentions)
+- `crates/gitquarry-tracker/src/storage/{issues,issue_index,board,milestones}.rs` (`IssueMeta`, the issue index, `BoardColumn.bound_state`/`wip_limit`)
+- `crates/gitquarry-tracker/src/domain/issue/{mod,index,mentions}.rs`, `relations/{mod,view}.rs` (`transition`, index upkeep, mentions, relations)
 - `crates/gitquarry-tracker/src/domain/board.rs` (`follow_bound_state`, column settings, rename, reorder, duplicate check)
 - `crates/gitquarry-tracker/src/web/mod.rs` (the loopback routes)
 - `crates/gitquarry-webui/src/webui/repo/board/{mod,handlers}.rs` (board view and forms, audit entries), `repo/issues/` (issue page, relations, bulk), `repo_settings/{workflow,issue_fields}.rs`, `tracker_client.rs`
@@ -162,6 +226,7 @@ Still to come (names are the plan's):
 - `cargo test` at each phase boundary — Phase 0's fallback (an issue stored with only `status` reading as the default pair's state) is covered in `crates/gitquarry-tracker/tests/storage_issues.rs`.
 - Phase 1: integration test asserting a bound-column move actually flips the issue's state, and that an unbound column move doesn't (`crates/gitquarry-tracker/tests/domain_board_workflow.rs`, `crates/gitquarry-webui/tests/webui_repo_board_workflow.rs`).
 - Phase 2: dependency validation tests (self-reference rejected, cross-repo reference rejected, symmetric `blocks`/`blocked_by` write).
+- Issue index: `crates/gitquarry-tracker/tests/domain_issue_index.rs` (a view's reads don't grow with the repo, stale entries fall back and heal, a pending marker forces the scan, indexed answers equal the scan on a generated repo).
 - Phase 3: burndown/cumulative-flow computed from a scripted transition history, checked against hand-computed expected output.
 - `cargo clippy --all` / `cargo fmt --check`, `unsafe_code = forbid` — no exception.
 - Commit per phase, one logical change per commit.
