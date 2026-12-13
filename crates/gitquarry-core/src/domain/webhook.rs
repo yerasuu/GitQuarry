@@ -216,6 +216,7 @@ pub async fn create(
             disabled_reason: None,
         },
         secret,
+        redelivered_at_ms: 0,
     };
     for _ in 0..MAX_ATTEMPTS {
         let cas = collection

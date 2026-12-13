@@ -1,13 +1,14 @@
 use super::record::{self, Delivery, DeliveryId};
-use super::{HOOKS_CACHE_TTL, Inner, payload};
+use super::{HOOKS_CACHE_TTL, Inner, KEEP_DELIVERIES, payload};
 use crate::app::AppContext;
 use crate::domain::webhook;
 use crate::events::RepoEvent;
+use crate::storage::history::forget_deleted_history;
 use crate::storage::uid::Uid;
-use crate::storage::{Cas, settings};
+use crate::storage::{Cas, list_all_keys, settings};
 use crate::webhooks::{WebhookEvent, WebhookId};
 use anyhow::Context;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -18,6 +19,11 @@ use std::time::Instant;
 /// domain functions that change webhooks only see an [`AppContext`]; a
 /// bump from another context only costs a re-read.
 static HOOKS_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Bumped by every redelivery in this process, which tells the worker to
+/// re-read the queued repos on its next pass instead of at the next
+/// recovery sweep; same reason for being process-wide.
+pub(super) static REQUEUES: AtomicU64 = AtomicU64::new(0);
 
 /// Repos whose subscriptions are cached; past this the cache starts over.
 const MAX_CACHED_REPOS: usize = 4096;
@@ -230,11 +236,12 @@ pub(super) async fn recover(inner: &Inner) -> anyhow::Result<usize> {
     Ok(listed)
 }
 
-/// What a pass does for a repo whose queue it found empty: removes the
-/// repo's recovery entry and forgets it, unless a pointer showed up
-/// meanwhile.
+/// What a pass does for a repo whose queue it found empty: trims the
+/// deliveries, then removes the repo's recovery entry and forgets it,
+/// unless a pointer showed up meanwhile.
 pub(super) async fn housekeep(inner: &Inner, repo_uid: &Uid) -> anyhow::Result<()> {
     let ctx = &inner.ctx;
+    trim(ctx, repo_uid).await?;
     unmark_repo(ctx, repo_uid).await?;
     let queue = record::queue(repo_uid);
     if !queue.list_names(ctx.backend().as_ref()).await?.is_empty() {
@@ -246,5 +253,67 @@ pub(super) async fn housekeep(inner: &Inner, repo_uid: &Uid) -> anyhow::Result<(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .remove(repo_uid);
+    Ok(())
+}
+
+/// Keeps the newest [`KEEP_DELIVERIES`] finished deliveries of each
+/// webhook, and none of a webhook that no longer exists. A delivery still
+/// pending is never deleted here.
+async fn trim(ctx: &AppContext, repo_uid: &Uid) -> anyhow::Result<()> {
+    let backend = ctx.backend();
+    let root = format!("{}/", record::deliveries_root(repo_uid));
+    let mut by_hook: BTreeMap<String, (WebhookId, Vec<DeliveryId>)> = BTreeMap::new();
+    for key in list_all_keys(backend.as_ref(), &root).await? {
+        let Some((hook, file)) = key.strip_prefix(&root).and_then(|rest| rest.split_once('/')) else {
+            continue;
+        };
+        let (Ok(hook_id), Some(Ok(id))) = (hook.parse::<WebhookId>(), file.strip_suffix(".json").map(str::parse))
+        else {
+            continue;
+        };
+        by_hook
+            .entry(hook.to_owned())
+            .or_insert_with(|| (hook_id, Vec::new()))
+            .1
+            .push(id);
+    }
+    if by_hook.is_empty() {
+        return Ok(());
+    }
+    let live: HashSet<String> = webhook::list(ctx, repo_uid)
+        .await
+        .map_err(anyhow::Error::new)?
+        .into_iter()
+        .map(|hook| hook.id.to_string())
+        .collect();
+    let pending: HashSet<String> = record::queue(repo_uid)
+        .list_names(backend.as_ref())
+        .await?
+        .into_iter()
+        .collect();
+    for (name, (hook, mut ids)) in by_hook {
+        let collection = record::deliveries(repo_uid, &hook);
+        let doomed = if live.contains(&name) {
+            ids.sort_unstable();
+            let excess = ids.len().saturating_sub(KEEP_DELIVERIES);
+            ids.truncate(excess);
+            ids
+        } else {
+            ids
+        };
+        let keys: Vec<String> = doomed
+            .iter()
+            .filter(|id| !pending.contains(&record::queue_name(&hook, id)))
+            .filter_map(|id| collection.key(id.as_str()).ok())
+            .collect();
+        if keys.is_empty() {
+            continue;
+        }
+        backend
+            .delete_many(&keys)
+            .await
+            .context("deleting old webhook deliveries")?;
+        forget_deleted_history(backend.as_ref(), &collection).await?;
+    }
     Ok(())
 }

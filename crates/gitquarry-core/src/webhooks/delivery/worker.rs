@@ -1,4 +1,4 @@
-use super::queue;
+use super::queue::{self, REQUEUES};
 use super::record::{self, Delivery, DeliveryFailure, DeliveryId, DeliveryStatus};
 use super::send::{self, Attempt, Outcome};
 use super::{
@@ -10,6 +10,7 @@ use crate::storage::{Cas, audit, cas_retry_backoff, settings};
 use crate::webhooks::{StoredWebhook, WebhookId};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -26,6 +27,10 @@ const SYSTEM_ACTOR: &str = "system";
 const RETRY_PASS_AFTER: Duration = Duration::from_secs(5);
 
 pub(super) async fn poll(inner: &Arc<Inner>) -> anyhow::Result<usize> {
+    let requeues = REQUEUES.load(Ordering::Acquire);
+    if inner.requeues_seen.swap(requeues, Ordering::AcqRel) != requeues {
+        queue::recover(inner).await?;
+    }
     prune_hosts(inner);
     let now = inner.clock.now_ms();
     let repos: Vec<Uid> = inner

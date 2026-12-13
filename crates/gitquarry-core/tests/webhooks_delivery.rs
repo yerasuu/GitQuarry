@@ -13,7 +13,7 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{audit, get_json, list_all_keys};
 use gitquarry_core::webhooks::delivery::{
     self, Clock, DISABLED_REASON, DeliveryFailure, DeliveryId, DeliveryStatus, DeliverySummary, Engine,
-    MAX_PAYLOAD_BYTES, retry_delay,
+    MAX_PAYLOAD_BYTES, RedeliverError, retry_delay,
 };
 use gitquarry_core::webhooks::{DestinationPolicy, Resolver, WebhookEvent, WebhookId};
 use hmac::{Hmac, KeyInit, Mac};
@@ -28,6 +28,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const SECRET: &str = "delivery-secret-marker-367-abcdef";
+const ROTATED: &str = "rotated-secret-marker-367-0123456";
 
 struct ManualClock(AtomicU64);
 
@@ -591,6 +592,74 @@ async fn a_redirect_is_not_followed() {
 }
 
 #[tokio::test]
+async fn a_redelivery_keeps_its_id_and_body_and_signs_with_the_current_secret() {
+    let s = setup().await;
+    let rx = Receiver::start(|_| Reply::Status(200)).await;
+    let uid = &s.repo.uid;
+    let id = hook(&s.ctx, uid, rx.port(), &[WebhookEvent::Push], &s.resolver).await;
+    s.engine.enqueue(&push(uid)).await.unwrap();
+
+    let queued = summaries(&s.ctx, uid, &id).await.remove(0);
+    assert!(matches!(
+        delivery::redeliver(&s.ctx, uid, &id, &queued.id).await,
+        Err(RedeliverError::Pending)
+    ));
+    drain(&s.engine, &s.clock).await;
+
+    let unknown: DeliveryId = "0190d6a0-0000-7000-8000-000000000000".parse().unwrap();
+    assert!(matches!(
+        delivery::redeliver(&s.ctx, uid, &id, &unknown).await,
+        Err(RedeliverError::DeliveryNotFound)
+    ));
+    let other: WebhookId = "0123456789abcdef".parse().unwrap();
+    assert!(matches!(
+        delivery::redeliver(&s.ctx, uid, &other, &queued.id).await,
+        Err(RedeliverError::WebhookNotFound)
+    ));
+
+    webhook::rotate_secret(&s.ctx, uid, &id, SecretChoice::Own(ROTATED))
+        .await
+        .unwrap();
+    let requeued = delivery::redeliver(&s.ctx, uid, &id, &queued.id).await.unwrap();
+    assert_eq!(requeued.id, queued.id);
+    assert_eq!(requeued.status, DeliveryStatus::Pending);
+    assert_eq!(requeued.attempts, 0);
+    assert!(requeued.redelivery);
+    assert!(matches!(
+        delivery::redeliver(&s.ctx, uid, &id, &queued.id).await,
+        Err(RedeliverError::Pending)
+    ));
+    assert_eq!(s.engine.poll().await.unwrap(), 1, "a redelivery is picked up at once");
+    match delivery::redeliver(&s.ctx, uid, &id, &queued.id).await {
+        Err(RedeliverError::RateLimited { retry_after }) => assert!(retry_after <= Duration::from_secs(10)),
+        other => panic!("expected the rate limit, got {other:?}"),
+    }
+
+    let requests = rx.take();
+    assert_eq!(requests.len(), 2);
+    let (first, again) = (&requests[0], &requests[1]);
+    assert_eq!(
+        again.header("x-gitquarry-delivery"),
+        Some(queued.id.as_str()),
+        "same delivery id"
+    );
+    assert_eq!(again.header("x-gitquarry-redelivery"), Some("true"));
+    assert_eq!(again.body, first.body);
+    let timestamp = again.header("x-gitquarry-timestamp").unwrap();
+    assert_eq!(
+        again.header("x-gitquarry-signature"),
+        Some(expected_signature(ROTATED, timestamp, &again.body).as_str())
+    );
+    assert_ne!(
+        again.header("x-gitquarry-signature"),
+        Some(expected_signature(SECRET, timestamp, &again.body).as_str())
+    );
+    let done = summaries(&s.ctx, uid, &id).await.remove(0);
+    assert_eq!(done.status, DeliveryStatus::Succeeded);
+    assert!(done.redelivery);
+}
+
+#[tokio::test]
 async fn pending_deliveries_survive_a_restart() {
     let s = setup().await;
     let rx = Receiver::start(|_| Reply::Status(200)).await;
@@ -641,6 +710,46 @@ async fn two_engines_over_one_bucket_never_send_the_same_attempt() {
     let distinct: BTreeSet<&String> = ids.iter().collect();
     assert_eq!(ids.len(), 8);
     assert_eq!(distinct.len(), 8, "every delivery sent exactly once");
+}
+
+#[tokio::test]
+async fn only_the_newest_fifty_deliveries_are_kept_and_listed_without_bodies() {
+    let s = setup().await;
+    let rx = Receiver::start(|_| Reply::Status(200)).await;
+    let uid = &s.repo.uid;
+    let id = hook(&s.ctx, uid, rx.port(), &[WebhookEvent::Push], &s.resolver).await;
+    for _ in 0..55 {
+        s.engine.enqueue(&push(uid)).await.unwrap();
+    }
+    assert_eq!(drain(&s.engine, &s.clock).await, 55);
+
+    let mut sent: Vec<DeliveryId> = rx
+        .take()
+        .iter()
+        .map(|r| r.header("x-gitquarry-delivery").unwrap().parse().unwrap())
+        .collect();
+    sent.sort_unstable_by(|a, b| b.cmp(a));
+    sent.truncate(50);
+    let stored = list_all_keys(s.ctx.backend().as_ref(), &format!("repos/{uid}/webhook-deliveries/"))
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 50);
+    let listed = delivery::list_deliveries(&s.ctx, uid, &id, 500).await.unwrap();
+    assert_eq!(listed.iter().map(|d| d.id.clone()).collect::<Vec<_>>(), sent);
+    let three = delivery::list_deliveries(&s.ctx, uid, &id, 3).await.unwrap();
+    assert_eq!(three, listed[..3]);
+    for queue in [
+        format!("repos/{uid}/webhook-queue/"),
+        ".conf/index/webhook-queues/".to_string(),
+    ] {
+        assert!(
+            list_all_keys(s.ctx.backend().as_ref(), &queue)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{queue} left behind"
+        );
+    }
 }
 
 async fn keys(ctx: &AppContext, prefix: &str) -> Vec<String> {
@@ -753,6 +862,11 @@ async fn no_secret_reaches_a_log_a_debug_print_or_a_stored_delivery() {
     s.resolver.set("10.0.0.7");
     s.engine.enqueue(&push(uid)).await.unwrap();
     drain(&s.engine, &s.clock).await;
+    let redelivered = summaries(&s.ctx, uid, &failing).await.remove(0);
+    delivery::redeliver(&s.ctx, uid, &failing, &redelivered.id)
+        .await
+        .unwrap();
+    let refusal = delivery::redeliver(&s.ctx, uid, &failing, &redelivered.id).await;
 
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert!(
@@ -760,13 +874,17 @@ async fn no_secret_reaches_a_log_a_debug_print_or_a_stored_delivery() {
         "the capture saw the engine's logs: {logs}"
     );
     let printed = format!(
-        "{:?} {:?} {:?} {:?}",
+        "{:?} {:?} {:?} {:?} {:?}",
         s.engine,
         summaries(&s.ctx, uid, &failing).await,
         summaries(&s.ctx, uid, &refused).await,
         webhook::get(&s.ctx, uid, &failing).await.unwrap(),
+        refusal,
     );
-    assert!(!logs.contains(SECRET), "a log line holds the secret");
+    assert!(
+        !logs.contains(SECRET) && !logs.contains(ROTATED),
+        "a log line holds a secret"
+    );
     assert!(!printed.contains(SECRET), "a Debug print holds the secret");
     for prefix in [
         format!("repos/{uid}/webhook-deliveries/"),

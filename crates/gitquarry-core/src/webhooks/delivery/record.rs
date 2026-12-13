@@ -218,6 +218,10 @@ pub(crate) fn deliveries(repo_uid: &Uid, webhook_id: &WebhookId) -> Collection {
     Collection::new_owned(format!("{REPOS_PREFIX}/{repo_uid}/webhook-deliveries/{webhook_id}"))
 }
 
+pub(crate) fn deliveries_root(repo_uid: &Uid) -> String {
+    format!("{REPOS_PREFIX}/{repo_uid}/webhook-deliveries")
+}
+
 /// A repo's pending deliveries, one empty entry named `<webhook>/<delivery>`
 /// each, so the worker reads only what is still owed and never a
 /// webhook's whole history. A pointer may outlive its delivery's last

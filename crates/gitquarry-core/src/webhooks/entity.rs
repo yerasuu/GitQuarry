@@ -161,4 +161,7 @@ pub(crate) struct StoredWebhook {
     #[serde(flatten)]
     pub(crate) hook: Webhook,
     pub(crate) secret: WebhookSecret,
+    /// When the last manual redelivery was queued, in Unix milliseconds; what
+    /// rate-limits them across processes.
+    pub(crate) redelivered_at_ms: u64,
 }

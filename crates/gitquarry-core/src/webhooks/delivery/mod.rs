@@ -3,7 +3,7 @@
 //!
 //! Layout, all sealed and written with plain `put`:
 //! - `repos/<uid>/webhook-deliveries/<webhook>/<delivery>`: every delivery,
-//!   listed newest first, at most [`KEEP_DELIVERIES`] at a time.
+//!   the newest [`KEEP_DELIVERIES`] per webhook kept.
 //! - `repos/<uid>/webhook-queue/<webhook>/<delivery>`: an empty pointer per
 //!   delivery still pending, so a pass reads what is owed and not history.
 //! - `.conf/index/webhook-queues/<uid>`: the repos whose queue may hold
@@ -29,6 +29,7 @@ mod list;
 mod payload;
 mod queue;
 mod record;
+mod redeliver;
 mod send;
 mod sign;
 mod worker;
@@ -36,6 +37,7 @@ mod worker;
 pub use list::list_deliveries;
 pub use payload::{MAX_PAYLOAD_BYTES, PAYLOAD_SCHEMA};
 pub use record::{DeliveryFailure, DeliveryId, DeliveryStatus, DeliverySummary, InvalidDeliveryId};
+pub use redeliver::{RedeliverError, redeliver};
 pub use send::{CONNECT_TIMEOUT, MAX_RESPONSE_READ, REQUEST_TIMEOUT, RESOLVE_TIMEOUT};
 
 pub(crate) use queue::{hooks_changed, purge_webhook, unmark_repo};
@@ -45,6 +47,7 @@ use crate::events::{Consumer, RepoEvent};
 use crate::storage::uid::Uid;
 use crate::webhooks::Resolver;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
@@ -63,7 +66,7 @@ pub const CLAIM_LEASE: Duration = Duration::from_secs(30);
 pub const DISABLE_AFTER_FAILED_DELIVERIES: u32 = 20;
 /// The `disabled_reason` delivery sets.
 pub const DISABLED_REASON: &str = "too many failed deliveries";
-/// Most deliveries [`list_deliveries`] returns per webhook.
+/// Deliveries kept per webhook; older finished ones are deleted.
 pub const KEEP_DELIVERIES: usize = 50;
 /// How often the worker looks for due deliveries.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -75,6 +78,8 @@ pub const HOOKS_CACHE_TTL: Duration = Duration::from_secs(30);
 /// Bus events waiting to be queued; past this, events are dropped (and
 /// logged) rather than ever slowing the emitter.
 pub const MAX_PENDING_ENQUEUES: usize = 256;
+/// Shortest time between two manual redeliveries of one webhook.
+pub const REDELIVERY_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Waits before attempts 2 to [`MAX_ATTEMPTS`].
 const BACKOFF: [Duration; 4] = [
@@ -141,6 +146,7 @@ struct Inner {
     /// One semaphore per destination host; entries nobody holds are pruned
     /// every pass.
     hosts: Mutex<HashMap<String, Arc<Semaphore>>>,
+    requeues_seen: AtomicU64,
 }
 
 impl std::fmt::Debug for Engine {
@@ -165,6 +171,7 @@ impl Engine {
                 enqueue_slots: Arc::new(Semaphore::new(MAX_PENDING_ENQUEUES)),
                 in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
                 hosts: Mutex::default(),
+                requeues_seen: AtomicU64::new(queue::REQUEUES.load(Ordering::Acquire)),
             }),
         }
     }
