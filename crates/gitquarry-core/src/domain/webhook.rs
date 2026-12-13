@@ -17,6 +17,7 @@ use crate::storage::audit::format_unix_secs;
 use crate::storage::history::forget_deleted_history;
 use crate::storage::uid::Uid;
 use crate::storage::{Cas, REPOS_PREFIX, cas_retry_backoff};
+use crate::webhooks::delivery;
 use crate::webhooks::{
     DestinationError, MAX_SECRET_LEN, MAX_WEBHOOKS_PER_REPO, MIN_SECRET_LEN, Resolver, SecretError, StoredWebhook,
     Webhook, WebhookEvent, WebhookId, WebhookSecret,
@@ -28,7 +29,7 @@ use std::fmt;
 
 const MAX_ATTEMPTS: u32 = 5;
 
-fn collection(repo_uid: &Uid) -> Collection {
+pub(crate) fn collection(repo_uid: &Uid) -> Collection {
     Collection::new_owned(format!("{REPOS_PREFIX}/{repo_uid}/webhooks"))
 }
 
@@ -228,6 +229,7 @@ pub async fn create(
             .await?;
         match cas {
             Cas::Ok => {
+                delivery::hooks_changed();
                 let generated = matches!(new.secret, SecretChoice::Generate);
                 return Ok(Issued {
                     webhook: stored.hook,
@@ -273,6 +275,7 @@ pub async fn update(
         hook.active = changes.active;
     })
     .await?;
+    delivery::hooks_changed();
     Ok(stored.hook)
 }
 
@@ -302,7 +305,8 @@ pub async fn rotate_secret(
 }
 
 /// Deletes the webhook and forgets the copy s3db archived of it, returning
-/// what was deleted.
+/// what was deleted. Its deliveries go too, best-effort: what is left is
+/// removed by the delivery worker the next time the repo's queue empties.
 ///
 /// # Errors
 ///
@@ -316,6 +320,11 @@ pub async fn delete(ctx: &AppContext, repo_uid: &Uid, id: &WebhookId) -> Result<
         .delete(ctx.backend().as_ref(), &ctx.cipher, id.as_str())
         .await
         .context("couldn't delete the webhook, it is still configured")?;
+    delivery::hooks_changed();
+    if let Err(e) = delivery::purge_webhook(ctx, repo_uid, id).await {
+        tracing::warn!(target: "gitquarry::webhooks", webhook = %id, error = %format!("{e:#}"),
+            "couldn't delete a deleted webhook's deliveries; the delivery worker will");
+    }
     forget_history(ctx, &collection, id)
         .await
         .context("webhook deleted, but a sealed copy of its secret is still in the bucket")?;

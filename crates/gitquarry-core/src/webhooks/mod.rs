@@ -5,6 +5,7 @@
 //! webhooks and their operations are [`crate::domain::webhook`].
 
 mod address;
+pub mod delivery;
 mod entity;
 mod guard;
 

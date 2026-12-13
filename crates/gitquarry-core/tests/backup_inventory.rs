@@ -70,6 +70,19 @@ fn webhooks_classify_as_entities() {
     }
 }
 
+/// Webhook deliveries are operational state: a restore that brought them
+/// back would resend old events.
+#[test]
+fn webhook_deliveries_and_their_queues_are_never_copied() {
+    for key in [
+        "repos/abc123/webhook-deliveries/0123456789abcdef/0190d6a0-0000-7000-8000-000000000000.json",
+        "repos/abc123/webhook-queue/0123456789abcdef/0190d6a0-0000-7000-8000-000000000000.json",
+        ".conf/index/webhook-queues/abc123.json",
+    ] {
+        assert_eq!(classify(key), Class::Never, "{key}");
+    }
+}
+
 #[test]
 fn a_publish_mirrors_own_packs_classify_as_git() {
     assert_eq!(
@@ -232,6 +245,7 @@ fn placeholder_samples() -> BTreeMap<&'static str, &'static str> {
         ("parent_uid", "sampleuid"),
         ("user_uid", "sampleuid"),
         ("mirror_id", "samplemirror"),
+        ("webhook_id", "0123456789abcdef"),
         ("number", "1"),
         ("month", "2026-08"),
         ("kind", "user"),

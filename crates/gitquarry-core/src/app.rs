@@ -117,7 +117,7 @@ pub struct AppContext {
     /// `[api]` in `gitquarry.toml` — see [`crate::api::limits`].
     pub api_limits: crate::api::limits::ApiLimits,
     /// Fan-out point for domain state changes (push, MR, issue, release) —
-    /// see [`crate::events`]. No consumers registered yet.
+    /// see [`crate::events`].
     pub events: crate::events::EventBus,
     /// `None` unless `gitquarry-server` wired one in at startup — see
     /// [`crate::mirror::MirrorSyncHook`]'s own doc comment for why this is

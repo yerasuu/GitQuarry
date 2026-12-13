@@ -35,6 +35,8 @@ russh = "0.63.3"
 rand = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
+# Webhook delivery signatures (src/webhooks/delivery/sign.rs).
+hmac = { workspace = true }
 
 # dyn-dispatch for MirrorSyncHook (mirror/mod.rs) -- gitquarry-server wires
 # gitquarry-mirror-external's real implementation in at startup, since core
@@ -86,8 +88,10 @@ gitquarry-federation = { path = "../gitquarry-federation" }
 # tests/auth_domain_user_totp.rs derives TOTP codes on its own, independent
 # of gitquarry-auth-crypto (a real dependency that owns this in production).
 data-encoding = { workspace = true }
-hmac = { workspace = true }
 sha1 = { workspace = true }
+# tests/webhooks_delivery.rs captures every log line to check none carries a
+# webhook secret; same version and features gitquarry-webui's tests use.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
 
 [lints.rust]
 unsafe_code = "forbid"

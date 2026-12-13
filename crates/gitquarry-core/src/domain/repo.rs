@@ -316,6 +316,11 @@ pub async fn purge(ctx: &AppContext, resolved: &ResolvedRepo, full_name: &str) -
     let _ =
         storage::settings::set_mirrors_enabled_index(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, false).await;
     access::clear_repo_permission_index(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid).await?;
+    // Outside the repo prefix too, like the mirrors index above.
+    if let Err(e) = crate::webhooks::delivery::unmark_repo(ctx, &resolved.uid).await {
+        tracing::warn!(target: "gitquarry::webhooks", repo = %resolved.uid, error = %format!("{e:#}"),
+            "couldn't remove a purged repo from the webhook queue index");
+    }
     Ok(())
 }
 
@@ -341,8 +346,10 @@ pub async fn purge(ctx: &AppContext, resolved: &ResolvedRepo, full_name: &str) -
 /// record; neither is under `publish/`, so each needs its own entry.
 ///
 /// `webhooks/` holds each webhook's signing secret, and a copy would also
-/// keep telling the source's receivers about another repo's pushes.
-const NOT_INHERITED_BY_A_COPY: [&str; 8] = [
+/// keep telling the source's receivers about another repo's pushes. Its
+/// `webhook-deliveries/` and `webhook-queue/` go with it: the copy has no
+/// webhook to send them to.
+const NOT_INHERITED_BY_A_COPY: [&str; 10] = [
     "mirrors/",
     "merges/",
     "lfs-locks/",
@@ -351,6 +358,8 @@ const NOT_INHERITED_BY_A_COPY: [&str; 8] = [
     "publish-mirrors/",
     "publish-log/",
     "webhooks/",
+    "webhook-deliveries/",
+    "webhook-queue/",
 ];
 
 /// Strips [`NOT_INHERITED_BY_A_COPY`] from a freshly copied repo. Runs

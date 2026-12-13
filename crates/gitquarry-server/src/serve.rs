@@ -565,6 +565,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
         }
     }));
 
+    let webhook_engine = gitquarry_core::webhooks::delivery::Engine::new(
+        Arc::clone(&ctx),
+        Arc::new(gitquarry_core::webhooks::SystemResolver),
+        Arc::new(gitquarry_core::webhooks::delivery::SystemClock),
+    );
+    ctx.events.register(webhook_engine.consumer());
+
     // Warms `ctx.visible_repo_uids_cache` before either server accepts a
     // connection, so the very first hit on the home page (this deployment's
     // highest-traffic view) doesn't pay for a cold `list_prefix` — it reads
@@ -604,6 +611,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         .spawn(deleted_repo_sweep::run_periodic_sweep(Arc::clone(&ctx)));
     ctx.shutdown
         .spawn(gitquarry_core::api::idempotency::run_periodic_sweep(Arc::clone(&ctx)));
+    ctx.shutdown.spawn(webhook_engine.run());
     if let Some(spool) = spool {
         ctx.shutdown.spawn(run_periodic_spool_recovery(Arc::clone(&ctx), spool));
     }

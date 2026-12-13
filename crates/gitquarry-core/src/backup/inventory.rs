@@ -59,8 +59,8 @@ pub enum Class {
     /// (one object per commit ever verified).
     Derived,
     /// Transient or self-referential: s3db's own transaction/WAL keys,
-    /// snapshot leases, `/_api/v1` idempotency keys, and the backup
-    /// system's own output. Copying these
+    /// snapshot leases, `/_api/v1` idempotency keys, webhook deliveries and
+    /// their queues, and the backup system's own output. Copying these
     /// would at best be pointless and at worst make a backup back up its
     /// own previous backups.
     Never,
@@ -222,6 +222,13 @@ fn classify_repo(rest: &str) -> Class {
     if tail.starts_with("search-index/") || tail.starts_with("issue-index/") {
         return Class::Derived;
     }
+    // Webhook deliveries and their queue (`webhooks::delivery`): operational
+    // state, not data. Nothing could rebuild them, so they aren't derived,
+    // and a restore that brought them back would resend old events to
+    // receivers that already got them.
+    if tail.starts_with("webhook-deliveries/") || tail.starts_with("webhook-queue/") {
+        return Class::Never;
+    }
     Class::Unknown
 }
 
@@ -287,6 +294,11 @@ fn classify_conf(rest: &str) -> Class {
 fn classify_index(rest: &str) -> Class {
     if matches!(rest, "password-login-count.json" | "signing-epoch.json") {
         return Class::Entities;
+    }
+    // The repos with queued webhook deliveries: never copied, like the
+    // queues it points at (see [`classify_repo`]).
+    if rest.starts_with("webhook-queues/") {
+        return Class::Never;
     }
     if REBUILDABLE_INDEXES.iter().any(|prefix| rest.starts_with(prefix)) {
         return Class::Derived;
