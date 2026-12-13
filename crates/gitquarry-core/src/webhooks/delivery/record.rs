@@ -93,13 +93,15 @@ pub enum DeliveryFailure {
     DestinationRefused,
     /// The host didn't resolve, or resolved to nothing.
     Dns,
+    /// The connection failed, including a TLS handshake that rejects the
+    /// certificate (reqwest reports that as a connect error).
     Connect,
     Timeout,
     /// A 3xx answer: redirects are never followed.
     Redirect,
     /// Any other answer outside 2xx.
     HttpStatus,
-    /// The request failed some other way (TLS, a broken response).
+    /// The request failed after connecting, for example on a broken response.
     Request,
     /// The webhook was disabled before this delivery went out. Permanent,
     /// and not counted against the webhook.
