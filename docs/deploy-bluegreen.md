@@ -108,7 +108,7 @@ release wrote counts) must not exceed the previous release's data revision
 must pass `/_readyz` (no smoke: it is the release that served until now),
 takes the traffic back and the new colour stops: exit 3. Otherwise nothing
 is restarted and the script exits 4 with the reason, e.g. `the bucket's
-reader floor is 3, above v0.7.0's data revision 2: only a backup goes back`.
+reader floor is 3, above v0.6.1's data revision 2: only a backup goes back`.
 
 ### Stop-the-world short cut
 
@@ -165,7 +165,7 @@ the token, password and key path replaced by `***`.
 Bootstrap, once, by hand: write the serving colour to `active` and its tag
 to `<colour>.tag`. Write `revisions/<tag>` too when the running release's
 `gitquarry migrate` prints no `data version X of Y, reader floor N` line
-(0.7.0 and earlier): 2 for 0.6.0 to 0.7.0 (release-compat.md, revision
+(0.6.1 and earlier): 2 for 0.6.0 and 0.6.1 (release-compat.md, revision
 table). Without it the first deploy has no automatic rollback.
 
 ## Runtime adapter

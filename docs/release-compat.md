@@ -65,12 +65,12 @@ floor, data revisions per release), `gitquarry_core::migrations::compat`,
 
 | Revision | Name | Phase | Why |
 |---|---|---|---|
-| 1 | `group-members` (0.5.0) | Contract | Clears `Group` `owners`/`teams` after folding them into `members`; a 0.4.x process reads access only from those fields and keeps writing them after the stamp. At or below `PREVIOUS_RELEASE_REVISION` (2), so the startup still runs it: 0.5.0 to 0.7.0 apply it at their own startup, and on a fresh bucket it has nothing to fold. |
+| 1 | `group-members` (0.5.0) | Contract | Clears `Group` `owners`/`teams` after folding them into `members`; a 0.4.x process reads access only from those fields and keeps writing them after the stamp. At or below `PREVIOUS_RELEASE_REVISION` (2), so the startup still runs it: 0.5.0 and every later release apply it at their own startup, and on a fresh bucket it has nothing to fold. |
 | 2 | `repo-permission-index` (0.6.0) | Expand | Only adds index entries for grants in `User::repos`. A grant 0.5.x writes after the stamp lands without its entry, but access is decided from `User::repos`; it is only hidden from the grid, as before. |
-| 3 | `reader-floor` (first release with the floor) | Expand | Raises `min_reader` to 3 only on a bucket that already holds an `Unlisted` repo (lazy). 0.7.0 ignores the field and every binary that enforces it is at revision 3 or later, so no running process is shut out. It does mark rollback to 0.7.0 as unsafe for the deploy script, which is the honest answer once revision 3 is the floor. |
+| 3 | `reader-floor` (0.7.0, the first release with the floor) | Expand | Raises `min_reader` to 3 only on a bucket that already holds an `Unlisted` repo (lazy). 0.6.1 ignores the field and every binary that enforces it is at revision 3 or later, so no running process is shut out. It does mark rollback to 0.6.1 as unsafe for the deploy script, which is the honest answer: 0.6.1 can't decode an `Unlisted` repo. |
 
 This release therefore has no contract migration pending on any bucket a
-0.7.0 has run on, nor on a fresh one.
+0.6.1 has run on, nor on a fresh one.
 
 ## The `compat:` declaration
 
@@ -114,8 +114,10 @@ wrongly is the failure this exists to prevent.
 v0.7.0 declares `stop-the-world` against v0.6.1: 0.6.1 can't decode a
 `RepoConfig` with `Visibility::Unlisted`, and it ignores
 `PersonalAccessToken.api`, so it would accept an API token minted on 0.7.0
-as a git token; core and `gitquarry-artifacts` must also run the same
-release.
+as a git token; it drops the tracker, board and mirror fields 0.7.0 adds
+when it rewrites those objects and misreads the records under
+`repos/<uid>/mirrors/<id>/`; core, `gitquarry-tracker` and
+`gitquarry-artifacts` must also run the same release.
 
 ## `gitquarry release-compat`
 
