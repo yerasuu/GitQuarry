@@ -48,6 +48,23 @@ pub async fn forget_deleted_history(backend: &dyn Backend, collection: &Collecti
     Ok(())
 }
 
+/// Counts the archived copies [`forget_deleted_history`] would forget, one
+/// per version of every name that is no longer a live entry of
+/// `collection`, and changes nothing. Reads keys only, never a copy, so it
+/// needs no cipher and reveals nothing of what the copies hold.
+///
+/// # Errors
+///
+/// A bucket error while listing the collection or its `.history/`.
+pub async fn count_deleted_history(backend: &dyn Backend, collection: &Collection) -> Result<usize> {
+    let live = collection.list_names(backend).await?.into_iter().collect();
+    let mut copies = 0;
+    for name in &deleted_with_history(backend, collection, &live).await? {
+        copies += collection.list_versions(backend, name).await?.len();
+    }
+    Ok(copies)
+}
+
 /// The names under `.history/` that aren't in `live`. A name is everything
 /// before the last `/`: the version file after it is a single segment (s3db
 /// validates the etag as one), while a name may itself contain `/`.
