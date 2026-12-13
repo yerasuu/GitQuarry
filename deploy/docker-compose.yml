@@ -48,6 +48,64 @@ services:
     networks:
       - expose-public
 
+  # Optional modules, off unless asked for:
+  #   docker compose -f deploy/docker-compose.yml --profile modules up -d
+  # Each one is its own process that binds loopback only and talks to core
+  # over loopback, so it must share core's network namespace
+  # (`network_mode: service:gitquarry`); that also means it cannot publish
+  # ports or join a network of its own. Core and module must run the same
+  # release, and recreating `gitquarry` leaves a module attached to the old
+  # namespace: recreate the module with it (`up -d --force-recreate`).
+  # gitquarry.toml needs the matching [tracker] / [artifacts] section with
+  # the same `internal_token` as the module's own file, and the module's
+  # `listen` / `core_internal_url` must agree with that section's
+  # `tracker_url` / `internal_bind` (`artifacts_url` for artifacts). Core's `/_readyz` stays 503 while a configured
+  # module is down. Federation is not run from here.
+  #
+  # The image HEALTHCHECK probes core's port 8080 and would only repeat
+  # core's own state in a shared namespace, so it is disabled. A module's
+  # only route is `/_internal/health`, which needs the internal token; the
+  # image has no curl, so there is no check to run here.
+  gitquarry-tracker:
+    profiles: ["modules"]
+    image: gitquarry:latest
+    container_name: gitquarry-tracker
+    entrypoint: ["gitquarry-tracker"]
+    # Resets the image CMD, which holds core's `--web-bind` flags.
+    command: []
+    network_mode: "service:gitquarry"
+    depends_on:
+      - gitquarry
+    restart: unless-stopped
+    # `shutdown_grace_secs` defaults to 120 s; 150 s leaves margin. Raise it
+    # with that setting in gitquarry-tracker.toml.
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_TRACKER_CONFIG=/app/gitquarry-tracker.toml
+    volumes:
+      - ../gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
+
+  gitquarry-artifacts:
+    profiles: ["modules"]
+    image: gitquarry:latest
+    container_name: gitquarry-artifacts
+    entrypoint: ["gitquarry-artifacts"]
+    command: []
+    network_mode: "service:gitquarry"
+    depends_on:
+      - gitquarry
+    restart: unless-stopped
+    # `shutdown_grace_secs` defaults to 120 s, as for the tracker.
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_ARTIFACTS_CONFIG=/app/gitquarry-artifacts.toml
+    volumes:
+      - ../gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
+
 networks:
   expose-public:
     external: true
