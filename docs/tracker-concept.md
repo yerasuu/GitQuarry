@@ -37,8 +37,12 @@ Built:
   advisory WIP limit; no sprints, backlog or swimlanes), **Phase 2** (parent,
   dependencies, estimate), plus two things the plan never had: per-repo issue
   priorities and kinds, and `!N` merge request mentions.
-- From Phase 5, only bulk close/reopen (`/_issues/bulk`, `/_milestones/bulk`,
-  at most `MAX_BULK_ITEMS = 100` rows) and a single `ISSUE_TEMPLATE.md`.
+- From Phase 5: bulk close/reopen (`/_issues/bulk`, `/_milestones/bulk`, at most
+  `MAX_BULK_ITEMS = 100` rows), bulk label add/remove, assignee and milestone
+  on issues, and a single `ISSUE_TEMPLATE.md`.
+- The issue list filters by status, text, priority, kind, label, assignee,
+  milestone and author (`none` where it applies), sorts newest, oldest,
+  recently updated or by priority, and shows 25 issues a page with the total.
 
 Not built (nothing in the tree, checked by grep for the names below):
 
@@ -52,7 +56,7 @@ Not built (nothing in the tree, checked by grep for the names below):
   consumes it.
 - **Phase 1 leftovers**: `MilestoneMeta.start_date`/`is_sprint`, the backlog view,
   swimlanes.
-- **Phase 5 leftovers**: bulk label/assign, `.gitquarry/ISSUE_TEMPLATE/*.md`,
+- **Phase 5 leftovers**: `.gitquarry/ISSUE_TEMPLATE/*.md`,
   multiple boards per repo, `board_managers`.
 - Open board task: cross-repo references (#358).
 
@@ -123,9 +127,9 @@ Not built:
 - Fixed rule set v1: `AutomationRule { trigger: PrMerged | LabelAdded(String) | IssueTransitioned(String), action: TransitionIssue(String) | MoveCardToColumn(usize) }`, stored per repo (embedded list, same shape as `SavedFilter`).
 - Settings UI: add/remove rules from the fixed trigger/action pairs above (dropdowns, not free text) — a v2 generic rule builder is explicitly deferred, see below.
 
-### Phase 5 — bulk actions, templates, multi-board, per-board permissions (bulk close/reopen and one issue template built)
+### Phase 5 — bulk actions, templates, multi-board, per-board permissions (bulk actions and one issue template built)
 
-- Bulk issue actions (multi-select on the issues list → close/reopen/label/assign N at once). Built: close/reopen only, for issues, milestones and merge requests; label/assign remain.
+- Bulk issue actions (multi-select on the issues list → close/reopen/label/assign N at once). Built: close/reopen for issues, milestones and merge requests; for issues also add/remove a label, set the assignee and set the milestone. Each field change is its own tracker call (`POST /_internal/issues/{number}/change`, `domain::issue::change`) that reads and writes the issue under one CAS, so it never overwrites a concurrent edit of another field; at most 8 issues are changed at once, an issue tracker refuses (closed milestone, unknown label or user) fails alone, and the list reports which issues weren't changed and why.
 - Issue templates (`.gitquarry/ISSUE_TEMPLATE/*.md`, same discovery idea the PR-template gap already names in `feature-compare.md`). Built today: one `ISSUE_TEMPLATE.md` read from the repo (`webui/repo/mod.rs`, `read_repo_template`); the directory form is not.
 - Multiple named boards per repo (today one board per repo: `Board` is one object under `repos/<uid>/board`) (`Board` keyed by name instead of the current single implicit board) with independent column sets.
 - Per-board manage permission (today board management is flat `Developer+` repo-wide) — a `board_managers: Vec<String>` override list, same shape `RepoConfig`'s other override lists already use.
