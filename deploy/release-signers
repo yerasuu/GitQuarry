@@ -9,7 +9,7 @@
 #
 #   owner@gitquarry namespaces="git,gitquarry-release-v*" ssh-ed25519 AAAA...
 #
-# No key is listed yet, so every release fails verification until the owner
-# adds his public release key here (docs/release-signing.md). The deploy
-# must read this file from the running release's checkout or an
-# operator-managed path, never from the release it is about to install.
+# The deploy must read this file from the running release's checkout or an
+# operator-managed path, never from the release it is about to install
+# (docs/release-signing.md).
+owner@gitquarry namespaces="git,gitquarry-release-v*" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILLuG2gYbon9Tbf/inIkoslC73hKXRqUsEkj0PGhBVfW
