@@ -52,8 +52,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 
-/// Attempts per delivery, the first included.
-pub const MAX_ATTEMPTS: u32 = 5;
+/// Attempts per delivery: the first, sent at once, and one retry after each
+/// step of the backoff (10 s, 1 min, 10 min, 1 h, 6 h).
+pub const MAX_ATTEMPTS: u32 = 6;
 /// Deliveries being sent at once by one process.
 pub const MAX_IN_FLIGHT: usize = 8;
 /// Deliveries being sent at once to one destination host by one process.
@@ -82,11 +83,12 @@ pub const MAX_PENDING_ENQUEUES: usize = 256;
 pub const REDELIVERY_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Waits before attempts 2 to [`MAX_ATTEMPTS`].
-const BACKOFF: [Duration; 4] = [
+const BACKOFF: [Duration; MAX_ATTEMPTS as usize - 1] = [
     Duration::from_secs(10),
     Duration::from_secs(60),
     Duration::from_secs(600),
     Duration::from_secs(3600),
+    Duration::from_secs(6 * 3600),
 ];
 
 /// How long to wait after the `attempts_made`-th failed attempt before the

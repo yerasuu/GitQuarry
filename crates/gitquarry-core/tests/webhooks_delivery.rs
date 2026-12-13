@@ -12,7 +12,7 @@ use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{audit, get_json, list_all_keys};
 use gitquarry_core::webhooks::delivery::{
-    self, Clock, DISABLED_REASON, DeliveryFailure, DeliveryId, DeliveryStatus, DeliverySummary, Engine,
+    self, Clock, DISABLED_REASON, DeliveryFailure, DeliveryId, DeliveryStatus, DeliverySummary, Engine, MAX_ATTEMPTS,
     MAX_PAYLOAD_BYTES, RedeliverError, retry_delay,
 };
 use gitquarry_core::webhooks::{DestinationPolicy, Resolver, WebhookEvent, WebhookId};
@@ -469,7 +469,9 @@ fn the_backoff_schedule_is_fixed() {
     assert_eq!(retry_delay(2), Some(Duration::from_secs(60)));
     assert_eq!(retry_delay(3), Some(Duration::from_secs(600)));
     assert_eq!(retry_delay(4), Some(Duration::from_secs(3600)));
-    assert_eq!(retry_delay(5), None, "five attempts in all");
+    assert_eq!(retry_delay(5), Some(Duration::from_secs(6 * 3600)));
+    assert_eq!(retry_delay(6), None, "six attempts in all");
+    assert_eq!(MAX_ATTEMPTS, 6);
 }
 
 #[tokio::test]
@@ -504,17 +506,17 @@ async fn a_500_is_retried_after_its_backoff() {
 }
 
 #[tokio::test]
-async fn five_failed_attempts_fail_the_delivery_and_count_against_the_webhook() {
+async fn six_failed_attempts_fail_the_delivery_and_count_against_the_webhook() {
     let s = setup().await;
-    let rx = Receiver::start(|n| Reply::Status(if n < 5 { 503 } else { 200 })).await;
+    let rx = Receiver::start(|n| Reply::Status(if n < 6 { 503 } else { 200 })).await;
     let uid = &s.repo.uid;
     let id = hook(&s.ctx, uid, rx.port(), &[WebhookEvent::Push], &s.resolver).await;
     s.engine.enqueue(&push(uid)).await.unwrap();
 
-    assert_eq!(drain(&s.engine, &s.clock).await, 5);
+    assert_eq!(drain(&s.engine, &s.clock).await, 6);
     let failed = summaries(&s.ctx, uid, &id).await.remove(0);
     assert_eq!(failed.status, DeliveryStatus::Failed);
-    assert_eq!(failed.attempts, 5);
+    assert_eq!(failed.attempts, 6);
     let hook_now = webhook::get(&s.ctx, uid, &id).await.unwrap();
     assert_eq!(hook_now.consecutive_failures, 1);
     assert!(hook_now.active);
