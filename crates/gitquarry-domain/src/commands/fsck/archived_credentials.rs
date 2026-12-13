@@ -27,6 +27,9 @@ const PEER_TOKENS_ROOT: &str = ".conf/peer-tokens";
 /// repo, `repos/<uid>/mirrors` and `repos/<uid>/publish-mirrors`.
 const EXTERNAL_MIRRORS: &str = "mirrors";
 const PUBLISH_MIRRORS: &str = "publish-mirrors";
+/// `gitquarry_core::domain::webhook`: one collection per repo,
+/// `repos/<uid>/webhooks`, each entry holding a signing secret.
+const WEBHOOKS: &str = "webhooks";
 
 struct Swept {
     label: &'static str,
@@ -89,6 +92,7 @@ async fn scan(backend: &dyn Backend) -> Result<Vec<Swept>> {
         ("peer credentials", &peer_keys, PEER_TOKENS_ROOT, None),
         ("external mirrors", &repo_keys, REPOS_PREFIX, Some(EXTERNAL_MIRRORS)),
         ("publish mirrors", &repo_keys, REPOS_PREFIX, Some(PUBLISH_MIRRORS)),
+        ("webhooks", &repo_keys, REPOS_PREFIX, Some(WEBHOOKS)),
     ] {
         let mut any = false;
         for prefix in scopes_with_history(keys, root, sub) {

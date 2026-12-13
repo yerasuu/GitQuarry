@@ -38,8 +38,9 @@ even if unusual, this tool doesn't get to decide to delete it.
 
 With --archived-credentials it scans nothing of the above and instead counts,
 per collection, the sealed copies the storage archived of deleted users,
-personal and federation access tokens, peer credentials and external or
-publish mirrors (deletes made before those were purged on delete). Counts
+personal and federation access tokens, peer credentials, external or
+publish mirrors and webhooks (deletes made before those were purged on
+delete). Counts
 only, never contents. --apply forgets them and counts again: exit 1 if any
 copy is left.";
 

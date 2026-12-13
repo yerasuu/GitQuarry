@@ -16,13 +16,14 @@ const SECRET: &str = "secret-marker-355-never-printed";
 
 /// One deleted entry per credential collection the sweep covers, as
 /// `(collection prefix, name)`.
-const DELETED: [(&str, &str); 6] = [
+const DELETED: [(&str, &str); 7] = [
     (".conf/users", "ghost"),
     (".conf/pat", "pat-gone"),
     (".conf/tokens", "fed-gone"),
     (".conf/peer-tokens/u-alice", "peer-gone"),
     ("repos/r-demo/mirrors", "0123456789abcdef"),
     ("repos/r-demo/publish-mirrors", "fedcba9876543210"),
+    ("repos/r-demo/webhooks", "0011223344556677"),
 ];
 
 async fn put(b: &dyn Backend, prefix: &str, name: &str) {
@@ -52,6 +53,7 @@ async fn plant(b: &dyn Backend) {
     put(b, ".conf/users", "alice").await;
     put(b, ".conf/peer-tokens/u-alice", "peer-live").await;
     put(b, "repos/r-demo/mirrors", "aaaaaaaaaaaaaaaa").await;
+    put(b, "repos/r-demo/webhooks", "aaaaaaaaaaaaaaaa").await;
     put_and_delete(b, ".conf/users", "phoenix").await;
     put(b, ".conf/users", "phoenix").await;
     put_and_delete(b, ".conf/groups", "old-group").await;
@@ -124,7 +126,8 @@ async fn dry_run_counts_every_collection_and_changes_nothing() {
         "peer credentials .conf/peer-tokens/u-alice: 1 archived copies",
         "external mirrors repos/r-demo/mirrors: 1 archived copies",
         "publish mirrors repos/r-demo/publish-mirrors: 1 archived copies",
-        "total: 6 archived copies of deleted entries",
+        "webhooks repos/r-demo/webhooks: 1 archived copies",
+        "total: 7 archived copies of deleted entries",
         "dry run: nothing was changed; run again with --apply",
     ] {
         assert!(text.contains(line), "missing {line:?} in:\n{text}");
@@ -145,7 +148,7 @@ async fn apply_forgets_only_deleted_credentials_and_verifies() {
 
     assert!(out.status.success(), "{text}");
     assert!(
-        text.contains("verified: 6 archived copies forgotten, none left"),
+        text.contains("verified: 7 archived copies forgotten, none left"),
         "{text}"
     );
     let kept: Vec<String> = before.into_iter().filter(|key| !is_swept(key)).collect();
@@ -154,6 +157,7 @@ async fn apply_forgets_only_deleted_credentials_and_verifies() {
         ".conf/users/alice.json",
         ".conf/peer-tokens/u-alice/peer-live.json",
         "repos/r-demo/mirrors/aaaaaaaaaaaaaaaa.json",
+        "repos/r-demo/webhooks/aaaaaaaaaaaaaaaa.json",
     ] {
         assert!(kept.iter().any(|k| k == key), "{key} not in {kept:?}");
     }
@@ -188,6 +192,7 @@ async fn nothing_to_purge_reports_zero_and_succeeds() {
             "users .conf/users: 0 archived copies",
             "peer credentials .conf/peer-tokens/*: 0 archived copies",
             "external mirrors repos/*/mirrors: 0 archived copies",
+            "webhooks repos/*/webhooks: 0 archived copies",
             "total: 0 archived copies of deleted entries",
             "nothing to purge, nothing was changed",
         ] {
