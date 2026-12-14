@@ -510,3 +510,33 @@ fn write_new_keeps_a_passphrase_that_looks_like_a_source_literal() {
     let config = Config::load_from(&path).unwrap();
     assert_eq!(config.bucket("main").unwrap().passphrase.expose(), "env:NOT_A_VARIABLE");
 }
+
+#[test]
+fn rejects_a_module_internal_bind_that_is_not_loopback() {
+    let sections = [
+        ("federation", "federation_url"),
+        ("tracker", "tracker_url"),
+        ("artifacts", "artifacts_url"),
+    ];
+    for (section, url_key) in sections {
+        for bind in ["0.0.0.0:8091", "192.168.1.5:8091", "localhost:8091"] {
+            let toml = format!(
+                r#"
+                [buckets.main]
+                driver = "s3"
+                bucket = "my-bucket"
+                access_key_id = "AKIA"
+                secret_access_key = "secret"
+                passphrase = "hunter2"
+
+                [{section}]
+                internal_bind = "{bind}"
+                internal_token = "t"
+                {url_key} = "http://127.0.0.1:9092"
+                "#
+            );
+            let err = load(&toml).unwrap_err();
+            assert!(err.to_string().contains("internal_bind"), "{section} {bind}: {err}");
+        }
+    }
+}

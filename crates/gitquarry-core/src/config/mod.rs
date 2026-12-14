@@ -150,6 +150,23 @@ impl ArtifactsSection {
     }
 }
 
+/// An IP literal in the loopback range, not a hostname that could resolve elsewhere.
+fn require_loopback(section: &str, bind: &str, path: &Path) -> Result<()> {
+    let addr: std::net::SocketAddr = bind.parse().with_context(|| {
+        format!(
+            "[{section}] `internal_bind` = {bind:?} in {} is not an ip:port",
+            path.display()
+        )
+    })?;
+    if !addr.ip().is_loopback() {
+        bail!(
+            "[{section}] `internal_bind` = {bind} in {} is not a loopback address (use 127.0.0.1 or [::1])",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 fn is_blank(current: &Secret, previous: Option<&Secret>) -> bool {
     std::iter::once(current)
         .chain(previous)
@@ -399,6 +416,17 @@ impl Config {
                 "[artifacts] in {} has an empty `internal_token` or `internal_token_previous` (mandatory: must match gitquarry-artifacts.toml's)",
                 path.display()
             );
+        }
+        // The loopback API speaks plain HTTP with a bearer token and trusts the
+        // `username` in some bodies, so it must not be reachable from the network.
+        for (section, bind) in [
+            ("federation", raw.federation.as_ref().map(|s| &s.internal_bind)),
+            ("tracker", raw.tracker.as_ref().map(|s| &s.internal_bind)),
+            ("artifacts", raw.artifacts.as_ref().map(|s| &s.internal_bind)),
+        ] {
+            if let Some(bind) = bind {
+                require_loopback(section, bind, path)?;
+            }
         }
         if let Some(name) = &raw.default_bucket
             && !raw.buckets.contains_key(name)
