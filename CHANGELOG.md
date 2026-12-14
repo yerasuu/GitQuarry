@@ -77,6 +77,12 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 
 ### Added
 
+- Every config key can be overridden without editing the file: `--set
+  section.key=value`, or an environment variable `GITQUARRY__SECTION__KEY`
+  (`GITQUARRY_TRACKER__`, `GITQUARRY_ARTIFACTS__` and `GITQUARRY_FEDERATION__`
+  for the modules). The tracker, artifacts and federation binaries now accept
+  `--config`, `--set`, `--help` and `--version`, and each `gitquarry` flag
+  (`--web-bind`, `--shutdown-grace`, ...) has a `GITQUARRY_*` variable.
 - The npm packument now carries `time` and `modified`, so `npm install
   --before` and `--min-release-age` can tell when a version was published.
 - `npm install` of a package whose full metadata is over
