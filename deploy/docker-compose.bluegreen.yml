@@ -66,13 +66,13 @@ services:
     <<: *gitquarry
     profiles: [blue]
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
       # ssh is NOT relayed yet (#314): a host port can only be published by
       # one container, so each colour gets its own. Clients reach whichever
       # one the operator points them at until Traefik fronts ssh.
       - "${GITQUARRY_SSH_PORT_BLUE:-2222}:2222"
     volumes:
-      - ../gitquarry.toml:/app/gitquarry.toml
+      - ../gitquarry.toml:/app/gitquarry.toml:ro
       # Shared by both colours: the spool must outlive and span releases.
       - gitquarry-spool:/var/lib/gitquarry
       # Per colour: mirrors and any on-disk s3db cache. Never mount one
@@ -91,10 +91,10 @@ services:
     <<: *gitquarry
     profiles: [green]
     ports:
-      - "8081:8080"
+      - "127.0.0.1:8081:8080"
       - "${GITQUARRY_SSH_PORT_GREEN:-2223}:2222"
     volumes:
-      - ../gitquarry.toml:/app/gitquarry.toml
+      - ../gitquarry.toml:/app/gitquarry.toml:ro
       - gitquarry-spool:/var/lib/gitquarry
       - gitquarry-mirrors-green:/var/cache/gitquarry
     labels:

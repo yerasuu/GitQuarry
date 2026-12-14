@@ -16,7 +16,11 @@ services:
     # setting means raising this too.
     stop_grace_period: 150s
     ports:
-      - "8080:8080"
+      # The plain-HTTP port is for the reverse proxy on the docker network and
+      # for local tools (healthcheck, deploy scripts), never the internet:
+      # published ports bypass the host firewall, and a direct client could
+      # forge X-Forwarded-For under `trust_forwarded_for`.
+      - "127.0.0.1:8080:8080"
       - "2222:2222"
     environment:
       - GITQUARRY_CONFIG=/app/gitquarry.toml
@@ -29,7 +33,9 @@ services:
       - XDG_DATA_HOME=/var/lib/gitquarry
       - XDG_CACHE_HOME=/var/cache/gitquarry
     volumes:
-      - ../gitquarry.toml:/app/gitquarry.toml
+      # Read-only: the file holds the passphrase, and only the first-run setup
+      # wizard (no file yet) writes one.
+      - ../gitquarry.toml:/app/gitquarry.toml:ro
       # s3db write spool: writes accepted but not yet in S3. Recreating the
       # container without this volume loses them. Persistent, and the one
       # directory blue and green share (see docker-compose.bluegreen.yml).
