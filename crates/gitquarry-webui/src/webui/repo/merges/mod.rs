@@ -614,7 +614,7 @@ pub(super) async fn render_merge_detail(
         .iter()
         .map(|l| (l.name.as_str(), l.color.as_str()))
         .collect();
-    let d = domain::merge_request::diff(ctx, target, git_dir, &mr).await?;
+    let d = domain::merge_request::diff(ctx, target, git_dir, &mr, super::MAX_DIFF_BYTES).await?;
     // Only for an open MR anyone may merge: on a closed one the whole merge
     // form is absent, so the probe would be a `git merge-base` spawn for an
     // answer nothing renders.
@@ -837,6 +837,11 @@ pub(super) async fn render_merge_detail(
         }
         @if !d.stat.trim().is_empty() {
             div class="scroll-x" { pre class="diff" { (d.stat) } }
+        }
+        @if d.truncated {
+            p class="muted" {
+                (gitquarry_i18n::web::repo::components::diff_truncated(locale, super::MAX_DIFF_BYTES >> 10))
+            }
         }
         p { (PreEscaped(render_diff_view_buttons(&return_to, diff_view, locale))) }
         @match &annotated {

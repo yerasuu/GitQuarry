@@ -94,13 +94,14 @@ pub(crate) const SUMMARY_REFS_LIMIT: usize = 5;
 /// memory and highlighting/escaping it multiplies its size several times
 /// over. `export::plain` has its own, larger cap for raw downloads.
 const MAX_BLOB_BYTES: u64 = 1 << 20;
-/// How much of a commit's patch the commit page renders before handing the
-/// reader the raw patch instead. Same reasoning as [`MAX_BLOB_BYTES`] and
+/// How much of a patch the commit, compare and merge request pages render
+/// before saying the rest is cut off (the commit page also links the raw
+/// patch). Same reasoning as [`MAX_BLOB_BYTES`] and
 /// the same order of magnitude — escaping and colorizing a diff several
 /// times its own size, then asking a browser to lay it out, is the cost
 /// being bounded, not git's own work. `export::patch`/`export::rawdiff`
 /// stay uncapped.
-const MAX_DIFF_BYTES: u64 = 512 << 10;
+pub(crate) const MAX_DIFF_BYTES: u64 = 512 << 10;
 
 /// One index row's worth of `RepoConfig`, not the whole thing: the index
 /// only ever needs these three, and threading the full config through would

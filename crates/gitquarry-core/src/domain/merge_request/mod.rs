@@ -737,6 +737,8 @@ pub struct MrDiff {
     pub stat: String,
     pub diff: String,
     pub commits: Vec<git::browse::CommitInfo>,
+    /// `stat` or `diff` hit [`diff`]'s `max_bytes` and holds only a prefix.
+    pub truncated: bool,
     /// The source head this diff was computed from, for a review form to
     /// send back as the head the reviewer saw. `None` when the source
     /// branch (or its fork) is gone.
@@ -788,11 +790,16 @@ async fn fetch_source_ref(
 /// isn't reentrant: a second call on the *target* from in here would
 /// deadlock against the caller's own guard (opening the *source* fork's
 /// mirror is fine — different uid, different lock).
+///
+/// `stat` and `diff` each stop at `max_bytes` ([`MrDiff::truncated`] says
+/// so): anyone who can read the repo can open a merge request page, and the
+/// two branches can be arbitrarily far apart.
 pub async fn diff(
     ctx: &AppContext,
     target: &ResolvedRepo,
     git_dir: &std::path::Path,
     mr: &MergeRequestMeta,
+    max_bytes: u64,
 ) -> Result<MrDiff> {
     // Tolerated, not propagated: for a cross-fork merge request this opens
     // the source fork's mirror and fetches from it, and that fork may be
@@ -808,14 +815,15 @@ pub async fn diff(
             ..MrDiff::default()
         });
     };
-    let stat = git::browse::diffstat_range(git_dir, &base, &head).await?;
-    let diff = git::browse::diff_range(git_dir, &base, &head).await?;
+    let (stat, stat_truncated) = git::browse::diffstat_range(git_dir, &base, &head, max_bytes).await?;
+    let (diff, diff_truncated) = git::browse::diff_range(git_dir, &base, &head, max_bytes).await?;
     let range = format!("{base}..{head}");
     let commits = git::browse::log(git_dir, &range, usize::MAX, None).await?;
     Ok(MrDiff {
         stat,
         diff,
         commits,
+        truncated: stat_truncated || diff_truncated,
         head_sha,
     })
 }

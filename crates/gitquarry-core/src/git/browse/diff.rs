@@ -89,24 +89,33 @@ pub async fn diffstat(git_dir: &Path, sha: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// Full diff between two revs. Three-dot (`base...head`): changes on `head`
-/// since it diverged from `base`, not polluted by unrelated commits `base`
-/// gained meanwhile — the semantics a "compare" view wants, not a plain
-/// two-dot diff.
-pub async fn diff_range(git_dir: &Path, base: &str, head: &str) -> Result<String> {
+/// Diff between two revs, cut off after `max_bytes`. Three-dot
+/// (`base...head`): changes on `head` since it diverged from `base`, not
+/// polluted by unrelated commits `base` gained meanwhile — the semantics a
+/// "compare" view wants, not a plain two-dot diff.
+///
+/// The second field says the output was cut short. Both callers render it
+/// as HTML for whoever can read the repo, anonymous visitors of a public one
+/// included, and a range from a root commit to a branch tip is the whole
+/// history's worth of patch: the ceiling bounds memory and the page, the
+/// same way [`show_commit_capped`] does for one commit.
+pub async fn diff_range(git_dir: &Path, base: &str, head: &str, max_bytes: u64) -> Result<(String, bool)> {
     let range = format!("{base}...{head}");
-    let out = run(
+    let (out, truncated) = crate::git::run_truncating(
         Some(git_dir),
         &[OsStr::new("diff"), OsStr::new("--end-of-options"), OsStr::new(&range)],
+        max_bytes,
     )
     .await?;
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    Ok((String::from_utf8_lossy(&out).into_owned(), truncated))
 }
 
-/// Diffstat summary of [`diff_range`], without the patch body.
-pub async fn diffstat_range(git_dir: &Path, base: &str, head: &str) -> Result<String> {
+/// Diffstat summary of [`diff_range`], without the patch body, under the
+/// same kind of ceiling: one line per touched file is still unbounded
+/// across a large enough range.
+pub async fn diffstat_range(git_dir: &Path, base: &str, head: &str, max_bytes: u64) -> Result<(String, bool)> {
     let range = format!("{base}...{head}");
-    let out = run(
+    let (out, truncated) = crate::git::run_truncating(
         Some(git_dir),
         &[
             OsStr::new("diff"),
@@ -114,9 +123,10 @@ pub async fn diffstat_range(git_dir: &Path, base: &str, head: &str) -> Result<St
             OsStr::new("--end-of-options"),
             OsStr::new(&range),
         ],
+        max_bytes,
     )
     .await?;
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    Ok((String::from_utf8_lossy(&out).into_owned(), truncated))
 }
 
 /// Every path touched by [`diff_range`]'s same three-dot range, one per

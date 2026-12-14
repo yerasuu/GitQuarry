@@ -9,6 +9,9 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{ctx, git};
 use std::path::{Path, PathBuf};
 
+/// What a caller with no page to protect passes as `diff`'s `max_bytes`.
+const NO_CAP: u64 = u64::MAX;
+
 fn test_target(ctx: &AppContext) -> ResolvedRepo {
     let remote = Remote::new(ctx.backend(), "repos/team/proj".to_string(), ctx.cipher.clone());
     ResolvedRepo {
@@ -625,10 +628,34 @@ async fn diff_returns_the_commits_and_the_diff_between_branches() {
         ..Default::default()
     };
 
-    let d = diff(&ctx, &target, &git_dir, &mr).await.unwrap();
+    let d = diff(&ctx, &target, &git_dir, &mr, NO_CAP).await.unwrap();
     assert_eq!(d.commits.len(), 1);
     assert_eq!(d.commits[0].subject, "add world");
     assert!(d.diff.contains("world"), "{}", d.diff);
+}
+
+/// The merge request page renders `diff` for anyone who can read the repo:
+/// past `max_bytes` it gets a prefix and the flag, not the whole patch.
+#[tokio::test]
+async fn diff_stops_at_max_bytes_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    let git_dir = init_repo_with_branches(dir.path()).await;
+    let mr = MergeRequestMeta {
+        number: 1,
+        source_repo: target.uid.clone(),
+        source_branch: "feature".to_string(),
+        target_branch: "main".to_string(),
+        ..Default::default()
+    };
+
+    let whole = diff(&ctx, &target, &git_dir, &mr, NO_CAP).await.unwrap();
+    assert!(!whole.truncated);
+    let capped = diff(&ctx, &target, &git_dir, &mr, 16).await.unwrap();
+    assert!(capped.truncated);
+    assert!(capped.diff.len() <= 16, "{}", capped.diff);
+    assert!(whole.diff.starts_with(&capped.diff));
 }
 
 /// A cross-fork merge request whose fork has no such branch — the fork was
@@ -652,7 +679,7 @@ async fn diff_is_empty_when_the_forks_branch_doesnt_exist() {
         target_branch: "main".to_string(),
         ..Default::default()
     };
-    let d = diff(&ctx, &target, &git_dir, &mr).await.unwrap();
+    let d = diff(&ctx, &target, &git_dir, &mr, NO_CAP).await.unwrap();
     assert!(d.diff.is_empty());
     assert!(d.commits.is_empty());
 }
@@ -714,7 +741,7 @@ async fn diff_supports_a_cross_fork_mr() {
         ..Default::default()
     };
 
-    let d = diff(&ctx, &target, &target_git_dir, &mr).await.unwrap();
+    let d = diff(&ctx, &target, &target_git_dir, &mr, NO_CAP).await.unwrap();
     assert_eq!(d.commits.len(), 1);
     assert_eq!(d.commits[0].subject, "fork commit");
     assert!(d.diff.contains("from the fork"), "{}", d.diff);
@@ -818,7 +845,7 @@ async fn diff_survives_a_source_branch_deleted_after_the_merge() {
     target.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
 
     let mr = get(&ctx, &target, 1).await.unwrap().unwrap();
-    let d = diff(&ctx, &target, &git_dir, &mr)
+    let d = diff(&ctx, &target, &git_dir, &mr, NO_CAP)
         .await
         .expect("a merged merge request must still render after its branch is deleted");
     // The merge commit preserves what the merge request landed, so the diff
@@ -867,7 +894,7 @@ async fn diff_shows_what_a_merge_landed_when_the_branch_outlives_it() {
     // fine -- which is exactly why this went unnoticed.
     let merge_sha = mr.merge_commit_sha.clone().expect("merged");
     git(&git_dir, &["update-ref", "refs/heads/main", &merge_sha]).await;
-    let d = diff(&ctx, &target, &git_dir, &mr).await.unwrap();
+    let d = diff(&ctx, &target, &git_dir, &mr, NO_CAP).await.unwrap();
     assert!(
         d.diff.contains("f.txt"),
         "a merged merge request showed no changes at all: {:?}",
@@ -901,7 +928,7 @@ async fn diff_is_empty_rather_than_an_error_when_nothing_survives() {
     git(&git_dir, &["branch", "-D", "feature"]).await;
 
     let mr = get(&ctx, &target, 1).await.unwrap().unwrap();
-    let d = diff(&ctx, &target, &git_dir, &mr).await.unwrap();
+    let d = diff(&ctx, &target, &git_dir, &mr, NO_CAP).await.unwrap();
     assert!(d.diff.is_empty());
     assert!(d.commits.is_empty());
 }
