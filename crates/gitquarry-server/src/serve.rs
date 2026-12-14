@@ -36,7 +36,7 @@ const DEFAULT_MIRRORS_LARGE_REPO_THRESHOLD: &str = "1G";
 
 const USAGE: &str = "\
 usage:
-  gitquarry [--bucket NAME] [--web-bind 0.0.0.0:8080] [--ssh-bind 0.0.0.0:2222]
+  gitquarry [--config PATH] [--set KEY=VALUE]... [--bucket NAME] [--web-bind 0.0.0.0:8080] [--ssh-bind 0.0.0.0:2222]
               [--mirrors-dir PATH] [--mirrors-max-age 3d] [--mirrors-max-size 5G]
               [--mirrors-large-repo-threshold 1G] [--shutdown-grace 120]
               [--shutdown-unready 5]
@@ -47,6 +47,15 @@ port (push/clone/fetch with basic auth and per-repo permissions), and the
 read-only web UI -- the only two publicly supported transports are ssh://
 and http. --bucket is optional when the config has only one bucket or
 names a `default_bucket`.
+
+Every flag above also reads a variable, used when the flag is absent:
+GITQUARRY_BUCKET, GITQUARRY_WEB_BIND, GITQUARRY_SSH_BIND,
+GITQUARRY_MIRRORS_DIR, GITQUARRY_MIRRORS_MAX_AGE, GITQUARRY_MIRRORS_MAX_SIZE,
+GITQUARRY_MIRRORS_LARGE_REPO_THRESHOLD, GITQUARRY_SHUTDOWN_GRACE and
+GITQUARRY_SHUTDOWN_UNREADY. Any key of gitquarry.toml can be overridden with
+`--set section.key=value` or GITQUARRY__SECTION__KEY=value (the flag wins);
+the modules do the same with GITQUARRY_TRACKER__, GITQUARRY_ARTIFACTS__ and
+GITQUARRY_FEDERATION__.
 
 Local mirrors (`--mirrors-dir`) are a cache: a periodic sweep deletes the
 ones not queried within `--mirrors-max-age` (default 3d) and, if the
@@ -115,6 +124,44 @@ struct Args {
     bucket: Option<String>,
 }
 
+impl Args {
+    /// Each flag also has a `GITQUARRY_<FLAG>` variable (`GITQUARRY_WEB_BIND`,
+    /// `GITQUARRY_SHUTDOWN_GRACE`, ...), used when the flag is absent.
+    fn fill_from_env(&mut self) -> Result<()> {
+        fn var(name: &str) -> Option<String> {
+            std::env::var(name).ok().filter(|v| !v.is_empty())
+        }
+        fn parsed<T: std::str::FromStr>(name: &str) -> Result<Option<T>> {
+            var(name)
+                .map(|v| v.parse().map_err(|_| anyhow::anyhow!("invalid {name}")))
+                .transpose()
+        }
+        self.web_bind = self.web_bind.take().or_else(|| var("GITQUARRY_WEB_BIND"));
+        self.ssh_bind = self.ssh_bind.take().or_else(|| var("GITQUARRY_SSH_BIND"));
+        self.mirrors_dir = self
+            .mirrors_dir
+            .take()
+            .or_else(|| var("GITQUARRY_MIRRORS_DIR").map(PathBuf::from));
+        self.mirrors_max_age = self.mirrors_max_age.take().or_else(|| var("GITQUARRY_MIRRORS_MAX_AGE"));
+        self.mirrors_max_size = self
+            .mirrors_max_size
+            .take()
+            .or_else(|| var("GITQUARRY_MIRRORS_MAX_SIZE"));
+        self.mirrors_large_repo_threshold = self
+            .mirrors_large_repo_threshold
+            .take()
+            .or_else(|| var("GITQUARRY_MIRRORS_LARGE_REPO_THRESHOLD"));
+        self.bucket = self.bucket.take().or_else(|| var("GITQUARRY_BUCKET"));
+        if self.shutdown_grace.is_none() {
+            self.shutdown_grace = parsed("GITQUARRY_SHUTDOWN_GRACE")?;
+        }
+        if self.shutdown_unready.is_none() {
+            self.shutdown_unready = parsed("GITQUARRY_SHUTDOWN_UNREADY")?;
+        }
+        Ok(())
+    }
+}
+
 fn parse_args(rest: &[String]) -> Result<Option<Args>> {
     let mut args = Args::default();
     let mut it = rest.iter();
@@ -159,9 +206,16 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
 /// together, in the same process: a single command manages everything it
 /// needs, no invoking two separate binaries/subcommands by hand.
 pub async fn run(rest: &[String]) -> Result<()> {
-    let Some(args) = parse_args(rest)? else {
-        return Ok(()); // --help / --version
+    let shared = gitquarry_config::parse_args(rest, "gitquarry", env!("CARGO_PKG_VERSION"), USAGE)?;
+    if let Some(text) = shared.print {
+        println!("{text}"); // stdout, because --help and --version are the CLI's answer
+        return Ok(());
+    }
+    gitquarry_config::set_cli("GITQUARRY_CONFIG", shared.config, shared.sets)?;
+    let Some(mut args) = parse_args(&shared.rest)? else {
+        return Ok(());
     };
+    args.fill_from_env()?;
 
     let config_path = config::Config::resolve_path()?;
     let _cache_lock;

@@ -24,7 +24,7 @@ use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
 use tracing_subscriber::registry::LookupSpan;
 
 const USAGE: &str = "\
-usage: gitquarry config check [--config PATH]
+usage: gitquarry config check [--config PATH] [--set KEY=VALUE]...
 
 Validates the configuration without starting the server or writing to any
 bucket: resolves every secret source (env:, file:) and checks file modes as
@@ -106,7 +106,12 @@ impl Report {
 /// If a global tracing subscriber is already installed: this one installs
 /// its own, so `main` must call it before setting any.
 pub async fn run(rest: &[String]) -> ExitCode {
-    let explicit = match parse_args(rest) {
+    let (sets, rest) = take_sets(rest);
+    if let Err(e) = gitquarry_config::set_cli("GITQUARRY_CONFIG", None, sets) {
+        eprintln!("config check: {e:#}");
+        return ExitCode::from(2);
+    }
+    let explicit = match parse_args(&rest) {
         Ok(Some(path)) => path,
         Ok(None) => {
             // stdout, not tracing, because --help output is the CLI's answer
@@ -134,6 +139,20 @@ pub async fn run(rest: &[String]) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// The `--set KEY=VALUE` pairs of `rest`, and `rest` without them.
+fn take_sets(rest: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut sets, mut others) = (Vec::new(), Vec::new());
+    let mut it = rest.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--set" {
+            sets.extend(it.next().cloned());
+        } else {
+            others.push(arg.clone());
+        }
+    }
+    (sets, others)
 }
 
 /// `Ok(None)` asks for the usage text; `Ok(Some(None))` means no `--config`.
@@ -338,7 +357,7 @@ fn check_module(module: &str, file: &ConfigFile, section: Option<(&Secret, Optio
         Ok(path) => return report.line(Status::Ok, &check, format_args!("not found ({})", path.display())),
         Err(e) => return report.line(Status::Ok, &check, format_args!("not found ({e:#})")),
     };
-    let own = match gitquarry_config::load_toml::<ModuleConfig>(&path, "the module's own config") {
+    let own = match file.load::<ModuleConfig>(&path, "the module's own config") {
         Ok(own) => own,
         Err(e) => return report.line(Status::Warn, &check, format_args!("{e:#}")),
     };
