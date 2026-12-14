@@ -234,6 +234,8 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - The federation proxy (and the new package proxy) could be walked out of its prefix
   with a backslash or an encoded dot segment in the URL, reaching internal
   routes with the internal token. Every path segment is now checked.
+- A peer can't be named `.` or `..`, which let its mirrors land outside
+  the remote-mirror directory.
 - Restoring a backup authenticates the objects it copies, in a dry run too.
 - An external mirror's token is no longer sent to another host by editing
   the URL (it must be typed again), is no longer shown after saving and is

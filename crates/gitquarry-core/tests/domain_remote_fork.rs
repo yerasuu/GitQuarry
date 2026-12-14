@@ -116,3 +116,17 @@ async fn seed_from_remote_copies_a_real_repo_from_a_real_remote() {
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].sha, sha);
 }
+
+/// A peer labelled `..` must not turn `_remote/<peer>/<repo>` into a path
+/// outside `_remote/`; the mirror is refused before anything is created.
+#[tokio::test]
+async fn remote_mirror_rejects_a_dot_dot_peer_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+
+    let Err(err) = ctx.open_remote_mirror_at("..", "http://127.0.0.1:9", "escaped").await else {
+        panic!("a `..` peer label must be refused");
+    };
+    assert!(err.to_string().contains("invalid mirror path"), "{err:#}");
+    assert!(!ctx.mirrors_root.join("escaped").exists());
+}

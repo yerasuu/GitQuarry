@@ -13,7 +13,7 @@ use crate::storage::remote::Remote;
 use crate::storage::uid::Uid;
 use anyhow::{Result, bail};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock as AsyncRwLock};
@@ -596,7 +596,12 @@ impl AppContext {
     /// than at each caller.
     fn mirror_path(&self, key: &str) -> Result<PathBuf> {
         let path = self.mirrors_root.join(key);
-        if !path.starts_with(&self.mirrors_root) {
+        // `starts_with` compares components without resolving `..`, so
+        // `_remote/../<uid>` passes it while the OS lands on a local mirror.
+        let only_names = Path::new(key)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !only_names || !path.starts_with(&self.mirrors_root) {
             bail!(
                 "invalid mirror path: {} is outside {}",
                 path.display(),

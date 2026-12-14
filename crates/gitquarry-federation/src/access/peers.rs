@@ -20,6 +20,11 @@ pub fn validate_peer_name(name: &str) -> Result<()> {
     if name.contains('/') || name.contains('\\') {
         bail!("invalid peer name (can't contain '/' or '\\\\')");
     }
+    // Core joins the name into `mirrors_root/_remote/<name>/<repo>`, where
+    // `..` would climb out of `_remote` into the local uid-keyed mirrors.
+    if name == "." || name == ".." {
+        bail!("invalid peer name ('.' and '..' aren't names)");
+    }
     Ok(())
 }
 
