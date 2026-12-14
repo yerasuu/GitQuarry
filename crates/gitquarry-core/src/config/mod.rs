@@ -340,7 +340,7 @@ pub struct Config {
 
 impl Config {
     pub fn load_from(path: &Path) -> Result<Self> {
-        Self::from_raw(gitquarry_config::load_toml(path, READ_HINT)?, path)
+        Self::from_raw(CONFIG_FILE.load(path, READ_HINT)?, path)
     }
 
     /// [`Config::load_from`] without the warnings about a config or `file:`
@@ -353,7 +353,7 @@ impl Config {
     ///
     /// Those of [`Config::load_from`].
     pub fn load_from_quiet(path: &Path) -> Result<Self> {
-        Self::from_raw(gitquarry_config::load_toml_quiet(path, READ_HINT)?, path)
+        Self::from_raw(CONFIG_FILE.load_quiet(path, READ_HINT)?, path)
     }
 
     fn from_raw(mut raw: RawConfig, path: &Path) -> Result<Self> {

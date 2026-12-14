@@ -5,6 +5,8 @@
 //! [`child_command`], the environment every child process starts from.
 
 mod child_env;
+mod cli;
+mod overrides;
 mod perms;
 mod secret;
 
@@ -16,6 +18,8 @@ use std::path::{Path, PathBuf};
 use tracing::warn;
 
 pub use child_env::{NETWORK_ENV, child_command, inherit, inherit_env_sources};
+pub use cli::{Parsed, module_args, parse_args};
+pub use overrides::set_cli;
 pub use secret::{Secret, literal_source};
 
 /// The names one binary's config file goes by.
@@ -33,7 +37,7 @@ pub struct ConfigFile {
 }
 
 impl ConfigFile {
-    /// Resolution order: `env_var` > `local_name` in the cwd > `local_name`
+    /// Resolution order: `--config` > `env_var` > `local_name` in the cwd > `local_name`
     /// at the git repo root (`git rev-parse --show-toplevel`) >
     /// `<config dir>/gitquarry/<global_name>`, with no further fallback.
     ///
@@ -48,6 +52,9 @@ impl ConfigFile {
     /// When it falls through to the user global path and the platform has
     /// no user config directory.
     pub fn resolve_path(&self) -> Result<PathBuf> {
+        if let Some(from_cli) = overrides::cli_config(self.env_var) {
+            return Ok(absolutize(from_cli));
+        }
         if let Some(from_env) = std::env::var_os(self.env_var) {
             return Ok(absolutize(PathBuf::from(from_env)));
         }
@@ -56,6 +63,26 @@ impl ConfigFile {
         }
         let base = dirs::config_dir().context("couldn't find the system config directory")?;
         Ok(base.join("gitquarry").join(self.global_name))
+    }
+
+    /// [`load_toml`] of this binary's file, with the `--set` flags and
+    /// `<PREFIX>__KEY` variables that name its keys applied first
+    /// (see [`set_cli`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`load_toml`], plus an override that can't be applied.
+    pub fn load<T: DeserializeOwned>(&self, path: &Path, read_hint: &str) -> Result<T> {
+        load(path, read_hint, Readable::Warn, Some(self.env_var))
+    }
+
+    /// [`ConfigFile::load`] without the warnings, as [`load_toml_quiet`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ConfigFile::load`].
+    pub fn load_quiet<T: DeserializeOwned>(&self, path: &Path, read_hint: &str) -> Result<T> {
+        load(path, read_hint, Readable::Quiet, Some(self.env_var))
     }
 
     fn find_local(&self) -> Option<PathBuf> {
@@ -112,7 +139,7 @@ fn absolutize(path: PathBuf) -> PathBuf {
 /// cause; an error naming `path` and its mode when it holds a literal secret
 /// and group or others can write it.
 pub fn load_toml<T: DeserializeOwned>(path: &Path, read_hint: &str) -> Result<T> {
-    load(path, read_hint, Readable::Warn)
+    load(path, read_hint, Readable::Warn, None)
 }
 
 /// [`load_toml`] without its warnings for a config or `file:` secret that
@@ -125,7 +152,7 @@ pub fn load_toml<T: DeserializeOwned>(path: &Path, read_hint: &str) -> Result<T>
 ///
 /// Those of [`load_toml`].
 pub fn load_toml_quiet<T: DeserializeOwned>(path: &Path, read_hint: &str) -> Result<T> {
-    load(path, read_hint, Readable::Quiet)
+    load(path, read_hint, Readable::Quiet, None)
 }
 
 /// What a load does about secrets that group or others can read; writable
@@ -136,7 +163,7 @@ pub(crate) enum Readable {
     Quiet,
 }
 
-fn load<T: DeserializeOwned>(path: &Path, read_hint: &str, readable: Readable) -> Result<T> {
+fn load<T: DeserializeOwned>(path: &Path, read_hint: &str, readable: Readable, overrides: Option<&str>) -> Result<T> {
     let unreadable = || format!("couldn't read config {} ({read_hint})", path.display());
     let mut file = File::open(path).with_context(unreadable)?;
     let mode = perms::mode(&file).with_context(unreadable)?;
@@ -144,6 +171,9 @@ fn load<T: DeserializeOwned>(path: &Path, read_hint: &str, readable: Readable) -
     file.read_to_string(&mut text).with_context(unreadable)?;
     let invalid = || format!("invalid config in {}", path.display());
     let mut table: toml::Table = text.parse().with_context(invalid)?;
+    if let Some(env_var) = overrides {
+        overrides::apply(&mut table, env_var).with_context(invalid)?;
+    }
     let (config, literal_seen) = secret::scoped(readable, || {
         secret::resolve_backend_secrets(&mut table, "")
             .map_err(|e| anyhow!(e))

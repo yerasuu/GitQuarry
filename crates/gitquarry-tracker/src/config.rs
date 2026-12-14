@@ -57,7 +57,7 @@ impl Config {
     }
 
     pub fn load_from(path: &Path) -> Result<Self> {
-        let config: Config = gitquarry_config::load_toml(path, "see gitquarry-tracker.toml.example")?;
+        let config: Config = CONFIG_FILE.load(path, "see gitquarry-tracker.toml.example")?;
         if config.passphrase.expose().trim().is_empty() {
             bail!(
                 "{} has no `passphrase` (mandatory: must match gitquarry-core's own bucket passphrase)",

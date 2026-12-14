@@ -19,6 +19,21 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() {
+    let usage = "usage: gitquarry-federation [--config PATH] [--set KEY=VALUE]...\n\nLoopback module of gitquarry; reads gitquarry-federation.toml.";
+    match gitquarry_config::module_args(
+        "GITQUARRY_FEDERATION_CONFIG",
+        "gitquarry-federation",
+        env!("CARGO_PKG_VERSION"),
+        usage,
+    ) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            // stderr, not tracing: no subscriber yet, and this is the whole diagnostic of a usage error
+            eprintln!("{e:#}");
+            std::process::exit(2);
+        }
+    }
     // `RUST_LOG` overrides; otherwise `info`, same default `gitquarry`
     // itself uses, so both processes log at the same level out of the box.
     tracing_subscriber::fmt()

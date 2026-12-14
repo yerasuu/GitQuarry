@@ -79,7 +79,7 @@ pub fn inherit(cmd: &mut Command, names: &[&str]) {
 
 /// Copies onto `cmd` every variable an `env:` source of a config loaded by
 /// this process named, so a child that loads the same config resolves the
-/// same secrets. Only for a child that does load it (the `pre-receive`
+/// same secrets and the same `--set`/`<PREFIX>__KEY` overrides. Only for a child that does load it (the `pre-receive`
 /// hook); it hands that child every such secret.
 pub fn inherit_env_sources(cmd: &mut Command) {
     // A panic while the set was held can't have left it inconsistent: the
@@ -89,6 +89,9 @@ pub fn inherit_env_sources(cmd: &mut Command) {
         if let Some(value) = std::env::var_os(name) {
             cmd.env(name, value);
         }
+    }
+    for (name, value) in crate::overrides::applied() {
+        cmd.env(name, value);
     }
 }
 
