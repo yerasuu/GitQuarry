@@ -65,7 +65,7 @@ pub(crate) struct BranchDeleteForm {
 /// The repo is in the path, so it can land on the repo's refs page, where the branch controls live
 /// rather than on the router's generic "back to the index" fallback.
 pub(crate) async fn handler_mutation_get(Path(repo): Path<String>) -> Response {
-    axum::response::Redirect::to(&format!("/{}?view=refs", url_encode(&repo))).into_response()
+    crate::webui::guards::repo_mutation_redirect(&repo, "?view=refs")
 }
 
 pub(crate) async fn handler_delete_post(

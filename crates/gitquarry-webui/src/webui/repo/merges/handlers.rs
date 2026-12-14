@@ -170,13 +170,13 @@ fn mr_error(headers: &HeaderMap, name: &str, number: u64) -> impl Fn(anyhow::Err
 /// being in the path — so it can land on that repo's merge requests
 /// instead of the router's generic "back to the index" fallback.
 pub(crate) async fn handler_mutation_get(Path(repo): Path<String>) -> Response {
-    Redirect::to(&format!("/{}?view=merges", url_encode(&repo))).into_response()
+    crate::webui::guards::repo_mutation_redirect(&repo, "?view=merges")
 }
 
 /// [`handler_mutation_get`] for the one target whose page isn't the list:
 /// a rejected create came from the new-merge-request form.
 pub(crate) async fn handler_create_get(Path(repo): Path<String>) -> Response {
-    Redirect::to(&format!("/{}?view=new_merge", url_encode(&repo))).into_response()
+    crate::webui::guards::repo_mutation_redirect(&repo, "?view=new_merge")
 }
 
 pub(crate) async fn handler_create_post(

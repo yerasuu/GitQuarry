@@ -96,3 +96,31 @@ async fn no_post_only_route_answers_a_stray_get_with_405() {
         );
     }
 }
+
+/// The GET fallback of a mutation target redirects to the repo named in the
+/// path, which arrives already percent-decoded: `%2Fevil.com` or a doubled
+/// slash must not turn the `Location` into a protocol-relative URL.
+#[tokio::test]
+async fn mutation_get_fallbacks_never_redirect_off_site() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = gitquarry_webui::webui::router(Arc::new(ctx(dir.path())));
+
+    let targets: Vec<String> = registered_routes()
+        .into_iter()
+        .filter(|(path, get, post)| *get && *post && path.starts_with("/_") && path.ends_with("/{*repo}"))
+        .map(|(path, _, _)| path.trim_end_matches("{*repo}").to_string())
+        .collect();
+    assert!(targets.len() > 10, "only found {} mutation targets", targets.len());
+
+    for prefix in targets {
+        for evil in ["%2Fevil.com", "/evil.com", "%2F%2Fevil.com", "%5Cevil.com"] {
+            let uri = format!("{prefix}{evil}");
+            let page = send(&app, Request::get(&uri).body(Body::empty()).unwrap()).await;
+            let location = page.location();
+            assert!(
+                location.starts_with('/') && !location.starts_with("//") && !location.contains('\\'),
+                "GET {uri} redirected off-site to {location:?}"
+            );
+        }
+    }
+}

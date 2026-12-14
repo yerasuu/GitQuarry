@@ -399,7 +399,7 @@ async fn require_write_target(
 /// button asks for after a rejected submit left that URL in the address
 /// bar. The repo is in the path, so it lands on that repo's releases.
 pub(crate) async fn handler_mutation_get(Path(repo): Path<String>) -> Response {
-    axum::response::Redirect::to(&format!("/{}?view=releases", url_encode(&repo))).into_response()
+    crate::webui::guards::repo_mutation_redirect(&repo, "?view=releases")
 }
 
 #[derive(serde::Deserialize)]

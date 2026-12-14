@@ -29,7 +29,7 @@ pub(crate) struct WatchForm {
 /// The repo is in the path, so it can land on the repo itself, where the watch toggle lives
 /// rather than on the router's generic "back to the index" fallback.
 pub(crate) async fn handler_mutation_get(Path(repo): Path<String>) -> Response {
-    axum::response::Redirect::to(&format!("/{}", url_encode(&repo))).into_response()
+    super::guards::repo_mutation_redirect(&repo, "")
 }
 
 pub(crate) async fn handler_watch_post(
