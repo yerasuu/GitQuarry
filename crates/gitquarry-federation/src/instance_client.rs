@@ -114,6 +114,27 @@ pub async fn announce(
         .with_context(|| format!("{url} returned malformed JSON"))
 }
 
+/// `GET <web_base_url>/_federation/gossip/peers` — a linked peer's current
+/// gossip table, fetched by this instance itself so that what it returns can
+/// be attributed to that peer (`gossip::run_auto_link_tick`).
+pub async fn fetch_gossip_peers(web_base_url: &str, transport: PeerTransport) -> Result<Vec<GossipCandidateWire>> {
+    let url = endpoint(web_base_url, "/_federation/gossip/peers", transport)?;
+    let client = http_client()?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .with_context(|| format!("couldn't reach {url}"))?;
+    if !resp.status().is_success() {
+        bail!("{url} returned {}", resp.status());
+    }
+    let resp: AnnounceResponse = resp
+        .json()
+        .await
+        .with_context(|| format!("{url} returned malformed JSON"))?;
+    Ok(resp.known_peers)
+}
+
 /// `POST <web_base_url>/_api/pulls/comment` — federation layer 4's PR-proxy
 /// write, using the viewer's own linked [`crate::access::PeerCredential`]
 /// as the bearer secret. Peer-to-peer, same as every other call in this

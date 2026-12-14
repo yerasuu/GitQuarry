@@ -253,6 +253,9 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   slow downloads are all bounded, and a package name or npm scope can't be
   reserved through another namespace.
 - API tokens can't be used for git, and git tokens can't be used on the API.
+- Gossip auto-linking only counts a candidate as vouched for by a linked
+  peer when that peer's own list, fetched by this instance, includes it;
+  an anonymous announce can no longer claim to speak for linked peers.
 - Webhook destinations are checked against private, loopback and cloud
   metadata addresses at save and before each send, with the address pinned
   and no redirects.

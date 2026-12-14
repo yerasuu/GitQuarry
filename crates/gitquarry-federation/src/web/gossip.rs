@@ -10,9 +10,8 @@
 //! feeding fabricated candidates can't poison this instance's
 //! [`crate::gossip::GossipTable`] with entries that don't actually answer.
 
-use crate::gossip::{AnnounceRequest, AnnounceResponse, GossipCandidateWire};
+use crate::gossip::{AnnounceRequest, AnnounceResponse, verify_and_report};
 use crate::state::State_;
-use crate::validate::{PeerTransport, validate_git_base_url, validate_web_base_url};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
@@ -31,38 +30,6 @@ fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response()
 }
 
-/// Re-verifies `candidate` for real before ever letting it into the table
-/// — a `None` verification (unreachable, or not a real gitquarry instance)
-/// means it's silently dropped, never stored as a hint to try again later
-/// (the announcer, or another peer, will just re-offer it on a future
-/// tick if it's real). Both URLs are validated first, exactly as an
-/// admin-supplied peer's are — a gossiped
-/// candidate is a claim from an unauthenticated caller and must clear the
-/// same bar before this instance ever dials it.
-async fn verify_and_report(
-    table: &crate::gossip::GossipTable,
-    candidate: &GossipCandidateWire,
-    reporter: Option<&str>,
-    transport: PeerTransport,
-) {
-    if validate_web_base_url(&candidate.web_base_url, transport).is_err()
-        || validate_git_base_url(&candidate.git_base_url, transport).is_err()
-    {
-        return;
-    }
-    if crate::instance_client::verify_instance(&candidate.web_base_url, transport)
-        .await
-        .is_ok()
-    {
-        table.report(
-            &candidate.name,
-            &candidate.web_base_url,
-            &candidate.git_base_url,
-            reporter,
-        );
-    }
-}
-
 pub(crate) async fn handler_announce(State(state): State_, body: Bytes) -> Response {
     let Ok(mut req) = serde_json::from_slice::<AnnounceRequest>(&body) else {
         return (StatusCode::BAD_REQUEST, "invalid JSON body").into_response();
@@ -71,14 +38,17 @@ pub(crate) async fn handler_announce(State(state): State_, body: Bytes) -> Respo
 
     verify_and_report(&state.gossip, &req.instance, None, state.peer_transport).await;
 
+    // `req.instance.name` is whatever the anonymous caller typed, so a relayed
+    // entry carries no reporter: crediting it would let anyone speak as each
+    // linked peer in turn and clear the auto-link bar alone. Corroboration
+    // only comes from lists this instance fetches itself
+    // (`gossip::run_auto_link_tick`).
     let mut set = tokio::task::JoinSet::new();
-    let reporter = req.instance.name.clone();
     let transport = state.peer_transport;
     for candidate in req.known_peers {
         let gossip = std::sync::Arc::clone(&state.gossip);
-        let reporter = reporter.clone();
         set.spawn(async move {
-            verify_and_report(&gossip, &candidate, Some(&reporter), transport).await;
+            verify_and_report(&gossip, &candidate, None, transport).await;
         });
     }
     while set.join_next().await.is_some() {}
