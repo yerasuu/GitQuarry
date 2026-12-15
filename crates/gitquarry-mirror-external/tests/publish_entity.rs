@@ -290,7 +290,9 @@ async fn a_move_to_another_endpoint_needs_new_tokens_and_a_path_change_does_not(
     let (stored, etag) = publish::get(&ctx, &uid, &created.id).await.unwrap().unwrap();
     let moves = [
         ("https://gitlab.com/acme/public.git", Some("push-NEW"), None),
-        ("http://github.com/acme/public.git", None, None),
+        // Plain http to a built-in forge never gets this far: the host gate
+        // refuses it first, whatever the tokens.
+        ("https://codeberg.org/acme/public.git", None, None),
         ("https://github.com:8443/acme/public.git", Some("push-NEW"), None),
         ("https://gitlab.com/acme/public.git", None, Some("read-NEW")),
     ];

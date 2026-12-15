@@ -14,6 +14,16 @@ msg!(
 );
 
 msg!(
+    /// A mirror's `remote_url` is plain `http://` to a host the instance
+    /// allows over `https://` only: the token would cross the network in
+    /// clear. The admin's fix is the `http://` form of the allowlist entry.
+    mirror_plain_http_not_allowed(host: &str) {
+        Locale::Es => "el host {host} solo esta permitido por https: por http el token viajaria en claro — usa https://, o un admin puede permitirlo agregando http://{host} en /_settings.",
+        Locale::En => "host {host} is only allowed over https: over http the token would travel in clear — use https://, or an admin can allow it by adding http://{host} in /_settings.",
+    }
+);
+
+msg!(
     /// An edit moved a mirror's URL to another scheme, host or port while
     /// keeping the stored token, which would send that credential to the
     /// new endpoint. Shared by the domain refusal and both settings forms.
@@ -38,8 +48,8 @@ msg!(
     /// settings form that stores the list, and the mirror save that
     /// matches a URL against it.
     invalid_mirror_host_pattern(host: &str) {
-        Locale::Es => "host de mirror invalido: {host}. Solo nombres ASCII (letras, digitos, `.`, `-`), con `*.` delante opcional.",
-        Locale::En => "invalid mirror host: {host}. ASCII names only (letters, digits, `.`, `-`), optionally prefixed with `*.`.",
+        Locale::Es => "host de mirror invalido: {host}. Solo nombres ASCII (letras, digitos, `.`, `-`), con `*.` delante opcional, y `http://` delante para permitir tambien http sin cifrar.",
+        Locale::En => "invalid mirror host: {host}. ASCII names only (letters, digits, `.`, `-`), optionally prefixed with `*.`, and with `http://` in front to also allow unencrypted http.",
     }
 );
 

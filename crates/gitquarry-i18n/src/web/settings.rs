@@ -59,8 +59,8 @@ msg!(settings_external_mirrors_heading() {
     Locale::En => "external mirrors",
 });
 msg!(settings_mirror_hosts_prose() {
-    Locale::Es => "Hosts adicionales a los que un repo puede espejar, uno por linea o separados por comas. Acepta `*.ejemplo.com`. Para que sirve: configurar un mirror hace que el servidor abra conexiones al host que elija quien lo configure, y esta lista es lo unico que decide a cuales — por eso un forge autohospedado hay que nombrarlo aca.",
-    Locale::En => "Extra hosts a repo may mirror to, one per line or comma-separated. `*.example.com` works. What it's for: configuring a mirror makes the server open connections to whatever host the configurer picks, and this list is the only thing deciding which — so a self-hosted forge has to be named here.",
+    Locale::Es => "Hosts adicionales a los que un repo puede espejar, uno por linea o separados por comas. Acepta `*.ejemplo.com`. Para que sirve: configurar un mirror hace que el servidor abra conexiones al host que elija quien lo configure, y esta lista es lo unico que decide a cuales — por eso un forge autohospedado hay que nombrarlo aca. Solo por https; `http://git.interno` permite ademas http sin cifrar, por donde el token del mirror viaja en claro.",
+    Locale::En => "Extra hosts a repo may mirror to, one per line or comma-separated. `*.example.com` works. What it's for: configuring a mirror makes the server open connections to whatever host the configurer picks, and this list is the only thing deciding which — so a self-hosted forge has to be named here. https only; `http://git.internal` also allows unencrypted http, over which the mirror's token travels in clear.",
 });
 msg!(settings_mirror_hosts_builtin_prefix() {
     Locale::Es => "Siempre permitidos, sin configurar nada: ",

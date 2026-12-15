@@ -137,7 +137,8 @@ pub const BUILTIN_HOSTS: [&str; 3] = gitquarry_forge_clients::PUBLIC_FORGE_HOSTS
 
 /// The host allowlist actually in force: every forge this build has a
 /// client for, plus whatever the instance added
-/// (`ServerSettings::mirror_extra_hosts`).
+/// (`ServerSettings::mirror_extra_hosts`), each entry as
+/// [`check_host_allowed`] reads it.
 ///
 /// A union rather than a replacement, so the providers the code already
 /// speaks to are never something an operator has to remember to re-list —
@@ -255,29 +256,51 @@ fn credential_target(url: &str) -> Option<(String, String, u16)> {
 /// not `example.com` itself: a wildcard is a statement about a delegated
 /// zone, and an operator who means both writes both.
 ///
+/// A pattern written `http://<host>` (or `http://*.<zone>`) also allows that
+/// host over plain `http://`; every other entry, the built-in forges
+/// included, allows `https://` only. Every mirror carries a token, which
+/// goes out with the very first request, so plain http hands it to anybody
+/// on the path; only an operator who knows that path (a forge on the same
+/// host or network) can say it is acceptable.
+///
 /// A string with no `scheme://` is left alone — [`validate_mirror_url`]
 /// already refuses to store one, so the only way to hold one is to write it
 /// into the bucket directly, and it names a local path rather than any
 /// egress. A `scheme://` with no host is refused like any other host that
 /// isn't on the list.
 pub fn check_host_allowed(remote_url: &str, allowed: &[String]) -> Result<()> {
-    if !remote_url.contains("://") {
+    let Some((scheme, _)) = remote_url.split_once("://") else {
         return Ok(());
-    }
+    };
+    let plain_http = scheme.eq_ignore_ascii_case("http");
     let host = mirror_host(remote_url).unwrap_or_default();
-    let matched = allowed.iter().any(|pattern| match pattern.strip_prefix("*.") {
+    let host_matches = |pattern: &str| match pattern.strip_prefix("*.") {
         Some(zone) => {
             host.len() > zone.len() + 1 && host.ends_with(zone) && host.as_bytes()[host.len() - zone.len() - 1] == b'.'
         }
-        None => host == *pattern,
-    });
-    if !matched {
+        None => host == pattern,
+    };
+    let (mut https_only, mut with_http) = (false, false);
+    for pattern in allowed {
+        match pattern.strip_prefix("http://") {
+            Some(pattern) => with_http |= host_matches(pattern),
+            None => https_only |= host_matches(pattern),
+        }
+    }
+    let locale = gitquarry_i18n::Locale::DEFAULT;
+    if with_http || (https_only && !plain_http) {
+        return Ok(());
+    }
+    if https_only {
         bail!(
             "{}",
-            gitquarry_i18n::shared::settings::mirror_host_not_allowed(gitquarry_i18n::Locale::DEFAULT, &host)
+            gitquarry_i18n::shared::settings::mirror_plain_http_not_allowed(locale, &host)
         );
     }
-    Ok(())
+    bail!(
+        "{}",
+        gitquarry_i18n::shared::settings::mirror_host_not_allowed(locale, &host)
+    );
 }
 
 const MAX_PUBLISH_PATTERN_LEN: usize = 256;

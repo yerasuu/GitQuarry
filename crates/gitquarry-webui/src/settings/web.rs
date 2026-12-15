@@ -609,10 +609,13 @@ fn parse_mirror_hosts(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// A host name, or a `*.` prefix followed by one. ASCII only: an IDN typed
-/// in unicode can't be compared safely against what a URL carries, so it has
-/// to be given in punycode.
+/// A host name, or a `*.` prefix followed by one, optionally behind
+/// `http://` (which also allows plain http, see
+/// `gitquarry_mirror_external::validate::check_host_allowed`). ASCII only:
+/// an IDN typed in unicode can't be compared safely against what a URL
+/// carries, so it has to be given in punycode.
 fn is_host_pattern(pattern: &str) -> bool {
+    let pattern = pattern.strip_prefix("http://").unwrap_or(pattern);
     let host = pattern.strip_prefix("*.").unwrap_or(pattern);
     !host.is_empty()
         && host != "."

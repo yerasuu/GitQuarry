@@ -423,9 +423,13 @@ async fn a_move_to_another_endpoint_with_a_blank_token_is_refused() {
     )
     .await;
     let root = gq.login("root").await;
+    // The http downgrade is refused by the host gate, before the token is
+    // looked at: plain http to a built-in forge is never allowed.
+    let saved = edit_url(&gq, &root, &mirror.id, "http://github.com/acme/demo.git", "").await;
+    assert!(saved.body.contains("flash-err"), "{}", saved.body);
+    assert!(!saved.body.contains(SENTINEL), "{}", saved.body);
     for moved in [
         "https://gitlab.com/acme/demo.git",
-        "http://github.com/acme/demo.git",
         "https://github.com:8443/acme/demo.git",
     ] {
         let saved = edit_url(&gq, &root, &mirror.id, moved, "").await;

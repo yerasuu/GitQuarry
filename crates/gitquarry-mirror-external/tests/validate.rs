@@ -151,6 +151,25 @@ fn a_wildcard_covers_subdomains_but_not_the_zone_itself() {
 }
 
 #[test]
+fn plain_http_needs_an_entry_that_says_so() {
+    // The token goes out with the first request, so plain http is refused
+    // even to the built-in forges unless an entry names the host with
+    // `http://`.
+    let stock = effective_allowed_hosts(&gitquarry_core::storage::entities::ServerSettings::default());
+    for host in BUILTIN_HOSTS {
+        let err = check_host_allowed(&format!("http://{host}/a/b.git"), &stock).unwrap_err();
+        assert!(format!("{err:#}").contains(&format!("http://{host}")), "{err:#}");
+    }
+    let allowed = vec!["gitea.lan".to_string(), "http://*.internal.test".to_string()];
+    assert!(check_host_allowed("http://gitea.lan/a/b.git", &allowed).is_err());
+    assert!(check_host_allowed("https://gitea.lan/a/b.git", &allowed).is_ok());
+    assert!(check_host_allowed("http://git.internal.test/a/b.git", &allowed).is_ok());
+    assert!(check_host_allowed("HTTP://git.internal.test/a/b.git", &allowed).is_ok());
+    assert!(check_host_allowed("https://git.internal.test/a/b.git", &allowed).is_ok());
+    assert!(check_host_allowed("http://internal.test/a/b.git", &allowed).is_err());
+}
+
+#[test]
 fn a_plain_local_path_isnt_subject_to_the_allowlist() {
     // No `scheme://` at all: `validate_mirror_url` already refuses to store
     // one, and it names a path rather than any egress.

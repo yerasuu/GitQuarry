@@ -68,9 +68,14 @@ async fn a_move_to_another_endpoint_keeping_the_token_is_refused_and_stores_noth
     let mirror = stored_mirror(&ctx, &uid, original).await;
     let (_, etag_before) = domain::get(&ctx, &uid, &mirror.id).await.unwrap().unwrap();
 
+    // `http://github.com` would be a downgrade too, but the host gate
+    // refuses plain http to a built-in forge before the token is looked at.
+    let err = edit(&ctx, &uid, &mirror.id, "http://github.com/acme/demo.git", None)
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("https"), "{err:#}");
     for moved in [
         "https://gitlab.com/acme/demo.git",
-        "http://github.com/acme/demo.git",
         "https://github.com:8443/acme/demo.git",
     ] {
         let err = edit(&ctx, &uid, &mirror.id, moved, None).await.unwrap_err();
@@ -166,7 +171,7 @@ async fn after_a_refused_edit_the_sync_still_goes_to_the_old_endpoint() {
     let work = Work::new().await;
     work.commit(&[("f.txt", "main\n")], "main\n").await;
     work.push(&repo, "refs/heads/main").await;
-    allow_host(&ctx, "127.0.0.1").await;
+    allow_host(&ctx, "http://127.0.0.1").await;
 
     let (old_base, old_seen) = recording_forge().await;
     let (new_base, new_seen) = recording_forge().await;

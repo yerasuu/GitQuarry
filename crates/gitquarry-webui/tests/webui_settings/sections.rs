@@ -115,3 +115,36 @@ async fn a_save_without_the_sessions_csrf_token_changes_nothing() {
         .unwrap();
     assert!(settings.source_link.is_none());
 }
+
+/// An `http://` entry is how an admin allows plain http to a host, so the
+/// form keeps it as typed; anything else in front of a host is still refused.
+#[tokio::test]
+async fn an_external_mirror_host_may_be_marked_for_plain_http() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let page = gq
+        .post(
+            "/_settings/external-mirrors",
+            &root,
+            &[("mirror_extra_hosts", "gitea.lan\nhttp://*.internal.test")],
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK);
+    let (settings, _) = gitquarry_core::storage::settings::get_settings(gq.ctx.backend().as_ref(), &gq.ctx.cipher)
+        .await
+        .unwrap();
+    assert_eq!(settings.mirror_extra_hosts, ["gitea.lan", "http://*.internal.test"]);
+
+    let page = gq
+        .post(
+            "/_settings/external-mirrors",
+            &root,
+            &[("mirror_extra_hosts", "ftp://gitea.lan")],
+        )
+        .await;
+    assert!(page.body.contains("invalid mirror host"), "{}", page.body);
+    let (settings, _) = gitquarry_core::storage::settings::get_settings(gq.ctx.backend().as_ref(), &gq.ctx.cipher)
+        .await
+        .unwrap();
+    assert_eq!(settings.mirror_extra_hosts, ["gitea.lan", "http://*.internal.test"]);
+}

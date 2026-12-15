@@ -239,7 +239,7 @@ async fn world(direction: SyncDirection, gitlab: FakeGitLab) -> World {
     let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
         .await
         .unwrap();
-    settings.mirror_extra_hosts.push("127.0.0.1".to_string());
+    settings.mirror_extra_hosts.push("http://127.0.0.1".to_string());
     gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
         .await
         .unwrap();
