@@ -6,7 +6,6 @@ use gitquarry_core::config::Config;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use reqwest::StatusCode;
 use std::sync::Arc;
-use std::time::Duration;
 
 #[tokio::test]
 async fn the_tracker_listener_accepts_the_current_and_the_previous_token() {
@@ -32,22 +31,13 @@ async fn the_tracker_listener_accepts_the_current_and_the_previous_token() {
 
     let bucket = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(bucket.path()));
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
-        gitquarry_core::tracker_api::run_server(&format!("127.0.0.1:{port}"), ctx, accepted)
+        gitquarry_core::tracker_api::serve(listener, ctx, accepted)
             .await
             .unwrap();
     });
-    for _ in 0..100 {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
 
     let status = |token: &'static str| async move {
         reqwest::Client::new()

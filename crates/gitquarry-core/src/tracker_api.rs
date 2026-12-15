@@ -33,14 +33,20 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub async fn run_server(bind: &str, ctx: Arc<AppContext>, accepted: AcceptedTokens) -> Result<()> {
+    let listener = tokio::net::TcpListener::bind(bind)
+        .await
+        .with_context(|| format!("binding the internal API to {bind}"))?;
+    serve(listener, ctx, accepted).await
+}
+
+/// [`run_server`] on a listener the caller already bound, so a caller that
+/// needs the port first (an ephemeral one) never releases it before serving.
+pub async fn serve(listener: tokio::net::TcpListener, ctx: Arc<AppContext>, accepted: AcceptedTokens) -> Result<()> {
     let accepted = Arc::new(accepted);
     let app = router(ctx).layer(axum::middleware::from_fn(move |req, next| {
         let accepted = Arc::clone(&accepted);
         async move { gitquarry_wire::ipc::require_internal_token(&accepted, req, next).await }
     }));
-    let listener = tokio::net::TcpListener::bind(bind)
-        .await
-        .with_context(|| format!("binding the internal API to {bind}"))?;
     axum::serve(listener, app)
         .await
         .context("the internal API server failed")

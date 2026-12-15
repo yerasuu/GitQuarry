@@ -11,7 +11,6 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER, SignedRequestBuilderExt};
 use reqwest::StatusCode;
 use std::sync::Arc;
-use std::time::Duration;
 
 const TOKEN: &str = "tracker-test-token";
 
@@ -25,29 +24,14 @@ impl Server {
     async fn start() -> Self {
         let bucket = tempfile::tempdir().unwrap();
         let ctx = Arc::new(gitquarry_test_support::ctx(bucket.path()));
-        // run_server only takes an address, so a free port is found by
-        // binding and releasing it first.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
         let server_ctx = Arc::clone(&ctx);
         tokio::spawn(async move {
-            gitquarry_core::tracker_api::run_server(
-                &format!("127.0.0.1:{port}"),
-                server_ctx,
-                AcceptedTokens::new(TOKEN.to_string(), None),
-            )
-            .await
-            .unwrap();
+            gitquarry_core::tracker_api::serve(listener, server_ctx, AcceptedTokens::new(TOKEN.to_string(), None))
+                .await
+                .unwrap();
         });
-        for _ in 0..100 {
-            if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
         Server {
             ctx,
             base: format!("http://127.0.0.1:{port}/_internal"),

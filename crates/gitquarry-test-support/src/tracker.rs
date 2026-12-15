@@ -17,9 +17,10 @@ use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Where tracker expects core's `tracker_api`; nothing listens there until
-/// [`serve_core_tracker_api`] is called with the finished `AppContext`.
-pub struct CoreApiPort(u16);
+/// The bound socket tracker expects core's `tracker_api` on; it accepts
+/// connections (queued) but answers nothing until [`serve_core_tracker_api`]
+/// is called with the finished `AppContext`.
+pub struct CoreApiPort(tokio::net::TcpListener);
 
 /// Tracker's own state (to seed data straight through
 /// `gitquarry_tracker::domain::*`) and the link `AppContext::tracker` points
@@ -33,11 +34,12 @@ pub async fn spawn_tracker(base: &AppContext) -> (TrackerState, TrackerLink, Cor
 /// [`spawn_tracker`], plus a count of every request the tracker has
 /// answered, for tests that bound how many calls a page makes.
 pub async fn spawn_counted_tracker(base: &AppContext) -> (TrackerState, TrackerLink, CoreApiPort, Arc<AtomicUsize>) {
-    // `tracker_api::run_server` only takes an address, so a free port is
-    // found by binding and releasing it first.
-    let core_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .expect("reserving a port for core's tracker API")
+    let core_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binding core's tracker API listener");
+    let core_port = core_listener
+        .local_addr()
+        .expect("reading core's tracker API port")
         .port();
     let state = TrackerState {
         backend: Arc::clone(&base.backend),
@@ -67,29 +69,22 @@ pub async fn spawn_counted_tracker(base: &AppContext) -> (TrackerState, TrackerL
         internal_token: "unused".to_string(),
         http: reqwest::Client::new(),
     };
-    (state, link, CoreApiPort(core_port), calls)
+    (state, link, CoreApiPort(core_listener), calls)
 }
 
-/// Core's real `tracker_api` over `ctx`, on the port [`spawn_tracker`]
-/// pointed tracker at; returns once it accepts connections.
+/// Core's real `tracker_api` over `ctx`, on the socket [`spawn_tracker`]
+/// pointed tracker at.
 pub async fn serve_core_tracker_api(ctx: Arc<AppContext>, port: CoreApiPort) {
-    let CoreApiPort(port) = port;
+    let CoreApiPort(listener) = port;
     tokio::spawn(async move {
-        gitquarry_core::tracker_api::run_server(
-            &format!("127.0.0.1:{port}"),
+        gitquarry_core::tracker_api::serve(
+            listener,
             ctx,
             gitquarry_wire::ipc::AcceptedTokens::new("unused".to_string(), None),
         )
         .await
         .expect("serving core's tracker API");
     });
-    for _ in 0..100 {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    panic!("core's tracker API never started listening on {port}");
 }
 
 /// A public `team/proj` whose first commit holds `files`, on an instance
