@@ -209,7 +209,9 @@ pub(crate) async fn resolve(
                     (Some(ForceRefused::Protected | ForceRefused::HeadNeedsConfirmation), _) => {
                         Settled::Left(Some(RefStatusReason::Protected))
                     }
-                    (_, Some(DivergenceRefused::Moved(_))) => Settled::Left(candidate.reason),
+                    (Some(ForceRefused::NotDiverged), _) | (_, Some(DivergenceRefused::Moved(_))) => {
+                        Settled::Left(candidate.reason)
+                    }
                     _ => Settled::Failed(crate::git_remote::redact_secrets(&format!("{e:#}"), &[&mirror.token])),
                 },
             }

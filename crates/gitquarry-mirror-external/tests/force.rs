@@ -420,6 +420,30 @@ async fn a_mistyped_name_or_a_missing_pin_changes_nothing() {
     assert!(f.records().await.is_empty());
 }
 
+/// #405: a remote that is only ahead (this repo's commit is its ancestor) is
+/// a fast-forward, not a divergence. Forcing it either way is refused, so
+/// `LocalWins` never rewinds it.
+#[tokio::test]
+async fn a_remote_that_is_only_ahead_is_never_forced() {
+    let mut f = Fixture::new().await;
+    git(
+        &f.remote_work,
+        &["fetch", "-q", &f.local_work.path().to_string_lossy(), MAIN],
+    )
+    .await;
+    git(&f.remote_work, &["reset", "-q", "--hard", "FETCH_HEAD"]).await;
+    f.remote = f.remote_commit("ahead of local").await;
+
+    for direction in [ForceDirection::LocalWins, ForceDirection::RemoteWins] {
+        assert_eq!(force_refused(f.preview(direction).await), ForceRefused::NotDiverged);
+        assert_eq!(force_refused(f.apply(direction).await), ForceRefused::NotDiverged);
+    }
+    assert_eq!(f.remote_main().await, f.remote);
+    assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
+    assert!(f.records().await.is_empty());
+    assert!(f.audited(AUDIT_REF_FORCE).await.is_empty());
+}
+
 #[tokio::test]
 async fn a_direction_that_cant_write_the_side_refuses() {
     let f = Fixture::with(|m| m.direction = gitquarry_mirror_external::access::SyncDirection::PullOnly).await;

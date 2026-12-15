@@ -131,6 +131,9 @@ pub enum ForceRefused {
     NotPreviewed,
     /// Both sides already hold the same sha.
     InSync,
+    /// One side's commit is an ancestor of the other's: a fast-forward, not
+    /// a divergence, so forcing would only rewind the side that is ahead.
+    NotDiverged,
     /// The mirror's direction can't write the side that would be overwritten.
     DirectionForbids,
     /// A protected branch or tag of this repo. Never forced.
@@ -151,6 +154,7 @@ impl fmt::Display for ForceRefused {
         match self {
             Self::NotPreviewed => f.write_str("a force needs the two shas its preview showed"),
             Self::InSync => f.write_str("both sides already hold the same sha"),
+            Self::NotDiverged => f.write_str("one side is only ahead of the other, not diverged from it"),
             Self::DirectionForbids => f.write_str("the mirror's direction can't write that side"),
             Self::Protected => f.write_str("a protected branch or tag is never forced"),
             Self::HeadNeedsConfirmation => f.write_str("the default branch needs its own confirmation"),
@@ -203,7 +207,8 @@ impl ForcePreview {
 
 /// Every check of a force, without writing anything: the ref in the mirror's
 /// patterns, the direction, protection, the cap, both sides present and
-/// different (and, with pins, unmoved), and for
+/// different (and, with pins, unmoved), a branch's two commits diverged
+/// (neither an ancestor of the other), and for
 /// [`ForceDirection::RemoteWins`] the repo's push policy. Fetches the remote
 /// ref into a private workspace (see [`Workspace`]) to describe both sides.
 ///
@@ -409,12 +414,20 @@ async fn prepare(
     if local == remote {
         return Err(ForceRefused::InSync.into());
     }
+    // Checked here rather than trusted from the sync's plan, so a caller that
+    // reached a force by another path can't rewind a side that was only
+    // ahead. Tags are left out: a tag on another object is a move even when
+    // one commit descends from the other (`engine::plan_moved_tag`).
+    let git_dir = workspace.git_dir();
+    if !ref_name.starts_with("refs/tags/")
+        && (gitquarry_core::git::is_ancestor(git_dir, local, remote).await?
+            || gitquarry_core::git::is_ancestor(git_dir, remote, local).await?)
+    {
+        return Err(ForceRefused::NotDiverged.into());
+    }
     if request.direction == ForceDirection::RemoteWins {
         let gate = gitquarry_core::mirror::policy::InboundGate::load(ctx, resolved).await?;
-        if let Some(reason) = gate
-            .check(ctx, workspace.git_dir(), ref_name, Some(local), remote)
-            .await?
-        {
+        if let Some(reason) = gate.check(ctx, git_dir, ref_name, Some(local), remote).await? {
             return Err(ForceRefused::Policy(reason).into());
         }
     }

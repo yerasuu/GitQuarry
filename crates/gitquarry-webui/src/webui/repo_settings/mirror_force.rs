@@ -78,6 +78,7 @@ fn refused_text(error: &anyhow::Error, locale: Locale) -> String {
         return match refused {
             ForceRefused::NotPreviewed => t::refused_not_previewed(locale),
             ForceRefused::InSync => t::refused_in_sync(locale),
+            ForceRefused::NotDiverged => t::refused_not_diverged(locale),
             ForceRefused::DirectionForbids => t::refused_direction(locale),
             ForceRefused::Protected => t::refused_protected(locale),
             ForceRefused::HeadNeedsConfirmation => t::refused_head(locale),

@@ -76,6 +76,10 @@ msg!(refused_in_sync() {
     Locale::Es => "los dos lados ya tienen el mismo sha: no hay nada que forzar",
     Locale::En => "both sides already hold the same sha: there is nothing to force",
 });
+msg!(refused_not_diverged() {
+    Locale::Es => "un lado solo va por delante del otro, no han divergido: la próxima sincronización lo avanza sin forzar",
+    Locale::En => "one side is only ahead of the other, not diverged: the next sync fast-forwards it without a force",
+});
 msg!(refused_direction() {
     Locale::Es => "la dirección de este mirror no puede escribir ese lado",
     Locale::En => "this mirror's direction can't write that side",
