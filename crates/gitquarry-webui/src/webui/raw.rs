@@ -168,10 +168,11 @@ pub(crate) async fn handler_raw_release_asset(
 ) -> Response {
     let locale = effective_locale(&ctx, &headers).await;
     let result: Result<Response, AppError> = async {
-        let (_name, _display_name, resolved) = resolve_visible_repo(&ctx, &headers, &raw_repo, locale).await?;
+        let (name, _display_name, resolved) = resolve_visible_repo(&ctx, &headers, &raw_repo, locale).await?;
         let tag = require_tag(&params, locale)?;
         let filename = require_filename(&params, locale)?;
-        export::release_asset(&resolved.remote, tag, filename, locale).await
+        let with_drafts = super::repo::releases::can_write_releases(&ctx, &headers, &name).await?;
+        export::release_asset(&resolved.remote, tag, filename, with_drafts, locale).await
     }
     .await;
     result.unwrap_or_else(AppError::into_plain_response)

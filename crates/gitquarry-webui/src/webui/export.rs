@@ -212,16 +212,21 @@ pub(crate) async fn atom(
 /// comes from measuring the already-decrypted file, not a separate lookup
 /// (the backend only knows the ciphertext's length, which includes
 /// encryption overhead).
+///
+/// A draft's assets exist only for `with_drafts` callers (those who could
+/// publish it); anyone else gets the same 404 as for a missing asset, as
+/// the release pages give them for the draft itself.
 pub(crate) async fn release_asset(
     remote: &Remote,
     tag: &str,
     filename: &str,
+    with_drafts: bool,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Response, AppError> {
     let filename = validate::validate_asset_filename(filename).map_err(AppError::bad_request)?;
     let (release, etag) = remote.get_release(tag).await?;
     let asset = release.assets.iter().find(|a| a.filename == filename);
-    let Some(asset) = asset.filter(|_| etag.is_some()) else {
+    let Some(asset) = asset.filter(|_| etag.is_some() && (with_drafts || !release.is_draft)) else {
         return Err(AppError::not_found(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::release::no_asset_on_release(locale, &filename, tag)

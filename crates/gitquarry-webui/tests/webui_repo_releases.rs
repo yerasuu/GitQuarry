@@ -443,3 +443,41 @@ async fn ref_and_release_writes_404_for_an_outsider_on_a_private_repo() {
     .await;
     assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
 }
+
+/// The release pages 404 a draft for whoever couldn't publish it; the raw
+/// asset route answers the same way for its files, so a guessed URL can't
+/// fetch what the pages hide.
+#[tokio::test]
+async fn a_draft_asset_downloads_only_for_a_writer() {
+    let r = repo(&["v1.0"]).await;
+    let scratch = tempfile::tempdir().unwrap();
+    let file = scratch.path().join("payload.bin");
+    std::fs::write(&file, b"unpublished bytes").unwrap();
+    r.resolved
+        .remote
+        .upload_asset("v1.0", "payload.bin", &file)
+        .await
+        .unwrap();
+    put_release(&r, "v1.0", "Unpublished", true, vec![asset("payload.bin", "a", None)]).await;
+    let uri = "/_raw/release_asset/team/proj?tag=v1.0&filename=payload.bin";
+
+    let anonymous = get(&r.app, uri, "").await;
+    assert_eq!(anonymous.status, StatusCode::NOT_FOUND);
+    assert!(!anonymous.body.contains("unpublished bytes"));
+    let bob = session_with(&r, "bob", Permission::Reporter).await;
+    let reader = get(&r.app, uri, &bob).await;
+    assert_eq!(reader.status, StatusCode::NOT_FOUND);
+    assert!(!reader.body.contains("unpublished bytes"));
+
+    let alice = session_with(&r, "alice", Permission::Developer).await;
+    let writer = get(&r.app, uri, &alice).await;
+    assert_eq!(writer.status, StatusCode::OK, "{}", writer.body);
+    assert_eq!(writer.body, "unpublished bytes");
+
+    let (mut release, etag) = r.resolved.remote.get_release("v1.0").await.unwrap();
+    release.is_draft = false;
+    r.resolved.remote.put_release(&release, etag.as_deref()).await.unwrap();
+    let published = get(&r.app, uri, "").await;
+    assert_eq!(published.status, StatusCode::OK);
+    assert_eq!(published.body, "unpublished bytes");
+}

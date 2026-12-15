@@ -34,7 +34,11 @@ use tracing::warn;
 /// gates showing the create/edit/delete/upload forms at all. The actual
 /// mutation handlers below re-check this themselves rather than trusting
 /// that a form was only ever shown to someone entitled to submit it.
-async fn can_write_releases(ctx: &AppContext, headers: &HeaderMap, repo_name: &str) -> Result<bool, AppError> {
+pub(crate) async fn can_write_releases(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    repo_name: &str,
+) -> Result<bool, AppError> {
     let Some(user) = login::current_user(ctx, headers).await else {
         return Ok(false);
     };
