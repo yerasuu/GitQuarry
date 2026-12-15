@@ -233,6 +233,39 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 
 ### Security
 
+- Login is throttled per user even under parallel requests (about six
+  attempts a minute, the rest refused without hashing), per client (30
+  failures a minute) and with at most four password hashes at a time. Behind
+  a proxy without `trust_forwarded_for` every client shares one address, so
+  30 failures from anyone pause password logins for everyone for that minute.
+- An account with two-factor authentication can no longer use its password
+  over git-HTTP; it needs an access token.
+- Web sessions are bound to the account's uid: a cookie of a deleted user
+  doesn't open a new account with the same name. Every existing web session
+  is closed when 0.7.0 is deployed.
+- A refused write on a private repo you can't see answers 404, as a missing
+  repo does, and the preference toggles need the CSRF token when signed in.
+- A `//` or `%2F` in the repo part of a mutation URL can no longer redirect
+  off the site.
+- Compare, merge request diffs and blame stop at a size cap and say so;
+  gzip-encoded git requests are decoded in small steps under a total cap;
+  LFS uploads are capped (`[lfs] max_object_bytes`, default 2 GiB) and
+  concurrent downloads limited (`max_concurrent_downloads`, default 16, 503
+  with `Retry-After` beyond that).
+- The assets of a draft release download only for Developers and above.
+- External mirrors: a URL with `\` or an odd host is refused, merge-request
+  sync honours the host allowlist, a sync fetches once under a byte budget
+  and a ref cap (a push-only mirror no longer downloads from the remote),
+  and `http://` hosts must be listed in `mirror_extra_hosts` as
+  `http://host`. Imported `merged_by` names are prefixed like other imported
+  authors.
+- The `internal_bind` of `[federation]`, `[tracker]` and `[artifacts]` must
+  be a loopback address, or the configuration is refused.
+- The Docker compose files publish the web port on 127.0.0.1 only and mount
+  `gitquarry.toml` read-only.
+- Updated crates with security advisories (rustls-webpki, serde_json, url,
+  pulldown-cmark, zstd, tokio, zip); `cargo audit` is clean, with the
+  advisories that can't be reached listed in `.cargo/audit.toml`.
 - The federation proxy (and the new package proxy) could be walked out of its prefix
   with a backslash or an encoded dot segment in the URL, reaching internal
   routes with the internal token. Every path segment is now checked.
