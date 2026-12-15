@@ -385,6 +385,32 @@ fn rejects_api_limits_outside_their_range_or_unknown_keys() {
 }
 
 #[test]
+fn the_lfs_section_defaults_and_overrides() {
+    let config = load(ONE_BUCKET).unwrap();
+    assert_eq!(config.lfs().max_object_bytes, 2 << 30);
+    assert_eq!(config.lfs().max_concurrent_downloads, 16);
+    let config = load(&format!(
+        "{ONE_BUCKET}\n[lfs]\nmax_object_bytes = 1048576\nmax_concurrent_downloads = 2\n"
+    ))
+    .unwrap();
+    assert_eq!(config.lfs().max_object_bytes, 1 << 20);
+    assert_eq!(config.lfs().max_concurrent_downloads, 2);
+}
+
+#[test]
+fn rejects_lfs_limits_outside_their_range_or_unknown_keys() {
+    for section in [
+        "max_object_bytes = 1048575",
+        "max_object_bytes = 68719476737",
+        "max_concurrent_downloads = 0",
+        "max_concurrent_downloads = 1025",
+        "max_object_size = 1048576",
+    ] {
+        assert!(load(&format!("{ONE_BUCKET}\n[lfs]\n{section}\n")).is_err(), "{section}");
+    }
+}
+
+#[test]
 fn the_shutdown_grace_is_unset_by_default_and_read_in_seconds() {
     assert_eq!(load(ONE_BUCKET).unwrap().shutdown_grace(), None);
     let config = load(&format!("shutdown_grace_secs = 30\n{ONE_BUCKET}")).unwrap();

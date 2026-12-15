@@ -239,6 +239,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         trust_forwarded_for,
         webhooks_cfg,
         api_cfg,
+        lfs_cfg,
         config_shutdown,
     ) = if config_path.is_file() {
         let conf = config::Config::load_from(&config_path)?;
@@ -250,6 +251,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let trust_forwarded_for = conf.trust_forwarded_for();
         let webhooks_cfg = conf.webhooks().clone();
         let api_cfg = conf.api().clone();
+        let lfs_cfg = conf.lfs().clone();
         // Without --bucket: whatever `default_bucket` names, or the single
         // configured bucket. Buckets that exist only as a backup destination
         // or a mirror target are never served, so a config with several is
@@ -315,6 +317,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 trust_forwarded_for,
                 webhooks_cfg,
                 api_cfg,
+                lfs_cfg,
                 config_shutdown,
             )
         } else {
@@ -331,6 +334,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 trust_forwarded_for,
                 webhooks_cfg,
                 api_cfg,
+                lfs_cfg,
                 config_shutdown,
             )
         }
@@ -338,7 +342,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         // First run, no `gitquarry.toml` at all yet — `[federation]`/`[tracker]`/`[artifacts]` can't
         // exist either, and the setup wizard writes a bucket-only config, so
         // `allow_push_create`/`trust_forwarded_for` are both off too until an
-        // operator opts in by hand, and `[api]`, `[webhooks]` and the shutdown
+        // operator opts in by hand, and `[api]`, `[lfs]`, `[webhooks]` and the shutdown
         // grace keep their defaults.
         let web_bind = args.web_bind.clone().unwrap_or_else(|| DEFAULT_WEB_BIND.to_string());
         let outcome = setup::run(&config_path, &web_bind, None, gitquarry_auth_crypto::random_token()).await?;
@@ -355,6 +359,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             false,
             Default::default(),
             config::ApiSection::default(),
+            config::LfsSection::default(),
             (None, None),
         )
     };
@@ -567,6 +572,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         login_attempts: Default::default(),
         git_rate_limiter: Default::default(),
         api_limits: gitquarry_core::api::limits::ApiLimits::new(&api_cfg),
+        lfs_limits: gitquarry_core::git::LfsLimits::new(&lfs_cfg),
         federation: federation_link,
         tracker: tracker_link,
         artifacts: artifacts_link,

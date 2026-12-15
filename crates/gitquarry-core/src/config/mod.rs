@@ -264,6 +264,61 @@ impl ApiSection {
     }
 }
 
+/// `[lfs]`: bounds on Git LFS object transfers over HTTP. Optional; a
+/// value outside its range stops startup.
+///
+/// ```toml
+/// [lfs]
+/// max_object_bytes = 2147483648
+/// max_concurrent_downloads = 16
+/// ```
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LfsSection {
+    /// Largest object `PUT .../info/lfs/objects/<oid>` accepts, answered
+    /// with 413 past it. The upload is spooled to `TMPDIR` while it is
+    /// hashed, so this is also what one upload can put on that disk.
+    /// Default 2 GiB, from 1 MiB to 64 GiB.
+    pub max_object_bytes: u64,
+    /// Object downloads served at once, anonymous ones on public repos
+    /// included. Each decrypts the whole object into `TMPDIR` before the
+    /// first byte goes out; one more is answered with 503 and
+    /// `Retry-After` instead of queueing. Default 16, from 1 to 1024.
+    pub max_concurrent_downloads: u32,
+}
+
+impl Default for LfsSection {
+    fn default() -> Self {
+        LfsSection {
+            max_object_bytes: 2 << 30,
+            max_concurrent_downloads: 16,
+        }
+    }
+}
+
+impl LfsSection {
+    fn check(&self, path: &Path) -> Result<()> {
+        let keys = [
+            ("max_object_bytes", self.max_object_bytes, 1 << 20, 64 << 30),
+            (
+                "max_concurrent_downloads",
+                u64::from(self.max_concurrent_downloads),
+                1,
+                1024,
+            ),
+        ];
+        for (key, value, floor, ceiling) in keys {
+            if !(floor..=ceiling).contains(&value) {
+                bail!(
+                    "[lfs] {key} = {value} in {} is out of range (use {floor} to {ceiling})",
+                    path.display()
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct RawConfig {
     #[serde(default)]
@@ -276,6 +331,8 @@ struct RawConfig {
     artifacts: Option<ArtifactsSection>,
     #[serde(default)]
     api: ApiSection,
+    #[serde(default)]
+    lfs: LfsSection,
     #[serde(default)]
     webhooks: crate::webhooks::DestinationPolicy,
     /// Which bucket this instance serves when no `--bucket` is passed. Only
@@ -344,6 +401,7 @@ pub struct Config {
     tracker: Option<TrackerSection>,
     artifacts: Option<ArtifactsSection>,
     api: ApiSection,
+    lfs: LfsSection,
     webhooks: crate::webhooks::DestinationPolicy,
     default_bucket: Option<String>,
     allow_push_create: bool,
@@ -438,6 +496,7 @@ impl Config {
             );
         }
         raw.api.check(path)?;
+        raw.lfs.check(path)?;
         let shutdown_grace = raw
             .shutdown_grace_secs
             .map(crate::shutdown::Grace::try_from)
@@ -454,6 +513,7 @@ impl Config {
             tracker: raw.tracker,
             artifacts: raw.artifacts,
             api: raw.api,
+            lfs: raw.lfs,
             webhooks: raw.webhooks,
             default_bucket: raw.default_bucket,
             allow_push_create: raw.allow_push_create,
@@ -485,6 +545,11 @@ impl Config {
     /// `[api]`, or its defaults when the section is absent.
     pub fn api(&self) -> &ApiSection {
         &self.api
+    }
+
+    /// `[lfs]`, or its defaults when the section is absent.
+    pub fn lfs(&self) -> &LfsSection {
+        &self.lfs
     }
 
     /// `[webhooks]`, or the default policy (https only, no private

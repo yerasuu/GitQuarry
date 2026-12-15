@@ -210,6 +210,10 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 # max_page_size = 100            # items per listing page (up to 100)
 # max_response_bytes = 1048576   # per response body (4096 to 8388608)
 
+# [lfs]                            # Git LFS objects over HTTP
+# max_object_bytes = 2147483648    # largest upload, spooled to TMPDIR while hashed; 413 past it (1 MiB to 64 GiB)
+# max_concurrent_downloads = 16    # downloads at once, each decrypted whole to TMPDIR first; 503 past it (1 to 1024)
+
 # [webhooks]                       # where repo webhooks may be delivered
 # allow_http = false               # also accept http:// destinations
 # allow_hosts = []                 # exact host names trusted to resolve to private space

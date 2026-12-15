@@ -28,6 +28,7 @@ mod object_format;
 pub mod signing;
 pub mod ssh;
 
+pub use lfs::LfsLimits;
 pub use object_format::{ObjectFormat, object_format, remote_object_format};
 
 use anyhow::{Context, Result, bail};

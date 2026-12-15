@@ -64,6 +64,7 @@ pub fn ctx(root: &Path) -> AppContext {
         login_attempts: Default::default(),
         git_rate_limiter: Default::default(),
         api_limits: Default::default(),
+        lfs_limits: Default::default(),
         federation: None,
         tracker: None,
         artifacts: None,

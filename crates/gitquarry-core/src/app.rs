@@ -116,6 +116,9 @@ pub struct AppContext {
     /// `/_api/v1`'s per-token and failed-authentication rate limits, from
     /// `[api]` in `gitquarry.toml` — see [`crate::api::limits`].
     pub api_limits: crate::api::limits::ApiLimits,
+    /// Git LFS object transfer bounds, from `[lfs]` in `gitquarry.toml` —
+    /// see [`crate::git::LfsLimits`].
+    pub lfs_limits: crate::git::LfsLimits,
     /// Fan-out point for domain state changes (push, MR, issue, release) —
     /// see [`crate::events`].
     pub events: crate::events::EventBus,

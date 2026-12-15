@@ -482,7 +482,8 @@ async fn handle(
                 // a client re-uploading a hash it (or someone else) already
                 // pushed elsewhere in this repo must never double-count.
                 let already_had_it = resolved.remote.lfs_object_exists(oid).await?;
-                let (resp, written) = crate::git::lfs::upload_object(&resolved.remote, oid, req).await?;
+                let (resp, written) =
+                    crate::git::lfs::upload_object(&resolved.remote, &ctx.lfs_limits, oid, req).await?;
                 if !already_had_it && written > 0 {
                     crate::storage::settings::bump_lfs_bytes(
                         ctx.backend().as_ref(),
@@ -494,7 +495,7 @@ async fn handle(
                 }
                 Ok(resp)
             } else {
-                crate::git::lfs::download_object(&resolved.remote, oid).await
+                crate::git::lfs::download_object(&resolved.remote, &ctx.lfs_limits, oid).await
             }
         }
         Kind::LfsLocks => {
