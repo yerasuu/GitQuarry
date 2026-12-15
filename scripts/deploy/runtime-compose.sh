@@ -10,6 +10,10 @@
 #   RUNTIME_TRAEFIK_FILE  the file Traefik's file provider watches for this
 #                         router; deploy.sh's flip rewrites it
 #   RUNTIME_HOST          the public host name the router matches
+#   RUNTIME_MODULES       the modules this instance runs, comma-separated:
+#                         tracker, artifacts (default none). Each colour
+#                         runs them on its own image, in its core's network
+#                         namespace; stop-modules/start-modules move them.
 #
 # The release dir must hold `gitquarry-image.tar`, a `docker save` of
 # `gitquarry:X.Y.Z` (the tag without its `v`). Images are never removed here,
@@ -49,6 +53,25 @@ colour() {
 
 image_of() { printf 'gitquarry:%s' "${1#v}"; }
 
+MODULES=
+set -f
+old_ifs=$IFS
+IFS=,
+for m in ${RUNTIME_MODULES:-}; do
+    case "$m" in
+    tracker | artifacts) MODULES="$MODULES $m" ;;
+    *)
+        echo "runtime-compose: RUNTIME_MODULES may list only tracker and artifacts" >&2
+        exit 2
+        ;;
+    esac
+done
+IFS=$old_ifs
+set +f
+
+# The configured module services of colour $1, one word each.
+modules_of() { for m in $MODULES; do printf ' gitquarry-%s-%s' "$m" "$1"; done; }
+
 compose() {
     "$ENGINE" compose -p "$PROJECT" -f "$RUNTIME_COMPOSE_FILE" "$@"
 }
@@ -64,11 +87,35 @@ install)
 start)
     colour "$1"
     GITQUARRY_IMAGE=$(image_of "$2") compose --profile "$1" up -d --no-deps "gitquarry-$1"
+    # Recreated, not just started: a module joins its core's network
+    # namespace when it starts, and the core above may be a new container.
+    if [ -n "$MODULES" ]; then
+        # shellcheck disable=SC2046 # one word per service
+        GITQUARRY_IMAGE=$(image_of "$2") compose --profile "$1" --profile "modules-$1" up -d --no-deps --force-recreate \
+            $(modules_of "$1")
+    fi
     ;;
 stop)
     colour "$1"
-    # stop_grace_period in the compose file (150 s) bounds the drain.
+    # Core first: its loopback API for the modules is not drained, so they
+    # outlive its drain (README, Running). Every module service, configured
+    # or not, so one left over from before RUNTIME_MODULES changed stops too.
+    # stop_grace_period in the compose file (150 s) bounds each drain.
     compose --profile "$1" stop "gitquarry-$1"
+    compose --profile "$1" --profile "modules-$1" stop "gitquarry-tracker-$1" "gitquarry-artifacts-$1"
+    ;;
+stop-modules)
+    colour "$1"
+    compose --profile "$1" --profile "modules-$1" stop "gitquarry-tracker-$1" "gitquarry-artifacts-$1"
+    ;;
+start-modules)
+    colour "$1"
+    # Next to the colour's running core, whose namespace they join; a module
+    # already running is left as it is.
+    if [ -n "$MODULES" ]; then
+        # shellcheck disable=SC2046 # one word per service
+        GITQUARRY_IMAGE=$(image_of "$2") compose --profile "$1" --profile "modules-$1" up -d --no-deps $(modules_of "$1")
+    fi
     ;;
 flip)
     colour "$1"

@@ -3,7 +3,8 @@
 # external runner over ssh (kb #309). Verifies the release, refuses a
 # rolling deploy of a stop-the-world release, checks the configuration with
 # the new binary (`gitquarry config check`), starts the idle colour next to
-# the serving one, gates it on /_readyz and smoke.sh, flips traffic, drains
+# the serving one (whose modules it stops first: one release of a module at
+# a time), gates it on /_readyz and smoke.sh, flips traffic, drains
 # the old colour, then watches the new one and rolls back when the reader
 # floor allows it. Contract, state layout and runtime adapters:
 # docs/deploy-bluegreen.md.
@@ -318,7 +319,7 @@ PLAN
     if [ "$STW" = 1 ]; then
         cat <<PLAN
   6. stop $OLD (SIGTERM, drain up to ${STOP_TIMEOUT}s): downtime starts
-  7. start $NEW on $TAG, wait for $(web_of "$NEW")/_readyz (up to ${READY_TIMEOUT}s)
+  7. start $NEW on $TAG with its modules, wait for $(web_of "$NEW")/_readyz (up to ${READY_TIMEOUT}s)
   8. smoke.sh --web $(web_of "$NEW") --ssh $(ssh_of "$NEW") --repo $SMOKE_REPO
   9. flip traffic to $NEW
  10. watch $(web_of "$NEW")/_readyz for $WATCH_MINUTES min; no automatic rollback after a stop-the-world flip
@@ -326,13 +327,15 @@ on a gate failure in 7-8: stop $NEW and restart $OLD on $OLD_TAG if the reader f
 PLAN
     else
         cat <<PLAN
-  6. start $NEW on $TAG, wait for $(web_of "$NEW")/_readyz (up to ${READY_TIMEOUT}s)
-  7. smoke.sh --web $(web_of "$NEW") --ssh $(ssh_of "$NEW") --repo $SMOKE_REPO
-  8. flip traffic to $NEW
-  9. stop $OLD (SIGTERM, drain up to ${STOP_TIMEOUT}s), keeping its release installed
- 10. watch $(web_of "$NEW")/_readyz for $WATCH_MINUTES min ($WATCH_FAILURES failures in a row, every ${WATCH_INTERVAL}s)
-on a gate failure in 1-7: stop $NEW, $OLD is never touched (exit 1)
-on a failure in 10: back to $OLD on $OLD_TAG if the reader floor allows it (exit 3), else exit 4
+  6. stop $OLD's modules, if any: its module routes fail until the flip
+  7. start $NEW on $TAG with its modules, wait for $(web_of "$NEW")/_readyz (up to ${READY_TIMEOUT}s)
+  8. smoke.sh --web $(web_of "$NEW") --ssh $(ssh_of "$NEW") --repo $SMOKE_REPO
+  9. flip traffic to $NEW
+ 10. stop $OLD (SIGTERM, drain up to ${STOP_TIMEOUT}s), keeping its release installed
+ 11. watch $(web_of "$NEW")/_readyz for $WATCH_MINUTES min ($WATCH_FAILURES failures in a row, every ${WATCH_INTERVAL}s)
+on a gate failure in 1-5: $OLD is never touched (exit 1)
+on a gate failure in 6-9: stop $NEW and restart $OLD's modules on $OLD_TAG (exit 1)
+on a failure in 11: back to $OLD on $OLD_TAG if the reader floor allows it (exit 3), else exit 4
 PLAN
     fi
     exit 0
@@ -437,11 +440,13 @@ put_state() {
     printf '%s\n' "$2" >"$STATE_DIR/$1.tmp" && mv -f "$STATE_DIR/$1.tmp" "$STATE_DIR/$1"
 }
 
-# The runtime adapter (docs/deploy-bluegreen.md: install, start, stop, flip,
-# run). Output goes to $WORK/rt.out, shown on failure.
+# The runtime adapter (docs/deploy-bluegreen.md: install, start, stop,
+# stop-modules, start-modules, flip, run). Output goes to $WORK/rt.out, shown on failure.
 rt() {
     rt_secs=$RUNTIME_TIMEOUT
-    [ "$1" = stop ] && rt_secs=$STOP_TIMEOUT
+    case "$1" in
+    stop | stop-modules) rt_secs=$STOP_TIMEOUT ;;
+    esac
     NO_COLOR=1 DEPLOY_STATE_DIR=$STATE_DIR bounded "$rt_secs" "$RUNTIME" "$@" </dev/null >"$WORK/rt.out" 2>&1
 }
 
@@ -539,6 +544,11 @@ smoke() {
 restore_old() {
     say "restarting $OLD on $OLD_TAG"
     hook_audit rollback "from=$NEW" "to=$OLD" "tag=$OLD_TAG"
+    # Two releases of a module never run at once (docs/deploy-bluegreen.md,
+    # Modules), so $NEW's go before $OLD's start; $NEW's core serves on
+    # without them until the flip back.
+    rt_or_show stop-modules "$NEW" ||
+        finish 4 "STOP: $NEW's modules did not stop; $OLD not restarted, so two releases of a module never run at once"
     if ! rt_or_show stop "$OLD" || ! rt_or_show start "$OLD" "$OLD_TAG"; then
         finish 4 "STOP: $OLD could not be restarted on $OLD_TAG; nothing healthy may be serving"
     fi
@@ -558,7 +568,9 @@ on_signal() {
     gates) finish 1 "interrupted before anything was started" ;;
     started)
         rt stop "$NEW"
-        finish 1 "interrupted before the flip: $NEW stopped, $OLD untouched"
+        rt start-modules "$OLD" "$OLD_TAG" ||
+            finish 4 "STOP: interrupted before the flip: $NEW stopped, but $OLD's modules did not restart"
+        finish 1 "interrupted before the flip: $NEW stopped, $OLD kept serving"
         ;;
     *) finish 4 "STOP: interrupted during $PHASE; check which colour serves" ;;
     esac
@@ -652,9 +664,13 @@ else
     say "warning: the data revision of $OLD_TAG is unknown; a failure after the flip will not roll back on its own"
 fi
 
-if probe "$OLD"; then :; else say "warning: $OLD is not ready before the deploy ($READYZ)"; fi
+OLD_READY=0
+if probe "$OLD"; then OLD_READY=1; else say "warning: $OLD is not ready before the deploy ($READYZ)"; fi
 
-# 5. Start the idle colour. Stop-the-world stops the serving one first.
+# 5. Start the idle colour. Stop-the-world stops the serving one first; a
+# rolling deploy stops only the serving colour's modules, because two
+# releases of a module must not write the bucket at once
+# (docs/deploy-bluegreen.md, Modules).
 if [ "$STW" = 1 ]; then
     PHASE=old-stopped
     say "stopping $OLD (stop-the-world: downtime starts)"
@@ -662,13 +678,35 @@ if [ "$STW" = 1 ]; then
     rt_or_show stop "$OLD" || finish 4 "STOP: $OLD did not stop; nothing was started"
 fi
 rt_or_show stop "$NEW" || finish 1 "gate failed: could not clear $NEW before starting it; $OLD untouched"
-[ "$STW" = 1 ] || PHASE=started
+if [ "$STW" = 0 ]; then
+    PHASE=started
+    say "stopping $OLD's modules, if any"
+    hook_audit stop-modules "colour=$OLD"
+    if ! rt_or_show stop-modules "$OLD"; then
+        # A module that refused to stop may still be half up: bring the set
+        # back rather than leave $OLD without part of it.
+        rt_or_show start-modules "$OLD" "$OLD_TAG" ||
+            finish 4 "STOP: $OLD's modules did not stop and could not be restarted; nothing was started"
+        finish 1 "gate failed: $OLD's modules did not stop; nothing was started, $OLD kept serving"
+    fi
+fi
 say "starting $NEW on $TAG"
 hook_audit start-colour "colour=$NEW" "tag=$TAG"
+# After a rolling gate failure: $NEW is stopped, so $OLD gets its modules
+# back and, when it was ready before the deploy, must be ready again.
+restart_old_modules() {
+    if ! rt_or_show start-modules "$OLD" "$OLD_TAG"; then
+        finish 4 "STOP: $1; $NEW stopped, but $OLD's modules did not restart"
+    fi
+    if [ "$OLD_READY" = 1 ] && ! wait_ready "$OLD"; then
+        finish 4 "STOP: $1; $NEW stopped, but $OLD is not ready again ($READYZ)"
+    fi
+}
 gate_failed() {
     rt_or_show stop "$NEW" || say "warning: $NEW did not stop; stop it by hand"
     if [ "$STW" = 0 ]; then
-        finish 1 "gate failed: $1; $NEW stopped, $OLD untouched"
+        restart_old_modules "$1"
+        finish 1 "gate failed: $1; $NEW stopped, $OLD kept serving"
     fi
     if rollback_allowed; then
         restore_old "rolled back: $1; $OLD restarted on $OLD_TAG"

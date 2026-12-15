@@ -108,6 +108,89 @@ services:
       - traefik.http.routers.gitquarry-green.service=gitquarry-green
       - traefik.http.services.gitquarry-green.loadbalancer.server.port=8080
 
+  # Optional modules per colour, the blue/green counterpart of
+  # docker-compose.yml's `--profile modules`. Each colour's modules share
+  # that colour's network namespace, so `internal_bind`, `tracker_url` and
+  # `artifacts_url` name the same loopback ports in both colours without a
+  # clash, and run that colour's image (core and modules are one release).
+  # The profile is per colour (`modules-blue`, `modules-green`) because a
+  # plain `modules` profile would start both colours' modules, and two
+  # releases of a module must never write the bucket at once
+  # (docs/deploy-bluegreen.md, Modules): the deploy script stops the
+  # serving colour's modules before it starts the other colour. By hand:
+  #   docker compose -f deploy/docker-compose.bluegreen.yml \
+  #     --profile blue --profile modules-blue up -d gitquarry-blue gitquarry-tracker-blue
+  # The module files are shared by both colours, as gitquarry.toml is; see
+  # docker-compose.yml for the keys that must agree with it. Healthcheck
+  # off for the same reason as there.
+  gitquarry-tracker-blue:
+    profiles: [modules-blue]
+    image: ${GITQUARRY_IMAGE:-gitquarry:latest}
+    entrypoint: ["gitquarry-tracker"]
+    command: []
+    network_mode: "service:gitquarry-blue"
+    depends_on:
+      - gitquarry-blue
+    restart: unless-stopped
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_TRACKER_CONFIG=/app/gitquarry-tracker.toml
+    volumes:
+      - ../gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
+
+  gitquarry-artifacts-blue:
+    profiles: [modules-blue]
+    image: ${GITQUARRY_IMAGE:-gitquarry:latest}
+    entrypoint: ["gitquarry-artifacts"]
+    command: []
+    network_mode: "service:gitquarry-blue"
+    depends_on:
+      - gitquarry-blue
+    restart: unless-stopped
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_ARTIFACTS_CONFIG=/app/gitquarry-artifacts.toml
+    volumes:
+      - ../gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
+
+  gitquarry-tracker-green:
+    profiles: [modules-green]
+    image: ${GITQUARRY_IMAGE:-gitquarry:latest}
+    entrypoint: ["gitquarry-tracker"]
+    command: []
+    network_mode: "service:gitquarry-green"
+    depends_on:
+      - gitquarry-green
+    restart: unless-stopped
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_TRACKER_CONFIG=/app/gitquarry-tracker.toml
+    volumes:
+      - ../gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
+
+  gitquarry-artifacts-green:
+    profiles: [modules-green]
+    image: ${GITQUARRY_IMAGE:-gitquarry:latest}
+    entrypoint: ["gitquarry-artifacts"]
+    command: []
+    network_mode: "service:gitquarry-green"
+    depends_on:
+      - gitquarry-green
+    restart: unless-stopped
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_ARTIFACTS_CONFIG=/app/gitquarry-artifacts.toml
+    volumes:
+      - ../gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
+
 networks:
   expose-public:
     external: true

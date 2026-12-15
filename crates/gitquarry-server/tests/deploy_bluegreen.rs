@@ -695,7 +695,7 @@ async fn a_release_that_never_gets_ready_is_stopped_before_the_flip() {
     assert_eq!(run.code, Some(1), "{}", run.text);
     assert!(run.text.contains("green never became ready"), "{}", run.text);
     assert!(run.text.contains("503 not ready: module:tracker"), "{}", run.text);
-    assert!(run.text.contains("green stopped, blue untouched"), "{}", run.text);
+    assert!(run.text.contains("green stopped, blue kept serving"), "{}", run.text);
     assert_eq!(f.state("active"), "blue");
     assert_eq!(f.front_web(), f.ports.blue_web.to_string());
     assert!(f.ready(f.ports.blue_web), "blue stopped serving");
