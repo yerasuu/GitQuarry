@@ -20,21 +20,31 @@ use gitquarry_core::validate;
 /// for the same reason that one gives.
 async fn require_write_target(
     ctx: &AppContext,
+    headers: &HeaderMap,
     me: &User,
     repo: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<(ResolvedRepo, String), AppError> {
     let name = validate::sanitize_path(repo).map_err(AppError::bad_request)?;
-    let Some(resolved) = ctx.resolve_repo(&name).await? else {
-        return Err(AppError::not_found(anyhow::anyhow!(
+    let not_found = || {
+        AppError::not_found(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::repo_not_found(locale, &name)
-        )));
+        ))
+    };
+    let Some(resolved) = ctx.resolve_repo(&name).await? else {
+        return Err(not_found());
     };
     let perm =
         gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, &name)
             .await?;
     if perm < Some(Permission::Developer) {
+        // 404 for a repo the caller can't even see, so a refused write
+        // doesn't confirm that a private repo exists.
+        let (config, _etag) = resolved.remote.get_repo_config().await?;
+        if !super::can_view_repo(ctx, headers, &name, config.visibility).await? {
+            return Err(not_found());
+        }
         return Err(AppError::forbidden(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::write_permission_required(locale)
@@ -70,7 +80,7 @@ pub(crate) async fn handler_delete_post(
     };
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
-    let (resolved, name) = require_write_target(&ctx, &me, &repo, locale).await?;
+    let (resolved, name) = require_write_target(&ctx, &headers, &me, &repo, locale).await?;
 
     let branch = form.branch.trim();
     let cas = domain::repo::delete_branch(&resolved, branch, locale)

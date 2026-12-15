@@ -393,3 +393,53 @@ async fn a_tag_with_a_release_is_deleted_only_after_its_release() {
     assert!(!refused(&page.body));
     assert!(!has_tag().await);
 }
+
+/// Regression for #398: a refused write used to answer 403 on a private
+/// repo the caller can't see and 404 on one that doesn't exist, which told
+/// an outsider which private repos exist.
+#[tokio::test]
+async fn ref_and_release_writes_404_for_an_outsider_on_a_private_repo() {
+    let r = repo(&["v1.0"]).await;
+    let (mut config, etag) = r.resolved.remote.get_repo_config().await.unwrap();
+    config.visibility = Visibility::Private;
+    gitquarry_core::storage::settings::put_repo_config(
+        r.ctx.backend().as_ref(),
+        r.resolved.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &r.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    gitquarry_test_support::user(&r.ctx, "mallory", false).await;
+    let mallory = Session::login(&r.app, "mallory").await;
+    let refusal = gitquarry_i18n::shared::repo::write_permission_required(Locale::En);
+
+    for (route, fields) in [
+        ("/_releases/delete/team/proj", &[("tag", "v1.0")][..]),
+        ("/_tags/create/team/proj", &[("tag", "v2.0"), ("source", "main")][..]),
+        ("/_tags/delete/team/proj", &[("tag", "v1.0")][..]),
+        ("/_branches/delete/team/proj", &[("branch", "main")][..]),
+    ] {
+        let page = mallory.post(&r.app, route, fields).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{route}: {}", page.body);
+        assert!(!page.body.contains(&refusal), "{route}: {}", page.body);
+    }
+
+    // Anonymous, the settings view redirected to the login page only for a
+    // private repo that exists.
+    let page = get(&r.app, "/team/proj?view=settings", "").await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+
+    // A reader who can see the repo is still told why the write failed.
+    let bob = session_with(&r, "bob", Permission::Reporter).await;
+    let csrf = get(&r.app, "/team/proj?view=releases", &bob).await.csrf();
+    let page = post_form(
+        &r.app,
+        "/_releases/delete/team/proj",
+        Some(&bob),
+        &[("tag", "v1.0"), ("csrf", &csrf)],
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+}

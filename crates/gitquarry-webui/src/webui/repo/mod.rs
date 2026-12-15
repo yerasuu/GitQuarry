@@ -792,15 +792,16 @@ pub(crate) async fn handler_repo(
         // login method is configured — see the admin gate right below) this
         // is the trusted operator surface, not the anonymous-facing one.
         // Webhooks are the one section a repo's own `Maintainer` may open:
-        // every other section's GET stays admin-only. A private repo that
-        // section refuses answers as if it didn't exist, like any other view.
+        // every other section's GET stays admin-only. A repo the caller
+        // can't see answers a refusal as if it didn't exist, like any other
+        // view: the login redirect or 403 would confirm it does.
         let refused = if view == "settings_webhooks" {
             repo_settings::require_repo_authority(&ctx, &headers, &name, None).await?
         } else {
             require_admin(&ctx, &headers, &format!("/{raw_repo}?view={view}")).await
         };
         if let Some(resp) = refused {
-            if view == "settings_webhooks" && !can_view_repo(&ctx, &headers, &name, config.visibility).await? {
+            if !can_view_repo(&ctx, &headers, &name, config.visibility).await? {
                 return Err(AppError::not_found(anyhow::anyhow!(
                     "{}",
                     gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
