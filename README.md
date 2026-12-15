@@ -108,6 +108,34 @@ the mirrors `/var/cache/gitquarry/gitquarry/mirrors/<bucket>`. To pin them in
 # and, as a flag: --mirrors-dir /var/cache/gitquarry/gitquarry/mirrors/<name>
 ```
 
+The image runs as an unprivileged user, uid/gid `10001`, never as root:
+
+- `gitquarry.toml` (and `gitquarry-tracker.toml`, `gitquarry-artifacts.toml`,
+  any `file:` secret) is bind-mounted read-only and must be readable by uid
+  10001 on the host: `sudo chown 10001:10001 gitquarry.toml && sudo chmod 600
+  gitquarry.toml`. Mode 0640 with group 10001 also works, but the server logs a
+  warning for a config holding literal secrets that its group can read. The
+  file stays on the host, never in the image. An unreadable file stops the
+  start with `couldn't read config … no read permission`.
+- New volumes come up owned by 10001 (Docker copies the image directory's
+  ownership into an empty named volume). Volumes an image before 0.7.0 wrote
+  as root keep root ownership: stop the containers and chown them once, from
+  the new image, before starting it:
+
+  ```bash
+  docker compose -f deploy/docker-compose.yml down   # never -v
+  # blue/green: gitquarry-spool gitquarry-mirrors-blue gitquarry-mirrors-green
+  for v in gitquarry-spool gitquarry-mirrors; do
+    docker run --rm --user 0:0 --entrypoint chown -v "$v:/v" gitquarry:0.7.0 -R 10001:10001 /v
+  done
+  ```
+
+  A spool or mirrors directory uid 10001 can't write stops the start with
+  `the spool directory … is not writable by the user this server runs as`
+  (`mirrors` likewise) instead of failing the first push.
+- The setup wizard can't write `/app/gitquarry.toml` inside the image: create
+  the file on the host and mount it.
+
 Recreating the container without the spool volume loses queued writes that
 have not reached S3 yet. Never `docker compose down -v` a real deployment.
 Lose only the mirrors volume and the cost is re-downloading mirrors.

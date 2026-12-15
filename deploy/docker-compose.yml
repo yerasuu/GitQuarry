@@ -34,11 +34,16 @@ services:
       - XDG_CACHE_HOME=/var/cache/gitquarry
     volumes:
       # Read-only: the file holds the passphrase, and only the first-run setup
-      # wizard (no file yet) writes one.
+      # wizard (no file yet) writes one. The image runs as uid/gid 10001, so
+      # the host file must be readable by it: `chown 10001:10001` and mode
+      # 0600 (0640 with group 10001 works too, but logs a warning). The same
+      # holds for the module files below and any `file:` secret.
       - ../gitquarry.toml:/app/gitquarry.toml:ro
       # s3db write spool: writes accepted but not yet in S3. Recreating the
       # container without this volume loses them. Persistent, and the one
       # directory blue and green share (see docker-compose.bluegreen.yml).
+      # Both volumes must be owned by 10001; a new one is, one an image
+      # before 0.7.0 wrote as root needs the README's one-shot chown.
       - gitquarry-spool:/var/lib/gitquarry
       # Local mirror cache: rebuildable from S3 but slow to refill. One
       # process per directory; two instances on the same one are unsafe (#304).

@@ -52,7 +52,23 @@ COPY --from=builder /usr/local/bin/gitquarry-tracker /usr/local/bin/gitquarry-tr
 COPY --from=builder /usr/local/bin/gitquarry-artifacts /usr/local/bin/gitquarry-artifacts
 COPY --from=builder /usr/local/bin/gitquarry-federation /usr/local/bin/gitquarry-federation
 
+# Unprivileged, with a fixed uid/gid so host-side ownership is predictable:
+# the mounted `gitquarry.toml` (and module tomls, `file:` secrets) must be
+# readable by 10001, and the spool/mirrors volumes writable by it. An empty
+# named volume mounted on these two directories takes their ownership the
+# first time; one an earlier image filled as root does not, and needs the
+# one-shot `chown -R 10001:10001` from the README. The server checks both at
+# startup and says so instead of failing the first push. The home directory
+# is the user's own so git and ssh-keygen find a writable $HOME there, not
+# on the spool volume that blue and green share.
+RUN groupadd --gid 10001 gitquarry && \
+    useradd --uid 10001 --gid 10001 --home-dir /home/gitquarry --create-home \
+        --shell /usr/sbin/nologin gitquarry && \
+    install -d -o 10001 -g 10001 -m 0750 /var/lib/gitquarry /var/cache/gitquarry
+
 WORKDIR /app
+
+USER 10001:10001
 
 EXPOSE 8080 2222
 

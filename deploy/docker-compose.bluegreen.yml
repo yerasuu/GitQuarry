@@ -72,6 +72,8 @@ services:
       # one the operator points them at until Traefik fronts ssh.
       - "${GITQUARRY_SSH_PORT_BLUE:-2222}:2222"
     volumes:
+      # Readable by uid 10001, the image's user; volumes owned by it (see
+      # docker-compose.yml).
       - ../gitquarry.toml:/app/gitquarry.toml:ro
       # Shared by both colours: the spool must outlive and span releases.
       - gitquarry-spool:/var/lib/gitquarry
