@@ -914,7 +914,11 @@ pub(crate) async fn handler_repo(
         let menu_extra = format!(
             "{} {}",
             render_repo_action_buttons(&ctx, &name, &resolved.uid, &headers).await,
-            render_text_size_buttons(&repo_link(&name, "about", "").to_string(), size),
+            render_text_size_buttons(
+                &repo_link(&name, "about", "").to_string(),
+                size,
+                &crate::webui::csrf_field(&headers)
+            ),
         );
         let header = header_bar(
             &name,
@@ -1166,7 +1170,11 @@ async fn render_repo_view(
         format!(
             "{} {}",
             render_repo_action_buttons(ctx, &name, &resolved.uid, headers).await,
-            render_text_size_buttons(&repo_link(&name, "about", rev).to_string(), size),
+            render_text_size_buttons(
+                &repo_link(&name, "about", rev).to_string(),
+                size,
+                &crate::webui::csrf_field(headers)
+            ),
         )
     } else {
         render_repo_action_buttons(ctx, &name, &resolved.uid, headers).await

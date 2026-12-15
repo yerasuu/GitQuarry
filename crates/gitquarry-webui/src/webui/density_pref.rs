@@ -48,24 +48,29 @@ pub struct DensityForm {
     /// `"dense"`/`"airy"` — always an explicit pick, same shape as
     /// [`super::theme_pref::ThemeForm::theme`].
     pub density: String,
+    #[serde(default)]
+    pub csrf: String,
 }
 
 /// Sets an explicit `density` override to whichever of the two buttons was
 /// clicked and redirects back to the page it was clicked from — same
-/// reasoning and same no-login-needed, no-CSRF (stateless display
-/// preference, not a credential) shape as [`super::theme_pref::handler_toggle_theme`],
+/// reasoning and same no-login-needed shape as [`super::theme_pref::handler_toggle_theme`],
 /// including [`super::theme_pref::sync_account_pref`] updating the account
-/// default when logged in.
+/// default, behind the CSRF check, when logged in.
 pub async fn handler_toggle_density(
     State(ctx): super::State_,
     headers: HeaderMap,
     Form(form): Form<DensityForm>,
 ) -> Response {
+    if let Err(e) = super::theme_pref::require_csrf_if_signed_in(&ctx, &headers, &form.csrf).await {
+        return e.into_response();
+    }
     let new_value = if form.density == "airy" { "airy" } else { "dense" };
     super::theme_pref::sync_account_pref(&ctx, &headers, new_value, |u| &mut u.density_default).await;
     let (header, value) = set_cookie(&headers, DENSITY_COOKIE, new_value, 365 * 24 * 60 * 60);
     let mut resp = if headers.contains_key(super::ASYNC_HEADER) {
-        axum::response::Html(render_density_toggle(new_value).into_string()).into_response()
+        axum::response::Html(render_density_toggle(new_value, &super::csrf_field(&headers)).into_string())
+            .into_response()
     } else {
         Redirect::to(&super::theme_pref::referer_path(&headers)).into_response()
     };
@@ -80,12 +85,13 @@ pub async fn handler_toggle_density(
 /// the actual rendered state (see [`effective_density`]'s doc comment), so
 /// the dense button is active whenever `density != "airy"`, not only when
 /// it's the literal string `"dense"`.
-pub fn render_density_toggle(density: &str) -> maud::Markup {
+pub fn render_density_toggle(density: &str, csrf_field: &str) -> maud::Markup {
     maud::html! {
         // See `theme_pref::render_theme_toggle`'s matching comment on
         // `data-html-attr` — same gap, same fix, same reason `<html>`
         // itself never got the pick until a reload.
         form method="post" action="/_prefs/density" class="inline-form" data-async data-html-attr="data-density" {
+            (maud::PreEscaped(csrf_field))
             button type="submit" name="density" value="dense"
                 class={"density-btn" @if density != "airy" { " active" }} title="dense layout" aria-label="dense layout" aria-pressed=(if density != "airy" { "true" } else { "false" }) { "▤" }
             button type="submit" name="density" value="airy"

@@ -821,6 +821,7 @@ pub fn layout(
     locale: gitquarry_i18n::Locale,
 ) -> String {
     use gitquarry_i18n::web::chrome;
+    let csrf = super::csrf::current_csrf_field();
     maud::html! {
         (maud::DOCTYPE)
         html lang=(locale.code())
@@ -872,9 +873,9 @@ pub fn layout(
                             " · "
                             a href="/_settings/footer" { (chrome::settings_tab(locale)) }
                             " · "
-                            (super::theme_pref::render_theme_toggle(theme))
+                            (super::theme_pref::render_theme_toggle(theme, &csrf))
                             " · "
-                            (super::density_pref::render_density_toggle(density))
+                            (super::density_pref::render_density_toggle(density, &csrf))
                         }
                     }
                 }
