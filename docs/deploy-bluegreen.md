@@ -91,21 +91,27 @@ Rolling (the default):
    the bucket fails here. The previous release's revision comes from
    `$STATE_DIR/revisions/<tag>`, else from its own `migrate`, else stays
    unknown (warning: no automatic rollback this time).
-6. **Start** the idle colour (cleared first) on the new release.
-7. **Ready.** Poll its `/_readyz` until 200, up to `READY_TIMEOUT`.
-8. **Smoke.** `smoke.sh` against the colour's direct ports.
-9. **Flip** traffic to it; `$STATE_DIR/active` follows.
-10. **Drain.** `stop` the old colour (SIGTERM, drain, bounded by
+6. **Modules.** `stop-modules` the old colour: its modules only, if it has
+   any (see Modules below); its core keeps serving.
+7. **Start** the idle colour (cleared first) on the new release, with its
+   modules.
+8. **Ready.** Poll its `/_readyz` until 200, up to `READY_TIMEOUT`.
+9. **Smoke.** `smoke.sh` against the colour's direct ports.
+10. **Flip** traffic to it; `$STATE_DIR/active` follows.
+11. **Drain.** `stop` the old colour (SIGTERM, drain, bounded by
    `STOP_TIMEOUT`). Its release stays installed.
-11. **Watch.** Poll the new colour's `/_readyz` every `WATCH_INTERVAL` for
+12. **Watch.** Poll the new colour's `/_readyz` every `WATCH_INTERVAL` for
     `WATCH_MINUTES`; `WATCH_FAILURES` failures in a row end the window.
 
-A failure in 1 to 8 stops the new colour and exits 1; the old one was never
-touched. A failure in 11 rolls back when the reader floor allows it:
+A failure in 1 to 5 exits 1 with the old colour never touched; one in 6
+to 10 stops the new colour, gives the old one its modules back
+(`start-modules`, then `/_readyz` again if it was ready before) and exits 1,
+or 4 when they don't come back. A failure in 12 rolls back when the reader floor allows it:
 `min_reader` (read again now, with the new binary, so what the failed
 release wrote counts) must not exceed the previous release's data revision
 (release-compat.md, rule 5). Then the old colour restarts on its release,
-must pass `/_readyz` (no smoke: it is the release that served until now),
+after the new colour's modules stop, and must pass `/_readyz` (no smoke:
+it is the release that served until now),
 takes the traffic back and the new colour stops: exit 3. Otherwise nothing
 is restarted and the script exits 4 with the reason, e.g. `the bucket's
 reader floor is 3, above v0.6.1's data revision 2: only a backup goes back`.
@@ -114,7 +120,8 @@ reader floor is 3, above v0.6.1's data revision 2: only a backup goes back`.
 
 `--stop-the-world` is the documented short stop for a release that can't run
 next to the previous one (release-compat.md): after steps 1 to 5 it stops
-the old colour first (downtime starts), then 6 to 9 as above. A gate failure
+the old colour first, modules included (downtime starts), then 7 to 10 as
+above. A gate failure
 then stops the new colour and restarts the old one if the reader floor
 allows it (exit 3), else exits 4. A failure in the watch window after such a
 flip never rolls back on its own (exit 4): the previous release may not
@@ -175,21 +182,26 @@ table). Without it the first deploy has no automatic rollback.
 | Verb | Contract |
 | --- | --- |
 | `install TAG DIR` | make the verified release in `DIR` runnable; never remove an earlier one |
-| `start COLOUR TAG` | start `COLOUR` on `TAG` with its own mirrors and cache dir (the instance lock refuses a shared one); return once launched |
-| `stop COLOUR` | SIGTERM, wait for the drain, return once it is gone; succeed when it isn't running |
+| `start COLOUR TAG` | start `COLOUR` on `TAG` with its own mirrors and cache dir (the instance lock refuses a shared one), and its modules on the same release; return once launched |
+| `stop COLOUR` | SIGTERM core and modules, wait for the drain, return once they are gone; succeed when nothing runs |
+| `stop-modules COLOUR` | as `stop`, for `COLOUR`'s modules only; its core keeps running; succeed when there are none |
+| `start-modules COLOUR TAG` | start `COLOUR`'s modules on `TAG` next to its running core; leave one that runs alone; succeed when there are none |
 | `flip COLOUR` | send every new connection to `COLOUR`; connections already open stay where they are |
 | `run COLOUR TAG ARGS...` | run `gitquarry ARGS` of release `TAG` with the instance's config, stdin passed through, without serving (`release-compat /dev/stdin`, `config check`, `migrate`) |
 
 `scripts/deploy/runtime-compose.sh` implements it over
 `deploy/docker-compose.bluegreen.yml`: `install` loads `gitquarry-image.tar`
 from the release dir (a `docker save` of `gitquarry:X.Y.Z`), `start`/`stop`
-are `compose --profile COLOUR up -d`/`stop`, `run` is `compose run --rm -T`,
+are `compose --profile COLOUR up -d`/`stop` (plus the `RUNTIME_MODULES`
+services under `--profile modules-COLOUR`, recreated on start so they join
+the new core's namespace), `stop-modules`/`start-modules` the same for the
+module services alone, `run` is `compose run --rm -T`,
 and `flip` rewrites a [Traefik file provider](https://doc.traefik.io/traefik/providers/file/)
 file with one router, `priority: 10000` (above the label routers' default,
 [router priority](https://doc.traefik.io/traefik/routing/routers/#priority)),
 pointing at `gitquarry-COLOUR@docker`. Its settings are `RUNTIME_ENGINE`,
-`RUNTIME_COMPOSE_FILE`, `RUNTIME_PROJECT`, `RUNTIME_TRAEFIK_FILE` and
-`RUNTIME_HOST` in `deploy.conf`. ssh is not behind Traefik yet (kb #314):
+`RUNTIME_COMPOSE_FILE`, `RUNTIME_PROJECT`, `RUNTIME_TRAEFIK_FILE`,
+`RUNTIME_HOST` and `RUNTIME_MODULES` in `deploy.conf`. ssh is not behind Traefik yet (kb #314):
 each colour publishes its own ssh port, and clients follow whichever one the
 operator gives them.
 
@@ -198,8 +210,8 @@ operator gives them.
 Not implemented here, only called:
 
 - `hook_audit` → `AUDIT_CMD EVENT key=value...` at each step: `start`,
-  `verified`, `stop`, `start-colour`, `gates-passed`, `flipped`, `drained`,
-  `watch-failed`, `rollback`, `finish`. No secret is ever an argument. A
+  `verified`, `stop`, `stop-modules`, `start-colour`, `gates-passed`,
+  `flipped`, `drained`, `watch-failed`, `rollback`, `finish`. No secret is ever an argument. A
   failing hook is a warning, never a failed deploy.
 - `hook_runner` → `RUNNER_CMD CODE RESULT TAG` once at the end, for a runner
   that isn't the ssh client. The ssh client reads the exit status and the
@@ -207,35 +219,99 @@ Not implemented here, only called:
 
 ## Modules
 
-`deploy/docker-compose.bluegreen.yml` runs core only: the tracker and the
-artifacts registry are not covered, so an instance that uses them cannot be
-deployed with this script yet. Why, and what is open:
+An instance with `[tracker]` or `[artifacts]` deploys blue/green too, with
+one rule: **two releases of a module never run at once.** A rolling deploy
+stops the serving colour's modules (only them: its core keeps serving git
+and the web UI) before it starts the new colour with its own modules.
 
-- The module services of `deploy/docker-compose.yml` (profile `modules`)
-  share core's network namespace because everything between them is
-  loopback. Per colour that means two more services each (`network_mode:
-  service:gitquarry-COLOUR`) and `config check`, `/_readyz` and `smoke.sh`
-  would have to wait for them: `/_readyz` fails while a configured module is
-  down, so a colour whose `gitquarry.toml` has `[tracker]` or `[artifacts]`
-  never passes the gate without them.
-- The runtime adapter starts and stops only `gitquarry-COLOUR`
-  (`up -d --no-deps`, `stop`); it would need the module services in
-  `start`, `stop` and `run`, and a module must run the same release as its
-  colour (artifacts-concept.md), so each colour needs its own module
-  containers on its own image tag.
-- During the overlap the old and the new colour would each run a module
-  against the same bucket. Whether two tracker or artifacts processes may
-  write one bucket at once, and across two releases, is not established
-  (the tracker's index and relation writes are read-modify-write), so
-  nothing here assumes it. A safe plan needs that settled first, probably
-  with a stop-the-world step for the modules.
+### Why: two module processes on one bucket (kb #373)
 
-Until then, an instance with modules runs `deploy/docker-compose.yml
---profile modules` (a restart-style deploy), or the operator stops the
-modules and removes their sections before a blue/green deploy. For the
-plain compose file, each module needs `gitquarry-tracker.toml` or
-`gitquarry-artifacts.toml` next to `gitquarry.toml`, and `gitquarry.toml`
-needs the matching section with the same `internal_token` (README, Docker).
+Same release, two processes: safe by construction.
+
+- Neither module keeps state outside the bucket: each builds a plain
+  backend, no write spool and no cache (`gitquarry-tracker/src/main.rs`
+  and `gitquarry-artifacts/src/main.rs`, `s3db::build_backend` then
+  `get_or_create_cipher`), so nothing local is shared or locked.
+- Every read-modify-write is a compare-and-swap on the object's etag. The
+  tracker: issue, comment, milestone and board puts take `expected_etag`
+  (`storage/issues.rs` `put_issue`, `domain/board.rs`), the number
+  counters are a get and a put on its etag (`issues.rs`, `milestones.rs`),
+  index entries go through `Collection::update`
+  (`storage/issue_index.rs` `update_issue_links`), and the index
+  reconcile is written for two writers on one issue
+  (`domain/issue/index.rs` `reconcile`), with pending markers so a reader
+  never trusts an entry mid-write (`IndexState::trusted`). Artifacts: quota
+  usage and version counts go through `storage/cas.rs` `update`, a
+  time-bounded CAS loop (`storage/quota.rs` module docs: concurrent
+  publishes never lose an update).
+
+Two releases, one process each: not proven, and refused here.
+
+- No module checks the bucket's data revision: `ensure_readable` and the
+  reader floor (release-compat.md, rule 5) are core's only
+  (`gitquarry-core/src/migrations`); `gitquarry-tracker` and
+  `gitquarry-artifacts` never call them.
+- Records are serde structs without `deny_unknown_fields` or a catch-all:
+  an older module that rewrites an object a newer one wrote drops the new
+  fields with a valid CAS (the same loss release-compat.md lists for
+  0.6.1's core against 0.7.0's tracker fields).
+- The tracker's issue index names its own layout (`issue_index.rs`,
+  `BUILT_NAME = "built-v1"`, "an index built by another version reads as
+  not built and is rebuilt"). Two layouts on one bucket would each see the
+  other's index as unbuilt and rebuild over it.
+- The `compat:` line of a release is a statement about core's data and the
+  loopback contract (release-compat.md); nothing checks it against module
+  records.
+
+### How the pieces fit
+
+- **Ports and binds.** Each colour's modules run in that colour's network
+  namespace (`network_mode: service:gitquarry-COLOUR` in
+  `deploy/docker-compose.bluegreen.yml`), as in `docker-compose.yml`. So
+  `internal_bind` (loopback only: `require_loopback` in
+  `gitquarry-core/src/config/mod.rs`), `tracker_url`, `artifacts_url` and
+  the modules' `listen` and `core_internal_url` hold the same values for
+  both colours and one shared `gitquarry.toml` and module file each. A
+  runtime without namespaces (the test adapter) gives each colour its own
+  ports instead, e.g. with `GITQUARRY__TRACKER__INTERNAL_BIND` and
+  `GITQUARRY__TRACKER__TRACKER_URL`.
+- **Tokens.** One `internal_token` per module, the same in both colours:
+  each core only ever reaches its own colour's loopback, so a token never
+  crosses colours. A rotation (secret-rotation.md) is unchanged.
+- **Release and wire version.** A colour's modules run that colour's
+  image, so core and module are always one release; the wire header
+  (`gitquarry-wire` `WIRE_PROTOCOL_VERSION`, `ipc::wire_version_matches`)
+  would turn a mix into a 409.
+- **Readiness.** Core's `/_readyz` polls each configured module's
+  `/_internal/health` with its token and wire header
+  (`gitquarry-core/src/readiness.rs`, `run_checks`, `check_module`) and
+  answers `503 not ready: module:<name>` while one is down. So the new
+  colour passes the gate only with its modules up, and the old colour
+  answers 503 from the moment its modules stop.
+
+### What it costs
+
+From `stop-modules` to the flip (start, `/_readyz`, smoke) the old colour
+serves git over ssh and HTTP and the web UI, but its issue, board,
+milestone and package routes fail. With a Traefik health check on
+`/_readyz` the old colour drops out of rotation at that moment instead, and
+everything answers 503 until the flip. Either way the window lasts as
+long as the new colour takes to pass its gates. A gate failure brings the old colour's modules back
+(`start-modules`) and waits for its `/_readyz` again when it was ready
+before the deploy; a failure there is exit 4.
+
+### Setting it up
+
+1. `deploy.conf`: `RUNTIME_MODULES=tracker`, `artifacts` or
+   `tracker,artifacts` (the adapter rejects anything else).
+2. `gitquarry-tracker.toml` and `gitquarry-artifacts.toml` next to
+   `gitquarry.toml`, as for `docker-compose.yml --profile modules` (README,
+   Docker); `gitquarry.toml` holds the matching sections with the same
+   `internal_token`.
+3. Bootstrap the serving colour with its modules:
+   `docker compose -f deploy/docker-compose.bluegreen.yml --profile blue
+   --profile modules-blue up -d gitquarry-blue gitquarry-tracker-blue`
+   (plus `gitquarry-artifacts-blue`).
 
 ## What the tests prove, and what they don't
 
@@ -252,17 +328,25 @@ reads the target port per connection stands in for the proxy:
   that doesn't open the bucket) stops the deploy before `migrate` or any
   start, naming neither passphrase;
 - a release whose `/_readyz` answers 503 (a configured tracker that is down)
-  is stopped before the flip, the old colour never touched;
+  is stopped before the flip, the old colour kept serving;
 - a crash in the watch window rolls back to the old colour;
 - a crash in the watch window with the reader floor above the old release's
   revision stops with exit 4 and restarts nothing;
 - a `stop-the-world` release is refused without the flag and deployed with
   it, the old colour stopped first;
+- with a tracker per colour (a fake behind `socat` that answers core's
+  health probe, 503 for the broken release, and each colour's core on its
+  own `[tracker]` ports): the old colour's tracker stops before the new
+  colour starts; a failed gate restarts it and the old colour is ready
+  again; a rollback stops the new colour's tracker before the old colour
+  starts; and in all three no tracker ever starts while the other colour's
+  runs;
 - `--dry-run`, also through `--from-ssh`, writes and calls nothing;
 - bad arguments, a bad `SSH_ORIGINAL_COMMAND` and a missing config exit 2.
 
 Not run anywhere: Traefik (the file-provider flip, its health checks, how it
 treats connections open at the flip), `runtime-compose.sh`, docker or podman
-compose, image archives, MinIO or S3, and a release older than the reader
+compose (profiles, `network_mode: service:` across a recreated core), the
+real `gitquarry-tracker` and `gitquarry-artifacts` binaries in a deploy, image archives, MinIO or S3, and a release older than the reader
 floor's binary. The switch proves the script's ordering (flip before drain,
 no listener closed under clients), not Traefik's behaviour.
