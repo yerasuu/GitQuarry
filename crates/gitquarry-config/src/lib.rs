@@ -13,7 +13,7 @@ mod secret;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 use std::fs::File;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use tracing::warn;
 
@@ -132,7 +132,8 @@ fn absolutize(path: PathBuf) -> PathBuf {
 /// # Errors
 ///
 /// `couldn't read config <path> (<read_hint>)` when the file can't be read,
-/// so `read_hint` should tell the operator how to create one;
+/// so `read_hint` should tell the operator how to create one (a permission
+/// error names the fix instead of `read_hint`);
 /// `invalid config in <path>` when it isn't valid TOML for `T` or a secret
 /// source can't be resolved (including a `file:` source group or others can
 /// write), with the parser's message (or the source and its key) as the
@@ -165,7 +166,17 @@ pub(crate) enum Readable {
 
 fn load<T: DeserializeOwned>(path: &Path, read_hint: &str, readable: Readable, overrides: Option<&str>) -> Result<T> {
     let unreadable = || format!("couldn't read config {} ({read_hint})", path.display());
-    let mut file = File::open(path).with_context(unreadable)?;
+    // A file that exists but this user can't open is not one to create: the
+    // usual case is a host file mode 0600 owned by the operator, mounted into
+    // a container whose process isn't root.
+    let mut file = File::open(path).map_err(|e| match e.kind() {
+        ErrorKind::PermissionDenied => anyhow!(e).context(format!(
+            "couldn't read config {} (the user this process runs as has no read permission on it: \
+             make that user its owner, mode 0600; the container image runs as uid 10001)",
+            path.display()
+        )),
+        _ => anyhow!(e).context(unreadable()),
+    })?;
     let mode = perms::mode(&file).with_context(unreadable)?;
     let mut text = String::new();
     file.read_to_string(&mut text).with_context(unreadable)?;
