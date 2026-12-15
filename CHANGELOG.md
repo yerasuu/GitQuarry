@@ -170,6 +170,13 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   `scripts/deploy/` (release signature and provenance check, smoke test,
   deploy with health gate and rollback). Release verification fails until
   the owner's key is in `deploy/release-signers`.
+- Blue/green deploys also cover the tracker and the package registry: list
+  them in `RUNTIME_MODULES` in the deploy config, and each colour runs its
+  own on its own release. Only one release of a module runs at a time, so
+  during a deploy the old colour's issue, board, milestone and package pages
+  are unavailable from the moment its modules stop until traffic moves to
+  the new colour (git and the rest of the web UI keep serving); a failed
+  deploy restarts them.
 - `gitquarry migrate --contract` for migrations that must wait until the
   previous release is gone, and `gitquarry release-compat`, which reads a
   release's `compat:` line.
