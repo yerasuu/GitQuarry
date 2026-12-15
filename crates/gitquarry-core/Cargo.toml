@@ -28,7 +28,7 @@ axum = { workspace = true, features = ["multipart"] }
 reqwest = { workspace = true }
 
 # git/ssh
-russh = "0.63.3"
+russh = "0.65.4"
 
 # Crypto (encryption-at-rest lives in s3db; password/TOTP/OIDC live in
 # gitquarry-auth-crypto)

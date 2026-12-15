@@ -17,8 +17,8 @@ use crate::storage::entities::Visibility;
 use crate::storage::{Backend, Cas};
 use crate::validate;
 use anyhow::{Context, Result, bail};
-use russh::keys::{Algorithm, PrivateKey, PublicKey, ssh_key::LineEnding};
-use russh::server::{self, Auth, Config, Handle, Msg, Session};
+use russh::keys::{Algorithm, PrivateKey, ssh_key::LineEnding};
+use russh::server::{self, Auth, Config, Handle, Msg, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId, Disconnect, MethodKind, MethodSet};
 use s3db::Singleton;
 use serde::{Deserialize, Serialize};
@@ -51,7 +51,7 @@ const DISCONNECT_FLUSH: Duration = Duration::from_secs(5);
 /// `RunningServerHandle::shutdown` disconnects every session at once, while a
 /// drain has to stop accepting and still let running clones and pushes
 /// finish, which needs one
-/// [`run_stream`](https://docs.rs/russh/0.63.3/russh/server/fn.run_stream.html)
+/// [`run_stream`](https://docs.rs/russh/0.65.4/russh/server/fn.run_stream.html)
 /// per connection.
 ///
 /// # Errors
@@ -252,11 +252,15 @@ impl ConnHandler {
 impl server::Handler for ConnHandler {
     type Error = anyhow::Error;
 
-    async fn auth_publickey(&mut self, _user: &str, public_key: &PublicKey) -> Result<Auth, Self::Error> {
+    // `auth_publickey_offered` keeps russh's default (accept every key) on
+    // purpose: it runs before the signature is checked, so it only lets the
+    // client go on to sign. The user is resolved here, from a key russh has
+    // already verified the signature of.
+    async fn auth_publickey(&mut self, _user: &str, key: VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
         // The username from the url ssh://<user>@host is ignored: identity
         // is the pubkey (resolved to a User), not this string (same as
         // github/gitolite).
-        let fingerprint = access::fingerprint_of(public_key);
+        let fingerprint = access::fingerprint_of(key.public_key);
         let user = access::resolve_by_fingerprint(&self.cache, &self.ctx.cipher, &fingerprint).await?;
         match user {
             Some(user) => {

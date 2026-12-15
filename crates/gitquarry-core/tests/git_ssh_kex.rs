@@ -4,7 +4,7 @@
 //! ([RFC 10042](https://datatracker.ietf.org/doc/draft-ietf-sshm-mlkem-hybrid-kex/))
 //! is offered only because russh's `Preferred::DEFAULT` lists it and
 //! `run_server` takes `..Default::default()` (see
-//! [russh::kex](https://docs.rs/russh/0.63.3/russh/kex/index.html)). A russh
+//! [russh::kex](https://docs.rs/russh/0.65.4/russh/kex/index.html)). A russh
 //! upgrade or an explicit `Preferred` would drop it silently, so a client that
 //! offers nothing else must still complete the handshake and authenticate.
 //! Skipped (not failed) without `ssh-keygen` on `PATH`.
