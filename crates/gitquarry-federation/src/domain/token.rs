@@ -102,3 +102,25 @@ pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &s
         .context("token revoked, but a sealed copy of its hash is still in the bucket")?;
     Ok(true)
 }
+
+/// Revokes every token `owner` holds, returning how many. Core calls this
+/// before deleting that account: a token names its owner by username, so
+/// the next account created under the name would otherwise inherit it.
+/// Scans the whole collection rather than the owner index, which is
+/// best-effort and may be missing an entry.
+///
+/// # Errors
+///
+/// Listing or revoking failed; some of `owner`'s tokens may still be live.
+pub async fn revoke_all_for_owner(backend: &dyn Backend, cipher: &Cipher, owner: &str) -> Result<usize> {
+    let mut revoked = 0;
+    for uid in AccessToken::list_keys(backend).await? {
+        let Some(token) = access::get_token(backend, cipher, &uid).await? else {
+            continue;
+        };
+        if token.owner == owner && revoke(backend, cipher, owner, &uid).await? {
+            revoked += 1;
+        }
+    }
+    Ok(revoked)
+}

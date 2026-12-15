@@ -278,3 +278,29 @@ pub(crate) async fn handler_tokens_resolve_post(State(state): State_, body: Byte
         },
     )
 }
+
+#[derive(Deserialize)]
+struct RevokeOwnerRequest {
+    owner: String,
+}
+
+#[derive(Serialize)]
+struct RevokeOwnerResponse {
+    revoked: usize,
+}
+
+/// `POST /_internal-out/tokens/revoke-owner {owner}` — core's account
+/// deletion, which refuses to go ahead unless this answers 200
+/// ([`crate::domain::token::revoke_all_for_owner`]).
+pub(crate) async fn handler_tokens_revoke_owner_post(State(state): State_, body: Bytes) -> Response {
+    let Ok(req) = serde_json::from_slice::<RevokeOwnerRequest>(&body) else {
+        return (StatusCode::BAD_REQUEST, "invalid JSON body").into_response();
+    };
+    match crate::domain::token::revoke_all_for_owner(state.backend.as_ref(), &state.cipher, &req.owner).await {
+        Ok(revoked) => json_response(StatusCode::OK, &RevokeOwnerResponse { revoked }),
+        Err(e) => {
+            tracing::warn!(target: "gitquarry_federation::tokens", owner = %req.owner, error = %format!("{e:#}"), "couldn't revoke a deleted account's tokens");
+            (StatusCode::INTERNAL_SERVER_ERROR, "couldn't revoke the tokens").into_response()
+        }
+    }
+}

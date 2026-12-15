@@ -111,6 +111,10 @@ fn other_routes(state: Arc<FederationState>) -> Router {
             "/_internal-out/tokens/resolve",
             axum::routing::post(internal_out::handler_tokens_resolve_post),
         )
+        .route(
+            "/_internal-out/tokens/revoke-owner",
+            axum::routing::post(internal_out::handler_tokens_revoke_owner_post),
+        )
         .with_state(state)
 }
 

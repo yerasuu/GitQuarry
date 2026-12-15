@@ -270,6 +270,9 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   `env:` secrets live), and mirror fetches can't switch git to another
   transport.
 - Config files and secret files that others can write are refused.
+- Deleting a user revokes their federation tokens first, so a new account
+  given the same name doesn't inherit them; with federation configured,
+  the delete waits until federation can be reached.
 
 ## [0.6.1] — 2026-11-06
 

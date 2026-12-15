@@ -71,3 +71,82 @@ async fn deleting_a_user_purges_the_copy_an_earlier_deletion_left() {
         "a live user is left alone"
     );
 }
+
+async fn serve_federation(state: std::sync::Arc<gitquarry_federation::state::FederationState>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = gitquarry_federation::web::router(state);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// A federation token names its owner by username, so one left behind
+/// would belong to the next account created as `alice` (#396).
+#[tokio::test]
+async fn deleting_a_user_revokes_their_federation_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let federation_dir = tempfile::tempdir().unwrap();
+    let federation = gitquarry_test_support::federation_state(federation_dir.path(), "http://127.0.0.1:1");
+    let mut ctx = gitquarry_test_support::ctx(dir.path());
+    ctx.federation = Some(gitquarry_core::app::FederationLink {
+        base_url: serve_federation(std::sync::Arc::clone(&federation)).await,
+        internal_token: "unused".to_string(),
+        http: gitquarry_wire::ipc::loopback_client().unwrap(),
+    });
+    account(&ctx, "alice", None).await;
+    account(&ctx, "bob", None).await;
+    let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
+    let mut secrets = Vec::new();
+    for owner in ["alice", "alice", "bob"] {
+        let (_, secret) = gitquarry_federation::domain::token::create(
+            federation.backend.as_ref(),
+            &federation.cipher,
+            owner,
+            "ci",
+            repos.clone(),
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        secrets.push(secret);
+    }
+
+    user::delete(&ctx, "alice").await.unwrap();
+
+    let resolves = |secret: String| {
+        let federation = std::sync::Arc::clone(&federation);
+        async move {
+            gitquarry_federation::access::resolve_by_token(federation.backend.as_ref(), &federation.cipher, &secret)
+                .await
+                .unwrap()
+                .is_some()
+        }
+    };
+    assert!(!resolves(secrets[0].clone()).await);
+    assert!(!resolves(secrets[1].clone()).await);
+    assert!(resolves(secrets[2].clone()).await, "bob's token must survive");
+}
+
+#[tokio::test]
+async fn a_user_is_kept_when_their_federation_tokens_cannot_be_revoked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = gitquarry_test_support::ctx(dir.path());
+    ctx.federation = Some(gitquarry_core::app::FederationLink {
+        base_url: "http://127.0.0.1:1".to_string(),
+        internal_token: "unused".to_string(),
+        http: gitquarry_wire::ipc::loopback_client().unwrap(),
+    });
+    account(&ctx, "alice", None).await;
+
+    user::delete(&ctx, "alice").await.unwrap_err();
+
+    assert!(
+        access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+            .await
+            .unwrap()
+            .0
+            .is_some()
+    );
+}

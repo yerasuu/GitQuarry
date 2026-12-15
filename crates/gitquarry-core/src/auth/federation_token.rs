@@ -6,6 +6,7 @@
 //! back on.
 
 use crate::app::FederationLink;
+use anyhow::Context;
 use gitquarry_wire::Uid;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use serde::{Deserialize, Serialize};
@@ -55,4 +56,35 @@ pub async fn resolve_token(federation: &FederationLink, secret: &str, repo_uid: 
         return TOKEN_NOT_RESOLVED;
     };
     resp.json::<TokenResolveOutcome>().await.unwrap_or(TOKEN_NOT_RESOLVED)
+}
+
+#[derive(Serialize)]
+struct RevokeOwnerRequest<'a> {
+    owner: &'a str,
+}
+
+/// `POST /_internal-out/tokens/revoke-owner` — revokes every federation
+/// token `owner` holds; see `user::delete` for why it runs first.
+///
+/// # Errors
+///
+/// Federation unreachable or answering anything but 200: some of `owner`'s
+/// tokens may still be live.
+pub async fn revoke_tokens_of(federation: &FederationLink, owner: &str) -> anyhow::Result<()> {
+    let url = format!(
+        "{}/_internal-out/tokens/revoke-owner",
+        federation.base_url.trim_end_matches('/')
+    );
+    let resp = federation
+        .http
+        .post(&url)
+        .signed(&federation.internal_token)
+        .json(&RevokeOwnerRequest { owner })
+        .send()
+        .await
+        .context("federation is unreachable")?;
+    if !resp.status().is_success() {
+        anyhow::bail!("federation answered {}", resp.status());
+    }
+    Ok(())
 }
