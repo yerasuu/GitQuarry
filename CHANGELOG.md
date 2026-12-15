@@ -73,6 +73,12 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - The compose file keeps the write spool and mirrors in the
   `gitquarry-spool` and `gitquarry-mirrors` volumes. Let the old container
   stop cleanly before recreating it, or writes still queued in it are lost.
+- The Docker image runs as uid/gid 10001 instead of root. Make
+  `gitquarry.toml` (and the module configs and any `file:` secret) readable
+  by 10001 on the host, e.g. `chown 10001:10001` with mode 0600. Volumes an
+  earlier image wrote as root need a one-shot `chown -R 10001:10001` from the
+  new image before it starts (README, Docker section); otherwise the start
+  stops and names the directory.
 - Each server needs its own mirrors directory and disk cache directory; a
   second server on the same one refuses to start. A relative cache
   directory now lives under the user cache directory.
@@ -267,7 +273,7 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - The `internal_bind` of `[federation]`, `[tracker]` and `[artifacts]` must
   be a loopback address, or the configuration is refused.
 - The Docker compose files publish the web port on 127.0.0.1 only and mount
-  `gitquarry.toml` read-only.
+  `gitquarry.toml` read-only, and the image no longer runs as root.
 - Updated crates with security advisories (rustls-webpki, serde_json, url,
   pulldown-cmark, zstd, tokio, zip); `cargo audit` is clean, with the
   advisories that can't be reached listed in `.cargo/audit.toml`.
