@@ -483,6 +483,35 @@ async fn a_correct_password_clears_the_failure_counter() {
     assert!(ctx.login_attempts.penalty("alice").is_zero());
 }
 
+/// Regression for #385: with two-factor authentication on, the password
+/// alone used to clone and push over HTTP.
+#[tokio::test]
+async fn an_account_with_two_factor_on_is_refused_its_password_and_told_to_use_a_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    gitquarry_test_support::user(&ctx, "alice", false).await;
+    let (user, etag) = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap();
+    let mut user = user.unwrap();
+    user.totp_enabled = true;
+    gitquarry_core::auth::access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
+        .await
+        .unwrap();
+    create_repo(&ctx, "alice/proj", Visibility::Private).await;
+    let base = serve(ctx).await;
+
+    let response = upload_pack_refs(&reqwest::Client::new(), &base, "alice/proj")
+        .basic_auth("alice", Some(PASSWORD))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(response.headers().contains_key(header::WWW_AUTHENTICATE));
+    let body = response.text().await.unwrap();
+    assert!(body.contains("personal access token"), "{body}");
+}
+
 /// Sends `GIT_RATE_LIMIT_ANONYMOUS_MAX` anonymous fetches that must all be
 /// served, built by `request` from the attempt's index.
 async fn spend_anonymous_budget(request: impl Fn(usize) -> reqwest::RequestBuilder) {

@@ -588,6 +588,9 @@ pub(super) enum Denial {
     /// [`crate::app::LoginAttempts::begin`] refused the password attempt
     /// before checking it.
     TooManyAttempts,
+    /// The password matched, but the account has two-factor authentication
+    /// on, and Basic auth has no way to carry the second factor.
+    NeedsToken,
 }
 
 impl Denial {
@@ -599,6 +602,7 @@ impl Denial {
             Denial::Unauthorized => unauthorized(),
             Denial::Forbidden => forbidden(),
             Denial::TooManyAttempts => too_many_requests(),
+            Denial::NeedsToken => unauthorized_with(NEEDS_TOKEN),
         }
     }
 }
@@ -609,7 +613,8 @@ impl Denial {
 /// else — any write (a push, or an LFS upload), or reading a `Limited`/
 /// `Private` repo — needs
 /// either a valid `username`/`password_hash` pair (the same credential the
-/// web login form uses) or a fine-grained token (federation layer 4,
+/// web login form uses, refused for an account with two-factor
+/// authentication on — see [`Denial::NeedsToken`]) or a fine-grained token (federation layer 4,
 /// `docs/federation-concept.md`'s "Capa 4") naming this exact repo — and at
 /// least `required` either way.
 ///
@@ -744,6 +749,11 @@ async fn authenticate(
     }
     let user = user.context("a password matched for a user that wasn't loaded")?;
     ctx.login_attempts.succeeded(Some(client), &username);
+    // Otherwise a leaked password alone would clone and push what the web
+    // login guards with the second factor.
+    if user.totp_enabled {
+        return Ok(Err(Denial::NeedsToken));
+    }
     Ok(Ok(Credential::Password(Box::new(user))))
 }
 
@@ -783,11 +793,19 @@ async fn resolve_local_pat(
     }))
 }
 
+/// What git shows the user when [`Denial::NeedsToken`] refuses a password.
+pub(super) const NEEDS_TOKEN: &str =
+    "this account uses two-factor authentication: sign in with a personal access token instead of the password";
+
 fn unauthorized() -> Response {
+    unauthorized_with("credentials required")
+}
+
+fn unauthorized_with(message: &'static str) -> Response {
     (
         StatusCode::UNAUTHORIZED,
         [(header::WWW_AUTHENTICATE, "Basic realm=\"gitquarry\"")],
-        "credentials required",
+        message,
     )
         .into_response()
 }

@@ -142,19 +142,22 @@ pub(super) fn error_response(status: StatusCode, message: impl Into<String>) -> 
 /// does.
 pub(super) fn denial_response(reason: super::http::Denial) -> Response {
     match reason {
-        super::http::Denial::Unauthorized => {
-            let mut resp = error_response(StatusCode::UNAUTHORIZED, "credentials required");
-            resp.headers_mut().insert(
-                header::WWW_AUTHENTICATE,
-                "Basic realm=\"gitquarry\"".parse().expect("valid header"),
-            );
-            resp
-        }
+        super::http::Denial::Unauthorized => unauthorized("credentials required"),
+        super::http::Denial::NeedsToken => unauthorized(super::http::NEEDS_TOKEN),
         super::http::Denial::Forbidden => error_response(StatusCode::FORBIDDEN, "no permission"),
         super::http::Denial::TooManyAttempts => {
             error_response(StatusCode::TOO_MANY_REQUESTS, "too many failed attempts, slow down")
         }
     }
+}
+
+fn unauthorized(message: &str) -> Response {
+    let mut resp = error_response(StatusCode::UNAUTHORIZED, message);
+    resp.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        "Basic realm=\"gitquarry\"".parse().expect("valid header"),
+    );
+    resp
 }
 
 /// `"upload"` needs [`crate::auth::entities::Permission::Developer`],
