@@ -1,8 +1,14 @@
+//! Which IP addresses an outbound request to a URL someone else supplied
+//! must not reach unless an operator says so: core's webhook delivery
+//! (`gitquarry_core::webhooks::DestinationPolicy`) and federation's peer
+//! calls (`gitquarry_federation::instance_client`) both dial such URLs, from
+//! different processes, and have to agree on what "internal" means.
+
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
-/// Why an address is refused as a webhook destination.
+/// Why an address is refused as an outbound destination by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AddressClass {
@@ -16,8 +22,9 @@ pub enum AddressClass {
     SharedCgnat,
     /// `169.254.0.0/16`, `fe80::/10`.
     LinkLocal,
-    /// A cloud instance-metadata endpoint; see [`super::DestinationPolicy`]
-    /// for why allowing its range doesn't allow it.
+    /// A cloud instance-metadata endpoint. An allow list must name it
+    /// exactly (see [`Cidr::is_exactly`]): opening the range around it for an
+    /// internal service is not a choice to hand out cloud credentials.
     Metadata,
     /// `224.0.0.0/4`, `ff00::/8`.
     Multicast,
@@ -103,7 +110,7 @@ const V6_RANGES: [(Ipv6Addr, u8, AddressClass); 9] = [
 ];
 
 /// The class that forbids `ip` by default, `None` for a public address.
-pub(super) fn classify(ip: IpAddr) -> Option<AddressClass> {
+pub fn classify(ip: IpAddr) -> Option<AddressClass> {
     match ip {
         IpAddr::V4(v4) => classify_v4(v4),
         IpAddr::V6(v6) => classify_v6(v6),
@@ -168,17 +175,17 @@ fn in_v6(ip: Ipv6Addr, net: Ipv6Addr, prefix: u8) -> bool {
     u128::from(ip) & mask_v6(prefix) == u128::from(net) & mask_v6(prefix)
 }
 
-/// One `allow_cidrs` entry, checked at load: a bare address is a single host,
+/// One allow-list range (`[webhooks] allow_cidrs`), checked at parse: a bare address is a single host,
 /// host bits must be zero, and `/0` is refused.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Cidr {
+pub struct Cidr {
     network: IpAddr,
     prefix: u8,
 }
 
 impl Cidr {
     /// Whether `ip`, or a v4 it embeds, falls in this range.
-    pub(super) fn contains(&self, ip: IpAddr) -> bool {
+    pub fn contains(&self, ip: IpAddr) -> bool {
         candidates(ip).any(|candidate| match (self.network, candidate) {
             (IpAddr::V4(net), IpAddr::V4(ip)) => in_v4(ip, net, self.prefix),
             (IpAddr::V6(net), IpAddr::V6(ip)) => in_v6(ip, net, self.prefix),
@@ -187,7 +194,7 @@ impl Cidr {
     }
 
     /// Whether this entry names exactly `ip` (or a v4 it embeds) as a single host.
-    pub(super) fn is_exactly(&self, ip: IpAddr) -> bool {
+    pub fn is_exactly(&self, ip: IpAddr) -> bool {
         let full = match self.network {
             IpAddr::V4(_) => 32,
             IpAddr::V6(_) => 128,

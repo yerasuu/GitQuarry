@@ -6,9 +6,11 @@ use crate::core_client::CoreClient;
 use crate::gossip::GossipTable;
 use crate::rate_limit::PeerRateLimiter;
 use crate::validate::PeerTransport;
+use gitquarry_wire::RepoSummary;
 use s3db::{Backend, BackendConfig, Cipher};
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 #[derive(Clone)]
 pub struct FederationState {
@@ -38,6 +40,50 @@ pub struct FederationState {
     /// `config::Config::peer_transport`, passed to every peer validation and
     /// outbound peer call.
     pub peer_transport: PeerTransport,
+    pub peer_repos: Arc<PeerReposCache>,
+}
+
+/// How long a linked peer's `/_api/repos` answer is served again before it is
+/// fetched anew.
+const PEER_REPOS_TTL: Duration = Duration::from_secs(60);
+
+/// Each linked peer's last `/_api/repos` answer, for
+/// `/_internal-out/peer-repos`: core calls it on every anonymous index and
+/// search view, which would otherwise make each view download every peer's
+/// whole list. A failed fetch is cached as empty too, so an unreachable peer
+/// isn't dialed again on every view either.
+#[derive(Default)]
+pub struct PeerReposCache {
+    inner: RwLock<HashMap<String, CachedRepos>>,
+}
+
+struct CachedRepos {
+    web_base_url: String,
+    fetched: Instant,
+    repos: Vec<RepoSummary>,
+}
+
+impl PeerReposCache {
+    /// `peer`'s cached list, if fetched from `web_base_url` less than
+    /// [`PEER_REPOS_TTL`] ago; a peer re-pointed elsewhere starts over.
+    pub fn get(&self, peer: &str, web_base_url: &str) -> Option<Vec<RepoSummary>> {
+        let map = self.inner.read().expect("peer repos cache lock poisoned");
+        map.get(peer)
+            .filter(|c| c.web_base_url == web_base_url && c.fetched.elapsed() < PEER_REPOS_TTL)
+            .map(|c| c.repos.clone())
+    }
+
+    pub fn put(&self, peer: String, web_base_url: String, repos: Vec<RepoSummary>) {
+        let mut map = self.inner.write().expect("peer repos cache lock poisoned");
+        map.insert(
+            peer,
+            CachedRepos {
+                web_base_url,
+                fetched: Instant::now(),
+                repos,
+            },
+        );
+    }
 }
 
 pub type State_ = axum::extract::State<Arc<FederationState>>;

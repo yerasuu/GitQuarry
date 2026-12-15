@@ -52,7 +52,9 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - Federation only talks to `https://` peers. An `http://` entry in
   `seed_peers` stops federation starting, and stored `http://` peers get
   nothing until re-added with `https://`; `allow_insecure_peers = true`
-  restores the old behaviour for a lab.
+  restores the old behaviour for a lab. Without it, a peer whose host
+  resolves to a loopback, private or other internal address isn't
+  contacted either, so peers on an internal network need the setting too.
 - A tag can't be deleted (in the web UI, by push, or by a mirror) while it
   has a release; delete the release first.
 - External mirrors no longer sync a tag that points somewhere else by
@@ -259,8 +261,9 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - Webhook destinations are checked against private, loopback and cloud
   metadata addresses at save and before each send, with the address pinned
   and no redirects.
-- Federation sends no peer credential over plain `http://` and follows
-  redirects only to `https://`.
+- Federation sends no peer credential over plain `http://`, follows no
+  redirect from a peer, never dials an internal address a gossiped or
+  stored peer points at, and stops reading a peer's answer past 8 MiB.
 - Deleting a user, token, peer credential, mirror or webhook also removes
   the archived copy the bucket kept of it.
 - git and gpg children no longer see the server's environment (where

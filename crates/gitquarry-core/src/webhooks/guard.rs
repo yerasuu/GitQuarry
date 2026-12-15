@@ -1,4 +1,4 @@
-use super::address::{self, AddressClass, Cidr};
+use gitquarry_wire::address::{self, AddressClass, Cidr};
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeSet;
 use std::fmt;

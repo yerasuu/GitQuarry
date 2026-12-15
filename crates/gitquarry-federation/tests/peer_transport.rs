@@ -140,7 +140,11 @@ async fn adding_an_https_peer_passes_validation_by_default() {
     .await
     .unwrap_err();
 
-    assert!(format!("{err:#}").contains("couldn't reach"), "{err:#}");
+    // Past the scheme check, stopped by the address one: loopback is only
+    // dialed in a lab (`peer_outbound.rs`).
+    let err = format!("{err:#}");
+    assert!(!err.contains("insecure peers are not allowed"), "{err}");
+    assert!(err.contains("loopback"), "{err}");
 }
 
 fn announce(candidate: &GossipCandidateWire) -> Request<Body> {

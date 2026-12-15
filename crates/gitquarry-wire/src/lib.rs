@@ -4,8 +4,11 @@
 //! stays single-sourced in one binary (`Permission`, `User`, `OwnerRef`,
 //! `Peer`, `AccessToken`, `PeerOrigin`, ...) does not belong here; the other
 //! side reaches it only through an explicit IPC call, whose request shape
-//! may live here ([`artifacts`]).
+//! may live here ([`artifacts`]). [`address`] is shared policy rather than
+//! a DTO: the one list of internal address ranges both core and federation
+//! refuse to dial, which federation can't reach in core.
 
+pub mod address;
 pub mod artifacts;
 mod instance;
 pub mod ipc;

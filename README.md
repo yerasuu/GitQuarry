@@ -275,9 +275,10 @@ Federation itself reads `gitquarry-federation.toml` (see
 `deploy/gitquarry-federation.minio-test.toml.example`). Peers are reached over
 `https://` only (`ssh://` is also accepted for a git URL), because peer calls
 carry peer tokens and the sister-handshake secret: a peer, gossip candidate or
-`seed_peers` entry with `http://` is refused, loopback included, and a redirect
-is only followed to `https://`. `allow_insecure_peers = true` lifts that for a
-lab or test setup and is logged as a warning at startup. A peer stored with
+`seed_peers` entry with `http://` is refused, loopback included; a peer whose
+host resolves to a loopback, private, link-local or other internal address is
+never contacted, and redirects are never followed. `allow_insecure_peers = true`
+lifts both for a lab or test setup and is logged as a warning at startup. A peer stored with
 `http://` before this rule stays in the bucket, but federation sends it no
 request and hands core no credential for it, and `/_peers` marks it; re-add it
 with `https://` or set the key. `shutdown_grace_secs` (default 120, 1 to 3600)

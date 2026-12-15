@@ -87,11 +87,9 @@ struct PeerRepos {
 }
 
 /// Feeds the `/` index's/search's federated section on core — replaces
-/// the data `run_periodic_refresh` used to cache. Live fan-out fetch for
-/// now, one round-trip per linked peer per call: the gossip layer (section
-/// 5) replaces this with a cache refreshed on its own tick, same as the
-/// single-binary predecessor's periodic refresh did, but this endpoint's
-/// shape doesn't change either way — only what backs it does.
+/// the data `run_periodic_refresh` used to cache. Fetched per linked peer on
+/// demand and kept in [`crate::state::PeerReposCache`] for a minute, since
+/// core asks on every anonymous view.
 pub(crate) async fn handler_peer_repos(State(state): State_) -> Response {
     let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher)
         .await
@@ -99,10 +97,18 @@ pub(crate) async fn handler_peer_repos(State(state): State_) -> Response {
     let mut set = tokio::task::JoinSet::new();
     let transport = state.peer_transport;
     for peer in peers.into_iter().filter(|p| !p.banned) {
+        let cache = std::sync::Arc::clone(&state.peer_repos);
         set.spawn(async move {
-            let repos = crate::instance_client::fetch_repos(&peer.web_base_url, transport)
-                .await
-                .unwrap_or_default();
+            let repos = match cache.get(&peer.name, &peer.web_base_url) {
+                Some(repos) => repos,
+                None => {
+                    let repos = crate::instance_client::fetch_repos(&peer.web_base_url, transport)
+                        .await
+                        .unwrap_or_default();
+                    cache.put(peer.name.clone(), peer.web_base_url, repos.clone());
+                    repos
+                }
+            };
             PeerRepos {
                 peer_name: peer.name,
                 repos,

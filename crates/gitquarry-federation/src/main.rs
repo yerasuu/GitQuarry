@@ -63,7 +63,7 @@ async fn run() -> Result<()> {
         tracing::warn!(
             target: "gitquarry_federation",
             "allow_insecure_peers = true: peers may use http://, which sends peer tokens and the sister secret \
-             in clear; meant for a lab or test setup only"
+             in clear, and internal addresses; meant for a lab or test setup only"
         );
     }
 
@@ -105,6 +105,7 @@ async fn run() -> Result<()> {
         rate_limit_token_window: Duration::from_secs(config.rate_limit_token_window_secs),
         rate_limit_peer_override_by_ip: config.rate_limit_peer_override_by_ip,
         peer_transport,
+        peer_repos: Default::default(),
     });
     warn_about_insecure_peers(&state).await;
 

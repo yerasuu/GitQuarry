@@ -140,8 +140,9 @@ pub struct Config {
     pub sister_reconcile_interval_secs: u64,
     /// Lets peers, gossip candidates and `seed_peers` use plain `http://`,
     /// which carries peer tokens and the sister secret in clear: for a lab or
-    /// test setup only. `false` (the default) means `https://` only (plus
-    /// `ssh://` for a git URL).
+    /// test setup only, and lets them sit on internal addresses. `false` (the
+    /// default) means `https://` only (plus `ssh://` for a git URL), dialed
+    /// only at public addresses (`instance_client`).
     #[serde(default)]
     pub allow_insecure_peers: bool,
     /// How long a SIGTERM or SIGINT lets in-flight requests finish before the

@@ -145,5 +145,6 @@ pub fn federation_state(root: &Path, core_url: &str) -> Arc<gitquarry_federation
         // Every fake peer the tests stand up is plain http on loopback; a
         // test about the https-only default sets `SecureOnly` itself.
         peer_transport: gitquarry_federation::validate::PeerTransport::AllowInsecure,
+        peer_repos: Default::default(),
     })
 }
