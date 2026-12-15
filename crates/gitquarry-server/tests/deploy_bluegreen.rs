@@ -2,7 +2,9 @@
 //! made with throwaway keys, two real `gitquarry` processes as the colours
 //! on one local `files` bucket, and a `socat` switch standing in for the
 //! proxy. The runtime adapter here starts plain processes; the compose and
-//! Traefik one (`runtime-compose.sh`) is not exercised.
+//! Traefik one (`runtime-compose.sh`) is not exercised. With modules, a
+//! colour's tracker is a fake that answers core's health probe, on ports of
+//! its own since plain processes share one network namespace.
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::Permission;
@@ -36,7 +38,11 @@ const BROKEN: &str = "v1.2.0";
 
 /// Serves `/_readyz` on a colour's ports through the binary under test; the
 /// adapter is the operator's contract (docs/deploy-bluegreen.md) with plain
-/// processes, and `flip` points the socat switch at a colour.
+/// processes, and `flip` points the socat switch at a colour. With
+/// `RUNTIME_MODULES` set, each colour's core gets its own `[tracker]` ports
+/// and a fake tracker (`fake-module.sh` behind socat) on its module port;
+/// starting one while the other colour's still runs is recorded in
+/// `overlap`, which no deploy may ever write.
 const RUNTIME: &str = r#"#!/bin/sh
 set -eu
 R=$RUNTIME_ROOT
@@ -45,29 +51,15 @@ verb=$1
 shift
 ports() {
     case "$1" in
-    blue) W=$RUNTIME_BLUE_WEB_PORT S=$RUNTIME_BLUE_SSH_PORT ;;
-    green) W=$RUNTIME_GREEN_WEB_PORT S=$RUNTIME_GREEN_SSH_PORT ;;
+    blue) W=$RUNTIME_BLUE_WEB_PORT S=$RUNTIME_BLUE_SSH_PORT I=${RUNTIME_BLUE_INTERNAL_PORT:-} M=${RUNTIME_BLUE_MODULE_PORT:-} ;;
+    green) W=$RUNTIME_GREEN_WEB_PORT S=$RUNTIME_GREEN_SSH_PORT I=${RUNTIME_GREEN_INTERNAL_PORT:-} M=${RUNTIME_GREEN_MODULE_PORT:-} ;;
     *) exit 2 ;;
     esac
 }
-case "$verb" in
-install)
-    mkdir -p "$R/releases/$1"
-    cp "$2"/* "$R/releases/$1/"
-    chmod 755 "$R/releases/$1/gitquarry"
-    ;;
-start)
-    ports "$1"
-    mkdir -p "$R/$1"
-    XDG_CACHE_HOME="$R/$1/cache" XDG_DATA_HOME="$R/data" GITQUARRY_CONFIG="$RUNTIME_CONFIG" \
-        setsid "$R/releases/$2/gitquarry" --web-bind "127.0.0.1:$W" --ssh-bind "127.0.0.1:$S" \
-        --mirrors-dir "$R/$1/mirrors" --shutdown-unready 1 --shutdown-grace 20 \
-        </dev/null >>"$R/$1/server.log" 2>&1 &
-    echo $! >"$R/$1/pid"
-    ;;
-stop)
-    [ -f "$R/$1/pid" ] || exit 0
-    pid=$(cat "$R/$1/pid")
+alive() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
+stop_pid() {
+    [ -f "$1" ] || return 0
+    pid=$(cat "$1")
     if kill -TERM "$pid" 2>/dev/null; then
         i=0
         while kill -0 "$pid" 2>/dev/null; do
@@ -79,7 +71,51 @@ stop)
             sleep 0.1
         done
     fi
-    rm -f "$R/$1/pid"
+    rm -f "${1:?}"
+}
+start_modules() {
+    [ -n "${RUNTIME_MODULES:-}" ] || return 0
+    alive "$R/$1/tracker.pid" && return 0
+    if [ "$1" = blue ]; then other=green; else other=blue; fi
+    if alive "$R/$other/tracker.pid"; then
+        printf '%s on %s while %s runs\n' "$1" "$2" "$other" >>"$R/overlap"
+    fi
+    ports "$1"
+    mkdir -p "$R/$1"
+    setsid socat "TCP-LISTEN:$M,bind=127.0.0.1,fork,reuseaddr" "EXEC:$R/fake-module.sh $2" \
+        </dev/null >/dev/null 2>&1 &
+    echo $! >"$R/$1/tracker.pid"
+}
+case "$verb" in
+install)
+    mkdir -p "$R/releases/$1"
+    cp "$2"/* "$R/releases/$1/"
+    chmod 755 "$R/releases/$1/gitquarry"
+    ;;
+start)
+    ports "$1"
+    mkdir -p "$R/$1"
+    if [ -n "${RUNTIME_MODULES:-}" ]; then
+        GITQUARRY__TRACKER__INTERNAL_BIND=127.0.0.1:$I
+        GITQUARRY__TRACKER__TRACKER_URL=http://127.0.0.1:$M
+        export GITQUARRY__TRACKER__INTERNAL_BIND GITQUARRY__TRACKER__TRACKER_URL
+    fi
+    XDG_CACHE_HOME="$R/$1/cache" XDG_DATA_HOME="$R/data" GITQUARRY_CONFIG="$RUNTIME_CONFIG" \
+        setsid "$R/releases/$2/gitquarry" --web-bind "127.0.0.1:$W" --ssh-bind "127.0.0.1:$S" \
+        --mirrors-dir "$R/$1/mirrors" --shutdown-unready 1 --shutdown-grace 20 \
+        </dev/null >>"$R/$1/server.log" 2>&1 &
+    echo $! >"$R/$1/pid"
+    start_modules "$1" "$2"
+    ;;
+stop)
+    stop_pid "$R/$1/tracker.pid"
+    stop_pid "$R/$1/pid"
+    ;;
+stop-modules)
+    stop_pid "$R/$1/tracker.pid"
+    ;;
+start-modules)
+    start_modules "$1" "$2"
     ;;
 flip)
     ports "$1"
@@ -96,6 +132,28 @@ run)
 *) exit 2 ;;
 esac
 "#;
+
+/// The fake tracker behind one socat connection: reads the request head,
+/// answers 200, or 503 for the release that is broken.
+const FAKE_MODULE: &str = r#"#!/bin/sh
+cr=$(printf '\r')
+while IFS= read -r line; do
+    [ -n "${line%"$cr"}" ] || break
+done
+if [ "$1" = __BROKEN__ ]; then status='503 Service Unavailable'; else status='200 OK'; fi
+printf 'HTTP/1.1 %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' "$status"
+"#;
+
+/// What the bucket and `gitquarry.toml` hold besides the canary repo.
+#[derive(Clone, Copy, PartialEq)]
+enum Instance {
+    Plain,
+    /// An unlisted repo, which raises the bucket's reader floor to 3.
+    Unlisted,
+    /// A `[tracker]` section, served per colour by the fake tracker;
+    /// `BROKEN`'s answers 503.
+    Tracker,
+}
 
 fn tools_available() -> bool {
     [
@@ -181,6 +239,10 @@ struct Ports {
     green_ssh: u16,
     front_web: u16,
     front_ssh: u16,
+    blue_internal: u16,
+    blue_module: u16,
+    green_internal: u16,
+    green_module: u16,
 }
 
 /// Everything one deploy needs, in its own temp dir: the bucket with a
@@ -190,10 +252,11 @@ struct Fixture {
     dir: tempfile::TempDir,
     ports: Ports,
     switch: Vec<Child>,
+    instance: Instance,
 }
 
 impl Fixture {
-    async fn new(unlisted: bool) -> Self {
+    async fn new(instance: Instance) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let ports = Ports {
             blue_web: free_port(),
@@ -202,20 +265,29 @@ impl Fixture {
             green_ssh: free_port(),
             front_web: free_port(),
             front_ssh: free_port(),
+            blue_internal: free_port(),
+            blue_module: free_port(),
+            green_internal: free_port(),
+            green_module: free_port(),
         };
         let mut fixture = Fixture {
             dir,
             ports,
             switch: Vec::new(),
+            instance,
         };
         let root = fixture.root().to_path_buf();
         for sub in ["rt", "rt/front", "store", "state"] {
             std::fs::create_dir(root.join(sub)).unwrap();
         }
         let key_pub = keygen(&root, &root.join("canary_key"));
-        seed(&root, &key_pub, unlisted).await;
+        seed(&root, &key_pub, instance).await;
         fixture.make_releases();
         write_exec(&root.join("runtime.sh"), RUNTIME);
+        write_exec(
+            &root.join("rt/fake-module.sh"),
+            &FAKE_MODULE.replace("__BROKEN__", BROKEN),
+        );
         write_exec(
             &root.join("fetch.sh"),
             &format!(
@@ -340,7 +412,12 @@ impl Fixture {
              RUNTIME_BLUE_WEB_PORT={}\n\
              RUNTIME_BLUE_SSH_PORT={}\n\
              RUNTIME_GREEN_WEB_PORT={}\n\
-             RUNTIME_GREEN_SSH_PORT={}\n",
+             RUNTIME_GREEN_SSH_PORT={}\n\
+             RUNTIME_BLUE_INTERNAL_PORT={}\n\
+             RUNTIME_BLUE_MODULE_PORT={}\n\
+             RUNTIME_GREEN_INTERNAL_PORT={}\n\
+             RUNTIME_GREEN_MODULE_PORT={}\n\
+             RUNTIME_MODULES={}\n",
             p.blue_web,
             p.blue_ssh,
             p.green_web,
@@ -349,6 +426,11 @@ impl Fixture {
             p.blue_ssh,
             p.green_web,
             p.green_ssh,
+            p.blue_internal,
+            p.blue_module,
+            p.green_internal,
+            p.green_module,
+            self.modules(),
             root = root.display(),
         );
         std::fs::write(root.join("deploy.conf"), text).unwrap();
@@ -380,6 +462,14 @@ impl Fixture {
         }
     }
 
+    fn modules(&self) -> &'static str {
+        if self.instance == Instance::Tracker {
+            "tracker"
+        } else {
+            ""
+        }
+    }
+
     fn runtime(&self, args: &[&str]) {
         let root = self.root();
         let p = &self.ports;
@@ -391,7 +481,12 @@ impl Fixture {
             .env("RUNTIME_BLUE_WEB_PORT", p.blue_web.to_string())
             .env("RUNTIME_BLUE_SSH_PORT", p.blue_ssh.to_string())
             .env("RUNTIME_GREEN_WEB_PORT", p.green_web.to_string())
-            .env("RUNTIME_GREEN_SSH_PORT", p.green_ssh.to_string());
+            .env("RUNTIME_GREEN_SSH_PORT", p.green_ssh.to_string())
+            .env("RUNTIME_BLUE_INTERNAL_PORT", p.blue_internal.to_string())
+            .env("RUNTIME_BLUE_MODULE_PORT", p.blue_module.to_string())
+            .env("RUNTIME_GREEN_INTERNAL_PORT", p.green_internal.to_string())
+            .env("RUNTIME_GREEN_MODULE_PORT", p.green_module.to_string())
+            .env("RUNTIME_MODULES", self.modules());
         ok(cmd);
     }
 
@@ -452,6 +547,19 @@ impl Fixture {
         read(&self.root().join(format!("rt/{colour}/pid"))).trim().parse().ok()
     }
 
+    fn module_pid(&self, colour: &str) -> Option<i32> {
+        read(&self.root().join(format!("rt/{colour}/tracker.pid")))
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    /// One line for each time a colour's tracker started while the other's
+    /// still ran.
+    fn overlap(&self) -> String {
+        read(&self.root().join("rt/overlap"))
+    }
+
     fn front_web(&self) -> String {
         read(&self.root().join("rt/front/web")).trim().to_owned()
     }
@@ -470,7 +578,7 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         for colour in ["blue", "green"] {
-            if let Some(pid) = self.pid(colour) {
+            for pid in [self.pid(colour), self.module_pid(colour)].into_iter().flatten() {
                 let _ = Command::new("kill")
                     .args(["-KILL", &pid.to_string()])
                     .stderr(Stdio::null())
@@ -497,10 +605,10 @@ fn finish(out: std::process::Output) -> Run {
 
 /// A `files` bucket (two processes can share it, unlike redb) holding
 /// `alice/canary` with a `main` branch and `canary` as its Developer, as
-/// smoke.sh needs; with `unlisted`, also an unlisted repo, which raises the
-/// bucket's reader floor to 3. `broken.toml` is the same config plus a
-/// tracker that is not running.
-async fn seed(root: &Path, key_pub: &str, unlisted: bool) {
+/// smoke.sh needs, plus what `instance` asks for. `broken.toml` is the same
+/// config plus a tracker that is not running; with `Instance::Tracker` it
+/// is the same config, and the fake tracker is what fails.
+async fn seed(root: &Path, key_pub: &str, instance: Instance) {
     let bucket = root.join("bucket");
     std::fs::create_dir(&bucket).unwrap();
     let config_path = root.join("gitquarry.toml");
@@ -508,16 +616,19 @@ async fn seed(root: &Path, key_pub: &str, unlisted: bool) {
         "[buckets.main]\ndriver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
         bucket.to_string_lossy()
     );
-    gitquarry_test_support::private_file::write_private(&config_path, &config).unwrap();
-    gitquarry_test_support::private_file::write_private(
-        root.join("broken.toml"),
-        format!(
-            "{config}\n[tracker]\ninternal_bind = \"127.0.0.1:{}\"\ninternal_token = \"0123456789abcdef0123456789abcdef\"\ntracker_url = \"http://127.0.0.1:{}\"\n",
-            free_port(),
-            free_port()
-        ),
-    )
-    .unwrap();
+    let tracker = format!(
+        "\n[tracker]\ninternal_bind = \"127.0.0.1:{}\"\ninternal_token = \"0123456789abcdef0123456789abcdef\"\ntracker_url = \"http://127.0.0.1:{}\"\n",
+        free_port(),
+        free_port()
+    );
+    let with_tracker = format!("{config}{tracker}");
+    let config = if instance == Instance::Tracker {
+        &with_tracker
+    } else {
+        &config
+    };
+    gitquarry_test_support::private_file::write_private(&config_path, config).unwrap();
+    gitquarry_test_support::private_file::write_private(root.join("broken.toml"), &with_tracker).unwrap();
     let config = Config::load_from(&config_path).unwrap();
     let backend = gitquarry_core::storage::build_backend(config.bucket("main").unwrap())
         .unwrap()
@@ -554,7 +665,7 @@ async fn seed(root: &Path, key_pub: &str, unlisted: bool) {
     gitquarry_core::auth::domain::user::set_repo_perm(&ctx, "canary", REPO, Some(Permission::Developer), locale)
         .await
         .unwrap();
-    if unlisted {
+    if instance == Instance::Unlisted {
         gitquarry_core::domain::repo::create(&ctx, "alice/hidden", None, owner, None, Visibility::Unlisted)
             .await
             .unwrap()
@@ -619,7 +730,7 @@ async fn a_good_release_takes_over_with_no_refused_connection() {
     if !tools_available() {
         return;
     }
-    let f = Fixture::new(false).await;
+    let f = Fixture::new(Instance::Plain).await;
     f.bootstrap();
     let blue_pid = f.pid("blue").unwrap();
     let traffic = Traffic::start(&f);
@@ -687,7 +798,7 @@ async fn a_release_that_never_gets_ready_is_stopped_before_the_flip() {
     if !tools_available() {
         return;
     }
-    let f = Fixture::new(false).await;
+    let f = Fixture::new(Instance::Plain).await;
     f.bootstrap();
 
     let run = f.deploy(&["--tag", BROKEN]);
@@ -713,7 +824,7 @@ async fn a_config_that_fails_the_check_stops_the_deploy_before_any_start() {
     if !tools_available() {
         return;
     }
-    let f = Fixture::new(false).await;
+    let f = Fixture::new(Instance::Plain).await;
     f.bootstrap();
     let config = f.root().join("gitquarry.toml");
     let wrong = read(&config).replace(PASSPHRASE, WRONG_PASSPHRASE);
@@ -769,7 +880,7 @@ async fn a_failure_inside_the_watch_window_rolls_back() {
     if !tools_available() {
         return;
     }
-    let f = Fixture::new(false).await;
+    let f = Fixture::new(Instance::Plain).await;
     f.bootstrap();
 
     let mut deploy = f
@@ -804,7 +915,7 @@ async fn a_rollback_below_the_reader_floor_stops_for_a_human() {
     if !tools_available() {
         return;
     }
-    let f = Fixture::new(true).await;
+    let f = Fixture::new(Instance::Unlisted).await;
     f.bootstrap();
     // As if blue ran a release from before the floor (0.6.1, revision 2)
     // on a bucket that already holds an unlisted repo.
@@ -841,7 +952,7 @@ async fn a_stop_the_world_release_needs_the_flag() {
     if !tools_available() {
         return;
     }
-    let f = Fixture::new(false).await;
+    let f = Fixture::new(Instance::Plain).await;
     f.bootstrap();
 
     let run = f.deploy(&["--tag", "v1.3.0"]);
@@ -888,7 +999,7 @@ async fn a_dry_run_prints_the_plan_and_touches_nothing() {
     if !tools_available() {
         return;
     }
-    let f = Fixture::new(false).await;
+    let f = Fixture::new(Instance::Plain).await;
     f.bootstrap();
     let before = (snapshot(&f.root().join("state")), snapshot(&f.root().join("rt")));
 
@@ -901,6 +1012,7 @@ async fn a_dry_run_prints_the_plan_and_touches_nothing() {
         run.text
     );
     assert!(run.text.contains("start green on v1.1.0"), "{}", run.text);
+    assert!(run.text.contains("stop blue's modules, if any"), "{}", run.text);
     f.assert_no_secret(&run);
 
     // The same through the restricted key's forced command.
@@ -923,7 +1035,7 @@ async fn bad_arguments_exit_two_and_touch_nothing() {
     if !tools_available() {
         return;
     }
-    let f = Fixture::new(false).await;
+    let f = Fixture::new(Instance::Plain).await;
     std::fs::write(f.root().join("state/active"), "blue\n").unwrap();
     std::fs::write(f.root().join("state/blue.tag"), "v1.0.0\n").unwrap();
     let before = snapshot(f.root());
@@ -963,4 +1075,120 @@ async fn bad_arguments_exit_two_and_touch_nothing() {
     assert_eq!(finish(cmd.output().unwrap()).code, Some(2));
 
     assert_eq!(snapshot(f.root()), before);
+}
+
+/// Index of the first line of `calls` that is exactly `line`.
+fn call_at(calls: &str, line: &str) -> usize {
+    calls
+        .lines()
+        .position(|l| l == line)
+        .unwrap_or_else(|| panic!("no {line:?} in:\n{calls}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_modules_the_old_modules_stop_before_the_new_colour_starts() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new(Instance::Tracker).await;
+    f.bootstrap();
+    assert!(f.module_pid("blue").is_some(), "blue's tracker did not start");
+
+    let run = f.deploy(&["--tag", "v1.1.0", "--watch-minutes", "0"]);
+
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    assert!(
+        run.text.contains("result=ok exit=0 tag=v1.1.0 active=green"),
+        "{}",
+        run.text
+    );
+    let calls = f.calls();
+    assert!(
+        call_at(&calls, "stop-modules blue") < call_at(&calls, "start green v1.1.0"),
+        "{calls}"
+    );
+    assert_eq!(f.overlap(), "", "two trackers ran at once");
+    assert!(f.ready(f.ports.green_web));
+    assert!(f.module_pid("green").is_some(), "green runs without its tracker");
+    assert!(
+        f.module_pid("blue").is_none() && f.pid("blue").is_none(),
+        "blue still runs"
+    );
+    assert!(
+        read(&f.root().join("audit")).contains("stop-modules colour=blue"),
+        "no stop-modules audit event"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_modules_a_failed_gate_gives_the_old_colour_its_modules_back() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new(Instance::Tracker).await;
+    f.bootstrap();
+
+    let run = f.deploy(&["--tag", BROKEN]);
+
+    assert_eq!(run.code, Some(1), "{}", run.text);
+    assert!(run.text.contains("503 not ready: module:tracker"), "{}", run.text);
+    assert!(run.text.contains("green stopped, blue kept serving"), "{}", run.text);
+    let calls = f.calls();
+    let expected = [
+        "stop-modules blue",
+        &format!("start green {BROKEN}"),
+        "stop green",
+        "start-modules blue v1.0.0",
+    ];
+    let mut lines = calls.lines();
+    for line in expected {
+        assert!(
+            lines.any(|l| l == line),
+            "{line:?} missing or out of order in:\n{calls}"
+        );
+    }
+    assert!(!calls.contains("flip") && !calls.contains("stop blue"), "{calls}");
+    assert_eq!(f.overlap(), "", "two trackers ran at once");
+    assert_eq!(f.state("active"), "blue");
+    assert!(f.ready(f.ports.blue_web), "blue is not ready again");
+    assert!(
+        f.module_pid("green").is_none() && f.pid("green").is_none(),
+        "green still runs"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_modules_a_rollback_stops_the_new_modules_before_the_old_colour_starts() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new(Instance::Tracker).await;
+    f.bootstrap();
+
+    let mut deploy = f
+        .deploy_command(&["--tag", "v1.1.0", "--watch-minutes", "2"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    kill_green_after_the_flip(&f, &mut deploy);
+    let run = finish(deploy.wait_with_output().unwrap());
+
+    assert_eq!(run.code, Some(3), "{}", run.text);
+    assert!(
+        run.text.contains("result=rolled-back exit=3 tag=v1.1.0 active=blue"),
+        "{}",
+        run.text
+    );
+    let calls = f.calls();
+    let after_flip = call_at(&calls, "flip green");
+    let stop_green_modules = call_at(&calls, "stop-modules green");
+    let start_blue = call_at(&calls, "start blue v1.0.0");
+    assert!(
+        after_flip < stop_green_modules && stop_green_modules < start_blue,
+        "{calls}"
+    );
+    assert_eq!(f.overlap(), "", "two trackers ran at once");
+    assert!(f.ready(f.ports.blue_web), "blue is not back");
+    assert!(f.module_pid("blue").is_some(), "blue came back without its tracker");
 }
