@@ -9,4 +9,20 @@ ignore = [
     # and openidconnect checks IdP JWT signatures. No fixed release exists;
     # dropping russh's `rsa` feature would refuse every RSA user key.
     "RUSTSEC-2023-0071",
+    # russh only serves the ssh:// transport; nothing here starts an ssh-agent
+    # server, the code the advisory is about. The fix is in 0.65, whose
+    # `auth_publickey` signature changed: moving to it is a change to the
+    # authentication path, tracked on its own.
+    "RUSTSEC-2026-0495",
+    # AVX-512 backend of curve25519-dalek: only used when the build enables
+    # that target feature, and the ssh/Ed25519 operations here (verify a
+    # client key, sign with the host key) don't run on a build that does.
+    "RUSTSEC-2026-0620",
+    # crypto-bigint 0.5.5 timing variability: reached through the same `rsa`
+    # crate as RUSTSEC-2023-0071, which only verifies public-key signatures.
+    "RUSTSEC-2026-0387",
+    # Unmaintained, no vulnerability: chrono and pin-utils are pulled in by
+    # dependencies that haven't moved off them.
+    "RUSTSEC-2026-0543",
+    "RUSTSEC-2026-0441",
 ]
