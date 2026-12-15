@@ -50,6 +50,19 @@ const MAX_LFS_BATCH_BYTES: usize = 8 * 1024 * 1024;
 /// disk [`spool_body`] writes it to before `git` ever sees a byte of it.
 const MAX_PACK_BODY_BYTES: usize = 16 * 1024 * 1024 * 1024;
 
+/// An `upload-pack` request is only want/have/done pkt-lines: even a v0
+/// stateless negotiation that resends every have of a large history stays
+/// in the tens of MiB. Past this the body is refused, decoded or not, so a
+/// gzip bomb (deflate reaches ~1000:1) can't keep `git upload-pack` parsing
+/// for as long as the anonymous sender likes.
+const MAX_UPLOAD_PACK_BODY_BYTES: usize = 256 * 1024 * 1024;
+
+/// Compressed bytes fed to the gzip decoder per step. `GzDecoder` writes
+/// out everything one `write_all` decodes, so this times deflate's ~1000:1
+/// ceiling bounds the transient buffer: ~1 MiB, where a whole body chunk
+/// (hyper hands over up to ~400 KiB) would be hundreds of MiB.
+const GZIP_INPUT_STEP: usize = 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
     InfoRefs,
@@ -338,7 +351,7 @@ async fn handle(
                     info_refs_response(ctx, name, &resolved.uid, &mirror, git_subcmd, actor.as_deref()).await
                 }
                 Kind::UploadPack => {
-                    let body = PackBody::from_request(req)?;
+                    let body = PackBody::from_request(req, MAX_UPLOAD_PACK_BODY_BYTES)?;
                     let mirror = ctx.open_mirror_read(&resolved).await?;
                     upload_pack_response(ctx, name, &resolved.uid, mirror, body, actor.as_deref())
                 }
@@ -346,7 +359,7 @@ async fn handle(
                     // Spooled before the exclusive lock is taken, so a slow
                     // uploader holds up nobody else's push, fetch or page
                     // view of this repo while its pack trickles in.
-                    let pack = spool_body(ctx, PackBody::from_request(req)?).await?;
+                    let pack = spool_body(ctx, PackBody::from_request(req, MAX_PACK_BODY_BYTES)?).await?;
                     let mirror = ctx.open_mirror(&resolved).await?;
                     // Snapshot before the push so the post-push block can
                     // diff against it — see `events::diff_refs`'s own doc
@@ -955,14 +968,18 @@ async fn receive_pack_response(
 /// A pack request body with its `Content-Encoding` undone as it streams in:
 /// git's HTTP client gzips any upload-pack request over 1 KiB (a clone of a
 /// repo with many refs, a fetch with many haves), while `git upload-pack`
-/// itself only reads the raw protocol.
+/// itself only reads the raw protocol. The decoded total is capped
+/// ([`ClientError::TooLarge`] past it) whatever the encoding.
 struct PackBody {
     chunks: axum::body::BodyDataStream,
     gzip: Option<flate2::write::GzDecoder<Vec<u8>>>,
+    /// The part of the current body chunk not yet fed to `gzip`.
+    pending: Bytes,
+    remaining: usize,
 }
 
 impl PackBody {
-    fn from_request(req: Request) -> Result<Self, ClientError> {
+    fn from_request(req: Request, max_decoded: usize) -> Result<Self, ClientError> {
         let gzip = match req.headers().get(header::CONTENT_ENCODING).map(|v| v.as_bytes()) {
             None | Some(b"identity") => None,
             Some(b"gzip" | b"x-gzip") => Some(flate2::write::GzDecoder::new(Vec::new())),
@@ -971,25 +988,41 @@ impl PackBody {
         Ok(PackBody {
             chunks: req.into_body().into_data_stream(),
             gzip,
+            pending: Bytes::new(),
+            remaining: max_decoded,
         })
     }
 
     /// The next run of decoded bytes; `None` once the body and the decoder
     /// are both drained. Callers stop at the first `Err`.
     async fn next(&mut self) -> Option<Result<Bytes>> {
+        let decoded = self.next_decoded().await?;
+        Some(decoded.and_then(|bytes| {
+            self.remaining = self.remaining.checked_sub(bytes.len()).ok_or(ClientError::TooLarge)?;
+            Ok(bytes)
+        }))
+    }
+
+    async fn next_decoded(&mut self) -> Option<Result<Bytes>> {
         const MALFORMED: ClientError = ClientError::BadRequest("malformed gzip request body");
+        const ENDED_EARLY: ClientError = ClientError::BadRequest("request body ended early");
         loop {
-            let Some(chunk) = self.chunks.next().await else {
-                let tail = self.gzip.take()?.finish();
-                return Some(tail.map(Bytes::from).map_err(|_| MALFORMED.into()));
-            };
-            let Ok(chunk) = chunk else {
-                return Some(Err(ClientError::BadRequest("request body ended early").into()));
-            };
             let Some(gzip) = &mut self.gzip else {
-                return Some(Ok(chunk));
+                return Some(self.chunks.next().await?.map_err(|_| ENDED_EARLY.into()));
             };
-            if std::io::Write::write_all(gzip, &chunk).is_err() {
+            if self.pending.is_empty() {
+                match self.chunks.next().await {
+                    None => {
+                        let tail = self.gzip.take()?.finish();
+                        return Some(tail.map(Bytes::from).map_err(|_| MALFORMED.into()));
+                    }
+                    Some(Err(_)) => return Some(Err(ENDED_EARLY.into())),
+                    Some(Ok(chunk)) => self.pending = chunk,
+                }
+                continue;
+            }
+            let step = self.pending.split_to(self.pending.len().min(GZIP_INPUT_STEP));
+            if std::io::Write::write_all(gzip, &step).is_err() {
                 return Some(Err(MALFORMED.into()));
             }
             let decoded = std::mem::take(gzip.get_mut());
@@ -1034,8 +1067,8 @@ fn stdout_chunks(stdout: ChildStdout) -> impl futures::Stream<Item = std::io::Re
 /// Writes a push's request body to an already-unlinked temp file under
 /// `mirrors_root` — on disk next to the mirrors, rather than a `/tmp` that
 /// may be a tmpfs and put the pack straight back in RAM — and rewinds it
-/// for reading. Capped at [`MAX_PACK_BODY_BYTES`] (413 past it) so a
-/// runaway client can't fill the disk either.
+/// for reading. `body` carries the [`MAX_PACK_BODY_BYTES`] cap (413 past
+/// it), so a runaway client can't fill the disk either.
 async fn spool_body(ctx: &AppContext, mut body: PackBody) -> Result<tokio::fs::File> {
     tokio::fs::create_dir_all(&ctx.mirrors_root)
         .await
@@ -1046,13 +1079,8 @@ async fn spool_body(ctx: &AppContext, mut body: PackBody) -> Result<tokio::fs::F
         .context("joining the spool file creation")?
         .context("creating the push spool file")?;
     let mut file = tokio::fs::File::from_std(file);
-    let mut written = 0;
     while let Some(chunk) = body.next().await {
         let chunk = chunk?;
-        written += chunk.len();
-        if written > MAX_PACK_BODY_BYTES {
-            return Err(ClientError::TooLarge.into());
-        }
         file.write_all(&chunk).await.context("writing the push spool file")?;
     }
     file.flush().await.context("flushing the push spool file")?;
