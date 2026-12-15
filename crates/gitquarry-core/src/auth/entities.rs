@@ -129,9 +129,10 @@ pub struct User {
     /// counter, changing a password (the thing people do precisely because
     /// they think someone else has their session) would leave that someone
     /// else logged in for the rest of the week. `#[serde(default)]` so
-    /// stored records predating the field read as `0`, which is also what a
-    /// cookie predating it deserializes to: existing sessions stay valid
-    /// across the upgrade and only a later bump invalidates them.
+    /// stored records predating the field read as `0`. Every new account
+    /// starts at `0` too, so the cookie also records [`User::uid`]: the
+    /// epoch alone can't tell a deleted account from a new one under its
+    /// name.
     #[serde(default)]
     pub session_epoch: u64,
     /// Full access to `/_settings`, `/_users`, every repo's "settings" tab,

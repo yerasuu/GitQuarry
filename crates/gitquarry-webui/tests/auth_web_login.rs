@@ -275,27 +275,43 @@ async fn logout_needs_the_session_csrf_token_and_then_clears_the_cookie() {
     assert!(line.ends_with("; Max-Age=0"), "{line}");
 }
 
-/// A cookie sealed before `epoch` existed must still open a session, as
-/// epoch `0` — that is what kept live sessions valid across the upgrade
-/// that added the field, since stored `User` records read as `0` too.
+/// A cookie naming the account by name alone, as every one sealed before
+/// the uid was stamped in did, opens nothing: the name may belong to a
+/// different account by now.
 #[tokio::test]
-async fn a_session_cookie_without_an_epoch_still_logs_in_as_epoch_zero() {
+async fn a_session_cookie_without_the_account_uid_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app) = app_with_alice(dir.path()).await;
     let exp = now_secs() + 3600;
+    let uid = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap()
+        .0
+        .unwrap()
+        .uid;
 
     let legacy = sealed_cookie(
         &ctx,
         "web-session",
         &format!(r#"{{"subject":{{"Username":"alice"}},"exp":{exp}}}"#),
     );
-    assert!(session_is_live(&app, &legacy).await);
+    assert!(!session_is_live(&app, &legacy).await);
+
+    let current = sealed_cookie(
+        &ctx,
+        "web-session",
+        &format!(r#"{{"subject":{{"Username":"alice"}},"exp":{exp},"uid":"{uid}"}}"#),
+    );
+    assert!(session_is_live(&app, &current).await);
 
     // Its own `exp` is the deadline, whatever `Max-Age` the browser ignored.
     let expired = sealed_cookie(
         &ctx,
         "web-session",
-        &format!(r#"{{"subject":{{"Username":"alice"}},"exp":{}}}"#, now_secs() - 1),
+        &format!(
+            r#"{{"subject":{{"Username":"alice"}},"exp":{},"uid":"{uid}"}}"#,
+            now_secs() - 1
+        ),
     );
     assert!(!session_is_live(&app, &expired).await);
 
@@ -308,7 +324,23 @@ async fn a_session_cookie_without_an_epoch_still_logs_in_as_epoch_zero() {
     )
     .await
     .unwrap();
-    assert!(!session_is_live(&app, &legacy).await);
+    assert!(!session_is_live(&app, &current).await);
+}
+
+/// Regression for #396: a new account under a deleted one's name starts at
+/// the same epoch, so the old account's cookie used to open it.
+#[tokio::test]
+async fn a_session_of_a_deleted_account_does_not_open_a_new_one_under_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app) = app_with_alice(dir.path()).await;
+    let old = Session::login(&app, "alice").await;
+    assert!(session_is_live(&app, &old.cookie).await);
+
+    domain::user::delete(&ctx, "alice").await.unwrap();
+    user(&ctx, "alice", false).await;
+    assert!(!session_is_live(&app, &old.cookie).await);
+    let new = Session::login(&app, "alice").await;
+    assert!(session_is_live(&app, &new.cookie).await);
 }
 
 async fn enable_totp_with_recovery_code(ctx: &AppContext, username: &str, code: &str) {

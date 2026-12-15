@@ -34,6 +34,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use gitquarry_core::app::{AppContext, Attempt};
 use gitquarry_core::auth::entities::User;
+use gitquarry_core::storage::uid::Uid;
 use maud::html;
 use openidconnect::core::CoreAuthenticationFlow;
 use openidconnect::{AuthorizationCode, CsrfToken, Nonce, PkceCodeChallenge, PkceCodeVerifier, Scope, TokenResponse};
@@ -89,11 +90,17 @@ struct SessionCookie {
     subject: SessionSubject,
     exp: u64,
     /// The subject's `User::session_epoch` when this cookie was issued —
-    /// see that field for why. `#[serde(default)]` so a cookie sealed
-    /// before this field existed reads as `0` and keeps working against a
-    /// stored record that is also still `0`.
+    /// see that field for why.
     #[serde(default)]
     epoch: u64,
+    /// The subject's `User::uid` when this cookie was issued. A username or
+    /// an email is free again once its account is deleted, and a new
+    /// account starts back at epoch `0`; its uid is new, so a cookie of the
+    /// old account never opens the new one. `None` (a cookie sealed before
+    /// this field existed, or an OIDC login no account matched yet) opens
+    /// nothing.
+    #[serde(default)]
+    uid: Option<Uid>,
 }
 
 /// What survives the redirect from `/_login` to `/_login_totp` and back: the
@@ -143,12 +150,13 @@ fn build_session_cookie(
     headers: &HeaderMap,
     cipher: &gitquarry_core::crypto::Cipher,
     subject: SessionSubject,
-    epoch: u64,
+    account: Option<&User>,
 ) -> Result<(axum::http::HeaderName, String)> {
     let session = SessionCookie {
         subject,
         exp: deadline(SESSION_TTL.as_secs() as i64),
-        epoch,
+        epoch: account.map_or(0, |u| u.session_epoch),
+        uid: account.map(|u| u.uid.clone()),
     };
     let sealed = cipher.seal(
         SESSION_COOKIE,
@@ -180,7 +188,7 @@ pub(super) fn issue_session(
         headers,
         cipher,
         SessionSubject::Username(user.username.clone()),
-        user.session_epoch,
+        Some(user),
     )?;
     let cleared = spent.iter().map(|name| set_cookie(headers, name, "", 0));
     for (header, value) in std::iter::once(session).chain(cleared) {
@@ -791,11 +799,10 @@ pub(crate) async fn handler_callback(
         .as_str()
         .to_string();
 
-    // The epoch has to be stamped in at issue time, so the account behind
-    // this verified email gets resolved here rather than only later in
-    // `current_user`. No match is not an error: the cookie is simply
-    // useless (`current_user` finds nobody), so `0` is as good a stamp as
-    // any.
+    // The epoch and uid have to be stamped in at issue time, so the account
+    // behind this verified email gets resolved here rather than only later
+    // in `current_user`. No match is not an error: the cookie is simply
+    // useless, and stays so even once an account takes this email.
     let account = gitquarry_core::auth::access::resolve_by_email(ctx.backend().as_ref(), &ctx.cipher, &email)
         .await
         .ok()
@@ -839,9 +846,8 @@ pub(crate) async fn handler_callback(
         return Ok(resp);
     }
 
-    let epoch = account.map_or(0, |u| u.session_epoch);
     let (session_header, session_value) =
-        build_session_cookie(&headers, &ctx.cipher, SessionSubject::Email(email), epoch)?;
+        build_session_cookie(&headers, &ctx.cipher, SessionSubject::Email(email), account.as_ref())?;
     let (clear_header, clear_value) = set_cookie(&headers, FLOW_COOKIE, "", 0);
 
     let mut resp = Redirect::to(&flow.return_to).into_response();
@@ -941,11 +947,12 @@ async fn current_user_uncached(ctx: &AppContext, headers: &HeaderMap) -> Option<
                 .0
         }
     }?;
-    // The stored record is what's actually trusted, `session_epoch`
-    // included: a cookie issued before the account's last credential change
-    // names a user who still exists but whose sessions were revoked, which
-    // is exactly the case a stateless cookie can't express on its own.
-    (session.epoch == user.session_epoch).then_some(user)
+    // The stored record is what's actually trusted, `session_epoch` and
+    // `uid` included: a cookie issued before the account's last credential
+    // change names a user who still exists but whose sessions were revoked,
+    // and one issued to a deleted account names whoever took its name or
+    // email since — cases a stateless cookie can't express on its own.
+    (session.epoch == user.session_epoch && session.uid.as_ref() == Some(&user.uid)).then_some(user)
 }
 
 /// Pre-rendered snippet for [`crate::webui::layout`]'s topnav. `/_login` always
