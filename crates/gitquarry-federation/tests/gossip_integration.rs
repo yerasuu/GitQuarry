@@ -194,3 +194,37 @@ async fn an_announce_naming_linked_peers_corroborates_nothing() {
     tick(&observer, 2).await;
     assert!(!is_linked(&observer, &candidate_info.name).await);
 }
+
+/// A banned peer stays stored but must not count as a linked source towards the auto-link threshold.
+#[tokio::test]
+async fn auto_link_tick_ignores_banned_peers_as_sources() {
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let observer = spawn_instance(dirs[0].path(), "observer").await;
+    let candidate = spawn_instance(dirs[1].path(), "candidate").await;
+    let linked_x = spawn_instance(dirs[2].path(), "linked-x").await;
+    let candidate_info = self_info_of(&candidate);
+
+    for reporter in ["linked-x", "banned-y"] {
+        observer.gossip.report(
+            &candidate_info.name,
+            &candidate_info.web_base_url,
+            &candidate_info.git_base_url,
+            Some(reporter),
+        );
+    }
+    let info = self_info_of(&linked_x);
+    link_peer(&observer, "linked-x", &info.web_base_url).await;
+    let banned = gitquarry_federation::entities::Peer {
+        name: "banned-y".to_string(),
+        web_base_url: "http://127.0.0.1:1".to_string(),
+        git_base_url: "http://127.0.0.1:1".to_string(),
+        banned: true,
+        ..Default::default()
+    };
+    access::put_peer(observer.backend.as_ref(), &observer.cipher, &banned, None)
+        .await
+        .unwrap();
+
+    tick(&observer, 2).await;
+    assert!(!is_linked(&observer, &candidate_info.name).await);
+}

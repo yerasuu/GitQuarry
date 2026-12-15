@@ -321,8 +321,14 @@ pub async fn run_auto_link_tick(
         ));
     }
     while set.join_next().await.is_some() {}
-    let linked: HashSet<String> = peers.into_iter().map(|p| p.name).collect();
+    // A banned peer is no longer asked for its list, so it must not vouch for a candidate either.
+    let banned: HashSet<String> = peers.iter().filter(|p| p.banned).map(|p| p.name.clone()).collect();
+    let linked: HashSet<String> = peers.into_iter().filter(|p| !p.banned).map(|p| p.name).collect();
     for candidate in gossip.auto_link_candidates(min_sources, min_age_secs, &linked) {
+        // Dropped from `linked` above, a banned peer would otherwise be offered again on every tick.
+        if banned.contains(&candidate.name) {
+            continue;
+        }
         match crate::domain::peer::add(
             backend,
             cipher,
