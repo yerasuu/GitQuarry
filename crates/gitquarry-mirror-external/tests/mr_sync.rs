@@ -20,6 +20,7 @@ use std::sync::{Arc, RwLock};
 
 const T0: &str = "2024-01-01T00:00:00Z";
 const T1: &str = "2024-01-01T00:00:01Z";
+const MERGE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
 #[derive(Clone)]
 struct FakeMr {
@@ -196,7 +197,7 @@ async fn handle(State(state): State<Shared>, req: Request) -> Response {
 
 fn merge(mr: &mut FakeMr) {
     mr.state = "merged";
-    mr.merge_commit_sha = Some("fakemergesha".to_string());
+    mr.merge_commit_sha = Some(MERGE_SHA.to_string());
     mr.merged_by = Some("faketester".to_string());
     mr.updated_at = T1.to_string();
 }
@@ -529,7 +530,24 @@ async fn merge_on_the_external_side_marks_the_local_mr_merged() {
 
     let local = merge_request::get(&w.ctx, &w.repo, mr).await.unwrap().unwrap();
     assert_eq!(local.status, MrStatus::Merged);
-    assert_eq!(local.merge_commit_sha.as_deref(), Some("fakemergesha"));
+    assert_eq!(local.merge_commit_sha.as_deref(), Some(MERGE_SHA));
+    // Never a bare login: a local user of that name didn't merge it.
+    assert_eq!(local.merged_by.as_deref(), Some("127.0.0.1/faketester"));
+}
+
+#[tokio::test]
+async fn a_merge_whose_sha_isnt_an_object_id_is_not_recorded() {
+    let mut remote = FakeMr::open(7, "feature", "t", "bob", T0);
+    merge(&mut remote);
+    remote.merge_commit_sha = Some("<img src=x>".to_string());
+    let w = world(SyncDirection::Bidirectional, with_mr(remote)).await;
+    let mr = w.local_mr("t", "bob").await;
+    w.link(mr, 7).await;
+    w.sweep().await;
+
+    let local = merge_request::get(&w.ctx, &w.repo, mr).await.unwrap().unwrap();
+    assert_eq!(local.status, MrStatus::Open);
+    assert_eq!(local.merge_commit_sha, None);
 }
 
 #[tokio::test]

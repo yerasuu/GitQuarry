@@ -390,8 +390,12 @@ async fn sync_one_linked_mr(
     let allows_pull = mirror.direction.allows_pull();
     if allows_pull && remote_mr.state == RemoteMrState::Merged && local_mr.status != MrStatus::Merged {
         if let Some(sha) = remote_mr.merge_commit_sha.as_deref() {
-            merge_request::mark_merged_externally(ctx, resolved, local_number, sha, remote_mr.merged_by.as_deref())
-                .await?;
+            gitquarry_core::validate::validate_sha(sha)?;
+            let merged_by = remote_mr
+                .merged_by
+                .as_deref()
+                .map(|login| imported_author(mirror, login));
+            merge_request::mark_merged_externally(ctx, resolved, local_number, sha, merged_by.as_deref()).await?;
         }
     } else if allows_push && local_mr.status == MrStatus::Merged && remote_mr.state != RemoteMrState::Merged {
         // Best-effort: the local merge already succeeded and is the source
