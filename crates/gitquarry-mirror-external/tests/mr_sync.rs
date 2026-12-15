@@ -380,6 +380,34 @@ async fn discovers_a_new_remote_mr_and_links_it() {
 }
 
 #[tokio::test]
+async fn a_host_taken_off_the_allowlist_gets_no_mr_sync_either() {
+    let w = world(
+        SyncDirection::Bidirectional,
+        with_mr(FakeMr::open(7, "feature", "external title", "alice", T0)),
+    )
+    .await;
+    w.local_mr("local title", "bob").await;
+    let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(w.ctx.backend().as_ref(), &w.ctx.cipher)
+        .await
+        .unwrap();
+    settings.mirror_extra_hosts.clear();
+    gitquarry_core::storage::settings::put_settings(
+        w.ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &w.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    w.sweep().await;
+
+    // Nothing imported, nothing exported: the forge was never asked.
+    assert_eq!(w.local_mrs().await.len(), 1);
+    assert_eq!(w.gitlab.read().unwrap().mrs.len(), 1);
+    assert!(w.links().await.is_empty());
+}
+
+#[tokio::test]
 async fn creates_a_linked_remote_mr_for_an_unlinked_local_one() {
     let w = world(SyncDirection::Bidirectional, FakeGitLab::default()).await;
     w.local_mr("local title", "bob").await;

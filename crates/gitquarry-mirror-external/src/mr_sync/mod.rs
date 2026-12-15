@@ -80,11 +80,20 @@ fn build_forge(mirror: &ExternalMirror) -> Result<Box<dyn ForgeApi>> {
 /// abort the rest — same log-and-continue discipline
 /// [`crate::engine::sync_repo_mirrors`] already applies one level up for
 /// mirrors themselves.
+///
+/// # Errors
+///
+/// Before any request, when the instance's host allowlist no longer allows
+/// the mirror's host: the sweep runs this even after the ref sync failed on
+/// that same check, and the token would otherwise keep going out to it.
 pub async fn sync_merge_requests_once(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     mirror: &ExternalMirror,
 ) -> Result<()> {
+    let (settings, _etag) =
+        gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+    crate::validate::check_host_allowed(&mirror.remote_url, &crate::validate::effective_allowed_hosts(&settings))?;
     let forge = build_forge(mirror)?;
     sync_merge_requests_once_with(ctx, resolved, mirror, forge.as_ref()).await
 }
