@@ -6,6 +6,7 @@
 //! also carrying ~150 lines of startup wiring.
 
 use crate::instance_lock::InstanceLock;
+use crate::local_dirs::require_writable;
 use crate::setup;
 use anyhow::{Context, Result, bail};
 use gitquarry_auth_crypto::oidc;
@@ -271,6 +272,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
             s3db::CacheBacking::Disk { dir } | s3db::CacheBacking::Redb { dir } => Some(InstanceLock::cache(dir)?),
         };
         let s3db::ResilientBackend { backend, spool } = storage::build_server_backend(&bucket_cfg)?;
+        // `local_dir/spool` is the root s3db's `build_resilient_backend` gives
+        // the spool. Checked before the cipher bootstrap, whose first write
+        // to a new bucket already goes through it.
+        if spool.is_some() {
+            require_writable(&bucket_cfg.resilience.local_dir.join("spool"), "spool")?;
+        }
         // Derives (or creates, if the bucket is new) this bucket's cipher.
         // Fails hard if the passphrase doesn't match: starting with the
         // wrong key would leave every operation failing to decrypt, better
@@ -444,9 +451,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         .canonicalize()
         .context("couldn't canonicalize the current binary's path")?;
 
-    tokio::fs::create_dir_all(&mirrors_root)
-        .await
-        .with_context(|| format!("creating mirrors dir {}", mirrors_root.display()))?;
+    require_writable(&mirrors_root, "mirrors")?;
     // Before anything else reads or writes under it; held until `run` returns.
     let _instance_lock = InstanceLock::mirrors(&mirrors_root)?;
     // Absolute so it can be compared against mirror path prefixes and so
