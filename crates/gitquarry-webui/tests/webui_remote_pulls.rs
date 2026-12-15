@@ -1,0 +1,131 @@
+//! `/_remote/{peer}/{repo}?view=merges`, the live PR tab: where it lets a
+//! peer's `web_base_url` send this server, against real sockets for the peer,
+//! the federation lookup and whatever the peer points at.
+
+use axum::http::StatusCode;
+use gitquarry_core::app::{AppContext, FederationLink};
+use gitquarry_core::peer_guard::PeerTransport;
+use gitquarry_core::storage::entities::{RepoConfig, Visibility};
+use gitquarry_test_support::{Session, Work, ctx};
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// A listener that only counts the TCP connections it receives: a count
+/// above zero means a client reached it, whatever it meant to say.
+async fn counting_listener() -> (String, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+            drop(socket);
+        }
+    });
+    (addr, hits)
+}
+
+async fn serve(app: axum::Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+            .await
+            .unwrap()
+    });
+    format!("http://{addr}")
+}
+
+/// Another instance serving a public `acme/demo` with one commit over git
+/// smart-HTTP, so the remote view gets as far as the PR tab.
+async fn git_peer(root: &Path) -> String {
+    let peer = Arc::new(ctx(root));
+    let resolved = peer.create_repo("acme/demo").await.unwrap().unwrap();
+    let config = RepoConfig {
+        uid: resolved.uid.clone(),
+        full_name: "acme/demo".to_string(),
+        visibility: Visibility::Public,
+        ..Default::default()
+    };
+    gitquarry_core::storage::settings::put_repo_config(
+        peer.backend().as_ref(),
+        resolved.uid.as_str(),
+        &config,
+        None,
+        &peer.cipher,
+    )
+    .await
+    .unwrap();
+    gitquarry_core::storage::settings::set_visible_index(peer.backend().as_ref(), &peer.cipher, &resolved.uid, true)
+        .await;
+    let work = Work::new().await;
+    work.commit(&[("README.md", "hello\n")], "init").await;
+    work.push(&resolved, "refs/heads/main").await;
+    serve(gitquarry_webui::webui::router(peer)).await
+}
+
+/// A federation process that knows one peer, `instance-b`, at these URLs.
+async fn federation_knowing(web_base_url: String, git_base_url: String) -> String {
+    let peer = serde_json::json!({
+        "web_base_url": web_base_url,
+        "git_base_url": git_base_url,
+        "banned": false,
+    });
+    serve(axum::Router::new().route(
+        "/_internal-out/peer/instance-b",
+        axum::routing::get(move || async move { axum::Json(peer) }),
+    ))
+    .await
+}
+
+fn instance(root: &Path, federation: String, peer_transport: PeerTransport) -> axum::Router {
+    let ctx = AppContext {
+        federation: Some(FederationLink {
+            base_url: federation,
+            internal_token: "unused".to_string(),
+            http: gitquarry_wire::ipc::loopback_client().unwrap(),
+            peer_transport,
+        }),
+        ..ctx(root)
+    };
+    gitquarry_webui::webui::router(Arc::new(ctx))
+}
+
+#[tokio::test]
+async fn a_peer_on_an_internal_address_is_never_contacted_by_default() {
+    let (addr, hits) = counting_listener().await;
+    let federation = federation_knowing(format!("https://{addr}"), format!("https://{addr}")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = instance(dir.path(), federation, PeerTransport::SecureOnly);
+
+    let page = Session::get_as(&app, "/_remote/instance-b/acme/demo?view=merges", None).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    assert!(page.body.contains("allow_insecure_peers"), "{}", page.body);
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "the internal peer was contacted");
+}
+
+/// The peer's PR API answers with a redirect to another internal address,
+/// over https so that a policy allowing https redirects would follow it.
+#[tokio::test]
+async fn the_pr_tab_does_not_follow_a_peer_redirect() {
+    let dir_b = tempfile::tempdir().unwrap();
+    let git_base_url = git_peer(dir_b.path()).await;
+    let (target, hits) = counting_listener().await;
+    let location = format!("https://{target}/_api/pulls?repo=acme%2Fdemo");
+    let web_base_url = serve(axum::Router::new().fallback(move || {
+        let location = location.clone();
+        async move { (StatusCode::FOUND, [(axum::http::header::LOCATION, location)]) }
+    }))
+    .await;
+    let federation = federation_knowing(web_base_url, git_base_url).await;
+    let dir_a = tempfile::tempdir().unwrap();
+    let app = instance(dir_a.path(), federation, PeerTransport::AllowInsecure);
+
+    let page = Session::get_as(&app, "/_remote/instance-b/acme/demo?view=merges", None).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    assert!(page.body.contains("302"), "{}", page.body);
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "the redirect was followed");
+}
