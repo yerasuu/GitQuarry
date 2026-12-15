@@ -67,7 +67,7 @@ gitquarry-auth-crypto = { workspace = true }
 # instead of decoding the tree from git twice.
 flate2 = "1.1.10"
 tar = { version = "0.4.46", default-features = false }
-zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 tracing = { workspace = true }
 
 [features]
