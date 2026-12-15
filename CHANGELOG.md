@@ -233,6 +233,11 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 
 ### Security
 
+- Core's git fetch from a federation peer and the remote pull-request tab
+  now refuse peers at internal addresses, follow no redirects and connect to
+  the checked addresses. A peer on a private network needs
+  `allow_insecure_peers = true` under `[federation]` in `gitquarry.toml`
+  (default false; a lab only).
 - Login is throttled per user even under parallel requests (about six
   attempts a minute, the rest refused without hashing), per client (30
   failures a minute) and with at most four password hashes at a time. Behind
