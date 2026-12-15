@@ -102,3 +102,12 @@ fn a_url_whose_path_cant_name_a_real_repo_is_refused() {
     assert!(GitHubForge::new("https://github.com/acme/../../other", "tok").is_err());
     assert!(GitHubForge::new("https://github.com/acme/demo", "tok").is_ok());
 }
+
+#[test]
+fn a_host_the_http_client_would_read_differently_is_refused() {
+    // reqwest ends the authority at `\\` and decodes `%`, so the request
+    // would go to 169.254.169.254 while the allowlist matched the rest.
+    assert!(GitHubForge::new("http://169.254.169.254\\.example.com/acme/demo", "tok").is_err());
+    assert!(GitHubForge::new("http://169.254.169.254%2f.example.com/acme/demo", "tok").is_err());
+    assert!(GitHubForge::new("https://ghe.example.com:8443/acme/demo", "tok").is_ok());
+}

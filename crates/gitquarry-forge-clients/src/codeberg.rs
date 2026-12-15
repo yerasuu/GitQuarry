@@ -35,6 +35,7 @@ impl CodebergForge {
     /// `remote_url` is `https://<host>/<owner>/<repo>[.git]` — already
     /// validated by `validate::validate_mirror_url` at save time.
     pub fn new(remote_url: &str, token: &str) -> Result<Self> {
+        super::check_authority(remote_url)?;
         let (api_base, owner, repo) = parse_api_base_and_repo(remote_url)?;
         super::check_path_segment("repository owner", &owner)?;
         super::check_path_segment("repository name", &repo)?;

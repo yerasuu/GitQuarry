@@ -25,6 +25,13 @@ pub fn validate_mirror_url(url: &str) -> Result<()> {
     if url.contains(|c: char| c.is_control() || c.is_whitespace()) {
         bail!("invalid mirror URL (control or whitespace characters)");
     }
+    // The forge clients' HTTP stack parses URLs per WHATWG, which reads `\`
+    // as `/` and so ends the authority there; git and the host check below
+    // don't. `http://169.254.169.254\.example.com/` would then pass a
+    // `*.example.com` allowlist entry and reach the metadata endpoint.
+    if url.contains('\\') {
+        bail!("invalid mirror URL (backslash)");
+    }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() {
         // `https:///path` — a URL with no host at all. Nothing can be
@@ -38,6 +45,9 @@ pub fn validate_mirror_url(url: &str) -> Result<()> {
     // credential travelling to a host of the stored value's choosing.
     if authority.contains('@') {
         bail!("invalid mirror URL (credentials in the URL are not accepted)");
+    }
+    if mirror_host(url).is_none() {
+        bail!("invalid mirror URL (the host must be a plain ASCII name or IP address): {url}");
     }
     if is_link_local(authority) {
         // Never a real forge, always the cloud instance-metadata endpoint.
@@ -148,7 +158,15 @@ pub fn effective_allowed_hosts(settings: &gitquarry_core::storage::entities::Ser
 
 /// Host part of an already-[`validate_mirror_url`]-checked URL, lowercased
 /// and without any port or userinfo — what [`check_host_allowed`] matches
-/// against. `None` when the string carries no `scheme://` at all.
+/// against. `None` when the string carries no `scheme://` at all, or when the
+/// host holds anything but ASCII letters, digits, `.`, `-` and `_` (or, in
+/// brackets, an IPv6 literal).
+///
+/// That alphabet is what keeps this textual split in agreement with the URL
+/// parsers that actually connect (git's curl, and the WHATWG parser behind
+/// the forge clients): a `\`, a percent-escape or a non-ASCII character is
+/// where they disagree on what the host is, and where an allowlist match on
+/// one reading would send the request to another.
 ///
 /// The userinfo is dropped even though a stored URL never has one: the host
 /// check runs on unvalidated input too, and its refusal quotes the host, so
@@ -157,12 +175,25 @@ pub fn mirror_host(url: &str) -> Option<String> {
     let rest = url.split_once("://").map(|(_, rest)| rest)?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-    let host = match authority.strip_prefix('[') {
+    let (host, plain) = match authority.strip_prefix('[') {
         // `[v6]:port` — the brackets belong to the authority, not the host.
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => authority.rsplit_once(':').map_or(authority, |(h, _)| h),
+        Some(v6) => {
+            let host = v6.split(']').next().unwrap_or("");
+            (
+                host,
+                host.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.')),
+            )
+        }
+        None => {
+            let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
+            (
+                host,
+                host.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')),
+            )
+        }
     };
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    (!host.is_empty() && plain).then(|| host.to_ascii_lowercase())
 }
 
 /// `true` when a credential stored for `old` would reach a different endpoint

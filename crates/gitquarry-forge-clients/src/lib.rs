@@ -61,6 +61,25 @@ pub(crate) fn check_path_segment(kind: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a `remote_url` whose authority (what sits between `://` and the
+/// first `/`) holds anything but a plain host, optional port and IPv6
+/// brackets. Every adapter splits the authority off by hand and hands it to
+/// reqwest, whose WHATWG parser ends it early at a `\`, `?` or `#` and
+/// decodes percent-escapes: the request would then go to a host other than
+/// the one the instance's allowlist matched. Userinfo is refused with the
+/// rest, since the token travels in a header and nowhere else.
+pub(crate) fn check_authority(remote_url: &str) -> Result<()> {
+    let rest = remote_url.split_once("://").map_or(remote_url, |(_, rest)| rest);
+    let authority = rest.split('/').next().unwrap_or("");
+    let plain = authority
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'));
+    if authority.is_empty() || !plain {
+        bail!("invalid host in mirror url: {authority:?}");
+    }
+    Ok(())
+}
+
 /// A pull/merge request as the external side represents it — deliberately
 /// flatter than `MergeRequestMeta` (no local `source_repo` uid, no
 /// `description` markdown-vs-plain distinction): this is only ever compared

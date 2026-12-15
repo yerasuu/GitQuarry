@@ -37,6 +37,7 @@ impl GitLabForge {
     /// `remote_url` is `https://<host>/<namespace...>/<project>[.git]` —
     /// already validated by `validate::validate_mirror_url` at save time.
     pub fn new(remote_url: &str, token: &str) -> Result<Self> {
+        super::check_authority(remote_url)?;
         let (api_base, project_path) = parse_api_base_and_project(remote_url)?;
         // Same guard `github.rs`/`codeberg.rs` apply to their own
         // owner/repo: the encoder below only escapes `%`, so a `?` or `#`

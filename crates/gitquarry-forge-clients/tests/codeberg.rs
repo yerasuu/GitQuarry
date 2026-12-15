@@ -24,6 +24,13 @@ fn rejects_a_url_missing_the_repo_segment() {
 }
 
 #[test]
+fn a_host_the_http_client_would_read_differently_is_refused() {
+    assert!(CodebergForge::new("http://169.254.169.254\\.example.com/a/b", "tok").is_err());
+    assert!(CodebergForge::new("http://169.254.169.254%2f.example.com/a/b", "tok").is_err());
+    assert!(CodebergForge::new("https://codeberg.org/a/b", "tok").is_ok());
+}
+
+#[test]
 fn maps_merged_flag_over_open_closed_state() {
     let merged = GtPullRequest {
         number: 1,

@@ -67,6 +67,26 @@ fn validate_mirror_url_still_allows_internal_forges() {
 }
 
 #[test]
+fn a_host_the_url_parsers_disagree_on_is_refused() {
+    // WHATWG (the forge clients) ends the authority at `\\` and connects to
+    // 169.254.169.254; a textual split took the whole thing for a host under
+    // `*.example.com`.
+    // The sync-time check covers a URL stored before the save edge refused it.
+    let zone = ["*.example.com".to_string()];
+    for bad in [
+        "http://169.254.169.254\\.example.com/a/b",
+        "http://169.254.169.254%2f.example.com/a/b",
+        "https://g\u{ed}t.example.com/a/b",
+    ] {
+        assert!(validate_mirror_url(bad).is_err(), "{bad:?} accepted");
+        assert!(check_host_allowed(bad, &zone).is_err(), "{bad:?} allowed");
+    }
+    assert!(validate_mirror_url("http://git.example.com/a\\b").is_err());
+    assert!(validate_mirror_url("https://git_lab.example.com:8443/a/b").is_ok());
+    assert!(validate_mirror_url("http://[::1]:3000/o/r.git").is_ok());
+}
+
+#[test]
 fn a_url_with_no_host_is_refused() {
     // Would otherwise slip past the host allowlist by having no host to
     // match against.
