@@ -425,6 +425,34 @@ async fn too_many_wrong_passwords_slow_a_username_down_without_locking_its_owner
     assert!(started.elapsed() >= Duration::from_secs(1));
 }
 
+/// Regression for #384: the guesses of one burst used to all read the same
+/// failure count and all reach Argon2, so the penalty capped nothing.
+#[tokio::test]
+async fn a_burst_of_simultaneous_guesses_is_queued_and_its_overflow_refused_unchecked() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    gitquarry_test_support::user(&ctx, "alice", false).await;
+    create_repo(&ctx, "alice/proj", Visibility::Private).await;
+    let base = serve(Arc::clone(&ctx)).await;
+    let client = reqwest::Client::new();
+
+    let burst = (0..LOGIN_MAX_ATTEMPTS + 6).map(|_| {
+        upload_pack_refs(&client, &base, "alice/proj")
+            .basic_auth("alice", Some("wrong-password"))
+            .send()
+    });
+    let statuses: Vec<_> = futures::future::join_all(burst)
+        .await
+        .into_iter()
+        .map(|response| response.unwrap().status())
+        .collect();
+    let checked = statuses.iter().filter(|s| **s == StatusCode::UNAUTHORIZED).count();
+    let refused = statuses.iter().filter(|s| **s == StatusCode::TOO_MANY_REQUESTS).count();
+    // Five free, then the ones whose queued start still falls within the
+    // ten-second ceiling (1s, 3s, 7s); the rest never reach Argon2.
+    assert_eq!((checked, refused), (LOGIN_MAX_ATTEMPTS + 3, 3), "{statuses:?}");
+}
+
 #[tokio::test]
 async fn a_correct_password_clears_the_failure_counter() {
     let dir = tempfile::tempdir().unwrap();

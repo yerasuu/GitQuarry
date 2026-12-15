@@ -151,6 +151,9 @@ pub(super) fn denial_response(reason: super::http::Denial) -> Response {
             resp
         }
         super::http::Denial::Forbidden => error_response(StatusCode::FORBIDDEN, "no permission"),
+        super::http::Denial::TooManyAttempts => {
+            error_response(StatusCode::TOO_MANY_REQUESTS, "too many failed attempts, slow down")
+        }
     }
 }
 

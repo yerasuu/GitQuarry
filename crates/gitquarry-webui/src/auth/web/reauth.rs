@@ -6,7 +6,8 @@
 //! is stricter on one page than another is only as strong as its weakest
 //! copy.
 
-use gitquarry_auth_crypto::{password, totp};
+use gitquarry_auth_crypto::totp;
+use gitquarry_core::app::Attempt;
 use gitquarry_core::auth::entities::User;
 
 /// Shared re-auth gate for `disable_totp`/`regenerate_recovery_codes`:
@@ -14,12 +15,11 @@ use gitquarry_core::auth::entities::User;
 /// handy — checked here, not inside `domain::user`, so a stolen session
 /// cookie alone can't turn 2FA off or invalidate someone's unused recovery
 /// codes (the whole point of having either).
-pub(super) fn require_reauth(me: &User, attempt: &str, locale: gitquarry_i18n::Locale) -> Result<(), String> {
-    let password_ok = !attempt.is_empty()
-        && me
-            .password_hash
-            .as_deref()
-            .is_some_and(|h| password::verify_password(attempt, h));
+async fn require_reauth(me: &User, attempt: &str, locale: gitquarry_i18n::Locale) -> Result<(), String> {
+    let password_ok = match me.password_hash.as_deref() {
+        Some(hash) if !attempt.is_empty() => gitquarry_core::auth::password::verify_password(attempt, hash).await,
+        _ => false,
+    };
     let code_ok = me.totp_secret.as_deref().is_some_and(|s| totp::verify_code(s, attempt));
     if !password_ok && !code_ok {
         return Err(gitquarry_i18n::shared::auth::wrong_password_or_code(locale));
@@ -40,23 +40,15 @@ pub(super) async fn require_reauth_throttled(
     attempt: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<(), String> {
-    // Delay rather than refuse — same reasoning as `LoginAttempts::penalty`,
-    // and here the caller is already an authenticated session, so a lockout
-    // would only ever hurt the person who owns the account.
-    let penalty = ctx.login_attempts.penalty(&me.username);
-    if !penalty.is_zero() {
-        tokio::time::sleep(penalty).await;
+    // No per-client limit: the caller is already an authenticated session,
+    // so the account's own bucket is the one that matters.
+    match ctx.login_attempts.begin(None, &me.username) {
+        Attempt::After(wait) => tokio::time::sleep(wait).await,
+        Attempt::Refused => return Err(gitquarry_i18n::shared::auth::too_many_failed_attempts(locale)),
     }
-    match require_reauth(me, attempt, locale) {
-        Ok(()) => {
-            ctx.login_attempts.clear(&me.username);
-            Ok(())
-        }
-        Err(e) => {
-            ctx.login_attempts.record_failure(&me.username);
-            Err(e)
-        }
-    }
+    require_reauth(me, attempt, locale).await?;
+    ctx.login_attempts.succeeded(None, &me.username);
+    Ok(())
 }
 
 /// Same gate as [`require_reauth_throttled`], in front of the two actions that

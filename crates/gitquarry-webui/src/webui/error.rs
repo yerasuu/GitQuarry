@@ -65,6 +65,14 @@ impl AppError {
         }
     }
 
+    pub(crate) fn too_many_requests(error: anyhow::Error) -> Self {
+        AppError {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            error,
+            redirect: None,
+        }
+    }
+
     pub(crate) fn forbidden(error: anyhow::Error) -> Self {
         AppError {
             status: StatusCode::FORBIDDEN,

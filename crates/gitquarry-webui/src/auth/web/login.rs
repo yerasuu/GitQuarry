@@ -28,12 +28,11 @@ use crate::webui::{
 };
 use anyhow::{Context, Result};
 use axum::extract::{Form, Query, State};
-use axum::http::HeaderMap;
+use axum::http::{Extensions, HeaderMap};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use gitquarry_auth_crypto::password;
-use gitquarry_core::app::AppContext;
+use gitquarry_core::app::{AppContext, Attempt};
 use gitquarry_core::auth::entities::User;
 use maud::html;
 use openidconnect::core::CoreAuthenticationFlow;
@@ -57,11 +56,6 @@ const LOGIN_CSRF_TTL_SECS: i64 = 600;
 /// Shorter than [`FLOW_TTL_SECS`]: this step is one code entry, not an IdP
 /// round trip.
 const PENDING_TOTP_TTL_SECS: i64 = 300;
-
-/// Re-exported so this module's own call sites keep naming it locally — the
-/// value itself is shared with git-smart-HTTP's Basic auth, see
-/// [`password::DUMMY_HASH`].
-use gitquarry_auth_crypto::password::DUMMY_HASH;
 
 /// What survives the redirect to the IdP and back: the CSRF/nonce/PKCE
 /// values `openidconnect` generated for this attempt, plus where to send
@@ -370,16 +364,17 @@ pub(crate) struct LocalLoginForm {
     csrf: String,
 }
 
-/// `POST /_login`: the password form submit. Always runs
-/// [`password::verify_password`] even when the username doesn't match
-/// any user, against a fixed dummy hash — so a wrong username doesn't return
-/// faster than a wrong password would and give a guesser a signal either way.
-/// Rate-limited per submitted username (see [`gitquarry_core::app::LoginAttempts`]):
-/// checked before Argon2 even runs, so a locked-out username costs nothing
+/// `POST /_login`: the password form submit. Always runs an Argon2
+/// verification even when the username doesn't match any user, against a
+/// fixed dummy hash — so a wrong username doesn't return faster than a wrong
+/// password would and give a guesser a signal either way. Rate-limited per
+/// submitted username and per client (see [`gitquarry_core::app::LoginAttempts`]):
+/// decided before Argon2 even runs, so a refused attempt costs nothing
 /// extra per request either.
 pub(crate) async fn handler_login_local(
     State(ctx): State_,
     headers: HeaderMap,
+    extensions: Extensions,
     Form(form): Form<LocalLoginForm>,
 ) -> Result<Response, AppError> {
     let locale = effective_locale(&ctx, &headers).await;
@@ -394,35 +389,43 @@ pub(crate) async fn handler_login_local(
     let csrf = get_cookie(&headers, LOGIN_CSRF_COOKIE)
         .map(|value| crate::webui::csrf_token(&value))
         .unwrap_or_default();
-    // Piled-up failures slow this username's attempts down rather than
-    // locking it: a lockout keyed on a name anyone can type is a denial of
-    // service against that name's real owner. See `LoginAttempts::penalty`.
-    let penalty = ctx.login_attempts.penalty(&form.username);
-    if !penalty.is_zero() {
-        tokio::time::sleep(penalty).await;
-    }
+    let client = gitquarry_core::api::limits::client(&ctx, &headers, &extensions);
+    let refused = match ctx.login_attempts.begin(Some(&client), &form.username) {
+        Attempt::After(wait) => {
+            tokio::time::sleep(wait).await;
+            false
+        }
+        Attempt::Refused => true,
+    };
 
-    let user = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, &form.username)
-        .await?
-        .0;
-    let password_ok = password::verify_password(
-        &form.password,
-        user.as_ref()
-            .and_then(|u| u.password_hash.as_deref())
-            .unwrap_or(DUMMY_HASH.as_str()),
-    );
-    let Some(user) = user.filter(|u| u.password_hash.is_some() && password_ok) else {
-        ctx.login_attempts.record_failure(&form.username);
-        let body = login_form(
-            locale,
-            &form.return_to,
-            &form.username,
-            Some(&gitquarry_i18n::shared::auth::wrong_username_or_password(locale)),
-            &csrf,
+    let user = if refused {
+        None
+    } else {
+        gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, &form.username)
+            .await?
+            .0
+    };
+    let password_ok = !refused
+        && gitquarry_core::auth::password::verify_or_dummy(
+            &form.password,
+            user.as_ref().and_then(|u| u.password_hash.as_deref()),
         )
-        .into_string();
+        .await;
+    let Some(user) = user.filter(|_| password_ok) else {
+        let (status, message) = if refused {
+            (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                gitquarry_i18n::shared::auth::too_many_failed_attempts(locale),
+            )
+        } else {
+            (
+                axum::http::StatusCode::BAD_REQUEST,
+                gitquarry_i18n::shared::auth::wrong_username_or_password(locale),
+            )
+        };
+        let body = login_form(locale, &form.return_to, &form.username, Some(&message), &csrf).into_string();
         return Ok((
-            axum::http::StatusCode::BAD_REQUEST,
+            status,
             Html(layout(
                 "login",
                 "",
@@ -435,7 +438,7 @@ pub(crate) async fn handler_login_local(
         )
             .into_response());
     };
-    ctx.login_attempts.clear(&user.username);
+    ctx.login_attempts.succeeded(Some(&client), &form.username);
 
     let return_to = safe_return_to(&form.return_to).to_string();
 
@@ -571,6 +574,7 @@ pub(super) fn open_pending_totp(
 pub(crate) async fn handler_login_totp_post(
     State(ctx): State_,
     headers: HeaderMap,
+    extensions: Extensions,
     Form(form): Form<TotpLoginForm>,
 ) -> Result<Response, AppError> {
     let locale = effective_locale(&ctx, &headers).await;
@@ -580,9 +584,15 @@ pub(crate) async fn handler_login_totp_post(
     crate::webui::require_csrf_for(&headers, PENDING_TOTP_COOKIE, &form.csrf)?;
     let pending = open_pending_totp(&ctx, &headers, locale)?;
 
-    let penalty = ctx.login_attempts.penalty(&pending.username);
-    if !penalty.is_zero() {
-        tokio::time::sleep(penalty).await;
+    let client = gitquarry_core::api::limits::client(&ctx, &headers, &extensions);
+    match ctx.login_attempts.begin(Some(&client), &pending.username) {
+        Attempt::After(wait) => tokio::time::sleep(wait).await,
+        Attempt::Refused => {
+            return Err(AppError::too_many_requests(anyhow::anyhow!(
+                "{}",
+                gitquarry_i18n::shared::auth::too_many_failed_attempts(locale)
+            )));
+        }
     }
 
     let user = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, &pending.username)
@@ -611,13 +621,12 @@ pub(crate) async fn handler_login_totp_post(
     let recovery_ok = !code_ok
         && gitquarry_core::auth::domain::user::consume_recovery_code(&ctx, &pending.username, form.code.trim()).await?;
     let Some(user) = user.filter(|_| code_ok || recovery_ok) else {
-        ctx.login_attempts.record_failure(&pending.username);
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::auth::incorrect_code(locale)
         )));
     };
-    ctx.login_attempts.clear(&user.username);
+    ctx.login_attempts.succeeded(Some(&client), &pending.username);
 
     issue_session(
         &headers,

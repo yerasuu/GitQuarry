@@ -18,7 +18,7 @@
 //! literal suffix" as a router pattern; the suffix is stripped procedurally
 //! in [`classify`] instead.
 
-use crate::app::{AppContext, Mirror};
+use crate::app::{AppContext, Attempt, Mirror};
 use crate::auth::access;
 use crate::auth::entities::{Permission, User};
 use crate::mirror;
@@ -33,7 +33,6 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures::StreamExt;
-use gitquarry_auth_crypto::password;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout};
@@ -288,7 +287,17 @@ async fn handle(
             } else {
                 Permission::Reporter
             };
-            let actor = match authorize(ctx, req.headers(), name, &resolved.uid, config.visibility, required).await? {
+            let actor = match authorize(
+                ctx,
+                req.headers(),
+                &client_key,
+                name,
+                &resolved.uid,
+                config.visibility,
+                required,
+            )
+            .await?
+            {
                 Authz::Allowed(actor) => actor,
                 Authz::Denied(reason) => return Ok(reason.into_git_response()),
             };
@@ -397,7 +406,17 @@ async fn handle(
             let headers = req.headers().clone();
             let body = read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS batch body").await?;
             let required = crate::git::lfs::required_permission(&crate::git::lfs::peek_operation(&body));
-            let actor = match authorize(ctx, &headers, name, &resolved.uid, config.visibility, required).await? {
+            let actor = match authorize(
+                ctx,
+                &headers,
+                &client_key,
+                name,
+                &resolved.uid,
+                config.visibility,
+                required,
+            )
+            .await?
+            {
                 Authz::Allowed(actor) => actor,
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
             };
@@ -413,7 +432,17 @@ async fn handle(
             } else {
                 Permission::Reporter
             };
-            let actor = match authorize(ctx, req.headers(), name, &resolved.uid, config.visibility, required).await? {
+            let actor = match authorize(
+                ctx,
+                req.headers(),
+                &client_key,
+                name,
+                &resolved.uid,
+                config.visibility,
+                required,
+            )
+            .await?
+            {
                 Authz::Allowed(actor) => actor,
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
             };
@@ -463,7 +492,17 @@ async fn handle(
                 Permission::Reporter
             };
             let headers = req.headers().clone();
-            let actor = match authorize(ctx, &headers, name, &resolved.uid, config.visibility, required).await? {
+            let actor = match authorize(
+                ctx,
+                &headers,
+                &client_key,
+                name,
+                &resolved.uid,
+                config.visibility,
+                required,
+            )
+            .await?
+            {
                 Authz::Allowed(actor) => actor,
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
             };
@@ -487,6 +526,7 @@ async fn handle(
             let actor = match authorize(
                 ctx,
                 req.headers(),
+                &client_key,
                 name,
                 &resolved.uid,
                 config.visibility,
@@ -505,6 +545,7 @@ async fn handle(
             let actor = match authorize(
                 ctx,
                 req.headers(),
+                &client_key,
                 name,
                 &resolved.uid,
                 config.visibility,
@@ -532,7 +573,7 @@ enum Authz {
     Denied(Denial),
 }
 
-/// Which of the two ways `authorize()` can refuse a request — carried as a
+/// Why `authorize()` refused a request — carried as a
 /// plain reason, not a pre-built [`Response`], so each caller can render it
 /// in whatever shape its own protocol expects: plain-text + a bare status
 /// for git-smart-HTTP (git doesn't parse the body), a
@@ -544,6 +585,9 @@ enum Authz {
 pub(super) enum Denial {
     Unauthorized,
     Forbidden,
+    /// [`crate::app::LoginAttempts::begin`] refused the password attempt
+    /// before checking it.
+    TooManyAttempts,
 }
 
 impl Denial {
@@ -554,6 +598,7 @@ impl Denial {
         match self {
             Denial::Unauthorized => unauthorized(),
             Denial::Forbidden => forbidden(),
+            Denial::TooManyAttempts => too_many_requests(),
         }
     }
 }
@@ -576,6 +621,7 @@ impl Denial {
 async fn authorize(
     ctx: &AppContext,
     headers: &HeaderMap,
+    client: &str,
     name: &str,
     repo_uid: &crate::storage::uid::Uid,
     visibility: Visibility,
@@ -584,8 +630,9 @@ async fn authorize(
     if required == Permission::Reporter && visibility.is_readable_by_link() {
         return Ok(Authz::Allowed(None));
     }
-    let Some(credential) = authenticate(ctx, headers, repo_uid).await? else {
-        return Ok(Authz::Denied(Denial::Unauthorized));
+    let credential = match authenticate(ctx, headers, client, repo_uid).await? {
+        Ok(credential) => credential,
+        Err(denial) => return Ok(Authz::Denied(denial)),
     };
     let (username, perm) = match credential {
         Credential::Password(user) => {
@@ -656,59 +703,48 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
 /// via `POST /_internal-out/tokens/resolve` on `ctx.federation` if
 /// configured; falling through to the plain username/password path covers
 /// every existing local-password client unchanged. That fallback is
-/// rate-limited per submitted username via [`gitquarry_core::app::LoginAttempts`]
-/// — same gate `auth::web::login::handler_login_local` already applies to
-/// the web login form, just unapplied here until now: this endpoint let a
-/// `git clone`/`push` guess a password with no throttling at all. Checked
-/// before Argon2 even runs, same "a lockout costs nothing extra" reasoning.
+/// rate-limited per submitted username and per `client` via
+/// [`crate::app::LoginAttempts`], the same gate the web login form applies,
+/// decided before Argon2 even runs so a refused attempt costs nothing.
 /// Neither token path touches `login_attempts`: a wrong/expired/out-of-scope
 /// token is never a guessed password, so there's nothing to throttle.
 async fn authenticate(
     ctx: &AppContext,
     headers: &HeaderMap,
+    client: &str,
     repo_uid: &crate::storage::uid::Uid,
-) -> Result<Option<Credential>> {
+) -> Result<Result<Credential, Denial>> {
     let Some((username, password)) = basic_credentials(headers) else {
-        return Ok(None);
+        return Ok(Err(Denial::Unauthorized));
     };
     if let Some(cred) = resolve_local_pat(ctx, &username, repo_uid).await? {
-        return Ok(Some(cred));
+        return Ok(Ok(cred));
     }
     if let Some(federation) = &ctx.federation {
         let outcome = crate::auth::federation_token::resolve_token(federation, &username, repo_uid).await;
         if outcome.ok
             && let Some(resolved_username) = outcome.username
         {
-            return Ok(Some(Credential::Token {
+            return Ok(Ok(Credential::Token {
                 username: resolved_username,
                 write: outcome.write.unwrap_or(false),
             }));
         }
     }
-    // Repeated failures slow this name down instead of locking it — see
-    // `LoginAttempts::penalty`.
-    let penalty = ctx.login_attempts.penalty(&username);
-    if !penalty.is_zero() {
-        tokio::time::sleep(penalty).await;
+    match ctx.login_attempts.begin(Some(client), &username) {
+        Attempt::After(wait) => tokio::time::sleep(wait).await,
+        Attempt::Refused => return Ok(Err(Denial::TooManyAttempts)),
     }
     let user = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &username)
         .await?
         .0;
-    // Verified against a real-but-unmatchable hash when the username is
-    // unknown, so "no such user" and "wrong password" cost the same Argon2
-    // work — the same equalisation `auth::web::login` does on its own form.
-    let matched = password::verify_password(
-        &password,
-        user.as_ref()
-            .and_then(|u| u.password_hash.as_deref())
-            .unwrap_or(password::DUMMY_HASH.as_str()),
-    );
-    if let Some(user) = user.filter(|u| u.password_hash.is_some() && matched) {
-        ctx.login_attempts.clear(&username);
-        return Ok(Some(Credential::Password(Box::new(user))));
+    let hash = user.as_ref().and_then(|u| u.password_hash.as_deref());
+    if !crate::auth::password::verify_or_dummy(&password, hash).await {
+        return Ok(Err(Denial::Unauthorized));
     }
-    ctx.login_attempts.record_failure(&username);
-    Ok(None)
+    let user = user.context("a password matched for a user that wasn't loaded")?;
+    ctx.login_attempts.succeeded(Some(client), &username);
+    Ok(Ok(Credential::Password(Box::new(user))))
 }
 
 /// Tries the Basic-Auth username as a local personal access token secret —

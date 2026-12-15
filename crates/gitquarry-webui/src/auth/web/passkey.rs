@@ -23,7 +23,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use gitquarry_auth_crypto::webauthn::{self, RelyingParty};
-use gitquarry_core::app::AppContext;
+use gitquarry_core::app::{AppContext, Attempt};
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::auth::{access, domain};
 use gitquarry_core::storage;
@@ -749,15 +749,19 @@ async fn second_factor_finish(ctx: &AppContext, headers: &HeaderMap, body: &[u8]
     let challenge = take_challenge(ctx, headers, Purpose::SecondFactor, Some(&pending.username), locale)?;
     let assertion = form.assertion(locale)?;
 
-    let penalty = ctx.login_attempts.penalty(&pending.username);
-    if !penalty.is_zero() {
-        tokio::time::sleep(penalty).await;
+    match ctx.login_attempts.begin(None, &pending.username) {
+        Attempt::After(wait) => tokio::time::sleep(wait).await,
+        Attempt::Refused => {
+            return Err(AppError::too_many_requests(anyhow::anyhow!(
+                "{}",
+                gitquarry_i18n::shared::auth::too_many_failed_attempts(locale)
+            )));
+        }
     }
     let Some(expected) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &pending.username)
         .await?
         .0
     else {
-        ctx.login_attempts.record_failure(&pending.username);
         return Err(did_not_work(locale));
     };
     let (user, passkey) = match domain::passkey::verify(ctx, &rp, &challenge, &assertion, Some(&expected.uid), false)
@@ -765,12 +769,11 @@ async fn second_factor_finish(ctx: &AppContext, headers: &HeaderMap, body: &[u8]
     {
         Ok(verified) => verified,
         Err(refusal) => {
-            ctx.login_attempts.record_failure(&pending.username);
             warn!(target: "webui::passkey", user = %pending.username, credential = %assertion.credential_id, refusal = %refusal, "passkey second factor refused");
             return Err(did_not_work(locale));
         }
     };
-    ctx.login_attempts.clear(&user.username);
+    ctx.login_attempts.succeeded(None, &pending.username);
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
         &ctx.cipher,

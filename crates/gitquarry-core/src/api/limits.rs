@@ -98,7 +98,7 @@ struct Table {
 }
 
 #[derive(Debug, Default)]
-struct Windows {
+pub(crate) struct Windows {
     inner: Mutex<Table>,
 }
 
@@ -129,7 +129,7 @@ impl Windows {
     /// Counts one request against `key` if it is under `max`; a refused
     /// request is not counted, so a client at its limit gets its full
     /// quota back when the window ends.
-    fn hit(&self, key: &str, max: u32) -> Quota {
+    pub(crate) fn hit(&self, key: &str, max: u32) -> Quota {
         let mut table = self.lock();
         let now = Instant::now();
         if !table.by_key.contains_key(key) && table.by_key.len() >= MAX_KEYS {
@@ -156,7 +156,7 @@ impl Windows {
 
     /// Where `key` stands, counting nothing. `exceeded` means a [`Self::hit`]
     /// now would be refused.
-    fn peek(&self, key: &str, max: u32) -> Quota {
+    pub(crate) fn peek(&self, key: &str, max: u32) -> Quota {
         let table = self.lock();
         let now = Instant::now();
         match table.by_key.get(key) {
@@ -169,6 +169,19 @@ impl Windows {
             Some(_) => fresh(max),
             None if table.by_key.len() >= MAX_KEYS => full_table(max),
             None => fresh(max),
+        }
+    }
+
+    /// Takes back one [`Self::hit`] on `key` in its current window, for a
+    /// request counted before its outcome was known that turned out not to
+    /// be one this table limits.
+    pub(crate) fn refund(&self, key: &str) {
+        let mut table = self.lock();
+        let now = Instant::now();
+        if let Some(window) = table.by_key.get_mut(key)
+            && now.duration_since(window.started) < WINDOW
+        {
+            window.count = window.count.saturating_sub(1);
         }
     }
 }
@@ -256,7 +269,7 @@ impl Default for ApiLimits {
 /// git-smart-HTTP resolves it for its anonymous limit (`trust_forwarded_for`,
 /// see #20). Served without `ConnectInfo`, every client falls into one
 /// shared bucket: the limit then gets stricter, never absent.
-pub(crate) fn client(ctx: &AppContext, headers: &HeaderMap, extensions: &Extensions) -> String {
+pub fn client(ctx: &AppContext, headers: &HeaderMap, extensions: &Extensions) -> String {
     let socket = extensions
         .get::<ConnectInfo<SocketAddr>>()
         .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |info| info.0.ip());

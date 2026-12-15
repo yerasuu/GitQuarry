@@ -31,7 +31,7 @@ async fn metrics_includes_every_gauge_with_its_value() {
     // so the gauges read exactly the number of keys pushed past them.
     for username in ["alice", "bob", "carol"] {
         while ctx.login_attempts.penalty(username).is_zero() {
-            ctx.login_attempts.record_failure(username);
+            let _ = ctx.login_attempts.begin(None, username);
         }
     }
     for ip in ["192.0.2.1", "192.0.2.2"] {

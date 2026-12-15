@@ -609,11 +609,14 @@ pub async fn consume_recovery_code(ctx: &AppContext, username: &str, code: &str)
     if !user.totp_enabled {
         return Ok(false);
     }
-    let Some(matched_at) = user
-        .totp_recovery_codes
-        .iter()
-        .position(|hash| password::verify_password(code, hash))
-    else {
+    let mut matched = None;
+    for (at, hash) in user.totp_recovery_codes.iter().enumerate() {
+        if crate::auth::password::verify_password(code, hash).await {
+            matched = Some(at);
+            break;
+        }
+    }
+    let Some(matched_at) = matched else {
         return Ok(false);
     };
     user.totp_recovery_codes.remove(matched_at);
