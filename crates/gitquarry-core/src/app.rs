@@ -149,6 +149,10 @@ pub struct FederationLink {
     /// must equal federation's own `internal_token`.
     pub internal_token: String,
     pub http: reqwest::Client,
+    /// `config::FederationSection::allow_insecure_peers` — what
+    /// [`crate::peer_guard::check`] lets through when core dials a peer
+    /// itself (the layer-2 fetch, the PR tab).
+    pub peer_transport: crate::peer_guard::PeerTransport,
 }
 
 /// What core needs to reach `gitquarry-tracker`'s own loopback API — the
@@ -832,9 +836,18 @@ impl AppContext {
     ) -> Result<PeerMirror> {
         let rel = format!("_remote/{peer_label}/{repo_name}");
         let url = format!("{}/{repo_name}", git_base_url.trim_end_matches('/'));
-        let sync = crate::mirror::FromRemoteUrl { url: &url };
+        let peer = crate::peer_guard::check(&url, self.peer_transport()).await?;
+        let sync = crate::mirror::FromRemoteUrl { peer: &peer };
         let (path, guard) = self.open_mirror_common(&rel, sync, Access::Query).await?;
         Ok(PeerMirror { path, _guard: guard })
+    }
+
+    /// How core may reach a peer: [`FederationLink::peer_transport`], and
+    /// [`crate::peer_guard::PeerTransport::SecureOnly`] without `[federation]`.
+    pub fn peer_transport(&self) -> crate::peer_guard::PeerTransport {
+        self.federation
+            .as_ref()
+            .map_or(crate::peer_guard::PeerTransport::SecureOnly, |link| link.peer_transport)
     }
 
     /// [`Self::open_mirror`] for a request that only reads the mirror — a

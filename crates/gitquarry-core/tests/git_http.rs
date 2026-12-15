@@ -318,6 +318,7 @@ async fn serve_with_federation_token(dir: &std::path::Path, secret: &'static str
         base_url: spawn_fake_token_resolver(secret, write, repo_uid).await,
         internal_token: "unused".to_string(),
         http: gitquarry_wire::ipc::loopback_client().unwrap(),
+        peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
     });
     serve(Arc::new(ctx)).await
 }

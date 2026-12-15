@@ -19,6 +19,7 @@ pub mod git;
 pub mod internal_api;
 pub mod migrations;
 pub mod mirror;
+pub mod peer_guard;
 pub mod readiness;
 pub mod shutdown;
 pub mod storage;

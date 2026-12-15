@@ -376,8 +376,8 @@ async fn apply_pushed_head(bare_repo: &Path) -> Result<()> {
 /// [`crate::app::AppContext::open_remote_mirror`]. Thin wrapper: all the
 /// actual git plumbing (`--prune`, HEAD-symref discovery) lives in
 /// [`git::fetch_remote_url`].
-pub async fn sync_bare_repo_from_remote_url(bare_repo: &Path, url: &str) -> Result<()> {
-    git::fetch_remote_url(bare_repo, url).await
+pub async fn sync_bare_repo_from_remote_url(bare_repo: &Path, peer: &crate::peer_guard::CheckedPeerUrl) -> Result<()> {
+    git::fetch_remote_url(bare_repo, peer).await
 }
 
 /// How a local bare mirror gets its refs/packs made current — the one seam
@@ -415,16 +415,16 @@ impl SyncStrategy for FromBucket<'_> {
 /// [`AppContext::open_remote_mirror_at`]'s strategy: a real `git fetch`
 /// against a linked peer's own URL.
 pub(crate) struct FromRemoteUrl<'a> {
-    pub url: &'a str,
+    pub peer: &'a crate::peer_guard::CheckedPeerUrl,
 }
 
 impl SyncStrategy for FromRemoteUrl<'_> {
     async fn sync(&self, bare_repo: &Path) -> Result<()> {
-        sync_bare_repo_from_remote_url(bare_repo, self.url).await
+        sync_bare_repo_from_remote_url(bare_repo, self.peer).await
     }
 
     async fn object_format(&self) -> Result<git::ObjectFormat> {
-        git::remote_object_format(self.url).await
+        git::remote_object_format(self.peer).await
     }
 }
 

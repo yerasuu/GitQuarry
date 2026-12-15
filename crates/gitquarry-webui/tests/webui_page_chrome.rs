@@ -16,6 +16,7 @@ fn test_ctx(root: &std::path::Path, federation: bool) -> AppContext {
             base_url: "http://127.0.0.1:1".to_string(),
             internal_token: "unused".to_string(),
             http: reqwest::Client::new(),
+            peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
         }),
         ..gitquarry_test_support::ctx(root)
     }

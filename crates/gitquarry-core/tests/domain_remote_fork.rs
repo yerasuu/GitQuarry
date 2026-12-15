@@ -70,7 +70,7 @@ async fn seed_from_remote_copies_a_real_repo_from_a_real_remote() {
     }
 
     let dir_a = tempfile::tempdir().unwrap();
-    let ctx_a = gitquarry_test_support::ctx(dir_a.path());
+    let ctx_a = gitquarry_test_support::lab_peers(dir_a.path());
 
     let dest_owner = gitquarry_core::storage::entities::OwnerRef::User(Uid::from("alice-uid".to_string()));
     let dest = seed_from_remote(
@@ -122,7 +122,7 @@ async fn seed_from_remote_copies_a_real_repo_from_a_real_remote() {
 #[tokio::test]
 async fn remote_mirror_rejects_a_dot_dot_peer_label() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = gitquarry_test_support::ctx(dir.path());
+    let ctx = gitquarry_test_support::lab_peers(dir.path());
 
     let Err(err) = ctx.open_remote_mirror_at("..", "http://127.0.0.1:9", "escaped").await else {
         panic!("a `..` peer label must be refused");

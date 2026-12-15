@@ -12,6 +12,7 @@
 //! [git: hash-function-transition](https://git-scm.com/docs/hash-function-transition).
 
 use super::run_text;
+use crate::peer_guard::CheckedPeerUrl;
 use anyhow::{Result, bail};
 use std::ffi::OsStr;
 use std::fmt;
@@ -75,12 +76,13 @@ pub async fn object_format(git_dir: &Path) -> Result<ObjectFormat> {
 /// The format of the repository at `url`, read off the length of the ids
 /// it advertises. A repository with no refs advertises none and reads as
 /// SHA-1, the format every repository this server creates starts in.
-pub async fn remote_object_format(url: &str) -> Result<ObjectFormat> {
-    let out = run_text(
-        None,
-        &[OsStr::new("ls-remote"), OsStr::new("--end-of-options"), OsStr::new(url)],
-    )
-    .await?;
+pub async fn remote_object_format(peer: &CheckedPeerUrl) -> Result<ObjectFormat> {
+    let url = peer.url();
+    let args: Vec<&OsStr> = peer
+        .git_args()
+        .chain([OsStr::new("ls-remote"), OsStr::new("--end-of-options"), OsStr::new(url)])
+        .collect();
+    let out = run_text(None, &args).await?;
     let Some(oid) = out.lines().find_map(|line| line.split_whitespace().next()) else {
         return Ok(ObjectFormat::Sha1);
     };

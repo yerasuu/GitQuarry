@@ -79,6 +79,21 @@ pub fn ctx(root: &Path) -> AppContext {
     }
 }
 
+/// [`ctx`] with `[federation] allow_insecure_peers = true`, for a test whose
+/// fake peer is plain http on loopback. Federation itself sits on an
+/// unreachable port: nothing here calls it.
+pub fn lab_peers(root: &Path) -> AppContext {
+    AppContext {
+        federation: Some(gitquarry_core::app::FederationLink {
+            base_url: "http://127.0.0.1:9".to_string(),
+            internal_token: "unused".to_string(),
+            http: reqwest::Client::new(),
+            peer_transport: gitquarry_core::peer_guard::PeerTransport::AllowInsecure,
+        }),
+        ..ctx(root)
+    }
+}
+
 /// A user who logs in with [`PASSWORD`]. The first one switches login
 /// enforcement on for the whole instance.
 pub async fn user(ctx: &AppContext, username: &str, is_admin: bool) {

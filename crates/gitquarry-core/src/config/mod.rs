@@ -82,6 +82,12 @@ pub struct FederationSection {
     /// own `/_internal-out/*` subset (see `gitquarry-federation`'s
     /// `web` module doc comment for why).
     pub federation_url: String,
+    /// Lets core's own calls to a peer (the layer-2 `git fetch`, the PR tab)
+    /// use `http://` and reach internal addresses, like the key of the same
+    /// name in `gitquarry-federation.toml` does for federation's: for a lab
+    /// whose peers live on loopback or a private network. Off by default.
+    #[serde(default)]
+    pub allow_insecure_peers: bool,
 }
 
 /// `[tracker]` in `gitquarry.toml` — optional, same "`None` = feature fully

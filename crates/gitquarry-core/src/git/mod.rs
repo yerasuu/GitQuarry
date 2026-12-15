@@ -31,6 +31,7 @@ pub mod ssh;
 pub use lfs::LfsLimits;
 pub use object_format::{ObjectFormat, object_format, remote_object_format};
 
+use crate::peer_guard::CheckedPeerUrl;
 use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -258,26 +259,24 @@ pub async fn fetch_local(dest_git_dir: &Path, src_git_dir: &Path, src_rev: &str,
 /// `mirror::sync_bare_repo_from_s3` gets for free from its own
 /// manifest-diff loop.
 ///
-/// `url` is peer-controlled (an admin-entered `Peer::git_base_url` plus a
-/// repo name, reachability verified at add time — see
-/// `federation::verify_instance` — but still external input reaching a git
-/// subprocess), so it goes after `--end-of-options` like every other
-/// untrusted arg this module passes to git.
-pub async fn fetch_remote_url(bare_repo: &Path, url: &str) -> Result<()> {
-    run(
-        Some(bare_repo),
-        &[
+/// The URL is peer-controlled, so it goes after `--end-of-options` like
+/// every other untrusted arg this module passes to git, and every run against
+/// it carries [`CheckedPeerUrl::git_args`].
+pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl) -> Result<()> {
+    let args: Vec<&OsStr> = peer
+        .git_args()
+        .chain([
             OsStr::new("fetch"),
             OsStr::new("--prune"),
             OsStr::new("--prune-tags"),
             OsStr::new("--end-of-options"),
-            OsStr::new(url),
+            OsStr::new(peer.url()),
             OsStr::new("+refs/*:refs/*"),
-        ],
-    )
-    .await?;
+        ])
+        .collect();
+    run(Some(bare_repo), &args).await?;
 
-    if let Some(target) = remote_head_symref(url).await?
+    if let Some(target) = remote_head_symref(peer).await?
         && list_refs(bare_repo).await?.iter().any(|r| r == &target)
     {
         set_head(bare_repo, &target).await?;
@@ -290,18 +289,18 @@ pub async fn fetch_remote_url(bare_repo: &Path, url: &str) -> Result<()> {
 /// `bare_repo`'s existing HEAD, whatever it already was, untouched), never
 /// an error over this alone: a peer not advertising a symref is a shrug, not
 /// a failed sync.
-async fn remote_head_symref(url: &str) -> Result<Option<String>> {
-    let out = run_text(
-        None,
-        &[
+async fn remote_head_symref(peer: &CheckedPeerUrl) -> Result<Option<String>> {
+    let args: Vec<&OsStr> = peer
+        .git_args()
+        .chain([
             OsStr::new("ls-remote"),
             OsStr::new("--symref"),
             OsStr::new("--end-of-options"),
-            OsStr::new(url),
+            OsStr::new(peer.url()),
             OsStr::new("HEAD"),
-        ],
-    )
-    .await?;
+        ])
+        .collect();
+    let out = run_text(None, &args).await?;
     Ok(out.lines().find_map(|line| {
         line.strip_prefix("ref: ")
             .and_then(|rest| rest.split('\t').next())

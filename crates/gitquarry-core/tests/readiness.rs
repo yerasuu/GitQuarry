@@ -277,6 +277,7 @@ async fn every_configured_module_answering_is_ready() {
             base_url: federation,
             internal_token: "token".to_string(),
             http: gitquarry_wire::ipc::loopback_client().unwrap(),
+            peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
         }),
         ..base
     })

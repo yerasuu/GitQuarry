@@ -217,6 +217,7 @@ async fn peer_metadata_hits_link_to_the_remote_browse_view() {
             base_url,
             internal_token: "tok".to_string(),
             http: reqwest::Client::new(),
+            peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
         }),
         ..ctx(dir.path())
     });
@@ -250,7 +251,7 @@ async fn a_peer_repo_is_searched_from_its_mirror_and_never_synced_by_search() {
     });
 
     let dir_a = tempfile::tempdir().unwrap();
-    let ctx_a = Arc::new(ctx(dir_a.path()));
+    let ctx_a = Arc::new(gitquarry_test_support::lab_peers(dir_a.path()));
 
     // Not opened yet, so not a candidate — and searching doesn't make it one.
     let html = search(&ctx_a, "?q=needle").await;

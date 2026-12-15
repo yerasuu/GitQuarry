@@ -44,6 +44,7 @@ passphrase = "local-test-passphrase-not-secret"
 # internal_token = "local-test-internal-token-not-secret"
 # internal_token_previous = "file:/run/secrets/federation-token-previous"  # only while rotating (docs/secret-rotation.md)
 # federation_url = "http://127.0.0.1:8181"
+# allow_insecure_peers = false  # core's own fetches from peers (remote browse/fork, PR tab) over http:// and to internal addresses (lab only)
 
 ## Optional: where repo webhooks may be delivered. Absent = https:// only,
 ## and never to loopback, private (RFC 1918, fc00::/7), CGNAT, link-local,

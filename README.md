@@ -273,7 +273,12 @@ never touch it.
 To run federation alongside, add a `[federation]` section with
 `internal_bind`, `internal_token` and `federation_url` (see
 `deploy/gitquarry.minio-test.toml.example`); without it, the federation routes
-answer 503.
+answer 503. Core reaches peers itself for the remote browse/fork `git fetch`
+and the remote PR tab, under the same rule as federation below: `https://`
+(or `ssh://`) to public addresses only, pinned to the addresses it checked,
+no redirects. `allow_insecure_peers = true` in that `[federation]` section
+lifts it for a lab, like the key of the same name in
+`gitquarry-federation.toml`.
 
 Federation itself reads `gitquarry-federation.toml` (see
 `deploy/gitquarry-federation.minio-test.toml.example`). Peers are reached over

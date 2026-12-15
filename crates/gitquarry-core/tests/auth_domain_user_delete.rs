@@ -92,6 +92,7 @@ async fn deleting_a_user_revokes_their_federation_tokens() {
         base_url: serve_federation(std::sync::Arc::clone(&federation)).await,
         internal_token: "unused".to_string(),
         http: gitquarry_wire::ipc::loopback_client().unwrap(),
+        peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
     });
     account(&ctx, "alice", None).await;
     account(&ctx, "bob", None).await;
@@ -137,6 +138,7 @@ async fn a_user_is_kept_when_their_federation_tokens_cannot_be_revoked() {
         base_url: "http://127.0.0.1:1".to_string(),
         internal_token: "unused".to_string(),
         http: gitquarry_wire::ipc::loopback_client().unwrap(),
+        peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
     });
     account(&ctx, "alice", None).await;
 

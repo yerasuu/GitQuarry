@@ -192,7 +192,7 @@ async fn open_remote_mirror_fetches_a_real_peers_repo_over_git_smart_http() {
     }
 
     let dir_a = tempfile::tempdir().unwrap();
-    let ctx_a = gitquarry_test_support::ctx(dir_a.path());
+    let ctx_a = gitquarry_test_support::lab_peers(dir_a.path());
 
     let mirror = ctx_a
         .open_remote_mirror_at("instance-b", &format!("http://{bind_addr}"), "acme/demo")
