@@ -47,6 +47,7 @@
 
 mod git;
 
+pub(crate) use git::init_workspace;
 pub use git::{ChangeKind, ChangedFile, CommitSummary, TagKind};
 
 use crate::access::ExternalMirror;

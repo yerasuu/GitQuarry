@@ -706,15 +706,25 @@ pub async fn sync_mirror_once(
     // (an unreachable or throttling forge). Taking the repo's lock first
     // would make every clone and push of this repo wait behind it.
     let remote_refs = crate::git_remote::ls_remote_refs(&url, &token).await?;
+    let prefetch = prefetch_remote_objects(ctx, resolved, mirror, &remote_refs).await?;
 
     let local_mirror = ctx.open_mirror(resolved).await?;
     let bare_repo = &local_mirror.path;
-    check_object_formats(
-        gitquarry_core::git::object_format(bare_repo).await?,
-        &remote_refs,
-        mirror.provider,
-    )?;
+    let fetch_error = prefetch.adopt_into(bare_repo).await;
     let local_refs = crate::git_remote::list_refs_with_sha(bare_repo).await?;
+    let missing = crate::git_remote::missing_objects(
+        bare_repo,
+        remote_refs.iter().filter_map(|(name, sha)| {
+            needs_remote_objects(
+                local_refs.get(name).map(String::as_str),
+                Some(sha),
+                mirror.last_synced.get(name).map(String::as_str),
+                mirror.direction,
+            )
+            .then_some(sha.as_str())
+        }),
+    )
+    .await?;
     // A pulled ref lands in S3 without ever passing through
     // `git receive-pack`, so the repo's own push policy (protected refs,
     // required signatures, blob ceiling, owner quota) has to be applied
@@ -832,33 +842,49 @@ pub async fn sync_mirror_once(
             continue;
         }
 
-        // `plan_ref_sync` resolves the remote sha locally in every branch
-        // where the two sides differ — `is_ancestor` has to walk both, in
-        // either direction, so even a push-only mirror needs the remote's
-        // objects to tell "local is ahead" from "the two diverged", and a
-        // tag's object is read to tell a commit from a tree or a blob. Only
-        // two cases skip the round trip: the remote doesn't have this ref
-        // at all (nothing to fetch), or both sides already agree (nothing
-        // to resolve). This is also the *only* fetch on the pull path —
-        // `RefAction::Pull` below deliberately doesn't repeat it.
-        // A ref present on one side only, with a `last_synced` sha, was
-        // deleted — `plan_ref_sync` refuses to touch it either way, so
-        // fetching its objects would be a round trip per tick, forever.
-        let deleted_one_side = last_synced.is_some() && (local_sha.is_none() || remote_sha.is_none());
-        let needs_remote_objects = !deleted_one_side && remote_sha.is_some() && local_sha != remote_sha;
-        if needs_remote_objects
-            && let Err(e) = crate::git_remote::fetch_ref_from_remote_url(bare_repo, &url, &token, &ref_name).await
+        // Every ref whose objects the plan needs was fetched before the
+        // repo's lock was taken (`prefetch_remote_objects`); one still
+        // missing here was left out of that fetch or lost with it.
+        let tag = ref_name.starts_with("refs/tags/");
+        if needs_remote_objects(local_sha, remote_sha, last_synced, mirror.direction)
+            && remote_sha.is_some_and(|sha| missing.contains(sha))
         {
+            if !mirror.direction.allows_pull() {
+                // Nothing is fetched for a mirror that can't pull. A remote
+                // sha this repo doesn't hold can't be an ancestor of the
+                // local one, so no push of it would fast-forward. Not a
+                // conflict candidate: without the remote's objects, a remote
+                // that is merely ahead can't be told from a divergence, and
+                // forcing the first would throw its commits away.
+                let reason = tag.then_some(RefStatusReason::TagMoved);
+                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, reason).await;
+                report.diverged.push(ref_name.clone());
+                continue;
+            }
+            if prefetch.deferred.contains(&ref_name) {
+                // No status write: the refs past the cap are the ones a
+                // remote with thousands of new refs makes plentiful, and each
+                // write is a bucket round trip. The next run fetches them.
+                report.errors.push((
+                    ref_name.clone(),
+                    format!("deferred to the next run: more than {MAX_FETCH_REFS_PER_SWEEP} refs needed objects"),
+                ));
+                continue;
+            }
+            let error = fetch_error
+                .as_deref()
+                .unwrap_or("the remote's objects for this ref weren't fetched")
+                .to_string();
             record_ref_status(
                 ctx,
                 resolved,
                 mirror,
                 &ref_name,
-                RefSyncStatus::Error(e.to_string()),
+                RefSyncStatus::Error(error.clone()),
                 None,
             )
             .await;
-            report.errors.push((ref_name.clone(), e.to_string()));
+            report.errors.push((ref_name.clone(), error));
             continue;
         }
 
@@ -899,9 +925,6 @@ pub async fn sync_mirror_once(
             Some(RefAction::Pull(sha)) => {
                 async {
                     check_inbound(gate.as_ref(), ctx, bare_repo, &ref_name, local_sha, &sha).await?;
-                    // No fetch here: every path that reaches a `Pull` has
-                    // already gone through the prefetch above (a pull means
-                    // the two sides differ, which is exactly its trigger).
                     gitquarry_core::git::update_ref(bare_repo, &ref_name, &sha).await?;
                     persist_pulled_ref_to_s3(ctx, resolved, bare_repo, &ref_name, &sha, None).await?;
                     report.pulled += 1;
@@ -1008,6 +1031,9 @@ pub async fn sync_mirror_once(
             }
         }
     }
+    // The quarantine sits inside the served mirror: removed while its lock
+    // is still held.
+    drop(prefetch);
     drop(local_mirror);
     if !to_resolve.is_empty() {
         resolve_conflicts(ctx, resolved, mirror, to_resolve, &mut report).await;
@@ -1025,6 +1051,146 @@ pub async fn sync_mirror_once(
         warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired forced-overwrite records");
     }
     Ok(report)
+}
+
+/// Most refs one run fetches objects for. Whoever can push to the remote can
+/// create refs by the thousand; the rest wait for the next run, which finds
+/// the ones fetched now already here.
+const MAX_FETCH_REFS_PER_SWEEP: usize = 256;
+
+/// Bytes one run's fetch may write. git has no client-side cap on what a
+/// fetch takes in (see `git_remote::fetch_untrusted`), and a pull mirror's
+/// remote is whoever can push to it. A first pull of a history larger than
+/// this never completes; that history comes in by a push instead.
+const MAX_SWEEP_FETCH_BYTES: u64 = 2 << 30;
+
+/// Whether [`plan_ref_sync`] reads the remote's objects for this ref: the two
+/// sides differ and both exist (ancestry, or a tag's target), or only the
+/// remote has it and this mirror pulls it. A ref present on one side only
+/// with a `last_synced` sha was deleted, which the planner never acts on
+/// here.
+fn needs_remote_objects(
+    local: Option<&str>,
+    remote: Option<&str>,
+    last_synced: Option<&str>,
+    direction: access::SyncDirection,
+) -> bool {
+    let deleted_one_side = last_synced.is_some() && (local.is_none() || remote.is_none());
+    !deleted_one_side && remote.is_some() && local != remote && (local.is_some() || direction.allows_pull())
+}
+
+/// What [`prefetch_remote_objects`] brought, waiting to be moved into the
+/// served mirror once its exclusive lock is held.
+#[derive(Default)]
+struct Prefetch {
+    /// The scratch dir inside the served mirror and the bare repo in it
+    /// that holds the fetched objects.
+    fetched: Option<(tempfile::TempDir, std::path::PathBuf)>,
+    /// Why nothing was fetched, already without the token.
+    error: Option<String>,
+    /// Refs past [`MAX_FETCH_REFS_PER_SWEEP`], left for the next run.
+    deferred: BTreeSet<String>,
+}
+
+impl Prefetch {
+    /// Moves the fetched objects into `bare_repo` and returns why some ref's
+    /// objects may still be missing, if anything went wrong.
+    async fn adopt_into(&self, bare_repo: &Path) -> Option<String> {
+        let Some((_scratch, dir)) = &self.fetched else {
+            return self.error.clone();
+        };
+        crate::git_remote::adopt_objects(dir, bare_repo)
+            .await
+            .err()
+            .map(|e| format!("couldn't move the fetched objects into the repo: {e:#}"))
+    }
+}
+
+/// Fetches, in one `git fetch`, the objects of every ref this run's plan
+/// will read and the served mirror lacks, for a mirror that can pull.
+///
+/// The fetch goes into a bare repo of its own inside the served mirror,
+/// borrowing the mirror's objects through alternates, while the repo's lock
+/// is held shared: clones and other reads carry on during the download, and
+/// nothing reaches the served mirror until [`Prefetch::adopt_into`] moves it
+/// there under the exclusive lock. Through `git_remote::fetch_untrusted`, so
+/// bounded by [`MAX_SWEEP_FETCH_BYTES`] and `GIT_OP_TIMEOUT` as a whole,
+/// fsck'd, with no hooks and only the URL's own transport.
+///
+/// A mirror that can't pull fetches nothing: see the ref loop of
+/// [`sync_mirror_once`] for what it does with a remote sha it lacks.
+///
+/// # Errors
+///
+/// The two sides' object formats differ ([`check_object_formats`]), or the
+/// served mirror can't be opened or read. A failed or oversized fetch is not
+/// an error here: it is reported per ref.
+async fn prefetch_remote_objects(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &access::ExternalMirror,
+    remote_refs: &std::collections::HashMap<String, String>,
+) -> Result<Prefetch> {
+    let served = ctx.open_mirror_read(resolved).await?;
+    let format = gitquarry_core::git::object_format(&served.path).await?;
+    check_object_formats(format, remote_refs, mirror.provider)?;
+    if !mirror.direction.allows_pull() {
+        return Ok(Prefetch::default());
+    }
+    let local_refs = crate::git_remote::list_refs_with_sha(&served.path).await?;
+    let mut wanted: Vec<(&String, &String)> = remote_refs
+        .iter()
+        .filter(|(name, sha)| {
+            crate::deletion::in_scope(mirror, name)
+                && crate::validate::validate_mirror_ref_name(name).is_ok()
+                && needs_remote_objects(
+                    local_refs.get(*name).map(String::as_str),
+                    Some(sha),
+                    mirror.last_synced.get(*name).map(String::as_str),
+                    mirror.direction,
+                )
+        })
+        .collect();
+    let missing = crate::git_remote::missing_objects(&served.path, wanted.iter().map(|(_, sha)| sha.as_str())).await?;
+    wanted.retain(|(_, sha)| missing.contains(*sha));
+    wanted.sort();
+    let mut prefetch = Prefetch {
+        deferred: wanted
+            .iter()
+            .skip(MAX_FETCH_REFS_PER_SWEEP)
+            .map(|(name, _)| (*name).clone())
+            .collect(),
+        ..Prefetch::default()
+    };
+    if wanted.is_empty() {
+        return Ok(prefetch);
+    }
+    let refspecs: Vec<String> = wanted
+        .iter()
+        .take(MAX_FETCH_REFS_PER_SWEEP)
+        .map(|(name, _)| format!("+{name}:{name}"))
+        .collect();
+    let scratch = gitquarry_core::git::scratch_dir(&served.path)?;
+    let dir = scratch.path().join("fetch.git");
+    crate::divergence::init_workspace(&dir, &served.path, format.as_str()).await?;
+    match crate::git_remote::fetch_untrusted(
+        &dir,
+        &mirror.remote_url,
+        &mirror.token,
+        &refspecs,
+        MAX_SWEEP_FETCH_BYTES,
+    )
+    .await
+    {
+        Ok(crate::git_remote::Fetched::Done) => prefetch.fetched = Some((scratch, dir)),
+        Ok(crate::git_remote::Fetched::OverBudget) => {
+            prefetch.error = Some(format!(
+                "the remote's new objects exceed {MAX_SWEEP_FETCH_BYTES} bytes; nothing was fetched"
+            ));
+        }
+        Err(e) => prefetch.error = Some(redacted(&e, mirror)),
+    }
+    Ok(prefetch)
 }
 
 /// Applies the conflict levels' candidates and records each ref's outcome:

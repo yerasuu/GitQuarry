@@ -54,31 +54,6 @@ async fn ls_remote_refs_lists_every_ref_by_name() {
 }
 
 #[tokio::test]
-async fn fetch_ref_from_remote_url_brings_objects_without_moving_local_refs() {
-    let remote_dir = tempfile::tempdir().unwrap();
-    let remote_git_dir = remote_dir.path().join("remote.git");
-    std::fs::create_dir_all(&remote_git_dir).unwrap();
-    git(&remote_git_dir, &["init", "--quiet", "--bare"]).await;
-    let sha = commit_with_files(&remote_git_dir, None, &[("f.txt", "hello\n")], "init");
-    update_ref(&remote_git_dir, "refs/heads/main", &sha).await.unwrap();
-
-    let local_dir = tempfile::tempdir().unwrap();
-    let local_git_dir = local_dir.path().join("local.git");
-    std::fs::create_dir_all(&local_git_dir).unwrap();
-    git(&local_git_dir, &["init", "--quiet", "--bare"]).await;
-
-    fetch_ref_from_remote_url(&local_git_dir, &remote_git_dir.to_string_lossy(), "", "refs/heads/main")
-        .await
-        .unwrap();
-    // Objects arrived, but no local ref was moved by the fetch itself.
-    assert!(list_refs(&local_git_dir).await.unwrap().is_empty());
-
-    update_ref(&local_git_dir, "refs/heads/main", &sha).await.unwrap();
-    let refs = list_refs_with_sha(&local_git_dir).await.unwrap();
-    assert_eq!(refs.get("refs/heads/main"), Some(&sha));
-}
-
-#[tokio::test]
 async fn list_refs_with_sha_maps_every_ref_to_its_object() {
     let dir = tempfile::tempdir().unwrap();
     let git_dir = dir.path().join("repo.git");

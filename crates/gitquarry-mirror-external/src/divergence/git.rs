@@ -90,7 +90,7 @@ fn describe(args: &[&OsStr]) -> String {
 /// object of `served` through `objects/info/alternates`, so a fetch into it
 /// only transfers what `served` lacks, and nothing written to it lands in
 /// `served`.
-pub(super) async fn init_workspace(dir: &Path, served: &Path, object_format: &str) -> Result<()> {
+pub(crate) async fn init_workspace(dir: &Path, served: &Path, object_format: &str) -> Result<()> {
     let format = format!("--object-format={object_format}");
     let mut cmd = Command::from(gitquarry_config::child_command("git"));
     isolate(cmd.as_std_mut())?;

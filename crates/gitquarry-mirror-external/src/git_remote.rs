@@ -331,31 +331,102 @@ async fn push(bare_repo: &Path, url: &str, token: &str, flags: &[&OsStr], refspe
     Ok(())
 }
 
-/// Fetches the objects for `ref_name` from `url` into `bare_repo` without
-/// moving any local ref — the caller already knows the target sha from its
-/// own prior [`ls_remote_refs`] call, so it only needs the objects here,
-/// then calls `gitquarry_core::git::update_ref` itself once this returns.
-/// No `+<ref>:<local-ref>` destination refspec: writing straight to a local
-/// ref from a fetch would make git enforce fast-forward-only (or need `+`
-/// to force it), and the caller has already decided this is safe (fast-
-/// forward or a brand new ref) before ever calling this — a plain
-/// source-only refspec just populates objects, `update_ref` after is an
-/// explicit, separate step.
+/// The ids among `shas` that `git_dir` holds no object for, asked in one
+/// `git cat-file --batch-check` however many there are.
+pub(crate) async fn missing_objects<'a>(
+    git_dir: &Path,
+    shas: impl IntoIterator<Item = &'a str>,
+) -> Result<std::collections::HashSet<String>> {
+    use tokio::io::AsyncWriteExt;
+    let mut input = String::new();
+    for sha in shas {
+        input.push_str(sha);
+        input.push('\n');
+    }
+    if input.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
+    cmd.env("GIT_DIR", git_dir)
+        .args(["cat-file", "--batch-check"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().context("couldn't run git cat-file")?;
+    let mut stdin = child.stdin.take().context("git cat-file has no stdin")?;
+    // Written while the output is read: a list longer than the pipe buffers
+    // would otherwise block both sides.
+    let write = async move {
+        stdin.write_all(input.as_bytes()).await?;
+        drop(stdin);
+        std::io::Result::Ok(())
+    };
+    let (written, out) = tokio::join!(write, child.wait_with_output());
+    let out = out.context("git cat-file")?;
+    written.context("writing to git cat-file")?;
+    if !out.status.success() {
+        bail!(
+            "git cat-file --batch-check failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.strip_suffix(" missing"))
+        .map(str::to_string)
+        .collect())
+}
+
+/// Moves every object `quarantine`'s object store holds into `served`'s, a
+/// pack's `.idx` after the rest of it: git finds a pack by its index, so an
+/// index must never appear before the pack it describes. An object `served`
+/// already has stays as it is. Both must be on one filesystem, which a
+/// quarantine made with `gitquarry_core::git::scratch_dir(served)` is.
 ///
-/// Same out-of-band credential as [`push_to_remote_url`].
-pub async fn fetch_ref_from_remote_url(bare_repo: &Path, url: &str, token: &str, ref_name: &str) -> Result<()> {
-    run_authed(
-        Some(bare_repo),
-        token,
-        &[
-            OsStr::new("fetch"),
-            OsStr::new("--end-of-options"),
-            OsStr::new(url),
-            OsStr::new(ref_name),
-        ],
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!(redact_url(&e.to_string())))?;
+/// # Errors
+///
+/// A listing or rename failing; whatever was moved before stays moved, which
+/// only adds objects `served` may not reference yet.
+pub(crate) async fn adopt_objects(quarantine: &Path, served: &Path) -> Result<()> {
+    let from = quarantine.join("objects");
+    let to = served.join("objects");
+    tokio::task::spawn_blocking(move || adopt_objects_blocking(&from, &to))
+        .await
+        .context("moving the fetched objects panicked")?
+}
+
+fn adopt_objects_blocking(from: &Path, to: &Path) -> Result<()> {
+    let move_new = |src: &Path, dst: &Path| -> Result<()> {
+        if !dst.exists() {
+            std::fs::rename(src, dst).with_context(|| format!("moving {} to {}", src.display(), dst.display()))?;
+        }
+        Ok(())
+    };
+    for entry in std::fs::read_dir(from).with_context(|| format!("listing {}", from.display()))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == "pack" {
+            let mut files: Vec<_> = std::fs::read_dir(entry.path())?
+                .map(|e| e.map(|e| e.path()))
+                .collect::<std::io::Result<_>>()?;
+            files.retain(|p| p.file_name().is_some_and(|n| !n.to_string_lossy().starts_with("tmp_")));
+            files.sort_by_key(|p| p.extension().is_some_and(|ext| ext == "idx"));
+            std::fs::create_dir_all(to.join("pack"))?;
+            for file in files {
+                let dst = to.join("pack").join(file.file_name().unwrap_or_default());
+                move_new(&file, &dst)?;
+            }
+        } else if name.len() == 2 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let dir = to.join(&*name);
+            std::fs::create_dir_all(&dir)?;
+            for object in std::fs::read_dir(entry.path())? {
+                let object = object?;
+                move_new(&object.path(), &dir.join(object.file_name()))?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -393,7 +464,7 @@ pub enum Fetched {
 /// git runs with none of this process's environment but `PATH` and the proxy
 /// and TLS settings [`isolate`] passes, and with no user or system config: only the flags set here configure it.
 ///
-/// Same out-of-band credential as [`fetch_ref_from_remote_url`].
+/// Same out-of-band credential as [`push_to_remote_url`].
 pub async fn fetch_untrusted(
     quarantine: &Path,
     url: &str,
@@ -520,9 +591,9 @@ async fn fetch_untrusted_unbounded(quarantine: &Path, url: &str, token: &str, re
     Ok(())
 }
 
-/// [`fetch_ref_from_remote_url`] at depth 1: only the tip commit and its
-/// tree, enough for a local commit built on top of it to be pushed as a
-/// fast-forward without the remote's whole history.
+/// Fetches `ref_name`'s tip commit and its tree from `url` into `bare_repo`
+/// without moving any ref (depth 1): enough for a local commit built on top
+/// of it to be pushed as a fast-forward without the remote's whole history.
 pub async fn fetch_tip_from_remote_url(bare_repo: &Path, url: &str, token: &str, ref_name: &str) -> Result<()> {
     run_authed(
         Some(bare_repo),
