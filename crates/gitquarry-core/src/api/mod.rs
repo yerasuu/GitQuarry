@@ -10,6 +10,7 @@
 //! page the UI's catch-all would otherwise render.
 
 pub mod auth;
+mod code;
 pub mod cursor;
 pub mod error;
 pub mod idempotency;
@@ -45,6 +46,23 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
             get(repos::view).patch(repos::update).fallback(method_not_allowed),
         )
         .route("/_api/v1/forks/{*repo}", post(repos::fork).fallback(method_not_allowed))
+        .route(
+            "/_api/v1/code/tree/{*repo}",
+            get(code::tree).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/code/blob/{*repo}",
+            get(code::blob).fallback(method_not_allowed),
+        )
+        .route("/_api/v1/code/log/{*repo}", get(code::log).fallback(method_not_allowed))
+        .route(
+            "/_api/v1/code/diff/{*repo}",
+            get(code::diff).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/code/search/{*repo}",
+            get(code::search).fallback(method_not_allowed),
+        )
         .route("/_api/v1/{*rest}", any(not_found))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(ctx),

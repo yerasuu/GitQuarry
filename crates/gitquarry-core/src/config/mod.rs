@@ -198,6 +198,7 @@ fn accepted_tokens(current: &Secret, previous: Option<&Secret>) -> AcceptedToken
 /// failed_auth_per_minute = 30
 /// max_page_size = 100
 /// max_response_bytes = 1048576
+/// path_required_above_mib = 256
 /// ```
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -221,6 +222,11 @@ pub struct ApiSection {
     /// fits. Default 1 MiB, ceiling
     /// [`crate::api::limits::MAX_RESPONSE_BYTES_CEILING`].
     pub max_response_bytes: u32,
+    /// Size of a repo's object store, in MiB, above which a log or a text
+    /// search must name a `path`: unscoped, either walks the whole repo.
+    /// `0` asks for a path on every repo. Default 256, ceiling
+    /// [`crate::api::limits::PATH_REQUIRED_ABOVE_MIB_CEILING`].
+    pub path_required_above_mib: u32,
 }
 
 impl Default for ApiSection {
@@ -230,6 +236,7 @@ impl Default for ApiSection {
             failed_auth_per_minute: 30,
             max_page_size: crate::api::cursor::MAX_LIMIT,
             max_response_bytes: 1024 * 1024,
+            path_required_above_mib: 256,
         }
     }
 }
@@ -256,6 +263,12 @@ impl ApiSection {
                 self.max_response_bytes,
                 limits::MIN_RESPONSE_BYTES,
                 limits::MAX_RESPONSE_BYTES_CEILING,
+            ),
+            (
+                "path_required_above_mib",
+                self.path_required_above_mib,
+                0,
+                limits::PATH_REQUIRED_ABOVE_MIB_CEILING,
             ),
         ];
         for (key, value, floor, ceiling) in keys {

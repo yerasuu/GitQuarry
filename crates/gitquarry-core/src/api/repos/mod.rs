@@ -119,13 +119,16 @@ fn no_such_repo() -> ApiError {
 /// doesn't exist or is soft-deleted is `not_found`, the same answer
 /// [`super::auth::ApiPrincipal::require`] gives one the token can't read,
 /// so the caller must still check the token against it.
-struct Target {
-    full_name: String,
-    resolved: ResolvedRepo,
+pub(in crate::api) struct Target {
+    pub(in crate::api) full_name: String,
+    pub(in crate::api) resolved: ResolvedRepo,
     config: RepoConfig,
 }
 
-async fn target(ctx: &AppContext, path: Result<Path<String>, PathRejection>) -> Result<Target, ApiError> {
+pub(in crate::api) async fn target(
+    ctx: &AppContext,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Target, ApiError> {
     let Path(raw) = path.map_err(|_| ApiError::new(ErrorCode::InvalidParameter, "the repo path is not valid"))?;
     let full_name = validate::sanitize_path(&raw).map_err(|e| {
         ApiError::new(ErrorCode::InvalidParameter, e.to_string()).with_hint("name the repo as `namespace/name`")

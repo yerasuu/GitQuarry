@@ -15,13 +15,16 @@
 //! counter instead of a timestamp per request, and the `RateLimit-Reset` a
 //! client reads is the moment its whole quota comes back.
 //!
-//! Not enforced yet: decision #144 also asks for a mandatory path on log,
-//! blame and search over repos above a size threshold. No endpoint reads
-//! those yet. The first one to do it calls
-//! [`super::auth::ApiPrincipal::require_path`] with the path it was given,
-//! refuses an empty one with `invalid_parameter` once the repo is over the
-//! threshold, and the threshold joins `[api]` next to these, with its own
-//! ceiling.
+//! Decision #144 also asks for a path on log, blame and search over repos
+//! above a size threshold: `[api] path_required_above_mib`, read through
+//! [`ApiLimits::path_required_above_bytes`]. The code endpoints that walk a
+//! whole repo refuse an empty `path` with `invalid_parameter` past it.
+//!
+//! Each code read has a cap of its own below the response cap, so a large
+//! file or diff comes back cut and flagged `truncated` instead of refused
+//! as `response_too_large`: [`MAX_BLOB_BYTES`], [`MAX_DIFF_BYTES`],
+//! [`MAX_DIFF_FILES`], [`MAX_SEARCH_SCAN_BYTES`] and
+//! [`MAX_SEARCH_LINE_BYTES`].
 
 use super::error::{ApiError, ErrorCode};
 use crate::app::AppContext;
@@ -42,6 +45,24 @@ pub const MAX_RESPONSE_BYTES_CEILING: u32 = 8 * 1024 * 1024;
 /// Floor on `[api] max_response_bytes`, far above any error body, so a cap
 /// set too low still lets the API say what went wrong.
 pub const MIN_RESPONSE_BYTES: u32 = 4096;
+pub const PATH_REQUIRED_ABOVE_MIB_CEILING: u32 = 64 * 1024;
+
+/// Most bytes of file content one blob answer holds, before JSON escaping;
+/// half of `[api] max_response_bytes` when that is lower.
+pub const MAX_BLOB_BYTES: usize = 512 * 1024;
+/// Most bytes of a file git is asked for to answer one blob read, so a line
+/// range deep in a huge file is cut there rather than read whole.
+pub const MAX_BLOB_READ_BYTES: u64 = 8 * 1024 * 1024;
+/// Most bytes of unified patch one diff answer holds, as [`MAX_BLOB_BYTES`].
+pub const MAX_DIFF_BYTES: usize = 512 * 1024;
+/// Most files one diff answer lists.
+pub const MAX_DIFF_FILES: usize = 1000;
+/// Most bytes of `git grep` output one search reads, across every page
+/// before the one asked for; matches past it are not reachable and the
+/// answer says `truncated`.
+pub const MAX_SEARCH_SCAN_BYTES: u64 = 4 * 1024 * 1024;
+/// Most bytes of one matching line a search answers with.
+pub const MAX_SEARCH_LINE_BYTES: usize = 512;
 
 const WINDOW: Duration = Duration::from_secs(60);
 
@@ -212,6 +233,7 @@ pub struct ApiLimits {
     failed_auth_per_minute: u32,
     max_page_size: u32,
     max_response_bytes: usize,
+    path_required_above_bytes: u64,
     by_token: Windows,
     failures_by_client: Windows,
 }
@@ -231,6 +253,9 @@ impl ApiLimits {
                     .clamp(MIN_RESPONSE_BYTES, MAX_RESPONSE_BYTES_CEILING),
             )
             .unwrap_or(usize::MAX),
+            path_required_above_bytes: u64::from(section.path_required_above_mib.min(PATH_REQUIRED_ABOVE_MIB_CEILING))
+                * 1024
+                * 1024,
             by_token: Windows::default(),
             failures_by_client: Windows::default(),
         }
@@ -250,6 +275,18 @@ impl ApiLimits {
 
     pub(crate) fn max_page_size(&self) -> u32 {
         self.max_page_size
+    }
+
+    /// Bytes of a response body a code read may fill with file content or
+    /// patch text: half the response cap, leaving room for JSON escaping
+    /// and the rest of the answer.
+    pub(crate) fn content_budget(&self, ceiling: usize) -> usize {
+        ceiling.min(self.max_response_bytes / 2)
+    }
+
+    /// Object store size past which a log or search needs a `path`.
+    pub(crate) fn path_required_above_bytes(&self) -> u64 {
+        self.path_required_above_bytes
     }
 
     /// Where `client` stands on failed credentials; checked before a token
