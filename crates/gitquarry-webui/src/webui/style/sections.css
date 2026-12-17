@@ -1,0 +1,42 @@
+/* Sectioned layouts: a header strip plus columns instead of one long stack
+   (users cards first; other pages join as they are regrouped). Spacing
+   uses the density tokens so compact and airy keep their own rhythm. */
+.user-card { padding: 0; overflow: hidden; }
+.user-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--gap); padding: calc(var(--gap) * .75) var(--gap);
+  background: var(--surface-2, var(--code-bg)); border-bottom: 1px solid var(--border);
+}
+.user-head h4 { margin: 0; display: flex; align-items: center; gap: .5em; }
+.user-actions { display: flex; flex-wrap: wrap; gap: .5em; }
+.user-card .user-actions form { margin: 0; display: inline-flex; }
+.user-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.user-col { padding: var(--gap); display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
+.user-col + .user-col { border-left: 1px solid var(--border); }
+.user-col h5 {
+  margin: 0; font-size: var(--fs-sm); text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+}
+.user-col table.list { width: 100%; margin: 0; }
+.user-card .user-col form { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; margin: 0; }
+.user-card .user-col form > input:not([type="hidden"]) { flex: 1 1 10rem; max-width: none; min-width: 0; }
+.user-card .user-col form > select { flex: 0 0 auto; }
+@media (max-width: 800px) {
+  .user-grid { grid-template-columns: minmax(0, 1fr); }
+  .user-col + .user-col { border-left: 0; border-top: 1px solid var(--border); }
+}
+.add-user-card { margin-top: 1rem; }
+.add-user-card h4 { margin-top: 0; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); align-items: start; }
+.form-grid .wide { grid-column: 1 / -1; }
+#content form.form-grid input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="file"]),
+#content form.form-grid select, #content form.form-grid textarea { max-width: none; width: 100%; }
+@media (max-width: 800px) { .form-grid { grid-template-columns: minmax(0, 1fr); } }
+.form-grid > select { width: 100%; max-width: none; }
+.profile-page { margin-top: var(--gap); display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr); gap: calc(var(--gap) * 2); align-items: start; }
+.profile-side { display: flex; flex-direction: column; gap: .5em; padding: var(--gap); border: 1px solid var(--border); border-radius: calc(var(--radius) * 2); background: var(--surface, transparent); }
+.profile-side h3 { margin: 0; border: 0; display: flex; flex-direction: column; align-items: flex-start; gap: .6em; word-break: break-word; }
+.profile-side h3 .avatar, .profile-side h3 img, .profile-side h3 svg { width: 5rem; height: 5rem; }
+.profile-side p { margin: 0; }
+.profile-main h4 { margin-top: 0; }
+@media (max-width: 800px) { .profile-page { grid-template-columns: minmax(0, 1fr); } }
+.form-grid .field { max-width: none; margin-bottom: 0; }

@@ -88,6 +88,7 @@ pub(crate) const STYLE: &str = concat!(
     include_str!("../style/forms.css"),
     include_str!("../style/footer.css"),
     include_str!("../style/refresh.css"),
+    include_str!("../style/sections.css"),
     // `highlight.js`'s vendored theme — real selectors, not custom
     // properties, so unlike `light.css`/`dark.css` above each file governs
     // its own light/dark guarding internally (see `hljs-light.css`/

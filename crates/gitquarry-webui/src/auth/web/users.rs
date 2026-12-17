@@ -401,8 +401,9 @@ pub(crate) fn render_users_page(
 
         (render_users_list(users, repo_names, csrf, locale))
 
+        div class="card card-pad add-user-card" {
         h4 { (t::add_user_heading(locale)) }
-        form method="post" action="/_users" data-async data-async-target="#users-list" {
+        form method="post" action="/_users" class="form-grid" data-async data-async-target="#users-list" {
             (PreEscaped(csrf))
             input type="hidden" name="user_action" value="add_user";
             div class="field" {
@@ -424,15 +425,16 @@ pub(crate) fn render_users_page(
                     (t::admin_full_access_checkbox(locale))
                 }
             }
-            div class="field" {
+            div class="field wide" {
                 label { (t::pubkey_label(locale)) }
                 textarea name="pubkey" rows="2" cols="60" placeholder=(t::pubkey_optional_placeholder(locale)) {}
             }
-            div class="field" {
+            div class="field wide" {
                 label { (t::repos_label(locale)) }
                 input name="repos" size="60" placeholder="projectA:write,*:read";
             }
-            p { button type="submit" { (t::create_button(locale)) } }
+            p class="wide" { button type="submit" { (t::create_button(locale)) } }
+        }
         }
     }
 }
@@ -471,131 +473,142 @@ pub fn render_user(
     html! {
         @let card_target = format!("#user-card-{}", user.username);
         div class="card card-pad user-card" id=(format!("user-card-{}", user.username)) {
-            h4 {
-                (crate::webui::identicon::account_avatar(&user.username, user.avatar_content_type.as_deref()))
-                (user.username)
-                @if let Some(email) = &user.email {
-                    " " span class="muted" { (format!("<{email}>")) }
+            div class="user-head" {
+                h4 {
+                    (crate::webui::identicon::account_avatar(&user.username, user.avatar_content_type.as_deref()))
+                    (user.username)
+                    @if let Some(email) = &user.email {
+                        " " span class="muted" { (format!("<{email}>")) }
+                    }
+                    @if user.is_admin {
+                        " " span class="badge accent" { (t::admin_label(locale)) }
+                    }
                 }
-                @if user.is_admin {
-                    " " span class="badge accent" { (t::admin_label(locale)) }
+                div class="user-actions" {
+                    form method="post" action="/_users" class="inline-form" data-async data-async-target=(card_target) data-confirm=(if user.is_admin { t::remove_admin_confirm(locale, &user.username) } else { t::make_admin_confirm(locale, &user.username) }) {
+                        (PreEscaped(csrf))
+                        input type="hidden" name="user_action" value="toggle_admin";
+                        input type="hidden" name="username" value=(user.username);
+                        button type="submit" { (if user.is_admin { t::remove_admin_button(locale) } else { t::make_admin_button(locale) }) }
+                    }
+                    form method="post" action="/_users" class="inline-form" data-async data-async-target=(card_target) {
+                        (PreEscaped(csrf))
+                        input type="hidden" name="user_action" value="toggle_federation_moderator";
+                        input type="hidden" name="username" value=(user.username);
+                        button type="submit" {
+                            (if user.is_federation_moderator { t::remove_federation_moderator_button(locale) } else { t::make_federation_moderator_button(locale) })
+                        }
+                    }
+                    @if user.totp_enabled {
+                        form method="post" action="/_users" class="inline-form" data-async data-async-target=(card_target) data-confirm=(t::disable_totp_confirm(locale, &user.username)) {
+                            (PreEscaped(csrf))
+                            input type="hidden" name="user_action" value="disable_totp";
+                            input type="hidden" name="username" value=(user.username);
+                            button type="submit" { (t::disable_totp_button(locale)) }
+                        }
+                    }
+                    form method="post" action="/_users" class="inline-form" data-async data-async-target="#users-list" data-confirm=(t::delete_user_confirm(locale, &user.username)) {
+                        (PreEscaped(csrf))
+                        input type="hidden" name="user_action" value="delete_user";
+                        input type="hidden" name="username" value=(user.username);
+                        button type="submit" { (t::delete_user_button(locale)) }
+                    }
                 }
             }
-
-            table class="list" {
-                tr { th { (t::pubkey_label(locale)) } th {} }
-                @if user.pubkeys.is_empty() {
-                    tr { td colspan="2" { em { (t::no_keys_hint(locale)) } } }
-                }
-                @for pubkey in &user.pubkeys {
-                    @let fp = access::key_fingerprint(pubkey).unwrap_or_else(|_| "?".to_string());
-                    tr {
-                        td { code { (fp) } }
-                        td {
-                            form method="post" action="/_users" class="inline-form" data-async data-async-target=(card_target) data-confirm=(t::remove_pubkey_confirm(locale, &user.username)) {
-                                (PreEscaped(csrf))
-                                input type="hidden" name="user_action" value="remove_pubkey";
-                                input type="hidden" name="username" value=(user.username);
-                                input type="hidden" name="fingerprint" value=(fp);
-                                button type="submit" { (t::delete_button(locale)) }
+            div class="user-grid" {
+                section class="user-col" {
+                    h5 { (t::user_access_heading(locale)) }
+                    table class="list" {
+                        tr { th { (t::pubkey_label(locale)) } th {} }
+                        @if user.pubkeys.is_empty() {
+                            tr { td colspan="2" { em { (t::no_keys_hint(locale)) } } }
+                        }
+                        @for pubkey in &user.pubkeys {
+                            @let fp = access::key_fingerprint(pubkey).unwrap_or_else(|_| "?".to_string());
+                            tr {
+                                td { code { (fp) } }
+                                td {
+                                    form method="post" action="/_users" class="inline-form" data-async data-async-target=(card_target) data-confirm=(t::remove_pubkey_confirm(locale, &user.username)) {
+                                        (PreEscaped(csrf))
+                                        input type="hidden" name="user_action" value="remove_pubkey";
+                                        input type="hidden" name="username" value=(user.username);
+                                        input type="hidden" name="fingerprint" value=(fp);
+                                        button type="submit" { (t::delete_button(locale)) }
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            }
 
-            table class="list" {
-                tr { th { (t::repo_label(locale)) } th { (t::permission_label(locale)) } th {} }
-                @if user.repos.is_empty() && user.default_permission.is_none() {
-                    tr { td colspan="3" { em { (t::no_repos_hint_before_star(locale)) code { "*" } (t::no_repos_hint_after_star(locale)) } } }
-                }
-                @if let Some(perm) = user.default_permission {
-                    (repo_perm_row(user, "*", "*", perm, csrf, &card_target, locale))
-                }
-                @for (repo_uid, perm) in &user.repos {
-                    @match repo_names.get(repo_uid) {
-                        Some((name, label)) => (repo_perm_row(user, label, name, *perm, csrf, &card_target, locale)),
-                        None => tr { td colspan="3" { em { (gitquarry_i18n::shared::repo::repo_deleted(locale)) } } },
+                    table class="list" {
+                        tr { th { (t::repo_label(locale)) } th { (t::permission_label(locale)) } th {} }
+                        @if user.repos.is_empty() && user.default_permission.is_none() {
+                            tr { td colspan="3" { em { (t::no_repos_hint_before_star(locale)) code { "*" } (t::no_repos_hint_after_star(locale)) } } }
+                        }
+                        @if let Some(perm) = user.default_permission {
+                            (repo_perm_row(user, "*", "*", perm, csrf, &card_target, locale))
+                        }
+                        @for (repo_uid, perm) in &user.repos {
+                            @match repo_names.get(repo_uid) {
+                                Some((name, label)) => (repo_perm_row(user, label, name, *perm, csrf, &card_target, locale)),
+                                None => tr { td colspan="3" { em { (gitquarry_i18n::shared::repo::repo_deleted(locale)) } } },
+                            }
+                        }
+                    }
+
+                    form method="post" action="/_users" data-async data-async-target=(card_target) {
+                        (PreEscaped(csrf))
+                        input type="hidden" name="user_action" value="add_pubkey";
+                        input type="hidden" name="username" value=(user.username);
+                        input name="pubkey" size="60" placeholder=(t::pubkey_key_placeholder(locale));
+                        button type="submit" { (t::add_key_button(locale)) }
+                    }
+                    form method="post" action="/_users" data-async data-async-target=(card_target) {
+                        (PreEscaped(csrf))
+                        input type="hidden" name="user_action" value="add_repo_perm";
+                        input type="hidden" name="username" value=(user.username);
+                        input name="repo" size="30" placeholder=(t::repo_field_placeholder(locale));
+                        select name="perm" {
+                            option value="guest" { (t::permission_guest_label(locale)) }
+                            option value="reporter" { (t::permission_reporter_label(locale)) }
+                            option value="developer" selected { (t::permission_developer_label(locale)) }
+                            option value="maintainer" { (t::permission_maintainer_label(locale)) }
+                            option value="owner" { (t::permission_owner_label(locale)) }
+                        }
+                        button type="submit" { (t::add_update_repo_button(locale)) }
                     }
                 }
-            }
-
-            form method="post" action="/_users" data-async data-async-target=(card_target) {
-                (PreEscaped(csrf))
-                input type="hidden" name="user_action" value="add_pubkey";
-                input type="hidden" name="username" value=(user.username);
-                input name="pubkey" size="60" placeholder=(t::pubkey_key_placeholder(locale));
-                button type="submit" { (t::add_key_button(locale)) }
-            }
-            form method="post" action="/_users" data-async data-async-target=(card_target) {
-                (PreEscaped(csrf))
-                input type="hidden" name="user_action" value="add_repo_perm";
-                input type="hidden" name="username" value=(user.username);
-                input name="repo" size="30" placeholder=(t::repo_field_placeholder(locale));
-                select name="perm" {
-                    option value="guest" { (t::permission_guest_label(locale)) }
-                    option value="reporter" { (t::permission_reporter_label(locale)) }
-                    option value="developer" selected { (t::permission_developer_label(locale)) }
-                    option value="maintainer" { (t::permission_maintainer_label(locale)) }
-                    option value="owner" { (t::permission_owner_label(locale)) }
+                section class="user-col" {
+                    h5 { (t::user_account_heading(locale)) }
+                    form method="post" action="/_users" data-async data-async-target=(card_target) data-confirm=(t::set_email_confirm(locale, &user.username)) {
+                        (PreEscaped(csrf))
+                        input type="hidden" name="user_action" value="set_email";
+                        input type="hidden" name="username" value=(user.username);
+                        input type="email" name="email" size="30" value=(user.email.as_deref().unwrap_or(""))
+                            placeholder=(t::set_email_placeholder(locale));
+                        button type="submit" { (t::set_email_button(locale)) }
+                    }
+                    form method="post" action="/_users" data-async data-async-target=(card_target) data-confirm=(t::set_password_confirm(locale, &user.username)) {
+                        (PreEscaped(csrf))
+                        input type="hidden" name="user_action" value="set_password";
+                        input type="hidden" name="username" value=(user.username);
+                        input type="password" name="password" size="30"
+                            placeholder=(if user.password_hash.is_some() { t::password_no_changes_placeholder(locale) } else { t::password_none_placeholder(locale) });
+                        button type="submit" {
+                            (if user.password_hash.is_some() { t::change_password_button(locale) } else { t::set_password_button(locale) })
+                        }
+                    }
+                    form method="post" action="/_users" data-async data-async-target=(card_target) {
+                        (PreEscaped(csrf))
+                        input type="hidden" name="user_action" value="set_storage_quota";
+                        input type="hidden" name="username" value=(user.username);
+                        input name="storage_quota" size="12" placeholder=(t::storage_quota_placeholder(locale));
+                        @if let Some(bytes) = user.storage_quota_bytes {
+                            span class="muted" { (t::storage_quota_current_prefix(locale)) (gitquarry_domain::commands::repack::human_bytes(bytes)) }
+                        }
+                        button type="submit" { (t::set_storage_quota_button(locale)) }
+                    }
                 }
-                button type="submit" { (t::add_update_repo_button(locale)) }
-            }
-            form method="post" action="/_users" data-async data-async-target=(card_target) data-confirm=(t::set_email_confirm(locale, &user.username)) {
-                (PreEscaped(csrf))
-                input type="hidden" name="user_action" value="set_email";
-                input type="hidden" name="username" value=(user.username);
-                input type="email" name="email" size="30" value=(user.email.as_deref().unwrap_or(""))
-                    placeholder=(t::set_email_placeholder(locale));
-                button type="submit" { (t::set_email_button(locale)) }
-            }
-            form method="post" action="/_users" data-async data-async-target=(card_target) data-confirm=(t::set_password_confirm(locale, &user.username)) {
-                (PreEscaped(csrf))
-                input type="hidden" name="user_action" value="set_password";
-                input type="hidden" name="username" value=(user.username);
-                input type="password" name="password" size="30"
-                    placeholder=(if user.password_hash.is_some() { t::password_no_changes_placeholder(locale) } else { t::password_none_placeholder(locale) });
-                button type="submit" {
-                    (if user.password_hash.is_some() { t::change_password_button(locale) } else { t::set_password_button(locale) })
-                }
-            }
-            form method="post" action="/_users" data-async data-async-target=(card_target) {
-                (PreEscaped(csrf))
-                input type="hidden" name="user_action" value="set_storage_quota";
-                input type="hidden" name="username" value=(user.username);
-                input name="storage_quota" size="12" placeholder=(t::storage_quota_placeholder(locale));
-                @if let Some(bytes) = user.storage_quota_bytes {
-                    span class="muted" { (t::storage_quota_current_prefix(locale)) (gitquarry_domain::commands::repack::human_bytes(bytes)) }
-                }
-                button type="submit" { (t::set_storage_quota_button(locale)) }
-            }
-            form method="post" action="/_users" class="inline-form" data-async data-async-target=(card_target) data-confirm=(if user.is_admin { t::remove_admin_confirm(locale, &user.username) } else { t::make_admin_confirm(locale, &user.username) }) {
-                (PreEscaped(csrf))
-                input type="hidden" name="user_action" value="toggle_admin";
-                input type="hidden" name="username" value=(user.username);
-                button type="submit" { (if user.is_admin { t::remove_admin_button(locale) } else { t::make_admin_button(locale) }) }
-            }
-            form method="post" action="/_users" class="inline-form" data-async data-async-target=(card_target) {
-                (PreEscaped(csrf))
-                input type="hidden" name="user_action" value="toggle_federation_moderator";
-                input type="hidden" name="username" value=(user.username);
-                button type="submit" {
-                    (if user.is_federation_moderator { t::remove_federation_moderator_button(locale) } else { t::make_federation_moderator_button(locale) })
-                }
-            }
-            @if user.totp_enabled {
-                form method="post" action="/_users" class="inline-form" data-async data-async-target=(card_target) data-confirm=(t::disable_totp_confirm(locale, &user.username)) {
-                    (PreEscaped(csrf))
-                    input type="hidden" name="user_action" value="disable_totp";
-                    input type="hidden" name="username" value=(user.username);
-                    button type="submit" { (t::disable_totp_button(locale)) }
-                }
-            }
-            form method="post" action="/_users" class="inline-form" data-async data-async-target="#users-list" data-confirm=(t::delete_user_confirm(locale, &user.username)) {
-                (PreEscaped(csrf))
-                input type="hidden" name="user_action" value="delete_user";
-                input type="hidden" name="username" value=(user.username);
-                button type="submit" { (t::delete_user_button(locale)) }
             }
         }
     }
