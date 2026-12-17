@@ -388,11 +388,16 @@ pub(super) async fn render_merges_list(
 
     Ok(html! {
         (status_tabs(repo_name, status, q, locale))
-        form method="get" action=(format!("/{}", url_encode(repo_name))) {
-            input type="hidden" name="view" value="merges";
-            input type="hidden" name="status" value=(status);
-            input name="q" value=(q.unwrap_or("")) placeholder=(t::search_merges_placeholder(locale));
-            button type="submit" { (t::search_button(locale)) }
+        div class="list-toolbar" {
+            form method="get" action=(format!("/{}", url_encode(repo_name))) {
+                input type="hidden" name="view" value="merges";
+                input type="hidden" name="status" value=(status);
+                input name="q" value=(q.unwrap_or("")) placeholder=(t::search_merges_placeholder(locale));
+                button type="submit" { (t::search_button(locale)) }
+            }
+            @if logged_in {
+                a class="btn" href=(format!("/{}?view=new_merge", url_encode(repo_name))) { (t::new_merge_button(locale)) }
+            }
         }
         @if can_bulk_manage {
             form method="post" action=(mutation_url("bulk", repo_name)) data-confirm=(t::bulk_apply_confirm(locale)) {
@@ -450,9 +455,6 @@ pub(super) async fn render_merges_list(
         // plain `<a>` (a GET navigation, not a mutation). No `milestones`
         // cross-link here anymore -- `page_chrome::project_subnav` (this
         // tab's own sub-nav, rendered above) already covers that.
-        @if logged_in {
-            p { a class="btn" href=(format!("/{}?view=new_merge", url_encode(repo_name))) { (t::new_merge_button(locale)) } }
-        }
     }
     .into_string())
 }
@@ -512,10 +514,11 @@ pub(super) fn render_new_merge_form(
         @if let Some(msg) = values.error {
             p class="alert alert-err" { (msg) }
         }
-        form method="post" action=(mutation_url("create", repo_name)) {
+        div class="card card-pad" {
+        form method="post" action=(mutation_url("create", repo_name)) class="form-grid" {
             (PreEscaped(csrf_field(headers)))
             input type="hidden" name="repo_uid" value=(repo_uid);
-            div class="field" {
+            div class="field wide" {
                 label { (t::source_repo_label(locale)) }
                 input name="source_repo" size="30" placeholder=(t::source_repo_placeholder(locale)) value=(values.source_repo);
             }
@@ -527,20 +530,21 @@ pub(super) fn render_new_merge_form(
                 label { (t::target_branch_label(locale)) }
                 input list="merge-refs" name="target_branch" size="30" value=(values.target_branch);
             }
-            div class="field" {
+            div class="field wide" {
                 label { (t::title_label(locale)) }
                 input name="title" size="40" value=(values.title);
             }
-            div class="field" {
+            div class="field wide" {
                 label { (t::description_label(locale)) }
-                textarea name="description" rows="4" cols="60" { (description) }
+                textarea name="description" rows="6" cols="60" { (description) }
             }
             datalist id="merge-refs" {
                 @for name in ref_names {
                     option value=(name) { (name) }
                 }
             }
-            p { button type="submit" { (t::create_merge_button(locale)) } }
+            p class="wide" { button type="submit" { (t::create_merge_button(locale)) } }
+        }
         }
     }
 }
@@ -756,77 +760,91 @@ pub(super) async fn render_merge_detail(
         review_htmls.push(render_body(ctx, target, repo_name, &review.body).await);
     }
 
+    let has_meta = !mr.labels.is_empty()
+        || !mr.assignees.is_empty()
+        || !mr.requested_reviewers.is_empty()
+        || milestone_title.is_some();
     Ok(html! {
         h3 { "#" (mr.number) " " (mr.title) }
         p class="muted" {
             code { (source_label) } " -> " code { (mr.target_branch) }
         }
         p class="muted" { (t::opened_by_prefix(locale)) (mr.author) (t::opened_by_middle(locale)) (mr.created_at) }
-        @if !mr.labels.is_empty() {
-            p {
-                @for name in &mr.labels {
-                    (super::components::label_pill(name, label_colors.get(name.as_str()).copied().unwrap_or("#999999")))
-                    " "
+        div class=(if has_meta { "mr-top" } else { "mr-top no-side" }) {
+            div class="mr-top-main" {
+            @if !mr.description.is_empty() {
+                div class="readme plain" { (PreEscaped(&description_html)) }
+            }
+            (mentioned_in)
+            @if let Some(paths) = &conflicts {
+                (render_conflict_notice(repo_name, &mr, paths, locale))
+            }
+            (render_mr_actions(
+                &mr,
+                can_manage,
+                can_merge,
+                mr.source_repo == target.uid,
+                mr.source_repo == target.uid && target_config.protected_branches.contains(mr.source_branch.as_str()),
+                fast_forwardable,
+                repo_name,
+                repo_uid,
+                &csrf_field(headers),
+                locale,
+            ))
+
+            @if can_manage && mr.status == MrStatus::Open {
+                details class="mr-edit" {
+                summary { (t::edit_metadata_heading(locale)) }
+                form method="post" action=(mutation_url("edit_metadata", repo_name)) class="form-grid" {
+                    (PreEscaped(csrf_field(headers)))
+                    input type="hidden" name="number" value=(mr.number);
+                                input type="hidden" name="repo_uid" value=(repo_uid);
+                    div class="field wide" {
+                        label { (t::title_label(locale)) }
+                        input name="title" size="40" value=(mr.title);
+                    }
+                    div class="field wide" {
+                        label { (t::description_label(locale)) }
+                        textarea name="description" rows="4" cols="60" { (mr.description) }
+                    }
+                    div class="field" {
+                        label { (t::labels_label(locale)) }
+                        input name="labels" size="40" value=(mr.labels.join(", ")) placeholder=(t::labels_placeholder(locale));
+                    }
+                    div class="field" {
+                        label { (t::assignees_label(locale)) }
+                        input name="assignees" size="40" value=(mr.assignees.join(", ")) placeholder=(t::assignees_placeholder(locale));
+                    }
+                    div class="field" {
+                        label { (t::reviewers_label(locale)) }
+                        input name="reviewers" size="40" value=(mr.requested_reviewers.join(", ")) placeholder=(t::reviewers_placeholder(locale));
+                    }
+                    (milestone_field)
+                    p class="wide" { button type="submit" { (t::save_button(locale)) } }
+                }
                 }
             }
-        }
-        @if !mr.assignees.is_empty() {
-            p class="muted" { (t::assignees_label(locale)) ": " (mr.assignees.join(", ")) }
-        }
-        @if !mr.requested_reviewers.is_empty() {
-            p class="muted" { (t::reviewers_label(locale)) ": " (mr.requested_reviewers.join(", ")) }
-        }
-        @if let Some(title) = &milestone_title {
-            p class="muted" { (t::milestone_label(locale)) ": " (title) }
-        }
-        @if !mr.description.is_empty() {
-            div class="readme plain" { (PreEscaped(&description_html)) }
-        }
-        (mentioned_in)
-        @if let Some(paths) = &conflicts {
-            (render_conflict_notice(repo_name, &mr, paths, locale))
-        }
-        (render_mr_actions(
-            &mr,
-            can_manage,
-            can_merge,
-            mr.source_repo == target.uid,
-            mr.source_repo == target.uid && target_config.protected_branches.contains(mr.source_branch.as_str()),
-            fast_forwardable,
-            repo_name,
-            repo_uid,
-            &csrf_field(headers),
-            locale,
-        ))
-
-        @if can_manage && mr.status == MrStatus::Open {
-            h4 { (t::edit_metadata_heading(locale)) }
-            form method="post" action=(mutation_url("edit_metadata", repo_name)) {
-                (PreEscaped(csrf_field(headers)))
-                input type="hidden" name="number" value=(mr.number);
-                            input type="hidden" name="repo_uid" value=(repo_uid);
-                div class="field" {
-                    label { (t::title_label(locale)) }
-                    input name="title" size="40" value=(mr.title);
+            }
+            @if has_meta {
+                aside class="mr-side" {
+            @if !mr.labels.is_empty() {
+                p {
+                    @for name in &mr.labels {
+                        (super::components::label_pill(name, label_colors.get(name.as_str()).copied().unwrap_or("#999999")))
+                        " "
+                    }
                 }
-                div class="field" {
-                    label { (t::description_label(locale)) }
-                    textarea name="description" rows="4" cols="60" { (mr.description) }
+            }
+            @if !mr.assignees.is_empty() {
+                p class="muted" { (t::assignees_label(locale)) ": " (mr.assignees.join(", ")) }
+            }
+            @if !mr.requested_reviewers.is_empty() {
+                p class="muted" { (t::reviewers_label(locale)) ": " (mr.requested_reviewers.join(", ")) }
+            }
+            @if let Some(title) = &milestone_title {
+                p class="muted" { (t::milestone_label(locale)) ": " (title) }
+            }
                 }
-                div class="field" {
-                    label { (t::labels_label(locale)) }
-                    input name="labels" size="40" value=(mr.labels.join(", ")) placeholder=(t::labels_placeholder(locale));
-                }
-                div class="field" {
-                    label { (t::assignees_label(locale)) }
-                    input name="assignees" size="40" value=(mr.assignees.join(", ")) placeholder=(t::assignees_placeholder(locale));
-                }
-                div class="field" {
-                    label { (t::reviewers_label(locale)) }
-                    input name="reviewers" size="40" value=(mr.requested_reviewers.join(", ")) placeholder=(t::reviewers_placeholder(locale));
-                }
-                (milestone_field)
-                p { button type="submit" { (t::save_button(locale)) } }
             }
         }
 
