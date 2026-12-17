@@ -147,6 +147,29 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
     contain a text, paged.
   - On a repo larger than `[api] path_required_above_mib` (256 MiB by
     default), log and search need a `path`.
+- `/_api/v1/merges` endpoints, to work with merge requests (reads need
+  `repo:read`; opening, commenting and reviewing need `repo:write`; editing,
+  closing or reopening someone else's merge request, and merging, need
+  developer on the repo as in the web UI; a token confined to paths gets
+  none of them). The merge request's number goes in `?number=`:
+  - `GET /_api/v1/merges/list/{namespace/name}?status=&q=`: merge requests,
+    newest first, paged; `status` is `open` (default), `closed` or `all`.
+  - `GET /_api/v1/merges/view/{namespace/name}?number=`: one merge request
+    with its reviews, comments, source head and whether it would merge
+    cleanly.
+  - `POST /_api/v1/merges/create/{namespace/name}`: open a merge request
+    from a branch of the repo or of a fork of it.
+  - `POST /_api/v1/merges/comment/{namespace/name}?number=`: comment on the
+    thread or on a diff line.
+  - `POST /_api/v1/merges/review/{namespace/name}?number=`: approve,
+    request changes or comment, naming the source head reviewed; a review
+    of an older head is refused.
+  - `PATCH /_api/v1/merges/edit/{namespace/name}?number=`: title,
+    description, labels, assignees, reviewers.
+  - `POST /_api/v1/merges/{close,reopen,ready,draft}/{namespace/name}?number=`.
+  - `POST /_api/v1/merges/merge/{namespace/name}?number=`: merge with
+    `merge`, `squash`, `rebase` or `fast_forward`, optionally deleting the
+    source branch.
 - Repo visibility `unlisted`: anyone with the URL reads and clones the
   repo without signing in, but it is left out of the index, search,
   profiles, group pages and federation, and every page carries `noindex`.
