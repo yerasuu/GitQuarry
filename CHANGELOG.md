@@ -122,6 +122,17 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   `gitquarry.toml` with `RateLimit-*` response headers; `?dry_run=true`,
   `Idempotency-Key` replay and `?rev=` pinned to a commit are ready for the
   endpoints that will use them.
+- `/_api/v1` repo endpoints, for the `gq` CLI and agents:
+  - `GET /_api/v1/repos`: the repos the token names, paged, with
+    `?namespace=` to keep one namespace.
+  - `GET /_api/v1/repos/{namespace/name}`: one repo, with the token's
+    permission on it and its web and clone URLs.
+  - `POST /_api/v1/repos`: create an empty repo (instance admins, token with
+    `repo:admin`).
+  - `POST /_api/v1/forks/{namespace/name}`: fork into your own namespace or
+    a group you own (token with `repo:write`).
+  - `PATCH /_api/v1/repos/{namespace/name}`: change the description,
+    visibility or archived flag (`repo:admin`).
 - Repo visibility `unlisted`: anyone with the URL reads and clones the
   repo without signing in, but it is left out of the index, search,
   profiles, group pages and federation, and every page carries `noindex`.
