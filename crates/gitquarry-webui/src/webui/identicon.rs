@@ -84,9 +84,9 @@ fn identicon_impl(seed: &str, size_px: Option<u32>) -> Markup {
         svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 5 5" width=[size_px] height=[size_px]
             class=(if size_px.is_some() { "avatar avatar-fixed" } else { "avatar" })
             aria-hidden="true" focusable="false" {
-            rect x="0" y="0" width="5" height="5" fill="var(--surface)";
+            rect x="0" y="0" width="5" height="5" fill="var(--surface)" {}
             @for (row, col) in cells {
-                rect x=(col) y=(row) width="1" height="1" fill=(format!("hsl({hue} 55% 45%)"));
+                rect x=(col) y=(row) width="1" height="1" fill=(format!("hsl({hue} 55% 45%)")) {}
             }
         }
     }
