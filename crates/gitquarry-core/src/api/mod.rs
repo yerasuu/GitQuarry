@@ -15,6 +15,7 @@ pub mod cursor;
 pub mod error;
 pub mod idempotency;
 pub mod limits;
+mod merges;
 mod repos;
 pub mod revision;
 mod whoami;
@@ -62,6 +63,14 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
         .route(
             "/_api/v1/code/search/{*repo}",
             get(code::search).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/merges/list/{*repo}",
+            get(merges::list).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/merges/view/{*repo}",
+            get(merges::view).fallback(method_not_allowed),
         )
         .route("/_api/v1/{*rest}", any(not_found))
         .layer(axum::middleware::from_fn_with_state(

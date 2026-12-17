@@ -40,6 +40,20 @@ pub enum ErrorCode {
     /// request reading it and writing it; nothing was written. A retry
     /// (under a new `Idempotency-Key`) applies on top of the newer state.
     EditConflict,
+    /// The merge request isn't in a status or draft state that allows the
+    /// action: closing a closed one, editing or merging a merged one,
+    /// merging a draft.
+    InvalidState,
+    /// A review names a source head that is no longer the source branch's
+    /// head; view the merge request again and review what is there now.
+    StaleHead,
+    /// A merge a gate refuses for now: changes requested, required
+    /// reviewers missing, a fast-forward of diverged branches, a branch
+    /// that is gone.
+    MergeBlocked,
+    /// The merge would conflict; nothing was written. The message names
+    /// the conflicting paths.
+    MergeConflict,
     /// `/_packages/*` on an instance without `[artifacts]`.
     ArtifactsUnavailable,
     /// `/_packages/*` couldn't reach `gitquarry-artifacts`, or it stalled
@@ -65,6 +79,10 @@ impl ErrorCode {
             ErrorCode::ResponseTooLarge => "response_too_large",
             ErrorCode::AlreadyExists => "already_exists",
             ErrorCode::EditConflict => "edit_conflict",
+            ErrorCode::InvalidState => "invalid_state",
+            ErrorCode::StaleHead => "stale_head",
+            ErrorCode::MergeBlocked => "merge_blocked",
+            ErrorCode::MergeConflict => "merge_conflict",
             ErrorCode::ArtifactsUnavailable => "artifacts_unavailable",
             ErrorCode::ArtifactsUnreachable => "artifacts_unreachable",
             ErrorCode::Internal => "internal",
@@ -82,7 +100,13 @@ impl ErrorCode {
             }
             ErrorCode::RequestTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             ErrorCode::IdempotencyKeyReused => StatusCode::UNPROCESSABLE_ENTITY,
-            ErrorCode::IdempotencyKeyInUse | ErrorCode::AlreadyExists | ErrorCode::EditConflict => StatusCode::CONFLICT,
+            ErrorCode::IdempotencyKeyInUse
+            | ErrorCode::AlreadyExists
+            | ErrorCode::EditConflict
+            | ErrorCode::InvalidState
+            | ErrorCode::StaleHead
+            | ErrorCode::MergeBlocked
+            | ErrorCode::MergeConflict => StatusCode::CONFLICT,
             ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::ArtifactsUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::ArtifactsUnreachable => StatusCode::BAD_GATEWAY,
