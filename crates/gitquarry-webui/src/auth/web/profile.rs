@@ -172,16 +172,23 @@ pub fn render_profile(
     locale: gitquarry_i18n::Locale,
 ) -> Markup {
     html! {
-        h3 { (identicon::account_avatar(username, avatar_content_type)) (username) }
-        @if is_own_profile {
-            p class="muted" { a href="/_account/profile" { (gitquarry_i18n::web::auth::profile::account_settings_link(locale)) } }
-        }
-        @if favorites_public {
-            p class="muted" {
-                a href=(format!("/_profile/{}/favorites", url_encode(username))) { "view favorites" }
+        div class="profile-page" {
+            aside class="profile-side" {
+                h3 { (identicon::account_avatar(username, avatar_content_type)) (username) }
+                @if is_own_profile {
+                    p class="muted" { a href="/_account/profile" { (gitquarry_i18n::web::auth::profile::account_settings_link(locale)) } }
+                }
+                @if favorites_public {
+                    p class="muted" {
+                        a href=(format!("/_profile/{}/favorites", url_encode(username))) { "view favorites" }
+                    }
+                }
+            }
+            section class="profile-main" {
+                h4 { (gitquarry_i18n::web::auth::profile::profile_repos_heading(locale)) }
+                (render_repo_table(repos, locale))
             }
         }
-        (render_repo_table(repos, locale))
     }
 }
 
