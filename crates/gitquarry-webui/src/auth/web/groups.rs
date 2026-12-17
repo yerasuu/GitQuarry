@@ -501,8 +501,9 @@ pub fn render_groups_page(
         // group to nest under — the `<select>` below is what decides whether
         // there's anywhere they may create.
         @if is_admin || !manageable.is_empty() {
+            div class="card card-pad add-user-card" {
             h4 { (gitquarry_i18n::web::auth::groups::groups_create_heading(locale)) }
-            form method="post" action="/_groups" data-async data-async-target="#groups-list" {
+            form method="post" action="/_groups" class="form-grid" data-async data-async-target="#groups-list" {
                 (PreEscaped(csrf))
                 input type="hidden" name="group_action" value="add_group";
                 select name="parent" {
@@ -514,8 +515,9 @@ pub fn render_groups_page(
                     }
                 }
                 input name="name" size="30" placeholder=(gitquarry_i18n::web::auth::groups::groups_name_placeholder(locale));
-                input name="description" size="40" placeholder=(gitquarry_i18n::web::auth::groups::groups_description_placeholder(locale));
-                button type="submit" { (gitquarry_i18n::web::auth::groups::groups_create_button(locale)) }
+                input class="wide" name="description" size="40" placeholder=(gitquarry_i18n::web::auth::groups::groups_description_placeholder(locale));
+                p class="wide" { button type="submit" { (gitquarry_i18n::web::auth::groups::groups_create_button(locale)) } }
+            }
             }
         }
     }

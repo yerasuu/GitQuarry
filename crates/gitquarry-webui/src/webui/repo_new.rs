@@ -243,7 +243,8 @@ fn render_new_form(
         // instead of swapping a fragment in place, so an F5 afterward can
         // warn about resubmitting -- an accepted trade for a create that
         // actually lands on the repo it just made.
-        form method="post" action="/_new" {
+        div class="card card-pad" {
+        form method="post" action="/_new" class="form-grid" {
             (PreEscaped(csrf))
             div class="field" {
                 label { (repo_new_namespace_label(locale)) }
@@ -259,7 +260,7 @@ fn render_new_form(
                 input name="name" size="40" placeholder=(repo_new_name_placeholder(locale)) required autofocus;
                 span class="hint" { (repo_new_name_hint(locale)) }
             }
-            div class="field" {
+            div class="field wide" {
                 label { (repo_new_description_label(locale)) }
                 input name="description" size="60";
             }
@@ -277,7 +278,8 @@ fn render_new_form(
                 label { (repo_new_template_label(locale)) }
                 input name="template" size="40" placeholder=(repo_new_template_placeholder(locale));
             }
-            p { button type="submit" { (repo_new_create_button(locale)) } }
+            p class="wide" { button type="submit" { (repo_new_create_button(locale)) } }
+        }
         }
       }
     }
