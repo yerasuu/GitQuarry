@@ -68,7 +68,7 @@ a { text-underline-offset: 0.18em; }
 
 /* Inputs sit on their own surface, so the light theme can use a soft page
    background (less glare) while a field still reads as a field. */
-form input, form select, form textarea, .field > input, .field > select, .field > textarea { background: var(--input-bg, var(--bg)); }
+form input, form select, form textarea, .field > input, .field > select, .field > textarea { background-color: var(--input-bg, var(--bg)); }
 
 /* One scale for shapes and sizes, taken from the density tokens, so no piece
    is a different height or roundness from its neighbour:
