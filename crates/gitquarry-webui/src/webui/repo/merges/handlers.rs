@@ -108,7 +108,7 @@ async fn require_manage_permission(
     let perm =
         gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, repo_name)
             .await?;
-    if perm < Some(Permission::Developer) {
+    if !domain::merge_request::may_manage(&mr.author, &me.username, perm) {
         return Err(AppError::forbidden(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::write_permission_required(locale)
@@ -712,7 +712,7 @@ async fn require_developer_permission(
     let perm =
         gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, repo_name)
             .await?;
-    if perm < Some(Permission::Developer) {
+    if !domain::merge_request::may_merge(perm) {
         return Err(AppError::forbidden(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::write_permission_required(locale)
@@ -751,22 +751,18 @@ pub(crate) async fn handler_merge_post(
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
     require_developer_permission(&ctx, &me, &name, locale).await?;
 
-    // Fetched before merging (not after — `merge` doesn't touch
-    // `source_repo`/`source_branch`, but reading it now means one fewer
-    // storage round-trip either way) so the branch-delete below has
-    // something to act on. Only a same-repo MR's source branch is ever
-    // eligible — a cross-fork MR's source branch lives on a different
-    // repo entirely, out of scope for this checkbox.
-    let source_branch = domain::merge_request::get(&ctx, &resolved, form.number)
-        .await
-        .map_err(mr_error(&headers, &name, form.number))?
-        .filter(|mr| mr.source_repo == resolved.uid)
-        .map(|mr| mr.source_branch);
-
-    match domain::merge_request::merge(&ctx, &resolved, form.number, &me.username, form.strategy, locale)
-        .await
-        .map_err(mr_error(&headers, &name, form.number))?
-    {
+    let (outcome, _deleted) = domain::merge_request::merge_and_delete_source(
+        &ctx,
+        &resolved,
+        form.number,
+        &me.username,
+        form.strategy,
+        form.delete_branch == "1",
+        locale,
+    )
+    .await
+    .map_err(mr_error(&headers, &name, form.number))?;
+    match outcome {
         domain::merge_request::MergeOutcome::Merged(sha) => {
             gitquarry_core::storage::audit::record(
                 ctx.backend().as_ref(),
@@ -777,15 +773,6 @@ pub(crate) async fn handler_merge_post(
                 Some(sha),
             )
             .await;
-            // Best-effort, same tolerance the merge's own closing-keyword
-            // auto-close has: a protected or already-gone branch just
-            // silently doesn't delete rather than failing the merge that
-            // already succeeded.
-            if form.delete_branch == "1"
-                && let Some(branch) = source_branch
-            {
-                let _ = domain::repo::delete_branch(&resolved, &branch, locale).await;
-            }
         }
         domain::merge_request::MergeOutcome::Conflict(paths) => {
             // An async submit swaps `#mr-actions` with whatever comes back,

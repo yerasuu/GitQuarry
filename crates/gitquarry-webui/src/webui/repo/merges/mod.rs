@@ -15,7 +15,6 @@ use crate::webui::{
 };
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
-use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain;
 use gitquarry_core::storage::merge_requests::{MrReview, MrStatus, ReviewVerdict};
 use gitquarry_i18n::Locale;
@@ -354,18 +353,12 @@ pub(super) async fn render_merges_list(
     headers: &HeaderMap,
     locale: Locale,
 ) -> Result<String, AppError> {
-    let mut mrs = domain::merge_request::list(ctx, target, None).await?;
-    match status {
-        "open" => mrs.retain(|mr| mr.status == MrStatus::Open),
-        "closed" => mrs.retain(|mr| mr.status != MrStatus::Open),
-        _ => {}
-    }
-    if let Some(q) = q {
-        let q_lower = q.to_ascii_lowercase();
-        mrs.retain(|mr| {
-            mr.title.to_ascii_lowercase().contains(&q_lower) || mr.description.to_ascii_lowercase().contains(&q_lower)
-        });
-    }
+    let filter = match status {
+        "open" => domain::merge_request::StatusFilter::Open,
+        "closed" => domain::merge_request::StatusFilter::NotOpen,
+        _ => domain::merge_request::StatusFilter::All,
+    };
+    let mrs = domain::merge_request::search(ctx, target, filter, q).await?;
     let avatars = gitquarry_core::auth::access::avatar_content_types(
         &ctx.backend(),
         &ctx.cipher,
@@ -567,7 +560,7 @@ async fn can_manage(ctx: &AppContext, headers: &HeaderMap, repo_name: &str, auth
         repo_name,
     )
     .await?;
-    Ok(perm >= Some(Permission::Developer))
+    Ok(domain::merge_request::may_manage(author, &user.username, perm))
 }
 
 /// `true` if the current session can merge this MR: `Developer`+ on the
@@ -585,7 +578,7 @@ async fn can_merge(ctx: &AppContext, headers: &HeaderMap, repo_name: &str) -> Re
         repo_name,
     )
     .await?;
-    Ok(perm >= Some(Permission::Developer))
+    Ok(domain::merge_request::may_merge(perm))
 }
 
 /// Same `#[allow]` every other multi-source webui view carries

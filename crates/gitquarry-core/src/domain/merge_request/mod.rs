@@ -15,6 +15,16 @@
 //! to see a fork's objects, so [`diff`]/[`merge`] fetch them on demand via
 //! [`crate::git::fetch_local`] into a scratch ref, never persisted to the
 //! target's own manifest (see [`fetch_source_ref`]'s own doc comment).
+//!
+//! Every refusal made on purpose is a [`Rejection`], so a caller can tell
+//! one from a storage failure. The `preview_*` functions run every check
+//! their writing counterpart runs and write nothing, for a dry run.
+
+mod rejection;
+mod state;
+
+pub use rejection::{Rejection, RejectionKind};
+pub use state::{StateChange, StatusFilter, matches_query, may_manage, may_merge};
 
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
@@ -27,8 +37,10 @@ use crate::storage::merge_requests::{
 use crate::storage::remote::Remote;
 use crate::storage::uid::Uid;
 use anyhow::{Result, bail};
+use gitquarry_i18n::shared::merge_request as msg;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::time::now_stamp;
+use rejection::reject;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -111,10 +123,13 @@ async fn resolve_title_and_description(
     new: &NewMergeRequest<'_>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<(String, String)> {
+    let valid_title = |title: &str| {
+        crate::validate::validate_issue_title(title).map_err(|e| reject(RejectionKind::Invalid, e.to_string()))
+    };
     let title = new.title.trim();
     let description = new.description;
     if !title.is_empty() && !description.trim().is_empty() {
-        return Ok((crate::validate::validate_issue_title(title)?, description.to_string()));
+        return Ok((valid_title(title)?, description.to_string()));
     }
 
     // Only opened when something is actually missing — a fully filled-in
@@ -140,22 +155,22 @@ async fn resolve_title_and_description(
         description.to_string()
     };
     if title.is_empty() {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_needs_a_title(locale)
-        );
+        return Err(reject(RejectionKind::Invalid, msg::merge_request_needs_a_title(locale)));
     }
-    Ok((crate::validate::validate_issue_title(title)?, description))
+    Ok((valid_title(title)?, description))
 }
 
+/// The merge request [`create`] would store for `new`, after every check
+/// it runs, with `number` 0: none is minted and nothing is written.
+///
 /// `Err` if `new.source_repo` isn't the target itself or one of its forks
 /// (`RepoConfig::forked_from` pointing back at `target.uid`), or if
 /// `source_branch`/`target_branch` aren't actual branches on their
 /// respective repos.
-pub async fn create(
+pub async fn preview_create(
     ctx: &AppContext,
     target: &ResolvedRepo,
-    new: NewMergeRequest<'_>,
+    new: &NewMergeRequest<'_>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<MergeRequestMeta> {
     let fork_remote;
@@ -165,39 +180,29 @@ pub async fn create(
         fork_remote = ctx.remote_for_uid(new.source_repo);
         let (source_config, etag) = fork_remote.get_repo_config().await?;
         if etag.is_none() {
-            bail!(
-                "{}",
-                gitquarry_i18n::shared::repo::repo_not_found(locale, new.source_repo.as_str())
-            );
+            return Err(reject(
+                RejectionKind::NotFound,
+                gitquarry_i18n::shared::repo::repo_not_found(locale, new.source_repo.as_str()),
+            ));
         }
         if source_config.forked_from.as_ref() != Some(&target.uid) {
-            bail!(
-                "{}",
-                gitquarry_i18n::shared::merge_request::source_repo_not_a_fork(locale)
-            );
+            return Err(reject(RejectionKind::Invalid, msg::source_repo_not_a_fork(locale)));
         }
         &fork_remote
     };
-    if !branch_exists(source_remote, new.source_branch).await? {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_branch_not_found(locale, new.source_branch)
-        );
-    }
-    if !branch_exists(&target.remote, new.target_branch).await? {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_branch_not_found(locale, new.target_branch)
-        );
+    for (remote, branch) in [(source_remote, new.source_branch), (&target.remote, new.target_branch)] {
+        if !branch_exists(remote, branch).await? {
+            return Err(reject(
+                RejectionKind::Invalid,
+                msg::merge_request_branch_not_found(locale, branch),
+            ));
+        }
     }
 
-    let (title, description) = resolve_title_and_description(ctx, target, source_remote, &new, locale).await?;
-
-    let backend = ctx.backend();
-    let number = merge_requests::next_mr_number(backend.as_ref(), &ctx.cipher, &target.uid).await?;
+    let (title, description) = resolve_title_and_description(ctx, target, source_remote, new, locale).await?;
     let stamp = now_stamp();
-    let mr = MergeRequestMeta {
-        number,
+    Ok(MergeRequestMeta {
+        number: 0,
         title,
         description,
         source_repo: new.source_repo.clone(),
@@ -215,7 +220,20 @@ pub async fn create(
         assignees: Vec::new(),
         requested_reviewers: Vec::new(),
         milestone: None,
-    };
+    })
+}
+
+/// Stores the merge request [`preview_create`] describes under the next
+/// number, refused for the same reasons.
+pub async fn create(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    new: NewMergeRequest<'_>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<MergeRequestMeta> {
+    let mut mr = preview_create(ctx, target, &new, locale).await?;
+    let backend = ctx.backend();
+    mr.number = merge_requests::next_mr_number(backend.as_ref(), &ctx.cipher, &target.uid).await?;
     let cas = merge_requests::put_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mr, None).await?;
     if cas != Cas::Ok {
         bail!("MR number collision — the counter is supposed to guarantee this never happens");
@@ -251,43 +269,40 @@ pub async fn list(
     Ok(mrs)
 }
 
-/// `Err` if `number` doesn't exist or isn't currently in `expected` status —
-/// no reopening a merged MR, no closing an already-closed one.
-async fn transition(
+/// [`list`] with every status, narrowed by `status` and, when given, to
+/// those whose title or description contains `query` ([`matches_query`]).
+pub async fn search(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    status: StatusFilter,
+    query: Option<&str>,
+) -> Result<Vec<MergeRequestMeta>> {
+    let mut mrs = list(ctx, target, None).await?;
+    mrs.retain(|mr| status.keeps(mr) && query.is_none_or(|q| matches_query(mr, q)));
+    Ok(mrs)
+}
+
+fn not_found(number: u64, locale: gitquarry_i18n::Locale) -> anyhow::Error {
+    reject(RejectionKind::NotFound, msg::merge_request_not_found(locale, number))
+}
+
+/// Applies `change` to `number` in one get/CAS-put; closing also emits the
+/// `Closed` event. `Err` if `number` doesn't exist or [`StateChange::apply`]
+/// refuses it.
+pub async fn change_state(
     ctx: &AppContext,
     target: &ResolvedRepo,
     number: u64,
-    expected: MrStatus,
-    next: MrStatus,
+    change: StateChange,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
     let backend = ctx.backend();
     let (mr, etag) = merge_requests::get_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, number).await?;
-    let Some(mut mr) = mr else {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_not_found(locale, number)
-        );
-    };
-    if mr.status != expected {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_wrong_status(locale)
-        );
-    }
-    mr.status = next;
-    mr.updated_at = now_stamp();
-    merge_requests::put_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mr, etag.as_deref()).await
-}
-
-pub async fn close(
-    ctx: &AppContext,
-    target: &ResolvedRepo,
-    number: u64,
-    locale: gitquarry_i18n::Locale,
-) -> Result<Cas> {
-    let cas = transition(ctx, target, number, MrStatus::Open, MrStatus::Closed, locale).await?;
-    if cas == Cas::Ok {
+    let mut mr = mr.ok_or_else(|| not_found(number, locale))?;
+    change.apply(&mut mr, locale)?;
+    let cas =
+        merge_requests::put_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mr, etag.as_deref()).await?;
+    if cas == Cas::Ok && change == StateChange::Close {
         crate::events::emit(
             ctx,
             crate::events::RepoEvent::MergeRequest {
@@ -300,43 +315,22 @@ pub async fn close(
     Ok(cas)
 }
 
+pub async fn close(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    number: u64,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Cas> {
+    change_state(ctx, target, number, StateChange::Close, locale).await
+}
+
 pub async fn reopen(
     ctx: &AppContext,
     target: &ResolvedRepo,
     number: u64,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    transition(ctx, target, number, MrStatus::Closed, MrStatus::Open, locale).await
-}
-
-/// `Err` if `number` doesn't exist, isn't `Open`, or is already in the
-/// requested draft state — same "no-op transition rejected" shape
-/// [`transition`] gives `close`/`reopen`, just keyed on `is_draft` instead
-/// of `status` since a draft MR is still `Open`, not a third status.
-async fn set_draft(
-    ctx: &AppContext,
-    target: &ResolvedRepo,
-    number: u64,
-    draft: bool,
-    locale: gitquarry_i18n::Locale,
-) -> Result<Cas> {
-    let backend = ctx.backend();
-    let (mr, etag) = merge_requests::get_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, number).await?;
-    let Some(mut mr) = mr else {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_not_found(locale, number)
-        );
-    };
-    if mr.status != MrStatus::Open || mr.is_draft == draft {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_wrong_status(locale)
-        );
-    }
-    mr.is_draft = draft;
-    mr.updated_at = now_stamp();
-    merge_requests::put_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mr, etag.as_deref()).await
+    change_state(ctx, target, number, StateChange::Reopen, locale).await
 }
 
 pub async fn mark_draft(
@@ -345,7 +339,7 @@ pub async fn mark_draft(
     number: u64,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    set_draft(ctx, target, number, true, locale).await
+    change_state(ctx, target, number, StateChange::MarkDraft, locale).await
 }
 
 pub async fn mark_ready(
@@ -354,7 +348,7 @@ pub async fn mark_ready(
     number: u64,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    set_draft(ctx, target, number, false, locale).await
+    change_state(ctx, target, number, StateChange::MarkReady, locale).await
 }
 
 /// Bundled so [`edit_metadata`] doesn't cross clippy's `too_many_arguments`
@@ -392,13 +386,53 @@ pub async fn edit_metadata(
     edit: MrMetadataEdit<'_>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    let title = crate::validate::validate_issue_title(edit.title)?;
+    let (mr, etag) = edited(ctx, target, number, &edit, locale).await?;
+    let cas = merge_requests::put_merge_request(ctx.backend().as_ref(), &ctx.cipher, &target.uid, &mr, etag.as_deref())
+        .await?;
+    if cas == Cas::Ok {
+        crate::events::emit(
+            ctx,
+            crate::events::RepoEvent::MergeRequest {
+                repo_uid: target.uid.clone(),
+                number,
+                action: crate::events::MergeRequestAction::Updated,
+            },
+        );
+    }
+    Ok(cas)
+}
+
+/// The merge request [`edit_metadata`] would store, after every check it
+/// runs; nothing is written.
+pub async fn preview_edit(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    number: u64,
+    edit: &MrMetadataEdit<'_>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<MergeRequestMeta> {
+    Ok(edited(ctx, target, number, edit, locale).await?.0)
+}
+
+/// `number` with `edit` applied, and the etag it was read at.
+async fn edited(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    number: u64,
+    edit: &MrMetadataEdit<'_>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<(MergeRequestMeta, Option<String>)> {
+    let title =
+        crate::validate::validate_issue_title(edit.title).map_err(|e| reject(RejectionKind::Invalid, e.to_string()))?;
     let (config, _etag) = target.remote.get_repo_config().await?;
     let known_labels: std::collections::BTreeSet<&str> = config.labels.iter().map(|l| l.name.as_str()).collect();
     let mut labels = Vec::new();
     for name in edit.labels_csv.split(',').map(str::trim).filter(|n| !n.is_empty()) {
         if !known_labels.contains(name) {
-            bail!("{}", gitquarry_i18n::shared::repo::unknown_label(locale, name));
+            return Err(reject(
+                RejectionKind::Invalid,
+                gitquarry_i18n::shared::repo::unknown_label(locale, name),
+            ));
         }
         labels.push(name.to_string());
     }
@@ -408,7 +442,10 @@ pub async fn edit_metadata(
     for username in edit.assignees_csv.split(',').map(str::trim).filter(|n| !n.is_empty()) {
         let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, username).await?;
         if user.is_none() {
-            bail!("{}", gitquarry_i18n::shared::repo::unknown_assignee(locale, username));
+            return Err(reject(
+                RejectionKind::Invalid,
+                gitquarry_i18n::shared::repo::unknown_assignee(locale, username),
+            ));
         }
         assignees.push(username.to_string());
     }
@@ -416,26 +453,18 @@ pub async fn edit_metadata(
     for username in edit.reviewers_csv.split(',').map(str::trim).filter(|n| !n.is_empty()) {
         let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, username).await?;
         if user.is_none() {
-            bail!(
-                "{}",
-                gitquarry_i18n::shared::merge_request::unknown_reviewer(locale, username)
-            );
+            return Err(reject(RejectionKind::Invalid, msg::unknown_reviewer(locale, username)));
         }
         reviewers.push(username.to_string());
     }
 
     let (mr, etag) = merge_requests::get_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, number).await?;
-    let Some(mut mr) = mr else {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_not_found(locale, number)
-        );
-    };
+    let mut mr = mr.ok_or_else(|| not_found(number, locale))?;
     if mr.status != MrStatus::Open {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_wrong_status(locale)
-        );
+        return Err(reject(
+            RejectionKind::WrongStatus,
+            msg::merge_request_wrong_status(locale),
+        ));
     }
     mr.title = title;
     mr.description = edit.description.to_string();
@@ -457,19 +486,7 @@ pub async fn edit_metadata(
         let _ = edit.milestone;
     }
     mr.updated_at = now_stamp();
-    let cas =
-        merge_requests::put_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mr, etag.as_deref()).await?;
-    if cas == Cas::Ok {
-        crate::events::emit(
-            ctx,
-            crate::events::RepoEvent::MergeRequest {
-                repo_uid: target.uid.clone(),
-                number,
-                action: crate::events::MergeRequestAction::Updated,
-            },
-        );
-    }
-    Ok(cas)
+    Ok((mr, etag))
 }
 
 /// `Err` if `number` doesn't exist — a comment can't be left on an MR that
@@ -501,10 +518,7 @@ pub async fn add_line_comment(
     locale: gitquarry_i18n::Locale,
 ) -> Result<()> {
     if anchor.path.is_empty() || anchor.line == 0 {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::invalid_comment_anchor(locale)
-        );
+        return Err(reject(RejectionKind::Invalid, msg::invalid_comment_anchor(locale)));
     }
     add_comment_anchored(ctx, target, number, author, body, Some(anchor), locale).await
 }
@@ -519,10 +533,7 @@ async fn add_comment_anchored(
     locale: gitquarry_i18n::Locale,
 ) -> Result<()> {
     if get(ctx, target, number).await?.is_none() {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_not_found(locale, number)
-        );
+        return Err(not_found(number, locale));
     }
     let comment = MrComment {
         author: author.to_string(),
@@ -642,39 +653,39 @@ pub async fn add_review(
     new: NewReview<'_>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<()> {
-    let NewReview {
-        author,
-        verdict,
-        body,
-        seen_head,
-    } = new;
-    let Some(mr) = get(ctx, target, number).await? else {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_not_found(locale, number)
-        );
-    };
-    if mr.author == author && verdict != ReviewVerdict::Commented {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::cannot_review_own_merge_request(locale)
-        );
+    let review = preview_review(ctx, target, number, &new, locale).await?;
+    merge_requests::add_mr_review(ctx.backend().as_ref(), &ctx.cipher, &target.uid, number, &review).await
+}
+
+/// The review [`add_review`] would record, after every check it runs;
+/// nothing is written.
+pub async fn preview_review(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    number: u64,
+    new: &NewReview<'_>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<MrReview> {
+    let mr = get(ctx, target, number)
+        .await?
+        .ok_or_else(|| not_found(number, locale))?;
+    if mr.author == new.author && new.verdict != ReviewVerdict::Commented {
+        return Err(reject(
+            RejectionKind::NotAllowed,
+            msg::cannot_review_own_merge_request(locale),
+        ));
     }
     let head_sha = source_head(ctx, target, &mr).await?;
-    if head_sha.as_deref() != seen_head {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::review_of_outdated_head(locale)
-        );
+    if head_sha.as_deref() != new.seen_head {
+        return Err(reject(RejectionKind::StaleHead, msg::review_of_outdated_head(locale)));
     }
-    let review = MrReview {
-        author: author.to_string(),
-        verdict,
-        body: body.to_string(),
+    Ok(MrReview {
+        author: new.author.to_string(),
+        verdict: new.verdict,
+        body: new.body.to_string(),
         created_at: now_stamp(),
         head_sha,
-    };
-    merge_requests::add_mr_review(ctx.backend().as_ref(), &ctx.cipher, &target.uid, number, &review).await
+    })
 }
 
 pub async fn list_reviews(ctx: &AppContext, target: &ResolvedRepo, number: u64) -> Result<Vec<MrReview>> {
@@ -1046,10 +1057,13 @@ async fn merge_commit(
             for sha in shas {
                 let commit = git::commit_detail_for_rebase(git_dir, &sha).await?;
                 let [parent] = commit.parents.as_slice() else {
-                    bail!(
-                        "can't rebase merge request #{}: commit {sha} isn't a single-parent commit (merge or root commit in the source branch)",
-                        mr.number
-                    );
+                    return Err(reject(
+                        RejectionKind::Blocked,
+                        format!(
+                            "can't rebase merge request #{}: commit {sha} isn't a single-parent commit (merge or root commit in the source branch)",
+                            mr.number
+                        ),
+                    ));
                 };
                 let tree = match git::merge_tree(git_dir, &new_tip, &sha, Some(parent)).await? {
                     git::MergeTreeOutcome::Conflicted(paths) => return Ok(MergeOutcome::Conflict(paths)),
@@ -1114,6 +1128,166 @@ async fn missing_required_reviewers(
     Ok((!missing.is_empty()).then_some(missing))
 }
 
+/// What every gate of [`merge`] passed with, read once so the write lands
+/// exactly what was checked.
+struct Ready {
+    mr: MergeRequestMeta,
+    mr_etag: Option<String>,
+    manifest: crate::storage::remote::Manifest,
+    manifest_etag: Option<String>,
+    target_ref: String,
+    target_sha: String,
+    head_sha: String,
+    repo_config: RepoConfig,
+}
+
+/// Runs every gate [`merge`] has before it builds anything, in the mirror
+/// at `git_dir` (the target's, its lock held by the caller).
+async fn ready(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    git_dir: &Path,
+    number: u64,
+    strategy: &MergeStrategy,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Ready> {
+    let backend = ctx.backend();
+    let (mr, mr_etag) = merge_requests::get_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, number).await?;
+    let mr = mr.ok_or_else(|| not_found(number, locale))?;
+    if mr.status != MrStatus::Open {
+        return Err(reject(
+            RejectionKind::WrongStatus,
+            msg::merge_request_wrong_status(locale),
+        ));
+    }
+    if mr.is_draft {
+        return Err(reject(RejectionKind::WrongStatus, msg::merge_request_is_draft(locale)));
+    }
+    let head_ref = fetch_source_ref(ctx, target, git_dir, &mr).await?;
+
+    let (manifest, manifest_etag) = target.remote.get_manifest().await?;
+    let target_ref = format!("refs/heads/{}", mr.target_branch);
+    let gone = |branch: &str| {
+        reject(
+            RejectionKind::Blocked,
+            gitquarry_i18n::shared::repo::not_a_branch(locale, branch),
+        )
+    };
+    let target_sha = manifest
+        .refs
+        .get(&target_ref)
+        .cloned()
+        .ok_or_else(|| gone(&mr.target_branch))?;
+    let head_sha = git::browse::resolve_commit(git_dir, &head_ref)
+        .await?
+        .ok_or_else(|| gone(&mr.source_branch))?;
+
+    // Judged against `head_sha`, the commit this call is about to land, not
+    // the head anyone saw earlier: an approval of any other head approves
+    // code that isn't the code being merged.
+    let reviews = list_reviews(ctx, target, number).await?;
+    let summary = review_summary(&reviews, Some(&head_sha));
+    if !summary.changes_requested_by.is_empty() {
+        return Err(reject(
+            RejectionKind::Blocked,
+            msg::merge_request_changes_requested_pending(locale),
+        ));
+    }
+
+    let (repo_config, _etag) = target.remote.get_repo_config().await?;
+    if let Some(missing) =
+        missing_required_reviewers(&repo_config, git_dir, &mr, &target_sha, &head_sha, &summary).await?
+    {
+        return Err(reject(
+            RejectionKind::Blocked,
+            msg::merge_request_missing_required_reviewers(locale, &missing.join(", ")),
+        ));
+    }
+    if *strategy == MergeStrategy::FastForward && !git::is_ancestor(git_dir, &target_sha, &head_sha).await? {
+        return Err(reject(
+            RejectionKind::Blocked,
+            msg::merge_request_not_fast_forwardable(locale, &mr.target_branch),
+        ));
+    }
+    Ok(Ready {
+        mr,
+        mr_etag,
+        manifest,
+        manifest_etag,
+        target_ref,
+        target_sha,
+        head_sha,
+        repo_config,
+    })
+}
+
+/// What [`preview_merge`] found.
+pub enum MergePreview {
+    /// Every gate passes and no conflict was found: the target branch at
+    /// `target_sha` would take the source at `head_sha`.
+    Clean {
+        target_sha: String,
+        head_sha: String,
+    },
+    Conflict(Vec<String>),
+}
+
+/// Every gate [`merge`] runs, refused for the same reasons, then for a
+/// strategy that builds a commit the same `git merge-tree` probe
+/// [`conflicts`] makes. Writes no bucket object, ref, key or merge request;
+/// the probe only leaves git's own scratch objects in the mirror. For
+/// [`MergeStrategy::Rebase`] the probe merges the whole branch at once, so
+/// a replay that conflicts commit by commit can still pass it.
+pub async fn preview_merge(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    number: u64,
+    strategy: &MergeStrategy,
+    locale: gitquarry_i18n::Locale,
+) -> Result<MergePreview> {
+    let mirror = ctx.open_mirror(target).await?;
+    let Ready {
+        target_sha, head_sha, ..
+    } = ready(ctx, target, &mirror.path, number, strategy, locale).await?;
+    if *strategy != MergeStrategy::FastForward
+        && let git::MergeTreeOutcome::Conflicted(paths) =
+            git::merge_tree(&mirror.path, &target_sha, &head_sha, None).await?
+    {
+        return Ok(MergePreview::Conflict(paths));
+    }
+    Ok(MergePreview::Clean { target_sha, head_sha })
+}
+
+/// [`merge`], then, when `delete_source` is set and the merge landed,
+/// deletes a same-repo merge request's source branch with
+/// [`crate::domain::repo::delete_branch`]. Best-effort: a protected,
+/// default or already-gone branch stays and the merge still stands. A
+/// cross-fork source branch lives on the fork and is never touched. The
+/// `bool` is whether the branch was deleted.
+pub async fn merge_and_delete_source(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    number: u64,
+    merged_by: &str,
+    strategy: MergeStrategy,
+    delete_source: bool,
+    locale: gitquarry_i18n::Locale,
+) -> Result<(MergeOutcome, bool)> {
+    let source_branch = get(ctx, target, number)
+        .await?
+        .filter(|mr| mr.source_repo == target.uid)
+        .map(|mr| mr.source_branch);
+    let outcome = merge(ctx, target, number, merged_by, strategy, locale).await?;
+    let deleted = match (&outcome, source_branch) {
+        (MergeOutcome::Merged(_), Some(branch)) if delete_source => matches!(
+            crate::domain::repo::delete_branch(target, &branch, locale).await,
+            Ok(Cas::Ok)
+        ),
+        _ => false,
+    };
+    Ok((outcome, deleted))
+}
+
 /// Merges `number` into its target branch per `strategy` (or `Conflict`
 /// with the conflicting paths, nothing written), then uploaded and
 /// CAS-linked into the target's own manifest exactly the way a real push
@@ -1142,68 +1316,18 @@ pub async fn merge(
     locale: gitquarry_i18n::Locale,
 ) -> Result<MergeOutcome> {
     let backend = ctx.backend();
-    let (mr, mr_etag) = merge_requests::get_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, number).await?;
-    let Some(mut mr) = mr else {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_not_found(locale, number)
-        );
-    };
-    if mr.status != MrStatus::Open {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_wrong_status(locale)
-        );
-    }
-    if mr.is_draft {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_is_draft(locale)
-        );
-    }
     let mirror = ctx.open_mirror(target).await?;
     let git_dir = &mirror.path;
-    let head_ref = fetch_source_ref(ctx, target, git_dir, &mr).await?;
-
-    let (manifest, manifest_etag) = target.remote.get_manifest().await?;
-    let target_ref = format!("refs/heads/{}", mr.target_branch);
-    let Some(target_sha) = manifest.refs.get(&target_ref).cloned() else {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::repo::not_a_branch(locale, &mr.target_branch)
-        );
-    };
-    let Some(head_sha) = git::browse::resolve_commit(git_dir, &head_ref).await? else {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::repo::not_a_branch(locale, &mr.source_branch)
-        );
-    };
-
-    // Judged against `head_sha`, the commit this call is about to land, not
-    // the head anyone saw earlier: an approval of any other head approves
-    // code that isn't the code being merged.
-    let reviews = list_reviews(ctx, target, number).await?;
-    let summary = review_summary(&reviews, Some(&head_sha));
-    if !summary.changes_requested_by.is_empty() {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_changes_requested_pending(locale)
-        );
-    }
-
-    let (repo_config, _etag) = target.remote.get_repo_config().await?;
-    if let Some(missing) =
-        missing_required_reviewers(&repo_config, git_dir, &mr, &target_sha, &head_sha, &summary).await?
-    {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::merge_request::merge_request_missing_required_reviewers(
-                locale,
-                &missing.join(", ")
-            )
-        );
-    }
+    let Ready {
+        mut mr,
+        mr_etag,
+        manifest,
+        manifest_etag,
+        target_ref,
+        target_sha,
+        head_sha,
+        repo_config,
+    } = ready(ctx, target, git_dir, number, &strategy, locale).await?;
 
     // Fast-forward builds nothing, so it needs no merger identity to stamp,
     // no signing key, and can't conflict: the branch moves to commits that
@@ -1212,12 +1336,6 @@ pub async fn merge(
     // metadata update) is identical either way, which is why this only
     // picks the sha.
     let merge_sha = if strategy == MergeStrategy::FastForward {
-        if !git::is_ancestor(git_dir, &target_sha, &head_sha).await? {
-            bail!(
-                "{}",
-                gitquarry_i18n::shared::merge_request::merge_request_not_fast_forwardable(locale, &mr.target_branch)
-            );
-        }
         head_sha
     } else {
         let (merger_name, merger_email) = merger_identity(ctx, merged_by).await?;
@@ -1262,7 +1380,10 @@ pub async fn merge(
         .put_manifest(&new_manifest, manifest_etag.as_deref())
         .await?;
     if cas != Cas::Ok {
-        bail!("{}", gitquarry_i18n::shared::cas_conflict(locale));
+        return Err(reject(
+            RejectionKind::Raced,
+            gitquarry_i18n::shared::cas_conflict(locale),
+        ));
     }
     // A real ssh/http push never goes through this function at all, so
     // without this call here the home page's "updated" stamp would silently
