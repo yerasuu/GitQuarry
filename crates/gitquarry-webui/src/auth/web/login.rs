@@ -968,7 +968,7 @@ pub(crate) async fn topnav(ctx: &AppContext, headers: &HeaderMap) -> String {
         Some(user) => {
             let u = url_encode(&user.username);
             // `<details><summary>` — click-to-toggle/keyboard support from
-            // the browser itself, no JS (see base.css's `#topbar
+            // the browser itself, no JS (see the stylesheet's `#topbar
             // details.dropdown` rules). The 4 links inside it used to sit
             // flat in the nav; grouping them under one "account" trigger is
             // the one dropdown this pass adds. `/_repos` stays flat, right

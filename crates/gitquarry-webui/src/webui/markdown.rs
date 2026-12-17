@@ -23,7 +23,7 @@
 //! feature — it parses the marker line itself (nothing to strip by hand
 //! here) and emits `<blockquote class="markdown-alert-note">` etc.; the
 //! bold label line (`::before`) and colors are pure CSS, see
-//! `.readme .markdown-alert-*` in `base.css`.
+//! `.readme .markdown-alert-*` in `style/*.css`.
 
 use super::esc;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html};

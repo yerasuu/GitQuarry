@@ -346,7 +346,7 @@ pub(crate) async fn handler_index(
             }
         }
         // Same rows, cgit-flavored dense table instead of cards — CSS-only
-        // swap (`base.css`'s `[data-density='airy']` rule), same pattern as
+        // swap (`style/*.css`'s `[data-density='airy']` rule), same pattern as
         // `.header-lang`/`.sidebar-lang` already use for this axis: both
         // markups always render, `data-density` on `<html>` picks which one
         // is visible, no JS needed to switch view when the toggle fires.
@@ -1183,7 +1183,7 @@ async fn render_repo_view(
     // Fetched once, rendered twice (`below_header` here and `render_about`'s
     // own sidebar copy below) — not gated on density the way it used to be,
     // so a density flip can hide/show whichever copy applies with pure CSS
-    // (`.header-lang`/`.sidebar-lang` in base.css) instead of needing a
+    // (`.header-lang`/`.sidebar-lang` in style/*.css) instead of needing a
     // reload to pick the other one up. Still about-only: every other tab
     // never pays for this walk at all.
     let languages = if active_tab == "about" {

@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 /// 2^15 possible patterns, plenty for visually distinguishing usernames in
 /// a list, not for cryptographic uniqueness). No size here: the rendered
 /// square takes its side length from the surrounding text (`.avatar` in
-/// `base.css`), so it keeps its proportion to whatever name it sits beside
+/// `style/*.css`), so it keeps its proportion to whatever name it sits beside
 /// under both densities and all three text sizes. The one call site that
 /// needs a fixed pixel size asks for it explicitly, via
 /// [`account_avatar_sized`].

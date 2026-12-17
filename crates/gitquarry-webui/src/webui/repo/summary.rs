@@ -553,9 +553,9 @@ pub(super) fn language_class(name: &str) -> String {
 
 /// One stacked bar (segment width = byte share) plus a legend underneath —
 /// same "dynamic value inline, shape in CSS" split as `stats.rs`'s own
-/// commit-count bars (`.lang-bar`/`.lang-swatch`, `base.css`). Each legend
+/// commit-count bars (`.lang-bar`/`.lang-swatch`, `style/*.css`). Each legend
 /// entry's dot+name+percentage sits inside its own `.lang-key-item` (also
-/// `base.css`) so wrapping at a narrow width breaks between languages, not
+/// `style/*.css`) so wrapping at a narrow width breaks between languages, not
 /// between a dot and the label it belongs to.
 pub(super) fn render_language_bar(languages: &[(String, u64)], locale: gitquarry_i18n::Locale) -> Markup {
     let total: u64 = languages.iter().map(|(_, n)| n).sum();
@@ -590,7 +590,7 @@ pub(super) fn render_language_bar(languages: &[(String, u64)], locale: gitquarry
 /// `can_manage_group_for` applies, just evaluated directly against
 /// `viewer` since both are already in hand here). `groups` comes from the
 /// caller — see [`render_sidebar`], which already fetched every group for
-/// this. Stacked vertically (`class="fork-form"`, see `base.css`) rather
+/// this. Stacked vertically (`class="fork-form"`, see `style/*.css`) rather
 /// than the old single inline row: that fit fine in the full-width main
 /// column this used to live in, but overflows the sidebar's ~220px content
 /// width once a `<select>` + a 20-char `<input>` + a button all have to

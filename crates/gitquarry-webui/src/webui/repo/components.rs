@@ -560,7 +560,7 @@ pub(super) fn side_by_side_diff(diff: &str) -> Markup {
 
     html! {
         table class="diff-split" {
-            // `table-layout: fixed` (base.css) makes these authoritative
+            // `table-layout: fixed` (style/*.css) makes these authoritative
             // instead of a mere hint: without it, an unwrapped long line
             // (`white-space: pre`, no wrap) grows its own column past its
             // share at the other columns' expense, since auto layout sizes

@@ -190,6 +190,9 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   and labelled fields, and error pages carry the status code, a title, a
   hint and a way out (a sign-in button on 401/403). The light theme uses a
   soft grey page and calmer text and links; both themes keep AA contrast.
+  Buttons, inputs, selects and tabs share one height and radius per density
+  (compact and airy stay distinct), and error pages keep the chosen theme
+  and density.
   The compact and airy densities stay distinct: compact keeps the repo list
   and sidebar language bar, airy the cards and header bar.
 - Loopback calls between the server and its tracker, federation and
