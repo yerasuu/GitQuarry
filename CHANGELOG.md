@@ -193,6 +193,10 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   Buttons, inputs, selects and tabs share one height and radius per density
   (compact and airy stay distinct), and error pages keep the chosen theme
   and density.
+  The users page shows each user as a card (actions in the header, access and
+  account in two columns), the create forms (user, group, repo) use a two-column
+  grid, and a profile has a side panel next to its repositories. Generated
+  avatars drew blank; they render now.
   The compact and airy densities stay distinct: compact keeps the repo list
   and sidebar language bar, airy the cards and header bar.
 - Loopback calls between the server and its tracker, federation and
