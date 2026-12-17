@@ -9,6 +9,7 @@ mod archive;
 mod blame;
 mod blob;
 mod diff;
+mod grep;
 mod last_touched;
 mod log;
 mod refs;
@@ -20,6 +21,7 @@ pub use archive::*;
 pub use blame::*;
 pub use blob::*;
 pub use diff::*;
+pub use grep::*;
 pub use last_touched::*;
 pub use log::*;
 pub use refs::*;
@@ -80,4 +82,21 @@ pub async fn resolve_commit(git_dir: &Path, rev: &str) -> Result<Option<String>>
     }
     let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
     Ok((!sha.is_empty()).then_some(sha))
+}
+
+/// Bytes the repo at `git_dir` holds in its object store, packed and
+/// loose, as `git count-objects -v` reports them.
+pub async fn object_store_bytes(git_dir: &Path) -> Result<u64> {
+    let out = crate::git::run_text(
+        Some(git_dir),
+        &[std::ffi::OsStr::new("count-objects"), std::ffi::OsStr::new("-v")],
+    )
+    .await?;
+    let kib: u64 = out
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .filter(|(key, _)| matches!(*key, "size" | "size-pack"))
+        .filter_map(|(_, value)| value.trim().parse::<u64>().ok())
+        .sum();
+    Ok(kib.saturating_mul(1024))
 }

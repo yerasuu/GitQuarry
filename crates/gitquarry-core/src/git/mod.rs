@@ -89,13 +89,25 @@ pub(crate) async fn run_capped(git_dir: Option<&Path>, args: &[&OsStr], max_byte
 /// `(stdout, whether it was cut short)` — [`run_capped`]'s reader without
 /// its verdict, for a caller that has something better to show than an
 /// error when git's output runs long (a commit page that can offer the raw
-/// patch instead of rendering a 50MB diff into HTML).
+/// patch instead of rendering a 50MB diff into HTML). Cut short, stdout is
+/// exactly its first `max_bytes`, which can end mid-line or mid-character.
 ///
 /// Truncation isn't a failure here, so the killed child's exit status is
 /// deliberately not checked in that case: `SIGPIPE`/`SIGKILL` on a producer
 /// we stopped on purpose says nothing about whether the bytes already read
 /// are good, and they are — git writes a patch in order.
 pub(crate) async fn run_truncating(git_dir: Option<&Path>, args: &[&OsStr], max_bytes: u64) -> Result<(Vec<u8>, bool)> {
+    run_truncating_accepting(git_dir, args, max_bytes, &[0]).await
+}
+
+/// [`run_truncating`] for a command whose exit codes in `success` all mean
+/// it ran fine, such as `git grep`'s `1` for "no match".
+pub(crate) async fn run_truncating_accepting(
+    git_dir: Option<&Path>,
+    args: &[&OsStr],
+    max_bytes: u64,
+    success: &[i32],
+) -> Result<(Vec<u8>, bool)> {
     use tokio::io::AsyncReadExt;
 
     let mut cmd = Command::from(gitquarry_config::child_command("git"));
@@ -119,6 +131,7 @@ pub(crate) async fn run_truncating(git_dir: Option<&Path>, args: &[&OsStr], max_
             break;
         }
         if out.len() + n > cap {
+            out.extend_from_slice(buf.get(..cap - out.len()).unwrap_or_default());
             // Don't finish reading just to throw it away: stop the producer.
             let _ = child.kill().await;
             return Ok((out, true));
@@ -127,7 +140,7 @@ pub(crate) async fn run_truncating(git_dir: Option<&Path>, args: &[&OsStr], max_
     }
 
     let status = child.wait().await?;
-    if !status.success() {
+    if !status.code().is_some_and(|code| success.contains(&code)) {
         let mut stderr = String::new();
         if let Some(mut pipe) = child.stderr.take() {
             let _ = pipe.read_to_string(&mut stderr).await;

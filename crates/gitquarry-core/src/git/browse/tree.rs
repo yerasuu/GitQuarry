@@ -1,6 +1,6 @@
 //! Tree listing, filename search, and per-language byte stats.
 
-use crate::git::run_text;
+use crate::git::{run, run_text};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -8,9 +8,17 @@ use std::path::Path;
 
 #[derive(Debug)]
 pub struct TreeEntry {
+    /// Octal, as git stores it: `100644`, `100755`, `120000` (symlink),
+    /// `040000` (tree), `160000` (submodule).
+    pub mode: String,
     pub kind: String,
     pub sha: String,
+    /// The name as stored, never C-quoted.
     pub name: String,
+    /// Bytes of a blob; `None` for a tree or a submodule, and for every
+    /// entry [`ls_tree`] returns, since only [`ls_tree_sized`] asks git for
+    /// sizes.
+    pub size: Option<u64>,
 }
 
 fn tree_spec(rev: &str, path: &str) -> String {
@@ -23,30 +31,72 @@ fn tree_spec(rev: &str, path: &str) -> String {
 
 /// Contents of a tree at `rev` (root if `path` is empty).
 pub async fn ls_tree(git_dir: &Path, rev: &str, path: &str) -> Result<Vec<TreeEntry>> {
+    list_tree(git_dir, rev, path, false).await
+}
+
+/// [`ls_tree`] with each blob's size filled in, which costs git a size
+/// lookup per blob.
+pub async fn ls_tree_sized(git_dir: &Path, rev: &str, path: &str) -> Result<Vec<TreeEntry>> {
+    list_tree(git_dir, rev, path, true).await
+}
+
+/// The entry at `path` in the tree at `rev`, found by listing its parent:
+/// `rev:path` syntax names the object but not its mode, and an `ls-tree`
+/// pathspec would match globs and directory prefixes, not one exact name.
+/// `None` when nothing is there, or a parent segment is not a tree. Never
+/// called with the root, which has no entry of its own.
+pub async fn entry_at(git_dir: &Path, rev: &str, path: &str) -> Result<Option<TreeEntry>> {
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    if !parent.is_empty() && !matches!(entry_kind_at(git_dir, rev, parent).await?.as_deref(), Some("tree")) {
+        return Ok(None);
+    }
+    Ok(ls_tree_sized(git_dir, rev, parent)
+        .await?
+        .into_iter()
+        .find(|entry| entry.name == name))
+}
+
+/// `git cat-file -t` of `rev:path`; `None` when it names nothing.
+async fn entry_kind_at(git_dir: &Path, rev: &str, path: &str) -> Result<Option<String>> {
     let spec = tree_spec(rev, path);
-    let out = run_text(
-        Some(git_dir),
-        &[OsStr::new("ls-tree"), OsStr::new("--end-of-options"), OsStr::new(&spec)],
-    )
-    .await?;
+    let out = tokio::process::Command::from(gitquarry_config::child_command("git"))
+        .env("GIT_DIR", git_dir)
+        .args(["cat-file", "-t", "--end-of-options", &spec])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .await?;
+    Ok(out
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
+}
+
+async fn list_tree(git_dir: &Path, rev: &str, path: &str, sized: bool) -> Result<Vec<TreeEntry>> {
+    let spec = tree_spec(rev, path);
+    let mut args = vec![OsStr::new("ls-tree"), OsStr::new("-z")];
+    if sized {
+        args.push(OsStr::new("-l"));
+    }
+    args.extend([OsStr::new("--end-of-options"), OsStr::new(&spec)]);
+    let out = run(Some(git_dir), &args).await?;
 
     let mut entries = Vec::new();
-    for line in out.lines() {
-        // "<mode> <type> <sha>\t<name>"
-        let Some((meta, name)) = line.split_once('\t') else {
+    // "<mode> <type> <sha>[ <size>]\t<name>\0", the name raw under `-z`.
+    for record in out.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+        let record = String::from_utf8_lossy(record);
+        let Some((meta, name)) = record.split_once('\t') else {
             continue;
         };
-        let mut meta_parts = meta.split(' ');
-        let Some(kind) = meta_parts.nth(1) else {
-            continue;
-        };
-        let Some(sha) = meta_parts.next() else {
+        let mut meta_parts = meta.split_whitespace();
+        let (Some(mode), Some(kind), Some(sha)) = (meta_parts.next(), meta_parts.next(), meta_parts.next()) else {
             continue;
         };
         entries.push(TreeEntry {
+            mode: mode.to_string(),
             kind: kind.to_string(),
             sha: sha.to_string(),
             name: name.to_string(),
+            size: meta_parts.next().and_then(|size| size.parse().ok()),
         });
     }
     Ok(entries)
