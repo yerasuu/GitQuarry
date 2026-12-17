@@ -1,0 +1,82 @@
+/* Repo summary's language bar: one stacked row of same-line segments
+   (unlike `.bar-row`'s independent bar-per-row), each segment's width/hue
+   set inline (per-language, can't be precomputed into a class) — same
+   "dynamic value stays inline, shape stays in CSS" split `.bar` already
+   uses for its own width. */
+.lang-bar { display: flex; height: 0.5em; border-radius: 999px; overflow: hidden; margin: 0.3em 0; }
+.lang-swatch { display: inline-block; width: 0.7em; height: 0.7em; border-radius: 50%; vertical-align: -0.05em; margin-right: 0.3em; }
+/* Wraps each legend entry's dot+name+percentage as one unit so a narrow
+   viewport wraps *between* languages, never between a dot and its own
+   label — `render_language_bar`'s own doc comment. */
+.lang-key-item { white-space: nowrap; }
+.bar { display: inline-block; height: 0.5em; background: var(--accent); border-radius: 2px; vertical-align: middle; }
+/* `overflow-wrap: break-word` — inherited by every descendant (paragraphs,
+   list items, inline `code` spans, ...): a long unbroken token (a URL, a
+   long identifier in backticks) has nothing to wrap on by default, so
+   without this it just overflows its container instead of breaking,
+   dragging the whole page into horizontal scroll on a narrow phone —
+   `.readme pre`'s own `overflow-x: auto` already contains a genuine code
+   *block* the same way, but plain paragraph text has no such box to
+   scroll inside, it needs to actually wrap instead. */
+.readme { border-top: 1px solid var(--border); padding-top: var(--pad-y); margin-top: 0.8em; overflow-wrap: break-word; }
+/* No `max-width` anywhere before this: an image renders at its native
+   pixel size regardless of viewport, so a README screenshot/badge wider
+   than the current viewport stayed fixed at that width and dragged the
+   page into horizontal scroll -- exactly once the viewport dropped below
+   the image's own width, not before, since down to that point the image
+   was narrower than the column already. */
+.readme img { max-width: 100%; height: auto; }
+.readme h1, .readme h2, .readme h3 { font-size: 1.1em; color: var(--fg2); }
+.readme h4 { font-size: 1.05em; color: var(--fg2); border-bottom: none; margin: 0.8em 0 0.3em; }
+.readme pre { background: var(--code-bg); border: 1px solid var(--code-border); border-radius: var(--radius-sm); padding: var(--pad-y-sm); overflow-x: auto; }
+/* Same reasoning as `.readme`'s own `overflow-wrap` doc comment, and same
+   direct `overflow-x: auto` on the `<table>` itself `table.tabs`/
+   `table.header` already rely on — a wide markdown table (common for
+   comparison tables) otherwise has no wrapper of its own the way
+   `table.list` gets from every render site's `.table-scroll`. */
+.readme table { overflow-x: auto; }
+/* GitHub-style alert blockquotes (`> [!NOTE]` etc, see markdown.rs's own
+   doc comment — pulldown-cmark's `ENABLE_GFM` parses the marker, this is
+   just the box/label around what it already emits). Colors reuse existing
+   vars rather than introducing a new palette: `--flash-ok-bg`/`--sig-good`
+   for tip (same as a success flash), `--flash-err-bg`/`--accent` for
+   warning/caution (same as an error flash), plain `--surface` for note/
+   important (no dedicated tint exists for those, so a neutral background
+   plus a colored border is the whole signal). */
+.readme blockquote { border-left: 3px solid var(--border-strong); padding: 0.4em 1em; margin: 0.8em 0; color: var(--muted); }
+.readme .markdown-alert-note,
+.readme .markdown-alert-important { border-left-color: var(--diff-hunk); background: var(--surface); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; padding: var(--pad-y) var(--pad-x); }
+.readme .markdown-alert-tip { border-left-color: var(--sig-good); background: var(--flash-ok-bg); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; padding: var(--pad-y) var(--pad-x); }
+.readme .markdown-alert-warning,
+.readme .markdown-alert-caution { border-left-color: var(--danger); background: var(--flash-err-bg); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; padding: var(--pad-y) var(--pad-x); }
+.readme [class^="markdown-alert-"] { color: var(--fg); }
+.readme [class^="markdown-alert-"]::before { display: block; font-weight: bold; margin-bottom: 0.3em; }
+.readme .markdown-alert-note::before { content: "\2139 Note"; color: var(--diff-hunk); }
+.readme .markdown-alert-tip::before { content: "\2713 Tip"; color: var(--sig-good); }
+.readme .markdown-alert-important::before { content: "\203C Important"; color: var(--diff-hunk); }
+.readme .markdown-alert-warning::before { content: "\26A0 Warning"; color: var(--danger); }
+.readme .markdown-alert-caution::before { content: "\26D4 Caution"; color: var(--danger); }
+/* Shell comes from `styler`'s `.card`/`.card-pad` now (markup:
+   `class="card card-pad user-card"`) — `.user-card` itself only keeps the
+   between-card spacing (no flex/gap wrapper around these either). */
+.user-card { margin-bottom: 1rem; }
+.user-card h4 { margin: 0 0 0.5em; border-bottom: none; }
+.user-card form { display: inline-block; margin: 0.3em 0.5em 0.3em 0; }
+.flash { padding: var(--pad-y-sm) var(--pad-x-sm); margin: 0.6em 0; border-left: 3px solid; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; font-weight: bold; }
+.flash-ok { background: var(--flash-ok-bg); border-color: var(--sig-good); color: var(--flash-ok-fg); }
+.flash-err { background: var(--flash-err-bg); border-color: var(--danger); color: var(--flash-err-fg); }
+.flash-warn { background: var(--flash-err-bg); border-color: var(--warn); color: var(--flash-err-fg); }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; }
+a { text-decoration: none; color: var(--link); }
+a:hover { text-decoration: underline; }
+/* `.page-item` (styler) reads as a button/pill, not a hyperlink — an `<a>`
+   inside one (the real link `webui/repo/log.rs`'s pagination wraps) would
+   otherwise pick up the blue link color above by its own specificity, not
+   `.page-item`'s muted one, even though it's nested inside it. */
+.page-item a { color: inherit; text-decoration: none; }
+.page-item a:hover { text-decoration: none; }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+h3 { font-size: 1em; color: var(--fg2); margin: 1.2em 0 0.4em; }
+h4 { font-size: 0.95em; color: var(--accent); margin: 1em 0 0.4em; border-bottom: 1px solid var(--border); padding-bottom: 0.2em; }

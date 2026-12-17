@@ -1,0 +1,60 @@
+/* `<details><summary>` action-menu — free click-to-toggle/keyboard support
+   from the browser, no JS. Was `#topbar`-scoped ("the only one in this
+   pass") until the repo header's ref switcher became a second consumer;
+   generalized rather than duplicated near-identically under a new prefix.
+   `position: relative` on `#topbar details.dropdown` specifically (not
+   every `.dropdown`) since `table.header`'s own `td.ref-switch-cell`
+   already is the positioning context its own `.dropdown-menu` needs. */
+#topbar details.dropdown { position: relative; }
+details.dropdown summary { cursor: pointer; list-style: none; color: var(--fg2); }
+details.dropdown summary::-webkit-details-marker { display: none; }
+/* Both native markers above are suppressed (Firefox's own `list-style`
+   triangle, Safari/Chrome's `::-webkit-details-marker`) so every dropdown
+   looks the same across browsers -- but that leaves nothing at all telling
+   a viewer this is expandable, especially the ref switcher (branch icon +
+   plain-looking text, nothing button-shaped about it). A small caret
+   replaces what got suppressed, rotating open the same way a native one
+   would. */
+details.dropdown summary::after { content: "▾"; margin-left: 0.35em; font-size: 0.75em; display: inline-block; transition: transform .15s ease; }
+details.dropdown[open] summary::after { transform: rotate(-180deg); }
+details.dropdown summary:hover { color: var(--accent); }
+details.dropdown[open] summary { color: var(--accent); }
+/* `vendor/styler.css`'s own `.dropdown-menu` (its JS-driven dropdown
+   component, `styler.js`'s `initDropdown`) hides itself by default with
+   `opacity: 0; pointer-events: none;`, only clearing that under
+   `.dropdown.open .dropdown-menu` — a `.open` *class* that `styler.js`
+   toggles on click of a `[data-dropdown-trigger]`, which nothing here
+   uses. Reusing its `.dropdown-menu` box styling (border/shadow/radius)
+   without also reusing that trigger left the native `[open]` attribute
+   toggling the element (confirmed: DOM inspection shows it flipping) while
+   staying invisible and unclickable regardless — `opacity: 0` never
+   lifts, `pointer-events: none` never clears. Overriding both for the
+   native-`[open]` case is the fix, not adopting `styler`'s own class/JS
+   trigger — the whole point of `<details>` here was needing none. */
+details.dropdown .dropdown-menu { position: absolute; right: 0; top: 100%; margin-top: 0.5em;
+             background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
+             box-shadow: var(--shadow); padding: var(--pad-y-sm); min-width: 10rem; z-index: 10; text-align: left; }
+details.dropdown[open] .dropdown-menu { opacity: 1; pointer-events: auto; transform: none; }
+details.dropdown .dropdown-menu a { display: block; padding: var(--pad-y-sm) var(--pad-x-sm); border-radius: var(--radius-sm); color: var(--fg2); }
+details.dropdown .dropdown-menu a:hover { background: var(--surface-3); color: var(--fg); text-decoration: none; }
+details.dropdown .dropdown-menu a.active { color: var(--accent); font-weight: bold; }
+/* Logout is a form, not a link (it POSTs with a CSRF token -- see
+   `auth::web::login::handler_logout`); its button is styled to sit in the
+   menu exactly like the anchors above it, so the change is invisible. */
+details.dropdown .dropdown-menu form.dropdown-form { margin: 0; }
+details.dropdown .dropdown-menu form.dropdown-form button { display: block; width: 100%; text-align: left;
+  padding: var(--pad-y-sm) var(--pad-x-sm); border-radius: var(--radius-sm); color: var(--fg2);
+  background: none; border: 0; font: inherit; cursor: pointer; }
+details.dropdown .dropdown-menu form.dropdown-form button:hover { background: var(--surface-3); color: var(--fg); }
+table.header td.ref-switch-cell { position: relative; text-align: right; font-size: 0.85em; font-weight: normal;
+                                   vertical-align: bottom; padding-bottom: 0.4rem; white-space: nowrap; }
+/* A bordered chip, same button language `.action-btn`/`.size-btn` already
+   use elsewhere -- the caret alone (see `details.dropdown summary::after`'s
+   own doc comment) still read as plain text with a stray triangle next to
+   it, nothing shaped like a clickable control. */
+details.ref-switch summary { display: inline-block; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+                              padding: 0.1em 0.35em; background: transparent; }
+details.ref-switch summary:hover { background: var(--surface-3); border-color: var(--border-strongest); }
+details.ref-switch[open] summary { border-color: var(--accent); }
+details.ref-switch .dropdown-menu { max-height: 16rem; overflow-y: auto; }
+details.ref-switch .dropdown-menu a { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; }

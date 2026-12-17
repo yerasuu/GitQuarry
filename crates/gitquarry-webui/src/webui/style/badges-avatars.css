@@ -1,0 +1,69 @@
+/* `.decoration` stays scoped to the permission-tier pills below now —
+   every status/visibility pill (topics, open/closed/merged, private/
+   archived, signature verification) moved to `styler`'s own `.badge`
+   component (`page_chrome::permission_badge_class`'s own doc comment
+   explains why permission tiers didn't: no styler equivalent for a
+   graduated-grayscale severity scale). */
+.decoration { color: var(--accent); font-size: 0.9em; border: 1px solid var(--accent); border-radius: 999px; padding: 0 0.5em; margin-left: 0.3em; }
+/* Permission-tier pills: same shape as `.decoration`, escalating grayscale
+   weight low tier to high (guest faintest, maintainer boldest gray) rather
+   than a rainbow of hues — `owner` uses `styler`'s `.badge.accent` instead
+   (highest tier, same visual weight as the old accent-colored `.decoration`
+   it replaced). No new colors. */
+.decoration-guest { color: var(--muted); border-color: var(--border); }
+.decoration-reporter { color: var(--muted); border-color: var(--border-strong); }
+.decoration-developer { color: var(--fg2); border-color: var(--border-strong); }
+.decoration-maintainer { color: var(--fg2); border-color: var(--border-strongest); }
+/* Kanban board: columns laid out side by side, each scrolling its own
+   overflow independently rather than the whole page growing to fit the
+   tallest column. */
+.board-columns { display: flex; gap: var(--gap); overflow-x: auto; align-items: flex-start; }
+.board-column { flex: 0 0 16em; }
+.board-column .commit-meta { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--pad-y-sm); }
+/* Cross-column drag (`app.js`'s dragstart/dragover/drop) — only rendered
+   `draggable` at all when the viewer can manage the board. */
+[draggable='true'] { cursor: grab; }
+[draggable='true'].dragging { opacity: 0.5; }
+/* `web::icons`' inline SVGs: sized off the surrounding text (so the
+   text-size toggle scales them too) instead of their own fixed pixel
+   attrs, colored by whatever text color they're dropped into. */
+.icon { width: 1em; height: 1em; vertical-align: -0.15em; flex-shrink: 0; }
+/* `web::identicon`'s per-user SVGs *and* uploaded photos — square with soft
+   corners (not a full circle, stays closer to this project's flat/square
+   aesthetic than a photo-style avatar would), sized per call site via the
+   `width`/`height` attrs already on the element rather than a fixed class
+   size. The uploaded half used to carry `border-radius:50%` inline, so the
+   two shapes disagreed: a photo came out round and a generated identicon
+   square, on the very same row.
+   A percentage radius rather than a fixed `3px`: the same rule has to look
+   right from a 14px table row to a 48px settings page, and a fixed radius
+   reads as a sharp square at the large end and an almost-circle at the
+   small one. `object-fit` matters only for the uploaded half — an identicon
+   is always square — but costs nothing on an SVG and keeps one rule for
+   both. */
+.avatar {
+  /* Sized off the surrounding text, exactly like `.icon` above, instead of
+     the per-call-site pixel attrs this used to carry. A filled square reads
+     heavier than the letters beside it, so a fixed 14px next to a name sat
+     taller than the name itself — and the ratio then drifted again with the
+     density switch and the text-size toggle, which move the text but not a
+     pixel constant. Twice the text size: an avatar that only matched the
+     text read as a bullet point rather than a picture of someone, and at
+     `2em` it spans roughly two lines' worth of cap height — recognisable at
+     a glance, still clearly subordinate to the name it labels. */
+  width: 2em;
+  height: 2em;
+  border-radius: 22%;
+  object-fit: cover;
+  /* `middle`, not a small negative baseline nudge: at twice the text size
+     the box is taller than the line it sits on, so it has to be centred
+     against the text rather than dropped slightly below the baseline. */
+  vertical-align: middle;
+  margin-right: 0.4em;
+  flex-shrink: 0;
+}
+/* The one avatar that isn't beside a name: the account settings page shows
+   it on its own as the thing being edited, so it keeps the explicit size
+   its call site asks for. */
+.avatar-fixed { width: auto; height: auto; }
+.bar-row td { padding: 0.15em 0.5em; }

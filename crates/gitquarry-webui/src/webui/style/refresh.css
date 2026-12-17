@@ -1,8 +1,8 @@
-/* Comfort pass over base.css: bigger hit areas, a topbar and tab row whose
+/* Comfort pass over the base pieces (page-shell.css to footer.css): bigger hit areas, a topbar and tab row whose
    items are separated by spacing instead of punctuation, and the
    pages that had no layout of their own (login, error). Rules here only
    restyle; every colour is a token from light.css/dark.css, so both themes
-   and both densities follow. Loaded after base.css and before mobile.css, so
+   and both densities follow. Loaded after them and before mobile.css, so
    the narrow-viewport rules still win. */
 
 /* The nav items were plain text joined by " · ": nothing said where one

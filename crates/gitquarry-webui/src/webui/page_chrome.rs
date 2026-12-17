@@ -715,7 +715,17 @@ pub(crate) const STYLE: &str = concat!(
     ":root[data-density='airy'] {\n",
     include_str!("style/airy.css"),
     "}\n",
-    include_str!("style/base.css"),
+    include_str!("style/page-shell.css"),
+    include_str!("style/header-tabs.css"),
+    include_str!("style/layout.css"),
+    include_str!("style/sidebar.css"),
+    include_str!("style/repo-index.css"),
+    include_str!("style/menus.css"),
+    include_str!("style/blob-diff.css"),
+    include_str!("style/badges-avatars.css"),
+    include_str!("style/readme.css"),
+    include_str!("style/forms.css"),
+    include_str!("style/footer.css"),
     include_str!("style/refresh.css"),
     // `highlight.js`'s vendored theme — real selectors, not custom
     // properties, so unlike `light.css`/`dark.css` above each file governs

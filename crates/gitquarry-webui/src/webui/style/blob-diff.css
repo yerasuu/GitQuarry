@@ -1,0 +1,124 @@
+/* `line-height: 1.4` stays a literal regardless of density: code needs a
+   tight, non-scaling line-height for scanability, not the prose `--lh`. */
+pre.blob, pre.diff { background: var(--code-bg); border: 1px solid var(--code-border); border-radius: var(--radius-sm); padding: var(--pad-y) var(--pad-x);
+                     overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+                     font-size: var(--fs-sm); line-height: 1.4; }
+.scroll-x { overflow-x: auto; border: 1px solid var(--code-border); border-radius: var(--radius-sm); margin-bottom: 1rem; }
+.scroll-x table.blob, .scroll-x table.diff-split, .scroll-x table.diff-annotated { border: none; margin-bottom: 0; }
+/* Breaks a block out of `#content`'s centered `max-width: 70rem` column to
+   the full viewport width, regardless of nesting depth — the classic
+   "negative margin to the viewport edge" trick, not a change to `#content`
+   itself (which stays put for everything else on the page). Only applied
+   to the side-by-side diff's own `.scroll-x` (two code columns are the one
+   view on this project that actually benefits from more room before its
+   own `overflow-x: auto` fallback has to kick in) — `.scroll-x` alone
+   (blob view, unified diff, stat charts) stays within the normal column. */
+.full-bleed { width: 100vw; max-width: 100vw; margin-left: calc(50% - 50vw); margin-right: calc(50% - 50vw);
+              padding-left: 1rem; padding-right: 1rem; box-sizing: border-box; }
+table.blob { width: 100%; border-collapse: collapse; background: var(--code-bg); border: 1px solid var(--code-border);
+             border-radius: var(--radius-sm); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; font-size: var(--fs-sm); }
+table.blob td { padding: 0 var(--pad-x-sm); white-space: pre; }
+/* `--muted`, not `--border-strongest`: these numbers are text (and, in the
+   `a` case, a real permalink), not a border — `--border-strongest` is
+   tuned for a hairline's 3:1 minimum, not text's 4.5:1, and fell short of
+   even the lower bar in both themes. */
+table.blob td.lineno { text-align: right; color: var(--muted); user-select: none; border-right: 1px solid var(--code-border); }
+table.blob td.lineno a { color: var(--muted); }
+table.blob img { display: block; max-width: 100%; }
+/* Companion CSS for `highlightjs-line-numbers.js`'s generated markup
+   (`app.js`'s own doc comment on where it's invoked, `scripts/vendor-hljs.sh`
+   for where the plugin itself comes from) — it ships none of its own, only
+   the `.hljs-ln-*` classes/`data-line-number` attribute it stamps onto each
+   row it builds inside the blob view's `#blob-code`. Same look as
+   `table.blob`'s own `td.lineno` above, since this replaces it for the
+   blob view specifically (`blame.rs` still uses `table.blob` directly). */
+table.hljs-ln { width: 100%; border-collapse: collapse; }
+.hljs-ln-numbers { text-align: right; color: var(--muted); user-select: none;
+                   border-right: 1px solid var(--code-border); padding: 0 var(--pad-x-sm); white-space: nowrap; vertical-align: top; }
+.hljs-ln-numbers a { color: var(--muted); }
+.hljs-ln-code { padding: 0 var(--pad-x-sm); white-space: pre; width: 100%; }
+.diff-add { color: var(--diff-add); }
+.diff-del { color: var(--diff-del); }
+.diff-hunk { color: var(--diff-hunk); }
+.diff-meta { color: var(--muted); font-weight: bold; }
+/* Added/removed *code* lines in every diff renderer (`repo::components::
+   color_diff`/`side_by_side_diff`, `repo::merges::annotated_diff`) use
+   these instead of `.diff-add`/`.diff-del` above: a tinted background, not
+   a solid text color, so `highlight.js`'s own `.hljs-*` token colors stay
+   visible inside them. `display: block` makes the tint span the full line
+   width even inside `pre.diff`'s single-column text flow (`color_diff`),
+   where a `<span>` would otherwise only tint the glyphs themselves.
+   Distinct from `.diff-add`/`.diff-del`: those stay the commit log's
+   insertion/deletion count badge (`commit_table`), an unrelated feature
+   that keeps its own solid text color. */
+.diff-add-line, .diff-del-line { display: block; }
+.diff-add-line { background: var(--diff-add-bg); }
+.diff-del-line { background: var(--diff-del-bg); }
+/* `table-layout: fixed`, paired with the `<colgroup>` `side_by_side_diff`
+   emits (4 columns — old lineno, old code, new lineno, new code, GitHub's
+   own split-view convention): without it, column widths are only a hint
+   under the default auto layout, and a long line would grow its own
+   column at the other columns' expense, since auto layout sizes columns
+   from content width first. */
+table.diff-split { width: 100%; table-layout: fixed; border-collapse: collapse; background: var(--code-bg);
+                   border: 1px solid var(--code-border); border-radius: var(--radius-sm);
+                   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+                   font-size: var(--fs-sm); }
+/* `pre-wrap`, not `pre`: a long line wraps within its own column instead of
+   forcing a horizontal scrollbar, so both sides stay readable without
+   scrolling sideways to compare them — indentation and interior spacing
+   still render exactly as written, `pre-wrap` only adds wrap *opportunities*
+   at existing whitespace/line-break points, it never collapses any.
+   `overflow-wrap` is the fallback for the one case plain whitespace-based
+   wrapping can't handle: a single unbroken run (a long string literal, a
+   URL) with no space for the browser to wrap at. */
+table.diff-split td { padding: 0 var(--pad-x-sm); white-space: pre-wrap; overflow-wrap: break-word; vertical-align: top; }
+table.diff-split td.lineno { text-align: right; color: var(--muted); user-select: none;
+                             border-right: 1px solid var(--code-border); }
+/* Separates the old side's two columns from the new side's, not just
+   `:first-child`: that was the boundary back when each side was a single
+   column, but the old side is columns 1-2 now that each has its own
+   lineno gutter. */
+table.diff-split td:nth-child(2):not([colspan]) { border-right: 1px solid var(--code-border); }
+/* The MR view's unified diff: same monospace slab as `.diff-split`, but with
+   old/new line-number gutters and comment rows spliced between the lines. */
+table.diff-annotated { width: 100%; border-collapse: collapse; background: var(--code-bg); border: 1px solid var(--code-border);
+                       border-radius: var(--radius-sm); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+                       font-size: var(--fs-sm); }
+table.diff-annotated td { padding: 0 var(--pad-x-sm); white-space: pre; vertical-align: top; }
+table.diff-annotated td.lineno { text-align: right; color: var(--muted); user-select: none;
+                                 border-right: 1px solid var(--code-border); width: 1%; }
+/* Only visible on hover so it doesn't compete with the diff text itself. */
+table.diff-annotated a.line-comment-link { color: transparent; text-decoration: none; }
+table.diff-annotated tr:hover a.line-comment-link { color: var(--muted); }
+/* A keyboard user tabbing through the diff never hovers — without this,
+   the global `a:focus-visible` outline lands around text that's still
+   `color: transparent`, an outlined box with nothing legible inside. */
+table.diff-annotated a.line-comment-link:focus-visible { color: var(--muted); }
+table.diff-annotated tr.diff-comment td { white-space: normal; padding: var(--pad-y) var(--pad-x); background: var(--bg);
+                                          border-top: 1px solid var(--code-border); border-bottom: 1px solid var(--code-border); }
+/* Per-hunk collapse toggle (`annotated_diff.rs`, `app.js`'s
+   `[data-toggle-rows]` handler) — plain button, no border/background of
+   its own so it still reads as part of the `.diff-hunk` row; the arrow is
+   generated content keyed off `aria-expanded` so the JS side never has to
+   touch the hunk-header text itself. */
+.hunk-toggle { background: none; border: none; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer; }
+.hunk-toggle::before { content: "\25BE\0020"; }
+.hunk-toggle[aria-expanded='false']::before { content: "\25B8\0020"; }
+.breadcrumb { padding: var(--pad-y-sm) 0; margin: 0; list-style: none; }
+.breadcrumb-item.current { color: var(--fg); font-weight: bold; }
+/* Breadcrumb on the left, "ver crudo · blame" flush right on the same row —
+   same left/right split as the tabs bar's own star/text-size buttons. Wraps
+   to its own line under a long breadcrumb instead of overlapping it. */
+.crumbs-row { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 0.5em; }
+.blob-actions { margin: 0; white-space: nowrap; }
+.muted { color: var(--muted); }
+.overdue { color: var(--danger); }
+/* Per-viewer (see `effective_text_size`): the summary tab's own
+   README/tables can get dense fast, unlike the tabs bar above which never
+   should. `.text-sm` is the original pre-ergonomics-pass size, scaled by
+   density like the tabs bar rather than `body`'s own text-size pick, so it
+   stays put regardless of that — the default here, not `body`'s inherited
+   (medium) one. `Md` itself needs no class, see `TextSize::div_class`. */
+.text-sm { font-size: var(--fs-sm); }
+.text-lg { font-size: 1.25em; }

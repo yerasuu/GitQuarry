@@ -1,0 +1,98 @@
+/* `font-weight: bold` was already the documented intent (see
+   `theme_pref::render_theme_toggle`'s own doc comment, "same active-
+   highlight convention as `render_text_size_buttons`") but the rule itself
+   never actually set it — left `border-color`/`color` as the only signal,
+   which a colorblind viewer can't reliably tell apart from the unselected
+   button (WCAG 1.4.1, use of color). */
+.theme-btn.active, .density-btn.active { border-color: var(--accent); color: var(--accent); font-weight: bold; }
+/* `overflow-x: auto`, same reasoning `table.tabs`'s own doc comment
+   already gives: `td.ref-switch-cell`/`td.atom` are both `white-space:
+   nowrap` and can't shrink, so a long branch name on a narrow phone could
+   otherwise push this table wider than the viewport and drag the *whole
+   page* into horizontal scroll instead of just this bar. */
+table.header { width: 100%; border-bottom: 2px solid var(--accent); border-collapse: collapse; margin-top: 0.6rem; overflow-x: auto; }
+/* `width: 100%`: without an explicit width on the one flexible column,
+   auto table layout free to divide the row's leftover space among all
+   three `<td>`s however it likes -- on a short title that handed the
+   content-sized `td.atom`/`td.ref-switch-cell` far more box than their own
+   "atom"/branch-name text needed, reading as an oversized empty margin
+   around the atom link. Forcing `td.main` to claim the full row instead
+   leaves the other two exactly their natural content width. */
+table.header td.main { width: 100%; font-size: 1.4em; font-weight: bold; padding-bottom: 0.2rem; }
+/* A real `h1` for screen-reader heading navigation, but styled inline and
+   inheriting `td.main`'s own size/weight instead of the browser's h1
+   default — it needs to look exactly like the plain text it replaces. */
+table.header td.main h1 { display: inline; font-size: inherit; font-weight: inherit; margin: 0; }
+table.header td.main a { color: var(--fg); }
+table.header td.atom { text-align: right; font-size: 0.85em; font-weight: normal; vertical-align: bottom; padding-bottom: 0.4rem; }
+table.header td.sub { color: var(--muted); font-size: 0.9em; padding-bottom: 0.4rem; }
+/* `overflow-x: auto`, not just `width: 100%`: the right-hand cell's
+   buttons (star/watch/text-size, all forced `nowrap`) can't shrink, so on
+   a narrow phone the table's natural width exceeds the viewport — without
+   this it drags the whole page into horizontal overflow instead of
+   scrolling just this bar. */
+/* `header_bar`'s `below_header` slot (summary view's language bar) — same
+   background as `table.tabs` right below it, no border/margin between the
+   two, so they read as one continuous header panel instead of the bar
+   floating on the page background with the tabs' own panel starting only
+   at their shared edge. */
+/* Both copies render server-side unconditionally now (`render_repo_view`/
+   `render_sidebar`'s own doc comments) — which one's actually visible is
+   this pair of rules alone, so a density flip repaints instantly with no
+   reload, unlike when this used to be decided server-side per request. */
+.header-lang { display: none; background: var(--surface-3); padding: var(--pad-y) var(--pad-x) var(--pad-y-sm); }
+.header-lang .lang-bar { margin-top: 0; }
+.header-lang p { margin: 0.3em 0 0; }
+:root[data-density='airy'] .header-lang { display: block; }
+:root[data-density='airy'] .sidebar-lang { display: none; }
+table.tabs { width: 100%; background: var(--surface-3); border-bottom: 1px solid var(--border-strong); border-collapse: collapse;
+             margin-bottom: 0.5rem; overflow-x: auto; }
+/* A second (or third) `.tabs`-styled row stacked directly under another one
+   -- `page_chrome::project_subnav` under the main tabs bar, and the
+   open/closed/all status filter (`issues`/`merges`) under that -- reads as
+   one continuous nav block instead of several separately-floating bars:
+   pulls the seam in against the row above's own `margin-bottom` rather
+   than letting both add up. */
+table.tabs.subnav { margin-top: -0.25rem; }
+/* `white-space: nowrap`: without it, a narrow viewport wraps the tab links
+   onto several stacked lines instead of triggering `table.tabs`'s own
+   `overflow-x: auto` -- wrapping never lets the row's content exceed its
+   box width, so the scroll that comment promises never actually kicks in.
+   Forcing one line is what makes it a horizontal-scroll strip instead. */
+table.tabs td { padding: 0; white-space: nowrap; }
+/* Desktop default: the hamburger toggle stays hidden, `.tabs-list` flows
+   inline exactly like the plain text it replaced — `mobile.css` is what
+   turns this into a collapsible vertical drawer below its breakpoint. */
+.tabs-toggle-input, .tabs-toggle-btn { display: none; }
+/* `--fs-sm`, not `em`: this bar (summary/refs/log/tree/stats/settings)
+   scales with the density pick, not with `body`'s own font-size, which
+   the text-size toggle and the rest of the page scale with independently. */
+/* `border-bottom`, reserved transparent on every tab and colored only on
+   `.active` (mockup's `.tab`/`.tab.active`): every tab keeps the same
+   height either way, and the active one reads as a GitHub/Codeberg-style
+   underlined tab instead of bold-and-a-different-color being the only
+   signal. */
+table.tabs a { display: inline-block; padding: var(--pad-y-sm) var(--pad-x-sm); color: var(--fg2); font-size: var(--fs-sm);
+               border-bottom: 2px solid transparent;
+               transition: background-color .15s ease, color .15s ease, border-color .15s ease; }
+table.tabs a:hover { background: var(--surface-4); color: var(--fg); text-decoration: none; }
+table.tabs a.active { font-weight: bold; color: var(--accent); border-bottom-color: var(--accent); }
+table.tabs td.tabs-right { text-align: right; white-space: nowrap; padding-right: var(--pad-x-sm); }
+/* No `margin-left` here: every button this row ever holds (star/watch,
+   text-size) already carries its own small `margin-left: 0.2em` via
+   `.action-btn`/`.size-btn` — a second, much larger margin stacked on top
+   of that (this used to set `var(--gap)`, a layout-scale spacing token) is
+   what made the whole row read as widely-spaced instead of one compact
+   button cluster. */
+/* `vertical-align: middle`, not the `inline-block` default of `baseline`:
+   the star/watch label ("star"/"unstar") and the text-size glyphs
+   ("A−"/"A"/"A+") don't share a baseline, so left at the default these
+   forms drifted up/down relative to each other instead of sitting on one
+   visual row. */
+table.tabs td.tabs-right form { display: inline-block; vertical-align: middle; }
+table.tabs td.tabs-right button { font-size: var(--fs-sm); padding: var(--pad-y-sm) var(--pad-x-sm); vertical-align: middle; }
+/* The three text-size picks, same active-highlight convention `table.tabs
+   a.active` already uses — the one in effect stands out from the other
+   two, all at the tabs bar's own fixed size (a size button growing/shrinking
+   with what it picks would be a gimmick, not a signal). */
+table.tabs td.tabs-right button.size-btn.active { font-weight: bold; color: var(--accent); border-color: var(--accent); }
