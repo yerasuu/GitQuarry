@@ -351,11 +351,11 @@ fn login_form(
             input type="hidden" name="return_to" value=(return_to);
             div class=(field_class) {
                 label for="login-username" { (gitquarry_i18n::web::auth::login::username_label(locale)) }
-                input type="text" id="login-username" name="username" size="30" value=(username) autocomplete="username" autofocus;
+                input type="text" name="username" size="30" value=(username) id="login-username" autocomplete="username" autofocus;
             }
             div class=(field_class) {
                 label for="login-password" { (gitquarry_i18n::web::auth::login::password_label(locale)) }
-                input type="password" id="login-password" name="password" size="30" autocomplete="current-password";
+                input type="password" name="password" id="login-password" size="30" autocomplete="current-password";
                 @if let Some(msg) = error {
                     div class="field-error" { (msg) }
                 }
