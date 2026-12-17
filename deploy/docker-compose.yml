@@ -59,8 +59,11 @@ services:
     networks:
       - expose-public
 
-  # Optional modules, off unless asked for:
-  #   docker compose -f deploy/docker-compose.yml --profile modules up -d
+  # The modules run with core: `docker compose -f deploy/docker-compose.yml up -d`
+  # starts all three, so `gitquarry.toml` needs [tracker] and [artifacts] and
+  # `gitquarry-tracker.toml` / `gitquarry-artifacts.toml` must exist next to it
+  # (a missing bind-mount source would be created as a directory). Federation
+  # is a separate binary and is not in this file.
   # Each one is its own process that binds loopback only and talks to core
   # over loopback, so it must share core's network namespace
   # (`network_mode: service:gitquarry`); that also means it cannot publish
@@ -78,7 +81,6 @@ services:
   # only route is `/_internal/health`, which needs the internal token; the
   # image has no curl, so there is no check to run here.
   gitquarry-tracker:
-    profiles: ["modules"]
     image: gitquarry:latest
     container_name: gitquarry-tracker
     entrypoint: ["gitquarry-tracker"]
@@ -99,7 +101,6 @@ services:
       - ../gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
 
   gitquarry-artifacts:
-    profiles: ["modules"]
     image: gitquarry:latest
     container_name: gitquarry-artifacts
     entrypoint: ["gitquarry-artifacts"]

@@ -165,7 +165,7 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - `shutdown_grace_secs` and `shutdown_unready_secs` in `gitquarry.toml`,
   and `shutdown_grace_secs` in the module configs.
 - The image ships the tracker, registry and federation binaries; the
-  compose file starts tracker and registry with `--profile modules`.
+  compose file starts tracker and registry together with core.
 - Optional blue/green deploy tooling: a blue/green compose file and
   `scripts/deploy/` (release signature and provenance check, smoke test,
   deploy with health gate and rollback). Release verification fails until

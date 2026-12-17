@@ -152,21 +152,20 @@ on port 8080 (see [Health endpoints](#health-endpoints)). The container reads
 unhealthy while the setup wizard runs and from the first SIGTERM on.
 
 To run the tracker and the package registry, create `gitquarry-tracker.toml`
-and `gitquarry-artifacts.toml` next to `gitquarry.toml` (the artifacts one from
-`gitquarry-artifacts.toml.example`; the tracker's takes the same storage keys,
-`passphrase`, `listen`, `core_internal_url` and `internal_token`), add
+and `gitquarry-artifacts.toml` next to `gitquarry.toml` (from
+`gitquarry-tracker.toml.example` and `gitquarry-artifacts.toml.example`), add
 `[tracker]` and/or `[artifacts]` to `gitquarry.toml` with the same
-`internal_token` as each module file, and start the `modules` profile:
+`internal_token` as each module file; the compose file starts both modules with core:
 
 ```bash
-docker compose -f deploy/docker-compose.yml --profile modules up -d
+docker compose -f deploy/docker-compose.yml up -d
 ```
 
 Each module is a sibling container in core's network namespace, because
 module and core talk over loopback only: the module's `listen` and
 `core_internal_url` must match core's `tracker_url`/`artifacts_url` and
-`internal_bind`. Without `--profile modules` the compose file runs core
-alone. After recreating `gitquarry`, recreate the modules too
+`internal_bind`. The compose file has no profile for them: to run core alone,
+start only that service (`up -d gitquarry`). After recreating `gitquarry`, recreate the modules too
 (`up -d --force-recreate`): they stay attached to the old namespace.
 Core's `/_readyz` is 503 while a configured module is down. The module config
 files are in `.dockerignore`, so they never enter an image layer; federation

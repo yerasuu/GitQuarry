@@ -109,7 +109,7 @@ services:
       - traefik.http.services.gitquarry-green.loadbalancer.server.port=8080
 
   # Optional modules per colour, the blue/green counterpart of
-  # docker-compose.yml's `--profile modules`. Each colour's modules share
+  # docker-compose.yml's module services. Each colour's modules share
   # that colour's network namespace, so `internal_bind`, `tracker_url` and
   # `artifacts_url` name the same loopback ports in both colours without a
   # clash, and run that colour's image (core and modules are one release).

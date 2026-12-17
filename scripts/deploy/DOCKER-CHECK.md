@@ -42,11 +42,11 @@ Create a repo, push over ssh and over HTTP, open a merge request and merge it
 from the web UI (exercises git and gpg/ssh signing as the unprivileged user).
 Check `docker compose logs gitquarry` for permission errors under `/home/gitquarry`.
 
-## 4. Modules profile
+## 4. Modules (on by default)
 
 ```sh
 # gitquarry.toml with [tracker] and [artifacts], plus their module tomls, all chowned 10001
-docker compose -f deploy/docker-compose.yml --profile modules up -d
+docker compose -f deploy/docker-compose.yml up -d
 docker compose -f deploy/docker-compose.yml ps             # three healthy services
 curl -fsS http://127.0.0.1:8080/_readyz                    # 200 only with both modules up
 docker stop gitquarry-tracker; curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/_readyz   # 503 module:tracker
