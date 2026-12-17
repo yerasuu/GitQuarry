@@ -4,6 +4,15 @@ use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use tracing::error;
 
+tokio::task_local! {
+    /// This request's theme and density, scoped by `request_cache_middleware`
+    /// for the same reason as `locale_pref::CURRENT_LOCALE`: the error page
+    /// is built where no `HeaderMap` exists, and without them it would fall
+    /// back to the OS theme and compact density, flipping a light-theme
+    /// reader to a dark page on every error.
+    pub(crate) static CURRENT_APPEARANCE: (&'static str, &'static str);
+}
+
 /// A handler error, with its matching status. Defaults to 500; anything
 /// coming from validating client input is marked 400 and anything missing
 /// 404, so client mistakes don't get reported as server failures.
@@ -150,10 +159,10 @@ impl IntoResponse for AppError {
                 return response;
             }
         }
-        // No `HeaderMap` reaches this conversion, so the explicit theme/
-        // density cookies can't be read here — falls back to
-        // `prefers-color-scheme` and the dense default, same as a
-        // first-ever visit would. Locale doesn't have that problem:
+        // No `HeaderMap` reaches this conversion, so theme and density come
+        // from `CURRENT_APPEARANCE`, scoped by the middleware, and fall back
+        // to `prefers-color-scheme` and the dense default only outside it.
+        // Locale works the same way:
         // `super::locale_pref::CURRENT_LOCALE` was already resolved (cookie,
         // then account default) by `webui::request_cache_middleware` before
         // this handler ever ran — `try_with` rather than `with` since a
@@ -197,7 +206,8 @@ impl IntoResponse for AppError {
             }
         }
         .into_string();
-        let body = super::page_chrome::layout("error", "", &page, "", "", "", locale);
+        let (theme, density) = CURRENT_APPEARANCE.try_with(|a| *a).unwrap_or(("", ""));
+        let body = super::page_chrome::layout("error", "", &page, "", theme, density, locale);
         (self.status, Html(body)).into_response()
     }
 }

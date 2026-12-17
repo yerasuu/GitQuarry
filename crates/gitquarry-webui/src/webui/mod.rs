@@ -965,6 +965,10 @@ async fn request_cache_middleware(
     // handler further down the stack can fail.
     let locale = locale_pref::effective_locale(&ctx, req.headers()).await;
     let csrf = csrf::csrf_field(req.headers());
+    let appearance = (
+        theme_pref::effective_theme(&ctx, req.headers()).await,
+        density_pref::effective_density(&ctx, req.headers()).await,
+    );
     // Nested alongside `REQUEST_BACKEND`: `login::CURRENT_USER_MEMO` memoizes
     // `login::current_user`'s decoded result the same "one request, never
     // longer" way, see its own doc comment for why that's safe.
@@ -973,9 +977,12 @@ async fn request_cache_middleware(
             locale,
             csrf::CURRENT_CSRF_FIELD.scope(
                 csrf,
-                crate::auth::web::login::CURRENT_USER_MEMO.scope(
-                    std::cell::RefCell::new(None),
-                    gitquarry_core::app::REQUEST_BACKEND.scope(cached, next.run(req)),
+                error::CURRENT_APPEARANCE.scope(
+                    appearance,
+                    crate::auth::web::login::CURRENT_USER_MEMO.scope(
+                        std::cell::RefCell::new(None),
+                        gitquarry_core::app::REQUEST_BACKEND.scope(cached, next.run(req)),
+                    ),
                 ),
             ),
         )
