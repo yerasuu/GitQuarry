@@ -133,6 +133,20 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
     a group you own (token with `repo:write`).
   - `PATCH /_api/v1/repos/{namespace/name}`: change the description,
     visibility or archived flag (`repo:admin`).
+- `/_api/v1/code` endpoints, to read a repo without cloning it (token with
+  `repo:read`, kept inside the token's paths; every answer names the commit
+  it read as `revision`, so `?rev=<revision>` repeats it):
+  - `GET /_api/v1/code/tree/{namespace/name}?path=`: a directory, paged.
+  - `GET /_api/v1/code/blob/{namespace/name}?path=&start=&end=`: a file or
+    a range of its lines; a large one comes back cut with `truncated`, a
+    binary one without content.
+  - `GET /_api/v1/code/log/{namespace/name}?path=&since=`: commits, paged.
+  - `GET /_api/v1/code/diff/{namespace/name}?base=&path=`: changed files
+    and their patch between two revisions, cut with `truncated` when large.
+  - `GET /_api/v1/code/search/{namespace/name}?q=&path=`: lines that
+    contain a text, paged.
+  - On a repo larger than `[api] path_required_above_mib` (256 MiB by
+    default), log and search need a `path`.
 - Repo visibility `unlisted`: anyone with the URL reads and clones the
   repo without signing in, but it is left out of the index, search,
   profiles, group pages and federation, and every page carries `noindex`.

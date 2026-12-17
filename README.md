@@ -239,6 +239,7 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 # failed_auth_per_minute = 30    # per client address, missing or refused token (up to 300)
 # max_page_size = 100            # items per listing page (up to 100)
 # max_response_bytes = 1048576   # per response body (4096 to 8388608)
+# path_required_above_mib = 256  # log and search on a larger repo need a path (0 to 65536)
 
 # [lfs]                            # Git LFS objects over HTTP
 # max_object_bytes = 2147483648    # largest upload, spooled to TMPDIR while hashed; 413 past it (1 MiB to 64 GiB)
