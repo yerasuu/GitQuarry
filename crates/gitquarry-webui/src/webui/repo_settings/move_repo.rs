@@ -107,6 +107,7 @@ pub fn render_move_repo_form(
     let new_local_name = retry.map_or("", |f| f.new_local_name.as_str());
     let confirm_name = retry.map_or("", |f| f.confirm_name.as_str());
     html! {
+        section class="card card-pad settings-section" {
         h3 { (t::move_repo_heading(locale)) }
         p class="muted" {
             (t::move_repo_prose_intro(locale))
@@ -129,6 +130,7 @@ pub fn render_move_repo_form(
                 input name="confirm_name" value=(confirm_name) required size="40" placeholder=(repo_name);
             }
             p { button type="submit" { (t::move_button(locale)) } }
+        }
         }
     }
 }

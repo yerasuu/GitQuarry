@@ -90,6 +90,7 @@ pub fn render_perm_grid(
 ) -> Markup {
     use gitquarry_i18n::web::repo_settings as t;
     html! {
+        section class="card card-pad settings-section" {
         h3 { (t::perm_grid_heading(locale)) }
         p class="muted" {
             (t::perm_grid_prose_1(locale)) code { "*" } (t::perm_grid_prose_2(locale))
@@ -97,6 +98,7 @@ pub fn render_perm_grid(
             code { "visibility" } (t::perm_grid_prose_4(locale))
         }
         (render_perm_grid_fragment(repo_name, granted, csrf, locale))
+        }
     }
 }
 

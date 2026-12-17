@@ -89,6 +89,7 @@ pub fn render_repo_conf_form(
     let archived = retry.map_or(config.archived, |f| f.archived == "1");
     let is_template = retry.map_or(config.is_template, |f| f.is_template == "1");
     html! {
+        section class="card card-pad settings-section" {
         h3 { (t::repo_conf_heading(locale)) }
         p class="muted" {
             (t::repo_conf_prose_prefix(locale)) code { (repo_name) "/.conf/config.json" } (t::repo_conf_prose_suffix(locale))
@@ -128,6 +129,7 @@ pub fn render_repo_conf_form(
                 }
             }
             p { button type="submit" { (t::save_button(locale)) } }
+        }
         }
     }
 }
