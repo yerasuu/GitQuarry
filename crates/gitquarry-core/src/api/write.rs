@@ -18,6 +18,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use serde::de::DeserializeOwned;
 use std::future::Future;
 
 /// Whether a write happens or is only described.
@@ -94,6 +95,20 @@ impl WriteRequest {
             (mode, _) => op(mode, self.body).await.unwrap_or_else(IntoResponse::into_response),
         }
     }
+}
+
+/// A JSON object body, unknown fields refused so a misspelt one is an
+/// error instead of a setting silently left alone. An empty body is `{}`.
+///
+/// # Errors
+///
+/// `invalid_parameter` for a body that isn't such an object.
+pub fn parse<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
+    let body: &[u8] = if body.is_empty() { b"{}" } else { body };
+    serde_json::from_slice(body).map_err(|e| {
+        ApiError::new(ErrorCode::InvalidParameter, format!("invalid request body: {e}"))
+            .with_hint("send a JSON object with only the documented fields")
+    })
 }
 
 /// The body is read under axum's `DefaultBodyLimit`, the same cap every

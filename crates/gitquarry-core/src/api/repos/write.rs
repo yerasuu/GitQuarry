@@ -1,7 +1,7 @@
 use super::{Facts, RepoBody, Target, default_branch, target};
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::error::{ApiError, ErrorCode};
-use crate::api::write::{Mode, WriteRequest};
+use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
 use crate::domain;
@@ -10,25 +10,13 @@ use crate::storage::audit;
 use crate::storage::entities::{RepoConfig, Visibility};
 use crate::validate;
 use axum::Json;
-use axum::body::Bytes;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_i18n::Locale;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use std::sync::Arc;
-
-/// A JSON object body, unknown fields refused so a misspelt one is an
-/// error instead of a setting silently left alone. An empty body is `{}`.
-fn parse<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
-    let body: &[u8] = if body.is_empty() { b"{}" } else { body };
-    serde_json::from_slice(body).map_err(|e| {
-        ApiError::new(ErrorCode::InvalidParameter, format!("invalid request body: {e}"))
-            .with_hint("send a JSON object with only the documented fields")
-    })
-}
 
 fn invalid(e: &anyhow::Error) -> ApiError {
     ApiError::new(ErrorCode::InvalidParameter, e.to_string())
