@@ -359,7 +359,7 @@ fn render_pat_page(
         }))
 
         (settings_section(&t::create_heading(locale), None, html! {
-            form method="post" action=(&action_url) data-async data-async-target="#pat-body" {
+            form method="post" action=(&action_url) class="form-grid pat-form" data-async data-async-target="#pat-body" {
                 (PreEscaped(csrf))
                 input type="hidden" name="pat_action" value="create";
                 (field(&t::label_column_header(locale), None, html! {
