@@ -23,7 +23,7 @@ pub mod write;
 
 use crate::app::AppContext;
 use axum::Router;
-use axum::routing::{any, get, post};
+use axum::routing::{any, get, patch, post};
 use error::{ApiError, ErrorCode};
 use std::sync::Arc;
 
@@ -71,6 +71,42 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
         .route(
             "/_api/v1/merges/view/{*repo}",
             get(merges::view).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/merges/create/{*repo}",
+            post(merges::create).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/merges/comment/{*repo}",
+            post(merges::comment).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/merges/review/{*repo}",
+            post(merges::review).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/merges/edit/{*repo}",
+            patch(merges::edit).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/merges/close/{*repo}",
+            post(merges::close).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/merges/reopen/{*repo}",
+            post(merges::reopen).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/merges/ready/{*repo}",
+            post(merges::ready).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/merges/draft/{*repo}",
+            post(merges::draft).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/merges/merge/{*repo}",
+            post(merges::merge).fallback(method_not_allowed),
         )
         .route("/_api/v1/{*rest}", any(not_found))
         .layer(axum::middleware::from_fn_with_state(

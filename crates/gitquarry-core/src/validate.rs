@@ -150,6 +150,22 @@ pub fn validate_issue_title(title: &str) -> Result<String> {
     Ok(title.to_string())
 }
 
+const MAX_TEXT_BODY_LEN: usize = 64 * 1024;
+
+/// Validates a Markdown body a client sends (a merge request's description,
+/// a comment, a review): at most 64 KiB and no NUL, which nothing renders
+/// and some stores truncate at. Emptiness is the caller's rule: an empty
+/// description is fine, an empty comment is not.
+pub fn validate_text_body(text: &str) -> Result<()> {
+    if text.len() > MAX_TEXT_BODY_LEN {
+        bail!("text too long (max {MAX_TEXT_BODY_LEN} bytes)");
+    }
+    if text.contains('\0') {
+        bail!("invalid text (NUL character)");
+    }
+    Ok(())
+}
+
 const MAX_REPO_DISPLAY_NAME_LEN: usize = 256;
 
 /// Validates a repo's free-text `display_name` before it's stored — unlike

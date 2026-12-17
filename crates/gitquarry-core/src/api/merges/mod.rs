@@ -1,18 +1,28 @@
-//! `/_api/v1/merges/{list,view}/{namespace/name}` (kb #417): merge
-//! requests for an agent or the `gq` CLI, over the same
-//! `domain::merge_request` the web UI reads.
+//! `/_api/v1/merges/{list,view,create,comment,review,edit,close,reopen,ready,draft,merge}/{namespace/name}`
+//! (kb #417): merge requests for an agent or the `gq` CLI, over the same
+//! `domain::merge_request` the web UI's `/_merges/*` forms call, gated by
+//! the same `may_manage`/`may_merge` rules.
 //!
 //! The operation comes before the repo, as in `/code/<op>/`: a repo name
 //! has any number of segments and the wildcard holding it must end the
-//! path, so neither the number nor the action can follow it. The merge
+//! path, so neither the number nor the action can follow it, and a repo
+//! whose last segment is `merge` can't be read as an action. The merge
 //! request's number is `?number=` on every operation on one.
 //!
-//! Reads need `repo:read`. A token confined to paths in the repo gets
-//! none: a merge request spans the tree.
+//! Reads need `repo:read`. Opening, commenting and reviewing need
+//! `repo:write` on the token and read on the repo for its owner, as the
+//! web UI asks a signed-in reader. Editing, closing, reopening and the
+//! draft flag of someone else's merge request, and merging any, need
+//! `Developer` from the owner and the token both. A token confined to
+//! paths in the repo gets none of these: a merge request spans the tree.
 
+mod merge;
 mod read;
+mod write;
 
+pub(super) use merge::merge;
 pub(super) use read::{list, view};
+pub(super) use write::{close, comment, create, draft, edit, ready, reopen, review};
 
 use super::auth::{ApiPrincipal, Area};
 use super::error::{ApiError, ErrorCode};
@@ -20,12 +30,12 @@ use super::repos::{Target, target};
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
 use crate::domain::merge_request::{Rejection, RejectionKind};
-use crate::storage::merge_requests::{MergeRequestMeta, MrStatus, ReviewVerdict};
+use crate::storage::merge_requests::{MergeRequestMeta, MergeStrategy, MrStatus, ReviewVerdict};
 use crate::storage::uid::Uid;
 use axum::extract::Path;
 use axum::extract::rejection::PathRejection;
 use axum::http::Uri;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,7 +55,7 @@ impl From<MrStatus> for Status {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Verdict {
     Commented,
@@ -59,6 +69,37 @@ impl From<ReviewVerdict> for Verdict {
             ReviewVerdict::Commented => Verdict::Commented,
             ReviewVerdict::Approved => Verdict::Approved,
             ReviewVerdict::ChangesRequested => Verdict::ChangesRequested,
+        }
+    }
+}
+
+impl From<Verdict> for ReviewVerdict {
+    fn from(verdict: Verdict) -> Self {
+        match verdict {
+            Verdict::Commented => ReviewVerdict::Commented,
+            Verdict::Approved => ReviewVerdict::Approved,
+            Verdict::ChangesRequested => ReviewVerdict::ChangesRequested,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Strategy {
+    #[default]
+    Merge,
+    Squash,
+    Rebase,
+    FastForward,
+}
+
+impl From<Strategy> for MergeStrategy {
+    fn from(strategy: Strategy) -> Self {
+        match strategy {
+            Strategy::Merge => MergeStrategy::Merge,
+            Strategy::Squash => MergeStrategy::Squash,
+            Strategy::Rebase => MergeStrategy::Rebase,
+            Strategy::FastForward => MergeStrategy::FastForward,
         }
     }
 }
@@ -111,6 +152,15 @@ impl From<MergeRequestMeta> for MrBody {
     }
 }
 
+/// What the request asks of the repo, before any merge request is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Read,
+    /// Open, comment, review, or manage one's own: the token must allow
+    /// writing, its owner only reading.
+    Write,
+}
+
 /// A repo the request may act on, and the permission it acts with: the
 /// lower of the owner's and the token's.
 struct Gate {
@@ -119,13 +169,14 @@ struct Gate {
 }
 
 impl Gate {
-    /// Checks the repo, then the token's path list, so the answer never
-    /// says more than the token may know: `not_found` for a repo it can't
-    /// read, `forbidden` for the rest.
+    /// Checks the repo, then the token's path list, then `access`, so the
+    /// answer never says more than the token may know: `not_found` for a
+    /// repo it can't read, `forbidden` for the rest.
     async fn open(
         ctx: &AppContext,
         principal: &ApiPrincipal,
         repo: Result<Path<String>, PathRejection>,
+        access: Access,
     ) -> Result<Gate, ApiError> {
         let target = target(ctx, repo).await?;
         let uid = &target.resolved.uid;
@@ -139,6 +190,12 @@ impl Gate {
             )
             .with_hint("use a token without a path list for this repo")
         })?;
+        if access == Access::Write && principal.ceiling(Area::Repo, uid) < Some(Permission::Developer) {
+            return Err(
+                ApiError::new(ErrorCode::Forbidden, "this needs the `repo:write` scope on this repo")
+                    .with_hint("use a token with `repo:write` whose ceiling on the repo is developer or higher"),
+            );
+        }
         Ok(Gate { target, permission })
     }
 }

@@ -1,4 +1,4 @@
-use super::{Gate, MrBody, Verdict, domain_error, no_such_mr, number};
+use super::{Access, Gate, MrBody, Verdict, domain_error, no_such_mr, number};
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::cursor::{self, Page, PageRequest};
 use crate::api::error::{ApiError, ErrorCode};
@@ -68,7 +68,7 @@ pub(in crate::api) async fn list(
     uri: Uri,
 ) -> Result<Response, ApiError> {
     let filter = filter(&uri)?;
-    let gate = Gate::open(&ctx, &principal, path).await?;
+    let gate = Gate::open(&ctx, &principal, path, Access::Read).await?;
     let resolved = &gate.target.resolved;
     let scope = format!(
         "merges.list:{}:{}:{}:{}",
@@ -197,7 +197,7 @@ pub(in crate::api) async fn view(
     uri: Uri,
 ) -> Result<Response, ApiError> {
     let number = number(&uri)?;
-    let gate = Gate::open(&ctx, &principal, path).await?;
+    let gate = Gate::open(&ctx, &principal, path, Access::Read).await?;
     let target = &gate.target.resolved;
     let mr = mrs::get(&ctx, target, number)
         .await
