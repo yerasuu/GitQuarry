@@ -34,6 +34,12 @@ pub enum ErrorCode {
     /// The answer is over the instance's `[api] max_response_bytes`; a
     /// smaller `limit` or a narrower path asks for less.
     ResponseTooLarge,
+    /// A create or fork whose destination name a live repo already holds.
+    AlreadyExists,
+    /// The thing being changed was changed by someone else between this
+    /// request reading it and writing it; nothing was written. A retry
+    /// (under a new `Idempotency-Key`) applies on top of the newer state.
+    EditConflict,
     /// `/_packages/*` on an instance without `[artifacts]`.
     ArtifactsUnavailable,
     /// `/_packages/*` couldn't reach `gitquarry-artifacts`, or it stalled
@@ -57,6 +63,8 @@ impl ErrorCode {
             ErrorCode::IdempotencyKeyInUse => "idempotency_key_in_use",
             ErrorCode::RateLimited => "rate_limited",
             ErrorCode::ResponseTooLarge => "response_too_large",
+            ErrorCode::AlreadyExists => "already_exists",
+            ErrorCode::EditConflict => "edit_conflict",
             ErrorCode::ArtifactsUnavailable => "artifacts_unavailable",
             ErrorCode::ArtifactsUnreachable => "artifacts_unreachable",
             ErrorCode::Internal => "internal",
@@ -74,7 +82,7 @@ impl ErrorCode {
             }
             ErrorCode::RequestTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             ErrorCode::IdempotencyKeyReused => StatusCode::UNPROCESSABLE_ENTITY,
-            ErrorCode::IdempotencyKeyInUse => StatusCode::CONFLICT,
+            ErrorCode::IdempotencyKeyInUse | ErrorCode::AlreadyExists | ErrorCode::EditConflict => StatusCode::CONFLICT,
             ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::ArtifactsUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::ArtifactsUnreachable => StatusCode::BAD_GATEWAY,

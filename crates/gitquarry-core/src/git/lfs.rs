@@ -205,8 +205,8 @@ pub(super) fn required_permission(operation: &str) -> crate::auth::entities::Per
     }
 }
 
-/// Base URL (scheme+host, no trailing slash) LFS action `href`s are built
-/// against — derived from the request's own `Host` + `X-Forwarded-Proto`
+/// Base URL (scheme+host, no trailing slash) LFS action `href`s and the
+/// `/_api/v1` repo `urls` are built against — derived from the request's own `Host` + `X-Forwarded-Proto`
 /// headers, not a config field: this server is always meant to run behind a
 /// reverse proxy (same assumption `oidc_redirect_base_url` makes explicit
 /// for a different flow), and forwarding those headers is the standard way
@@ -216,7 +216,7 @@ pub(super) fn required_permission(operation: &str) -> crate::auth::entities::Per
 /// through a proxy that terminates TLS without adding the header, at which
 /// point the mismatch is visible immediately (LFS actions simply fail),
 /// not a silent security issue.
-fn base_url(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn base_url(headers: &HeaderMap) -> Option<String> {
     let host = headers.get(header::HOST)?.to_str().ok()?;
     let scheme = headers
         .get("x-forwarded-proto")

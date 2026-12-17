@@ -23,7 +23,7 @@
 pub mod browse;
 pub mod codeowners;
 pub mod http;
-mod lfs;
+pub(crate) mod lfs;
 mod object_format;
 pub mod signing;
 pub mod ssh;

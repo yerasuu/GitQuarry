@@ -133,6 +133,14 @@ impl ApiPrincipal {
         scope_ceiling(scopes, area).map(|scope| scope.min(repo))
     }
 
+    /// The most this token's scopes allow in `area` on any repo, before a
+    /// per-repo ceiling applies; `None` without a scope in `area`. For a
+    /// write that makes a repo the token can't name yet (create, fork), and
+    /// so never enough by itself to act on an existing one.
+    pub fn scope_ceiling(&self, area: Area) -> Option<Permission> {
+        scope_ceiling(&self.token.api.as_ref()?.scopes, area)
+    }
+
     /// The most this token allows over any package namespace by itself
     /// (`packages:*` scopes, see kb #197); `None` without a `packages:*` scope. Not tied to the
     /// repos the token names: a package belongs to a user or group. The

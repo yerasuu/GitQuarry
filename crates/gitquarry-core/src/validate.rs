@@ -169,6 +169,22 @@ pub fn validate_repo_display_name(name: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
+const MAX_REPO_DESCRIPTION_LEN: usize = 1024;
+
+/// Validates a repo's free-text description: trimmed, length-capped, control
+/// characters rejected, same reasoning as [`validate_repo_display_name`].
+/// `None` for an empty one, which is how a description is cleared.
+pub fn validate_repo_description(description: &str) -> Result<Option<String>> {
+    let description = description.trim();
+    if description.len() > MAX_REPO_DESCRIPTION_LEN {
+        bail!("description too long (max {MAX_REPO_DESCRIPTION_LEN} bytes)");
+    }
+    if description.contains(|c: char| c.is_control()) {
+        bail!("invalid description (control characters)");
+    }
+    Ok((!description.is_empty()).then(|| description.to_string()))
+}
+
 /// Validates an issue-label color: `#` followed by exactly 6 hex digits.
 /// Unlike `topics`' silent-normalize-or-drop leniency, this hard-rejects a
 /// malformed value instead — a broken color isn't cosmetic, it breaks the
