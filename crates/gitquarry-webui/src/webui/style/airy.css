@@ -10,6 +10,7 @@
   --pad-y-sm: 0.48em; --pad-x-sm: 0.88em;
   --radius: 6px; --radius-sm: 4.5px;
   --gap: 1em;
+  --ctl-h: 38px;
   --letter: .005em;
   /* Echoes styler's own `[data-density='comfortable']` numbers
      (vendor/styler.css) under gitquarry's own attribute value instead —
