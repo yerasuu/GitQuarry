@@ -2,37 +2,9 @@ use super::super::{Locale, msg};
 
 msg!(repo_new_heading() { Locale::Es => "nuevo repo", Locale::En => "new repo" });
 
-// The prose paragraph is split into fragments around fixed `code`/`a`
-// elements (`refs.json`, `namespace/name`, `git push`, `owner`, the
-// `/_groups` link) that stay untranslated identifiers/paths — each fragment
-// keeps the same position relative to those elements in both locales so the
-// rendered sentence still reads naturally once concatenated.
-msg!(repo_new_prose_creates_empty() { Locale::Es => "Crea un ", Locale::En => "Creates an empty " });
-msg!(repo_new_prose_in_bucket_under() {
-    Locale::Es => " vacío en el bucket, bajo ",
-    Locale::En => " in the bucket, under ",
-});
-msg!(repo_new_prose_your_own_folder() {
-    Locale::Es => " — tu propia carpeta (ver ",
-    Locale::En => " — your own folder (see ",
-});
-msg!(repo_new_your_profile_link() { Locale::Es => "tu perfil", Locale::En => "your profile" });
-msg!(repo_new_prose_or_existing_group() {
-    Locale::Es => ") o un grupo existente (",
-    Locale::En => ") or an existing group (",
-});
-msg!(repo_new_prose_close_paren() { Locale::Es => "). ", Locale::En => "). " });
-msg!(repo_new_prose_push_fills_refs() {
-    Locale::Es => " completa después las referencias, igual que si el push hubiera creado el repo por su cuenta; ",
-    Locale::En => " afterward fills in the refs, same as if the push had created the repo on its own; ",
-});
-msg!(repo_new_prose_avoids_blind_push() {
-    Locale::Es => "esto solo evita ese primer push \"a ciegas\" cuando quieres description/visibility definidos desde el inicio. ",
-    Locale::En => "this just avoids that first \"blind\" push when you want description/visibility set from the start. ",
-});
-msg!(repo_new_prose_owner_note() {
-    Locale::Es => " queda fijado al namespace elegido, no es un campo aparte.",
-    Locale::En => " ends up set to the chosen namespace, it's not a separate field.",
+msg!(repo_new_intro() {
+    Locale::Es => "Crea un repositorio vacio en tu cuenta o en un grupo. Despues puedes subirle codigo con git push.",
+    Locale::En => "Creates an empty repository in your account or in a group. Then push code to it with git push.",
 });
 
 msg!(repo_new_namespace_label() { Locale::Es => "espacio de nombres", Locale::En => "namespace" });

@@ -292,6 +292,8 @@ pub(crate) async fn handler_login(
     let (anchor, (cookie_header, cookie_value)) = new_login_csrf(&headers, &ctx.cipher)?;
     let csrf = crate::webui::csrf_token(&anchor);
     let body = html! {
+        div class="auth-card" {
+        h1 { (gitquarry_i18n::web::auth::login::login_title(locale)) }
         @if password_login {
             (login_form(locale, &return_to, "", None, &csrf))
         }
@@ -305,6 +307,7 @@ pub(crate) async fn handler_login(
         }
         @if ctx.oidc.is_some() {
             p { a href=(format!("/_login_oidc?return_to={}", url_encode(&return_to))) { (gitquarry_i18n::web::auth::login::log_in_with_oidc_link(locale)) } }
+        }
         }
     }
     .into_string();
@@ -347,12 +350,12 @@ fn login_form(
             input type="hidden" name="csrf" value=(csrf);
             input type="hidden" name="return_to" value=(return_to);
             div class=(field_class) {
-                label { (gitquarry_i18n::web::auth::login::username_label(locale)) }
-                input type="text" name="username" size="30" value=(username) autofocus;
+                label for="login-username" { (gitquarry_i18n::web::auth::login::username_label(locale)) }
+                input type="text" id="login-username" name="username" size="30" value=(username) autocomplete="username" autofocus;
             }
             div class=(field_class) {
-                label { (gitquarry_i18n::web::auth::login::password_label(locale)) }
-                input type="password" name="password" size="30";
+                label for="login-password" { (gitquarry_i18n::web::auth::login::password_label(locale)) }
+                input type="password" id="login-password" name="password" size="30" autocomplete="current-password";
                 @if let Some(msg) = error {
                     div class="field-error" { (msg) }
                 }
@@ -973,15 +976,23 @@ pub(crate) async fn topnav(ctx: &AppContext, headers: &HeaderMap) -> String {
             // dashboard, not an account-settings link, so it belongs beside
             // `/_groups`/`/_new` in the main nav rather than tucked away
             // behind a click.
+            let admin_link = if user.is_admin {
+                format!(
+                    "<a href=\"/_settings/footer\">{}</a>",
+                    gitquarry_i18n::web::chrome::admin_nav(locale)
+                )
+            } else {
+                String::new()
+            };
             format!(
-                " · <a href=\"/_repos\">{}</a> · <details class=\"dropdown\"><summary>{}{}</summary><div class=\"dropdown-menu\">\
+                "<a href=\"/_repos\">{}</a>{admin_link}<details class=\"dropdown\"><summary>{}{}</summary><div class=\"dropdown-menu\">\
                  <a href=\"/_profile/{u}\">{}</a>\
                  <a href=\"/_account/favorites\">{}</a>\
                  <a href=\"/_account/security\">{}</a>\
                  <a href=\"/_account/profile\">{}</a>\
                  <form method=\"post\" action=\"/_logout\" class=\"dropdown-form\">{}<button type=\"submit\">{}</button></form>\
                  </div></details>",
-                gitquarry_i18n::web::repos::repos_title(locale),
+                gitquarry_i18n::web::chrome::my_repos_nav(locale),
                 crate::webui::identicon::account_avatar(&user.username, user.avatar_content_type.as_deref())
                     .into_string(),
                 esc(&user.username),
@@ -994,7 +1005,7 @@ pub(crate) async fn topnav(ctx: &AppContext, headers: &HeaderMap) -> String {
             )
         }
         None => format!(
-            " · <a href=\"/_login\">{}</a>",
+            "<a href=\"/_login\">{}</a>",
             gitquarry_i18n::web::auth::login::login_link(locale)
         ),
     }

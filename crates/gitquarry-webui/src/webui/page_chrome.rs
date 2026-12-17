@@ -716,6 +716,7 @@ pub(crate) const STYLE: &str = concat!(
     include_str!("style/airy.css"),
     "}\n",
     include_str!("style/base.css"),
+    include_str!("style/refresh.css"),
     // `highlight.js`'s vendored theme — real selectors, not custom
     // properties, so unlike `light.css`/`dark.css` above each file governs
     // its own light/dark guarding internally (see `hljs-light.css`/
@@ -866,16 +867,14 @@ pub fn layout(
                         input type="checkbox" id="nav-toggle" class="nav-toggle-input";
                         label for="nav-toggle" class="nav-toggle-btn" aria-label=(chrome::menu_toggle_label(locale)) { (super::icons::menu()) }
                         nav {
-                            a href="/" { (chrome::repos_nav(locale)) } " · "
-                            a href="/_new" { (chrome::new_repo_nav(locale)) } " · "
+                            a href="/" { (chrome::repos_nav(locale)) }
+                            a href="/_new" { (chrome::new_repo_nav(locale)) }
                             a href="/_groups" { (chrome::groups_tab(locale)) }
                             (maud::PreEscaped(topnav_auth))
-                            " · "
-                            a href="/_settings/footer" { (chrome::settings_tab(locale)) }
-                            " · "
-                            (super::theme_pref::render_theme_toggle(theme, &csrf))
-                            " · "
-                            (super::density_pref::render_density_toggle(density, &csrf))
+                            span class="nav-prefs" {
+                                (super::theme_pref::render_theme_toggle(theme, &csrf))
+                                (super::density_pref::render_density_toggle(density, &csrf))
+                            }
                         }
                     }
                 }

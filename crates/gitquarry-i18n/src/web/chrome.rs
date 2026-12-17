@@ -48,7 +48,23 @@ msg!(merges_tab() { Locale::Es => "merge requests", Locale::En => "merge request
 msg!(board_tab() { Locale::Es => "tablero", Locale::En => "board" });
 msg!(milestones_tab() { Locale::Es => "milestones", Locale::En => "milestones" });
 
-msg!(repos_nav() { Locale::Es => "repos", Locale::En => "repos" });
+msg!(repos_nav() { Locale::Es => "explorar", Locale::En => "explore" });
+msg!(admin_nav() { Locale::Es => "administracion", Locale::En => "admin" });
+msg!(my_repos_nav() { Locale::Es => "mis repos", Locale::En => "my repos" });
+msg!(error_title_not_found() { Locale::Es => "No hemos encontrado esa pagina", Locale::En => "We couldn't find that page" });
+msg!(error_title_problem() { Locale::Es => "Algo ha salido mal", Locale::En => "Something went wrong" });
+msg!(error_title_bad_request() { Locale::Es => "Esa peticion no es valida", Locale::En => "That request wasn't valid" });
+msg!(error_title_forbidden() { Locale::Es => "No tienes acceso a esto", Locale::En => "You don't have access to this" });
+msg!(error_title_rate_limited() { Locale::Es => "Demasiados intentos", Locale::En => "Too many attempts" });
+msg!(error_title_unavailable() { Locale::Es => "Servicio no disponible ahora", Locale::En => "Service unavailable right now" });
+msg!(error_hint_not_found() { Locale::Es => "Puede que el enlace este mal escrito, que el repositorio se haya movido o que no tengas permiso para verlo.", Locale::En => "The link may be mistyped, the repository may have moved, or you may not have permission to see it." });
+msg!(error_hint_bad_request() { Locale::Es => "Revisa lo que has escrito y vuelve a intentarlo.", Locale::En => "Check what you entered and try again." });
+msg!(error_hint_forbidden() { Locale::Es => "Si crees que deberias tenerlo, inicia sesion o pide acceso a quien administra el repositorio.", Locale::En => "If you think you should, sign in or ask whoever administers the repository for access." });
+msg!(error_hint_rate_limited() { Locale::Es => "Espera un par de minutos y vuelve a intentarlo.", Locale::En => "Wait a couple of minutes and try again." });
+msg!(error_hint_unavailable() { Locale::Es => "Vuelve a intentarlo en unos instantes.", Locale::En => "Try again in a moment." });
+msg!(error_hint_problem() { Locale::Es => "El fallo ya esta registrado en el servidor. Si se repite, avisa a quien administra esta instancia.", Locale::En => "The failure is logged on the server. If it keeps happening, tell whoever runs this instance." });
+msg!(error_sign_in() { Locale::Es => "Iniciar sesion", Locale::En => "Sign in" });
+msg!(error_go_home() { Locale::Es => "Ir al inicio", Locale::En => "Go to the home page" });
 msg!(new_repo_nav() { Locale::Es => "nuevo repo", Locale::En => "new repo" });
 msg!(skip_to_content() { Locale::Es => "saltar al contenido", Locale::En => "skip to content" });
 msg!(menu_toggle_label() { Locale::Es => "menu", Locale::En => "menu" });

@@ -620,14 +620,15 @@ fn render_fork_form(
         }
         form method="post" action=(format!("/_fork/{}", crate::webui::url_encode(repo_name))) class="fork-form" {
             (PreEscaped(crate::webui::csrf_field(headers)))
-            select name="namespace" {
+            p class="fork-title" { (t::fork_heading(locale)) }
+            select name="namespace" aria-label=(t::fork_namespace_label(locale)) {
                 option value=(viewer.username) { (viewer.username) " " (t::you_suffix(locale)) }
                 @for name in crate::auth::web::groups::manageable_group_names(groups, &viewer.uid, viewer.is_admin) {
                     option value=(name) { (name) }
                 }
             }
-            input name="name" size="20" value=(name_value) placeholder=(t::name_placeholder(locale));
-            button type="submit" class="btn" { (icons::fork()) " " (t::fork_button(locale)) }
+            input name="name" size="20" value=(name_value) placeholder=(t::name_placeholder(locale)) aria-label=(t::name_placeholder(locale));
+            button type="submit" class="btn secondary" { (icons::fork()) " " (t::fork_button(locale)) }
         }
     }
 }

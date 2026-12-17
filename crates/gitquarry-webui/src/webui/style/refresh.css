@@ -1,0 +1,76 @@
+/* Comfort pass over base.css: bigger hit areas, a topbar and tab row whose
+   items are separated by spacing instead of punctuation, and the
+   pages that had no layout of their own (login, error). Rules here only
+   restyle; every colour is a token from light.css/dark.css, so both themes
+   and both densities follow. Loaded after base.css and before mobile.css, so
+   the narrow-viewport rules still win. */
+
+/* The nav items were plain text joined by " · ": nothing said where one
+   ended, and the touch target was the glyph height. */
+#topbar nav { gap: 0.1em; font-size: 0.95em; }
+/* Compact keeps the tighter row it always had; airy gets room. Both come
+   from the density tokens above, never a fixed size here. */
+#topbar nav > a, #topbar details.dropdown > summary {
+  display: inline-flex; align-items: center; gap: 0.45em; padding: var(--pad-y) var(--pad-x);
+  border-radius: var(--radius); color: var(--fg2); transition: background-color .15s ease, color .15s ease;
+}
+#topbar nav > a:hover, #topbar details.dropdown > summary:hover, #topbar details.dropdown[open] > summary {
+  background: var(--surface-3); color: var(--fg); text-decoration: none;
+}
+/* The theme and density toggles are preferences, not destinations: set apart
+   from the links by a rule instead of sitting among them. */
+#topbar .nav-prefs { display: inline-flex; align-items: center; margin-left: 0.6em; padding-left: 0.6em; border-left: 1px solid var(--border-strong); }
+
+/* `|` between tabs read as clutter; the underline on the active tab is the
+   signal, and the padding is the separator. */
+table.tabs .tab-sep { display: none; }
+table.tabs a { padding: calc(var(--pad-y) + 0.1em) calc(var(--pad-x) + 0.1em); font-size: var(--fs-sm); }
+table.tabs td.tabs-right { padding-right: 0.6em; }
+
+/* One width for every page that is only a form or a message, centred, so a
+   login is not a label stuck to the top-left corner of an empty screen. */
+.auth-card, .error-page { max-width: 26rem; margin: 3.5rem auto 2rem; }
+.auth-card h1, .error-page h1 { font-size: 1.5em; margin: 0 0 1rem; border: 0; }
+.auth-card .field { max-width: none; }
+.auth-card input[type="text"], .auth-card input[type="password"] { width: 100%; }
+.auth-card button[type="submit"] { width: 100%; }
+.error-page { text-align: left; }
+.error-page .flash { margin: 0 0 1.2rem; font-weight: normal; }
+.error-actions { margin: 0; }
+
+/* Primary actions did not look different from secondary ones outside the
+   few places that used `.btn`: give a form's submit the same shape and
+   weight so the one thing to press is the one that looks pressable. */
+form button[type="submit"], .btn { min-height: calc(1.6em + 2 * var(--pad-y)); }
+
+/* Settings and other long forms: every field the same width and rhythm. */
+.field > input, .field > select, .field > textarea { width: 100%; }
+.field > label { font-weight: 600; }
+
+/* Sidebar fork box: a titled group instead of two bare controls and a
+   shouting primary button. */
+.fork-title { margin: 0.6em 0 0.4em; color: var(--fg2); font-weight: 600; }
+.fork-form .btn.secondary { width: 100%; }
+/* A−/A/A+ is a reading preference, not an action on the repo: quieter than
+   star/watch so those two read first. */
+table.tabs td.tabs-right .size-btn { opacity: 0.7; }
+table.tabs td.tabs-right .size-btn:hover, table.tabs td.tabs-right .size-btn.active { opacity: 1; }
+
+.error-code { margin: 0 0 0.2rem; font-size: 0.85em; letter-spacing: 0.08em; color: var(--accent); font-weight: 700; }
+.error-hint { margin: 0 0 1.1rem; color: var(--fg2); }
+.error-actions { display: flex; flex-wrap: wrap; gap: var(--gap); }
+/* The message on an error page is the page itself, not a notice to close. */
+.error-page .alert-dismiss { display: none; }
+
+/* Theme polish shared by light and dark. Native controls (select menus,
+   scrollbars, the file picker) follow the chosen theme instead of the OS one,
+   so a dark page does not open a white dropdown. */
+:root { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) { color-scheme: dark; } }
+::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+a { text-underline-offset: 0.18em; }
+
+/* Inputs sit on their own surface, so the light theme can use a soft page
+   background (less glare) while a field still reads as a field. */
+form input, form select, form textarea, .field > input, .field > select, .field > textarea { background: var(--input-bg, var(--bg)); }

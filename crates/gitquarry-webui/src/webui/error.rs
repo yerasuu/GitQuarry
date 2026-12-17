@@ -164,15 +164,40 @@ impl IntoResponse for AppError {
             .try_with(|locale| *locale)
             .unwrap_or(gitquarry_i18n::Locale::DEFAULT);
         let msg = self.client_message(locale);
-        let body = super::page_chrome::layout(
-            "error",
-            "",
-            &super::flash::render_flash(Some(super::flash::Flash::Err(&msg)), locale),
-            "",
-            "",
-            "",
-            locale,
-        );
+        use gitquarry_i18n::web::chrome as c;
+        let (title, hint) = match self.status {
+            StatusCode::NOT_FOUND => (c::error_title_not_found(locale), c::error_hint_not_found(locale)),
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+                (c::error_title_bad_request(locale), c::error_hint_bad_request(locale))
+            }
+            StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => {
+                (c::error_title_forbidden(locale), c::error_hint_forbidden(locale))
+            }
+            StatusCode::TOO_MANY_REQUESTS => (c::error_title_rate_limited(locale), c::error_hint_rate_limited(locale)),
+            StatusCode::SERVICE_UNAVAILABLE => (c::error_title_unavailable(locale), c::error_hint_unavailable(locale)),
+            _ => (c::error_title_problem(locale), c::error_hint_problem(locale)),
+        };
+        let offer_sign_in = matches!(self.status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED);
+        // The message stays in the flash box so its wording and escaping are
+        // the one every other error already gets; the heading, the hint and
+        // the way out are what a bare red bar never offered.
+        let page = maud::html! {
+            div class="error-page" {
+                p class="error-code" { (self.status.as_u16()) }
+                h1 { (title) }
+                p class="error-hint" { (hint) }
+                (maud::PreEscaped(super::flash::render_flash(Some(super::flash::Flash::Err(&msg)), locale)))
+                p class="error-actions" {
+                    a class="btn" href="/" { (c::error_go_home(locale)) }
+                    @if offer_sign_in {
+                        " "
+                        a class="btn secondary" href="/_login" { (c::error_sign_in(locale)) }
+                    }
+                }
+            }
+        }
+        .into_string();
+        let body = super::page_chrome::layout("error", "", &page, "", "", "", locale);
         (self.status, Html(body)).into_response()
     }
 }

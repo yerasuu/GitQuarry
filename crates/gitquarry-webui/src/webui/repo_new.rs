@@ -231,15 +231,7 @@ fn render_new_form(
     html! {
       div id="new-repo-body" {
         h3 { (repo_new_heading(locale)) }
-        p class="muted" {
-            (repo_new_prose_creates_empty(locale)) code { "refs.json" } (repo_new_prose_in_bucket_under(locale))
-            code { "namespace/name" } (repo_new_prose_your_own_folder(locale))
-            a href=(format!("/_profile/{username}")) { (repo_new_your_profile_link(locale)) }
-            (repo_new_prose_or_existing_group(locale)) a href="/_groups" { "/_groups" } (repo_new_prose_close_paren(locale))
-            code { "git push" } (repo_new_prose_push_fills_refs(locale))
-            (repo_new_prose_avoids_blind_push(locale))
-            code { "owner" } (repo_new_prose_owner_note(locale))
-        }
+        p class="muted" { (repo_new_intro(locale)) }
         (PreEscaped(render_flash(message, locale)))
         // Plain, not `data-async`: a successful create redirects to the new
         // repo's own page (`handler_new_post`'s `Redirect::to`), a real

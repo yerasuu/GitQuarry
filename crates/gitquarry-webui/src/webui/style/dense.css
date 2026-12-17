@@ -8,9 +8,9 @@
      on a repo tree with 200 rows; `--pad-y`/`--pad-x` scale with them
      automatically (both are `em`, relative to this same `--fs`). */
   --fs: 13.5px; --fs-sm: 12px;
-  --lh: 1.4;
-  --pad-y: 0.32em; --pad-x: 0.72em;
-  --pad-y-sm: 0.19em; --pad-x-sm: 0.54em;
-  --radius: 2px; --radius-sm: 1.5px;
+  --lh: 1.45;
+  --pad-y: 0.36em; --pad-x: 0.78em;
+  --pad-y-sm: 0.24em; --pad-x-sm: 0.58em;
+  --radius: 3px; --radius-sm: 2.5px;
   --gap: 0.48em;
   --letter: 0;
