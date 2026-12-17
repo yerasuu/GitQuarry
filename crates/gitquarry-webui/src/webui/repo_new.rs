@@ -22,7 +22,6 @@ use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::domain;
 use gitquarry_core::storage::entities::Visibility;
-use gitquarry_core::validate;
 use maud::{Markup, PreEscaped, html};
 
 pub(crate) async fn handler_new_get(State(ctx): State_, headers: HeaderMap) -> Result<Response, AppError> {
@@ -94,26 +93,9 @@ pub(crate) async fn handler_new_post(
         return Ok(error_page(&ctx, &headers, &me.username, &group_names, "invalid namespace.").await);
     };
 
-    let display_name = match validate::validate_repo_display_name(&form.name) {
-        Ok(n) => n,
-        Err(e) => {
-            let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
-            return Ok(error_page(&ctx, &headers, &me.username, &group_names, &e.to_string()).await);
-        }
-    };
-    let Some(slug) = domain::repo::slugify_repo_name(&display_name) else {
-        let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
-        return Ok(error_page(
-            &ctx,
-            &headers,
-            &me.username,
-            &group_names,
-            "name must contain at least one letter or digit.",
-        )
-        .await);
-    };
-    let name = match validate::sanitize_path(&format!("{namespace}/{slug}")) {
-        Ok(name) => name,
+    let locale = effective_locale(&ctx, &headers).await;
+    let (display_name, name) = match domain::repo::new_repo_name(namespace, &form.name, locale) {
+        Ok(names) => names,
         Err(e) => {
             let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
             return Ok(error_page(&ctx, &headers, &me.username, &group_names, &e.to_string()).await);
@@ -137,7 +119,6 @@ pub(crate) async fn handler_new_post(
         )
         .await?
     } else {
-        let locale = effective_locale(&ctx, &headers).await;
         let Some(source) = ctx.resolve_repo(template).await? else {
             let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
             return Ok(error_page(&ctx, &headers, &me.username, &group_names, "template repo not found.").await);

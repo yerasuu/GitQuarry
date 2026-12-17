@@ -20,12 +20,13 @@
 
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
-use crate::auth::entities::Permission;
+use crate::auth::entities::{Permission, User};
 use crate::crypto::Cipher;
 use crate::storage::entities::{Label, OwnerRef, RepoConfig, Visibility};
 use crate::storage::remote::{Manifest, Remote};
 use crate::storage::uid::Uid;
 use crate::storage::{self, Backend, Cas};
+use crate::validate;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -56,9 +57,7 @@ pub fn grace_seconds_remaining(deleted_at: u64) -> u64 {
 /// [`access::reserve_namespace`]'s "never both" invariant. `None` if
 /// neither exists. The one existence-only lookup shared by `/_new`'s
 /// namespace field and the settings-tab owner-transfer/move forms — not by
-/// `/_fork`, whose namespace field is authorization-gated (own username or
-/// a group the caller manages), a different, session-dependent check that
-/// belongs in `webui::fork` itself, not here.
+/// a fork, whose namespace is authorization-gated: see [`fork_owner`].
 pub async fn resolve_owner_ref(ctx: &AppContext, namespace: &str) -> Result<Option<OwnerRef>> {
     if let Some(user) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, namespace)
         .await?
@@ -73,6 +72,56 @@ pub async fn resolve_owner_ref(ctx: &AppContext, namespace: &str) -> Result<Opti
         return Ok(Some(OwnerRef::Group(group.uid)));
     }
     Ok(None)
+}
+
+/// The owner a repo at `full_name` gets from its own namespace segment (the
+/// whole name for a repo with none), as [`resolve_owner_ref`] resolves it.
+/// A repo's `owner` always follows its namespace; moving it is how it
+/// changes hands.
+///
+/// # Errors
+///
+/// Storage failures reading the user or group.
+pub async fn namespace_owner(ctx: &AppContext, full_name: &str) -> Result<Option<OwnerRef>> {
+    let namespace = full_name.rsplit_once('/').map_or(full_name, |(ns, _)| ns);
+    resolve_owner_ref(ctx, namespace).await
+}
+
+/// The owner a fork by `me` into `namespace` gets: `me` for their own
+/// username, or a group `me` may manage. `None` for anything else, a
+/// namespace that doesn't exist included, so a fork can't land in someone
+/// else's namespace and the answer doesn't tell which groups exist.
+///
+/// # Errors
+///
+/// Storage failures reading the group or its ancestors.
+pub async fn fork_owner(ctx: &AppContext, me: &User, namespace: &str) -> Result<Option<OwnerRef>> {
+    if namespace == me.username {
+        return Ok(Some(OwnerRef::User(me.uid.clone())));
+    }
+    let backend = ctx.backend();
+    if !access::can_manage_group_for(backend.as_ref(), &ctx.cipher, &me.username, namespace).await? {
+        return Ok(None);
+    }
+    let group = access::get_group(backend.as_ref(), &ctx.cipher, namespace).await?.0;
+    Ok(group.map(|g| OwnerRef::Group(g.uid)))
+}
+
+/// The display name and full name of a new repo typed as `name` under
+/// `namespace`: `name` checked by `validate::validate_repo_display_name`,
+/// slugged by [`slugify_repo_name`], and the result checked by
+/// `validate::sanitize_path`. Pure: nothing is looked up or claimed.
+///
+/// # Errors
+///
+/// A user-facing message for a name any of those refuse.
+pub fn new_repo_name(namespace: &str, name: &str, locale: gitquarry_i18n::Locale) -> Result<(String, String)> {
+    let display = validate::validate_repo_display_name(name)?;
+    let Some(slug) = slugify_repo_name(&display) else {
+        bail!("{}", gitquarry_i18n::shared::repo::repo_name_needs_alnum(locale));
+    };
+    let full_name = validate::sanitize_path(&format!("{namespace}/{slug}"))?;
+    Ok((display, full_name))
 }
 
 /// Creates a brand-new repo: mints a uid, claims `full_name` in the

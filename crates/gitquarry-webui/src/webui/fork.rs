@@ -55,52 +55,6 @@ pub(crate) struct ForkForm {
     csrf: String,
 }
 
-/// Resolves `namespace` (the caller's own username, or a group they can
-/// manage) to the `OwnerRef` a new repo's `RepoConfig::owner` gets — shared
-/// by both the same-bucket and fork-from-peer branches below, since neither
-/// cares where the *source* came from.
-async fn resolve_dest_owner(
-    ctx: &gitquarry_core::app::AppContext,
-    me: &gitquarry_core::auth::entities::User,
-    namespace: &str,
-    locale: gitquarry_i18n::Locale,
-) -> Result<OwnerRef, AppError> {
-    if namespace == me.username {
-        return Ok(OwnerRef::User(me.uid.clone()));
-    }
-    let can_manage = gitquarry_core::auth::access::can_manage_group_for(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        &me.username,
-        namespace,
-    )
-    .await?;
-    let group = if can_manage {
-        gitquarry_core::auth::access::get_group(ctx.backend().as_ref(), &ctx.cipher, namespace)
-            .await?
-            .0
-    } else {
-        None
-    };
-    let Some(group) = group else {
-        return Err(AppError::bad_request(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::repo::invalid_namespace(locale, namespace)
-        )));
-    };
-    Ok(OwnerRef::Group(group.uid))
-}
-
-/// The typed name as a display name plus the slug the destination path is
-/// built from, or the reason it can't be one. Shared by both branches so a
-/// fork from a peer can't produce a repo name the local path would refuse.
-fn dest_name(name: &str, locale: gitquarry_i18n::Locale) -> Result<(String, String), String> {
-    let display = validate::validate_repo_display_name(name).map_err(|e| e.to_string())?;
-    let slug = domain::repo::slugify_repo_name(&display)
-        .ok_or_else(|| gitquarry_i18n::shared::repo::repo_name_needs_alnum(locale))?;
-    Ok((display, slug))
-}
-
 /// A rejected local fork (bad name, destination already exists, ...)
 /// re-renders a small standalone page with this same form — everything
 /// the caller typed still filled in, the reason shown above it — instead
@@ -186,9 +140,13 @@ pub(crate) async fn handler_fork_post(
                 gitquarry_i18n::shared::repo::repo_not_found(locale, peer_name)
             )));
         };
-        let dest_owner = resolve_dest_owner(&ctx, &me, namespace, locale).await?;
-        let (_, slug) = dest_name(&form.name, locale).map_err(|msg| AppError::bad_request(anyhow::anyhow!("{msg}")))?;
-        let dest = validate::sanitize_path(&format!("{namespace}/{slug}")).map_err(AppError::bad_request)?;
+        let dest_owner = domain::repo::fork_owner(&ctx, &me, namespace).await?.ok_or_else(|| {
+            AppError::bad_request(anyhow::anyhow!(
+                "{}",
+                gitquarry_i18n::shared::repo::invalid_namespace(locale, namespace)
+            ))
+        })?;
+        let (_, dest) = domain::repo::new_repo_name(namespace, &form.name, locale).map_err(AppError::bad_request)?;
         let (dest_owner_kind, dest_owner_uid) = match &dest_owner {
             OwnerRef::User(uid) => ("user", uid),
             OwnerRef::Group(uid) => ("group", uid),
@@ -253,23 +211,14 @@ pub(crate) async fn handler_fork_post(
         )));
     }
 
-    let dest_owner = match resolve_dest_owner(&ctx, &me, namespace, locale).await {
-        Ok(owner) => owner,
-        // Re-rendered as a form error rather than an error page, since the
-        // namespace field is what led here and the form keeps what was typed.
-        // A storage failure is not a bad namespace: it stays a 5xx and reaches the log.
-        Err(e) if e.is_server_error() => return Err(e),
-        Err(_) => {
-            let msg = gitquarry_i18n::shared::repo::invalid_namespace(locale, namespace);
-            return fork_error_page(&ctx, &headers, &me, &source, namespace, &form.name, &msg).await;
-        }
+    // Re-rendered as a form error rather than an error page, since the
+    // namespace field is what led here and the form keeps what was typed.
+    let Some(dest_owner) = domain::repo::fork_owner(&ctx, &me, namespace).await? else {
+        let msg = gitquarry_i18n::shared::repo::invalid_namespace(locale, namespace);
+        return fork_error_page(&ctx, &headers, &me, &source, namespace, &form.name, &msg).await;
     };
-    let (dest_display_name, slug) = match dest_name(&form.name, locale) {
+    let (dest_display_name, dest) = match domain::repo::new_repo_name(namespace, &form.name, locale) {
         Ok(names) => names,
-        Err(msg) => return fork_error_page(&ctx, &headers, &me, &source, namespace, &form.name, &msg).await,
-    };
-    let dest = match validate::sanitize_path(&format!("{namespace}/{slug}")) {
-        Ok(dest) => dest,
         Err(e) => return fork_error_page(&ctx, &headers, &me, &source, namespace, &form.name, &e.to_string()).await,
     };
     if dest == source {
