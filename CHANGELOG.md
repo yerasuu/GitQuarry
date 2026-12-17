@@ -183,6 +183,15 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 
 ### Changed
 
+- Visual refresh of the web UI: the top bar separates its items with
+  spacing, "repos" is now "explore" (all repos) and "my repos" (yours), the
+  instance settings link reads "admin" and shows only to administrators,
+  tabs lose their `|` separators, the login is a centred card with a title
+  and labelled fields, and error pages carry the status code, a title, a
+  hint and a way out (a sign-in button on 401/403). The light theme uses a
+  soft grey page and calmer text and links; both themes keep AA contrast.
+  The compact and airy densities stay distinct: compact keeps the repo list
+  and sidebar language bar, airy the cards and header bar.
 - Loopback calls between the server and its tracker, federation and
   artifacts processes now have a 2 s connect and a 15 s request timeout.
 - The tracker caps what it stores and renders: issue and comment bodies
