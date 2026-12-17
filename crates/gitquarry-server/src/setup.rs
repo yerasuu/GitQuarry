@@ -677,7 +677,8 @@ shared between sections.</p>
 </table>
 <h4>admin user (web UI)</h4>
 <table class="commit-meta">
-<tr><td>username</td><td><input name="admin_username" size="30" required></td></tr>\n<tr><td>email</td><td><input type="email" name="admin_email" size="30" placeholder="optional, but only settable here or later via /_users"></td></tr>
+<tr><td>username</td><td><input name="admin_username" size="30" required></td></tr>
+<tr><td>email</td><td><input type="email" name="admin_email" size="30" placeholder="optional, but only settable here or later via /_users"></td></tr>
 <tr><td>password</td><td><input type="password" name="admin_password" size="30" required></td></tr>
 <tr><td>confirm password</td><td><input type="password" name="admin_password_confirm" size="30" required></td></tr>
 </table>
