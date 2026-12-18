@@ -86,8 +86,8 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 ### Added
 
 - GitHub workflows build and publish a multi-arch (amd64, arm64) image to
-  GHCR and release binaries from a `vX.Y.Z` tag, and check fmt, clippy and
-  tests on pull requests. `deploy/docker-compose.ghcr.yml` runs the published
+  Docker Hub (public) and release binaries from a `vX.Y.Z` tag, and check fmt, clippy and
+  tests on pull requests. `deploy/docker-compose.hub.yml` runs the published
   image, and [docs/deploy-raspberry-pi.md](docs/deploy-raspberry-pi.md) covers
   a Raspberry Pi deployment.
 

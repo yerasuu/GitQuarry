@@ -187,9 +187,9 @@ script); only one release of a module runs at a time, so a deploy stops the
 old colour's modules before it starts the new colour (see
 [docs/deploy-bluegreen.md](docs/deploy-bluegreen.md#modules)).
 
-On a Raspberry Pi, or to run the image published to GHCR instead of building it, see
+On a Raspberry Pi, or to run the image published to Docker Hub instead of building it, see
 [docs/deploy-raspberry-pi.md](docs/deploy-raspberry-pi.md) and
-`deploy/docker-compose.ghcr.yml`.
+`deploy/docker-compose.hub.yml`.
 
 ### From source
 

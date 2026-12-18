@@ -1,9 +1,25 @@
 # Deploying on a Raspberry Pi from GitHub
 
 The release workflow (`.github/workflows/release.yml`) publishes a multi-arch
-image (`linux/amd64`, `linux/arm64`) to `ghcr.io/OWNER/REPO` for every `vX.Y.Z`
-tag, plus `gitquarry-X.Y.Z-<target>.tar.gz` binaries and `SHA256SUMS` on the
-GitHub release. `OWNER/REPO` is the lowercase GitHub owner and repository.
+image (`linux/amd64`, `linux/arm64`) to a public Docker Hub repository,
+`<user>/gitquarry` below, for every `vX.Y.Z` tag, plus
+`gitquarry-X.Y.Z-<target>.tar.gz` binaries and `SHA256SUMS` on the GitHub
+release.
+
+## One-time setup (owner)
+
+1. Docker Hub: create the repository `<user>/gitquarry` as **Public** before
+   the first release, and fill in its description. Free accounts allow
+   unlimited public repositories.
+2. Docker Hub, Account settings, Personal access tokens: create a token with
+   **Read & Write** scope.
+3. GitHub, repository Settings, Secrets and variables, Actions: add secrets
+   `DOCKERHUB_USERNAME` (the Docker Hub user) and `DOCKERHUB_TOKEN` (the
+   token), and a repository variable `DOCKERHUB_IMAGE` set to the lowercase
+   `<user>/gitquarry`.
+4. Restrict who may push `v*` tags: only a tag push reads those secrets, and
+   the first step of the release fails early, naming what is missing, if any
+   of the three is unset.
 
 ## Requirements
 
@@ -20,16 +36,12 @@ GitHub release. `OWNER/REPO` is the lowercase GitHub owner and repository.
 ## Pull the image
 
 ```sh
-docker pull ghcr.io/OWNER/REPO:0.7.0
+docker pull <user>/gitquarry:0.7.0
 ```
 
-The first publish creates the package private. Switch it to Public once
-(GitHub, the package's settings, Danger Zone, Change visibility) and the pull
-needs no login. Only for a package left private:
-
-```sh
-echo "$TOKEN" | docker login ghcr.io -u GITHUB_USER --password-stdin   # token with read:packages
-```
+A public repository needs no login to pull. Anonymous pulls are rate limited
+per source IP on Docker Hub; check Docker Hub's current limits, and
+`docker login` with a free account on the Pi if you hit them.
 
 ## First run
 
@@ -38,8 +50,8 @@ cp deploy/gitquarry.minio-test.toml.example gitquarry.toml   # edit: bucket, pas
 sudo chown 10001:10001 gitquarry.toml && chmod 0600 gitquarry.toml
 # volumes written as root by an older image (README, "Running") need
 # `chown -R 10001:10001` once; a fresh named volume is already owned by 10001.
-sed -i 's#OWNER/REPO#owner/repo#' deploy/docker-compose.ghcr.yml   # your lowercase owner/repo
-GITQUARRY_VERSION=0.7.0 docker compose -f deploy/docker-compose.ghcr.yml up -d
+export GITQUARRY_IMAGE=<user>/gitquarry GITQUARRY_VERSION=0.7.0
+docker compose -f deploy/docker-compose.hub.yml up -d
 ```
 
 The file starts core, the tracker and the artifacts registry, as
@@ -54,14 +66,17 @@ front of it. ssh is published on `2222`.
 The image digest is what the release attests, not the tag:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/OWNER/REPO:0.7.0      # Digest: sha256:...
-gh attestation verify oci://ghcr.io/OWNER/REPO:0.7.0 --repo OWNER/REPO
+docker buildx imagetools inspect <user>/gitquarry:0.7.0   # Digest: sha256:...
+gh attestation verify oci://docker.io/<user>/gitquarry@sha256:<digest> --repo OWNER/REPO
 sha256sum -c SHA256SUMS --ignore-missing                        # for the tarballs
 gh attestation verify gitquarry-0.7.0-aarch64-unknown-linux-gnu.tar.gz --repo OWNER/REPO
 ```
 
 The attestation proves the artifact was built by this repo's workflow from the
-tag. It does not replace the signed tag: the blue/green flow still checks the
+tag. The image attestation is stored on GitHub, not in Docker Hub
+(`push-to-registry: false`); the `oci://docker.io/...@sha256:...` form of
+`gh attestation verify` is the documented shape but has not been run against
+this repository (unverified), and `gh` must be logged in. It does not replace the signed tag: the blue/green flow still checks the
 `vX.Y.Z` tag signature against `deploy/release-signers` (see
 [release-signing.md](release-signing.md)). Check the signed tag, then trust the
 digest the release records.
@@ -69,7 +84,7 @@ digest the release records.
 ## Upgrade and rollback
 
 ```sh
-GITQUARRY_VERSION=0.7.1 docker compose -f deploy/docker-compose.ghcr.yml up -d --force-recreate
+GITQUARRY_VERSION=0.7.1 docker compose -f deploy/docker-compose.hub.yml up -d --force-recreate
 ```
 
 `--force-recreate` also restarts the modules, which stay attached to the old
@@ -82,9 +97,9 @@ previous version, unless the notes say the bucket was migrated past it.
 
 Blue/green (`scripts/deploy/deploy.sh`) installs a release from
 `gitquarry-image.tar` in the verified release directory, loaded as
-`gitquarry:X.Y.Z`. To feed it from GHCR, pull the verified digest, tag it
-`gitquarry:X.Y.Z` and `docker save -o gitquarry-image.tar gitquarry:X.Y.Z`
-as the `FETCH` step; the tag signature check is unchanged.
+`gitquarry:X.Y.Z`. To feed it from Docker Hub, pull `<user>/gitquarry@sha256:<verified digest>`,
+tag it `gitquarry:X.Y.Z` (`docker tag`) and
+`docker save -o gitquarry-image.tar gitquarry:X.Y.Z` as the `FETCH` step; the tag signature check is unchanged.
 
 ## Boot order and credentials
 
@@ -119,11 +134,13 @@ start Docker after `time-sync.target` (drop-in for `docker.service`:
 - The image build fetches the `s3db` dependency named in `Cargo.toml` from its
   own host over HTTPS, anonymously. If that host is down, CI and the release
   fail; mirroring `s3db` is a later hardening.
-- Workflows use `pull_request` (never `pull_request_target`), no secrets
-  beyond the default `GITHUB_TOKEN`, and `contents: read` by default. Image
-  push, attestations and the release run only on a tag push; write
-  permissions are per job (`packages: write` on build and merge,
-  `contents: write` on the release job).
+- Workflows use `pull_request` (never `pull_request_target`) and
+  `contents: read` by default. The Docker Hub secrets are read only on a tag
+  push (preflight, build and merge jobs); `workflow_dispatch` builds without
+  login or push. Write permissions are per job: `id-token` and
+  `attestations: write` on merge and release, `contents: write` on the
+  release job. The Docker Hub token is Read & Write on your account: scope
+  it to this purpose and rotate it if leaked.
 - Third-party actions are pinned to major tags, which move. Pinning to commit
   SHAs is the stricter option; Dependabot (`.github/dependabot.yml`) proposes
   weekly updates either way. Restrict who may push `v*` tags (a tag ruleset).
