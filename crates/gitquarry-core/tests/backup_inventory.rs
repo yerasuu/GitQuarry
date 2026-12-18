@@ -145,6 +145,9 @@ fn instance_secrets_and_settings_classify_as_entities() {
 #[test]
 fn audit_is_its_own_class() {
     assert_eq!(classify(".conf/audit/2026-08/x.json"), Class::Audit);
+    // Each API token's own copy of its events (`storage::token_audit`).
+    assert_eq!(classify(".conf/index/pat-audit/uid/x.json"), Class::Audit);
+    assert!(is_immutable(".conf/index/pat-audit/uid/x.json"));
 }
 
 #[test]
