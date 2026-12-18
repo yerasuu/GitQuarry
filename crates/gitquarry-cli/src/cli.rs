@@ -3,7 +3,7 @@
 //! module under [`crate::commands`].
 
 use crate::client::RepoName;
-use crate::commands::{api, auth, code, mr, release, repo, token};
+use crate::commands::{api, auth, code, mr, release, repo, search, token};
 use crate::error::EXIT_CODES_HELP;
 use clap::{Args, Parser, Subcommand};
 
@@ -27,6 +27,7 @@ Examples:
   echo \"$TOKEN\" | gq auth login --host https://git.example.com --with-token
   gq code cat -R team/api src/main.rs --lines 1:80
   gq code search -R team/api \"fn handler\" --json
+  gq search \"fix login\" --type merges --status all
   gq mr create -R team/api --source fix-login --target main --title \"Fix login\"
   gq mr merge -R team/api 12 --strategy squash --yes";
 
@@ -80,6 +81,8 @@ pub enum Command {
     /// Releases and their assets
     #[command(subcommand)]
     Release(release::Command),
+    /// Search across the token's repos: repos, merge requests, commits, or one repo's code
+    Search(search::Args),
     /// This token: add the repos it created, read its audit trail, renew or revoke it
     #[command(subcommand)]
     Token(token::Command),

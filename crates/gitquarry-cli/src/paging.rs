@@ -13,7 +13,8 @@ const MAX_ALL_ITEMS: usize = 1000;
 
 /// One page of the listing at `url`, or under `--all` every page up to
 /// [`MAX_ALL_ITEMS`] as one: the first page's fields, every page's `items`,
-/// the last page's `next_cursor`, and `truncated` if any page was.
+/// the last page's `next_cursor` and `budget_exhausted`, and `truncated`
+/// if any page was.
 pub async fn list(client: &Client, url: &Url, page: &PageArgs, out: Output) -> Result<Value> {
     let mut body = client.get(page_url(url, page, page.cursor.as_deref())).await?;
     if !page.all {
@@ -37,6 +38,9 @@ pub async fn list(client: &Client, url: &Url, page: &PageArgs, out: Output) -> R
         }
         if next.get("truncated").and_then(Value::as_bool) == Some(true) {
             body["truncated"] = Value::Bool(true);
+        }
+        if let Some(exhausted) = next.get("budget_exhausted") {
+            body["budget_exhausted"] = exhausted.clone();
         }
         body["next_cursor"] = next.get("next_cursor").cloned().unwrap_or(Value::Null);
     }

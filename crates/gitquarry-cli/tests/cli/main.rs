@@ -8,5 +8,6 @@ mod errors;
 mod mr;
 mod release;
 mod repo;
+mod search;
 mod server;
 mod token;
