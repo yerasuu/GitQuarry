@@ -3,9 +3,17 @@ name: release
 # A `vX.Y.Z` tag push builds the image for amd64 and arm64 on native runners,
 # publishes a multi-arch manifest to Docker Hub (public repository named by the
 # DOCKERHUB_IMAGE variable) and a GitHub release with binaries.
-# workflow_dispatch builds images and binaries without logging in, pushing or
-# releasing, and reads no secret. Nothing here runs on pull requests, so no
-# fork can reach the secrets or the write tokens.
+#
+# Two kinds of job, split so a dry run can't reach a secret by construction:
+# - Publishing jobs (`preflight`, `image`, `merge`) run only on a tag push and
+#   are the only ones that declare `environment: docker`, where the Docker Hub
+#   secrets and the DOCKERHUB_IMAGE variable live.
+# - Everything else declares no environment. `image-dry-run` is what a
+#   workflow_dispatch runs instead of `image`: the same build
+#   (.github/actions/build-image), loaded on the runner instead of pushed, no
+#   login, then smoke-tested (scripts/smoke-image.sh).
+# Nothing here runs on pull requests, so no fork can reach the secrets or the
+# write tokens.
 on:
   push:
     tags: ["v*.*.*"]
@@ -28,6 +36,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       publish: ${{ steps.v.outputs.publish }}
       stable: ${{ steps.v.outputs.stable }}
+      epoch: ${{ steps.v.outputs.epoch }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -41,6 +50,8 @@ jobs:
           set -eu
           cargo_version=$(awk '/^\[workspace.package\]/{p=1;next} /^\[/{p=0} p && /^version *=/{gsub(/[" ]/,"",$0); sub(/^version=/,"",$0); print; exit}' Cargo.toml)
           [ -n "$cargo_version" ] || { echo "no [workspace.package] version in Cargo.toml" >&2; exit 1; }
+          # SOURCE_DATE_EPOCH for the builds: the source's time, not the run's.
+          echo "epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
           # A workflow_dispatch started on a tag is still a dry run: only the
           # tag push publishes.
           if [ "$EVENT" != push ] || [ "$REF_TYPE" != tag ]; then
@@ -83,74 +94,87 @@ jobs:
             exit 1
           fi
 
-  build:
-    needs: [verify, preflight]
-    if: ${{ !cancelled() && !failure() }}
+  image-dry-run:
+    if: needs.verify.outputs.publish != 'true'
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
-            platform: linux/amd64
-            pair: linux-amd64
+            arch: amd64
           - runner: ubuntu-24.04-arm
-            platform: linux/arm64
-            pair: linux-arm64
+            arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-    environment: ${{ needs.verify.outputs.publish == 'true' && 'docker' || 'dry-run' }}
     permissions:
       contents: read
-    env:
-      # A dry run only needs a name to build under; nothing is pushed.
-      IMAGE: ${{ needs.verify.outputs.publish == 'true' && vars.DOCKERHUB_IMAGE || 'gitquarry' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: ./.github/actions/build-image
+        with:
+          image: gitquarry
+          version: ${{ needs.verify.outputs.version }}
+          arch: ${{ matrix.arch }}
+          source-date-epoch: ${{ needs.verify.outputs.epoch }}
+      - name: Smoke test
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: scripts/smoke-image.sh "gitquarry:$VERSION" "$VERSION" "$ARCH"
+
+  image:
+    if: needs.verify.outputs.publish == 'true'
+    needs: [verify, preflight]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    environment: docker
+    permissions:
+      contents: read
+    env:
+      IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        if: needs.verify.outputs.publish == 'true'
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
-        with:
-          images: ${{ env.IMAGE }}
-          labels: |
-            org.opencontainers.image.version=${{ needs.verify.outputs.version }}
       - id: build
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: ./.github/actions/build-image
         with:
-          context: .
-          file: deploy/Dockerfile
-          platforms: ${{ matrix.platform }}
-          labels: ${{ steps.meta.outputs.labels }}
-          outputs: ${{ needs.verify.outputs.publish == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
-          cache-from: type=gha,scope=${{ matrix.pair }}
-          cache-to: type=gha,scope=${{ matrix.pair }},mode=max,ignore-error=true
-          # The merge job attests the final manifest; a per-arch provenance
-          # manifest would show up as an extra "unknown/unknown" platform.
-          provenance: false
+          image: ${{ env.IMAGE }}
+          version: ${{ needs.verify.outputs.version }}
+          arch: ${{ matrix.arch }}
+          source-date-epoch: ${{ needs.verify.outputs.epoch }}
+          push: "true"
       - name: Export the digest
-        if: needs.verify.outputs.publish == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           mkdir -p "$RUNNER_TEMP/digests"
           touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: needs.verify.outputs.publish == 'true'
         with:
-          name: digests-${{ matrix.pair }}
+          name: digests-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
 
   merge:
     if: needs.verify.outputs.publish == 'true'
-    needs: [verify, build]
+    needs: [verify, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: docker
