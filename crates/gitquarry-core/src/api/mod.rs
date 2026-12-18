@@ -9,6 +9,7 @@
 //! unknown path or method included, so a client never has to parse an HTML
 //! page the UI's catch-all would otherwise render.
 
+mod audit;
 pub mod auth;
 mod code;
 pub mod cursor;
@@ -145,6 +146,10 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
         .route(
             "/_api/v1/tokens/self/repos",
             post(tokens::add_repos).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/tokens/self/audit",
+            get(audit::list).fallback(method_not_allowed),
         )
         .route("/_api/v1/{*rest}", any(not_found))
         .layer(axum::middleware::from_fn_with_state(

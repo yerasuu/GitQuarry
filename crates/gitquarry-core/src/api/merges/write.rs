@@ -1,5 +1,6 @@
 use super::read::{AnchorBody, CommentBody, ReviewBody};
 use super::{Access, Gate, MrBody, Verdict, domain_error, edit_conflict, invalid, no_such_mr, number};
+use crate::api::audit;
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::target;
@@ -8,7 +9,6 @@ use crate::app::AppContext;
 use crate::auth::entities::Permission;
 use crate::domain::merge_request::{self as mrs, StateChange};
 use crate::storage::Cas;
-use crate::storage::audit;
 use crate::storage::merge_requests::{CommentAnchor, DiffSide, MergeRequestMeta};
 use crate::validate;
 use axum::Json;
@@ -29,10 +29,10 @@ async fn record(
     detail: Option<String>,
 ) {
     audit::record(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        &principal.user().username,
+        ctx,
+        principal,
         action,
+        &gate.target.resolved.uid,
         &format!("{}#{number}", gate.target.full_name),
         detail,
     )

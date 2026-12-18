@@ -49,7 +49,10 @@ pub enum Class {
     /// rebuild path (see [`classify_index`]).
     Entities,
     /// `.conf/audit/<month>/*` — append-only and unbounded, which is why it
-    /// gets its own retention instead of the replica's never-prune rule.
+    /// gets its own retention instead of the replica's never-prune rule —
+    /// and each API token's copy of its own events,
+    /// `.conf/index/pat-audit/<token_uid>/*` (`storage::token_audit`), which
+    /// that retention does not reach: it is pruned by revoking the token.
     Audit,
     /// Caches and indexes that can be regenerated from the classes above:
     /// per-repo search and issue indexes, the commit-signature cache, and
@@ -300,6 +303,9 @@ fn classify_index(rest: &str) -> Class {
     if rest.starts_with("webhook-queues/") {
         return Class::Never;
     }
+    if rest.starts_with("pat-audit/") {
+        return Class::Audit;
+    }
     if REBUILDABLE_INDEXES.iter().any(|prefix| rest.starts_with(prefix)) {
         return Class::Derived;
     }
@@ -338,9 +344,9 @@ pub fn is_immutable(key: &str) -> bool {
         return true;
     }
     // Audit entries are create-only, one key per event
-    // (`storage::audit::record`) — never read-modify-written like every
-    // other `.conf/` object.
-    key.starts_with(".conf/audit/")
+    // (`storage::audit::record`, `storage::token_audit::record`) — never
+    // read-modify-written like every other `.conf/` object.
+    key.starts_with(".conf/audit/") || key.starts_with(".conf/index/pat-audit/")
 }
 
 /// Which classes a run copies, derived from `ServerSettings`' own

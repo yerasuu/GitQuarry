@@ -12,6 +12,7 @@ use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::history::forget_deleted_history;
+use crate::storage::token_audit;
 use crate::storage::uid::Uid;
 use crate::validate;
 use anyhow::{Context, Result, bail};
@@ -249,6 +250,7 @@ pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admi
     let _ = token.release_token_hash(ctx.backend().as_ref()).await;
     access::remove_owner_index(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid, &token.uid).await;
     access::clear_created_repos(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;
+    token_audit::clear(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;
     forget_deleted_history(ctx.backend().as_ref(), &PersonalAccessToken::COLLECTION)
         .await
         .context("token revoked, but a sealed copy of its hash is still in the bucket")

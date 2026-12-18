@@ -13,7 +13,7 @@
 //! has.
 
 use super::error::{ApiError, ErrorCode};
-use super::limits;
+use super::{idempotency, limits};
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{ApiScope, Permission, PersonalAccessToken, User};
@@ -112,6 +112,7 @@ fn highest_tier(scopes: &BTreeSet<ApiScope>, tiers: &[(ApiScope, Permission)]) -
 pub struct ApiPrincipal {
     user: User,
     token: PersonalAccessToken,
+    request_id: Option<String>,
 }
 
 impl ApiPrincipal {
@@ -121,6 +122,13 @@ impl ApiPrincipal {
 
     pub fn token(&self) -> &PersonalAccessToken {
         &self.token
+    }
+
+    /// The request's `Idempotency-Key`, the id the token's own audit trail
+    /// (`storage::token_audit`) files its events under. `None` without one,
+    /// or with one [`super::write::WriteRequest`] refuses.
+    pub fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
     }
 
     /// The most this token allows in `area` on `repo_uid` by itself,
@@ -260,7 +268,15 @@ async fn authenticate(parts: &Parts, ctx: &AppContext) -> Result<ApiPrincipal, A
         .map_err(|e| ApiError::internal(&e))?
         .ok_or_else(invalid_token)?;
     access::touch_pat_last_used(backend.as_ref(), &ctx.cipher, &token).await;
-    Ok(ApiPrincipal { user, token })
+    let request_id = parts
+        .headers
+        .get(idempotency::HEADER)
+        .and_then(|value| idempotency::parse_key(value).ok());
+    Ok(ApiPrincipal {
+        user,
+        token,
+        request_id,
+    })
 }
 
 const TOO_MANY_FAILURES: &str = "too many requests without a valid token from this address";

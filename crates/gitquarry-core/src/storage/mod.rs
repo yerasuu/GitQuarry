@@ -8,6 +8,7 @@ pub mod remote;
 pub mod search_index;
 pub mod settings;
 pub mod thread;
+pub mod token_audit;
 pub mod uid;
 
 use crate::config::BucketConfig;

@@ -5,6 +5,7 @@
 //! token then names it. Nothing here reaches a repo the token did not make:
 //! an existing repo still takes its owner, in the web UI, to grant it.
 
+use super::audit;
 use super::auth::{ApiPrincipal, Area};
 use super::error::{ApiError, ErrorCode};
 use super::repos::no_such_repo;
@@ -13,7 +14,6 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::pat::{self, MAX_REPOS_PER_TOKEN, ScopeAddition};
 use crate::auth::entities::Permission;
-use crate::storage::audit;
 use crate::storage::uid::Uid;
 use crate::validate;
 use axum::Json;
@@ -216,10 +216,10 @@ pub(super) async fn add_repos(
                     repo.added = added.contains(&repo.repo_uid);
                     if repo.added {
                         audit::record(
-                            ctx.backend().as_ref(),
-                            &ctx.cipher,
-                            &principal.user().username,
+                            ctx,
+                            principal,
                             "pat.add_repo",
+                            &repo.repo_uid,
                             &repo.repo,
                             Some(format!("token={} ceiling={}", token.uid, permission_name(repo.ceiling))),
                         )

@@ -1,4 +1,5 @@
 use super::{Facts, RepoBody, Target, default_branch, target};
+use crate::api::audit;
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::write::{Mode, WriteRequest, parse};
@@ -7,7 +8,6 @@ use crate::auth::access::{self, CreatedRepo};
 use crate::auth::entities::Permission;
 use crate::domain;
 use crate::storage::Cas;
-use crate::storage::audit;
 use crate::storage::entities::{RepoConfig, Visibility};
 use crate::storage::uid::Uid;
 use crate::validate;
@@ -153,15 +153,7 @@ pub(in crate::api) async fn create(
             .map_err(|e| ApiError::internal(&e))?
             .ok_or_else(|| already_exists(&full_name))?;
             record_provenance(ctx, principal, &resolved.uid, BTreeSet::new()).await;
-            audit::record(
-                ctx.backend().as_ref(),
-                &ctx.cipher,
-                &user.username,
-                "repo.create",
-                &full_name,
-                None,
-            )
-            .await;
+            audit::record(ctx, principal, "repo.create", &resolved.uid, &full_name, None).await;
             let facts = Facts {
                 uid: Some(resolved.uid),
                 default_branch: None,
@@ -267,10 +259,10 @@ pub(in crate::api) async fn fork(
                 .unwrap_or_default();
             record_provenance(ctx, principal, &resolved.uid, source_paths).await;
             audit::record(
-                ctx.backend().as_ref(),
-                &ctx.cipher,
-                &user.username,
+                ctx,
+                principal,
                 "repo.fork",
+                &resolved.uid,
                 &dest,
                 Some(source_full_name),
             )
@@ -354,10 +346,10 @@ pub(in crate::api) async fn update(
                 {
                     (Cas::Ok, true) => {
                         audit::record(
-                            ctx.backend().as_ref(),
-                            &ctx.cipher,
-                            &principal.user().username,
+                            ctx,
+                            principal,
                             "repo.set_conf",
+                            &resolved.uid,
                             &full_name,
                             Some(format!("archived={archived} is_template={is_template}")),
                         )

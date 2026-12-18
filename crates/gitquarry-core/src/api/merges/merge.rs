@@ -1,10 +1,10 @@
 use super::{Access, Gate, MrBody, Strategy, domain_error, no_such_mr, number};
+use crate::api::audit;
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::domain::merge_request::{self as mrs, MergeOutcome, MergePreview};
-use crate::storage::audit;
 use axum::Json;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -96,10 +96,10 @@ pub(in crate::api) async fn merge(
                     MergeOutcome::Merged(sha) => sha,
                 };
                 audit::record(
-                    ctx.backend().as_ref(),
-                    &ctx.cipher,
-                    username,
+                    ctx,
+                    principal,
                     "merge_request.merge",
+                    &resolved.uid,
                     &format!("{}#{number}", gate.target.full_name),
                     Some(sha.clone()),
                 )

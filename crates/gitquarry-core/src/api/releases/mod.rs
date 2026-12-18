@@ -22,13 +22,13 @@ pub(super) use assets::{delete_asset, download, upload};
 pub(super) use read::{list, view};
 pub(super) use write::{create, delete, edit};
 
+use super::audit;
 use super::auth::{ApiPrincipal, Area};
 use super::error::{ApiError, ErrorCode};
 use super::repos::{Target, target};
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
 use crate::domain::release::{self, Rejection, RejectionKind};
-use crate::storage::audit;
 use crate::storage::remote::{AssetMeta, ReleaseMeta};
 use crate::validate;
 use axum::extract::Path;
@@ -82,10 +82,10 @@ impl Gate {
         detail: Option<String>,
     ) {
         audit::record(
-            ctx.backend().as_ref(),
-            &ctx.cipher,
-            &principal.user().username,
+            ctx,
+            principal,
             action,
+            &self.target.resolved.uid,
             &format!("{}@{tag}", self.target.full_name),
             detail,
         )
