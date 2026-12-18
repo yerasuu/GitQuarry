@@ -20,9 +20,11 @@
 //! one from a storage failure. The `preview_*` functions run every check
 //! their writing counterpart runs and write nothing, for a dry run.
 
+mod push;
 mod rejection;
 mod state;
 
+pub use push::source_push_consumer;
 pub use rejection::{Rejection, RejectionKind};
 pub use state::{StateChange, StatusFilter, matches_query, may_manage, may_merge};
 

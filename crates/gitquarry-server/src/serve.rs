@@ -645,6 +645,10 @@ pub async fn run(rest: &[String]) -> Result<()> {
         Arc::new(gitquarry_core::webhooks::delivery::SystemClock),
     );
     ctx.events.register(webhook_engine.consumer());
+    ctx.events
+        .register(gitquarry_core::domain::merge_request::source_push_consumer(Arc::clone(
+            &ctx,
+        )));
 
     // Warms `ctx.visible_repo_uids_cache` before either server accepts a
     // connection, so the very first hit on the home page (this deployment's

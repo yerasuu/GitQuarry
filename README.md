@@ -800,14 +800,18 @@ ref the push created or deleted (a branch or tag created has `before: null`,
 one deleted `after: null`). `sender` is the pusher when known; for a merge
 request, whoever acted: its author when it is opened (`host/login` for one
 imported by an external mirror), whoever merged, closed, reopened or edited it
-(over the API, the token's owner); the author of a comment or review; and
-`null` for issue events and for a close or merge an external mirror recorded
-from upstream.
+(over the API, the token's owner), and the pusher on an `updated` raised by a
+push; the author of a comment or review; and `null` for issue events and for a
+close or merge an external mirror recorded from upstream.
 
 On a `merge_request` event, `head_sha` is the head of the source branch when
 the event was raised (`null` if that branch or its fork is gone) and
 `merge_commit_sha` is the commit a `merged` landed as; both are `null` on every
-other event, and `merge_commit_sha` on every other action. Marking a merge
+other event, and `merge_commit_sha` on every other action. Commits reaching
+the source branch of an open merge request (a push over ssh or HTTP, or
+`POST /_api/v1/repos/{uid}/commits`), from the same repo or from a fork, send
+one `updated` per merge request with the pushed `head_sha`; a closed or merged
+one sends nothing, and neither does deleting the branch. Marking a merge
 request draft or ready and editing or deleting a comment send nothing. A push
 whose refs don't fit in 64 KiB keeps those that do, in ref-name order, and
 sets `refs_truncated`.

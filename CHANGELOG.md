@@ -363,7 +363,8 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   settings (Maintainers can manage them). Only public `https://`
   destinations unless `[webhooks]` in `gitquarry.toml` allows more.
   Merge request events carry the source branch head (`head_sha`) and, once
-  merged, the merge commit (`merge_commit_sha`).
+  merged, the merge commit (`merge_commit_sha`); a push to the source branch
+  of an open merge request, from the repo or a fork, sends `updated`.
 - Issue workflow states per repo (Open/Closed by default), shown and
   changed from the issue page, and board columns bound to a state with an
   advisory WIP limit; columns can be renamed and reordered.

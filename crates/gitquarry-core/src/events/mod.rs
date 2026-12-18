@@ -101,9 +101,10 @@ pub enum RepoEvent {
         number: u64,
         action: MergeRequestAction,
         /// The user who acted: the author for `Opened` (`host/login` for one
-        /// imported by an external mirror), the merger, or the user who
-        /// closed, reopened or edited it. `None` when no local user acted
-        /// (an external mirror recording an upstream close or merge).
+        /// imported by an external mirror), the merger, the user who closed,
+        /// reopened or edited it, or the pusher for an `Updated` raised by a
+        /// push to its source branch. `None` when no local user acted (an
+        /// external mirror recording an upstream close or merge).
         actor: Option<String>,
         /// The source branch's head when the event was raised; `None` when
         /// the branch, or the fork holding it, is gone or couldn't be read.

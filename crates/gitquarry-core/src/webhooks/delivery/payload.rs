@@ -20,8 +20,9 @@
 //! `action` and `number` are `null` for a push, `refs` is empty for anything
 //! else; `before`/`after` are `null` for a ref created/deleted by the push.
 //! `sender` is the pusher when known; for a merge request, the user who
-//! acted: its author on `opened`, or whoever merged, closed, reopened or
-//! edited it (the token's owner through the API). It is the author of a
+//! acted: its author on `opened`, whoever merged, closed, reopened or edited
+//! it (the token's owner through the API), or the pusher on an `updated`
+//! raised by commits reaching its source branch. It is the author of a
 //! comment or review, and `null` for issue events and for a merge request
 //! closed or merged upstream by an external mirror. A comment's `action` is
 //! `created`; a review's is its verdict.
@@ -29,7 +30,9 @@
 //! On a `merge_request` event, `head_sha` is the source branch's head when
 //! the event was raised (`null` if the branch or its fork is gone) and
 //! `merge_commit_sha` is the commit a `merged` landed as; both are `null` on
-//! every other event, and `merge_commit_sha` on every other action.
+//! every other event, and `merge_commit_sha` on every other action. A push
+//! to the source branch of an open merge request raises one `updated` per
+//! merge request, on the repo that holds it, with the pushed head.
 //! New `event` and `action` values are additive and keep schema 1: a receiver
 //! only gets the events its webhook subscribes to. Nothing else goes in
 //! (no titles, bodies, labels or tokens): a receiver that wants more fetches
