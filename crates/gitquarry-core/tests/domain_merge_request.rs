@@ -2571,3 +2571,34 @@ async fn comments_and_reviews_emit_events_naming_their_author() {
         "{seen:?}"
     );
 }
+
+#[tokio::test]
+async fn a_merge_recorded_from_upstream_emits_merged_once_without_an_actor() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    create_mr_authored_by_alice(&ctx, &target).await;
+    let seen = record_events(&ctx);
+
+    let sha = "c".repeat(40);
+    mark_merged_externally(&ctx, &target, 1, &sha, Some("octocat"))
+        .await
+        .unwrap();
+    mark_merged_externally(&ctx, &target, 1, &sha, Some("octocat"))
+        .await
+        .unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [RepoEvent::MergeRequest {
+                number: 1,
+                action: MergeRequestAction::Merged,
+                actor: None,
+                ..
+            }]
+        ),
+        "{seen:?}"
+    );
+}

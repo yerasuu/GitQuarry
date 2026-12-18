@@ -1531,7 +1531,19 @@ pub async fn mark_merged_externally(
     mr.merged_at = Some(stamp.clone());
     mr.updated_at = stamp;
     match merge_requests::put_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mr, etag.as_deref()).await? {
-        Cas::Ok => Ok(()),
+        Cas::Ok => {
+            // No actor: `merged_by` is an upstream login, not a user here.
+            crate::events::emit(
+                ctx,
+                crate::events::RepoEvent::MergeRequest {
+                    repo_uid: target.uid.clone(),
+                    number,
+                    action: crate::events::MergeRequestAction::Merged,
+                    actor: None,
+                },
+            );
+            Ok(())
+        }
         Cas::Conflict => bail!("concurrent edit while marking merge request #{number} merged externally"),
     }
 }
