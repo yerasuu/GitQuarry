@@ -5,9 +5,12 @@
 //! *scope*, e.g. one token's scopes or one repo's refs). So a client can't
 //! read or edit the position, and a cursor issued for one scope fails to
 //! open under any other: replaying a cursor from repo A against repo B is an
-//! `invalid_cursor`, never a page of B starting wherever A left off. The
-//! scope is also kept inside the sealed payload and compared after opening,
-//! so the binding holds even under a cipher that does not authenticate.
+//! `invalid_cursor`, never a page of B starting wherever A left off. A short
+//! digest of the scope is also kept inside the sealed payload and compared
+//! after opening, so the binding holds even under a cipher that does not
+//! authenticate. Only that digest, never the scope itself, rides in the
+//! cursor: scopes carry token, repo and commit ids and a search query, and
+//! the cursor would otherwise grow with all of them.
 //!
 //! The cursor only says where to resume; it grants nothing. Every page is
 //! authorized from the request itself, as the first one was.
@@ -19,7 +22,8 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 pub const DEFAULT_LIMIT: u32 = 50;
@@ -33,15 +37,18 @@ const MAX_CURSOR_LEN: usize = 2048;
 
 const CURSOR_AAD: &str = "gitquarry/api/v1/cursor";
 
-#[derive(Serialize, Deserialize)]
-struct Payload {
-    v: u8,
-    scope: String,
-    pos: String,
-}
+/// Enough to tell scopes apart when the cipher does not authenticate; under
+/// one that does, the full scope in the associated data is what binds.
+const SCOPE_DIGEST_LEN: usize = 8;
 
 fn aad(scope: &str) -> String {
     format!("{CURSOR_AAD}:{scope}")
+}
+
+fn scope_digest(scope: &str) -> [u8; SCOPE_DIGEST_LEN] {
+    let mut digest = [0; SCOPE_DIGEST_LEN];
+    digest.copy_from_slice(&Sha256::digest(scope.as_bytes())[..SCOPE_DIGEST_LEN]);
+    digest
 }
 
 /// Seals `position` into a cursor that only [`open`] with the same `scope`
@@ -52,12 +59,9 @@ fn aad(scope: &str) -> String {
 /// [`ErrorCode::Internal`] if the cipher refuses to seal (its nonce budget,
 /// or no system RNG).
 pub fn seal(cipher: &Cipher, scope: &str, position: &str) -> Result<String, ApiError> {
-    let payload = Payload {
-        v: 1,
-        scope: scope.to_string(),
-        pos: position.to_string(),
-    };
-    let plain = serde_json::to_vec(&payload).map_err(|e| ApiError::internal(&anyhow::Error::from(e)))?;
+    let mut plain = Vec::with_capacity(SCOPE_DIGEST_LEN + position.len());
+    plain.extend_from_slice(&scope_digest(scope));
+    plain.extend_from_slice(position.as_bytes());
     let sealed = cipher
         .seal(&aad(scope), &plain, CompressionStrategy::None)
         .map_err(|e| ApiError::internal(&e))?;
@@ -80,12 +84,12 @@ pub fn open(cipher: &Cipher, scope: &str, cursor: &str) -> Result<String, ApiErr
         return Err(invalid());
     }
     let sealed = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| invalid())?;
-    let plain = cipher.open(&aad(scope), &sealed).map_err(|_| invalid())?;
-    let payload: Payload = serde_json::from_slice(&plain).map_err(|_| invalid())?;
-    if payload.v != 1 || payload.scope != scope {
+    let mut plain = cipher.open(&aad(scope), &sealed).map_err(|_| invalid())?;
+    if plain.get(..SCOPE_DIGEST_LEN) != Some(scope_digest(scope).as_slice()) {
         return Err(invalid());
     }
-    Ok(payload.pos)
+    plain.drain(..SCOPE_DIGEST_LEN);
+    String::from_utf8(plain).map_err(|_| invalid())
 }
 
 /// `?cursor=` and `?limit=` of a listing request, checked at the edge.

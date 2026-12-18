@@ -237,6 +237,17 @@ fn a_cursor_opens_only_under_the_scope_it_was_sealed_for() {
     assert_eq!(err.code(), ErrorCode::InvalidCursor);
 }
 
+#[test]
+fn a_cursor_does_not_grow_with_its_scope() {
+    let cipher = gitquarry_test_support::cipher();
+    let scope = format!("code.search:{}", "q".repeat(4096));
+    let position = "0123456789abcdef0123456789abcdef";
+    let cursor = api::cursor::seal(&cipher, &scope, position).unwrap();
+
+    assert!(cursor.len() <= 120, "{} chars", cursor.len());
+    assert_eq!(api::cursor::open(&cipher, &scope, &cursor).unwrap(), position);
+}
+
 #[tokio::test]
 async fn an_out_of_range_limit_is_a_400_invalid_parameter() {
     let dir = tempfile::tempdir().unwrap();
