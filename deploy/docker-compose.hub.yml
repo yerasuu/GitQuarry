@@ -35,6 +35,23 @@ services:
     # 130 s at the defaults, so 150 s leaves 20 s of margin. Raising either
     # setting means raising this too.
     stop_grace_period: 150s
+    # Opt-in hardening; it changes nothing the server does. Uncomment, then
+    # `up -d --force-recreate`. The same block fits the module services.
+    # The server binds 8080 and 2222 as uid 10001 and needs no capability;
+    # git, ssh-keygen and gpg are plain children (count them in pids_limit).
+    # security_opt:
+    #   - no-new-privileges:true
+    # cap_drop:
+    #   - ALL
+    # pids_limit: 512
+    # Test before enabling: besides the two volumes, the server writes
+    # temporary files under /tmp (LFS objects, release assets and packages
+    # in transit, so size the tmpfs for your largest upload; it is RAM) and
+    # git, ssh-keygen and gpg write under $HOME. Not proven to be all.
+    # read_only: true
+    # tmpfs:
+    #   - /tmp
+    #   - /home/gitquarry:uid=10001,gid=10001,mode=0700
     ports:
       # The plain-HTTP port is for the reverse proxy on the docker network and
       # for local tools (healthcheck, deploy scripts), never the internet:
