@@ -568,15 +568,26 @@ fn rejects_a_module_internal_bind_that_is_not_loopback() {
 }
 
 #[test]
-fn the_token_lifetime_maximum_is_off_unless_set() {
+fn the_token_lifetime_maximum_defaults_to_a_year_and_only_an_explicit_zero_lifts_it() {
+    use gitquarry_core::auth::domain::pat::DEFAULT_MAX_LIFETIME_DAYS;
     let config = load(ONE_BUCKET).unwrap();
-    assert_eq!(config.api().max_token_lifetime_days, 0);
+    assert_eq!(config.api().max_token_lifetime_days, None);
+    let limits = gitquarry_core::api::limits::ApiLimits::new(config.api());
+    assert_eq!(limits.max_token_lifetime_days(), Some(DEFAULT_MAX_LIFETIME_DAYS));
+    assert_eq!(DEFAULT_MAX_LIFETIME_DAYS, 365);
+
+    let config = load(&format!("{ONE_BUCKET}\n[api]\nrequests_per_minute = 60\n")).unwrap();
+    let limits = gitquarry_core::api::limits::ApiLimits::new(config.api());
+    assert_eq!(limits.max_token_lifetime_days(), Some(DEFAULT_MAX_LIFETIME_DAYS));
+
+    let config = load(&format!("{ONE_BUCKET}\n[api]\nmax_token_lifetime_days = 0\n")).unwrap();
+    assert_eq!(config.api().max_token_lifetime_days, Some(0));
     let limits = gitquarry_core::api::limits::ApiLimits::new(config.api());
     assert_eq!(limits.max_token_lifetime_days(), None);
 
-    let config = load(&format!("{ONE_BUCKET}\n[api]\nmax_token_lifetime_days = 365\n")).unwrap();
+    let config = load(&format!("{ONE_BUCKET}\n[api]\nmax_token_lifetime_days = 30\n")).unwrap();
     let limits = gitquarry_core::api::limits::ApiLimits::new(config.api());
-    assert_eq!(limits.max_token_lifetime_days(), Some(365));
+    assert_eq!(limits.max_token_lifetime_days(), Some(30));
 
     let ceiling = gitquarry_core::auth::domain::pat::MAX_LIFETIME_DAYS;
     assert!(load(&format!("{ONE_BUCKET}\n[api]\nmax_token_lifetime_days = {ceiling}\n")).is_ok());

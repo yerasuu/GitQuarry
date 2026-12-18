@@ -6,7 +6,9 @@ use gitquarry_core::api::limits::ApiLimits;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::domain::pat::{DEFAULT_LIFETIME_DAYS, Lifetime, LifetimeError, MAX_LIFETIME_DAYS};
+use gitquarry_core::auth::domain::pat::{
+    DEFAULT_LIFETIME_DAYS, DEFAULT_MAX_LIFETIME_DAYS, Lifetime, LifetimeError, MAX_LIFETIME_DAYS,
+};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::storage::audit::format_unix_secs;
@@ -17,7 +19,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn with_max(root: &Path, max_token_lifetime_days: u32) -> AppContext {
+/// `[api] max_token_lifetime_days` as `max`; `None` is the key left out.
+fn with_max(root: &Path, max_token_lifetime_days: Option<u32>) -> AppContext {
     AppContext {
         api_limits: ApiLimits::new(&ApiSection {
             max_token_lifetime_days,
@@ -97,7 +100,7 @@ async fn a_new_token_expires_after_the_default_lifetime() {
 #[tokio::test]
 async fn without_an_operator_maximum_any_lifetime_up_to_the_ceiling_or_none_is_taken() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = gitquarry_test_support::ctx(dir.path());
+    let ctx = with_max(dir.path(), Some(0));
     let (owner, scopes) = alice(&ctx).await;
     let before = now();
 
@@ -125,7 +128,7 @@ async fn without_an_operator_maximum_any_lifetime_up_to_the_ceiling_or_none_is_t
 #[tokio::test]
 async fn the_operator_maximum_bounds_creation_and_the_default() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = with_max(dir.path(), 30);
+    let ctx = with_max(dir.path(), Some(30));
     let (owner, scopes) = alice(&ctx).await;
     let before = now();
 
@@ -154,14 +157,49 @@ async fn the_operator_maximum_bounds_creation_and_the_default() {
     assert_eq!(listed.len(), 2, "a refused token is never stored");
 }
 
+/// With `[api] max_token_lifetime_days` left out, a year bounds creation:
+/// the default stays 90 days, and no token is made without an expiry.
+#[tokio::test]
+async fn an_absent_maximum_bounds_creation_by_a_year() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = with_max(dir.path(), None);
+    let (owner, scopes) = alice(&ctx).await;
+    let before = now();
+
+    let (default, _) = create(&ctx, &owner, &scopes, Lifetime::Default).await.unwrap();
+    expires_in(&default, before, u64::from(DEFAULT_LIFETIME_DAYS));
+    let (year, _) = create(&ctx, &owner, &scopes, Lifetime::Days(DEFAULT_MAX_LIFETIME_DAYS))
+        .await
+        .unwrap();
+    expires_in(&year, before, u64::from(DEFAULT_MAX_LIFETIME_DAYS));
+
+    let above = create(&ctx, &owner, &scopes, Lifetime::Days(DEFAULT_MAX_LIFETIME_DAYS + 1))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        above.downcast_ref::<LifetimeError>(),
+        Some(&LifetimeError::AboveMax {
+            requested: DEFAULT_MAX_LIFETIME_DAYS + 1,
+            max: DEFAULT_MAX_LIFETIME_DAYS
+        })
+    );
+    let forever = create(&ctx, &owner, &scopes, Lifetime::NoExpiry).await.unwrap_err();
+    assert_eq!(
+        forever.downcast_ref::<LifetimeError>(),
+        Some(&LifetimeError::ExpiryRequired {
+            max: DEFAULT_MAX_LIFETIME_DAYS
+        })
+    );
+}
+
 /// A maximum set after a token was stored applies to the next creation or
 /// renewal, never to authentication: an old token without an expiry keeps
-/// working.
+/// working, under an explicit maximum or the one an absent key gives.
 #[tokio::test]
 async fn a_token_without_an_expiry_still_authenticates_under_a_later_maximum() {
     let dir = tempfile::tempdir().unwrap();
     let secret = {
-        let ctx = gitquarry_test_support::ctx(dir.path());
+        let ctx = with_max(dir.path(), Some(0));
         let (owner, scopes) = alice(&ctx).await;
         let (token, secret) = domain::pat::create(&ctx, &owner, "old", scopes, Lifetime::NoExpiry)
             .await
@@ -171,12 +209,14 @@ async fn a_token_without_an_expiry_still_authenticates_under_a_later_maximum() {
         secret
     };
 
-    let ctx = with_max(dir.path(), 30);
-    let token = access::resolve_by_secret(ctx.backend().as_ref(), &ctx.cipher, &secret)
-        .await
-        .unwrap()
-        .expect("the old token still resolves");
-    assert_eq!(token.expires_at, None);
+    for max in [Some(30), None] {
+        let ctx = with_max(dir.path(), max);
+        let token = access::resolve_by_secret(ctx.backend().as_ref(), &ctx.cipher, &secret)
+            .await
+            .unwrap()
+            .expect("the old token still resolves");
+        assert_eq!(token.expires_at, None, "{max:?}");
+    }
 }
 
 #[tokio::test]

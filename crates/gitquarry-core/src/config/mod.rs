@@ -229,11 +229,13 @@ pub struct ApiSection {
     /// [`crate::api::limits::PATH_REQUIRED_ABOVE_MIB_CEILING`].
     pub path_required_above_mib: u32,
     /// Most days a personal access token (git or API) may live when it is
-    /// created or renewed; asking for more is refused. `0`, the default,
-    /// sets no maximum, and only then may a token be created without an
-    /// expiry. Tokens created before it was set keep the expiry they have.
-    /// Ceiling [`crate::auth::domain::pat::MAX_LIFETIME_DAYS`].
-    pub max_token_lifetime_days: u32,
+    /// created or renewed; asking for more is refused. Absent (`None`) is
+    /// [`crate::auth::domain::pat::DEFAULT_MAX_LIFETIME_DAYS`], applied by
+    /// [`crate::api::limits::ApiLimits::new`]; an explicit `0` sets no
+    /// maximum, and only then may a token be created without an expiry.
+    /// Tokens created before it was set keep the expiry they have. Ceiling
+    /// [`crate::auth::domain::pat::MAX_LIFETIME_DAYS`].
+    pub max_token_lifetime_days: Option<u32>,
 }
 
 impl Default for ApiSection {
@@ -244,7 +246,7 @@ impl Default for ApiSection {
             max_page_size: crate::api::cursor::MAX_LIMIT,
             max_response_bytes: 1024 * 1024,
             path_required_above_mib: 256,
-            max_token_lifetime_days: 0,
+            max_token_lifetime_days: None,
         }
     }
 }
@@ -280,7 +282,7 @@ impl ApiSection {
             ),
             (
                 "max_token_lifetime_days",
-                self.max_token_lifetime_days,
+                self.max_token_lifetime_days.unwrap_or(0),
                 0,
                 crate::auth::domain::pat::MAX_LIFETIME_DAYS,
             ),

@@ -299,11 +299,12 @@ async fn a_packages_token_is_created_without_a_repo() {
     }
 }
 
-/// alice and `alice/proj` under `[api] max_token_lifetime_days = max`; the
-/// context is kept to read back what the form stored.
+/// alice and `alice/proj` under `[api] max_token_lifetime_days = max`
+/// (`None`: the key left out); the context is kept to read back what the
+/// form stored.
 async fn app_with_max(
     root: &std::path::Path,
-    max: u32,
+    max: Option<u32>,
 ) -> (axum::Router, Session, Arc<gitquarry_core::app::AppContext>) {
     let ctx = Arc::new(gitquarry_core::app::AppContext {
         api_limits: gitquarry_core::api::limits::ApiLimits::new(&gitquarry_core::config::ApiSection {
@@ -350,7 +351,7 @@ fn day_in(days: u64) -> String {
 #[tokio::test]
 async fn without_a_maximum_the_form_offers_no_expiry_and_defaults_to_ninety_days() {
     let dir = tempfile::tempdir().unwrap();
-    let (app, session, ctx) = app_with_max(dir.path(), 0).await;
+    let (app, session, ctx) = app_with_max(dir.path(), Some(0)).await;
 
     let html = pat_page(&app, &session).await;
     assert!(html.contains(r#"<option value="30">30 days</option>"#), "{html}");
@@ -398,7 +399,7 @@ async fn without_a_maximum_the_form_offers_no_expiry_and_defaults_to_ninety_days
 #[tokio::test]
 async fn under_a_maximum_the_form_offers_it_instead_of_no_expiry_and_refuses_more() {
     let dir = tempfile::tempdir().unwrap();
-    let (app, session, ctx) = app_with_max(dir.path(), 60).await;
+    let (app, session, ctx) = app_with_max(dir.path(), Some(60)).await;
 
     let html = pat_page(&app, &session).await;
     assert!(html.contains(r#"<option value="30">30 days</option>"#), "{html}");
@@ -436,4 +437,41 @@ async fn under_a_maximum_the_form_offers_it_instead_of_no_expiry_and_refuses_mor
     for at in stored {
         assert_eq!(at.unwrap()[..10], day_in(60));
     }
+}
+
+/// With `[api] max_token_lifetime_days` left out the form keeps 90 days as
+/// its default, offers a year as the maximum and no longer offers no expiry.
+#[tokio::test]
+async fn an_absent_maximum_offers_a_year_and_no_token_without_an_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, ctx) = app_with_max(dir.path(), None).await;
+
+    let html = pat_page(&app, &session).await;
+    assert!(
+        html.contains(r#"<option value="90" selected>90 days</option>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<option value="max">the maximum (365 days)</option>"#),
+        "{html}"
+    );
+    assert!(!html.contains(r#"value="never""#), "{html}");
+    assert!(html.contains(r#"max="365""#), "{html}");
+
+    let create = |lifetime: &'static str| {
+        [
+            ("pat_action", "create"),
+            ("label", "ci"),
+            ("scopes", "alice/proj:developer"),
+            ("lifetime", lifetime),
+            ("expires_days", ""),
+        ]
+    };
+    let never = session.post(&app, "/_account/pat", &create("never")).await.body;
+    assert!(never.contains("flash-err"), "{never}");
+    assert!(expiries(&ctx).await.is_empty());
+
+    let html = session.post(&app, "/_account/pat", &create("max")).await.body;
+    assert!(html.contains("flash-ok"), "{html}");
+    assert_eq!(expiries(&ctx).await[0].as_deref().unwrap()[..10], day_in(365));
 }

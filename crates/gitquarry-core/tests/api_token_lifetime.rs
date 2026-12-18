@@ -9,7 +9,7 @@ use gitquarry_core::api::limits::ApiLimits;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::domain::pat::Lifetime;
+use gitquarry_core::auth::domain::pat::{DEFAULT_MAX_LIFETIME_DAYS, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::storage::audit::{self, format_unix_secs};
@@ -38,8 +38,9 @@ struct Token {
 }
 
 impl Env {
-    /// alice and her `alice/proj`, under `[api] max_token_lifetime_days = max`.
-    async fn new(dir: &Path, max: u32) -> Env {
+    /// alice and her `alice/proj`, under `[api] max_token_lifetime_days = max`
+    /// (`None`: the key left out).
+    async fn new(dir: &Path, max: Option<u32>) -> Env {
         let ctx = Arc::new(AppContext {
             api_limits: ApiLimits::new(&ApiSection {
                 max_token_lifetime_days: max,
@@ -131,7 +132,7 @@ fn expires_in(expires_at: &str, before: u64, days: u64) {
 #[tokio::test]
 async fn renewing_extends_the_expiry_within_the_maximum_and_nothing_else() {
     let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path(), 60).await;
+    let env = Env::new(dir.path(), Some(60)).await;
     let before = now();
     let token = env.token(Lifetime::Days(10)).await;
     let before_renewal = env.stored(&token).await.unwrap();
@@ -174,7 +175,7 @@ async fn renewing_extends_the_expiry_within_the_maximum_and_nothing_else() {
 #[tokio::test]
 async fn a_renewal_past_the_maximum_or_asking_for_more_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path(), 60).await;
+    let env = Env::new(dir.path(), Some(60)).await;
     let token = env.token(Lifetime::Days(10)).await;
     let before = env.stored(&token).await.unwrap();
 
@@ -198,7 +199,7 @@ async fn a_renewal_past_the_maximum_or_asking_for_more_is_refused() {
 #[tokio::test]
 async fn without_a_maximum_the_default_renewal_is_ninety_days() {
     let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path(), 0).await;
+    let env = Env::new(dir.path(), Some(0)).await;
     let token = env.token(Lifetime::NoExpiry).await;
     let before = now();
 
@@ -213,7 +214,7 @@ async fn without_a_maximum_the_default_renewal_is_ninety_days() {
 #[tokio::test]
 async fn a_dry_run_renewal_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path(), 60).await;
+    let env = Env::new(dir.path(), Some(60)).await;
     let token = env.token(Lifetime::Days(10)).await;
     let before = env.stored(&token).await.unwrap();
 
@@ -246,7 +247,7 @@ async fn a_dry_run_renewal_writes_nothing() {
 #[tokio::test]
 async fn a_renewal_repeated_under_its_key_is_replayed() {
     let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path(), 60).await;
+    let env = Env::new(dir.path(), Some(60)).await;
     let token = env.token(Lifetime::Days(10)).await;
 
     let first = env
@@ -312,7 +313,7 @@ async fn unknown_token_answer(env: &Env) -> Page {
 #[tokio::test]
 async fn a_revoked_token_gets_the_answer_an_unknown_one_gets() {
     let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path(), 60).await;
+    let env = Env::new(dir.path(), Some(60)).await;
     let token = env.token(Lifetime::Default).await;
     let other = env.token(Lifetime::Default).await;
 
@@ -357,7 +358,7 @@ async fn a_revoked_token_gets_the_answer_an_unknown_one_gets() {
 #[tokio::test]
 async fn an_expired_token_gets_the_answer_an_unknown_one_gets_and_can_not_renew() {
     let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path(), 0).await;
+    let env = Env::new(dir.path(), Some(0)).await;
     let token = env.token(Lifetime::Days(1)).await;
     let (stored, etag) = PersonalAccessToken::get(env.ctx.backend().as_ref(), &env.ctx.cipher, token.uid.as_str())
         .await
@@ -382,7 +383,7 @@ async fn an_expired_token_gets_the_answer_an_unknown_one_gets_and_can_not_renew(
 async fn a_token_without_an_expiry_keeps_working_under_a_maximum_set_later() {
     let dir = tempfile::tempdir().unwrap();
     let secret = {
-        let env = Env::new(dir.path(), 0).await;
+        let env = Env::new(dir.path(), Some(0)).await;
         let token = env.token(Lifetime::NoExpiry).await;
         assert_eq!(env.stored(&token).await.unwrap().expires_at, None);
         token.bearer
@@ -390,7 +391,7 @@ async fn a_token_without_an_expiry_keeps_working_under_a_maximum_set_later() {
 
     let ctx = Arc::new(AppContext {
         api_limits: ApiLimits::new(&ApiSection {
-            max_token_lifetime_days: 30,
+            max_token_lifetime_days: Some(30),
             ..ApiSection::default()
         }),
         ..gitquarry_test_support::ctx(dir.path())
@@ -410,7 +411,7 @@ async fn a_token_without_an_expiry_keeps_working_under_a_maximum_set_later() {
 #[tokio::test]
 async fn only_the_documented_methods_are_taken() {
     let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path(), 0).await;
+    let env = Env::new(dir.path(), Some(0)).await;
     let token = env.token(Lifetime::Default).await;
     for (method, uri) in [(Method::GET, SELF), (Method::POST, SELF), (Method::GET, RENEW)] {
         let page = env.call(method, uri, &token.bearer, None, None).await;
@@ -438,7 +439,7 @@ async fn created_at(env: &Env, token: &Token, secs: u64) {
 #[tokio::test]
 async fn renewals_never_take_a_token_past_its_creation_plus_the_maximum() {
     let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path(), 60).await;
+    let env = Env::new(dir.path(), Some(60)).await;
     let token = env.token(Lifetime::Days(10)).await;
     let created = now() - 50 * 86400 + 3600;
     created_at(&env, &token, created).await;
@@ -486,7 +487,7 @@ async fn renewals_never_take_a_token_past_its_creation_plus_the_maximum() {
 #[tokio::test]
 async fn a_token_past_its_cap_is_never_renewed_but_still_works_until_it_expires() {
     let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path(), 60).await;
+    let env = Env::new(dir.path(), Some(60)).await;
     let token = env.token(Lifetime::Days(30)).await;
     created_at(&env, &token, now() - 61 * 86400).await;
     let expires = env.stored(&token).await.unwrap().expires_at;
@@ -503,7 +504,7 @@ async fn a_token_past_its_cap_is_never_renewed_but_still_works_until_it_expires(
 #[tokio::test]
 async fn under_a_maximum_a_token_without_a_creation_time_is_never_renewed() {
     let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path(), 60).await;
+    let env = Env::new(dir.path(), Some(60)).await;
     let token = env.token(Lifetime::Days(30)).await;
     let (stored, etag) = PersonalAccessToken::get(env.ctx.backend().as_ref(), &env.ctx.cipher, token.uid.as_str())
         .await
@@ -524,7 +525,7 @@ async fn under_a_maximum_a_token_without_a_creation_time_is_never_renewed() {
 #[tokio::test]
 async fn without_a_maximum_an_old_token_still_renews() {
     let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path(), 0).await;
+    let env = Env::new(dir.path(), Some(0)).await;
     let token = env.token(Lifetime::Days(30)).await;
     created_at(&env, &token, now() - 400 * 86400).await;
     let before = now();
@@ -532,4 +533,32 @@ async fn without_a_maximum_an_old_token_still_renews() {
     let page = env.renew(&token, r#"{"days":365}"#).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     expires_in(json(&page)["expires_at"].as_str().unwrap(), before, 365);
+}
+
+/// With `[api] max_token_lifetime_days` left out, renewal is capped at the
+/// token's creation plus a year, and the answer names that maximum.
+#[tokio::test]
+async fn an_absent_maximum_caps_renewal_at_creation_plus_a_year() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path(), None).await;
+    let max = DEFAULT_MAX_LIFETIME_DAYS;
+    let token = env.token(Lifetime::Default).await;
+    let created = now() - 300 * 86400;
+    created_at(&env, &token, created).await;
+    let cap = format_unix_secs(created + u64::from(max) * 86400);
+
+    let past = env.renew(&token, r#"{"days":90}"#).await;
+    assert_eq!(past.status, StatusCode::FORBIDDEN, "{}", past.body);
+    assert!(json(&past)["message"].as_str().unwrap().contains(&cap), "{}", past.body);
+
+    let default = env.renew(&token, "{}").await;
+    assert_eq!(default.status, StatusCode::OK, "{}", default.body);
+    let body = json(&default);
+    assert_eq!(body["expires_at"], cap.as_str());
+    assert_eq!(body["max_lifetime_days"], max);
+
+    let fresh = env.token(Lifetime::Default).await;
+    let above = env.renew(&fresh, &format!(r#"{{"days":{}}}"#, max + 1)).await;
+    assert_eq!(above.status, StatusCode::BAD_REQUEST, "{}", above.body);
+    assert_eq!(json(&above)["code"], "invalid_parameter");
 }

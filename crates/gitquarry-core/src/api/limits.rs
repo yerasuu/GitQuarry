@@ -257,11 +257,11 @@ impl ApiLimits {
             path_required_above_bytes: u64::from(section.path_required_above_mib.min(PATH_REQUIRED_ABOVE_MIB_CEILING))
                 * 1024
                 * 1024,
-            max_token_lifetime_days: (section.max_token_lifetime_days > 0).then(|| {
-                section
-                    .max_token_lifetime_days
-                    .min(crate::auth::domain::pat::MAX_LIFETIME_DAYS)
-            }),
+            max_token_lifetime_days: match section.max_token_lifetime_days {
+                None => Some(crate::auth::domain::pat::DEFAULT_MAX_LIFETIME_DAYS),
+                Some(0) => None,
+                Some(days) => Some(days.min(crate::auth::domain::pat::MAX_LIFETIME_DAYS)),
+            },
             by_token: Windows::default(),
             failures_by_client: Windows::default(),
         }
@@ -296,7 +296,8 @@ impl ApiLimits {
     }
 
     /// The operator maximum on a personal access token's lifetime, in days;
-    /// `None` when `[api] max_token_lifetime_days` is `0` or absent.
+    /// `None` only when `[api] max_token_lifetime_days` is an explicit `0`;
+    /// absent, it is [`crate::auth::domain::pat::DEFAULT_MAX_LIFETIME_DAYS`].
     pub fn max_token_lifetime_days(&self) -> Option<u32> {
         self.max_token_lifetime_days
     }

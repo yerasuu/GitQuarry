@@ -28,6 +28,12 @@ const MAX_PATHS_PER_REPO: usize = 64;
 /// operator maximum is lower.
 pub const DEFAULT_LIFETIME_DAYS: u32 = 90;
 
+/// The operator maximum when `[api] max_token_lifetime_days` is absent; an
+/// explicit `0` lifts it. A token can only be minted without an expiry by
+/// an operator who opted out, so a leaked one isn't valid forever by
+/// default (CWE-613).
+pub const DEFAULT_MAX_LIFETIME_DAYS: u32 = 365;
+
 /// The longest lifetime anyone may ask for, and so the highest value
 /// `[api] max_token_lifetime_days` takes. It keeps `expires_at` a
 /// four-digit year, which the lexicographic expiry check relies on.
