@@ -7,6 +7,7 @@ use gitquarry_core::api;
 use gitquarry_core::api::error::ErrorCode;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
@@ -37,7 +38,7 @@ fn every_scope() -> ApiGrant {
 
 /// alice's API token over `scopes`, returning its secret.
 async fn token(ctx: &AppContext, owner: &Uid, scopes: BTreeMap<Uid, Permission>) -> String {
-    domain::pat::create_api(ctx, owner, "agent", scopes, every_scope(), None)
+    domain::pat::create_api(ctx, owner, "agent", scopes, every_scope(), Lifetime::Default)
         .await
         .unwrap()
         .unwrap()
@@ -147,7 +148,7 @@ async fn a_revoked_token_stops_working() {
         "agent",
         BTreeMap::from([(proj, Permission::Reporter)]),
         every_scope(),
-        None,
+        Lifetime::Default,
     )
     .await
     .unwrap()

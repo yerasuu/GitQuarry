@@ -8,6 +8,7 @@ use gitquarry_core::api;
 use gitquarry_core::api::limits::ApiLimits;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::storage::entities::Visibility;
@@ -91,7 +92,7 @@ impl Fixture {
             grant.paths.insert(self.repo.clone(), paths);
         }
         let repos = BTreeMap::from([(self.repo.clone(), Permission::Owner)]);
-        let secret = domain::pat::create_api(&self.ctx, &self.owner, "agent", repos, grant, None)
+        let secret = domain::pat::create_api(&self.ctx, &self.owner, "agent", repos, grant, Lifetime::Default)
             .await
             .unwrap()
             .unwrap()

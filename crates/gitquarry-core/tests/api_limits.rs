@@ -9,6 +9,7 @@ use gitquarry_core::api;
 use gitquarry_core::api::limits::ApiLimits;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::storage::entities::Visibility;
@@ -50,7 +51,7 @@ async fn token(ctx: &AppContext, owner: &Owner) -> String {
         paths: BTreeMap::new(),
     };
     let scopes = BTreeMap::from([(owner.proj.clone(), Permission::Reporter)]);
-    domain::pat::create_api(ctx, &owner.alice, "agent", scopes, grant, None)
+    domain::pat::create_api(ctx, &owner.alice, "agent", scopes, grant, Lifetime::Default)
         .await
         .unwrap()
         .unwrap()
@@ -267,7 +268,7 @@ async fn the_page_size_is_capped_by_config() {
         paths: BTreeMap::new(),
     };
     let scopes = BTreeMap::from([(owner.proj, Permission::Reporter), (other, Permission::Reporter)]);
-    let (_, secret) = domain::pat::create_api(&ctx, &owner.alice, "agent", scopes, grant, None)
+    let (_, secret) = domain::pat::create_api(&ctx, &owner.alice, "agent", scopes, grant, Lifetime::Default)
         .await
         .unwrap()
         .unwrap();
@@ -304,7 +305,7 @@ async fn a_response_over_the_byte_cap_is_a_400_response_too_large() {
         paths: BTreeMap::from([(owner.proj.clone(), paths)]),
     };
     let scopes = BTreeMap::from([(owner.proj.clone(), Permission::Reporter)]);
-    let (_, secret) = domain::pat::create_api(&ctx, &owner.alice, "agent", scopes, grant, None)
+    let (_, secret) = domain::pat::create_api(&ctx, &owner.alice, "agent", scopes, grant, Lifetime::Default)
         .await
         .unwrap()
         .unwrap();

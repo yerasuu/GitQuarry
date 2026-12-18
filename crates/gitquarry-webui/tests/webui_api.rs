@@ -7,6 +7,7 @@ use axum::http::{Request, StatusCode, header};
 use gitquarry_core::api::limits::ApiLimits;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::storage::entities::Visibility;
@@ -62,7 +63,7 @@ async fn the_web_ui_router_applies_the_api_rate_limit() {
         "agent",
         BTreeMap::from([(proj, Permission::Reporter)]),
         grant,
-        None,
+        Lifetime::Default,
     )
     .await
     .unwrap()

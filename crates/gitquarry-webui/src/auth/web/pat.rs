@@ -261,18 +261,21 @@ pub(crate) async fn handler_pat_post(
 
 async fn create_token(ctx: &gitquarry_core::app::AppContext, me: &User, form: &PatForm) -> Result<String, String> {
     let scopes = resolve_scopes(ctx, &form.scopes).await?;
-    let expires_in_days = form.expires_days.trim().parse::<u32>().ok();
+    let lifetime = match form.expires_days.trim() {
+        "" => domain::pat::Lifetime::Default,
+        days => domain::pat::Lifetime::Days(days.parse().map_err(|_| format!("invalid number of days: {days}"))?),
+    };
     let created = if form.kind == "api" {
         let grant = ApiGrant {
             scopes: form.api_scopes(),
             paths: resolve_paths(ctx, &form.paths).await?,
         };
-        domain::pat::create_api(ctx, &me.uid, form.label.trim(), scopes, grant, expires_in_days).await
+        domain::pat::create_api(ctx, &me.uid, form.label.trim(), scopes, grant, lifetime).await
     } else {
         if !form.paths.trim().is_empty() {
             return Err("paths apply only to API tokens: a git clone always carries the whole repo".to_string());
         }
-        domain::pat::create(ctx, &me.uid, form.label.trim(), scopes, expires_in_days).await
+        domain::pat::create(ctx, &me.uid, form.label.trim(), scopes, lifetime).await
     };
     match created.map_err(|e| e.to_string())? {
         Some((_token, secret)) => Ok(secret),

@@ -9,6 +9,7 @@ use gitquarry_core::api;
 use gitquarry_core::api::idempotency;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
@@ -97,7 +98,7 @@ impl Fixture {
             grant.paths.insert(self.repo.clone(), paths);
         }
         let repos = BTreeMap::from([(self.repo.clone(), Permission::Owner)]);
-        let secret = domain::pat::create_api(&self.ctx, &user.unwrap().uid, "agent", repos, grant, None)
+        let secret = domain::pat::create_api(&self.ctx, &user.unwrap().uid, "agent", repos, grant, Lifetime::Default)
             .await
             .unwrap()
             .unwrap()
@@ -262,7 +263,7 @@ async fn a_token_that_does_not_name_the_repo_gets_not_found() {
         "agent",
         BTreeMap::from([(other, Permission::Owner)]),
         grant,
-        None,
+        Lifetime::Default,
     )
     .await
     .unwrap()

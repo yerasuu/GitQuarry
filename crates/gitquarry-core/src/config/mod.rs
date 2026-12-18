@@ -199,6 +199,7 @@ fn accepted_tokens(current: &Secret, previous: Option<&Secret>) -> AcceptedToken
 /// max_page_size = 100
 /// max_response_bytes = 1048576
 /// path_required_above_mib = 256
+/// max_token_lifetime_days = 365
 /// ```
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -227,6 +228,12 @@ pub struct ApiSection {
     /// `0` asks for a path on every repo. Default 256, ceiling
     /// [`crate::api::limits::PATH_REQUIRED_ABOVE_MIB_CEILING`].
     pub path_required_above_mib: u32,
+    /// Most days a personal access token (git or API) may live when it is
+    /// created or renewed; asking for more is refused. `0`, the default,
+    /// sets no maximum, and only then may a token be created without an
+    /// expiry. Tokens created before it was set keep the expiry they have.
+    /// Ceiling [`crate::auth::domain::pat::MAX_LIFETIME_DAYS`].
+    pub max_token_lifetime_days: u32,
 }
 
 impl Default for ApiSection {
@@ -237,6 +244,7 @@ impl Default for ApiSection {
             max_page_size: crate::api::cursor::MAX_LIMIT,
             max_response_bytes: 1024 * 1024,
             path_required_above_mib: 256,
+            max_token_lifetime_days: 0,
         }
     }
 }
@@ -269,6 +277,12 @@ impl ApiSection {
                 self.path_required_above_mib,
                 0,
                 limits::PATH_REQUIRED_ABOVE_MIB_CEILING,
+            ),
+            (
+                "max_token_lifetime_days",
+                self.max_token_lifetime_days,
+                0,
+                crate::auth::domain::pat::MAX_LIFETIME_DAYS,
             ),
         ];
         for (key, value, floor, ceiling) in keys {

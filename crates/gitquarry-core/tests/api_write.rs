@@ -15,6 +15,7 @@ use gitquarry_core::api::idempotency;
 use gitquarry_core::api::write::{Mode, WriteRequest};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
@@ -104,7 +105,7 @@ impl Env {
             paths: BTreeMap::new(),
         };
         let scopes = BTreeMap::from([(self.proj.clone(), Permission::Developer)]);
-        domain::pat::create_api(&self.ctx, &self.owner, "agent", scopes, grant, None)
+        domain::pat::create_api(&self.ctx, &self.owner, "agent", scopes, grant, Lifetime::Default)
             .await
             .unwrap()
             .unwrap()

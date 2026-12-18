@@ -18,31 +18,140 @@ use crate::validate;
 use anyhow::{Context, Result, bail};
 use s3db::txn;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 /// Keeps one token record small; a monorepo agent needing more subtrees
 /// than this on one repo is better served by the whole repo.
 const MAX_PATHS_PER_REPO: usize = 64;
 
+/// What [`Lifetime::Default`] gives a new or renewed token, unless the
+/// operator maximum is lower.
+pub const DEFAULT_LIFETIME_DAYS: u32 = 90;
+
+/// The longest lifetime anyone may ask for, and so the highest value
+/// `[api] max_token_lifetime_days` takes. It keeps `expires_at` a
+/// four-digit year, which the lexicographic expiry check relies on.
+pub const MAX_LIFETIME_DAYS: u32 = 3650;
+
+/// How long a token asked for at creation lives, checked against the
+/// operator maximum (`ApiLimits::max_token_lifetime_days`) by
+/// [`Lifetime::days`]. The maximum applies when a token is created or
+/// renewed, never when one authenticates: a token stored before it was set
+/// keeps the expiry it has, or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lifetime {
+    /// [`DEFAULT_LIFETIME_DAYS`], or the operator maximum when lower.
+    Default,
+    Days(u32),
+    /// Only while the operator sets no maximum.
+    NoExpiry,
+}
+
+/// Why a [`Lifetime`] is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifetimeError {
+    ZeroDays,
+    /// More days than `max`: the operator maximum, else [`MAX_LIFETIME_DAYS`].
+    AboveMax {
+        requested: u32,
+        max: u32,
+    },
+    /// No expiry, with an operator maximum of `max` days.
+    ExpiryRequired {
+        max: u32,
+    },
+}
+
+impl fmt::Display for LifetimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LifetimeError::ZeroDays => write!(f, "a token lives at least 1 day"),
+            LifetimeError::AboveMax { requested, max } => {
+                write!(f, "a token lives at most {max} days on this instance, not {requested}")
+            }
+            LifetimeError::ExpiryRequired { max } => {
+                write!(f, "a token must expire on this instance, within {max} days")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LifetimeError {}
+
+impl Lifetime {
+    /// The days this lifetime gives under the operator maximum `max`
+    /// (`None`: no maximum); `Ok(None)` is no expiry.
+    ///
+    /// # Errors
+    ///
+    /// [`LifetimeError`] for zero days, more than the maximum, or no expiry
+    /// under a maximum.
+    pub fn days(self, max: Option<u32>) -> Result<Option<u32>, LifetimeError> {
+        match self {
+            Lifetime::Default => bounded_days(None, max).map(Some),
+            Lifetime::Days(days) => bounded_days(Some(days), max).map(Some),
+            Lifetime::NoExpiry if max.is_some() => Err(LifetimeError::ExpiryRequired { max: ceiling(max) }),
+            Lifetime::NoExpiry => Ok(None),
+        }
+    }
+
+    /// The `expires_at` a token given this lifetime now gets on `ctx`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Lifetime::days`] under `ctx`'s operator maximum.
+    pub fn expires_at(self, ctx: &AppContext) -> Result<Option<String>, LifetimeError> {
+        Ok(self.days(ctx.api_limits.max_token_lifetime_days())?.map(expiry_after))
+    }
+}
+
+fn ceiling(max: Option<u32>) -> u32 {
+    max.map_or(MAX_LIFETIME_DAYS, |max| max.min(MAX_LIFETIME_DAYS))
+}
+
+/// `requested` days (`None`: the default) under the operator maximum `max`.
+fn bounded_days(requested: Option<u32>, max: Option<u32>) -> Result<u32, LifetimeError> {
+    let ceiling = ceiling(max);
+    match requested {
+        None => Ok(DEFAULT_LIFETIME_DAYS.min(ceiling)),
+        Some(0) => Err(LifetimeError::ZeroDays),
+        Some(requested) if requested > ceiling => Err(LifetimeError::AboveMax {
+            requested,
+            max: ceiling,
+        }),
+        Some(days) => Ok(days),
+    }
+}
+
+fn expiry_after(days: u32) -> String {
+    format_unix_secs(access::now_secs() + u64::from(days) * 86400)
+}
+
 /// Creates a git-smart-HTTP token owned by `owner_uid`, scoped to `scopes`
-/// (repo uid → `Permission` ceiling, already resolved by the caller) with an
-/// optional expiry. Returns the stored record and the one-time plaintext
+/// (repo uid → `Permission` ceiling, already resolved by the caller) that
+/// lives `lifetime`. Returns the stored record and the one-time plaintext
 /// secret — the only moment it's ever available; only
 /// `PersonalAccessToken::token_hash` survives past this call. `Ok(None)`
 /// only on a fresh-uid collision (`Cas::Conflict`, vanishingly rare with 160
 /// bits of randomness). The entity write and its `token_hash` index claim
 /// land in one create-only [`txn::run`] batch. The token is refused by
 /// `/_api/v1`; see [`create_api`].
+///
+/// # Errors
+///
+/// No repo scope, an invalid label, a [`LifetimeError`] (downcast it to
+/// tell); storage failures.
 pub async fn create(
     ctx: &AppContext,
     owner_uid: &Uid,
     label: &str,
     scopes: BTreeMap<Uid, Permission>,
-    expires_in_days: Option<u32>,
+    lifetime: Lifetime,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
     if scopes.is_empty() {
         bail!("a token needs at least one repo scope");
     }
-    insert(ctx, owner_uid, label, scopes, None, expires_in_days).await
+    insert(ctx, owner_uid, label, scopes, None, lifetime).await
 }
 
 /// [`create`] for a `/_api/v1` and `/_packages/*` token, which git-smart-HTTP
@@ -54,15 +163,15 @@ pub async fn create(
 ///
 /// # Errors
 ///
-/// An invalid label, no scope, no repo for a repo-bound scope, or a path
-/// list breaking the rules above; storage failures.
+/// An invalid label, no scope, no repo for a repo-bound scope, a path
+/// list breaking the rules above, or a [`LifetimeError`]; storage failures.
 pub async fn create_api(
     ctx: &AppContext,
     owner_uid: &Uid,
     label: &str,
     scopes: BTreeMap<Uid, Permission>,
     grant: ApiGrant,
-    expires_in_days: Option<u32>,
+    lifetime: Lifetime,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
     if grant.scopes.is_empty() {
         bail!("an API token needs at least one scope");
@@ -84,7 +193,7 @@ pub async fn create_api(
             validate::validate_tree_path(path)?;
         }
     }
-    insert(ctx, owner_uid, label, scopes, Some(grant), expires_in_days).await
+    insert(ctx, owner_uid, label, scopes, Some(grant), lifetime).await
 }
 
 async fn insert(
@@ -93,13 +202,13 @@ async fn insert(
     label: &str,
     scopes: BTreeMap<Uid, Permission>,
     api: Option<ApiGrant>,
-    expires_in_days: Option<u32>,
+    lifetime: Lifetime,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
     access::validate_pat_label(label)?;
+    let expires_at = lifetime.expires_at(ctx)?;
 
     let secret = access::generate_secret();
     let now = access::now_secs();
-    let expires_at = expires_in_days.map(|days| format_unix_secs(now + u64::from(days) * 86400));
     let token = PersonalAccessToken {
         uid: Uid::new(),
         owner_uid: owner_uid.clone(),

@@ -9,6 +9,7 @@ use gitquarry_core::api::idempotency;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::uid::Uid;
@@ -61,7 +62,7 @@ impl Env {
             scopes: scopes.iter().copied().collect::<BTreeSet<_>>(),
             paths: BTreeMap::new(),
         };
-        let secret = domain::pat::create_api(&self.ctx, owner, "agent", repos, grant, None)
+        let secret = domain::pat::create_api(&self.ctx, owner, "agent", repos, grant, Lifetime::Default)
             .await
             .unwrap()
             .unwrap()

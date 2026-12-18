@@ -9,6 +9,7 @@ use gitquarry_core::api::idempotency;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::domain::pat::MAX_REPOS_PER_TOKEN;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
 use gitquarry_core::storage::entities::Visibility;
@@ -66,13 +67,13 @@ impl Env {
         scopes: &[ApiScope],
         repos: BTreeMap<Uid, Permission>,
         paths: BTreeMap<Uid, BTreeSet<String>>,
-        expires_in_days: Option<u32>,
+        lifetime: Lifetime,
     ) -> Token {
         let grant = ApiGrant {
             scopes: scopes.iter().copied().collect(),
             paths,
         };
-        let (token, secret) = domain::pat::create_api(&self.ctx, owner, "agent", repos, grant, expires_in_days)
+        let (token, secret) = domain::pat::create_api(&self.ctx, owner, "agent", repos, grant, lifetime)
             .await
             .unwrap()
             .unwrap();
@@ -91,7 +92,7 @@ impl Env {
             scopes,
             BTreeMap::from([(seed, Permission::Owner)]),
             BTreeMap::new(),
-            None,
+            Lifetime::Default,
         )
         .await
     }
@@ -215,7 +216,7 @@ async fn the_ceiling_is_capped_at_the_owners_permission_when_added() {
             ADMIN,
             BTreeMap::from([(source, Permission::Reporter)]),
             BTreeMap::new(),
-            None,
+            Lifetime::Default,
         )
         .await;
     let fork = env
@@ -295,7 +296,7 @@ async fn adding_needs_the_repo_admin_scope() {
             WRITE,
             BTreeMap::from([(source.clone(), Permission::Reporter)]),
             BTreeMap::new(),
-            None,
+            Lifetime::Default,
         )
         .await;
     // `repo:write` can fork, but not add the fork.
@@ -309,7 +310,7 @@ async fn adding_needs_the_repo_admin_scope() {
             READ,
             BTreeMap::from([(source, Permission::Reporter)]),
             BTreeMap::new(),
-            None,
+            Lifetime::Default,
         )
         .await;
 
@@ -339,7 +340,7 @@ async fn a_fork_added_by_a_path_confined_token_keeps_the_sources_paths() {
             ADMIN,
             BTreeMap::from([(source.clone(), Permission::Reporter)]),
             BTreeMap::from([(source, docs.clone())]),
-            None,
+            Lifetime::Default,
         )
         .await;
     let fork = env
@@ -392,7 +393,7 @@ async fn adding_again_is_a_no_op_and_a_replayed_key_answers_the_first_time() {
             ADMIN,
             BTreeMap::from([(given.clone(), Permission::Reporter)]),
             BTreeMap::new(),
-            None,
+            Lifetime::Default,
         )
         .await;
     let page = env.add(&narrow, r#"{"repos":["root/given"],"ceiling":"owner"}"#).await;
@@ -450,7 +451,9 @@ async fn the_caps_on_a_request_and_on_a_token_are_refused() {
     while repos.len() < MAX_REPOS_PER_TOKEN {
         repos.insert(Uid::new(), Permission::Owner);
     }
-    let token = env.token(&root.uid, ADMIN, repos, BTreeMap::new(), None).await;
+    let token = env
+        .token(&root.uid, ADMIN, repos, BTreeMap::new(), Lifetime::Default)
+        .await;
     let made = env.create(&token, "made").await;
 
     let page = env.add(&token, r#"{"repos":["root/made"]}"#).await;
@@ -488,9 +491,18 @@ async fn a_revoked_or_expired_token_is_refused() {
             ADMIN,
             BTreeMap::from([(seed, Permission::Owner)]),
             BTreeMap::new(),
-            Some(0),
+            Lifetime::Default,
         )
         .await;
+    let (stale, etag) = PersonalAccessToken::get(env.ctx.backend().as_ref(), &env.ctx.cipher, expired.uid.as_str())
+        .await
+        .unwrap();
+    let mut stale = stale.unwrap();
+    stale.expires_at = Some(gitquarry_core::storage::audit::format_unix_secs(0));
+    stale
+        .put(env.ctx.backend().as_ref(), &env.ctx.cipher, etag.as_deref())
+        .await
+        .unwrap();
 
     for token in [&revoked, &expired] {
         let page = env.add(token, r#"{"repos":["root/made"]}"#).await;

@@ -9,6 +9,7 @@ use gitquarry_core::api::error::{ApiError, ErrorCode};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
@@ -49,7 +50,7 @@ async fn api_token(ctx: &AppContext, owner: &Uid, repo: &Uid, ceiling: Permissio
         "agent",
         BTreeMap::from([(repo.clone(), ceiling)]),
         grant,
-        None,
+        Lifetime::Default,
     )
     .await
     .unwrap()
@@ -210,7 +211,7 @@ async fn a_path_outside_the_list_is_a_403() {
         scopes: BTreeSet::from([ApiScope::RepoRead]),
         paths: BTreeMap::from([(mono.clone(), BTreeSet::from(["services/api".to_string()]))]),
     };
-    let (_, secret) = domain::pat::create_api(&ctx, &alice.uid, "agent", scopes, grant, None)
+    let (_, secret) = domain::pat::create_api(&ctx, &alice.uid, "agent", scopes, grant, Lifetime::Default)
         .await
         .unwrap()
         .unwrap();
@@ -256,11 +257,18 @@ async fn create_api_validates_scopes_and_paths_at_the_edge() {
         paths: BTreeMap::from([(repo.clone(), paths.iter().map(|p| p.to_string()).collect())]),
     };
 
-    let no_scope = domain::pat::create_api(&ctx, &alice.uid, "agent", scopes(), grant(&[]), None).await;
+    let no_scope = domain::pat::create_api(&ctx, &alice.uid, "agent", scopes(), grant(&[]), Lifetime::Default).await;
     assert!(no_scope.is_err());
     for paths in [&["../etc"][..], &["/abs"], &["a\u{7}b"], &["a//b"], &[""], &["-x"], &[]] {
-        let refused =
-            domain::pat::create_api(&ctx, &alice.uid, "agent", scopes(), with_paths(&proj, paths), None).await;
+        let refused = domain::pat::create_api(
+            &ctx,
+            &alice.uid,
+            "agent",
+            scopes(),
+            with_paths(&proj, paths),
+            Lifetime::Default,
+        )
+        .await;
         assert!(refused.is_err(), "{paths:?}");
     }
     let elsewhere = domain::pat::create_api(
@@ -269,7 +277,7 @@ async fn create_api_validates_scopes_and_paths_at_the_edge() {
         "agent",
         scopes(),
         with_paths(&Uid::new(), &["src"]),
-        None,
+        Lifetime::Default,
     )
     .await;
     assert!(elsewhere.is_err());
@@ -292,7 +300,7 @@ async fn a_git_token_is_refused_by_the_api() {
         &alice.uid,
         "laptop",
         BTreeMap::from([(proj, Permission::Owner)]),
-        None,
+        Lifetime::Default,
     )
     .await
     .unwrap()
@@ -310,17 +318,25 @@ async fn a_packages_only_token_needs_no_repo_and_a_repo_scope_still_does() {
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
     let alice = account(&ctx, "alice").await;
     let packages = grant(&[ApiScope::PackagesRead, ApiScope::PackagesWrite]);
-    let created = domain::pat::create_api(&ctx, &alice.uid, "npm", BTreeMap::new(), packages, None).await;
+    let created = domain::pat::create_api(&ctx, &alice.uid, "npm", BTreeMap::new(), packages, Lifetime::Default).await;
     assert!(created.unwrap().is_some());
 
     for scopes in [
         &[ApiScope::RepoRead][..],
         &[ApiScope::TrackerRead, ApiScope::PackagesWrite],
     ] {
-        let refused = domain::pat::create_api(&ctx, &alice.uid, "agent", BTreeMap::new(), grant(scopes), None).await;
+        let refused = domain::pat::create_api(
+            &ctx,
+            &alice.uid,
+            "agent",
+            BTreeMap::new(),
+            grant(scopes),
+            Lifetime::Default,
+        )
+        .await;
         assert!(refused.is_err(), "{scopes:?}");
     }
-    let git = domain::pat::create(&ctx, &alice.uid, "laptop", BTreeMap::new(), None).await;
+    let git = domain::pat::create(&ctx, &alice.uid, "laptop", BTreeMap::new(), Lifetime::Default).await;
     assert!(git.is_err());
 }
 

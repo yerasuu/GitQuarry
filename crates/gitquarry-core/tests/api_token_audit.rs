@@ -9,6 +9,7 @@ use gitquarry_core::api::idempotency;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::token_audit;
@@ -65,7 +66,7 @@ impl Env {
             scopes: ADMIN.iter().copied().collect(),
             paths,
         };
-        let (token, secret) = domain::pat::create_api(&self.ctx, owner, "agent", repos, grant, None)
+        let (token, secret) = domain::pat::create_api(&self.ctx, owner, "agent", repos, grant, Lifetime::Default)
             .await
             .unwrap()
             .unwrap();

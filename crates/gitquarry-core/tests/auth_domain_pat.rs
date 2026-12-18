@@ -1,6 +1,7 @@
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::list_all_keys;
@@ -79,7 +80,7 @@ async fn create_rejects_empty_scopes() {
     let ctx = gitquarry_test_support::ctx(dir.path());
     let (owner_uid, _repo) = make_alice(&ctx).await;
     assert!(
-        domain::pat::create(&ctx, &owner_uid, "empty", BTreeMap::new(), None)
+        domain::pat::create(&ctx, &owner_uid, "empty", BTreeMap::new(), Lifetime::Default)
             .await
             .is_err()
     );
@@ -91,7 +92,7 @@ async fn created_secret_resolves_back_to_the_token() {
     let ctx = gitquarry_test_support::ctx(dir.path());
     let (owner_uid, repo_uid) = make_alice(&ctx).await;
     let scopes = BTreeMap::from([(repo_uid, Permission::Developer)]);
-    let (token, secret) = domain::pat::create(&ctx, &owner_uid, "laptop", scopes, None)
+    let (token, secret) = domain::pat::create(&ctx, &owner_uid, "laptop", scopes, Lifetime::Default)
         .await
         .unwrap()
         .unwrap();
@@ -111,7 +112,7 @@ async fn a_pat_opens_its_scoped_repo_over_http_and_not_an_unscoped_one() {
     let (owner_uid, proj) = make_alice(&ctx).await;
     private_repo(&ctx, "alice/other").await;
     let scopes = BTreeMap::from([(proj, Permission::Developer)]);
-    let (_token, secret) = domain::pat::create(&ctx, &owner_uid, "laptop", scopes, None)
+    let (_token, secret) = domain::pat::create(&ctx, &owner_uid, "laptop", scopes, Lifetime::Default)
         .await
         .unwrap()
         .unwrap();
@@ -139,7 +140,7 @@ async fn a_pat_is_capped_at_its_ceiling_never_the_owners_real_permission() {
     // ceiling on the repo is only Reporter (read-only).
     let (owner_uid, proj) = make_alice(&ctx).await;
     let scopes = BTreeMap::from([(proj, Permission::Reporter)]);
-    let (_token, secret) = domain::pat::create(&ctx, &owner_uid, "readonly", scopes, None)
+    let (_token, secret) = domain::pat::create(&ctx, &owner_uid, "readonly", scopes, Lifetime::Default)
         .await
         .unwrap()
         .unwrap();
@@ -155,7 +156,7 @@ async fn an_expired_pat_is_refused_over_http() {
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
     let (owner_uid, proj) = make_alice(&ctx).await;
     let scopes = BTreeMap::from([(proj, Permission::Developer)]);
-    let (token, secret) = domain::pat::create(&ctx, &owner_uid, "old", scopes, Some(1))
+    let (token, secret) = domain::pat::create(&ctx, &owner_uid, "old", scopes, Lifetime::Days(1))
         .await
         .unwrap()
         .unwrap();
@@ -186,7 +187,7 @@ async fn revoke_removes_the_token_and_its_owner_index_entry() {
     let ctx = gitquarry_test_support::ctx(dir.path());
     let (owner_uid, repo_uid) = make_alice(&ctx).await;
     let scopes = BTreeMap::from([(repo_uid, Permission::Developer)]);
-    let (token, secret) = domain::pat::create(&ctx, &owner_uid, "laptop", scopes, None)
+    let (token, secret) = domain::pat::create(&ctx, &owner_uid, "laptop", scopes, Lifetime::Default)
         .await
         .unwrap()
         .unwrap();
@@ -216,7 +217,7 @@ async fn revoke_is_a_no_op_for_a_non_owner_without_admin() {
     let (owner_uid, repo_uid) = make_alice(&ctx).await;
     let other_uid = Uid::new();
     let scopes = BTreeMap::from([(repo_uid, Permission::Developer)]);
-    let (token, secret) = domain::pat::create(&ctx, &owner_uid, "laptop", scopes, None)
+    let (token, secret) = domain::pat::create(&ctx, &owner_uid, "laptop", scopes, Lifetime::Default)
         .await
         .unwrap()
         .unwrap();
@@ -251,7 +252,7 @@ async fn a_token_stored_before_api_scopes_still_works_for_git_and_not_the_api() 
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
     let (owner_uid, proj) = make_alice(&ctx).await;
     let scopes = BTreeMap::from([(proj.clone(), Permission::Developer)]);
-    let (token, secret) = domain::pat::create(&ctx, &owner_uid, "laptop", scopes, None)
+    let (token, secret) = domain::pat::create(&ctx, &owner_uid, "laptop", scopes, Lifetime::Default)
         .await
         .unwrap()
         .unwrap();
@@ -300,7 +301,7 @@ async fn an_api_token_is_refused_over_git_http() {
         scopes: ApiScope::ALL.into_iter().collect(),
         paths: BTreeMap::new(),
     };
-    let (_token, secret) = domain::pat::create_api(&ctx, &owner_uid, "agent", scopes, grant, None)
+    let (_token, secret) = domain::pat::create_api(&ctx, &owner_uid, "agent", scopes, grant, Lifetime::Default)
         .await
         .unwrap()
         .unwrap();
@@ -331,7 +332,7 @@ async fn revoking_a_pat_leaves_no_copy_of_its_hash() {
     let ctx = gitquarry_test_support::ctx(dir.path());
     let (owner_uid, repo_uid) = make_alice(&ctx).await;
     let scopes = BTreeMap::from([(repo_uid, Permission::Developer)]);
-    let (token, _secret) = domain::pat::create(&ctx, &owner_uid, "laptop", scopes, None)
+    let (token, _secret) = domain::pat::create(&ctx, &owner_uid, "laptop", scopes, Lifetime::Default)
         .await
         .unwrap()
         .unwrap();
@@ -350,7 +351,7 @@ async fn revoking_a_pat_purges_the_copy_an_earlier_revocation_left() {
     let ctx = gitquarry_test_support::ctx(dir.path());
     let (owner_uid, repo_uid) = make_alice(&ctx).await;
     let scopes = BTreeMap::from([(repo_uid, Permission::Developer)]);
-    let create = |label: &'static str| domain::pat::create(&ctx, &owner_uid, label, scopes.clone(), None);
+    let create = |label: &'static str| domain::pat::create(&ctx, &owner_uid, label, scopes.clone(), Lifetime::Default);
     let (old, _) = create("old").await.unwrap().unwrap();
     // Revoked the way a server without the purge did, keeping the archive.
     PersonalAccessToken::delete(ctx.backend().as_ref(), &ctx.cipher, old.uid.as_str())

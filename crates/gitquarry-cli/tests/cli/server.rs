@@ -4,6 +4,7 @@
 
 use gitquarry_core::api;
 use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
@@ -137,7 +138,7 @@ impl Server {
                 .collect(),
             paths: BTreeMap::new(),
         };
-        gitquarry_core::auth::domain::pat::create_api(&self.ctx, &self.alice, "cli", scopes, grant, None)
+        gitquarry_core::auth::domain::pat::create_api(&self.ctx, &self.alice, "cli", scopes, grant, Lifetime::Default)
             .await
             .unwrap()
             .unwrap()

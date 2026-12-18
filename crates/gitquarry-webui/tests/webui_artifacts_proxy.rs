@@ -11,6 +11,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::{AppContext, ArtifactsLink};
+use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
 use gitquarry_test_support::{Page, Session, ctx, send, user};
 use std::collections::BTreeMap;
@@ -146,7 +147,7 @@ async fn token(ctx: &AppContext, scopes: &[ApiScope]) -> String {
         scopes: scopes.iter().copied().collect(),
         paths: BTreeMap::new(),
     };
-    gitquarry_core::auth::domain::pat::create_api(ctx, &alice.uid, "npm", repos, grant, None)
+    gitquarry_core::auth::domain::pat::create_api(ctx, &alice.uid, "npm", repos, grant, Lifetime::Default)
         .await
         .unwrap()
         .unwrap()

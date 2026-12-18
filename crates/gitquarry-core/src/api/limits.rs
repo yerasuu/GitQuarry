@@ -234,6 +234,7 @@ pub struct ApiLimits {
     max_page_size: u32,
     max_response_bytes: usize,
     path_required_above_bytes: u64,
+    max_token_lifetime_days: Option<u32>,
     by_token: Windows,
     failures_by_client: Windows,
 }
@@ -256,6 +257,11 @@ impl ApiLimits {
             path_required_above_bytes: u64::from(section.path_required_above_mib.min(PATH_REQUIRED_ABOVE_MIB_CEILING))
                 * 1024
                 * 1024,
+            max_token_lifetime_days: (section.max_token_lifetime_days > 0).then(|| {
+                section
+                    .max_token_lifetime_days
+                    .min(crate::auth::domain::pat::MAX_LIFETIME_DAYS)
+            }),
             by_token: Windows::default(),
             failures_by_client: Windows::default(),
         }
@@ -287,6 +293,12 @@ impl ApiLimits {
     /// Object store size past which a log or search needs a `path`.
     pub(crate) fn path_required_above_bytes(&self) -> u64 {
         self.path_required_above_bytes
+    }
+
+    /// The operator maximum on a personal access token's lifetime, in days;
+    /// `None` when `[api] max_token_lifetime_days` is `0` or absent.
+    pub fn max_token_lifetime_days(&self) -> Option<u32> {
+        self.max_token_lifetime_days
     }
 
     /// Where `client` stands on failed credentials; checked before a token
