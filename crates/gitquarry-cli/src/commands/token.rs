@@ -1,8 +1,8 @@
 use super::Ctx;
-use crate::cli::WriteArgs;
-use crate::client::RepoName;
+use crate::cli::{PageArgs, WriteArgs};
+use crate::client::{RepoName, append_query};
 use crate::error::Result;
-use crate::output;
+use crate::{output, paging};
 use clap::{Subcommand, ValueEnum};
 use reqwest::Method;
 use serde_json::{Map, Value, json};
@@ -48,6 +48,24 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
+    /// What this token did: its own audit events, newest first
+    #[command(after_help = "\
+Only the writes this very token made (repo.create, repo.fork, pat.add_repo,
+merges, releases, ...) and only on repos it may still read.
+
+Examples:
+  gq token audit
+  gq token audit --since 2026-01-31T00:00:00Z --action repo.create --all --json")]
+    Audit {
+        /// Only events at or after this RFC 3339 time
+        #[arg(long, value_name = "TIME")]
+        since: Option<String>,
+        /// Only events of this action, such as repo.create
+        #[arg(long, value_name = "ACTION")]
+        action: Option<String>,
+        #[command(flatten)]
+        page: PageArgs,
+    },
 }
 
 pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
@@ -64,6 +82,26 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
                 .await?;
             ctx.out.show(&body, |body| added(body, &write));
+        }
+        Command::Audit { since, action, page } => {
+            let mut url = client.url(&["tokens", "self", "audit"])?;
+            append_query(&mut url, &[("since", since.as_deref()), ("action", action.as_deref())]);
+            let body = paging::list(&client, &url, &page, ctx.out).await?;
+            ctx.out.show(&body, |body| {
+                let rows: Vec<Vec<String>> = output::items(body)
+                    .iter()
+                    .map(|event| {
+                        vec![
+                            output::field(event, "at"),
+                            output::field(event, "action"),
+                            output::field(event, "repo"),
+                            output::field(event, "request_id"),
+                        ]
+                    })
+                    .collect();
+                output::table(&["AT", "ACTION", "REPO", "REQUEST"], &rows)
+            });
+            ctx.out.more(&body);
         }
     }
     Ok(())
