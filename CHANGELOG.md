@@ -246,8 +246,10 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   --snapshot-blobs` for one run) makes each snapshot self-contained, at the
   cost of a full extra copy per kept snapshot. Package metadata and blobs
   are part of backups.
-- Repo webhooks: push, issue and merge request events, signed with HMAC
-  SHA-256, retried up to 6 times over about 7 hours, disabled after 20
+- Repo webhooks: push, issue, merge request (opened, updated, merged,
+  closed, reopened), merge request comment and merge request review events,
+  each naming its sender where known, signed with HMAC SHA-256 over the
+  send time and the body (the README shows how to refuse replays), retried up to 6 times over about 7 hours, disabled after 20
   failed deliveries, with a deliveries page and redelivery in the repo
   settings (Maintainers can manage them). Only public `https://`
   destinations unless `[webhooks]` in `gitquarry.toml` allows more.

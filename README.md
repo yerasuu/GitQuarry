@@ -676,7 +676,8 @@ didn't exist to those who can't see it. A repo has at most 20 webhooks.
 
 Each webhook stores a destination URL, checked against `[webhooks]` when it is
 saved (see Configuration), the events it is for (`push`, `issue`,
-`merge_request`, at least one), whether it is active, who created it and
+`merge_request`, `merge_request_comment`, `merge_request_review`, at least
+one), whether it is active, who created it and
 when, and a secret. Leave the secret field empty and the server generates one
 (32 random bytes, 64 hex digits) and shows it once, on the page that answers
 the create, sent `Cache-Control: no-store`: copy it then, it is never shown
@@ -738,7 +739,7 @@ Each attempt is a `POST` with these headers:
 |---|---|
 | `Content-Type` | `application/json` |
 | `User-Agent` | `GitQuarry-Webhook` |
-| `X-GitQuarry-Event` | `push`, `issue` or `merge_request` |
+| `X-GitQuarry-Event` | `push`, `issue`, `merge_request`, `merge_request_comment` or `merge_request_review` |
 | `X-GitQuarry-Delivery` | the delivery id (a UUIDv7), the same on every attempt and redelivery |
 | `X-GitQuarry-Timestamp` | Unix seconds when this attempt was sent |
 | `X-GitQuarry-Signature` | `sha256=` and the hex HMAC-SHA256, keyed by the secret, of `<timestamp>.<body>` |
@@ -746,14 +747,21 @@ Each attempt is a `POST` with these headers:
 
 The timestamp is inside the signature, so a receiver that refuses old
 timestamps also refuses a replayed body; the delivery id lets it drop a
-delivery it already handled. Verifying in Python:
+delivery it already handled. Every attempt, retries and redeliveries
+included, is signed afresh with the time it is sent, so a receiver can keep
+its window short: refuse a timestamp more than 5 minutes from its own clock,
+and remember the delivery ids it saw for at least that long. Verifying in
+Python:
 
 ```python
 import hashlib
 import hmac
+import time
 
-def verify(secret: bytes, headers, body: bytes) -> bool:
+def verify(secret: bytes, headers, body: bytes, window: int = 300) -> bool:
     ts = headers["X-GitQuarry-Timestamp"].encode()
+    if abs(time.time() - int(ts)) > window:
+        return False
     expected = "sha256=" + hmac.new(secret, ts + b"." + body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, headers["X-GitQuarry-Signature"])
 ```
@@ -775,12 +783,19 @@ The body is JSON, schema 1, at most 64 KiB, every key always present:
 
 v1 sends ids, names, numbers and shas only, never titles, bodies or labels: a
 receiver that wants more fetches it with its own credentials. `action` is
-`opened`, `closed` or `reopened` for an issue and `opened`, `updated`,
-`merged` or `closed` for a merge request, `null` for a push; `number` is the
-issue or merge request number, `null` for a push; `refs` is empty for
-anything but a push, and `before`/`after` are `null` for a ref the push
-created or deleted. `sender` is the pusher when known and `null` for issue and
-merge request events. A push whose refs don't fit in 64 KiB keeps those that
+`opened`, `closed` or `reopened` for an issue; `opened`, `updated`, `merged`,
+`closed` or `reopened` for a merge request; `created` for a merge request
+comment (on the thread or on a diff line); the verdict (`approved`,
+`changes_requested`, `commented`) for a merge request review; and `null` for a
+push. `number` is the issue or merge request number, `null` for a push;
+`refs` is empty for anything but a push, and `before`/`after` are `null` for a
+ref the push created or deleted (a branch or tag created has `before: null`,
+one deleted `after: null`). `sender` is the pusher when known; the author of a
+merge request when it is opened (`host/login` for one imported by an
+external mirror) and whoever merged it; the author of a comment or review; and
+`null` for issue events, for the other merge request actions and for a merge
+an external mirror recorded from upstream. Marking a merge request draft or
+ready and editing or deleting a comment send nothing. A push whose refs don't fit in 64 KiB keeps those that
 do, in ref-name order, and sets `refs_truncated`.
 
 ## Object format (SHA-1 and SHA-256)
