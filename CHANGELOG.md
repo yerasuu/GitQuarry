@@ -199,7 +199,9 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   - `DELETE /_api/v1/releases/delete/{namespace/name}?tag=`: the release and
     its files; the tag stays.
   - `POST /_api/v1/releases/assets/upload/{namespace/name}?tag=&name=`: the
-    request body is the file, up to 2 GiB, streamed to disk.
+    request body is the file, up to 2 GiB, streamed to disk. A dry run sends
+    no body; pass the file's size as `&size=` to have it checked against the
+    2 GiB cap too (`gq release asset upload --dry-run` does).
   - `GET /_api/v1/releases/assets/download/{namespace/name}?tag=&name=`: the
     file, streamed.
   - `DELETE /_api/v1/releases/assets/delete/{namespace/name}?tag=&name=`.

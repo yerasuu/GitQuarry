@@ -944,7 +944,9 @@ stderr. `code` is the server's (`not_found`, `stale_head`, `merge_conflict`,
 follows `next_cursor` up to 1000 items and keeps the cursor to resume from.
 
 **Writes.** `--dry-run` sends `?dry_run=true`: the server checks everything
-and answers what it would do, changing nothing. Each run sends a fresh
+and answers what it would do, changing nothing. `release asset upload
+--dry-run` sends no file, only its size as `?size=`, which the server checks
+against the 2 GiB cap. Each run sends a fresh
 `Idempotency-Key`; pass `--idempotency-key` to make a retry of the same write
 safe. `mr merge`, `release delete` and `release asset delete` ask y/N on a
 terminal and otherwise refuse with exit 2 unless `--yes`. A read answered
