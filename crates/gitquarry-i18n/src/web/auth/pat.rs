@@ -26,7 +26,20 @@ msg!(scopes_placeholder() {
     Locale::Es => "repo:developer, otro/repo:reporter",
     Locale::En => "repo:developer, other/repo:reporter",
 });
-msg!(expires_days_placeholder() { Locale::Es => "expira en (días, opcional)", Locale::En => "expires in (days, optional)" });
+msg!(expires_days_placeholder() { Locale::Es => "días (a medida)", Locale::En => "days (custom)" });
+msg!(lifetime_label() { Locale::Es => "duración", Locale::En => "lifetime" });
+msg!(lifetime_days(days: u32) { Locale::Es => "{days} días", Locale::En => "{days} days" });
+msg!(lifetime_max(max: u32) { Locale::Es => "el máximo ({max} días)", Locale::En => "the maximum ({max} days)" });
+msg!(lifetime_no_expiry() { Locale::Es => "sin caducidad", Locale::En => "no expiry" });
+msg!(lifetime_custom() { Locale::Es => "a medida (días al lado)", Locale::En => "custom (days alongside)" });
+msg!(lifetime_hint_max(max: u32) {
+    Locale::Es => "Por defecto 90 días, o el máximo si es menor. Esta instancia no deja que un token viva más de {max} días; renovarlo por la API (/_api/v1/tokens/self/renew) lo alarga dentro de ese máximo.",
+    Locale::En => "90 days by default, or the maximum if lower. This instance lets no token live longer than {max} days; renewing it through the API (/_api/v1/tokens/self/renew) extends it within that maximum.",
+});
+msg!(lifetime_hint_open() {
+    Locale::Es => "Por defecto 90 días. Esta instancia no fija un máximo, así que un token también puede no caducar nunca.",
+    Locale::En => "90 days by default. This instance sets no maximum, so a token may also never expire.",
+});
 msg!(create_button() { Locale::Es => "crear token", Locale::En => "create token" });
 msg!(tokens_heading() { Locale::Es => "tus tokens", Locale::En => "your tokens" });
 

@@ -19,6 +19,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::{DEFAULT_LIFETIME_DAYS, Lifetime, MAX_LIFETIME_DAYS};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
@@ -34,7 +35,15 @@ pub(crate) async fn handler_pat_get(State(ctx): State_, headers: HeaderMap) -> R
     let repo_names = repo_uid_to_name_map(&ctx, &tokens).await;
     let topnav = login::topnav(&ctx, &headers).await;
     let locale = effective_locale(&ctx, &headers).await;
-    let content = render_pat_page(&tokens, &repo_names, &csrf_field(&headers), None, None, locale);
+    let content = render_pat_page(
+        &tokens,
+        &repo_names,
+        &csrf_field(&headers),
+        None,
+        None,
+        ctx.api_limits.max_token_lifetime_days(),
+        locale,
+    );
     let body = account_settings_page("pat", content, federation_ui_active(&ctx), locale).into_string();
     Ok(axum::response::Html(layout(
         "pat",
@@ -157,6 +166,10 @@ pub(crate) struct PatForm {
     label: String,
     #[serde(default)]
     scopes: String,
+    /// `30`, `90`, `max`, `never` or `custom` (then `expires_days`); see
+    /// [`requested_lifetime`].
+    #[serde(default)]
+    lifetime: String,
     #[serde(default)]
     expires_days: String,
     /// `git` or `api`; anything else is a git token, the kind every token
@@ -236,6 +249,7 @@ pub(crate) async fn handler_pat_post(
             Err(message) => Flash::Err(message),
         }),
         pending_secret.as_deref(),
+        ctx.api_limits.max_token_lifetime_days(),
         locale,
     );
     // Async (`data-async-target="#pat-body"`, see `crate::webui::ASYNC_HEADER`'s
@@ -261,10 +275,7 @@ pub(crate) async fn handler_pat_post(
 
 async fn create_token(ctx: &gitquarry_core::app::AppContext, me: &User, form: &PatForm) -> Result<String, String> {
     let scopes = resolve_scopes(ctx, &form.scopes).await?;
-    let lifetime = match form.expires_days.trim() {
-        "" => domain::pat::Lifetime::Default,
-        days => domain::pat::Lifetime::Days(days.parse().map_err(|_| format!("invalid number of days: {days}"))?),
-    };
+    let lifetime = requested_lifetime(form, ctx.api_limits.max_token_lifetime_days())?;
     let created = if form.kind == "api" {
         let grant = ApiGrant {
             scopes: form.api_scopes(),
@@ -283,6 +294,62 @@ async fn create_token(ctx: &gitquarry_core::app::AppContext, me: &User, form: &P
     }
 }
 
+/// The lifetime the create form asks for. A number in `expires_days` wins
+/// over the `lifetime` choice, since a browser keeps the preselected choice
+/// when only the number was filled in; with neither, the default applies.
+/// The operator maximum is enforced by `domain::pat`, not here.
+fn requested_lifetime(form: &PatForm, max: Option<u32>) -> Result<Lifetime, String> {
+    let days = |raw: &str| {
+        raw.parse()
+            .map(Lifetime::Days)
+            .map_err(|_| format!("invalid number of days: {raw}"))
+    };
+    match (form.lifetime.as_str(), form.expires_days.trim()) {
+        (_, typed) if !typed.is_empty() => days(typed),
+        ("", _) => Ok(Lifetime::Default),
+        ("custom", _) => Err("enter the token's lifetime in days.".to_string()),
+        ("never", _) => Ok(Lifetime::NoExpiry),
+        ("max", _) => max
+            .map(Lifetime::Days)
+            .ok_or_else(|| "this instance sets no maximum lifetime.".to_string()),
+        (preset, _) => days(preset),
+    }
+}
+
+/// The create form's lifetime choice: 30 and 90 days where the maximum
+/// allows them, then the maximum itself or, with none, no expiry, then a
+/// custom number of days. The default lifetime is preselected.
+fn lifetime_field(max: Option<u32>, locale: gitquarry_i18n::Locale) -> Markup {
+    use gitquarry_i18n::web::auth::pat as t;
+    let default = max.map_or(DEFAULT_LIFETIME_DAYS, |max| max.min(DEFAULT_LIFETIME_DAYS));
+    let presets = [30, DEFAULT_LIFETIME_DAYS];
+    let hint = match max {
+        Some(max) => t::lifetime_hint_max(locale, max),
+        None => t::lifetime_hint_open(locale),
+    };
+    html! {
+        (field(&t::lifetime_label(locale), Some(&hint), html! {
+            select name="lifetime" {
+                @for days in presets {
+                    @if max.is_none_or(|max| days <= max) {
+                        option value=(days) selected[days == default] { (t::lifetime_days(locale, days)) }
+                    }
+                }
+                @match max {
+                    Some(max) if !presets.contains(&max) => {
+                        option value="max" selected[max == default] { (t::lifetime_max(locale, max)) }
+                    }
+                    Some(_) => {}
+                    None => { option value="never" { (t::lifetime_no_expiry(locale)) } }
+                }
+                option value="custom" { (t::lifetime_custom(locale)) }
+            }
+            " "
+            input name="expires_days" type="number" min="1" max=(max.unwrap_or(MAX_LIFETIME_DAYS)) size="6" placeholder=(t::expires_days_placeholder(locale));
+        }))
+    }
+}
+
 /// Both forms below (revoke, create) target this one `#pat-body` wrapper:
 /// revoking changes the table, creating adds a row *and* shows the
 /// one-time secret banner above it — either way the whole thing has to
@@ -294,6 +361,7 @@ fn render_pat_page(
     csrf: &str,
     message: Option<Flash>,
     pending_secret: Option<&str>,
+    max_lifetime_days: Option<u32>,
     locale: gitquarry_i18n::Locale,
 ) -> Markup {
     use gitquarry_i18n::web::auth::pat as t;
@@ -385,9 +453,7 @@ fn render_pat_page(
                 (field(&t::paths_label(locale), Some(&t::paths_hint(locale)), html! {
                     textarea name="paths" rows="3" cols="60" placeholder=(t::paths_placeholder(locale)) {}
                 }))
-                (field(&t::expires_column_header(locale), None, html! {
-                    input name="expires_days" type="number" min="1" size="6" placeholder=(t::expires_days_placeholder(locale));
-                }))
+                (lifetime_field(max_lifetime_days, locale))
                 button type="submit" { (t::create_button(locale)) }
             }
         }))
