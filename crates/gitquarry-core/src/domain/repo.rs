@@ -674,6 +674,20 @@ pub struct ConfPatch {
 /// reopening and resaving the form).
 pub async fn set_conf(ctx: &AppContext, resolved: &ResolvedRepo, patch: ConfPatch) -> Result<(Cas, bool)> {
     let (current, etag) = resolved.remote.get_repo_config().await?;
+    set_conf_over(ctx, resolved, current, etag.as_deref(), patch).await
+}
+
+/// [`set_conf`] over a config the caller already read with its `etag`: a
+/// write since that read CAS-fails, so a caller that decided `patch` (or
+/// checked a client's `If-Match`) against `current` never lands it on a
+/// newer config.
+pub async fn set_conf_over(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    current: RepoConfig,
+    etag: Option<&str>,
+    patch: ConfPatch,
+) -> Result<(Cas, bool)> {
     let old_owner = current.owner.clone();
     let changed = patch.description != current.description
         || patch.owner != current.owner
@@ -692,7 +706,7 @@ pub async fn set_conf(ctx: &AppContext, resolved: &ResolvedRepo, patch: ConfPatc
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &config,
-        etag.as_deref(),
+        etag,
         &ctx.cipher,
     )
     .await?;
