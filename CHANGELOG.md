@@ -133,6 +133,11 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
     a group you own (token with `repo:write`).
   - `PATCH /_api/v1/repos/{namespace/name}`: change the description,
     visibility or archived flag (`repo:admin`).
+- `POST /_api/v1/tokens/self/repos`: a token with `repo:admin` adds to its
+  own scope the repos it created or forked through the API, up to 32 per
+  request and 256 per token, at `owner` or the `ceiling` asked for, never
+  above what the token's owner holds on the repo. A repo already named keeps
+  its ceiling; adding it again changes nothing.
 - `/_api/v1/code` endpoints, to read a repo without cloning it (token with
   `repo:read`, kept inside the token's paths; every answer names the commit
   it read as `revision`, so `?rev=<revision>` repeats it):
@@ -337,6 +342,10 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 
 ### Security
 
+- An API token can add to its own scope only a repo it created or forked
+  itself: any other repo, even one its owner could grant, answers as a repo
+  that doesn't exist. A fork taken by a token confined to some paths of the
+  source stays confined to them.
 - Core's git fetch from a federation peer and the remote pull-request tab
   now refuse peers at internal addresses, follow no redirects and connect to
   the checked addresses. A peer on a private network needs
