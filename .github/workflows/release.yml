@@ -11,8 +11,8 @@ on:
     tags: ["v*.*.*"]
   workflow_dispatch:
 
-permissions:
-  contents: read
+# No default grant: each job names the token permissions it needs.
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -21,6 +21,9 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.v.outputs.version }}
       publish: ${{ steps.v.outputs.publish }}
@@ -31,13 +34,16 @@ jobs:
           persist-credentials: false
       - id: v
         env:
+          EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -eu
           cargo_version=$(awk '/^\[workspace.package\]/{p=1;next} /^\[/{p=0} p && /^version *=/{gsub(/[" ]/,"",$0); sub(/^version=/,"",$0); print; exit}' Cargo.toml)
           [ -n "$cargo_version" ] || { echo "no [workspace.package] version in Cargo.toml" >&2; exit 1; }
-          if [ "$REF_TYPE" != tag ]; then
+          # A workflow_dispatch started on a tag is still a dry run: only the
+          # tag push publishes.
+          if [ "$EVENT" != push ] || [ "$REF_TYPE" != tag ]; then
             echo "version=$cargo_version" >> "$GITHUB_OUTPUT"
             echo "publish=false" >> "$GITHUB_OUTPUT"
             echo "stable=false" >> "$GITHUB_OUTPUT"
@@ -58,7 +64,9 @@ jobs:
     if: needs.verify.outputs.publish == 'true'
     needs: verify
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     environment: docker
+    permissions: {}
     steps:
       - name: Check the Docker Hub settings
         env:
@@ -79,7 +87,7 @@ jobs:
     needs: [verify, preflight]
     if: ${{ !cancelled() && !failure() }}
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
@@ -89,6 +97,7 @@ jobs:
             platform: linux/arm64
             pair: linux-arm64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     environment: ${{ needs.verify.outputs.publish == 'true' && 'docker' || 'dry-run' }}
     permissions:
       contents: read
@@ -120,7 +129,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           outputs: ${{ needs.verify.outputs.publish == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
           cache-from: type=gha,scope=${{ matrix.pair }}
-          cache-to: type=gha,scope=${{ matrix.pair }},mode=max
+          cache-to: type=gha,scope=${{ matrix.pair }},mode=max,ignore-error=true
           # The merge job attests the final manifest; a per-arch provenance
           # manifest would show up as an extra "unknown/unknown" platform.
           provenance: false
@@ -143,6 +152,7 @@ jobs:
     if: needs.verify.outputs.publish == 'true'
     needs: [verify, build]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     environment: docker
     permissions:
       contents: read
@@ -194,7 +204,7 @@ jobs:
   binaries:
     needs: verify
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
@@ -202,6 +212,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     # Bookworm's glibc (2.36), so the binaries also run on Raspberry Pi OS
     # and Debian stable, which a build on the runner's glibc 2.39 would not.
     container: rust:1.98-bookworm
@@ -242,6 +253,7 @@ jobs:
     if: needs.verify.outputs.publish == 'true'
     needs: [verify, merge, binaries]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
       id-token: write
