@@ -69,8 +69,9 @@ Examples:
     /// Push this token's expiry to N days from now (default 90, or the server's maximum if lower)
     #[command(after_help = "\
 Sets the expiry, it doesn't add to it: fewer days than the token has left
-shorten it. The server refuses more days than its maximum lifetime. Scopes,
-repos and paths never change. An expired token can't renew itself: mint a
+shorten it. The server refuses more days than its maximum lifetime, and never
+renews past the token's creation plus that maximum. Scopes, repos and paths
+never change. An expired token can't renew itself: mint a
 new one on /_account/pat.
 
 Examples:
