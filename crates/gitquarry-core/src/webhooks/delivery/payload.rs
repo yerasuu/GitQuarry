@@ -122,6 +122,7 @@ pub(crate) fn render(event: &RepoEvent, repo_path: &str) -> Option<String> {
                 MergeRequestAction::Updated => "updated",
                 MergeRequestAction::Merged => "merged",
                 MergeRequestAction::Closed => "closed",
+                MergeRequestAction::Reopened => "reopened",
             });
         }
         RepoEvent::Release { .. } => return None,

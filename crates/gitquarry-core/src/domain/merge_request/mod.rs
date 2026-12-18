@@ -286,8 +286,8 @@ fn not_found(number: u64, locale: gitquarry_i18n::Locale) -> anyhow::Error {
     reject(RejectionKind::NotFound, msg::merge_request_not_found(locale, number))
 }
 
-/// Applies `change` to `number` in one get/CAS-put; closing also emits the
-/// `Closed` event. `Err` if `number` doesn't exist or [`StateChange::apply`]
+/// Applies `change` to `number` in one get/CAS-put; closing and reopening
+/// also emit their event. `Err` if `number` doesn't exist or [`StateChange::apply`]
 /// refuses it.
 pub async fn change_state(
     ctx: &AppContext,
@@ -302,13 +302,18 @@ pub async fn change_state(
     change.apply(&mut mr, locale)?;
     let cas =
         merge_requests::put_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mr, etag.as_deref()).await?;
-    if cas == Cas::Ok && change == StateChange::Close {
+    let action = match change {
+        StateChange::Close => Some(crate::events::MergeRequestAction::Closed),
+        StateChange::Reopen => Some(crate::events::MergeRequestAction::Reopened),
+        StateChange::MarkDraft | StateChange::MarkReady => None,
+    };
+    if let Some(action) = action.filter(|_| cas == Cas::Ok) {
         crate::events::emit(
             ctx,
             crate::events::RepoEvent::MergeRequest {
                 repo_uid: target.uid.clone(),
                 number,
-                action: crate::events::MergeRequestAction::Closed,
+                action,
             },
         );
     }

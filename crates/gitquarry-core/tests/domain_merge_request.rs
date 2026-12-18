@@ -1,5 +1,6 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::merge_request::*;
+use gitquarry_core::events::{MergeRequestAction, RepoEvent};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::merge_requests::{
     CommentAnchor, DiffSide, MergeRequestMeta, MergeStrategy, MrReview, MrStatus, ReviewVerdict,
@@ -2468,4 +2469,44 @@ async fn create_leaves_the_description_empty_when_the_commit_has_no_body() {
     .unwrap();
     assert_eq!(mr.title, "just a subject");
     assert_eq!(mr.description, "");
+}
+
+/// Every bus event `ctx` emits from now on, in order.
+fn record_events(ctx: &AppContext) -> std::sync::Arc<std::sync::Mutex<Vec<RepoEvent>>> {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&seen);
+    ctx.events
+        .register(std::sync::Arc::new(move |event| sink.lock().unwrap().push(event)));
+    seen
+}
+
+#[tokio::test]
+async fn closing_and_reopening_emit_their_events_and_draft_toggles_emit_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    create_mr_authored_by_alice(&ctx, &target).await;
+    let seen = record_events(&ctx);
+
+    close(&ctx, &target, 1, gitquarry_i18n::Locale::En).await.unwrap();
+    reopen(&ctx, &target, 1, gitquarry_i18n::Locale::En).await.unwrap();
+    mark_draft(&ctx, &target, 1, gitquarry_i18n::Locale::En).await.unwrap();
+    mark_ready(&ctx, &target, 1, gitquarry_i18n::Locale::En).await.unwrap();
+
+    let actions: Vec<MergeRequestAction> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|event| match event {
+            RepoEvent::MergeRequest { number: 1, action, .. } => action.clone(),
+            other => panic!("unexpected event {other:?}"),
+        })
+        .collect();
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [MergeRequestAction::Closed, MergeRequestAction::Reopened]
+        ),
+        "{actions:?}"
+    );
 }

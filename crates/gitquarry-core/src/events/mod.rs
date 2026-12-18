@@ -74,6 +74,7 @@ pub enum MergeRequestAction {
     Updated,
     Merged,
     Closed,
+    Reopened,
 }
 
 #[derive(Debug, Clone)]
