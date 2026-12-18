@@ -863,6 +863,7 @@ gq auth status
 | `gq auth login --with-token` / `status` / `logout` | Store (from stdin, checked against `/whoami`), show, forget a token |
 | `gq repo list` / `view` / `create` / `fork` / `edit` | Repos the token names; create needs `repo:admin` and an instance admin |
 | `gq code tree` / `cat` / `log` / `diff` / `search` | Read a repo at any revision; `cat --lines A:B`, `search` is a fixed string |
+| `gq token add-repo REPO... [--ceiling TIER]` | Name repos this token created or forked in its own scope (`repo:admin`; 32 per call, 256 per token; a repeat changes nothing) |
 | `gq mr list` / `view` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number |
 | `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
 | `gq release asset upload` / `download` / `delete` | Release assets, streamed both ways; `download -o -` writes to stdout |

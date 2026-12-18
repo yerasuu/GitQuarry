@@ -202,7 +202,8 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - `gq`, a command-line client of `/_api/v1` (new crate `gitquarry-cli`,
   built with `cargo build --release -p gitquarry-cli`; not in the server
   image yet): `gq auth`, `gq repo`, `gq code` (read and search without a
-  clone), `gq mr`, `gq release` (assets streamed both ways) and `gq api` for
+  clone), `gq mr`, `gq release` (assets streamed both ways), `gq token add-repo`
+  (names the repos the token created in its own scope) and `gq api` for
   any endpoint. Every command takes `--json` (one JSON document on stdout),
   lists take `--limit`, `--cursor` and `--all`, writes take `--dry-run` and
   `--idempotency-key`, merging and deleting ask first or need `--yes`, and
