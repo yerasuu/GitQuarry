@@ -187,11 +187,11 @@ async fn failed_credentials_are_limited_per_address_before_any_lookup() {
 
     let page = Call::get("/_api/v1/whoami", Some(&guess)).send(&ctx).await;
     assert_eq!(page.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(header_u64(&page, "ratelimit-limit"), 2);
-    assert_eq!(header_u64(&page, "ratelimit-remaining"), 1);
+    assert!(page.headers.get("ratelimit-limit").is_none());
     let page = Call::get("/_api/v1/whoami", None).send(&ctx).await;
     assert_eq!(page.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(header_u64(&page, "ratelimit-remaining"), 0);
+    assert!(page.headers.get("ratelimit-remaining").is_none());
+    assert!(page.headers.get(header::RETRY_AFTER).is_none());
 
     // Past the limit even a valid token is refused from this address, as
     // the server can't tell it from a guess without looking it up.
@@ -200,6 +200,14 @@ async fn failed_credentials_are_limited_per_address_before_any_lookup() {
         assert_eq!(page.status, StatusCode::TOO_MANY_REQUESTS, "{authorization:?}");
         assert_eq!(code(&page), "rate_limited");
         assert!(header_u64(&page, header::RETRY_AFTER.as_str()) >= 1);
+        for name in [
+            "ratelimit-limit",
+            "ratelimit-remaining",
+            "ratelimit-reset",
+            "ratelimit-policy",
+        ] {
+            assert!(page.headers.get(name).is_none(), "{name} leaked to {authorization:?}");
+        }
     }
 
     let elsewhere = Call {
@@ -236,15 +244,28 @@ async fn behind_a_trusted_proxy_failures_count_against_the_last_forwarded_hop() 
 }
 
 #[tokio::test]
-async fn every_api_response_carries_the_ratelimit_fields() {
+async fn an_error_for_a_valid_token_carries_its_ratelimit_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let owner = owner(&ctx).await;
+    let bearer = format!("Bearer {}", token(&ctx, &owner).await);
+
+    let page = Call::get("/_api/v1/whoami?limit=0", Some(&bearer)).send(&ctx).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST);
+    assert_eq!(header_u64(&page, "ratelimit-limit"), 120);
+    assert_eq!(header_u64(&page, "ratelimit-remaining"), 119);
+    assert!(page.headers.get("ratelimit-reset").is_some());
+}
+
+#[tokio::test]
+async fn a_response_without_a_valid_token_carries_no_budget() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
 
     let page = Call::get("/_api/v1/no/such/endpoint", None).send(&ctx).await;
     assert_eq!(page.status, StatusCode::NOT_FOUND);
-    assert_eq!(header_u64(&page, "ratelimit-limit"), 30);
-    assert_eq!(header_u64(&page, "ratelimit-remaining"), 30);
-    assert!(page.headers.get("ratelimit-reset").is_some());
+    assert!(page.headers.get("ratelimit-limit").is_none());
+    assert!(page.headers.get("ratelimit-remaining").is_none());
 }
 
 #[tokio::test]
