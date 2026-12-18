@@ -58,6 +58,7 @@ jobs:
     if: needs.verify.outputs.publish == 'true'
     needs: verify
     runs-on: ubuntu-24.04
+    environment: docker
     steps:
       - name: Check the Docker Hub settings
         env:
@@ -88,6 +89,7 @@ jobs:
             platform: linux/arm64
             pair: linux-arm64
     runs-on: ${{ matrix.runner }}
+    environment: ${{ needs.verify.outputs.publish == 'true' && 'docker' || 'dry-run' }}
     permissions:
       contents: read
     env:
@@ -141,6 +143,7 @@ jobs:
     if: needs.verify.outputs.publish == 'true'
     needs: [verify, build]
     runs-on: ubuntu-24.04
+    environment: docker
     permissions:
       contents: read
       id-token: write

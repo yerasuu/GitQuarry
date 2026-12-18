@@ -13,13 +13,18 @@ release.
    unlimited public repositories.
 2. Docker Hub, Account settings, Personal access tokens: create a token with
    **Read & Write** scope.
-3. GitHub, repository Settings, Secrets and variables, Actions: add secrets
-   `DOCKERHUB_USERNAME` (the Docker Hub user) and `DOCKERHUB_TOKEN` (the
-   token), and a repository variable `DOCKERHUB_IMAGE` set to the lowercase
-   `yerasuu/gitquarry`.
-4. Restrict who may push `v*` tags: only a tag push reads those secrets, and
-   the first step of the release fails early, naming what is missing, if any
-   of the three is unset.
+3. GitHub, repository Settings, Environments: create the environment
+   `docker` and add to it the secrets `DOCKERHUB_USERNAME` (the Docker Hub
+   user) and `DOCKERHUB_TOKEN` (the token), and the environment variable
+   `DOCKERHUB_IMAGE` set to the lowercase `yerasuu/gitquarry`. The release
+   jobs that publish declare `environment: docker`, so they are the only ones
+   that can read those values; a dry run (`workflow_dispatch`) builds under
+   the throwaway environment `dry-run` and sees no secret.
+4. Restrict who may publish: in the `docker` environment set "Deployment
+   branches and tags" to the tag pattern `v*` (and, if you want a manual
+   gate, add required reviewers). Only a tag push then reads those secrets,
+   and the first step of the release fails early, naming what is missing, if
+   any of the three is unset.
 
 ## Requirements
 
