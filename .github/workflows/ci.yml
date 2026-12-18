@@ -1,0 +1,51 @@
+name: ci
+
+# No secrets are used here and the trigger is pull_request (never
+# pull_request_target), so a fork's PR runs with a read-only token.
+on:
+  pull_request:
+  push:
+    branches: [develop, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Same toolchain as deploy/Dockerfile's builder image and `rust-version`.
+  RUST_VERSION: "1.98"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --workspace --all-features
+
+  practices:
+    # check-practices.sh diffs against origin/$GITHUB_BASE_REF, so it needs
+    # the history and only makes sense on a pull request.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/check-practices.sh
+        env:
+          GITHUB_BASE_REF: ${{ github.base_ref }}
