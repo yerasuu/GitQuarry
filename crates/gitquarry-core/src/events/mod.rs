@@ -99,6 +99,10 @@ pub enum RepoEvent {
         repo_uid: Uid,
         number: u64,
         action: MergeRequestAction,
+        /// The user who opened or merged it (`host/login` for one imported
+        /// by an external mirror); `None` for the other actions, whose
+        /// domain functions aren't told who acts.
+        actor: Option<String>,
     },
     Issue {
         repo_uid: Uid,

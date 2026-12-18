@@ -2510,3 +2510,22 @@ async fn closing_and_reopening_emit_their_events_and_draft_toggles_emit_none() {
         "{actions:?}"
     );
 }
+
+#[tokio::test]
+async fn opening_a_merge_request_names_its_author_as_the_actor() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    let seen = record_events(&ctx);
+    create_mr_authored_by_alice(&ctx, &target).await;
+
+    let seen = seen.lock().unwrap();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [RepoEvent::MergeRequest { number: 1, action: MergeRequestAction::Opened, actor: Some(actor), .. }]
+                if actor == "alice"
+        ),
+        "{seen:?}"
+    );
+}

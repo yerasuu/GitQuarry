@@ -16,8 +16,9 @@
 //!
 //! `action` and `number` are `null` for a push, `refs` is empty for anything
 //! else; `before`/`after` are `null` for a ref created/deleted by the push.
-//! `sender` is the pusher when known, and `null` for issue and merge
-//! request events, whose bus events carry no actor yet. Nothing else goes in
+//! `sender` is the pusher when known, the author or merger of a merge
+//! request that was opened or merged, and `null` otherwise: issue events and
+//! the other merge request actions carry no actor yet. Nothing else goes in
 //! (no titles, bodies, labels or tokens): a receiver that wants more fetches
 //! it with its own credentials. A push whose ref list would take the body
 //! past [`MAX_PAYLOAD_BYTES`] keeps the refs that fit, in ref-name order,
@@ -115,8 +116,11 @@ pub(crate) fn render(event: &RepoEvent, repo_path: &str) -> Option<String> {
                 IssueAction::Reopened => "reopened",
             });
         }
-        RepoEvent::MergeRequest { number, action, .. } => {
+        RepoEvent::MergeRequest {
+            number, action, actor, ..
+        } => {
             body.number = Some(*number);
+            body.sender = actor.as_deref().map(|name| Sender { name });
             body.action = Some(match action {
                 MergeRequestAction::Opened => "opened",
                 MergeRequestAction::Updated => "updated",

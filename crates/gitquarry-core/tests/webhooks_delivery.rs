@@ -394,6 +394,7 @@ async fn the_bus_consumer_queues_only_subscribed_events() {
             repo_uid: uid.clone(),
             number: 4,
             action: MergeRequestAction::Merged,
+            actor: Some("bob".to_string()),
         },
     );
     for _ in 0..250 {
@@ -427,6 +428,7 @@ async fn the_bus_consumer_queues_only_subscribed_events() {
     assert_eq!(seen[1].0, "merge_request");
     assert_eq!(seen[1].1["action"], "merged");
     assert_eq!(seen[1].1["number"], 4);
+    assert_eq!(seen[1].1["sender"], serde_json::json!({ "name": "bob" }));
 }
 
 #[tokio::test]

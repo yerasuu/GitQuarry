@@ -244,6 +244,7 @@ pub async fn create(
             repo_uid: target.uid.clone(),
             number: mr.number,
             action: crate::events::MergeRequestAction::Opened,
+            actor: Some(mr.author.clone()),
         },
     );
     Ok(mr)
@@ -314,6 +315,7 @@ pub async fn change_state(
                 repo_uid: target.uid.clone(),
                 number,
                 action,
+                actor: None,
             },
         );
     }
@@ -401,6 +403,7 @@ pub async fn edit_metadata(
                 repo_uid: target.uid.clone(),
                 number,
                 action: crate::events::MergeRequestAction::Updated,
+                actor: None,
             },
         );
     }
@@ -1415,6 +1418,7 @@ pub async fn merge(
             repo_uid: target.uid.clone(),
             number,
             action: crate::events::MergeRequestAction::Merged,
+            actor: Some(merged_by.to_string()),
         },
     );
     // `gitquarry-tracker`'s own issue-auto-close logic — an in-process
