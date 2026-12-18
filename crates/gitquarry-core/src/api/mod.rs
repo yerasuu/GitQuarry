@@ -129,6 +129,18 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
             "/_api/v1/releases/delete/{*repo}",
             delete(releases::delete).fallback(method_not_allowed),
         )
+        .route(
+            "/_api/v1/releases/assets/upload/{*repo}",
+            post(releases::upload).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/releases/assets/download/{*repo}",
+            get(releases::download).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/releases/assets/delete/{*repo}",
+            delete(releases::delete_asset).fallback(method_not_allowed),
+        )
         .route("/_api/v1/{*rest}", any(not_found))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(ctx),

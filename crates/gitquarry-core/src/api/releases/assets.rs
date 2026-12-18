@@ -1,0 +1,213 @@
+use super::{AssetBody, Gate, NoFields, asset_name, domain_error, download_url, edit_conflict, tag};
+use crate::api::auth::ApiPrincipal;
+use crate::api::error::{ApiError, ErrorCode};
+use crate::api::limits::Streamed;
+use crate::api::write::{Mode, StreamedWrite, WriteRequest, parse};
+use crate::app::AppContext;
+use crate::auth::entities::Permission;
+use crate::domain::release::{self, NewAsset, Rejection, RejectionKind, Spool};
+use crate::storage::Cas;
+use crate::validate;
+use axum::Json;
+use axum::body::Body;
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use futures::StreamExt;
+use gitquarry_i18n::Locale;
+use serde::Serialize;
+use std::sync::Arc;
+
+fn too_large() -> ApiError {
+    ApiError::new(
+        ErrorCode::RequestTooLarge,
+        format!("an asset holds at most {} bytes", release::MAX_ASSET_BYTES),
+    )
+    .with_hint("split the file, or attach a smaller one")
+}
+
+/// What a dry run of an upload answers: the checks passed, and what would
+/// be stored.
+#[derive(Serialize)]
+struct UploadPreview {
+    name: String,
+    content_type: &'static str,
+    /// `Content-Length`, when the request sent one.
+    size: Option<u64>,
+    max_bytes: u64,
+}
+
+/// `POST /_api/v1/releases/assets/upload/{namespace/name}?tag=&name=`: the
+/// request body, as is, becomes the asset `name` of the release. Streamed
+/// to a scratch file, never held in memory, and refused with `413
+/// request_too_large` past `release::MAX_ASSET_BYTES` with nothing stored:
+/// up front when `Content-Length` says so, else once that many bytes
+/// arrived. Nothing is read before the token, the release and the name
+/// pass. A dry run reads no body. Answers `201` with the asset and its
+/// download URL in `Location`.
+pub(in crate::api) async fn upload(
+    State(ctx): State<Arc<AppContext>>,
+    principal: ApiPrincipal,
+    path: Result<Path<String>, PathRejection>,
+    uri: Uri,
+    headers: HeaderMap,
+    write: StreamedWrite,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let tag = tag(&uri)?;
+    let name = asset_name(&uri)?;
+    let gate = Gate::open(&ctx, &principal, path, Permission::Developer).await?;
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .map(|v| v.to_str().ok().and_then(|v| v.parse::<u64>().ok()))
+        .map(|v| v.ok_or_else(|| ApiError::new(ErrorCode::InvalidParameter, "`Content-Length` is not a number")))
+        .transpose()?;
+    if declared.is_some_and(|len| len > release::MAX_ASSET_BYTES) {
+        return Err(too_large());
+    }
+    let resolved = &gate.target.resolved;
+    if let Err(e) = release::check_new_asset(resolved, &tag, &name, Locale::DEFAULT).await {
+        // A retry of an upload that landed finds its own asset; the key's
+        // stored answer, not this early check, decides what it gets back.
+        let retry = write.keyed() && Rejection::of(&e).is_some_and(|r| r.kind() == RejectionKind::AlreadyExists);
+        if !retry {
+            return Err(domain_error(&e));
+        }
+    }
+    if write.mode() == Mode::DryRun {
+        return Ok(Json(UploadPreview {
+            content_type: validate::guess_content_type(&name),
+            name,
+            size: declared,
+            max_bytes: release::MAX_ASSET_BYTES,
+        })
+        .into_response());
+    }
+
+    let mut spool = Spool::new(Locale::DEFAULT).map_err(|e| ApiError::internal(&e))?;
+    let mut chunks = body.into_data_stream();
+    while let Some(chunk) = chunks.next().await {
+        let chunk =
+            chunk.map_err(|_| ApiError::new(ErrorCode::InvalidParameter, "the request body could not be read"))?;
+        spool.push(&chunk).await.map_err(|e| domain_error(&e))?;
+    }
+    let spooled = spool.finish().await.map_err(|e| ApiError::internal(&e))?;
+
+    let (ctx, principal, gate, tag, name, spooled) = (&ctx, &principal, &gate, &tag, &name, &spooled);
+    let response = write
+        .run(ctx, principal, &spooled.sha256, |_mode| async move {
+            let username = principal.user().username.as_str();
+            let asset = NewAsset {
+                tag,
+                filename: name,
+                source: &spooled.path,
+                size: spooled.size,
+                sha256: &spooled.sha256,
+                uploaded_by: username,
+                signature: None,
+                locale: Locale::DEFAULT,
+            };
+            match release::add_asset(ctx, resolved, asset)
+                .await
+                .map_err(|e| domain_error(&e))?
+            {
+                Cas::Ok => {
+                    gate.record(ctx, principal, "release.asset.add", tag, Some(name.clone()))
+                        .await
+                }
+                Cas::Conflict => return Err(edit_conflict()),
+            }
+            let asset = release::find_asset(resolved, tag, name, Locale::DEFAULT)
+                .await
+                .map_err(|e| domain_error(&e))?;
+            Ok((
+                StatusCode::CREATED,
+                [(header::LOCATION, download_url(&gate.target.full_name, tag, name))],
+                Json(AssetBody::new(&gate.target.full_name, tag, asset)),
+            )
+                .into_response())
+        })
+        .await;
+    Ok(response)
+}
+
+/// `GET /_api/v1/releases/assets/download/{namespace/name}?tag=&name=`: the
+/// asset's bytes, streamed, with its `Content-Type`, `Content-Length` and
+/// an `attachment` disposition. Outside the response cap the JSON answers
+/// have: an asset is bounded where it was uploaded.
+pub(in crate::api) async fn download(
+    State(ctx): State<Arc<AppContext>>,
+    principal: ApiPrincipal,
+    path: Result<Path<String>, PathRejection>,
+    uri: Uri,
+) -> Result<Response, ApiError> {
+    let tag = tag(&uri)?;
+    let name = asset_name(&uri)?;
+    let gate = Gate::open(&ctx, &principal, path, Permission::Reporter).await?;
+    let download = release::download_asset(
+        &gate.target.resolved.remote,
+        &tag,
+        &name,
+        gate.may_write(),
+        Locale::DEFAULT,
+    )
+    .await
+    .map_err(|e| domain_error(&e))?;
+    let mut response = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, download.content_type.to_string()),
+            (header::CONTENT_LENGTH, download.len.to_string()),
+            // `validate_asset_filename` keeps `"`, `\` and control characters
+            // out of `name`, so it can sit in the quoted string as is.
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+        ],
+        download.into_body(),
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    response.extensions_mut().insert(Streamed);
+    Ok(response)
+}
+
+/// `DELETE /_api/v1/releases/assets/delete/{namespace/name}?tag=&name=`: the
+/// asset, metadata first and its bytes once that landed. Answers with the
+/// asset as it was.
+pub(in crate::api) async fn delete_asset(
+    State(ctx): State<Arc<AppContext>>,
+    principal: ApiPrincipal,
+    path: Result<Path<String>, PathRejection>,
+    uri: Uri,
+    write: WriteRequest,
+) -> Result<Response, ApiError> {
+    let tag = tag(&uri)?;
+    let name = asset_name(&uri)?;
+    let gate = Gate::open(&ctx, &principal, path, Permission::Developer).await?;
+    let (ctx, principal, gate, tag, name) = (&ctx, &principal, &gate, tag.as_str(), name.as_str());
+    let response = write
+        .run(ctx, principal, |mode, body| async move {
+            parse::<NoFields>(&body)?;
+            let resolved = &gate.target.resolved;
+            let asset = release::find_asset(resolved, tag, name, Locale::DEFAULT)
+                .await
+                .map_err(|e| domain_error(&e))?;
+            if mode == Mode::Apply {
+                match release::remove_asset(resolved, tag, name, Locale::DEFAULT)
+                    .await
+                    .map_err(|e| domain_error(&e))?
+                {
+                    Cas::Ok => {
+                        gate.record(ctx, principal, "release.asset.remove", tag, Some(name.to_string()))
+                            .await
+                    }
+                    Cas::Conflict => return Err(edit_conflict()),
+                }
+            }
+            Ok(Json(AssetBody::new(&gate.target.full_name, tag, asset)).into_response())
+        })
+        .await;
+    Ok(response)
+}

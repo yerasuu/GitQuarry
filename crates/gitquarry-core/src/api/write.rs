@@ -15,8 +15,9 @@ use super::error::{ApiError, ErrorCode};
 use super::idempotency;
 use crate::app::AppContext;
 use axum::body::Bytes;
-use axum::extract::{FromRequest, Request};
-use axum::http::StatusCode;
+use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::http::request::Parts;
+use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 use std::future::Future;
@@ -137,5 +138,64 @@ impl<S: Send + Sync> FromRequest<S> for WriteRequest {
             key,
         });
         Ok(WriteRequest { mode, idempotent, body })
+    }
+}
+
+/// A write whose body is not JSON but a file the handler streams to disk
+/// itself (a release asset), so it is never held in memory whole. `dry_run`
+/// and `Idempotency-Key` mean what they mean on a [`WriteRequest`]; the
+/// key's fingerprint takes the body's SHA-256 where a [`WriteRequest`]'s
+/// takes the body.
+#[derive(Debug)]
+pub struct StreamedWrite {
+    mode: Mode,
+    key: Option<String>,
+    method: Method,
+    uri: Uri,
+}
+
+impl StreamedWrite {
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Whether [`Self::run`] goes through an `Idempotency-Key`, and so may
+    /// answer a retry with the first request's stored answer.
+    pub fn keyed(&self) -> bool {
+        self.mode == Mode::Apply && self.key.is_some()
+    }
+
+    /// Runs `op` as [`WriteRequest::run`] does. `body_sha256` is the hash of
+    /// the body the handler has read; a dry run has read none and passes
+    /// anything, since it never takes the key.
+    pub async fn run<F, Fut>(self, ctx: &AppContext, principal: &ApiPrincipal, body_sha256: &str, op: F) -> Response
+    where
+        F: FnOnce(Mode) -> Fut,
+        Fut: Future<Output = Result<Response, ApiError>>,
+    {
+        match (self.mode, self.key) {
+            (Mode::Apply, Some(key)) => {
+                let fingerprint = idempotency::fingerprint(&self.method, &self.uri, body_sha256.as_bytes());
+                idempotency::run(ctx, &principal.token().uid, &key, &fingerprint, op(Mode::Apply)).await
+            }
+            (mode, _) => op(mode).await.unwrap_or_else(IntoResponse::into_response),
+        }
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for StreamedWrite {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(StreamedWrite {
+            mode: mode(parts.uri.query())?,
+            key: parts
+                .headers
+                .get(idempotency::HEADER)
+                .map(idempotency::parse_key)
+                .transpose()?,
+            method: parts.method.clone(),
+            uri: parts.uri.clone(),
+        })
     }
 }

@@ -14,9 +14,11 @@
 //! token confined to paths in the repo gets none of these: a release spans
 //! the tree.
 
+mod assets;
 mod read;
 mod write;
 
+pub(super) use assets::{delete_asset, download, upload};
 pub(super) use read::{list, view};
 pub(super) use write::{create, delete, edit};
 
@@ -113,6 +115,12 @@ fn tag(uri: &Uri) -> Result<String, ApiError> {
     }
     validate::validate_tag_name(&tag).map_err(|e| invalid("tag", &e))?;
     Ok(tag)
+}
+
+/// `?name=`, required and a valid asset file name, trimmed.
+fn asset_name(uri: &Uri) -> Result<String, ApiError> {
+    let name = query(uri, "name").unwrap_or_default();
+    validate::validate_asset_filename(&name).map_err(|e| invalid("name", &e))
 }
 
 fn invalid(field: &str, e: &anyhow::Error) -> ApiError {

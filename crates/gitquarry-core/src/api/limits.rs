@@ -318,6 +318,12 @@ pub(crate) fn rate_limited(message: &'static str) -> ApiError {
         .with_hint("wait the seconds `Retry-After` gives, then retry; `RateLimit-Remaining` counts what is left")
 }
 
+/// A response extension for a body that is a file, not an answer: a
+/// release asset, whose size has its own cap where it was uploaded and
+/// which [`middleware`] must not hold in memory.
+#[derive(Clone, Copy)]
+pub(crate) struct Streamed;
+
 /// Where [`super::auth::ApiPrincipal`] leaves the token's quota for
 /// [`middleware`] to report. Set at most once per request.
 #[derive(Clone, Default)]
@@ -337,13 +343,18 @@ impl TokenQuota {
 /// credentials, which is the one a request without a usable token spends.
 ///
 /// The cap buffers the body, which costs nothing for the JSON endpoints
-/// that build theirs in memory anyway; an endpoint that streams a large
-/// body (a blob, an archive) would need its own route outside this layer.
+/// that build theirs in memory anyway. A response marked [`Streamed`] is
+/// passed through uncapped and unbuffered.
 pub(crate) async fn middleware(State(ctx): State<Arc<AppContext>>, mut request: Request, next: Next) -> Response {
     let client = client(&ctx, request.headers(), request.extensions());
     let slot = TokenQuota::default();
     request.extensions_mut().insert(slot.clone());
-    let mut response = capped(next.run(request).await, ctx.api_limits.max_response_bytes).await;
+    let response = next.run(request).await;
+    let mut response = if response.extensions().get::<Streamed>().is_some() {
+        response
+    } else {
+        capped(response, ctx.api_limits.max_response_bytes).await
+    };
     let quota = slot
         .0
         .get()
