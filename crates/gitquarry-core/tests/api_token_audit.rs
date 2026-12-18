@@ -202,6 +202,7 @@ async fn a_deleted_repo_drops_out_of_the_trail() {
     let alice = env.admin("alice").await;
     account(&env.ctx, "bob", None).await;
     let source = env.repo("bob/lib").await;
+    let fork_uri = format!("/_api/v1/repos/{source}/forks");
     gitquarry_core::domain::repo::set_permission(&env.ctx, &source, "alice", Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
@@ -214,13 +215,7 @@ async fn a_deleted_repo_drops_out_of_the_trail() {
         .await;
     env.create(&token, "made", None).await;
     let fork = env
-        .call(
-            Method::POST,
-            "/_api/v1/forks/bob/lib",
-            &token,
-            Some(r#"{"name":"fork"}"#),
-            None,
-        )
+        .call(Method::POST, &fork_uri, &token, Some(r#"{"name":"fork"}"#), None)
         .await;
     assert_eq!(fork.status, StatusCode::CREATED, "{}", fork.body);
     let body = env.audit(&token, "").await;
@@ -243,6 +238,7 @@ async fn a_path_confined_token_sees_only_the_repos_it_names() {
     let alice = env.admin("alice").await;
     account(&env.ctx, "bob", None).await;
     let source = env.repo("bob/lib").await;
+    let fork_uri = format!("/_api/v1/repos/{source}/forks");
     gitquarry_core::domain::repo::set_permission(&env.ctx, &source, "alice", Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
@@ -254,9 +250,7 @@ async fn a_path_confined_token_sees_only_the_repos_it_names() {
             BTreeMap::from([(source, docs)]),
         )
         .await;
-    let fork = env
-        .call(Method::POST, "/_api/v1/forks/bob/lib", &token, None, None)
-        .await;
+    let fork = env.call(Method::POST, &fork_uri, &token, None, None).await;
     assert_eq!(fork.status, StatusCode::CREATED, "{}", fork.body);
     let fork_uid = Uid::from(json(&fork)["uid"].as_str().unwrap().to_string());
     assert_eq!(

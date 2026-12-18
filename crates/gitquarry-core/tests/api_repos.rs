@@ -1,5 +1,5 @@
-//! `/_api/v1/repos…` and `/_api/v1/forks/…` as a client sees them, through
-//! `api::router`: listing, viewing, creating, forking and updating repos
+//! `/_api/v1/repos…` as a client sees them, through `api::router`:
+//! listing, resolving, viewing, creating, forking and updating repos by uid
 //! with the token's scopes and per-repo ceilings applied.
 
 use axum::body::Body;
@@ -58,9 +58,19 @@ impl Env {
     /// An API token of `owner`'s holding `scopes` over `repos`, as a bearer
     /// header value.
     async fn token(&self, owner: &Uid, scopes: &[ApiScope], repos: BTreeMap<Uid, Permission>) -> String {
+        self.confined_token(owner, scopes, repos, BTreeMap::new()).await
+    }
+
+    async fn confined_token(
+        &self,
+        owner: &Uid,
+        scopes: &[ApiScope],
+        repos: BTreeMap<Uid, Permission>,
+        paths: BTreeMap<Uid, BTreeSet<String>>,
+    ) -> String {
         let grant = ApiGrant {
             scopes: scopes.iter().copied().collect::<BTreeSet<_>>(),
-            paths: BTreeMap::new(),
+            paths,
         };
         let secret = domain::pat::create_api(&self.ctx, owner, "agent", repos, grant, Lifetime::Default)
             .await
@@ -71,6 +81,18 @@ impl Env {
     }
 
     async fn call(&self, method: Method, uri: &str, bearer: &str, body: Option<&str>, key: Option<&str>) -> Page {
+        self.call_if(method, uri, bearer, body, key, None).await
+    }
+
+    async fn call_if(
+        &self,
+        method: Method,
+        uri: &str,
+        bearer: &str,
+        body: Option<&str>,
+        key: Option<&str>,
+        if_match: Option<&str>,
+    ) -> Page {
         let app = axum::Router::new()
             .merge(api::router(&self.ctx))
             .with_state(Arc::clone(&self.ctx));
@@ -82,12 +104,19 @@ impl Env {
         if let Some(key) = key {
             request = request.header(idempotency::HEADER, key);
         }
+        if let Some(tag) = if_match {
+            request = request.header(header::IF_MATCH, tag);
+        }
         let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
         send(&app, request.body(body).unwrap()).await
     }
 
     async fn get(&self, uri: &str, bearer: &str) -> Page {
         self.call(Method::GET, uri, bearer, None, None).await
+    }
+
+    async fn uid(&self, full_name: &str) -> Uid {
+        self.ctx.resolve_repo(full_name).await.unwrap().unwrap().uid
     }
 
     async fn exists(&self, full_name: &str) -> bool {
@@ -122,12 +151,24 @@ fn code(page: &Page) -> String {
     json(page)["code"].as_str().unwrap().to_string()
 }
 
+fn repo_uri(uid: &Uid) -> String {
+    format!("/_api/v1/repos/{uid}")
+}
+
+fn fork_uri(uid: &Uid) -> String {
+    format!("/_api/v1/repos/{uid}/forks")
+}
+
+fn etag(page: &Page) -> String {
+    page.headers[header::ETAG].to_str().unwrap().to_string()
+}
+
 const READ: &[ApiScope] = &[ApiScope::RepoRead];
 const WRITE: &[ApiScope] = &[ApiScope::RepoWrite];
 const ADMIN: &[ApiScope] = &[ApiScope::RepoAdmin];
 
 #[tokio::test]
-async fn view_answers_the_repo_with_the_tokens_permission_and_urls() {
+async fn view_answers_the_repo_by_uid_in_the_resource_envelope() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path());
     let alice = account(&env.ctx, "alice", None).await;
@@ -136,10 +177,31 @@ async fn view_answers_the_repo_with_the_tokens_permission_and_urls() {
         .token(&alice.uid, WRITE, BTreeMap::from([(proj.clone(), Permission::Owner)]))
         .await;
 
-    let page = env.get("/_api/v1/repos/alice/proj", &bearer).await;
+    let page = env.get(&repo_uri(&proj), &bearer).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let body = json(&page);
+    let at: Vec<usize> = [
+        "uid",
+        "url",
+        "created_at",
+        "updated_at",
+        "permission",
+        "can",
+        "full_name",
+    ]
+    .iter()
+    .map(|key| page.body.find(&format!("\"{key}\":")).unwrap())
+    .collect();
+    assert_eq!(at[0], 1, "{}", page.body);
+    assert!(at.is_sorted(), "the envelope comes first, in order: {}", page.body);
     assert_eq!(body["uid"], proj.as_str());
+    assert_eq!(body["url"], format!("http://gq.example:8080/_api/v1/repos/{proj}"));
+    let stored = env.stored("alice/proj").await;
+    let stamp = |secs: Option<u64>| secs.map(gitquarry_wire::time::format_unix_secs);
+    assert_eq!(body["created_at"], serde_json::json!(stamp(stored.created_at)));
+    assert_eq!(body["updated_at"], serde_json::json!(stamp(stored.updated_at)));
+    assert!(body["created_at"].is_string(), "{}", page.body);
+    assert_eq!(body["can"], serde_json::json!(["read", "write"]));
     assert_eq!(body["full_name"], "alice/proj");
     assert_eq!(body["namespace"], "alice");
     assert_eq!(body["name"], "proj");
@@ -161,24 +223,188 @@ async fn view_answers_the_repo_with_the_tokens_permission_and_urls() {
 }
 
 #[tokio::test]
-async fn a_repo_the_token_does_not_name_is_not_found_like_a_missing_one() {
+async fn every_repo_the_token_cannot_see_answers_the_same_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = account(&env.ctx, "alice", None).await;
+    account(&env.ctx, "bob", None).await;
+    let proj = env.repo("alice/proj", Visibility::Public).await;
+    let other = env.repo("alice/other", Visibility::Public).await;
+    // Named by the token, but alice holds nothing on bob's private repo.
+    let secret = env.repo("bob/secret", Visibility::Private).await;
+    let gone = env.repo("alice/gone", Visibility::Public).await;
+    let resolved = env.ctx.resolve_repo("alice/gone").await.unwrap().unwrap();
+    gitquarry_core::domain::repo::delete(&env.ctx, &resolved, "alice/gone")
+        .await
+        .unwrap();
+    let bearer = env
+        .token(
+            &alice.uid,
+            READ,
+            BTreeMap::from([
+                (proj, Permission::Owner),
+                (secret.clone(), Permission::Owner),
+                (gone.clone(), Permission::Owner),
+            ]),
+        )
+        .await;
+
+    let missing = Uid::new();
+    let pages = [
+        env.get(&repo_uri(&other), &bearer).await,
+        env.get(&repo_uri(&missing), &bearer).await,
+        env.get(&repo_uri(&secret), &bearer).await,
+        env.get(&repo_uri(&gone), &bearer).await,
+        env.get("/_api/v1/repos/not-a-uid", &bearer).await,
+        env.get(&format!("/_api/v1/repos/{}", other.as_str().to_uppercase()), &bearer)
+            .await,
+        env.get("/_api/v1/repos/..%2Fetc", &bearer).await,
+        env.call(Method::POST, &fork_uri(&other), &bearer, None, None).await,
+        env.call(Method::POST, "/_api/v1/repos/not-a-uid/forks", &bearer, None, None)
+            .await,
+    ];
+    for page in &pages {
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+        assert_eq!(page.body, pages[0].body, "every unseen repo answers the same body");
+    }
+    assert_eq!(code(&pages[0]), "not_found");
+}
+
+#[tokio::test]
+async fn the_routes_by_name_are_gone() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path());
     let alice = account(&env.ctx, "alice", None).await;
     let proj = env.repo("alice/proj", Visibility::Public).await;
-    env.repo("alice/other", Visibility::Public).await;
     let bearer = env
-        .token(&alice.uid, READ, BTreeMap::from([(proj, Permission::Owner)]))
+        .token(&alice.uid, ADMIN, BTreeMap::from([(proj, Permission::Owner)]))
         .await;
 
-    for uri in ["/_api/v1/repos/alice/other", "/_api/v1/repos/alice/missing"] {
-        let page = env.get(uri, &bearer).await;
+    for (method, uri) in [
+        (Method::GET, "/_api/v1/repos/alice/proj"),
+        (Method::PATCH, "/_api/v1/repos/alice/proj"),
+        (Method::POST, "/_api/v1/forks/alice/proj"),
+    ] {
+        let page = env.call(method, uri, &bearer, Some("{}"), None).await;
         assert_eq!(page.status, StatusCode::NOT_FOUND, "{uri}");
         assert_eq!(code(&page), "not_found", "{uri}");
     }
-    let page = env.get("/_api/v1/repos/alice/..%2Fetc", &bearer).await;
-    assert_eq!(page.status, StatusCode::BAD_REQUEST);
+    assert!(env.exists("alice/proj").await);
+}
+
+#[tokio::test]
+async fn full_name_resolves_a_readable_repo_to_its_uid_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = account(&env.ctx, "alice", None).await;
+    account(&env.ctx, "bob", None).await;
+    let proj = env.repo("alice/proj", Visibility::Private).await;
+    let near = env.repo("alice/proj2", Visibility::Private).await;
+    let secret = env.repo("bob/secret", Visibility::Private).await;
+    env.repo("alice/unnamed", Visibility::Public).await;
+    let bearer = env
+        .token(
+            &alice.uid,
+            READ,
+            BTreeMap::from([
+                (proj.clone(), Permission::Reporter),
+                (near, Permission::Reporter),
+                (secret, Permission::Reporter),
+            ]),
+        )
+        .await;
+
+    let page = env.get("/_api/v1/repos?full_name=alice/proj", &bearer).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let body = json(&page);
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{body}");
+    assert_eq!(items[0]["uid"], proj.as_str());
+    assert_eq!(items[0]["full_name"], "alice/proj");
+    assert_eq!(body["next_cursor"], Value::Null);
+
+    for name in ["alice/unnamed", "bob/secret", "alice/missing"] {
+        let page = env.get(&format!("/_api/v1/repos?full_name={name}"), &bearer).await;
+        assert_eq!(page.status, StatusCode::OK, "{name}: {}", page.body);
+        assert_eq!(json(&page)["items"], Value::Array(Vec::new()), "{name}");
+    }
+    let page = env.get("/_api/v1/repos?full_name=..", &bearer).await;
     assert_eq!(code(&page), "invalid_parameter");
+}
+
+#[tokio::test]
+async fn can_lists_what_the_lower_of_owner_and_token_allows() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = account(&env.ctx, "alice", None).await;
+    account(&env.ctx, "bob", None).await;
+    let proj = env.repo("alice/proj", Visibility::Private).await;
+    let lib = env.repo("bob/lib", Visibility::Private).await;
+    env.grant(&lib, "alice", Permission::Developer).await;
+
+    let cases = [
+        (
+            ADMIN,
+            Permission::Owner,
+            &proj,
+            serde_json::json!(["read", "write", "admin"]),
+        ),
+        (READ, Permission::Owner, &proj, serde_json::json!(["read"])),
+        (ADMIN, Permission::Reporter, &proj, serde_json::json!(["read"])),
+        (ADMIN, Permission::Owner, &lib, serde_json::json!(["read", "write"])),
+    ];
+    for (scopes, ceiling, repo, can) in cases {
+        let bearer = env
+            .token(&alice.uid, scopes, BTreeMap::from([(repo.clone(), ceiling)]))
+            .await;
+        let page = env.get(&repo_uri(repo), &bearer).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert_eq!(json(&page)["can"], can, "{scopes:?} {ceiling:?} {repo}");
+        let listed = json(&env.get("/_api/v1/repos", &bearer).await);
+        assert_eq!(listed["items"][0]["can"], can, "the list says the same");
+
+        let patch = env
+            .call(
+                Method::PATCH,
+                &repo_uri(repo),
+                &bearer,
+                Some(r#"{"archived":false}"#),
+                None,
+            )
+            .await;
+        let admin = can.as_array().unwrap().contains(&Value::from("admin"));
+        assert_eq!(
+            patch.status == StatusCode::OK,
+            admin,
+            "`can` matches what PATCH allows: {}",
+            patch.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_path_confined_token_still_sees_and_resolves_its_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = account(&env.ctx, "alice", None).await;
+    let proj = env.repo("alice/proj", Visibility::Private).await;
+    let other = env.repo("alice/other", Visibility::Private).await;
+    let bearer = env
+        .confined_token(
+            &alice.uid,
+            READ,
+            BTreeMap::from([(proj.clone(), Permission::Owner)]),
+            BTreeMap::from([(proj.clone(), BTreeSet::from(["docs".to_string()]))]),
+        )
+        .await;
+
+    let page = env.get(&repo_uri(&proj), &bearer).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(json(&page)["can"], serde_json::json!(["read"]));
+    let found = json(&env.get("/_api/v1/repos?full_name=alice/proj", &bearer).await);
+    assert_eq!(found["items"][0]["uid"], proj.as_str());
+    let page = env.get(&repo_uri(&other), &bearer).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -256,6 +482,7 @@ async fn an_admin_token_with_repo_admin_creates_a_repo() {
         .await;
     assert_eq!(dry.status, StatusCode::OK, "{}", dry.body);
     assert_eq!(json(&dry)["uid"], Value::Null);
+    assert_eq!(json(&dry)["url"], Value::Null);
     assert_eq!(json(&dry)["full_name"], "root/New-Tool");
     assert!(!env.exists("root/New-Tool").await, "a dry run creates nothing");
 
@@ -263,8 +490,15 @@ async fn an_admin_token_with_repo_admin_creates_a_repo() {
         .call(Method::POST, "/_api/v1/repos", &bearer, Some(body), None)
         .await;
     assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
-    assert_eq!(page.headers[header::LOCATION], "/_api/v1/repos/root/New-Tool");
     let created = json(&page);
+    let uid = env.uid("root/New-Tool").await;
+    assert_eq!(page.headers[header::LOCATION], format!("/_api/v1/repos/{uid}"));
+    assert_eq!(created["url"], format!("http://gq.example:8080/_api/v1/repos/{uid}"));
+    assert_eq!(
+        created["can"],
+        Value::Array(Vec::new()),
+        "the token doesn't name it yet"
+    );
     assert_eq!(created["display_name"], "New Tool");
     assert_eq!(created["description"], "made by an agent");
     assert_eq!(created["visibility"], "private");
@@ -362,26 +596,34 @@ async fn a_fork_copies_a_readable_repo_into_the_owners_namespace() {
         .await;
 
     let dry = env
-        .call(Method::POST, "/_api/v1/forks/bob/lib?dry_run=true", &bearer, None, None)
+        .call(
+            Method::POST,
+            &format!("{}?dry_run=true", fork_uri(&source)),
+            &bearer,
+            None,
+            None,
+        )
         .await;
     assert_eq!(dry.status, StatusCode::OK, "{}", dry.body);
     assert_eq!(json(&dry)["full_name"], "alice/lib");
     assert!(!env.exists("alice/lib").await, "a dry run forks nothing");
 
-    let page = env
-        .call(Method::POST, "/_api/v1/forks/bob/lib", &bearer, None, None)
-        .await;
+    let page = env.call(Method::POST, &fork_uri(&source), &bearer, None, None).await;
     assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
     let body = json(&page);
     assert_eq!(body["full_name"], "alice/lib");
     assert_eq!(body["description"], "the description");
     assert_eq!(body["visibility"], "public");
-    assert_eq!(env.stored("alice/lib").await.forked_from, Some(source));
+    assert_eq!(
+        page.headers[header::LOCATION],
+        format!("/_api/v1/repos/{}", env.uid("alice/lib").await)
+    );
+    assert_eq!(env.stored("alice/lib").await.forked_from, Some(source.clone()));
 
     let named = env
         .call(
             Method::POST,
-            "/_api/v1/forks/bob/lib",
+            &fork_uri(&source),
             &bearer,
             Some(r#"{"name":"lib two"}"#),
             None,
@@ -390,9 +632,7 @@ async fn a_fork_copies_a_readable_repo_into_the_owners_namespace() {
     assert_eq!(named.status, StatusCode::CREATED, "{}", named.body);
     assert_eq!(json(&named)["full_name"], "alice/lib-two");
 
-    let again = env
-        .call(Method::POST, "/_api/v1/forks/bob/lib", &bearer, None, None)
-        .await;
+    let again = env.call(Method::POST, &fork_uri(&source), &bearer, None, None).await;
     assert_eq!(code(&again), "already_exists");
 }
 
@@ -404,13 +644,13 @@ async fn a_fork_is_refused_into_someone_elses_namespace_or_without_repo_write() 
     account(&env.ctx, "bob", None).await;
     let source = env.repo("bob/lib", Visibility::Public).await;
     env.grant(&source, "alice", Permission::Reporter).await;
-    let scopes = BTreeMap::from([(source, Permission::Owner)]);
+    let scopes = BTreeMap::from([(source.clone(), Permission::Owner)]);
 
     let writer = env.token(&alice.uid, WRITE, scopes.clone()).await;
     let page = env
         .call(
             Method::POST,
-            "/_api/v1/forks/bob/lib",
+            &fork_uri(&source),
             &writer,
             Some(r#"{"namespace":"bob"}"#),
             None,
@@ -419,9 +659,7 @@ async fn a_fork_is_refused_into_someone_elses_namespace_or_without_repo_write() 
     assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
 
     let reader = env.token(&alice.uid, READ, scopes).await;
-    let page = env
-        .call(Method::POST, "/_api/v1/forks/bob/lib", &reader, None, None)
-        .await;
+    let page = env.call(Method::POST, &fork_uri(&source), &reader, None, None).await;
     assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
     assert!(!env.exists("alice/lib").await);
 }
@@ -433,13 +671,13 @@ async fn update_changes_only_the_given_settings() {
     let alice = account(&env.ctx, "alice", None).await;
     let proj = env.repo("alice/proj", Visibility::Private).await;
     let bearer = env
-        .token(&alice.uid, ADMIN, BTreeMap::from([(proj, Permission::Owner)]))
+        .token(&alice.uid, ADMIN, BTreeMap::from([(proj.clone(), Permission::Owner)]))
         .await;
 
     let dry = env
         .call(
             Method::PATCH,
-            "/_api/v1/repos/alice/proj?dry_run=true",
+            &format!("{}?dry_run=true", repo_uri(&proj)),
             &bearer,
             Some(r#"{"archived":true}"#),
             None,
@@ -452,7 +690,7 @@ async fn update_changes_only_the_given_settings() {
     let page = env
         .call(
             Method::PATCH,
-            "/_api/v1/repos/alice/proj",
+            &repo_uri(&proj),
             &bearer,
             Some(r#"{"visibility":"unlisted","archived":true}"#),
             None,
@@ -468,7 +706,7 @@ async fn update_changes_only_the_given_settings() {
     let cleared = env
         .call(
             Method::PATCH,
-            "/_api/v1/repos/alice/proj",
+            &repo_uri(&proj),
             &bearer,
             Some(r#"{"description":""}"#),
             None,
@@ -485,13 +723,13 @@ async fn update_needs_the_settings_tier_which_repo_write_does_not_reach() {
     let alice = account(&env.ctx, "alice", None).await;
     let proj = env.repo("alice/proj", Visibility::Private).await;
     let bearer = env
-        .token(&alice.uid, WRITE, BTreeMap::from([(proj, Permission::Owner)]))
+        .token(&alice.uid, WRITE, BTreeMap::from([(proj.clone(), Permission::Owner)]))
         .await;
 
     let page = env
         .call(
             Method::PATCH,
-            "/_api/v1/repos/alice/proj",
+            &repo_uri(&proj),
             &bearer,
             Some(r#"{"archived":true}"#),
             None,
@@ -500,11 +738,94 @@ async fn update_needs_the_settings_tier_which_repo_write_does_not_reach() {
     assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
     assert_eq!(code(&page), "forbidden");
 
-    let page = env
-        .call(Method::DELETE, "/_api/v1/repos/alice/proj", &bearer, None, None)
-        .await;
+    let page = env.call(Method::DELETE, &repo_uri(&proj), &bearer, None, None).await;
     assert_eq!(page.status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(code(&page), "method_not_allowed");
+}
+
+#[tokio::test]
+async fn an_etag_from_a_get_guards_a_patch_with_if_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = account(&env.ctx, "alice", None).await;
+    let proj = env.repo("alice/proj", Visibility::Private).await;
+    let bearer = env
+        .token(&alice.uid, ADMIN, BTreeMap::from([(proj.clone(), Permission::Owner)]))
+        .await;
+    let uri = repo_uri(&proj);
+
+    let read = env.get(&uri, &bearer).await;
+    let first = etag(&read);
+    assert!(
+        first.starts_with('"') && first.ends_with('"') && first.len() > 2,
+        "{first}"
+    );
+    assert_eq!(
+        etag(&env.get(&uri, &bearer).await),
+        first,
+        "an unchanged repo keeps its tag"
+    );
+
+    let patch = |body: &'static str, tag: Option<String>, key: Option<&'static str>| {
+        let uri = uri.clone();
+        let bearer = bearer.clone();
+        let env = &env;
+        async move {
+            env.call_if(Method::PATCH, &uri, &bearer, Some(body), key, tag.as_deref())
+                .await
+        }
+    };
+
+    let applied = patch(r#"{"description":"first"}"#, Some(first.clone()), Some("k-1")).await;
+    assert_eq!(applied.status, StatusCode::OK, "{}", applied.body);
+    let second = etag(&applied);
+    assert_ne!(second, first);
+    assert_eq!(
+        etag(&env.get(&uri, &bearer).await),
+        second,
+        "the PATCH answers the GET's tag"
+    );
+
+    let replayed = patch(r#"{"description":"first"}"#, Some(first.clone()), Some("k-1")).await;
+    assert_eq!(
+        replayed.status,
+        StatusCode::OK,
+        "a retry replays, not 412: {}",
+        replayed.body
+    );
+    assert_eq!(replayed.headers[idempotency::REPLAYED_HEADER], "true");
+
+    for stale in [first.clone(), format!("W/{second}"), "\"nope\"".to_string()] {
+        let refused = patch(r#"{"description":"stale"}"#, Some(stale.clone()), None).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::PRECONDITION_FAILED,
+            "{stale}: {}",
+            refused.body
+        );
+        assert_eq!(code(&refused), "precondition_failed");
+    }
+    assert_eq!(env.stored("alice/proj").await.description.as_deref(), Some("first"));
+
+    let dry = env
+        .call_if(
+            Method::PATCH,
+            &format!("{uri}?dry_run=true"),
+            &bearer,
+            Some(r#"{"description":"x"}"#),
+            None,
+            Some(&first),
+        )
+        .await;
+    assert_eq!(dry.status, StatusCode::PRECONDITION_FAILED, "a dry run checks it too");
+
+    let listed = patch(r#"{"description":"second"}"#, Some(format!("\"old\", {second}")), None).await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    let any = patch(r#"{"description":"third"}"#, Some("*".to_string()), None).await;
+    assert_eq!(any.status, StatusCode::OK, "{}", any.body);
+    let blind = patch(r#"{"description":"fourth"}"#, None, None).await;
+    assert_eq!(blind.status, StatusCode::OK, "If-Match stays optional: {}", blind.body);
+    assert_eq!(env.stored("alice/proj").await.description.as_deref(), Some("fourth"));
 }
 
 /// Rewrites the stored config's stamps directly: `put_repo_config` would
@@ -552,7 +873,8 @@ async fn repo_bodies_carry_the_stored_stamps_as_rfc3339_or_null() {
     assert_eq!(json(&page)["updated_at"], stamp(stored.updated_at));
 
     set_stamps(&env, "root/seed", None, None).await;
-    let old = env.get("/_api/v1/repos/root/seed", &bearer).await;
+    let seed = repo_uri(&env.uid("root/seed").await);
+    let old = env.get(&seed, &bearer).await;
     assert_eq!(old.status, StatusCode::OK, "{}", old.body);
     assert_eq!(json(&old)["created_at"], Value::Null);
     assert_eq!(json(&old)["updated_at"], Value::Null);
@@ -561,7 +883,7 @@ async fn repo_bodies_carry_the_stored_stamps_as_rfc3339_or_null() {
     let patched = env
         .call(
             Method::PATCH,
-            "/_api/v1/repos/root/seed",
+            &seed,
             &bearer,
             Some(r#"{"description":"touched"}"#),
             None,

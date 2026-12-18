@@ -152,7 +152,7 @@ async fn a_token_adds_a_repo_it_created_and_then_reads_it() {
     let made = env.create(&token, "made").await;
 
     let before = env
-        .call(Method::GET, "/_api/v1/repos/root/made", &token, None, None)
+        .call(Method::GET, &format!("/_api/v1/repos/{made}"), &token, None, None)
         .await;
     assert_eq!(before.status, StatusCode::NOT_FOUND, "a create does not add the repo");
 
@@ -170,7 +170,7 @@ async fn a_token_adds_a_repo_it_created_and_then_reads_it() {
     assert_eq!(env.stored(&token).await.scopes.get(&made), Some(&Permission::Owner));
 
     let view = env
-        .call(Method::GET, "/_api/v1/repos/root/made", &token, None, None)
+        .call(Method::GET, &format!("/_api/v1/repos/{made}"), &token, None, None)
         .await;
     assert_eq!(view.status, StatusCode::OK, "{}", view.body);
     assert_eq!(json(&view)["permission"], "owner");
@@ -207,6 +207,7 @@ async fn the_ceiling_is_capped_at_the_owners_permission_when_added() {
         .unwrap()
         .unwrap();
     let source = env.repo("bob/lib").await;
+    let fork_uri = format!("/_api/v1/repos/{source}/forks");
     gitquarry_core::domain::repo::set_permission(&env.ctx, &source, "alice", Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
@@ -220,13 +221,7 @@ async fn the_ceiling_is_capped_at_the_owners_permission_when_added() {
         )
         .await;
     let fork = env
-        .call(
-            Method::POST,
-            "/_api/v1/forks/bob/lib",
-            &token,
-            Some(r#"{"namespace":"team"}"#),
-            None,
-        )
+        .call(Method::POST, &fork_uri, &token, Some(r#"{"namespace":"team"}"#), None)
         .await;
     assert_eq!(fork.status, StatusCode::CREATED, "{}", fork.body);
 
@@ -287,6 +282,7 @@ async fn adding_needs_the_repo_admin_scope() {
     let alice = account(&env.ctx, "alice", None).await;
     account(&env.ctx, "bob", None).await;
     let source = env.repo("bob/lib").await;
+    let fork_uri = format!("/_api/v1/repos/{source}/forks");
     gitquarry_core::domain::repo::set_permission(&env.ctx, &source, "alice", Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
@@ -300,9 +296,7 @@ async fn adding_needs_the_repo_admin_scope() {
         )
         .await;
     // `repo:write` can fork, but not add the fork.
-    let fork = env
-        .call(Method::POST, "/_api/v1/forks/bob/lib", &writer, None, None)
-        .await;
+    let fork = env.call(Method::POST, &fork_uri, &writer, None, None).await;
     assert_eq!(fork.status, StatusCode::CREATED, "{}", fork.body);
     let reader = env
         .token(
@@ -330,6 +324,7 @@ async fn a_fork_added_by_a_path_confined_token_keeps_the_sources_paths() {
     let alice = account(&env.ctx, "alice", None).await;
     account(&env.ctx, "bob", None).await;
     let source = env.repo("bob/lib").await;
+    let fork_uri = format!("/_api/v1/repos/{source}/forks");
     gitquarry_core::domain::repo::set_permission(&env.ctx, &source, "alice", Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
@@ -343,9 +338,7 @@ async fn a_fork_added_by_a_path_confined_token_keeps_the_sources_paths() {
             Lifetime::Default,
         )
         .await;
-    let fork = env
-        .call(Method::POST, "/_api/v1/forks/bob/lib", &token, None, None)
-        .await;
+    let fork = env.call(Method::POST, &fork_uri, &token, None, None).await;
     assert_eq!(fork.status, StatusCode::CREATED, "{}", fork.body);
     let fork_uid = Uid::from(json(&fork)["uid"].as_str().unwrap().to_string());
 

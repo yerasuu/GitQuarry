@@ -2,7 +2,8 @@
 //! tokens ([`auth`]), one error shape ([`error`]) and opaque cursors
 //! ([`cursor`]) shared by every endpoint, so a client learns them once.
 //! Every endpoint that changes data takes a [`write::WriteRequest`], and
-//! every repo read answers at a [`revision::Revision`].
+//! every repo read answers at a [`revision::Revision`]. A resource is
+//! addressed by its `uid` and answered in the `resource` envelope.
 //!
 //! Mounted by `gitquarry_webui::webui::router` on the same port as the web
 //! UI and git-smart-HTTP. Everything under the prefix answers JSON, an
@@ -19,6 +20,7 @@ pub mod limits;
 mod merges;
 mod releases;
 mod repos;
+mod resource;
 pub mod revision;
 mod token_lifetime;
 mod tokens;
@@ -47,10 +49,13 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
             get(repos::list).post(repos::create).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/repos/{*repo}",
+            "/_api/v1/repos/{uid}",
             get(repos::view).patch(repos::update).fallback(method_not_allowed),
         )
-        .route("/_api/v1/forks/{*repo}", post(repos::fork).fallback(method_not_allowed))
+        .route(
+            "/_api/v1/repos/{uid}/forks",
+            post(repos::fork).fallback(method_not_allowed),
+        )
         .route(
             "/_api/v1/code/tree/{*repo}",
             get(code::tree).fallback(method_not_allowed),

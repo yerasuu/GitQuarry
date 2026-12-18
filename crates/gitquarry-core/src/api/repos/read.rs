@@ -1,45 +1,57 @@
-use super::{Facts, RepoBody, default_branch, target};
+use super::{RepoUid, default_branch, repo, repo_resource};
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::cursor::{self, Page, PageRequest};
 use crate::api::error::{ApiError, ErrorCode};
+use crate::api::resource::Operation;
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
 use crate::validate;
 use axum::Json;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, Uri};
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use std::ops::Bound;
 use std::sync::Arc;
 
-/// `?namespace=`, checked at the edge; empty or absent lists every
-/// namespace.
-fn namespace_filter(query: Option<&str>) -> Result<Option<String>, ApiError> {
-    let mut namespace = None;
-    for (key, value) in form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
-        if key == "namespace" {
-            namespace = if value.is_empty() {
-                None
-            } else {
-                let clean = validate::sanitize_path(&value).map_err(|e| {
-                    ApiError::new(ErrorCode::InvalidParameter, format!("`namespace`: {e}"))
-                        .with_hint("pass a username or group path such as `alice` or `team/sub`")
-                })?;
-                Some(clean)
-            };
-        }
-    }
-    Ok(namespace)
+/// `?namespace=` and `?full_name=`, checked at the edge; empty or absent
+/// filters nothing.
+#[derive(Default)]
+struct Filter {
+    namespace: Option<String>,
+    full_name: Option<String>,
 }
 
-/// `GET /_api/v1/repos[?namespace=]`: one page of the repos the token
-/// names that it may read, in uid order, optionally only those directly
-/// under one namespace. Repos gone, soft-deleted or no longer readable are
-/// left out, so a page can hold fewer than `limit` items and still have a
-/// `next_cursor`.
+fn filter(query: Option<&str>) -> Result<Filter, ApiError> {
+    let mut filter = Filter::default();
+    for (key, value) in form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        let (slot, hint) = match key.as_ref() {
+            "namespace" => (
+                &mut filter.namespace,
+                "pass a username or group path such as `alice` or `team/sub`",
+            ),
+            "full_name" => (&mut filter.full_name, "pass the repo's name as `namespace/name`"),
+            _ => continue,
+        };
+        *slot = if value.is_empty() {
+            None
+        } else {
+            let clean = validate::sanitize_path(&value)
+                .map_err(|e| ApiError::new(ErrorCode::InvalidParameter, format!("`{key}`: {e}")).with_hint(hint))?;
+            Some(clean)
+        };
+    }
+    Ok(filter)
+}
+
+/// `GET /_api/v1/repos[?namespace=][&full_name=]`: one page of the repos
+/// the token names that it may read, in uid order, optionally only those
+/// directly under one namespace, or only the one called `full_name`, which
+/// is how a client finds a name's uid. Repos gone, soft-deleted or no longer
+/// readable are left out, so a page can hold fewer than `limit` items and
+/// still have a `next_cursor`, and a `full_name` the token can't read gives
+/// an empty page, as a missing one does.
 pub(in crate::api) async fn list(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -47,19 +59,38 @@ pub(in crate::api) async fn list(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Response, ApiError> {
-    let namespace = namespace_filter(uri.query())?;
+    let filter = filter(uri.query())?;
     let token = principal.token();
-    // Bound to the token and the filter, so a cursor can't resume another
-    // token's listing or the same one under a different namespace.
-    let scope = format!("repos.list:{}:{}", token.uid, namespace.as_deref().unwrap_or_default());
+    // Bound to the token and the filters, so a cursor can't resume another
+    // token's listing or the same one under different filters.
+    let scope = format!(
+        "repos.list:{}:{}:{}",
+        token.uid,
+        filter.namespace.as_deref().unwrap_or_default(),
+        filter.full_name.as_deref().unwrap_or_default()
+    );
     let after = page.position(&ctx.cipher, &scope)?.map(Uid::from);
     let lower = after.as_ref().map_or(Bound::Unbounded, Bound::Excluded);
-
+    // `Some(None)`: a name nothing claims, which matches no repo.
+    let only = match &filter.full_name {
+        Some(full_name) => Some(
+            ctx.resolve_repo(full_name)
+                .await
+                .map_err(|e| ApiError::internal(&e))?
+                .map(|resolved| resolved.uid),
+        ),
+        None => None,
+    };
     let backend = ctx.backend();
     let mut items = Vec::with_capacity(page.limit().min(token.scopes.len()));
     let mut last = None;
     let mut more = false;
-    for repo_uid in token.scopes.range((lower, Bound::Unbounded)).map(|(uid, _)| uid) {
+    let named = token
+        .scopes
+        .range((lower, Bound::Unbounded))
+        .map(|(uid, _)| uid)
+        .filter(|uid| only.as_ref().is_none_or(|only| only.as_ref() == Some(*uid)));
+    for repo_uid in named {
         if items.len() == page.limit() {
             more = true;
             break;
@@ -71,7 +102,7 @@ pub(in crate::api) async fn list(
         if config.deleted_at.is_some() || config.full_name.is_empty() {
             continue;
         }
-        if let Some(ns) = &namespace
+        if let Some(ns) = &filter.namespace
             && config.full_name.rsplit_once('/').map(|(n, _)| n) != Some(ns.as_str())
         {
             continue;
@@ -84,13 +115,16 @@ pub(in crate::api) async fn list(
             continue;
         }
         let remote = ctx.remote_for_uid(repo_uid);
-        let facts = Facts {
-            uid: Some(repo_uid.clone()),
-            default_branch: default_branch(&remote).await?,
+        let branch = default_branch(&remote).await?;
+        items.push(repo_resource(
+            &ctx,
+            &headers,
+            Some(repo_uid),
+            &config.full_name,
+            &config,
+            branch,
             permission,
-        };
-        let full_name = config.full_name.clone();
-        items.push(RepoBody::new(&ctx, &headers, &full_name, config, facts));
+        ));
     }
     let next_cursor = match (more, last) {
         (true, Some(last)) => Some(cursor::seal(&ctx.cipher, &scope, last.as_str())?),
@@ -99,28 +133,24 @@ pub(in crate::api) async fn list(
     Ok(Json(Page { items, next_cursor }).into_response())
 }
 
-/// `GET /_api/v1/repos/{namespace/name}`: the repo, if the token may read
-/// it.
+/// `GET /_api/v1/repos/{uid}`: the repo, if the token may read it, with an
+/// `ETag` that `If-Match` on its `PATCH` takes back.
 pub(in crate::api) async fn view(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
+    uid: RepoUid,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let target = target(&ctx, path).await?;
-    let permission = principal
-        .require(
-            &ctx,
-            Area::Repo,
-            &target.resolved.uid,
-            &target.full_name,
-            Permission::Reporter,
-        )
-        .await?;
-    let facts = Facts {
-        uid: Some(target.resolved.uid.clone()),
-        default_branch: default_branch(&target.resolved.remote).await?,
-        permission: Some(permission),
-    };
-    Ok(Json(RepoBody::new(&ctx, &headers, &target.full_name, target.config, facts)).into_response())
+    let (target, permission) = repo(&ctx, &principal, Area::Repo, uid, Operation::Read).await?;
+    let branch = default_branch(&target.resolved.remote).await?;
+    repo_resource(
+        &ctx,
+        &headers,
+        Some(&target.resolved.uid),
+        &target.full_name,
+        &target.config,
+        branch,
+        Some(permission),
+    )
+    .tagged(StatusCode::OK)
 }

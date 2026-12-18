@@ -1,7 +1,8 @@
-use super::{Facts, RepoBody, Target, default_branch, target};
+use super::{RepoBody, RepoUid, Target, default_branch, path, repo, repo_resource};
 use crate::api::audit;
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::error::{ApiError, ErrorCode};
+use crate::api::resource::{IfMatch, Operation, Resource};
 use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access::{self, CreatedRepo};
@@ -12,8 +13,7 @@ use crate::storage::entities::{RepoConfig, Visibility};
 use crate::storage::uid::Uid;
 use crate::validate;
 use axum::Json;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_i18n::Locale;
@@ -64,10 +64,10 @@ async fn record_provenance(ctx: &AppContext, principal: &ApiPrincipal, repo_uid:
     }
 }
 
-fn created(full_name: &str, body: RepoBody) -> Response {
+fn created(uid: &Uid, body: Resource<RepoBody>) -> Response {
     (
         StatusCode::CREATED,
-        [(header::LOCATION, format!("{}/repos/{full_name}", crate::api::PREFIX))],
+        [(header::LOCATION, format!("{}{}", crate::api::PREFIX, path(uid)))],
         Json(body),
     )
         .into_response()
@@ -134,12 +134,8 @@ pub(in crate::api) async fn create(
                 if taken(ctx, &full_name).await? {
                     return Err(already_exists(&full_name));
                 }
-                let facts = Facts {
-                    uid: None,
-                    default_branch: None,
-                    permission: None,
-                };
-                return Ok(Json(RepoBody::new(ctx, headers, &full_name, config, facts)).into_response());
+                let body = repo_resource(ctx, headers, None, &full_name, &config, None, None);
+                return Ok(Json(body).into_response());
             }
             let resolved = domain::repo::create(
                 ctx,
@@ -155,15 +151,8 @@ pub(in crate::api) async fn create(
             record_provenance(ctx, principal, &resolved.uid, BTreeSet::new()).await;
             audit::record(ctx, principal, "repo.create", &resolved.uid, &full_name, None).await;
             let config = stored_config(&resolved).await?;
-            let facts = Facts {
-                uid: Some(resolved.uid),
-                default_branch: None,
-                permission: None,
-            };
-            Ok(created(
-                &full_name,
-                RepoBody::new(ctx, headers, &full_name, config, facts),
-            ))
+            let body = repo_resource(ctx, headers, Some(&resolved.uid), &full_name, &config, None, None);
+            Ok(created(&resolved.uid, body))
         })
         .await;
     Ok(response)
@@ -179,26 +168,17 @@ struct ForkBody {
     name: Option<String>,
 }
 
-/// `POST /_api/v1/forks/{namespace/name}`: a copy of the repo into the
-/// owner's namespace or a group they own, as `/_fork` makes one. Needs read
-/// on the source and the `repo:write` scope.
+/// `POST /_api/v1/repos/{uid}/forks`: a copy of the repo into the owner's
+/// namespace or a group they own, as `/_fork` makes one. Needs read on the
+/// source and the `repo:write` scope.
 pub(in crate::api) async fn fork(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
+    uid: RepoUid,
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let source = target(&ctx, path).await?;
-    principal
-        .require(
-            &ctx,
-            Area::Repo,
-            &source.resolved.uid,
-            &source.full_name,
-            Permission::Reporter,
-        )
-        .await?;
+    let (source, _) = repo(&ctx, &principal, Area::Repo, uid, Operation::Read).await?;
     if principal.scope_ceiling(Area::Repo) < Some(Permission::Developer) {
         return Err(
             ApiError::new(ErrorCode::Forbidden, "forking a repo needs the `repo:write` scope")
@@ -229,6 +209,7 @@ pub(in crate::api) async fn fork(
                 full_name: source_full_name,
                 resolved: source_resolved,
                 config: source_config,
+                ..
             } = source;
             if mode == Mode::DryRun {
                 if taken(ctx, &dest).await? {
@@ -240,12 +221,9 @@ pub(in crate::api) async fn fork(
                     visibility: source_config.visibility,
                     ..Default::default()
                 };
-                let facts = Facts {
-                    uid: None,
-                    default_branch: default_branch(&source_resolved.remote).await?,
-                    permission: None,
-                };
-                return Ok(Json(RepoBody::new(ctx, headers, &dest, config, facts)).into_response());
+                let branch = default_branch(&source_resolved.remote).await?;
+                let body = repo_resource(ctx, headers, None, &dest, &config, branch, None);
+                return Ok(Json(body).into_response());
             }
             let resolved = domain::repo::fork(ctx, &source_resolved, &dest, Some(display_name), owner, Locale::DEFAULT)
                 .await
@@ -269,12 +247,9 @@ pub(in crate::api) async fn fork(
             )
             .await;
             let config = stored_config(&resolved).await?;
-            let facts = Facts {
-                default_branch: default_branch(&resolved.remote).await?,
-                uid: Some(resolved.uid),
-                permission: None,
-            };
-            Ok(created(&dest, RepoBody::new(ctx, headers, &dest, config, facts)))
+            let branch = default_branch(&resolved.remote).await?;
+            let body = repo_resource(ctx, headers, Some(&resolved.uid), &dest, &config, branch, None);
+            Ok(created(&resolved.uid, body))
         })
         .await;
     Ok(response)
@@ -289,26 +264,21 @@ struct UpdateBody {
     archived: Option<bool>,
 }
 
-/// `PATCH /_api/v1/repos/{namespace/name}`: the fields given, the rest left
-/// as they are. The settings tier (`Maintainer`), as the web UI's general
-/// settings need, which only `repo:admin` reaches.
+/// `PATCH /_api/v1/repos/{uid}`: the fields given, the rest left as they
+/// are. The settings tier (`Maintainer`), as the web UI's general settings
+/// need, which only `repo:admin` reaches. Without `If-Match` it applies to
+/// the settings as this request read them; with one, only if the repo still
+/// answers that `ETag`. Either way a change landing in between is
+/// `edit_conflict`, never overwritten.
 pub(in crate::api) async fn update(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
+    uid: RepoUid,
+    if_match: IfMatch,
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let target = target(&ctx, path).await?;
-    let permission = principal
-        .require(
-            &ctx,
-            Area::Repo,
-            &target.resolved.uid,
-            &target.full_name,
-            Permission::Maintainer,
-        )
-        .await?;
+    let (target, permission) = repo(&ctx, &principal, Area::Repo, uid, Operation::Admin).await?;
     let (ctx, principal, headers) = (&ctx, &principal, &headers);
     let response = write
         .run(ctx, principal, |mode, body| async move {
@@ -317,9 +287,23 @@ pub(in crate::api) async fn update(
                 full_name,
                 resolved,
                 config: current,
+                config_etag,
             } = target;
+            let branch = default_branch(&resolved.remote).await?;
+            if if_match.is_given() {
+                let now = repo_resource(
+                    ctx,
+                    headers,
+                    Some(&resolved.uid),
+                    &full_name,
+                    &current,
+                    branch.clone(),
+                    Some(permission),
+                );
+                if_match.check(&now.etag()?)?;
+            }
             let patch = domain::repo::ConfPatch {
-                description: description(body.description.as_deref())?.unwrap_or(current.description),
+                description: description(body.description.as_deref())?.unwrap_or_else(|| current.description.clone()),
                 owner: domain::repo::namespace_owner(ctx, &full_name)
                     .await
                     .map_err(|e| ApiError::internal(&e))?,
@@ -331,7 +315,7 @@ pub(in crate::api) async fn update(
                 description: patch.description.clone(),
                 visibility: patch.visibility,
                 archived: patch.archived,
-                display_name: current.display_name,
+                display_name: current.display_name.clone(),
                 created_at: current.created_at,
                 updated_at: current.updated_at,
                 ..Default::default()
@@ -339,7 +323,7 @@ pub(in crate::api) async fn update(
             if mode == Mode::Apply {
                 let archived = patch.archived;
                 let is_template = patch.is_template;
-                match domain::repo::set_conf(ctx, &resolved, patch)
+                match domain::repo::set_conf_over(ctx, &resolved, current, config_etag.as_deref(), patch)
                     .await
                     .map_err(|e| ApiError::internal(&e))?
                 {
@@ -365,12 +349,19 @@ pub(in crate::api) async fn update(
                 }
                 config.updated_at = stored_config(&resolved).await?.updated_at;
             }
-            let facts = Facts {
-                default_branch: default_branch(&resolved.remote).await?,
-                uid: Some(resolved.uid),
-                permission: Some(permission),
-            };
-            Ok(Json(RepoBody::new(ctx, headers, &full_name, config, facts)).into_response())
+            let updated = repo_resource(
+                ctx,
+                headers,
+                Some(&resolved.uid),
+                &full_name,
+                &config,
+                branch,
+                Some(permission),
+            );
+            match mode {
+                Mode::Apply => updated.tagged(StatusCode::OK),
+                Mode::DryRun => Ok(Json(updated).into_response()),
+            }
         })
         .await;
     Ok(response)

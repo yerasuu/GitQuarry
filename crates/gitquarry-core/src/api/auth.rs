@@ -209,7 +209,7 @@ impl ApiPrincipal {
                 "this token does not allow that on this repo",
             )
             .with_hint("the token's scopes, its ceiling on the repo, or its owner's permission are too low")),
-            _ => Err(ApiError::new(ErrorCode::NotFound, "no such repo for this token")),
+            _ => Err(super::repos::no_such_repo()),
         }
     }
 
