@@ -1,13 +1,29 @@
-# Pull-only variant of docker-compose.yml for the image the release workflow
-# publishes to Docker Hub. Set GITQUARRY_IMAGE to the lowercase Docker Hub
-# repository and GITQUARRY_VERSION to a release (`0.7.0`, no `v`):
-#   GITQUARRY_IMAGE=yerasuu/gitquarry GITQUARRY_VERSION=0.7.0 \
-#     docker compose -f deploy/docker-compose.hub.yml up -d
-# Nothing is built here. No reverse proxy labels: put your own in front of
-# 127.0.0.1:8080, see docs/deploy-raspberry-pi.md.
+# Pull-only compose file for the image the release workflow publishes on
+# Docker Hub. Self-contained: it is meant to be downloaded alone, next to your
+# own config files, from the GitHub release of a tag (or the repository at
+# that tag). Nothing is built here, and the image ships no configuration.
+#
+# Quick start, in an empty directory (docs/deploy-raspberry-pi.md has the rest):
+#   1. Download docker-compose.hub.yml and hub.env.example from the release;
+#      `cp hub.env.example .env` and set GITQUARRY_VERSION in it.
+#   2. Write gitquarry.toml (deploy/gitquarry.minio-test.toml.example is a
+#      minimal start), then `sudo chown 10001:10001 gitquarry.toml && chmod 0600 gitquarry.toml`.
+#   3. `docker compose -f docker-compose.hub.yml up -d gitquarry` (core only;
+#      plain `up -d` also starts the tracker and artifacts, see below).
+#   4. Upgrade: new GITQUARRY_VERSION in .env, then
+#      `docker compose -f docker-compose.hub.yml pull && docker compose -f docker-compose.hub.yml up -d --force-recreate`.
+#   5. Rollback: the same with the previous version, unless its notes say the
+#      bucket was migrated past it.
+#
+# GITQUARRY_VERSION is required, never an implicit `latest`: this server owns
+# data and a release can need a stop-the-world upgrade. `0.7.0@sha256:<digest>`
+# pins the exact image as well (the reference becomes
+# `yerasuu/gitquarry:0.7.0@sha256:...`, and the digest wins). GITQUARRY_IMAGE
+# defaults to the public `yerasuu/gitquarry`. No reverse proxy labels: put
+# your own in front of 127.0.0.1:8080.
 services:
   gitquarry:
-    image: ${GITQUARRY_IMAGE:?set GITQUARRY_IMAGE, e.g. yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION}
+    image: ${GITQUARRY_IMAGE:-yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION, e.g. 0.7.0}
     container_name: gitquarry
     restart: unless-stopped
     # Docker sends SIGKILL 10 s after SIGTERM by default
@@ -42,7 +58,7 @@ services:
       # the host file must be readable by it: `chown 10001:10001` and mode
       # 0600 (0640 with group 10001 works too, but logs a warning). The same
       # holds for the module files below and any `file:` secret.
-      - ../gitquarry.toml:/app/gitquarry.toml:ro
+      - ./gitquarry.toml:/app/gitquarry.toml:ro
       # s3db write spool: writes accepted but not yet in S3. Recreating the
       # container without this volume loses them. Persistent, and the one
       # directory blue and green share (see docker-compose.bluegreen.yml).
@@ -53,7 +69,7 @@ services:
       # process per directory; two instances on the same one are unsafe (#304).
       - gitquarry-mirrors:/var/cache/gitquarry
 
-  # The modules run with core: `docker compose -f deploy/docker-compose.yml up -d`
+  # The modules run with core: `docker compose -f docker-compose.hub.yml up -d`
   # starts all three, so `gitquarry.toml` needs [tracker] and [artifacts] and
   # `gitquarry-tracker.toml` / `gitquarry-artifacts.toml` must exist next to it
   # (a missing bind-mount source would be created as a directory). Federation
@@ -75,7 +91,7 @@ services:
   # only route is `/_internal/health`, which needs the internal token; the
   # image has no curl, so there is no check to run here.
   gitquarry-tracker:
-    image: ${GITQUARRY_IMAGE:?set GITQUARRY_IMAGE, e.g. yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION}
+    image: ${GITQUARRY_IMAGE:-yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION, e.g. 0.7.0}
     container_name: gitquarry-tracker
     entrypoint: ["gitquarry-tracker"]
     # Resets the image CMD, which holds core's `--web-bind` flags.
@@ -92,10 +108,10 @@ services:
     environment:
       - GITQUARRY_TRACKER_CONFIG=/app/gitquarry-tracker.toml
     volumes:
-      - ../gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
+      - ./gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
 
   gitquarry-artifacts:
-    image: ${GITQUARRY_IMAGE:?set GITQUARRY_IMAGE, e.g. yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION}
+    image: ${GITQUARRY_IMAGE:-yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION, e.g. 0.7.0}
     container_name: gitquarry-artifacts
     entrypoint: ["gitquarry-artifacts"]
     command: []
@@ -110,7 +126,7 @@ services:
     environment:
       - GITQUARRY_ARTIFACTS_CONFIG=/app/gitquarry-artifacts.toml
     volumes:
-      - ../gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
+      - ./gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
 
 # Fixed names so docker-compose.bluegreen.yml (another project) can attach
 # to the same spool instead of getting a prefixed copy.
