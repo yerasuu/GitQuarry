@@ -842,6 +842,10 @@ pub(crate) struct RepoConfForm {
     webhook_issue: String,
     #[serde(default)]
     webhook_merge_request: String,
+    #[serde(default)]
+    webhook_merge_request_comment: String,
+    #[serde(default)]
+    webhook_merge_request_review: String,
     /// Only read by `edit_webhook`. Checkbox, present ("1") only if checked.
     #[serde(default)]
     webhook_active: String,

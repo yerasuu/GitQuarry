@@ -16,6 +16,14 @@ msg!(field_events() { Locale::Es => "eventos", Locale::En => "events" });
 msg!(event_push() { Locale::Es => "push", Locale::En => "push" });
 msg!(event_issue() { Locale::Es => "issues", Locale::En => "issues" });
 msg!(event_merge_request() { Locale::Es => "merge requests", Locale::En => "merge requests" });
+msg!(event_merge_request_comment() {
+    Locale::Es => "comentarios de merge requests",
+    Locale::En => "merge request comments",
+});
+msg!(event_merge_request_review() {
+    Locale::Es => "revisiones de merge requests",
+    Locale::En => "merge request reviews",
+});
 msg!(field_secret() { Locale::Es => "secreto", Locale::En => "secret" });
 msg!(secret_placeholder() {
     Locale::Es => "en blanco para generar uno (o 16 a 128 caracteres ASCII imprimibles)",

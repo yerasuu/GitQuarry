@@ -4,8 +4,9 @@
 //! ```json
 //! {
 //!   "schema": 1,
-//!   "event": "push" | "issue" | "merge_request",
-//!   "action": null | "opened" | "closed" | "reopened" | "updated" | "merged",
+//!   "event": "push" | "issue" | "merge_request" | "merge_request_comment" | "merge_request_review",
+//!   "action": null | "opened" | "closed" | "reopened" | "updated" | "merged" | "created"
+//!             | "approved" | "changes_requested" | "commented",
 //!   "repository": { "uid": "<32 hex>", "path": "<owner>/<name>" },
 //!   "sender": null | { "name": "<username>" },
 //!   "number": null | 42,
@@ -17,8 +18,11 @@
 //! `action` and `number` are `null` for a push, `refs` is empty for anything
 //! else; `before`/`after` are `null` for a ref created/deleted by the push.
 //! `sender` is the pusher when known, the author or merger of a merge
-//! request that was opened or merged, and `null` otherwise: issue events and
-//! the other merge request actions carry no actor yet. Nothing else goes in
+//! request that was opened or merged, the author of a comment or review, and
+//! `null` otherwise: issue events and the other merge request actions carry
+//! no actor yet. A comment's `action` is `created`; a review's is its verdict.
+//! New `event` and `action` values are additive and keep schema 1: a receiver
+//! only gets the events its webhook subscribes to. Nothing else goes in
 //! (no titles, bodies, labels or tokens): a receiver that wants more fetches
 //! it with its own credentials. A push whose ref list would take the body
 //! past [`MAX_PAYLOAD_BYTES`] keeps the refs that fit, in ref-name order,
@@ -26,6 +30,7 @@
 //! trip on bumps [`PAYLOAD_SCHEMA`].
 
 use crate::events::{IssueAction, MergeRequestAction, RefUpdate, RepoEvent};
+use crate::storage::merge_requests::ReviewVerdict;
 use crate::storage::uid::Uid;
 use crate::webhooks::WebhookEvent;
 use serde::Serialize;
@@ -74,6 +79,8 @@ pub(crate) fn kind(event: &RepoEvent) -> Option<(WebhookEvent, &Uid)> {
         RepoEvent::Push { repo_uid, .. } => Some((WebhookEvent::Push, repo_uid)),
         RepoEvent::Issue { repo_uid, .. } => Some((WebhookEvent::Issue, repo_uid)),
         RepoEvent::MergeRequest { repo_uid, .. } => Some((WebhookEvent::MergeRequest, repo_uid)),
+        RepoEvent::MergeRequestComment { repo_uid, .. } => Some((WebhookEvent::MergeRequestComment, repo_uid)),
+        RepoEvent::MergeRequestReview { repo_uid, .. } => Some((WebhookEvent::MergeRequestReview, repo_uid)),
         RepoEvent::Release { .. } => None,
     }
 }
@@ -128,6 +135,25 @@ pub(crate) fn render(event: &RepoEvent, repo_path: &str) -> Option<String> {
                 MergeRequestAction::Closed => "closed",
                 MergeRequestAction::Reopened => "reopened",
             });
+        }
+        RepoEvent::MergeRequestComment { number, author, .. } => {
+            body.number = Some(*number);
+            body.action = Some("created");
+            body.sender = Some(Sender { name: author });
+        }
+        RepoEvent::MergeRequestReview {
+            number,
+            author,
+            verdict,
+            ..
+        } => {
+            body.number = Some(*number);
+            body.action = Some(match verdict {
+                ReviewVerdict::Approved => "approved",
+                ReviewVerdict::ChangesRequested => "changes_requested",
+                ReviewVerdict::Commented => "commented",
+            });
+            body.sender = Some(Sender { name: author });
         }
         RepoEvent::Release { .. } => return None,
     }

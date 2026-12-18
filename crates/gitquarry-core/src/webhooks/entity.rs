@@ -17,10 +17,18 @@ pub enum WebhookEvent {
     Push,
     Issue,
     MergeRequest,
+    MergeRequestComment,
+    MergeRequestReview,
 }
 
 impl WebhookEvent {
-    pub const ALL: [WebhookEvent; 3] = [WebhookEvent::Push, WebhookEvent::Issue, WebhookEvent::MergeRequest];
+    pub const ALL: [WebhookEvent; 5] = [
+        WebhookEvent::Push,
+        WebhookEvent::Issue,
+        WebhookEvent::MergeRequest,
+        WebhookEvent::MergeRequestComment,
+        WebhookEvent::MergeRequestReview,
+    ];
 
     /// The stored name, also the form value.
     pub fn as_str(self) -> &'static str {
@@ -28,6 +36,8 @@ impl WebhookEvent {
             WebhookEvent::Push => "push",
             WebhookEvent::Issue => "issue",
             WebhookEvent::MergeRequest => "merge_request",
+            WebhookEvent::MergeRequestComment => "merge_request_comment",
+            WebhookEvent::MergeRequestReview => "merge_request_review",
         }
     }
 }

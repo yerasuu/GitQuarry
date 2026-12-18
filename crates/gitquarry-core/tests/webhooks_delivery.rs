@@ -9,6 +9,7 @@ use gitquarry_core::domain::repo;
 use gitquarry_core::domain::webhook::{self, NewWebhook, SecretChoice};
 use gitquarry_core::events::{self, IssueAction, MergeRequestAction, RefUpdate, RepoEvent};
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
+use gitquarry_core::storage::merge_requests::ReviewVerdict;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{audit, get_json, list_all_keys};
 use gitquarry_core::webhooks::delivery::{
@@ -429,6 +430,60 @@ async fn the_bus_consumer_queues_only_subscribed_events() {
     assert_eq!(seen[1].1["action"], "merged");
     assert_eq!(seen[1].1["number"], 4);
     assert_eq!(seen[1].1["sender"], serde_json::json!({ "name": "bob" }));
+}
+
+#[tokio::test]
+async fn comment_and_review_events_reach_only_the_webhooks_subscribed_to_them() {
+    let s = setup().await;
+    let rx = Receiver::start(|_| Reply::Status(204)).await;
+    let uid = &s.repo.uid;
+    hook(&s.ctx, uid, rx.port(), &[WebhookEvent::MergeRequest], &s.resolver).await;
+    hook(
+        &s.ctx,
+        uid,
+        rx.port(),
+        &[WebhookEvent::MergeRequestComment, WebhookEvent::MergeRequestReview],
+        &s.resolver,
+    )
+    .await;
+    let comment = RepoEvent::MergeRequestComment {
+        repo_uid: uid.clone(),
+        number: 5,
+        author: "bob".to_string(),
+    };
+    let review = RepoEvent::MergeRequestReview {
+        repo_uid: uid.clone(),
+        number: 5,
+        author: "carol".to_string(),
+        verdict: ReviewVerdict::Approved,
+    };
+    assert_eq!(s.engine.enqueue(&comment).await.unwrap(), 1);
+    assert_eq!(s.engine.enqueue(&review).await.unwrap(), 1);
+    assert_eq!(drain(&s.engine, &s.clock).await, 2);
+
+    let mut seen: Vec<(String, serde_json::Value)> = rx
+        .take()
+        .into_iter()
+        .map(|r| {
+            (
+                r.header("x-gitquarry-event").unwrap().to_string(),
+                serde_json::from_str(&r.body).unwrap(),
+            )
+        })
+        .collect();
+    seen.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(seen[0].0, "merge_request_comment");
+    assert_eq!(
+        seen[0].1,
+        serde_json::json!({
+            "schema": 1, "event": "merge_request_comment", "action": "created",
+            "repository": { "uid": uid.as_str(), "path": "alice/proj" },
+            "sender": { "name": "bob" }, "number": 5, "refs": [], "refs_truncated": false,
+        })
+    );
+    assert_eq!(seen[1].0, "merge_request_review");
+    assert_eq!(seen[1].1["action"], "approved");
+    assert_eq!(seen[1].1["sender"], serde_json::json!({ "name": "carol" }));
 }
 
 #[tokio::test]

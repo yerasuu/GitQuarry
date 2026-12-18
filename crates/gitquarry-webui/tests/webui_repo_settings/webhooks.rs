@@ -336,3 +336,39 @@ async fn a_private_repos_webhooks_are_not_found_by_those_who_cant_see_it() {
     let maint = gq.login("maint").await;
     assert_eq!(gq.get(view, Some(&maint)).await.status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn the_form_subscribes_to_merge_request_comments_and_reviews() {
+    let gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    let page = gq.get(&settings_url("settings_webhooks"), Some(&alice)).await;
+    assert!(
+        page.body.contains("name=\"webhook_merge_request_comment\""),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains("name=\"webhook_merge_request_review\""),
+        "{}",
+        page.body
+    );
+
+    let created = gq
+        .save(
+            &alice,
+            &[
+                ("conf_action", "add_webhook"),
+                ("webhook_url", URL),
+                ("webhook_merge_request_comment", "1"),
+                ("webhook_merge_request_review", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    assert_eq!(
+        hooks(&gq).await.remove(0).events,
+        [WebhookEvent::MergeRequestComment, WebhookEvent::MergeRequestReview]
+            .into_iter()
+            .collect()
+    );
+}

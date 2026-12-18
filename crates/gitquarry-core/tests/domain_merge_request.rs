@@ -2529,3 +2529,45 @@ async fn opening_a_merge_request_names_its_author_as_the_actor() {
         "{seen:?}"
     );
 }
+
+#[tokio::test]
+async fn comments_and_reviews_emit_events_naming_their_author() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    create_mr_authored_by_alice(&ctx, &target).await;
+    let seen = record_events(&ctx);
+
+    add_comment(&ctx, &target, 1, "bob", "hi", gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    let anchor = CommentAnchor {
+        path: "src/lib.rs".to_string(),
+        line: 3,
+        side: DiffSide::New,
+    };
+    add_line_comment(&ctx, &target, 1, "carol", "here", anchor, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    review_current_head(&ctx, &target, 1, "bob", ReviewVerdict::ChangesRequested, "no")
+        .await
+        .unwrap();
+    assert!(
+        add_comment(&ctx, &target, 9, "bob", "lost", gitquarry_i18n::Locale::En)
+            .await
+            .is_err()
+    );
+
+    let seen = seen.lock().unwrap();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                RepoEvent::MergeRequestComment { number: 1, author: a, .. },
+                RepoEvent::MergeRequestComment { number: 1, author: b, .. },
+                RepoEvent::MergeRequestReview { number: 1, author: c, verdict: ReviewVerdict::ChangesRequested, .. },
+            ] if a == "bob" && b == "carol" && c == "bob"
+        ),
+        "{seen:?}"
+    );
+}

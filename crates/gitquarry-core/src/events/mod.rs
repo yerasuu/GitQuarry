@@ -7,6 +7,7 @@
 //! on the emitter's thread, so it must hand its work off and never wait.
 
 use crate::app::AppContext;
+use crate::storage::merge_requests::ReviewVerdict;
 use crate::storage::uid::Uid;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -103,6 +104,18 @@ pub enum RepoEvent {
         /// by an external mirror); `None` for the other actions, whose
         /// domain functions aren't told who acts.
         actor: Option<String>,
+    },
+    /// A comment left on a merge request, on its thread or on a diff line.
+    MergeRequestComment {
+        repo_uid: Uid,
+        number: u64,
+        author: String,
+    },
+    MergeRequestReview {
+        repo_uid: Uid,
+        number: u64,
+        author: String,
+        verdict: ReviewVerdict,
     },
     Issue {
         repo_uid: Uid,

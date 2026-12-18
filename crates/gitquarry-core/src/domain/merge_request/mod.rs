@@ -550,7 +550,16 @@ async fn add_comment_anchored(
         anchor,
         ..Default::default()
     };
-    merge_requests::add_mr_comment(ctx.backend().as_ref(), &ctx.cipher, &target.uid, number, &comment).await
+    merge_requests::add_mr_comment(ctx.backend().as_ref(), &ctx.cipher, &target.uid, number, &comment).await?;
+    crate::events::emit(
+        ctx,
+        crate::events::RepoEvent::MergeRequestComment {
+            repo_uid: target.uid.clone(),
+            number,
+            author: comment.author,
+        },
+    );
+    Ok(())
 }
 
 /// Oldest first, each paired with the storage key `edit_comment`/
@@ -662,7 +671,17 @@ pub async fn add_review(
     locale: gitquarry_i18n::Locale,
 ) -> Result<()> {
     let review = preview_review(ctx, target, number, &new, locale).await?;
-    merge_requests::add_mr_review(ctx.backend().as_ref(), &ctx.cipher, &target.uid, number, &review).await
+    merge_requests::add_mr_review(ctx.backend().as_ref(), &ctx.cipher, &target.uid, number, &review).await?;
+    crate::events::emit(
+        ctx,
+        crate::events::RepoEvent::MergeRequestReview {
+            repo_uid: target.uid.clone(),
+            number,
+            author: review.author,
+            verdict: review.verdict,
+        },
+    );
+    Ok(())
 }
 
 /// The review [`add_review`] would record, after every check it runs;
