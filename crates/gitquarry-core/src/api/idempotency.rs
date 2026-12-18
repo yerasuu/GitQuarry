@@ -15,6 +15,10 @@
 //! - A `5xx` answer is not kept: the key is released and a retry runs the
 //!   write again, since the client can't tell how far a failed one got any
 //!   better than the server can.
+//! - A `4xx` answer is not kept either: the write was refused and changed
+//!   nothing, so a retry just runs and fails again, or succeeds once the
+//!   request is fixed. Keeping it would let a client fill the bucket with
+//!   records for free by sending failing writes under fresh keys.
 //! - A key expires [`KEY_TTL`] after its first request; past that the same
 //!   key starts a new write. [`run_periodic_sweep`] deletes expired keys.
 //!
@@ -332,7 +336,7 @@ where
         Err(e) => return e.into_response(),
     };
     let response = write.await.unwrap_or_else(IntoResponse::into_response);
-    if response.status().is_server_error() {
+    if response.status().is_server_error() || response.status().is_client_error() {
         finish(ctx, pending, None).await;
         return response;
     }

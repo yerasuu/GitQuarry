@@ -610,6 +610,9 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - Deleting a user revokes their federation tokens first, so a new account
   given the same name doesn't inherit them; with federation configured,
   the delete waits until federation can be reached.
+- A `/_api/v1` write refused with a `4xx` no longer leaves an `Idempotency-Key`
+  record behind, so failing requests under fresh keys can't fill the bucket;
+  the same key can be retried once the request is fixed.
 
 ## [0.6.1] — 2026-11-06
 

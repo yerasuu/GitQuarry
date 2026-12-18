@@ -261,22 +261,6 @@ async fn a_server_error_releases_the_key_for_a_retry() {
 }
 
 #[tokio::test]
-async fn a_client_error_is_kept_and_replayed() {
-    let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path()).await;
-    let tracker = Arc::new(Tracker::default());
-    let app = app(&env.ctx, &tracker);
-    let secret = env.token().await;
-
-    for _ in 0..2 {
-        let page = file(&app, &secret, "/issues", Some("k"), "not json").await;
-        assert_eq!(page.status, StatusCode::BAD_REQUEST);
-        assert_eq!(json_body(&page)["code"], "invalid_parameter");
-    }
-    assert_eq!(tracker.calls.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
 async fn a_repeat_while_the_first_still_runs_is_a_409() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path()).await;
@@ -378,4 +362,27 @@ async fn stored_answers_are_sealed_and_a_sweep_keeps_live_keys() {
     )
     .await;
     assert_eq!(again.headers[idempotency::REPLAYED_HEADER], "true");
+}
+
+#[tokio::test]
+async fn refused_writes_leave_no_record_and_a_fixed_retry_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let tracker = Arc::new(Tracker::default());
+    let app = app(&env.ctx, &tracker);
+    let secret = env.token().await;
+
+    for n in 0..5 {
+        let key = format!("bad-{n}");
+        let page = file(&app, &secret, "/issues", Some(&key), "not json").await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST);
+    }
+    let backend = env.ctx.backend();
+    assert!(backend.list_prefix(".conf/api-idempotency/").await.unwrap().is_empty());
+    assert_eq!(tracker.calls.load(Ordering::SeqCst), 5);
+
+    let fixed = file(&app, &secret, "/issues", Some("bad-0"), "{}").await;
+    assert_eq!(fixed.status, StatusCode::CREATED, "{}", fixed.body);
+    assert!(fixed.headers.get(idempotency::REPLAYED_HEADER).is_none());
+    assert_eq!(backend.list_prefix(".conf/api-idempotency/").await.unwrap().len(), 1);
 }
