@@ -122,6 +122,23 @@ pub(crate) async fn record_created_repo(
     Ok(())
 }
 
+/// The provenance entry for `repo_uid`, if `token_uid` created or forked it.
+///
+/// # Errors
+///
+/// Storage or decryption failures; never a missing entry.
+pub(crate) async fn created_repo(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    token_uid: &Uid,
+    repo_uid: &Uid,
+) -> Result<Option<CreatedRepo>> {
+    Ok(created_index(token_uid)
+        .get(backend, cipher, repo_uid.as_str())
+        .await?
+        .0)
+}
+
 /// Best-effort, as [`remove_owner_index`]: an entry left behind names a
 /// token that no longer resolves.
 pub(crate) async fn clear_created_repos(backend: &dyn Backend, cipher: &Cipher, token_uid: &Uid) {

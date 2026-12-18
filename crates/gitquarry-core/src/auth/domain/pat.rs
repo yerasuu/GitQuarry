@@ -16,7 +16,7 @@ use crate::storage::uid::Uid;
 use crate::validate;
 use anyhow::{Context, Result, bail};
 use s3db::txn;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Keeps one token record small; a monorepo agent needing more subtrees
 /// than this on one repo is better served by the whole repo.
@@ -123,6 +123,104 @@ async fn insert(
     }
     access::add_owner_index(ctx.backend().as_ref(), &ctx.cipher, owner_uid, &token.uid).await;
     Ok(Some((token, secret)))
+}
+
+/// The most repos [`add_created_repos`] lets one token name. Tokens made in
+/// the web UI aren't held to it; one already past it just can't add more.
+pub const MAX_REPOS_PER_TOKEN: usize = 256;
+
+/// How [`add_created_repos`] ended. Nothing is written unless it is
+/// [`ScopeAddition::Added`].
+#[derive(Debug)]
+pub enum ScopeAddition {
+    /// The token names every repo asked for; holds those this call added,
+    /// leaving out any it already named.
+    Added(BTreeSet<Uid>),
+    /// The token did not create or fork this repo.
+    NotCreated(Uid),
+    /// Adding them would take the token past [`MAX_REPOS_PER_TOKEN`].
+    Full,
+    /// The token was revoked, or isn't an API token.
+    Gone,
+    /// Every attempt lost its race with another write to the token.
+    Conflict,
+}
+
+/// The path list a repo inherits once added to `token_uid`'s scope (empty:
+/// the whole repo), or `None` if that token did not create or fork it.
+///
+/// # Errors
+///
+/// Storage or decryption failures.
+pub async fn created_paths(ctx: &AppContext, token_uid: &Uid, repo_uid: &Uid) -> Result<Option<BTreeSet<String>>> {
+    let entry = access::created_repo(ctx.backend().as_ref(), &ctx.cipher, token_uid, repo_uid).await?;
+    Ok(entry.map(|e| e.paths))
+}
+
+/// Adds `ceilings` (repo uid -> per-repo ceiling) to the API token
+/// `token_uid`'s own scope, refusing any repo that token did not create or
+/// fork, so a token can never widen itself over a repo it was not given.
+/// A repo the token already names keeps the ceiling and paths it has: this
+/// never raises nor lowers one. A fork takes the path list its provenance
+/// entry carries. The caller caps each ceiling at the owner's permission.
+///
+/// Read-modify-write under the token's etag, retried on a lost race (every
+/// authenticated request refreshes `last_used_at` on the same record); the
+/// repos still missing are recomputed on each attempt, so a repeat is a
+/// no-op.
+///
+/// # Errors
+///
+/// Storage or decryption failures; the outcomes a caller answers
+/// differently are [`ScopeAddition`] variants.
+pub async fn add_created_repos(
+    ctx: &AppContext,
+    token_uid: &Uid,
+    ceilings: &BTreeMap<Uid, Permission>,
+) -> Result<ScopeAddition> {
+    const MAX_ATTEMPTS: u32 = 5;
+    let backend = ctx.backend();
+    let mut inherited = BTreeMap::new();
+    for repo_uid in ceilings.keys() {
+        let Some(paths) = created_paths(ctx, token_uid, repo_uid).await? else {
+            return Ok(ScopeAddition::NotCreated(repo_uid.clone()));
+        };
+        inherited.insert(repo_uid, paths);
+    }
+    for attempt in 1..=MAX_ATTEMPTS {
+        let (Some(mut token), etag) =
+            PersonalAccessToken::get(backend.as_ref(), &ctx.cipher, token_uid.as_str()).await?
+        else {
+            return Ok(ScopeAddition::Gone);
+        };
+        let missing: BTreeSet<Uid> = ceilings
+            .keys()
+            .filter(|uid| !token.scopes.contains_key(uid))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return Ok(ScopeAddition::Added(missing));
+        }
+        if token.scopes.len() + missing.len() > MAX_REPOS_PER_TOKEN {
+            return Ok(ScopeAddition::Full);
+        }
+        let Some(grant) = token.api.as_mut() else {
+            return Ok(ScopeAddition::Gone);
+        };
+        for uid in &missing {
+            if let Some(paths) = inherited.get(uid).filter(|paths| !paths.is_empty()) {
+                grant.paths.insert(uid.clone(), paths.clone());
+            }
+            if let Some(&ceiling) = ceilings.get(uid) {
+                token.scopes.insert(uid.clone(), ceiling);
+            }
+        }
+        match token.put(backend.as_ref(), &ctx.cipher, etag.as_deref()).await? {
+            Cas::Ok => return Ok(ScopeAddition::Added(missing)),
+            Cas::Conflict => crate::storage::cas_retry_backoff(attempt).await,
+        }
+    }
+    Ok(ScopeAddition::Conflict)
 }
 
 /// Revokes `uid` — a no-op if it doesn't exist, isn't owned by `owner_uid`,

@@ -54,6 +54,9 @@ pub enum ErrorCode {
     /// The merge would conflict; nothing was written. The message names
     /// the conflicting paths.
     MergeConflict,
+    /// Adding the repos would take the token past the most repos one token
+    /// may name; nothing was added.
+    TokenScopeFull,
     /// `/_packages/*` on an instance without `[artifacts]`.
     ArtifactsUnavailable,
     /// `/_packages/*` couldn't reach `gitquarry-artifacts`, or it stalled
@@ -83,6 +86,7 @@ impl ErrorCode {
             ErrorCode::StaleHead => "stale_head",
             ErrorCode::MergeBlocked => "merge_blocked",
             ErrorCode::MergeConflict => "merge_conflict",
+            ErrorCode::TokenScopeFull => "token_scope_full",
             ErrorCode::ArtifactsUnavailable => "artifacts_unavailable",
             ErrorCode::ArtifactsUnreachable => "artifacts_unreachable",
             ErrorCode::Internal => "internal",
@@ -106,7 +110,8 @@ impl ErrorCode {
             | ErrorCode::InvalidState
             | ErrorCode::StaleHead
             | ErrorCode::MergeBlocked
-            | ErrorCode::MergeConflict => StatusCode::CONFLICT,
+            | ErrorCode::MergeConflict
+            | ErrorCode::TokenScopeFull => StatusCode::CONFLICT,
             ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::ArtifactsUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::ArtifactsUnreachable => StatusCode::BAD_GATEWAY,

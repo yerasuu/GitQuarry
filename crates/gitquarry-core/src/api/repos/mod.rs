@@ -111,7 +111,7 @@ async fn default_branch(remote: &Remote) -> Result<Option<String>, ApiError> {
         .and_then(|head| head.strip_prefix("refs/heads/").map(str::to_string)))
 }
 
-fn no_such_repo() -> ApiError {
+pub(in crate::api) fn no_such_repo() -> ApiError {
     ApiError::new(ErrorCode::NotFound, "no such repo for this token")
         .with_hint("name the repo as `namespace/name`; the token must name it, see whoami")
 }
