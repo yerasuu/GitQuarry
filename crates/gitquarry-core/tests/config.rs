@@ -566,3 +566,25 @@ fn rejects_a_module_internal_bind_that_is_not_loopback() {
         }
     }
 }
+
+#[test]
+fn the_token_lifetime_maximum_is_off_unless_set() {
+    let config = load(ONE_BUCKET).unwrap();
+    assert_eq!(config.api().max_token_lifetime_days, 0);
+    let limits = gitquarry_core::api::limits::ApiLimits::new(config.api());
+    assert_eq!(limits.max_token_lifetime_days(), None);
+
+    let config = load(&format!("{ONE_BUCKET}\n[api]\nmax_token_lifetime_days = 365\n")).unwrap();
+    let limits = gitquarry_core::api::limits::ApiLimits::new(config.api());
+    assert_eq!(limits.max_token_lifetime_days(), Some(365));
+
+    let ceiling = gitquarry_core::auth::domain::pat::MAX_LIFETIME_DAYS;
+    assert!(load(&format!("{ONE_BUCKET}\n[api]\nmax_token_lifetime_days = {ceiling}\n")).is_ok());
+    assert!(
+        load(&format!(
+            "{ONE_BUCKET}\n[api]\nmax_token_lifetime_days = {}\n",
+            ceiling + 1
+        ))
+        .is_err()
+    );
+}
