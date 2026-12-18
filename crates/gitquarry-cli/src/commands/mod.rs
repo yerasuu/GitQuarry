@@ -1,6 +1,7 @@
 //! One module per command family, each with its clap subcommands and the
 //! code that runs them.
 
+pub mod api;
 pub mod auth;
 pub mod code;
 pub mod mr;
@@ -11,7 +12,8 @@ use crate::cli::{BodyArgs, Cli, Command, Global};
 use crate::client::Client;
 use crate::config;
 use crate::error::{Error, Result};
-use crate::output::Output;
+use crate::output::{self, Output};
+use clap::CommandFactory;
 use std::io::Read;
 
 /// What every command runs with.
@@ -39,6 +41,11 @@ pub async fn run(cli: Cli, out: Output) -> Result<()> {
         Command::Code(command) => code::run(command, &ctx).await,
         Command::Mr(command) => mr::run(command, &ctx).await,
         Command::Release(command) => release::run(command, &ctx).await,
+        Command::Api(args) => api::run(args, &ctx).await,
+        Command::Completion { shell } => {
+            output::completion(shell, &mut Cli::command());
+            Ok(())
+        }
     }
 }
 

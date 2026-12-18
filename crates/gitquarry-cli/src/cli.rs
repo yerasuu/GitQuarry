@@ -3,7 +3,7 @@
 //! module under [`crate::commands`].
 
 use crate::client::RepoName;
-use crate::commands::{auth, code, mr, release, repo};
+use crate::commands::{api, auth, code, mr, release, repo};
 use crate::error::EXIT_CODES_HELP;
 use clap::{Args, Parser, Subcommand};
 
@@ -80,6 +80,13 @@ pub enum Command {
     /// Releases and their assets
     #[command(subcommand)]
     Release(release::Command),
+    /// Call any /_api/v1 endpoint and print its raw JSON
+    Api(api::Args),
+    /// Print a shell completion script
+    #[command(
+        after_help = "Examples:\n  gq completion bash > ~/.local/share/bash-completion/completions/gq\n  gq completion zsh > \"${fpath[1]}/_gq\""
+    )]
+    Completion { shell: clap_complete::Shell },
 }
 
 /// The repo a command acts on.

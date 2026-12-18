@@ -23,7 +23,7 @@ async fn main() -> ExitCode {
         Err(e) => e.exit(),
     };
     let out = Output {
-        json: cli.global.json,
+        json: cli.global.json || matches!(cli.command, cli::Command::Api(_)),
         verbose: cli.global.verbose,
     };
     match commands::run(cli, out).await {

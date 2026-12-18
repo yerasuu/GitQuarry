@@ -84,6 +84,10 @@ pub fn note(line: &str) {
     eprintln!("{line}");
 }
 
+pub fn completion(shell: clap_complete::Shell, command: &mut clap::Command) {
+    clap_complete::generate(shell, command, "gq", &mut std::io::stdout());
+}
+
 /// Asks `question` on stderr and reads a y/N answer from the terminal.
 /// Refuses (`usage`, exit 2) when stdin or stderr is not a terminal, so a
 /// script or an agent never hangs on a prompt it can't see.
