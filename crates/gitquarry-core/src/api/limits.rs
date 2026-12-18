@@ -350,9 +350,10 @@ impl TokenQuota {
 }
 
 /// Caps every `/_api/v1` response body at `[api] max_response_bytes`, and
-/// puts the `RateLimit-*` fields on every response: the token's quota once
-/// a token was accepted, else the client address's quota of failed
-/// credentials, which is the one a request without a usable token spends.
+/// puts the `RateLimit-*` fields on every response for an accepted token.
+/// A response without one (missing or refused credentials, an unknown
+/// route) carries none, so a caller learns nothing about any token's
+/// budget; only a `429` from the failed-credential limit adds `Retry-After`.
 ///
 /// The cap buffers the body, which costs nothing for the JSON endpoints
 /// that build theirs in memory anyway. A response marked [`Streamed`] is
@@ -367,13 +368,17 @@ pub(crate) async fn middleware(State(ctx): State<Arc<AppContext>>, mut request: 
     } else {
         capped(response, ctx.api_limits.max_response_bytes).await
     };
-    let quota = slot
-        .0
-        .get()
-        .copied()
-        .unwrap_or_else(|| ctx.api_limits.failures(&client));
     let refused = response.status() == StatusCode::TOO_MANY_REQUESTS;
-    quota.write_headers(response.headers_mut(), refused);
+    match slot.0.get() {
+        Some(quota) => quota.write_headers(response.headers_mut(), refused),
+        None if refused => {
+            let wait = ctx.api_limits.failures(&client).reset;
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(wait));
+        }
+        None => {}
+    }
     response
 }
 
