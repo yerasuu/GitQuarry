@@ -1,7 +1,8 @@
 //! `/_api/v1/repos/{uid}/{tree,blob,commits,diff,search}` (kb #416, decision
 //! #142, kb #426): read a repo without cloning it, for an agent or the `gq`
-//! CLI. The file path is a query parameter, never a path segment, so it can't
-//! be mistaken for another endpoint.
+//! CLI, and commit to one of its branches ([`commit`], kb #435). The file
+//! path is a query parameter, never a path segment, so it can't be mistaken
+//! for another endpoint.
 //!
 //! Every read needs `repo:read` on the repo, stays inside the token's path
 //! list for it ([`ApiPrincipal::require_path`]), answers at one resolved
@@ -10,12 +11,14 @@
 //! `next_cursor`.
 
 mod blob;
+mod commit;
 mod commits;
 mod diff;
 mod search;
 mod tree;
 
 pub(super) use blob::blob;
+pub(super) use commit::commit;
 pub(super) use commits::commits;
 pub(super) use diff::diff;
 pub(super) use search::search;

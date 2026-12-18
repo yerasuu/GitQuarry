@@ -49,7 +49,7 @@ use tracing::warn;
 /// `GIT_AUTHOR_DATE`/`GIT_COMMITTER_DATE` want `<unix-seconds> <tz-offset>`,
 /// not the ISO 8601 shape [`now_stamp`] gives every other timestamp in this
 /// module — always UTC here, there's no per-request timezone to thread in.
-fn git_date_now() -> String {
+pub(crate) fn git_date_now() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -72,7 +72,7 @@ fn git_date_now() -> String {
 /// from an account that genuinely has no email. Nothing has been written
 /// yet when this is called, so failing here just means a retry; a bad
 /// identity in a commit object is forever.
-async fn merger_identity(ctx: &AppContext, username: &str) -> Result<(String, String)> {
+pub(crate) async fn merger_identity(ctx: &AppContext, username: &str) -> Result<(String, String)> {
     // No local account is a legitimate case, not an error: a merge proxied
     // in over federation (`internal_api::handler_pr_merge`) names whoever
     // merged it on *their* instance, who by definition has no `User` here.

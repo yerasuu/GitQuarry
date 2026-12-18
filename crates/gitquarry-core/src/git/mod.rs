@@ -27,6 +27,7 @@ pub(crate) mod lfs;
 mod object_format;
 pub mod signing;
 pub mod ssh;
+pub(crate) mod tree_edit;
 
 pub use lfs::LfsLimits;
 pub use object_format::{ObjectFormat, object_format, remote_object_format};

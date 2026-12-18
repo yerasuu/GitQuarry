@@ -1062,11 +1062,11 @@ when `gitquarry-artifacts` does.
 | `request_too_large` | 413 | The request body is over what the write accepts. |
 | `idempotency_key_reused` | 422 | The `Idempotency-Key` was used for a different request. |
 | `idempotency_key_in_use` | 409 | The first request with this key is still running. |
-| `already_exists` | 409 | A repo or release with that name exists. |
+| `already_exists` | 409 | A repo, release or branch with that name exists. |
 | `edit_conflict` | 409 | The thing changed between read and write; nothing written. |
 | `precondition_failed` | 412 | `If-Match` names an older version of the resource; nothing written. |
 | `invalid_state` | 409 | The merge request's status or draft state doesn't allow the action. |
-| `stale_head` | 409 | The review names a source head that is no longer current. |
+| `stale_head` | 409 | The review or commit names a branch head that is no longer current. |
 | `merge_blocked` | 409 | A gate refuses the merge for now. |
 | `merge_conflict` | 409 | The merge would conflict; nothing written. |
 | `token_scope_full` | 409 | Adding the repos passes the most repos one token may name. |

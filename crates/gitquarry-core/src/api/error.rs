@@ -39,7 +39,8 @@ pub enum ErrorCode {
     /// The answer is over the instance's `[api] max_response_bytes`; a
     /// smaller `limit` or a narrower path asks for less.
     ResponseTooLarge,
-    /// A create or fork whose destination name a live repo already holds.
+    /// A create or fork whose destination name a live repo already holds,
+    /// or a branch a commit would create that already exists.
     AlreadyExists,
     /// The thing being changed was changed by someone else between this
     /// request reading it and writing it; nothing was written. A retry
@@ -54,7 +55,8 @@ pub enum ErrorCode {
     /// merging a draft.
     InvalidState,
     /// A review names a source head that is no longer the source branch's
-    /// head; view the merge request again and review what is there now.
+    /// head, or a commit's `base_sha` is no longer its branch's head: read
+    /// the branch again and act on what is there now.
     StaleHead,
     /// A merge a gate refuses for now: changes requested, required
     /// reviewers missing, a fast-forward of diverged branches, a branch
@@ -172,11 +174,11 @@ impl ErrorCode {
             ErrorCode::IdempotencyKeyInUse => "The first request with this `Idempotency-Key` is still running.",
             ErrorCode::RateLimited => "Over the token's rate limit, or the client address's for failed credentials.",
             ErrorCode::ResponseTooLarge => "The answer is over the instance's `[api] max_response_bytes`.",
-            ErrorCode::AlreadyExists => "A repo or release with that name already exists.",
+            ErrorCode::AlreadyExists => "A repo, release or branch with that name already exists.",
             ErrorCode::EditConflict => "The thing changed between the read and the write; nothing was written.",
             ErrorCode::PreconditionFailed => "`If-Match` names an older version of the resource; nothing was written.",
             ErrorCode::InvalidState => "The merge request's status or draft state doesn't allow the action.",
-            ErrorCode::StaleHead => "The review names a source head that is no longer the branch's head.",
+            ErrorCode::StaleHead => "The review or commit names a head that is no longer the branch's head.",
             ErrorCode::MergeBlocked => {
                 "A gate refuses the merge for now: reviews, a diverged fast-forward, a gone branch."
             }
@@ -212,7 +214,9 @@ impl ErrorCode {
                 "GET the resource again and retry with its new `ETag` under a new `Idempotency-Key`"
             }
             ErrorCode::InvalidState => "view the merge request and act on the state it is in now",
-            ErrorCode::StaleHead => "view the merge request again and review its current `head_sha`",
+            ErrorCode::StaleHead => {
+                "read the current head again (the merge request's `head_sha`, or the branch's) and retry on it"
+            }
             ErrorCode::MergeBlocked => "view the merge request, satisfy what the message names, then retry",
             ErrorCode::MergeConflict => {
                 "merge the target branch into the source, resolve the conflicts, push and retry"

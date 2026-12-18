@@ -76,6 +76,13 @@ pub const MAX_SEARCH_LINE_BYTES: usize = 512;
 /// request reading them all.
 pub const MAX_SEARCH_REPOS: usize = 25;
 
+/// Most file changes one commit made through the API holds.
+pub const MAX_COMMIT_CHANGES: usize = 100;
+/// Most bytes of one file a commit writes, once decoded.
+pub const MAX_COMMIT_FILE_BYTES: usize = 1024 * 1024;
+/// Most bytes of the JSON body of one commit request, contents included.
+pub const MAX_COMMIT_BODY_BYTES: usize = 8 * 1024 * 1024;
+
 const WINDOW: Duration = Duration::from_secs(60);
 
 /// Keys one table holds at most. Token keys are bounded by the tokens that

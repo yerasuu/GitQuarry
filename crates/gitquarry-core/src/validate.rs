@@ -96,16 +96,30 @@ pub fn validate_rev(rev: &str) -> Result<()> {
 /// trailing `.` or `/`). A name that passes is a valid `refs/tags/<name>`
 /// and a valid segment of the `releases/<tag>/` storage prefix.
 pub fn validate_tag_name(tag: &str) -> Result<()> {
-    validate_rev(tag)?;
-    if tag.contains(['^', '~', '@', '{', '}']) {
-        bail!("invalid tag name (disallowed characters): {tag}");
+    validate_ref_name(tag, "tag")
+}
+
+/// Validates a branch name a client sends, by [`validate_tag_name`]'s
+/// rules: a name that passes is a valid `refs/heads/<name>`. `HEAD` is
+/// refused too, since git reads it as the symbolic ref.
+pub fn validate_branch_name(branch: &str) -> Result<()> {
+    if branch == "HEAD" {
+        bail!("invalid branch name: {branch}");
     }
-    if tag.ends_with(['.', '/'])
-        || tag
+    validate_ref_name(branch, "branch")
+}
+
+fn validate_ref_name(name: &str, kind: &str) -> Result<()> {
+    validate_rev(name)?;
+    if name.contains(['^', '~', '@', '{', '}']) {
+        bail!("invalid {kind} name (disallowed characters): {name}");
+    }
+    if name.ends_with(['.', '/'])
+        || name
             .split('/')
             .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(".lock"))
     {
-        bail!("invalid tag name: {tag}");
+        bail!("invalid {kind} name: {name}");
     }
     Ok(())
 }
@@ -289,6 +303,28 @@ pub fn validate_tree_path(path: &str) -> Result<()> {
     }
     if path.contains(|c: char| c.is_control()) {
         bail!("invalid path (control characters)");
+    }
+    Ok(())
+}
+
+/// Validates a path a client writes a file at: a non-empty
+/// [`validate_tree_path`] with no `.` segment, no backslash, and no segment that
+/// a Windows or macOS checkout would read as `.git` (any case, trailing
+/// dots or spaces, the `git~1` short name), so a commit can't plant a
+/// repository's own metadata in a clone.
+pub fn validate_write_path(path: &str) -> Result<()> {
+    validate_tree_path(path)?;
+    if path.is_empty() {
+        bail!("empty path");
+    }
+    if path.contains('\\') {
+        bail!("invalid path (backslash): {path}");
+    }
+    for segment in path.split('/') {
+        let folded = segment.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+        if segment == "." || folded == ".git" || folded == "git~1" {
+            bail!("invalid path (reserved segment {segment:?}): {path}");
+        }
     }
     Ok(())
 }

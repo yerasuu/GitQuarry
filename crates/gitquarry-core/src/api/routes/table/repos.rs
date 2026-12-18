@@ -1,10 +1,11 @@
 use super::{CURSOR, LIMIT, REV};
+use crate::api::limits::MAX_COMMIT_BODY_BYTES;
 use crate::api::routes::Access::{Repo, Scope};
 use crate::api::routes::Kind::{Count, Flag, Rev, Text, TreePath};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
 use crate::api::{code, repos};
 use crate::auth::entities::ApiScope::{RepoAdmin, RepoRead, RepoWrite};
-use crate::auth::entities::Permission::{Maintainer, Reporter};
+use crate::auth::entities::Permission::{Developer, Maintainer, Reporter};
 
 const REPOS_QUERY: &[Param] = &[
     Param::optional(
@@ -124,6 +125,15 @@ pub(super) fn repo_routes() -> Vec<Route> {
     ]
 }
 
+const COMMIT_DOC: &str = "One commit of `changes` on top of `base_sha`, moved onto `branch` the way a git push \
+moves it: the same compare-and-swap, quota, `require_signed_commits` and `lfs_max_blob_size` checks, and a \
+`push` webhook event. Never on the default branch or a protected one, whatever the token's permission: \
+those answer `forbidden` and take changes through a merge request. `base_sha` is the branch's head the \
+caller read (`stale_head` once the branch moved), or with `create_branch` the commit the new branch starts \
+at. The commit's author is the token's owner, its committer the instance, which signs it. At most 100 \
+changes, 1 MiB per file and 8 MiB per request; every path must be inside the token's paths. A dry run \
+checks the changes against the tree and answers the tree it would commit, with `sha` `null`.";
+
 pub(super) fn code_routes() -> Vec<Route> {
     let read = Repo(RepoRead, Reporter);
     vec![
@@ -167,6 +177,11 @@ pub(super) fn code_routes() -> Vec<Route> {
                     )
                     .needs(read)
                     .query(COMMITS_QUERY),
+                Op::post("create_commit", code::commit, Answer::json("Commit").created())
+                    .doc("Commit file changes to a branch", COMMIT_DOC)
+                    .needs(Repo(RepoWrite, Developer))
+                    .body(Body::Json("CommitCreate"))
+                    .body_limit(MAX_COMMIT_BODY_BYTES),
             ],
         ),
         Route::new(

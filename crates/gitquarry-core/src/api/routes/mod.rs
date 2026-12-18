@@ -298,6 +298,14 @@ impl Op {
         Op { if_match: true, ..self }
     }
 
+    /// A body cap other than axum's default one.
+    fn body_limit(self, bytes: usize) -> Op {
+        Op {
+            handler: self.handler.layer(axum::extract::DefaultBodyLimit::max(bytes)),
+            ..self
+        }
+    }
+
     fn reads(self) -> Op {
         Op {
             reads: true,

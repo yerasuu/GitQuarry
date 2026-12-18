@@ -131,7 +131,7 @@ async fn default_branch(remote: &Remote) -> Result<Option<String>, ApiError> {
 pub(in crate::api) struct Target {
     pub(in crate::api) full_name: String,
     pub(in crate::api) resolved: ResolvedRepo,
-    config: RepoConfig,
+    pub(in crate::api) config: RepoConfig,
     config_etag: Option<String>,
 }
 

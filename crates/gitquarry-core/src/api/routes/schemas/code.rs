@@ -1,4 +1,5 @@
-use super::{count, flag, object, or_null, sha, text, text_or_null, time};
+use super::{count, enveloped, flag, input, object, or_null, sha, text, text_or_null, time};
+use crate::api::limits::{MAX_COMMIT_CHANGES, MAX_COMMIT_FILE_BYTES};
 use serde_json::{Value, json};
 
 pub(super) fn code() -> Vec<(&'static str, Value)> {
@@ -80,6 +81,52 @@ pub(super) fn code() -> Vec<(&'static str, Value)> {
                 "next_cursor": text_or_null(),
                 "truncated": { "type": "boolean", "description": "More lines match than the search scans; a narrower `path` or query reaches them." },
             })),
+        ),
+        (
+            "Commit",
+            enveloped(json!({
+                "sha": { "anyOf": [sha(), { "type": "null" }], "description": "The new commit; `null` in a dry run." },
+                "tree": sha(),
+                "branch": text(),
+                "parent": sha(),
+                "branch_created": flag(),
+                "changes": { "type": "array", "items": object(json!({
+                    "op": { "type": "string", "enum": ["put", "delete", "move"] },
+                    "path": text(),
+                    "from": text_or_null(),
+                })) },
+            })),
+        ),
+        (
+            "CommitCreate",
+            input(
+                &["branch", "base_sha", "message", "changes"],
+                json!({
+                    "branch": { "type": "string", "description": "Neither the default branch nor a protected one." },
+                    "base_sha": { "allOf": [sha()], "description": "The branch's head as read; with `create_branch`, the commit the branch starts at." },
+                    "message": { "type": "string", "minLength": 1, "maxLength": 65536 },
+                    "create_branch": { "type": "boolean", "default": false, "description": "Make `branch`, which must not exist yet." },
+                    "changes": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_COMMIT_CHANGES,
+                        "description": "Each path in one change only, and never under another change's path.",
+                        "items": {
+                            "type": "object",
+                            "required": ["path", "op"],
+                            "additionalProperties": false,
+                            "properties": {
+                                "path": { "type": "string", "description": "From the repo root; no `.`, `..` or `.git` segment." },
+                                "op": { "type": "string", "enum": ["put", "delete", "move"], "description": "`put` writes a regular file, `delete` removes a file, `move` takes the file at `from` to `path`." },
+                                "content": { "type": "string", "description": "A put's text, written as UTF-8." },
+                                "content_base64": { "type": "string", "contentEncoding": "base64", "description": format!("A put's bytes; at most {MAX_COMMIT_FILE_BYTES} once decoded.") },
+                                "from": { "type": "string", "description": "A move's source file." },
+                                "executable": { "type": "boolean", "description": "The file's mode; the one it has when absent, else not executable." },
+                            },
+                        },
+                    },
+                }),
+            ),
         ),
     ]
 }
