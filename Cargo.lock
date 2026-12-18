@@ -1945,12 +1945,16 @@ dependencies = [
 name = "gitquarry-cli"
 version = "0.7.0"
 dependencies = [
+ "axum",
  "clap",
  "clap_complete",
+ "gitquarry-core",
+ "gitquarry-test-support",
  "rand 0.10.3",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "toml",
 ]

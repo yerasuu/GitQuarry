@@ -1,0 +1,122 @@
+//! `gq api` and the exit-code contract: each error class its own code, and
+//! `--json` errors as one `{"error": {...}}` document.
+
+use crate::server::{REPO, Server, run_gq};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn api_prints_the_raw_answer() {
+    let server = Server::start().await;
+    let whoami = server.gq(&["api", "GET", "/whoami"]).await;
+    whoami.ok();
+    assert_eq!(whoami.json()["user"]["username"], "alice");
+
+    let blob = server
+        .gq(&[
+            "api",
+            "GET",
+            "code/blob/alice/proj",
+            "-f",
+            "path=README.md",
+            "-F",
+            "end=1",
+        ])
+        .await;
+    blob.ok();
+    assert_eq!(blob.json()["content"], "# proj\n");
+
+    let patch = server
+        .gq(&[
+            "api",
+            "PATCH",
+            "/_api/v1/repos/alice/proj",
+            "-f",
+            "description=via api",
+            "--dry-run",
+        ])
+        .await;
+    assert_eq!(patch.ok().json()["description"], "via api");
+
+    let outside = server.gq(&["api", "GET", "../../_new"]).await;
+    outside.exits(2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_error_class_has_its_exit_code() {
+    let server = Server::start().await;
+
+    let unauthorized = server
+        .gq_with(
+            &["repo", "view", REPO, "--json"],
+            &[("GQ_HOST", &server.url), ("GQ_TOKEN", "gqp_wrong")],
+            None,
+        )
+        .await;
+    unauthorized.exits(3);
+    let error = &unauthorized.json()["error"];
+    assert_eq!(error["status"], 401);
+    assert_eq!(error["code"], "invalid_token");
+    assert!(
+        unauthorized.stderr.starts_with("gq: HTTP 401"),
+        "{}",
+        unauthorized.stderr
+    );
+
+    let missing = server.gq(&["repo", "view", "alice/nope", "--json"]).await;
+    missing.exits(4);
+    assert_eq!(missing.json()["error"]["code"], "not_found");
+    assert!(missing.json()["error"]["hint"].is_string());
+
+    let human = server.gq(&["repo", "view", "alice/nope"]).await;
+    human.exits(4);
+    assert!(human.stdout.is_empty(), "{}", human.stdout);
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let refused = run_gq(
+        server.home.path(),
+        &["repo", "list", "--json"],
+        &[("GQ_HOST", &format!("http://127.0.0.1:{port}")), ("GQ_TOKEN", "x")],
+        None,
+    )
+    .await;
+    refused.exits(7);
+    assert_eq!(refused.json()["error"]["code"], "network");
+
+    let plain = run_gq(
+        server.home.path(),
+        &["repo", "list"],
+        &[("GQ_HOST", "http://gq.example"), ("GQ_TOKEN", "x")],
+        None,
+    )
+    .await;
+    plain.exits(2);
+    assert!(plain.stderr.contains("--allow-http"), "{}", plain.stderr);
+
+    let nothing = run_gq(server.home.path(), &["repo", "list", "--json"], &[], None).await;
+    nothing.exits(3);
+    assert_eq!(nothing.json()["error"]["code"], "not_logged_in");
+
+    let usage = server.gq(&["mr", "view", "-R", REPO, "--json"]).await;
+    usage.exits(2);
+    assert_eq!(usage.json()["error"]["code"], "usage");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn verbose_traces_requests_without_the_token() {
+    let server = Server::start().await;
+    let run = server.gq(&["repo", "view", REPO, "--verbose"]).await;
+    run.ok();
+    assert!(run.stderr.contains("> GET"), "{}", run.stderr);
+    assert!(run.stderr.contains("200 OK"), "{}", run.stderr);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn completion_prints_a_script() {
+    let home = tempfile::tempdir().unwrap();
+    let run = run_gq(home.path(), &["completion", "bash"], &[], None).await;
+    run.ok();
+    assert!(run.stdout.contains("gq"), "{}", run.stdout);
+}

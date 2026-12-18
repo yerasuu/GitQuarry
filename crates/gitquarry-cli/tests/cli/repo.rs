@@ -1,0 +1,96 @@
+use crate::server::{REPO, Server};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_list_view_and_edit_a_repo() {
+    let mut server = Server::start().await;
+
+    let dry = server
+        .gq(&[
+            "repo",
+            "create",
+            "tools",
+            "--description",
+            "Shared tools",
+            "--dry-run",
+            "--json",
+        ])
+        .await;
+    dry.ok();
+    assert_eq!(dry.json()["full_name"], "alice/tools");
+    assert!(dry.json()["uid"].is_null());
+    assert!(server.ctx.resolve_repo("alice/tools").await.unwrap().is_none());
+
+    let created = server
+        .gq(&["repo", "create", "tools", "--description", "Shared tools", "--json"])
+        .await;
+    created.ok();
+    assert_eq!(created.json()["full_name"], "alice/tools");
+    assert_eq!(created.json()["visibility"], "private");
+
+    let again = server.gq(&["repo", "create", "tools", "--json"]).await;
+    again.exits(5);
+    assert_eq!(again.json()["error"]["code"], "already_exists");
+    assert_eq!(again.json()["error"]["status"], 409);
+
+    // A created repo isn't added to the token that made it.
+    server.token = server.token_for(&[REPO, "alice/tools"]).await;
+
+    let list = server.gq(&["repo", "list", "--json"]).await;
+    list.ok();
+    let names: Vec<String> = list.json()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["full_name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.contains(&"alice/tools".to_string()), "{names:?}");
+    assert!(list.json()["next_cursor"].is_null());
+
+    let paged = server.gq(&["repo", "list", "--limit", "1", "--json"]).await;
+    paged.ok();
+    assert_eq!(paged.json()["items"].as_array().unwrap().len(), 1);
+    assert!(paged.json()["next_cursor"].is_string());
+    let all = server.gq(&["repo", "list", "--limit", "1", "--all", "--json"]).await;
+    all.ok();
+    assert_eq!(all.json()["items"].as_array().unwrap().len(), 2);
+    assert!(all.json()["next_cursor"].is_null());
+
+    let edited = server
+        .gq(&[
+            "repo",
+            "edit",
+            "alice/tools",
+            "--description",
+            "Renamed tools",
+            "--json",
+        ])
+        .await;
+    edited.ok();
+    assert_eq!(edited.json()["description"], "Renamed tools");
+
+    let view = server.gq(&["repo", "view", "alice/tools"]).await;
+    view.ok();
+    assert!(view.stdout.contains("Renamed tools"), "{}", view.stdout);
+
+    let by_env = server
+        .gq_with(
+            &["repo", "view", "--json"],
+            &[("GQ_HOST", &server.url), ("GQ_TOKEN", &server.token), ("GQ_REPO", REPO)],
+            None,
+        )
+        .await;
+    by_env.ok();
+    assert_eq!(by_env.json()["default_branch"], "main");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dry_run_edit_changes_nothing() {
+    let server = Server::start().await;
+    let dry = server
+        .gq(&["repo", "edit", REPO, "--description", "changed", "--dry-run", "--json"])
+        .await;
+    dry.ok();
+    assert_eq!(dry.json()["description"], "changed");
+    let view = server.gq(&["repo", "view", REPO, "--json"]).await;
+    assert_eq!(view.ok().json()["description"], "the project");
+}

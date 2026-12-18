@@ -1,0 +1,120 @@
+use crate::server::{REPO, Server};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_discuss_and_merge_a_merge_request() {
+    let server = Server::start().await;
+
+    let created = server
+        .gq(&[
+            "mr",
+            "create",
+            "-R",
+            REPO,
+            "--source",
+            "feature",
+            "--target",
+            "main",
+            "--title",
+            "Add extra",
+            "--body",
+            "Adds src/extra.rs",
+            "--json",
+        ])
+        .await;
+    created.ok();
+    assert_eq!(created.json()["number"], 1);
+    assert_eq!(created.json()["status"], "open");
+
+    let list = server.gq(&["mr", "list", "-R", REPO]).await;
+    list.ok();
+    assert!(
+        list.stdout.contains("!1") && list.stdout.contains("Add extra"),
+        "{}",
+        list.stdout
+    );
+    let list = server
+        .gq(&["mr", "list", "-R", REPO, "--status", "closed", "--json"])
+        .await;
+    assert!(list.ok().json()["items"].as_array().unwrap().is_empty());
+
+    server
+        .gq(&["mr", "comment", "-R", REPO, "1", "--body", "Looks right", "--json"])
+        .await
+        .ok();
+    // An author can't approve their own merge request; that is a 403.
+    let own = server
+        .gq(&["mr", "review", "-R", REPO, "1", "--approve", "--json"])
+        .await;
+    own.exits(3);
+    assert_eq!(own.json()["error"]["code"], "forbidden");
+    let review = server
+        .gq(&[
+            "mr",
+            "review",
+            "-R",
+            REPO,
+            "1",
+            "--comment",
+            "--body",
+            "Self-check done",
+            "--json",
+        ])
+        .await;
+    review.ok();
+    assert_eq!(review.json()["verdict"], "commented");
+    assert_eq!(review.json()["current"], true);
+
+    let view = server.gq(&["mr", "view", "-R", REPO, "1", "--json"]).await;
+    view.ok();
+    let body = view.json();
+    assert_eq!(body["comments"][0]["body"], "Looks right");
+    assert_eq!(body["reviews"]["items"][0]["body"], "Self-check done");
+    assert_eq!(body["can_merge"], true);
+
+    // No terminal and no --yes: refused before anything is sent.
+    let refused = server.gq(&["mr", "merge", "-R", REPO, "1", "--json"]).await;
+    refused.exits(2);
+    assert!(refused.stderr.contains("--yes"), "{}", refused.stderr);
+
+    let dry = server
+        .gq(&["mr", "merge", "-R", REPO, "1", "--dry-run", "--json"])
+        .await;
+    dry.ok();
+    assert!(dry.json()["merge_commit_sha"].is_null());
+    let still = server.gq(&["mr", "view", "-R", REPO, "1", "--json"]).await;
+    assert_eq!(still.ok().json()["status"], "open");
+
+    let merged = server.gq(&["mr", "merge", "-R", REPO, "1", "--yes", "--json"]).await;
+    merged.ok();
+    assert!(merged.json()["merge_commit_sha"].is_string());
+    assert_eq!(merged.json()["merge_request"]["status"], "merged");
+
+    let again = server.gq(&["mr", "merge", "-R", REPO, "1", "--yes", "--json"]).await;
+    again.exits(5);
+    assert_eq!(again.json()["error"]["code"], "invalid_state");
+
+    let tree = server.gq(&["code", "cat", "-R", REPO, "src/extra.rs"]).await;
+    assert_eq!(tree.ok().stdout, "pub fn extra() {}\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edit_and_state_changes() {
+    let server = Server::start().await;
+    server
+        .gq(&["mr", "create", "-R", REPO, "--source", "feature", "--target", "main"])
+        .await
+        .ok();
+    let edited = server
+        .gq(&["mr", "edit", "-R", REPO, "1", "--title", "Better title", "--json"])
+        .await;
+    assert_eq!(edited.ok().json()["title"], "Better title");
+    let draft = server.gq(&["mr", "draft", "-R", REPO, "1", "--json"]).await;
+    assert_eq!(draft.ok().json()["draft"], true);
+    let ready = server.gq(&["mr", "ready", "-R", REPO, "1", "--json"]).await;
+    assert_eq!(ready.ok().json()["draft"], false);
+    let closed = server.gq(&["mr", "close", "-R", REPO, "1"]).await;
+    closed.ok();
+    assert!(closed.stdout.contains("Closed"), "{}", closed.stdout);
+    let reopened = server.gq(&["mr", "reopen", "-R", REPO, "1", "--json"]).await;
+    assert_eq!(reopened.ok().json()["status"], "open");
+}

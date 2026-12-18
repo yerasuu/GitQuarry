@@ -1,0 +1,202 @@
+//! A real GitQuarry API on an ephemeral loopback port, over a fresh bucket
+//! with real git history, and `gq` run against it as a subprocess with its
+//! own temporary HOME.
+
+use gitquarry_core::api;
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_test_support::{Work, git};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use tempfile::TempDir;
+use tokio::io::AsyncWriteExt;
+
+pub const REPO: &str = "alice/proj";
+
+pub struct Server {
+    pub ctx: Arc<AppContext>,
+    pub url: String,
+    /// A full-scope token of alice's naming [`REPO`].
+    pub token: String,
+    pub home: TempDir,
+    alice: Uid,
+    _bucket: TempDir,
+    _work: Work,
+}
+
+/// One `gq` run.
+pub struct Run {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Run {
+    pub fn json(&self) -> Value {
+        serde_json::from_str(&self.stdout).unwrap_or_else(|e| {
+            panic!(
+                "stdout is not one JSON document ({e}):\n{}\nstderr: {}",
+                self.stdout, self.stderr
+            )
+        })
+    }
+
+    #[track_caller]
+    pub fn ok(&self) -> &Run {
+        assert_eq!(self.code, 0, "stdout: {}\nstderr: {}", self.stdout, self.stderr);
+        self
+    }
+
+    #[track_caller]
+    pub fn exits(&self, code: i32) -> &Run {
+        assert_eq!(self.code, code, "stdout: {}\nstderr: {}", self.stdout, self.stderr);
+        self
+    }
+}
+
+impl Server {
+    /// `alice/proj` (alice is an instance admin): `main` with two commits,
+    /// tag `v0.1` on the first, and `feature` one commit ahead of `main`.
+    pub async fn start() -> Server {
+        let bucket = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(gitquarry_test_support::ctx(bucket.path()));
+        gitquarry_test_support::user(&ctx, "alice", true).await;
+        let alice = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+            .await
+            .unwrap()
+            .0
+            .unwrap()
+            .uid;
+        let resolved = gitquarry_core::domain::repo::create(
+            &ctx,
+            REPO,
+            None,
+            None,
+            Some("the project".to_string()),
+            Visibility::Private,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let work = Work::new().await;
+        work.commit(
+            &[
+                ("README.md", "# proj\n\nline three\nline four\n"),
+                ("src/lib.rs", "pub fn answer() -> u32 {\n    42\n}\n"),
+            ],
+            "first",
+        )
+        .await;
+        git(work.path(), &["tag", "v0.1"]).await;
+        work.commit(
+            &[("src/lib.rs", "pub fn answer() -> u32 {\n    43 // needle\n}\n")],
+            "second",
+        )
+        .await;
+        git(work.path(), &["checkout", "-q", "-b", "feature"]).await;
+        work.commit(&[("src/extra.rs", "pub fn extra() {}\n")], "add extra")
+            .await;
+        git(work.path(), &["checkout", "-q", "main"]).await;
+        work.push(&resolved, "refs/heads/main").await;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new()
+            .merge(api::router(&ctx))
+            .with_state(Arc::clone(&ctx));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let mut server = Server {
+            ctx,
+            url,
+            token: String::new(),
+            home: tempfile::tempdir().unwrap(),
+            alice,
+            _bucket: bucket,
+            _work: work,
+        };
+        server.token = server.token_for(&[REPO]).await;
+        server
+    }
+
+    /// A new token of alice's with every repo scope over `repos`.
+    pub async fn token_for(&self, repos: &[&str]) -> String {
+        let mut scopes = BTreeMap::new();
+        for repo in repos {
+            let uid = self.ctx.resolve_repo(repo).await.unwrap().unwrap().uid;
+            scopes.insert(uid, Permission::Owner);
+        }
+        let grant = ApiGrant {
+            scopes: [ApiScope::RepoRead, ApiScope::RepoWrite, ApiScope::RepoAdmin]
+                .into_iter()
+                .collect(),
+            paths: BTreeMap::new(),
+        };
+        gitquarry_core::auth::domain::pat::create_api(&self.ctx, &self.alice, "cli", scopes, grant, None)
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+    }
+
+    pub fn config_dir(&self) -> PathBuf {
+        self.home.path().join("config").join("gq")
+    }
+
+    /// `gq args` with `GQ_HOST` and `GQ_TOKEN` set to this server and its
+    /// token.
+    pub async fn gq(&self, args: &[&str]) -> Run {
+        self.gq_with(args, &[("GQ_HOST", &self.url), ("GQ_TOKEN", &self.token)], None)
+            .await
+    }
+
+    /// `gq args` with only `env` (plus the temporary HOME), stdin `stdin`
+    /// or empty. Asserts that no token of this server shows up in its
+    /// output.
+    pub async fn gq_with(&self, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Run {
+        let run = run_gq(self.home.path(), args, env, stdin).await;
+        for output in [&run.stdout, &run.stderr] {
+            assert!(
+                !output.contains(&self.token),
+                "the token leaked into gq's output: {output}"
+            );
+        }
+        run
+    }
+}
+
+/// `gq` with a clean environment: nothing of the developer's own `GQ_*`
+/// or config reaches it, and stdin is never a terminal.
+pub async fn run_gq(home: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Run {
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_gq"));
+    command
+        .args(args)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .current_dir(home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().expect("starting gq");
+    let mut input = child.stdin.take().unwrap();
+    if let Some(stdin) = stdin {
+        input.write_all(stdin).await.unwrap();
+    }
+    drop(input);
+    let output = child.wait_with_output().await.unwrap();
+    Run {
+        code: output.status.code().expect("gq was killed by a signal"),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
