@@ -221,3 +221,32 @@ async fn revoke_asks_first_and_then_the_token_stops_working() {
     assert_eq!(after.json()["error"]["code"], "invalid_token");
     server.gq(&["token", "revoke", "--yes"]).await.exits(3);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_view_and_revoke_tokens_by_uid() {
+    let server = Server::start().await;
+    let reader = server
+        .account_token("alice", &[gitquarry_core::auth::entities::ApiScope::AccountWrite])
+        .await;
+
+    let listed = server.gq_as(&reader, &["token", "list", "--json"]).await;
+    let items = listed.ok().json()["items"].as_array().unwrap().clone();
+    assert_eq!(items.len(), 2);
+    let other = items.iter().find(|t| t["current"] == false).unwrap();
+    let uid = other["uid"].as_str().unwrap();
+    let human = server.gq_as(&reader, &["token", "list"]).await;
+    assert!(human.ok().stdout.contains("(this token)"), "{}", human.stdout);
+
+    let viewed = server.gq_as(&reader, &["token", "view", uid, "--json"]).await;
+    assert_eq!(viewed.ok().json()["kind"], "api");
+    let by_user = server
+        .gq_as(&reader, &["token", "list", "--user", "alice", "--json"])
+        .await;
+    assert_eq!(by_user.ok().json()["items"].as_array().unwrap().len(), 2);
+
+    server.gq_as(&reader, &["token", "revoke", uid, "--dry-run"]).await.ok();
+    let revoked = server.gq_as(&reader, &["token", "revoke", uid, "--yes"]).await;
+    assert!(revoked.ok().stdout.contains(uid), "{}", revoked.stdout);
+    server.gq(&["repo", "view", REPO]).await.exits(3);
+    server.gq_as(&reader, &["token", "view", uid]).await.exits(4);
+}

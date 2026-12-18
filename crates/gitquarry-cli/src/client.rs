@@ -115,6 +115,30 @@ impl Client {
         }
     }
 
+    /// The uid of the one item `GET <segments>?<key>=<value>` answers, the
+    /// way users (`?username=`) and groups (`?name=`) are looked up; `None`
+    /// when the page is empty.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the lookup fails with; `invalid_response` for a page that
+    /// holds more than one item or one without a uid.
+    pub async fn uid_by(&self, segments: &[&str], key: &str, value: &str) -> Result<Option<String>> {
+        let mut lookup = self.url(segments)?;
+        lookup.query_pairs_mut().append_pair(key, value);
+        let page = self.get(lookup).await?;
+        match page["items"].as_array().map(Vec::as_slice) {
+            Some([]) => Ok(None),
+            Some([item]) => item["uid"]
+                .as_str()
+                .map(|uid| Some(uid.to_string()))
+                .ok_or_else(|| Error::invalid_response(format!("looking up {value} answered no uid"))),
+            _ => Err(Error::invalid_response(format!(
+                "looking up {value} answered no single uid"
+            ))),
+        }
+    }
+
     /// `<host>/_api/v1/repos/<uid>/<segments>`, `repo`'s uid looked up with
     /// [`Self::repo_uid`]. Each command looks its repo up once.
     ///

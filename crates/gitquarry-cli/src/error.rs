@@ -127,6 +127,12 @@ impl Error {
             .with_hint("check the name (namespace/name); the token must name the repo, see `gq api GET /whoami`")
     }
 
+    /// A user or group name that resolves to nothing the token sees,
+    /// classed and coded as [`Self::repo_not_found`] is.
+    pub fn name_not_found(message: impl Into<String>, hint: impl Into<String>) -> Error {
+        Error::new(Class::NotFound, "not_found", message).with_hint(hint)
+    }
+
     pub fn aborted() -> Error {
         Error::new(Class::Generic, "aborted", "aborted, nothing was changed")
     }

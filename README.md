@@ -1225,7 +1225,12 @@ gq auth status
 | `gq code commit --branch B -m MSG --put PATH=FILE --delete PATH --move FROM=TO [--base SHA] [--create-branch]` | Commit local files to a branch that is neither the default nor protected; without `--base`, the branch's head now |
 | `gq token add-repo UID... [--ceiling TIER]` | Name repos this token created or forked in its own scope, by the uid `gq repo create` or `fork` printed (`repo:admin`; 32 per call, 256 per token; a repeat changes nothing) |
 | `gq token audit [--since TIME] [--action ACTION]` | What this token did (`GET /_api/v1/tokens/self/audit`), newest first |
-| `gq token renew [--days N]` / `revoke [--yes]` | Push this token's expiry to N days from now (default 90), or revoke it (asks first) |
+| `gq token renew [UID] [--days N]` / `revoke [UID] [--yes]` | Push a token's expiry to N days from now (default 90), or revoke it (asks first); this token unless a uid is given |
+| `gq token list [--user NAME]` / `view UID` | Your tokens (`account:read`), or a user's for an admin (`admin:read`) |
+| `gq user list [--username NAME]` / `view [NAME]` / `edit [NAME]` | Look users up; your own preferences (`--theme`, `--text-size`, `--density`, `--locale`); an admin's `--admin`, `--storage-quota BYTES\|none` |
+| `gq user create NAME` / `delete NAME [--yes]` | Create or delete a user (admin, `admin:write`) |
+| `gq group list` / `view` / `create [--parent PATH]` / `edit` / `delete [--yes]` | Groups, by path |
+| `gq group member add` / `edit` / `remove GROUP USER [--role ROLE]` | A group's members (its owners) |
 | `gq mr list` / `view` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number |
 | `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
 | `gq release asset upload` / `download` / `delete` | Release assets, streamed both ways; `download -o -` writes to stdout |
@@ -1284,7 +1289,8 @@ and answers what it would do, changing nothing. `release asset upload
 --dry-run` sends no file, only its size as `?size=`, which the server checks
 against the 2 GiB cap. Each run sends a fresh
 `Idempotency-Key`; pass `--idempotency-key` to make a retry of the same write
-safe. `mr merge`, `release delete` and `release asset delete` ask y/N on a
+safe. `mr merge`, `release delete`, `release asset delete`, `token revoke`,
+`user delete`, `group delete` and `group member remove` ask y/N on a
 terminal and otherwise refuse with exit 2 unless `--yes`. A read answered
 429 with a short `Retry-After` is retried once.
 

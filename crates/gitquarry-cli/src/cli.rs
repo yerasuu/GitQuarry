@@ -3,14 +3,16 @@
 //! module under [`crate::commands`].
 
 use crate::client::RepoName;
-use crate::commands::{api, auth, code, mr, release, repo, search, token};
+use crate::commands::{api, auth, code, group, mr, release, repo, search, token, user};
 use crate::error::EXIT_CODES_HELP;
 use clap::{Args, Parser, Subcommand};
 
-const ABOUT: &str = "Work with a GitQuarry server from the command line: repos, code, merge requests, releases.";
+const ABOUT: &str =
+    "Work with a GitQuarry server from the command line: repos, code, merge requests, releases, users and groups.";
 
 const LONG_ABOUT: &str = "\
-Work with a GitQuarry server from the command line: repos, code, merge requests, releases.
+Work with a GitQuarry server from the command line: repos, code, merge requests, releases,
+users and groups.
 
 Built to be driven by scripts and AI agents as much as by people: every command takes
 --json and then prints exactly one JSON document on stdout (the server's answer), lists
@@ -83,9 +85,15 @@ pub enum Command {
     Release(release::Command),
     /// Search across the token's repos: repos, merge requests, commits, or one repo's code
     Search(search::Args),
-    /// This token: add the repos it created, read its audit trail, renew or revoke it
+    /// Tokens: list and view yours, add the repos this one created, read its audit trail, renew or revoke
     #[command(subcommand)]
     Token(token::Command),
+    /// Users: look one up, your preferences, and for instance admins create, edit and delete
+    #[command(subcommand)]
+    User(user::Command),
+    /// Groups: list, view, create, edit, delete and manage members
+    #[command(subcommand)]
+    Group(group::Command),
     /// Call any /_api/v1 endpoint and print its raw JSON; `gq api spec` prints the OpenAPI document,
     /// `gq api batch` runs several GETs in one request
     Api(api::Args),

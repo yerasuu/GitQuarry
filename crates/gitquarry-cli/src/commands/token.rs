@@ -28,6 +28,28 @@ impl Tier {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Your tokens (account:read), or a user's as an admin (admin:read); never a secret
+    #[command(after_help = "\
+Lists every token of yours, this one marked current: git and API tokens,
+their scopes, repos and expiry. --user lists another user's, for an
+instance admin with admin:read.
+
+Examples:
+  gq token list
+  gq token list --user bob --all --json")]
+    List {
+        /// Another user's tokens, by username (instance admins)
+        #[arg(long, value_name = "USERNAME")]
+        user: Option<String>,
+        #[command(flatten)]
+        page: PageArgs,
+    },
+    /// Show one token by uid: label, kind, scopes, repos, expiry, last use
+    #[command(after_help = "Examples:\n  gq token view <uid> --json")]
+    View {
+        /// The token's uid, as `gq token list` shows it
+        uid: String,
+    },
     /// Name repos this token created or forked in its own scope (token with repo:admin)
     #[command(after_help = "\
 Only repos this very token created or forked can be added; any other repo
@@ -69,7 +91,7 @@ Examples:
         #[command(flatten)]
         page: PageArgs,
     },
-    /// Push this token's expiry to N days from now (default 90, or the server's maximum if lower)
+    /// Push a token's expiry to N days from now (default 90, or the server's maximum if lower)
     #[command(after_help = "\
 Sets the expiry, it doesn't add to it: fewer days than the token has left
 shorten it. The server refuses more days than its maximum lifetime, and never
@@ -77,26 +99,38 @@ renews past the token's creation plus that maximum. Scopes, repos and paths
 never change. An expired token can't renew itself: mint a
 new one on /_account/pat.
 
+With a uid, another token of yours (account:write), and only one that
+reaches no further than this one: no scope, repo, ceiling or path it lacks.
+
 Examples:
   gq token renew
-  gq token renew --days 30 --dry-run --json")]
+  gq token renew --days 30 --dry-run --json
+  gq token renew <uid> --days 30")]
     Renew {
+        /// Another token of yours, by uid (default: this token)
+        uid: Option<String>,
         /// Days from now the token expires
         #[arg(long, value_name = "N")]
         days: Option<u32>,
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Revoke this token for good (asks first; --yes to skip)
+    /// Revoke a token for good, this one by default (asks first; --yes to skip)
     #[command(after_help = "\
 Every later request with the token fails as an unknown token would, this
 command included. The token stays in gq's config until `gq auth logout`.
 --dry-run checks the token and revokes nothing, and needs no --yes.
 
+With a uid, another token of yours (account:write), or anyone's for an
+instance admin (admin:write).
+
 Examples:
   gq token revoke --dry-run
-  gq token revoke --yes && gq auth logout")]
+  gq token revoke --yes && gq auth logout
+  gq token revoke <uid> --yes")]
     Revoke {
+        /// Another token, by uid (default: this token)
+        uid: Option<String>,
         #[command(flatten)]
         confirm: ConfirmArgs,
         #[command(flatten)]
@@ -107,6 +141,41 @@ Examples:
 pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
     let client = ctx.client()?;
     match command {
+        Command::List { user, page } => {
+            let url = match &user {
+                Some(username) => {
+                    let uid = super::user::user_uid(&client, username).await?;
+                    client.url(&["users", &uid, "tokens"])?
+                }
+                None => client.url(&["tokens"])?,
+            };
+            let body = paging::list(&client, &url, &page, ctx.out).await?;
+            ctx.out.show(&body, |body| {
+                let rows: Vec<Vec<String>> = output::items(body)
+                    .iter()
+                    .map(|token| {
+                        let label = if token["current"].as_bool() == Some(true) {
+                            format!("{} (this token)", output::field(token, "label"))
+                        } else {
+                            output::field(token, "label")
+                        };
+                        vec![
+                            output::field(token, "uid"),
+                            label,
+                            output::field(token, "kind"),
+                            output::list(token, "scopes"),
+                            output::field(token, "expires_at"),
+                        ]
+                    })
+                    .collect();
+                output::table(&["UID", "LABEL", "KIND", "SCOPES", "EXPIRES"], &rows)
+            });
+            ctx.out.more(&body);
+        }
+        Command::View { uid } => {
+            let body = client.get(client.url(&["tokens", &uid])?).await?;
+            ctx.out.show(&body, describe);
+        }
         Command::AddRepo { repos, ceiling, write } => {
             let mut uids = Vec::with_capacity(repos.len());
             for repo in &repos {
@@ -143,12 +212,12 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             });
             ctx.out.more(&body);
         }
-        Command::Renew { days, write } => {
+        Command::Renew { uid, days, write } => {
             let mut fields = Map::new();
             if let Some(days) = days {
                 fields.insert("days".into(), json!(days));
             }
-            let url = client.url(&["tokens", "self", "renew"])?;
+            let url = client.url(&["tokens", uid.as_deref().unwrap_or("self"), "renew"])?;
             let body = client
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
                 .await?;
@@ -165,17 +234,25 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                 )
             });
         }
-        Command::Revoke { confirm, write } => {
+        Command::Revoke { uid, confirm, write } => {
             if !confirm.yes && !write.dry_run {
-                output::confirm("Revoke the token gq is using; nothing can use it again")?;
+                let question = match &uid {
+                    Some(uid) => format!("Revoke the token {uid}; nothing can use it again"),
+                    None => "Revoke the token gq is using; nothing can use it again".to_string(),
+                };
+                output::confirm(&question)?;
             }
-            let url = client.url(&["tokens", "self"])?;
+            let url = client.url(&["tokens", uid.as_deref().unwrap_or("self")])?;
             let body = client.write(Method::DELETE, url, None, &write).await?;
             ctx.out.show(&body, |body| {
+                // `DELETE /tokens/self` answers `token_uid`, `DELETE /tokens/{uid}` the token itself.
+                let token_uid = match body.get("token_uid") {
+                    Some(_) => output::field(body, "token_uid"),
+                    None => output::field(body, "uid"),
+                };
                 format!(
-                    "{}Revoked token {} ({})",
+                    "{}Revoked token {token_uid} ({})",
                     prefix(&write),
-                    output::field(body, "token_uid"),
                     output::field(body, "label")
                 )
             });
@@ -232,4 +309,31 @@ fn added(body: &Value, write: &WriteArgs) -> String {
         output::field(body, "max_named"),
         output::table(&["REPO", "CEILING", "STATE"], &rows)
     )
+}
+
+fn describe(token: &Value) -> String {
+    let rows: Vec<Vec<String>> = token["repos"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|repo| {
+            vec![
+                output::field(repo, "repo_uid"),
+                output::field(repo, "ceiling"),
+                output::list(repo, "paths"),
+            ]
+        })
+        .collect();
+    [
+        output::field(token, "label"),
+        format!("Uid:        {}", output::field(token, "uid")),
+        format!("Owner:      {}", output::field(token, "owner_uid")),
+        format!("Kind:       {}", output::field(token, "kind")),
+        format!("Scopes:     {}", output::list(token, "scopes")),
+        format!("Expires:    {}", output::field(token, "expires_at")),
+        format!("Last used:  {}", output::field(token, "last_used_at")),
+        String::new(),
+        output::table(&["REPO", "CEILING", "PATHS"], &rows),
+    ]
+    .join("\n")
 }

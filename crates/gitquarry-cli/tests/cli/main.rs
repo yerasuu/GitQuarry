@@ -5,9 +5,11 @@
 mod auth;
 mod code;
 mod errors;
+mod group;
 mod mr;
 mod release;
 mod repo;
 mod search;
 mod server;
 mod token;
+mod user;

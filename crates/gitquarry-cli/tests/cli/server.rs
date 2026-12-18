@@ -145,6 +145,44 @@ impl Server {
             .1
     }
 
+    /// A new token of `owner`'s with `scopes` and no repo, for the account
+    /// and admin commands.
+    pub async fn account_token(&self, owner: &str, scopes: &[ApiScope]) -> String {
+        let owner = gitquarry_core::auth::access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, owner)
+            .await
+            .unwrap()
+            .0
+            .unwrap()
+            .uid;
+        let grant = ApiGrant {
+            scopes: scopes.iter().copied().collect(),
+            paths: BTreeMap::new(),
+        };
+        gitquarry_core::auth::domain::pat::create_api(
+            &self.ctx,
+            &owner,
+            "cli",
+            BTreeMap::new(),
+            grant,
+            Lifetime::Default,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .1
+    }
+
+    /// `gq args` against this server with `token` instead of [`Self::token`].
+    pub async fn gq_as(&self, token: &str, args: &[&str]) -> Run {
+        let run = self
+            .gq_with(args, &[("GQ_HOST", &self.url), ("GQ_TOKEN", token)], None)
+            .await;
+        for output in [&run.stdout, &run.stderr] {
+            assert!(!output.contains(token), "the token leaked into gq's output: {output}");
+        }
+        run
+    }
+
     pub fn config_dir(&self) -> PathBuf {
         self.home.path().join("config").join("gq")
     }
