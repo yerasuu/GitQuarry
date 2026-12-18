@@ -4,6 +4,8 @@
 
 use crate::error::{Error, Result};
 use serde_json::Value;
+use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::io::{BufRead, IsTerminal, Write};
 
 /// How results are printed: `--json` prints each command's one JSON
@@ -59,11 +61,36 @@ pub fn json(body: &Value) {
     println!("{body}");
 }
 
-/// `body` on stdout, ending in exactly one newline unless empty.
+/// `s` with every control character but `\n` and `\t` spelled as `\xNN`
+/// (`\u{NNNN}` for C1), since a commit subject, MR title or search line is
+/// attacker-chosen and a raw ESC or OSC sequence would act on the reader's
+/// terminal. Only the human output goes through this; `--json` keeps the
+/// server's bytes, its own escaping already makes them inert.
+fn defang(s: &str) -> Cow<'_, str> {
+    let hostile = |c: char| c.is_control() && c != '\n' && c != '\t';
+    if !s.contains(hostile) {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if !hostile(c) {
+            out.push(c);
+        } else if c.is_ascii() {
+            let _ = write!(out, "\\x{:02x}", u32::from(c));
+        } else {
+            let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// `body` on stdout, ending in exactly one newline unless empty. Control
+/// characters other than `\n` and `\t` are shown escaped, never sent.
 pub fn text(body: &str) {
     if body.is_empty() {
         return;
     }
+    let body = defang(body);
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(body.as_bytes());
     if !body.ends_with('\n') {
@@ -142,7 +169,7 @@ pub fn table(header: &[&str], rows: &[Vec<String>]) -> String {
 pub fn field(body: &Value, key: &str) -> String {
     match body.get(key) {
         None | Some(Value::Null) => "-".to_string(),
-        Some(Value::String(s)) => s.clone(),
+        Some(Value::String(s)) => defang(s).into_owned(),
         Some(other) => other.to_string(),
     }
 }

@@ -1,4 +1,5 @@
 use crate::server::{REPO, Server};
+use gitquarry_core::storage::merge_requests::{self, MergeRequestMeta};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn open_discuss_and_merge_a_merge_request() {
@@ -170,4 +171,31 @@ async fn the_source_repo_is_sent_as_its_uid() {
         .await;
     missing.exits(4);
     assert_eq!(missing.json()["error"]["code"], "not_found");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn control_sequences_in_a_title_never_reach_the_terminal() {
+    let server = Server::start().await;
+    let title = "pwn\x1b[2J\x1b]52;c;aGk=\x07 \u{9b}31m";
+    let uid = server.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
+    let mr = MergeRequestMeta {
+        number: 1,
+        title: title.to_string(),
+        ..MergeRequestMeta::default()
+    };
+    merge_requests::put_merge_request(server.ctx.backend().as_ref(), &server.ctx.cipher, &uid, &mr, None)
+        .await
+        .unwrap();
+
+    let list = server.gq(&["mr", "list", "-R", REPO]).await;
+    list.ok();
+    assert!(
+        list.stdout.contains(r"pwn\x1b[2J\x1b]52;c;aGk=\x07 \u{9b}31m"),
+        "{}",
+        list.stdout
+    );
+    assert!(!list.stdout.chars().any(|c| c.is_control() && c != '\n' && c != '\t'));
+
+    let json = server.gq(&["mr", "list", "-R", REPO, "--json"]).await;
+    assert_eq!(json.json()["items"][0]["title"], title);
 }

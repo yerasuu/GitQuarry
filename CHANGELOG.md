@@ -613,6 +613,10 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - A `/_api/v1` write refused with a `4xx` no longer leaves an `Idempotency-Key`
   record behind, so failing requests under fresh keys can't fill the bucket;
   the same key can be retried once the request is fixed.
+- `gq` prints control characters from server text (commit subjects, titles,
+  search lines) as visible escapes such as `\x1b` in human output, so a
+  planted terminal sequence no longer acts on your terminal. `--json` output
+  is unchanged.
 
 ## [0.6.1] — 2026-11-06
 
