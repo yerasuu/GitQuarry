@@ -2,6 +2,7 @@
 //! code that runs them.
 
 pub mod auth;
+pub mod repo;
 
 use crate::cli::{Cli, Command, Global};
 use crate::client::Client;
@@ -30,5 +31,6 @@ pub async fn run(cli: Cli, out: Output) -> Result<()> {
     };
     match cli.command {
         Command::Auth(command) => auth::run(command, &ctx).await,
+        Command::Repo(command) => repo::run(command, &ctx).await,
     }
 }

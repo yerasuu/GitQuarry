@@ -7,6 +7,7 @@ mod commands;
 mod config;
 mod error;
 mod output;
+mod paging;
 
 use clap::Parser;
 use cli::Cli;

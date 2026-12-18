@@ -3,7 +3,7 @@
 //! module under [`crate::commands`].
 
 use crate::client::RepoName;
-use crate::commands::auth;
+use crate::commands::{auth, repo};
 use crate::error::EXIT_CODES_HELP;
 use clap::{Args, Parser, Subcommand};
 
@@ -68,6 +68,9 @@ pub enum Command {
     /// Log in, check and log out
     #[command(subcommand)]
     Auth(auth::Command),
+    /// List, view, create, fork and edit repos
+    #[command(subcommand)]
+    Repo(repo::Command),
 }
 
 /// The repo a command acts on.
