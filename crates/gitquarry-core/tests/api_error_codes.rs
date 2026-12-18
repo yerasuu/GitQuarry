@@ -27,3 +27,12 @@ fn an_error_without_its_own_hint_answers_the_codes_default() {
         assert_eq!(error.with_hint("custom").hint(), "custom");
     }
 }
+
+#[test]
+fn the_readme_table_lists_every_code_with_its_status() {
+    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")).unwrap();
+    for code in ErrorCode::ALL {
+        let row = format!("| `{}` | {} |", code.as_str(), code.status().as_u16());
+        assert!(readme.contains(&row), "README has no row `{row}`");
+    }
+}

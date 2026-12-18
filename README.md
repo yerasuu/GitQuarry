@@ -924,6 +924,7 @@ when `gitquarry-artifacts` does.
 | `idempotency_key_in_use` | 409 | The first request with this key is still running. |
 | `already_exists` | 409 | A repo or release with that name exists. |
 | `edit_conflict` | 409 | The thing changed between read and write; nothing written. |
+| `precondition_failed` | 412 | `If-Match` names an older version of the resource; nothing written. |
 | `invalid_state` | 409 | The merge request's status or draft state doesn't allow the action. |
 | `stale_head` | 409 | The review names a source head that is no longer current. |
 | `merge_blocked` | 409 | A gate refuses the merge for now. |
@@ -959,7 +960,7 @@ Lists answer `{items, next_cursor}` and take `limit` (default 50, at most
 counting would mean walking the whole history, tree or bucket listing.
 
 `gq` maps the status to its exit code (see below): 401 and 403 to 3, 404 to 4,
-409 to 5, 429 to 6, 5xx to 8, any other 4xx to 1.
+409 and 412 to 5, 429 to 6, 5xx to 8, any other 4xx to 1.
 
 ## Command-line client (`gq`)
 

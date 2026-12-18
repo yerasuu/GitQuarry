@@ -45,6 +45,10 @@ pub enum ErrorCode {
     /// request reading it and writing it; nothing was written. A retry
     /// (under a new `Idempotency-Key`) applies on top of the newer state.
     EditConflict,
+    /// An `If-Match` that names none of the resource's current version:
+    /// someone changed it since the client read it. Nothing was written;
+    /// read it again for the new `ETag`.
+    PreconditionFailed,
     /// The merge request isn't in a status or draft state that allows the
     /// action: closing a closed one, editing or merging a merged one,
     /// merging a draft.
@@ -72,7 +76,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code, in the order the README table lists them.
-    pub const ALL: [ErrorCode; 22] = [
+    pub const ALL: [ErrorCode; 23] = [
         ErrorCode::Unauthenticated,
         ErrorCode::InvalidToken,
         ErrorCode::Forbidden,
@@ -87,6 +91,7 @@ impl ErrorCode {
         ErrorCode::ResponseTooLarge,
         ErrorCode::AlreadyExists,
         ErrorCode::EditConflict,
+        ErrorCode::PreconditionFailed,
         ErrorCode::InvalidState,
         ErrorCode::StaleHead,
         ErrorCode::MergeBlocked,
@@ -113,6 +118,7 @@ impl ErrorCode {
             ErrorCode::ResponseTooLarge => "response_too_large",
             ErrorCode::AlreadyExists => "already_exists",
             ErrorCode::EditConflict => "edit_conflict",
+            ErrorCode::PreconditionFailed => "precondition_failed",
             ErrorCode::InvalidState => "invalid_state",
             ErrorCode::StaleHead => "stale_head",
             ErrorCode::MergeBlocked => "merge_blocked",
@@ -143,6 +149,7 @@ impl ErrorCode {
             | ErrorCode::MergeBlocked
             | ErrorCode::MergeConflict
             | ErrorCode::TokenScopeFull => StatusCode::CONFLICT,
+            ErrorCode::PreconditionFailed => StatusCode::PRECONDITION_FAILED,
             ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::ArtifactsUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::ArtifactsUnreachable => StatusCode::BAD_GATEWAY,
@@ -167,6 +174,7 @@ impl ErrorCode {
             ErrorCode::ResponseTooLarge => "The answer is over the instance's `[api] max_response_bytes`.",
             ErrorCode::AlreadyExists => "A repo or release with that name already exists.",
             ErrorCode::EditConflict => "The thing changed between the read and the write; nothing was written.",
+            ErrorCode::PreconditionFailed => "`If-Match` names an older version of the resource; nothing was written.",
             ErrorCode::InvalidState => "The merge request's status or draft state doesn't allow the action.",
             ErrorCode::StaleHead => "The review names a source head that is no longer the branch's head.",
             ErrorCode::MergeBlocked => {
@@ -200,6 +208,9 @@ impl ErrorCode {
             ErrorCode::ResponseTooLarge => "ask for fewer items with `limit`, or for a narrower path",
             ErrorCode::AlreadyExists => "pick another name",
             ErrorCode::EditConflict => "read the current state and retry under a new `Idempotency-Key`",
+            ErrorCode::PreconditionFailed => {
+                "GET the resource again and retry with its new `ETag` under a new `Idempotency-Key`"
+            }
             ErrorCode::InvalidState => "view the merge request and act on the state it is in now",
             ErrorCode::StaleHead => "view the merge request again and review its current `head_sha`",
             ErrorCode::MergeBlocked => "view the merge request, satisfy what the message names, then retry",
