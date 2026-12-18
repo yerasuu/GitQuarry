@@ -3,6 +3,20 @@
 # docker build -f deploy/Dockerfile .
 FROM rust:1.98-bookworm AS builder
 
+# Linker hardening, checked on the result by scripts/check-hardening.sh in the
+# release workflow: full RELRO (`-z relro -z now`) and a non-executable stack,
+# spelled out although rustc defaults to both on linux-gnu, so a toolchain
+# change can't drop one silently. PIE is rustc's default here and is checked,
+# not forced: `-C relocation-model=pie` also reaches the cdylibs some
+# dependencies build (crc-fast) and fails their link (R_X86_64_TPOFF32 with
+# -shared). The remaps keep the builder's paths out of panic messages and the
+# same on every build. Builder stage only: none of it reaches the runtime
+# image.
+ENV RUSTFLAGS="-C link-arg=-Wl,-z,relro,-z,now -C link-arg=-Wl,-z,noexecstack --remap-path-prefix=/usr/src/gitquarry=/build --remap-path-prefix=/usr/local/cargo=/cargo"
+# The release workflow passes the tag commit's time; build scripts that stamp
+# a date read it instead of the clock.
+ARG SOURCE_DATE_EPOCH
+
 WORKDIR /usr/src/gitquarry
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
