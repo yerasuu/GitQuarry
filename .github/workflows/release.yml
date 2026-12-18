@@ -1,9 +1,11 @@
 name: release
 
 # A `vX.Y.Z` tag push builds the image for amd64 and arm64 on native runners,
-# publishes a multi-arch manifest to GHCR and a GitHub release with binaries.
-# workflow_dispatch builds images and binaries without pushing or releasing.
-# Nothing here runs on pull requests, so no fork can reach the write tokens.
+# publishes a multi-arch manifest to Docker Hub (public repository named by the
+# DOCKERHUB_IMAGE variable) and a GitHub release with binaries.
+# workflow_dispatch builds images and binaries without logging in, pushing or
+# releasing, and reads no secret. Nothing here runs on pull requests, so no
+# fork can reach the secrets or the write tokens.
 on:
   push:
     tags: ["v*.*.*"]
@@ -52,8 +54,29 @@ jobs:
           echo "publish=true" >> "$GITHUB_OUTPUT"
           echo "stable=$stable" >> "$GITHUB_OUTPUT"
 
-  build:
+  preflight:
+    if: needs.verify.outputs.publish == 'true'
     needs: verify
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the Docker Hub settings
+        env:
+          IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+          HAS_USER: ${{ secrets.DOCKERHUB_USERNAME != '' }}
+          HAS_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+        run: |
+          set -eu
+          [ "$HAS_USER" = true ] || { echo "secret DOCKERHUB_USERNAME is not set" >&2; exit 1; }
+          [ "$HAS_TOKEN" = true ] || { echo "secret DOCKERHUB_TOKEN is not set" >&2; exit 1; }
+          [ -n "$IMAGE" ] || { echo "repository variable DOCKERHUB_IMAGE is not set" >&2; exit 1; }
+          if ! printf '%s' "$IMAGE" | grep -Eq '^[a-z0-9]+([._-][a-z0-9]+)*/[a-z0-9]+([._-][a-z0-9]+)*$'; then
+            echo "DOCKERHUB_IMAGE must be lowercase <namespace>/<repository>" >&2
+            exit 1
+          fi
+
+  build:
+    needs: [verify, preflight]
+    if: ${{ !cancelled() && !failure() }}
     strategy:
       fail-fast: true
       matrix:
@@ -67,20 +90,19 @@ jobs:
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
-      packages: write
+    env:
+      # A dry run only needs a name to build under; nothing is pushed.
+      IMAGE: ${{ needs.verify.outputs.publish == 'true' && vars.DOCKERHUB_IMAGE || 'gitquarry' }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Name the image
-        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         if: needs.verify.outputs.publish == 'true'
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: meta
         uses: docker/metadata-action@v5
         with:
@@ -94,7 +116,7 @@ jobs:
           file: deploy/Dockerfile
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ needs.verify.outputs.publish }}
+          outputs: ${{ needs.verify.outputs.publish == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
           cache-from: type=gha,scope=${{ matrix.pair }}
           cache-to: type=gha,scope=${{ matrix.pair }},mode=max
           # The merge job attests the final manifest; a per-arch provenance
@@ -121,23 +143,21 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      packages: write
       id-token: write
       attestations: write
+    env:
+      IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: ${{ runner.temp }}/digests
           pattern: digests-*
           merge-multiple: true
-      - name: Name the image
-        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: meta
         uses: docker/metadata-action@v5
         with:
@@ -162,9 +182,11 @@ jobs:
           echo "$IMAGE:$VERSION is $digest" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-name: ${{ env.IMAGE }}
+          subject-name: index.docker.io/${{ env.IMAGE }}
           subject-digest: ${{ steps.digest.outputs.digest }}
-          push-to-registry: true
+          # The attestation stays on GitHub; Docker Hub is not assumed to
+          # store it. Verify with `gh attestation verify oci://...`.
+          push-to-registry: false
 
   binaries:
     needs: verify
