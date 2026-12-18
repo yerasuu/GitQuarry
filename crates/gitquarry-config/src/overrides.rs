@@ -138,6 +138,7 @@ fn coerce(raw: &str, existing: Option<&Value>) -> Value {
     }
     match format!("v = {raw}").parse::<Table>() {
         Ok(mut parsed) => parsed.remove("v").unwrap_or_else(|| Value::String(raw.to_owned())),
+        // Any TOML parse failure means the same thing: the text is not a TOML value, so it is a plain string.
         Err(_) => Value::String(raw.to_owned()),
     }
 }

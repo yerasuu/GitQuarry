@@ -108,6 +108,7 @@ impl Report {
 pub async fn run(rest: &[String]) -> ExitCode {
     let (sets, rest) = take_sets(rest);
     if let Err(e) = gitquarry_config::set_cli("GITQUARRY_CONFIG", None, sets) {
+        // `config-check` is a CLI subcommand whose output is the answer, not a log line.
         eprintln!("config check: {e:#}");
         return ExitCode::from(2);
     }
