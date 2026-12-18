@@ -7,6 +7,11 @@ use tracing::error;
 /// The machine-readable half of an [`ApiError`]. Clients branch on
 /// [`Self::as_str`], so a variant's string never changes once released; a
 /// new failure gets a new variant instead of reusing a close one.
+///
+/// The list is closed: [`Self::ALL`] holds every code a `/_api/v1` or
+/// `/_packages/*` answer made by core can carry, each with the one status
+/// [`Self::status`] gives it, whatever the endpoint. A new code is added to
+/// `ALL` in the same change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ErrorCode {
@@ -66,6 +71,32 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
+    /// Every code, in the order the README table lists them.
+    pub const ALL: [ErrorCode; 22] = [
+        ErrorCode::Unauthenticated,
+        ErrorCode::InvalidToken,
+        ErrorCode::Forbidden,
+        ErrorCode::NotFound,
+        ErrorCode::MethodNotAllowed,
+        ErrorCode::InvalidCursor,
+        ErrorCode::InvalidParameter,
+        ErrorCode::RequestTooLarge,
+        ErrorCode::IdempotencyKeyReused,
+        ErrorCode::IdempotencyKeyInUse,
+        ErrorCode::RateLimited,
+        ErrorCode::ResponseTooLarge,
+        ErrorCode::AlreadyExists,
+        ErrorCode::EditConflict,
+        ErrorCode::InvalidState,
+        ErrorCode::StaleHead,
+        ErrorCode::MergeBlocked,
+        ErrorCode::MergeConflict,
+        ErrorCode::TokenScopeFull,
+        ErrorCode::ArtifactsUnavailable,
+        ErrorCode::ArtifactsUnreachable,
+        ErrorCode::Internal,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             ErrorCode::Unauthenticated => "unauthenticated",
@@ -118,11 +149,76 @@ impl ErrorCode {
             ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
+
+    /// What the code means, for the README table and `gq` help.
+    pub fn description(self) -> &'static str {
+        match self {
+            ErrorCode::Unauthenticated => "No bearer credential was sent.",
+            ErrorCode::InvalidToken => "The bearer token is malformed, unknown, revoked, expired or its owner is gone.",
+            ErrorCode::Forbidden => "The token's scopes, ceiling, paths or owner's permission don't allow this.",
+            ErrorCode::NotFound => "No such endpoint, repo, revision, path, merge request or release for this token.",
+            ErrorCode::MethodNotAllowed => "The endpoint doesn't take that HTTP method.",
+            ErrorCode::InvalidCursor => "The `cursor` was not issued for this listing.",
+            ErrorCode::InvalidParameter => "A query parameter, header, path or JSON body field is missing or invalid.",
+            ErrorCode::RequestTooLarge => "The request body is over what the write accepts.",
+            ErrorCode::IdempotencyKeyReused => "The `Idempotency-Key` was already used for a different request.",
+            ErrorCode::IdempotencyKeyInUse => "The first request with this `Idempotency-Key` is still running.",
+            ErrorCode::RateLimited => "Over the token's rate limit, or the client address's for failed credentials.",
+            ErrorCode::ResponseTooLarge => "The answer is over the instance's `[api] max_response_bytes`.",
+            ErrorCode::AlreadyExists => "A repo or release with that name already exists.",
+            ErrorCode::EditConflict => "The thing changed between the read and the write; nothing was written.",
+            ErrorCode::InvalidState => "The merge request's status or draft state doesn't allow the action.",
+            ErrorCode::StaleHead => "The review names a source head that is no longer the branch's head.",
+            ErrorCode::MergeBlocked => {
+                "A gate refuses the merge for now: reviews, a diverged fast-forward, a gone branch."
+            }
+            ErrorCode::MergeConflict => "The merge would conflict; nothing was written.",
+            ErrorCode::TokenScopeFull => "Adding the repos would pass the most repos one token may name.",
+            ErrorCode::ArtifactsUnavailable => "`/_packages/*` on an instance without `[artifacts]`.",
+            ErrorCode::ArtifactsUnreachable => "The package registry didn't answer or stalled.",
+            ErrorCode::Internal => "A server-side failure; the details are in the server log, not in the answer.",
+        }
+    }
+
+    /// The next step when the failing site has no more specific one: what
+    /// the caller does to fix the request, or to get the same answer again.
+    pub fn default_hint(self) -> &'static str {
+        match self {
+            ErrorCode::Unauthenticated => "send `Authorization: Bearer <token>` with an API access token",
+            ErrorCode::InvalidToken => "create an API token with `gq login` or in the web UI and send it whole",
+            ErrorCode::Forbidden => "use a token whose scopes and ceiling allow this, see `GET /_api/v1/whoami`",
+            ErrorCode::NotFound => {
+                "check the path, repo name and `rev`; `GET /_api/v1/whoami` lists what the token names"
+            }
+            ErrorCode::MethodNotAllowed => "use the method the endpoint documents",
+            ErrorCode::InvalidCursor => "pass back `next_cursor` from the previous page unchanged, or omit `cursor`",
+            ErrorCode::InvalidParameter => "fix the field the message names and resend the request",
+            ErrorCode::RequestTooLarge => "send a smaller body",
+            ErrorCode::IdempotencyKeyReused => "use a new `Idempotency-Key` for a new request",
+            ErrorCode::IdempotencyKeyInUse => "retry the same request in a few seconds to get its answer",
+            ErrorCode::RateLimited => "wait the seconds `Retry-After` gives, then retry",
+            ErrorCode::ResponseTooLarge => "ask for fewer items with `limit`, or for a narrower path",
+            ErrorCode::AlreadyExists => "pick another name",
+            ErrorCode::EditConflict => "read the current state and retry under a new `Idempotency-Key`",
+            ErrorCode::InvalidState => "view the merge request and act on the state it is in now",
+            ErrorCode::StaleHead => "view the merge request again and review its current `head_sha`",
+            ErrorCode::MergeBlocked => "view the merge request, satisfy what the message names, then retry",
+            ErrorCode::MergeConflict => {
+                "merge the target branch into the source, resolve the conflicts, push and retry"
+            }
+            ErrorCode::TokenScopeFull => "use another token for the rest of the repos",
+            ErrorCode::ArtifactsUnavailable => "an operator enables it with an `[artifacts]` section in gitquarry.toml",
+            ErrorCode::ArtifactsUnreachable => {
+                "retry later; if it persists, an operator should check gitquarry-artifacts"
+            }
+            ErrorCode::Internal => "retry later; if it persists, an operator should check the server log",
+        }
+    }
 }
 
 /// Every `/_api/v1` failure, answered as `{"code", "message", "hint"}` with
-/// the status [`ErrorCode::status`] gives. `hint` is always present (`null`
-/// when there is nothing to suggest) so a client never has to probe for it.
+/// the status [`ErrorCode::status`] gives. `hint` is always a string: the
+/// one set with [`Self::with_hint`], else [`ErrorCode::default_hint`].
 /// `message` and `hint` are for a human or an agent to read and may be
 /// reworded; only `code` is part of the contract.
 #[derive(Debug)]
@@ -136,7 +232,7 @@ pub struct ApiError {
 struct Body<'a> {
     code: &'static str,
     message: &'a str,
-    hint: Option<&'a str>,
+    hint: &'a str,
 }
 
 impl ApiError {
@@ -169,8 +265,8 @@ impl ApiError {
         &self.message
     }
 
-    pub fn hint(&self) -> Option<&str> {
-        self.hint.as_deref()
+    pub fn hint(&self) -> &str {
+        self.hint.as_deref().unwrap_or_else(|| self.code.default_hint())
     }
 }
 
@@ -179,9 +275,10 @@ impl IntoResponse for ApiError {
         let body = Body {
             code: self.code.as_str(),
             message: &self.message,
-            hint: self.hint.as_deref(),
+            hint: self.hint(),
         };
-        let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| br#"{"code":"internal"}"#.to_vec());
+        let bytes = serde_json::to_vec(&body)
+            .unwrap_or_else(|_| br#"{"code":"internal","message":"internal error","hint":""}"#.to_vec());
         let mut response = (
             self.code.status(),
             [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))],
