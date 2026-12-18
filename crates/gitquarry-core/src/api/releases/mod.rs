@@ -15,8 +15,10 @@
 //! the tree.
 
 mod read;
+mod write;
 
 pub(super) use read::{list, view};
+pub(super) use write::{create, delete, edit};
 
 use super::auth::{ApiPrincipal, Area};
 use super::error::{ApiError, ErrorCode};
@@ -24,12 +26,13 @@ use super::repos::{Target, target};
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
 use crate::domain::release::{self, Rejection, RejectionKind};
+use crate::storage::audit;
 use crate::storage::remote::{AssetMeta, ReleaseMeta};
 use crate::validate;
 use axum::extract::Path;
 use axum::extract::rejection::PathRejection;
 use axum::http::Uri;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// A repo the request may act on, and the permission it acts with: the
 /// lower of the owner's and the token's.
@@ -67,7 +70,31 @@ impl Gate {
     fn may_write(&self) -> bool {
         release::may_write(Some(self.permission))
     }
+
+    async fn record(
+        &self,
+        ctx: &AppContext,
+        principal: &ApiPrincipal,
+        action: &str,
+        tag: &str,
+        detail: Option<String>,
+    ) {
+        audit::record(
+            ctx.backend().as_ref(),
+            &ctx.cipher,
+            &principal.user().username,
+            action,
+            &format!("{}@{tag}", self.target.full_name),
+            detail,
+        )
+        .await;
+    }
 }
+
+/// The body of an action that takes none: empty or `{}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoFields {}
 
 /// The last `?key=` of `uri`.
 fn query(uri: &Uri, key: &str) -> Option<String> {
@@ -94,6 +121,10 @@ fn invalid(field: &str, e: &anyhow::Error) -> ApiError {
 
 fn encode(value: &str) -> String {
     form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+fn view_url(full_name: &str, tag: &str) -> String {
+    format!("{}/releases/view/{full_name}?tag={}", super::PREFIX, encode(tag))
 }
 
 fn download_url(full_name: &str, tag: &str, name: &str) -> String {
@@ -216,4 +247,9 @@ fn domain_error(e: &anyhow::Error) -> ApiError {
         RejectionKind::TooLarge => ApiError::new(ErrorCode::RequestTooLarge, message)
             .with_hint(format!("an asset holds at most {} bytes", release::MAX_ASSET_BYTES)),
     }
+}
+
+fn edit_conflict() -> ApiError {
+    ApiError::new(ErrorCode::EditConflict, "the release changed while this request ran")
+        .with_hint("view it again and retry under a new Idempotency-Key")
 }

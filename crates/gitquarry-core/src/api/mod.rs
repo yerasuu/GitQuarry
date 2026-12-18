@@ -24,7 +24,7 @@ pub mod write;
 
 use crate::app::AppContext;
 use axum::Router;
-use axum::routing::{any, get, patch, post};
+use axum::routing::{any, delete, get, patch, post};
 use error::{ApiError, ErrorCode};
 use std::sync::Arc;
 
@@ -116,6 +116,18 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
         .route(
             "/_api/v1/releases/view/{*repo}",
             get(releases::view).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/releases/create/{*repo}",
+            post(releases::create).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/releases/edit/{*repo}",
+            patch(releases::edit).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/releases/delete/{*repo}",
+            delete(releases::delete).fallback(method_not_allowed),
         )
         .route("/_api/v1/{*rest}", any(not_found))
         .layer(axum::middleware::from_fn_with_state(
