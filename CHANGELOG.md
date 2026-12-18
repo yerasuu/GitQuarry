@@ -132,6 +132,12 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   each call needs), both built from the routes the server answers, so they
   never drift from it. Both need an API token. `gq api spec` prints the
   document and `gq api GET /` the index.
+- `GET /_api/v1/search` finds repos (name, description, topics), merge
+  requests (title, description, number) and commit subjects across every
+  repo a token can read, and a repo's code when `repo` names it. A repo the
+  token can't read never shows, not even in a count; one request looks at
+  25 repos at most and hands back a cursor for the rest. `gq search` wraps
+  it (`--type`, `--repo`, `--namespace`, `--status`, `--all`).
 - `/_api/v1` errors come from a closed list of 23 codes, each with one fixed
   HTTP status, and every error carries a `hint` string with the next step
   (it was `null` for some). The table is in the README ("API errors").

@@ -948,6 +948,31 @@ too, and its tag covers the source head, so a push since the read is 412.
 `If-Match` is optional: without it the write applies to the version the
 request read, and a change landing in between is `edit_conflict` (409).
 
+### Searching across repos
+
+`GET /_api/v1/search?type=&q=` finds `q` in every repo the token names and
+may read (`repo:read`), in repo uid order, as one page of
+`{type, query, items, next_cursor, budget_exhausted}`:
+
+| `type` | Matches | Each item |
+| --- | --- | --- |
+| `repos` | Name, display name, description, topics | The repo, as `GET /repos/{uid}` answers it |
+| `merges` | Title, description, or the number (`12`, `#12`); `status=open` (default), `closed`, `all` | The merge request, plus `repo: {uid, url, full_name}` |
+| `commits` | Subjects in the repo's search index, newest first (built after each push; a repo not pushed to since has none) | `{repo, sha, subject}` |
+| `code` | Needs `repo`: the per-repo `GET /repos/{uid}/search`, with its `rev`, `path` and `ignore_case` | That endpoint's answer |
+
+`q` is a fixed string matched ignoring ASCII case, never a pattern: 1 to
+255 bytes, not starting with `-`, no control characters; anything else, an
+unknown `type` or `status`, is `invalid_parameter`. `namespace=` keeps the
+repos directly under one user or group, `repo=<uid>` one repo, answered
+`not_found` exactly as `GET /repos/{uid}` would. A repo the token can't
+read adds nothing, not even to a count; one where the token is confined to
+paths adds no merge requests or commits, which span the whole tree (with
+`repo=` naming it, that is `forbidden`). One request examines at most 25
+repos and never runs git over them; past that the page ends with
+`budget_exhausted: true` and a `next_cursor` that resumes at the next repo,
+so a page can be short of `limit` and still have more.
+
 ### Discovering the API
 
 Two endpoints describe all the others. They need an API token like
@@ -1054,6 +1079,7 @@ gq auth status
 | `gq auth login --with-token` / `status` / `logout` | Store (from stdin, checked against `/whoami`), show, forget a token |
 | `gq repo list` / `view` / `create` / `fork` / `edit` | Repos the token names; create needs `repo:admin` and an instance admin |
 | `gq code tree` / `cat` / `log` / `diff` / `search` | Read a repo at any revision; `cat --lines A:B`, `search` is a fixed string |
+| `gq search QUERY [--type repos\|merges\|commits\|code] [--repo NAME] [--namespace NS] [--status S]` | Search across the token's repos (`GET /_api/v1/search`); `--type code` needs `--repo` |
 | `gq token add-repo UID... [--ceiling TIER]` | Name repos this token created or forked in its own scope, by the uid `gq repo create` or `fork` printed (`repo:admin`; 32 per call, 256 per token; a repeat changes nothing) |
 | `gq token audit [--since TIME] [--action ACTION]` | What this token did (`GET /_api/v1/tokens/self/audit`), newest first |
 | `gq token renew [--days N]` / `revoke [--yes]` | Push this token's expiry to N days from now (default 90), or revoke it (asks first) |
@@ -1066,7 +1092,9 @@ gq auth status
 
 The repo is `-R/--repo namespace/name` (nested groups allowed), or `GQ_REPO`;
 `gq repo view|fork|edit` also take it as an argument. `gq repo`, `gq code`,
-`gq mr` and `gq release` look its uid up with `?full_name=` first. Every command has
+`gq mr` and `gq release` look its uid up with `?full_name=` first, as
+`gq search --repo` does (which never reads `GQ_REPO`, so a search stays
+across repos unless asked). Every command has
 `--help` with examples.
 
 **Repo timestamps.** Every repo answer carries `created_at` and `updated_at`
