@@ -170,6 +170,30 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   - `POST /_api/v1/merges/merge/{namespace/name}?number=`: merge with
     `merge`, `squash`, `rebase` or `fast_forward`, optionally deleting the
     source branch.
+- `/_api/v1/releases` endpoints, to work with releases and their files
+  (reads need `repo:read`, and a draft shows only to a token that could
+  publish it; every write needs `repo:write` and developer on the repo, as
+  the web UI's release forms do; a token confined to paths gets none of
+  them). The release's tag goes in `?tag=`, an asset's file name in
+  `?name=`:
+  - `GET /_api/v1/releases/list/{namespace/name}`: releases, newest first,
+    paged.
+  - `GET /_api/v1/releases/view/{namespace/name}?tag=`: one release with
+    its notes, flags and assets (size, type, SHA-256, download URL).
+  - `POST /_api/v1/releases/create/{namespace/name}`: a release of an
+    existing tag, or of a new tag created at `target` (a branch, tag or
+    commit); `generate_notes` fills the notes from the commits since the
+    previous tag. The source archives follow in the background, as in the
+    web UI.
+  - `PATCH /_api/v1/releases/edit/{namespace/name}?tag=`: title, notes,
+    draft, prerelease.
+  - `DELETE /_api/v1/releases/delete/{namespace/name}?tag=`: the release and
+    its files; the tag stays.
+  - `POST /_api/v1/releases/assets/upload/{namespace/name}?tag=&name=`: the
+    request body is the file, up to 2 GiB, streamed to disk.
+  - `GET /_api/v1/releases/assets/download/{namespace/name}?tag=&name=`: the
+    file, streamed.
+  - `DELETE /_api/v1/releases/assets/delete/{namespace/name}?tag=&name=`.
 - Repo visibility `unlisted`: anyone with the URL reads and clones the
   repo without signing in, but it is left out of the index, search,
   profiles, group pages and federation, and every page carries `noindex`.
