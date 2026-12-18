@@ -31,6 +31,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # The hosted runner has ~14 GB free and a whole-workspace test build
+      # (hundreds of integration-test binaries) needs more. These toolchains
+      # are preinstalled and unused here; removing them frees ~25 GB.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: Install the toolchain
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
