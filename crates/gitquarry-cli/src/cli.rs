@@ -3,7 +3,7 @@
 //! module under [`crate::commands`].
 
 use crate::client::RepoName;
-use crate::commands::{api, auth, code, mr, release, repo};
+use crate::commands::{api, auth, code, mr, release, repo, token};
 use crate::error::EXIT_CODES_HELP;
 use clap::{Args, Parser, Subcommand};
 
@@ -80,6 +80,9 @@ pub enum Command {
     /// Releases and their assets
     #[command(subcommand)]
     Release(release::Command),
+    /// What this token names: add the repos it created
+    #[command(subcommand)]
+    Token(token::Command),
     /// Call any /_api/v1 endpoint and print its raw JSON
     Api(api::Args),
     /// Print a shell completion script

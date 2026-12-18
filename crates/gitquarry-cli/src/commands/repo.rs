@@ -47,8 +47,9 @@ pub enum Command {
     },
     /// Create an empty repo (instance admins, token with repo:admin)
     #[command(after_help = "\
-A new repo is not added to the token that created it: grant it to the token on
-/_account/pat before reading or writing it with this token.
+A new repo is not added to the token that created it: name it with
+`gq token add-repo` (or grant it on /_account/pat) before reading or writing
+it with this token.
 
 Examples:
   gq repo create api --namespace team --description \"The API\"
@@ -152,7 +153,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             ctx.out.show(&body, |body| written(body, &write, "Created"));
             if !write.dry_run {
                 ctx.out.note(
-                    "note: the new repo is not granted to this token; add it on /_account/pat to use it from here",
+                    "note: the new repo is not granted to this token; run `gq token add-repo` to use it from here",
                 );
             }
         }

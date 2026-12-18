@@ -7,6 +7,7 @@ pub mod code;
 pub mod mr;
 pub mod release;
 pub mod repo;
+pub mod token;
 
 use crate::cli::{BodyArgs, Cli, Command, Global};
 use crate::client::Client;
@@ -41,6 +42,7 @@ pub async fn run(cli: Cli, out: Output) -> Result<()> {
         Command::Code(command) => code::run(command, &ctx).await,
         Command::Mr(command) => mr::run(command, &ctx).await,
         Command::Release(command) => release::run(command, &ctx).await,
+        Command::Token(command) => token::run(command, &ctx).await,
         Command::Api(args) => api::run(args, &ctx).await,
         Command::Completion { shell } => {
             output::completion(shell, &mut Cli::command());
