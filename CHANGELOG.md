@@ -86,10 +86,17 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 ### Added
 
 - GitHub workflows build and publish a multi-arch (amd64, arm64) image to
-  Docker Hub (public) and release binaries from a `vX.Y.Z` tag, and check fmt, clippy and
-  tests on pull requests. `deploy/docker-compose.hub.yml` runs the published
-  image, and [docs/deploy-raspberry-pi.md](docs/deploy-raspberry-pi.md) covers
-  a Raspberry Pi deployment.
+  Docker Hub (public, `yerasuu/gitquarry`) and release binaries from a
+  `vX.Y.Z` tag, and check fmt, clippy, tests and `cargo audit` on pull
+  requests. The published image is smoke-tested on both architectures
+  before `latest` moves to it; a failed smoke test leaves the version tag
+  published but `latest` and the GitHub release untouched. Each release
+  carries build provenance attestations, an SPDX SBOM per image platform,
+  `SHA256SUMS`, and the two files a Pi needs: `docker-compose.hub.yml`
+  (self-contained, image from Docker Hub, version required) and
+  `hub.env.example`. [docs/deploy-raspberry-pi.md](docs/deploy-raspberry-pi.md)
+  covers a Raspberry Pi deployment and the release pipeline. The image still
+  ships no configuration: `gitquarry.toml` is yours to write and mount.
 
 - `/_api/v1` errors come from a closed list of 22 codes, each with one fixed
   HTTP status, and every error carries a `hint` string with the next step
@@ -363,6 +370,10 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   from a per-repo index instead of every issue at once.
 - `.dockerignore` keeps `gitquarry*.toml` configs (passphrase, S3 keys)
   out of image builds.
+- Release builds (the image and the binaries) use thin LTO with one codegen
+  unit and drop debug info but keep symbols, so a panic backtrace still names
+  its functions. Integer overflow checks stay on in release builds: an
+  overflow fails the request that hit it instead of wrapping silently.
 
 ### Fixed
 
@@ -450,6 +461,14 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   be a loopback address, or the configuration is refused.
 - The Docker compose files publish the web port on 127.0.0.1 only and mount
   `gitquarry.toml` read-only, and the image no longer runs as root.
+- Released binaries, in the image and the tarballs, are position-independent
+  with full RELRO and a non-executable stack, checked on every release
+  (`scripts/check-hardening.sh`). `docker-compose.hub.yml` has an opt-in
+  hardening block (no new privileges, no capabilities, a pids limit).
+- The release workflow pins every action by commit SHA and keeps the Docker
+  Hub token in a `docker` environment that only the publishing jobs, on a tag
+  push, can read; a manual dry run reads no secret. Each image is scanned for
+  known vulnerabilities (informational, in the Security tab).
 - Updated crates with security advisories (rustls-webpki, serde_json, url,
   pulldown-cmark, zstd, tokio, zip); `cargo audit` is clean, with the
   advisories that can't be reached listed in `.cargo/audit.toml`.
