@@ -1,5 +1,5 @@
 use super::Ctx;
-use crate::cli::{PageArgs, WriteArgs};
+use crate::cli::{ConfirmArgs, PageArgs, WriteArgs};
 use crate::client::{RepoName, append_query};
 use crate::error::Result;
 use crate::{output, paging};
@@ -66,6 +66,38 @@ Examples:
         #[command(flatten)]
         page: PageArgs,
     },
+    /// Push this token's expiry to N days from now (default 90, or the server's maximum if lower)
+    #[command(after_help = "\
+Sets the expiry, it doesn't add to it: fewer days than the token has left
+shorten it. The server refuses more days than its maximum lifetime. Scopes,
+repos and paths never change. An expired token can't renew itself: mint a
+new one on /_account/pat.
+
+Examples:
+  gq token renew
+  gq token renew --days 30 --dry-run --json")]
+    Renew {
+        /// Days from now the token expires
+        #[arg(long, value_name = "N")]
+        days: Option<u32>,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+    /// Revoke this token for good (asks first; --yes to skip)
+    #[command(after_help = "\
+Every later request with the token fails as an unknown token would, this
+command included. The token stays in gq's config until `gq auth logout`.
+--dry-run checks the token and revokes nothing, and needs no --yes.
+
+Examples:
+  gq token revoke --dry-run
+  gq token revoke --yes && gq auth logout")]
+    Revoke {
+        #[command(flatten)]
+        confirm: ConfirmArgs,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
 }
 
 pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
@@ -103,12 +135,53 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             });
             ctx.out.more(&body);
         }
+        Command::Renew { days, write } => {
+            let mut fields = Map::new();
+            if let Some(days) = days {
+                fields.insert("days".into(), json!(days));
+            }
+            let url = client.url(&["tokens", "self", "renew"])?;
+            let body = client
+                .write(Method::POST, url, Some(&Value::Object(fields)), &write)
+                .await?;
+            ctx.out.show(&body, |body| {
+                let previous = match &body["previous_expires_at"] {
+                    Value::Null => "never".to_string(),
+                    _ => output::field(body, "previous_expires_at"),
+                };
+                format!(
+                    "{}Token {} expires at {} (was {previous})",
+                    prefix(&write),
+                    output::field(body, "token_uid"),
+                    output::field(body, "expires_at")
+                )
+            });
+        }
+        Command::Revoke { confirm, write } => {
+            if !confirm.yes && !write.dry_run {
+                output::confirm("Revoke the token gq is using; nothing can use it again")?;
+            }
+            let url = client.url(&["tokens", "self"])?;
+            let body = client.write(Method::DELETE, url, None, &write).await?;
+            ctx.out.show(&body, |body| {
+                format!(
+                    "{}Revoked token {} ({})",
+                    prefix(&write),
+                    output::field(body, "token_uid"),
+                    output::field(body, "label")
+                )
+            });
+        }
     }
     Ok(())
 }
 
+fn prefix(write: &WriteArgs) -> &'static str {
+    if write.dry_run { "Would be: " } else { "" }
+}
+
 fn added(body: &Value, write: &WriteArgs) -> String {
-    let prefix = if write.dry_run { "Would be: " } else { "" };
+    let prefix = prefix(write);
     let rows: Vec<Vec<String>> = body["repos"]
         .as_array()
         .map_or(&[][..], Vec::as_slice)

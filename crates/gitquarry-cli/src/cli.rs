@@ -80,7 +80,7 @@ pub enum Command {
     /// Releases and their assets
     #[command(subcommand)]
     Release(release::Command),
-    /// What this token names and did: add the repos it created, read its audit trail
+    /// This token: add the repos it created, read its audit trail, renew or revoke it
     #[command(subcommand)]
     Token(token::Command),
     /// Call any /_api/v1 endpoint and print its raw JSON
