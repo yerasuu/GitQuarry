@@ -98,11 +98,7 @@ pub async fn run(command: Command, ctx: &Ctx, client: &Client) -> Result<()> {
                 format!(
                     "{prefix} {} ({} bytes) to {tag}",
                     output::field(asset, "name"),
-                    if write.dry_run {
-                        len.to_string()
-                    } else {
-                        output::field(asset, "size")
-                    }
+                    output::field(asset, "size")
                 )
             });
         }

@@ -139,10 +139,13 @@ impl Client {
 
     /// A write whose body is `file`, streamed; `len` is sent as
     /// `Content-Length` so the server can refuse an oversized file before
-    /// any of it is sent. A dry run sends no body: the server reads none.
+    /// any of it is sent. A dry run sends no body, only `len` as `?size=`, so
+    /// the server checks the real size against its cap all the same.
     pub async fn upload(&self, mut url: Url, file: tokio::fs::File, len: u64, write: &WriteArgs) -> Result<Value> {
         if write.dry_run {
-            url.query_pairs_mut().append_pair("dry_run", "true");
+            url.query_pairs_mut()
+                .append_pair("dry_run", "true")
+                .append_pair("size", &len.to_string());
         }
         let mut request = self
             .request(Method::POST, url)

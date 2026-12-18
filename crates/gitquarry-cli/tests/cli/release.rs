@@ -79,6 +79,7 @@ async fn release_with_an_asset_round_trip() {
         .await;
     dry.ok();
     assert_eq!(dry.json()["name"], "tool.bin");
+    assert_eq!(dry.json()["size"], bytes.len());
     let view = server.gq(&["release", "view", "-R", REPO, "v1.0", "--json"]).await;
     assert_eq!(view.ok().json()["assets"].as_array().unwrap().len(), 2);
 
