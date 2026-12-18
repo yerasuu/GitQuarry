@@ -105,8 +105,11 @@ impl Env {
         assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
     }
 
-    async fn add(&self, token: &Token, repo: &str) {
-        let body = format!(r#"{{"repos":["{repo}"]}}"#);
+    /// Adds the repo named `full_name` by its uid, as a client would after
+    /// the create or fork that answered it.
+    async fn add(&self, token: &Token, full_name: &str) {
+        let uid = self.ctx.resolve_repo(full_name).await.unwrap().unwrap().uid;
+        let body = format!(r#"{{"repos":["{uid}"]}}"#);
         let page = self
             .call(Method::POST, "/_api/v1/tokens/self/repos", token, Some(&body), None)
             .await;

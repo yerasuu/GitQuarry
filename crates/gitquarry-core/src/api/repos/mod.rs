@@ -163,8 +163,13 @@ impl RepoUid {
     /// A uid given in a request body rather than the path, held to the same
     /// form, so [`repo`] answers it as it answers a path's.
     pub(in crate::api) fn parse(raw: &str) -> RepoUid {
-        RepoUid(validate::validate_repo_uid(raw).ok().filter(|uid| uid.as_str() == raw))
+        RepoUid(parse_uid(raw))
     }
+}
+
+/// `raw` if it is a uid exactly as [`Uid::new`] would have written it.
+pub(in crate::api) fn parse_uid(raw: &str) -> Option<Uid> {
+    validate::validate_repo_uid(raw).ok().filter(|uid| uid.as_str() == raw)
 }
 
 /// The repo `uid` names, if this request may do `op` on it in `area`, with

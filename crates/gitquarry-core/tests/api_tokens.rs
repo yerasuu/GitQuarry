@@ -16,7 +16,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, account, send};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -139,6 +139,11 @@ fn json(page: &Page) -> Value {
     serde_json::from_str(&page.body).unwrap()
 }
 
+/// An add request's body naming `uids`.
+fn add_body(uids: &[&str]) -> String {
+    json!({ "repos": uids }).to_string()
+}
+
 fn code(page: &Page) -> String {
     json(page)["code"].as_str().unwrap().to_string()
 }
@@ -156,7 +161,7 @@ async fn a_token_adds_a_repo_it_created_and_then_reads_it() {
         .await;
     assert_eq!(before.status, StatusCode::NOT_FOUND, "a create does not add the repo");
 
-    let page = env.add(&token, r#"{"repos":["root/made"]}"#).await;
+    let page = env.add(&token, &add_body(&[made.as_str()])).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let body = json(&page);
     assert_eq!(body["token_uid"], token.uid.as_str());
@@ -184,12 +189,14 @@ async fn a_requested_ceiling_is_kept_and_guest_is_refused() {
     let token = env.seeded(&root.uid, "root", ADMIN).await;
     let made = env.create(&token, "made").await;
 
-    let guest = env.add(&token, r#"{"repos":["root/made"],"ceiling":"guest"}"#).await;
+    let guest = env
+        .add(&token, &json!({"repos": [made], "ceiling": "guest"}).to_string())
+        .await;
     assert_eq!(guest.status, StatusCode::BAD_REQUEST, "{}", guest.body);
     assert_eq!(code(&guest), "invalid_parameter");
 
     let page = env
-        .add(&token, r#"{"repos":["root/made"],"ceiling":"developer"}"#)
+        .add(&token, &json!({"repos": [made], "ceiling": "developer"}).to_string())
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(json(&page)["repos"][0]["ceiling"], "developer");
@@ -224,6 +231,7 @@ async fn the_ceiling_is_capped_at_the_owners_permission_when_added() {
         .call(Method::POST, &fork_uri, &token, Some(r#"{"namespace":"team"}"#), None)
         .await;
     assert_eq!(fork.status, StatusCode::CREATED, "{}", fork.body);
+    let fork_uid = json(&fork)["uid"].as_str().unwrap().to_string();
 
     let backend = env.ctx.backend();
     let (group, etag) = access::get_group(backend.as_ref(), &env.ctx.cipher, "team")
@@ -238,7 +246,7 @@ async fn the_ceiling_is_capped_at_the_owners_permission_when_added() {
         .await
         .unwrap();
 
-    let page = env.add(&token, r#"{"repos":["team/lib"]}"#).await;
+    let page = env.add(&token, &add_body(&[&fork_uid])).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(json(&page)["repos"][0]["ceiling"], "maintainer");
 }
@@ -250,20 +258,25 @@ async fn a_repo_the_token_did_not_create_is_refused_and_the_scope_left_alone() {
     let root = env.admin("root").await;
     let token = env.seeded(&root.uid, "root", ADMIN).await;
     // root owns it and could grant it, but the token didn't make it.
-    env.repo("root/existing").await;
+    let existing = env.repo("root/existing").await;
     // Made by another token of the same owner.
     let other = env.seeded(&root.uid, "root2", ADMIN).await;
-    env.create(&other, "theirs").await;
-    env.create(&token, "mine").await;
+    let theirs = env.create(&other, "theirs").await;
+    let mine = env.create(&token, "mine").await;
+    let missing = Uid::new();
     let before = env.stored(&token).await.scopes;
 
     for body in [
-        r#"{"repos":["root/existing"]}"#,
-        r#"{"repos":["root/theirs"]}"#,
-        r#"{"repos":["root/missing"]}"#,
-        r#"{"repos":["root/mine","root/existing"]}"#,
+        add_body(&[existing.as_str()]),
+        add_body(&[theirs.as_str()]),
+        add_body(&[missing.as_str()]),
+        add_body(&[mine.as_str(), existing.as_str()]),
+        add_body(&[mine.as_str(), "not-a-uid"]),
+        add_body(&["root/mine"]),
+        add_body(&[&mine.as_str().to_uppercase()]),
+        add_body(&["../x"]),
     ] {
-        let page = env.add(&token, body).await;
+        let page = env.add(&token, &body).await;
         assert_eq!(page.status, StatusCode::NOT_FOUND, "{body}: {}", page.body);
         assert_eq!(code(&page), "not_found", "{body}");
         assert_eq!(
@@ -298,6 +311,7 @@ async fn adding_needs_the_repo_admin_scope() {
     // `repo:write` can fork, but not add the fork.
     let fork = env.call(Method::POST, &fork_uri, &writer, None, None).await;
     assert_eq!(fork.status, StatusCode::CREATED, "{}", fork.body);
+    let fork_uid = json(&fork)["uid"].as_str().unwrap().to_string();
     let reader = env
         .token(
             &alice.uid,
@@ -310,7 +324,7 @@ async fn adding_needs_the_repo_admin_scope() {
 
     for token in [&reader, &writer] {
         let before = env.stored(token).await.scopes;
-        let page = env.add(token, r#"{"repos":["alice/lib"]}"#).await;
+        let page = env.add(token, &add_body(&[&fork_uid])).await;
         assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
         assert_eq!(code(&page), "forbidden");
         assert_eq!(env.stored(token).await.scopes, before);
@@ -342,9 +356,9 @@ async fn a_fork_added_by_a_path_confined_token_keeps_the_sources_paths() {
     assert_eq!(fork.status, StatusCode::CREATED, "{}", fork.body);
     let fork_uid = Uid::from(json(&fork)["uid"].as_str().unwrap().to_string());
 
-    let page = env.add(&token, r#"{"repos":["alice/lib"]}"#).await;
+    let page = env.add(&token, &add_body(&[fork_uid.as_str()])).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    assert_eq!(json(&page)["repos"][0]["paths"], serde_json::json!(["docs"]));
+    assert_eq!(json(&page)["repos"][0]["paths"], json!(["docs"]));
     let stored = env.stored(&token).await;
     assert_eq!(stored.api.unwrap().paths.get(&fork_uid), Some(&docs));
 
@@ -367,7 +381,7 @@ async fn adding_again_is_a_no_op_and_a_replayed_key_answers_the_first_time() {
     let root = env.admin("root").await;
     let token = env.seeded(&root.uid, "root", ADMIN).await;
     let made = env.create(&token, "made").await;
-    let body = r#"{"repos":["root/made","root/made"]}"#;
+    let body = &add_body(&[made.as_str(), made.as_str()]);
 
     let first = env.call(Method::POST, ADD, &token, Some(body), Some("k-1")).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
@@ -395,7 +409,9 @@ async fn adding_again_is_a_no_op_and_a_replayed_key_answers_the_first_time() {
             Lifetime::Default,
         )
         .await;
-    let page = env.add(&narrow, r#"{"repos":["root/given"],"ceiling":"owner"}"#).await;
+    let page = env
+        .add(&narrow, &json!({"repos": [given], "ceiling": "owner"}).to_string())
+        .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(json(&page)["repos"][0]["added"], false);
     assert_eq!(json(&page)["repos"][0]["ceiling"], "reporter");
@@ -419,7 +435,7 @@ async fn a_dry_run_changes_nothing() {
             Method::POST,
             &format!("{ADD}?dry_run=true"),
             &token,
-            Some(r#"{"repos":["root/made"]}"#),
+            Some(&add_body(&[made.as_str()])),
             None,
         )
         .await;
@@ -433,7 +449,7 @@ async fn a_dry_run_changes_nothing() {
             Method::POST,
             &format!("{ADD}?dry_run=true"),
             &token,
-            Some(r#"{"repos":["root/seed2"]}"#),
+            Some(&add_body(&[Uid::new().as_str()])),
             None,
         )
         .await;
@@ -455,18 +471,22 @@ async fn the_caps_on_a_request_and_on_a_token_are_refused() {
         .await;
     let made = env.create(&token, "made").await;
 
-    let page = env.add(&token, r#"{"repos":["root/made"]}"#).await;
+    let page = env.add(&token, &add_body(&[made.as_str()])).await;
     assert_eq!(page.status, StatusCode::CONFLICT, "{}", page.body);
     assert_eq!(code(&page), "token_scope_full");
     assert!(!env.stored(&token).await.scopes.contains_key(&made));
 
-    let names: Vec<String> = (0..33).map(|i| format!("root/r{i}")).collect();
-    let body = serde_json::json!({ "repos": names }).to_string();
+    let uids: Vec<String> = (0..33).map(|_| Uid::new().to_string()).collect();
+    let body = json!({ "repos": uids }).to_string();
     let page = env.add(&token, &body).await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
     assert_eq!(code(&page), "invalid_parameter");
 
-    for body in [r#"{"repos":[]}"#, r#"{"repos":["../x"]}"#, r#"{"repo":["root/made"]}"#] {
+    for body in [
+        r#"{"repos":[]}"#,
+        r#"{"repos":"x"}"#,
+        &json!({"repo": [made]}).to_string(),
+    ] {
         let page = env.add(&token, body).await;
         assert_eq!(page.status, StatusCode::BAD_REQUEST, "{body}: {}", page.body);
         assert_eq!(code(&page), "invalid_parameter", "{body}");
@@ -479,7 +499,7 @@ async fn a_revoked_or_expired_token_is_refused() {
     let env = Env::new(dir.path());
     let root = env.admin("root").await;
     let revoked = env.seeded(&root.uid, "root", ADMIN).await;
-    env.create(&revoked, "made").await;
+    let made = env.create(&revoked, "made").await;
     domain::pat::revoke(&env.ctx, &root.uid, revoked.uid.as_str(), false)
         .await
         .unwrap();
@@ -504,7 +524,7 @@ async fn a_revoked_or_expired_token_is_refused() {
         .unwrap();
 
     for token in [&revoked, &expired] {
-        let page = env.add(token, r#"{"repos":["root/made"]}"#).await;
+        let page = env.add(token, &add_body(&[made.as_str()])).await;
         assert_eq!(page.status, StatusCode::UNAUTHORIZED, "{}", page.body);
         assert_eq!(code(&page), "invalid_token");
     }

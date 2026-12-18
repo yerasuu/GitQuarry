@@ -4,13 +4,24 @@ use gitquarry_core::storage::entities::Visibility;
 #[tokio::test(flavor = "multi_thread")]
 async fn add_a_repo_the_token_created() {
     let server = Server::start().await;
-    server.gq(&["repo", "create", "tools", "--json"]).await.ok();
+    let created = server.gq(&["repo", "create", "tools", "--json"]).await;
+    let uid = created.ok().json()["uid"].as_str().unwrap().to_string();
+    let human = server.gq(&["repo", "create", "other"]).await;
+    assert!(human.ok().stderr.contains("gq token add-repo "), "{}", human.stderr);
+
+    let by_name = server.gq(&["token", "add-repo", "alice/tools", "--json"]).await;
+    by_name.exits(4);
+    assert!(
+        by_name.json()["error"]["hint"].as_str().unwrap().contains("uid"),
+        "{}",
+        by_name.stdout
+    );
 
     let dry = server
         .gq(&[
             "token",
             "add-repo",
-            "alice/tools",
+            &uid,
             "--ceiling",
             "developer",
             "--dry-run",
@@ -22,10 +33,11 @@ async fn add_a_repo_the_token_created() {
     assert_eq!(dry.json()["repos"][0]["ceiling"], "developer");
     server.gq(&["repo", "view", "alice/tools"]).await.exits(4);
 
-    let added = server.gq(&["token", "add-repo", "alice/tools", "--json"]).await;
+    let added = server.gq(&["token", "add-repo", &uid, "--json"]).await;
     added.ok();
     let body = added.json();
     assert_eq!(body["repos"][0]["repo"], "alice/tools");
+    assert_eq!(body["repos"][0]["repo_uid"], uid.as_str());
     assert_eq!(body["repos"][0]["ceiling"], "owner");
     assert_eq!(body["repos"][0]["added"], true);
     assert_eq!(body["named"], 2);
@@ -33,6 +45,7 @@ async fn add_a_repo_the_token_created() {
 
     let human = server.gq(&["token", "add-repo", "alice/tools"]).await;
     human.ok();
+    assert_eq!(server.gq(&["token", "add-repo", &uid]).await.ok().stdout, human.stdout);
     assert!(human.stdout.contains("already named"), "{}", human.stdout);
 }
 
@@ -51,23 +64,40 @@ async fn adding_a_named_repo_again_changes_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_repo_the_token_did_not_create_is_not_found() {
     let server = Server::start().await;
-    gitquarry_core::domain::repo::create(&server.ctx, "alice/other", None, None, None, Visibility::Private)
+    let other = gitquarry_core::domain::repo::create(&server.ctx, "alice/other", None, None, None, Visibility::Private)
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .uid;
 
-    let foreign = server.gq(&["token", "add-repo", "alice/other", "--json"]).await;
+    let foreign = server.gq(&["token", "add-repo", other.as_str(), "--json"]).await;
     foreign.exits(4);
     assert_eq!(foreign.json()["error"]["status"], 404);
-    let missing = server.gq(&["token", "add-repo", "alice/nothing", "--json"]).await;
-    missing.exits(4);
-    assert_eq!(missing.json()["error"], foreign.json()["error"]);
+    let missing_uid = gitquarry_core::storage::uid::Uid::new();
+    for missing in [missing_uid.as_str(), "not-a-uid"] {
+        let run = server.gq(&["token", "add-repo", missing, "--json"]).await;
+        run.exits(4);
+        assert_eq!(run.json()["error"], foreign.json()["error"]);
+    }
+    let by_name = server.gq(&["token", "add-repo", "alice/other", "--json"]).await;
+    by_name.exits(4);
+    let by_name_missing = server.gq(&["token", "add-repo", "alice/nothing", "--json"]).await;
+    by_name_missing.exits(4);
+    assert_eq!(
+        by_name.json()["error"]["message"],
+        by_name_missing.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .replace("nothing", "other")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn more_than_the_per_request_cap_is_refused() {
     let server = Server::start().await;
-    let names: Vec<String> = (0..33).map(|i| format!("alice/r{i}")).collect();
+    let names: Vec<String> = (0..33)
+        .map(|_| gitquarry_core::storage::uid::Uid::new().to_string())
+        .collect();
     let mut args = vec!["token", "add-repo", "--json"];
     args.extend(names.iter().map(String::as_str));
     let run = server.gq(&args).await;
@@ -78,8 +108,9 @@ async fn more_than_the_per_request_cap_is_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_audit_lists_what_the_token_did() {
     let server = Server::start().await;
-    server.gq(&["repo", "create", "tools", "--json"]).await.ok();
-    server.gq(&["token", "add-repo", "alice/tools", "--json"]).await.ok();
+    let created = server.gq(&["repo", "create", "tools", "--json"]).await;
+    let uid = created.ok().json()["uid"].as_str().unwrap().to_string();
+    server.gq(&["token", "add-repo", &uid, "--json"]).await.ok();
 
     let all = server.gq(&["token", "audit", "--limit", "1", "--all", "--json"]).await;
     all.ok();

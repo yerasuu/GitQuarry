@@ -1,7 +1,7 @@
 use super::Ctx;
 use crate::cli::{ConfirmArgs, PageArgs, WriteArgs};
-use crate::client::{RepoName, append_query};
-use crate::error::Result;
+use crate::client::{Client, RepoName, append_query};
+use crate::error::{Error, Result};
 use crate::{output, paging};
 use clap::{Subcommand, ValueEnum};
 use reqwest::Method;
@@ -31,17 +31,20 @@ pub enum Command {
     /// Name repos this token created or forked in its own scope (token with repo:admin)
     #[command(after_help = "\
 Only repos this very token created or forked can be added; any other repo
-answers not found. A repo the token already names is left as it is, so
+answers not found. A repo is given by the uid `gq repo create` or `gq repo
+fork` printed: until it is added, the token can't look it up by name. A
+namespace/name is looked up first, so it only reaches a repo the token
+already names. A repo the token already names is left as it is, so
 repeating the command changes nothing. All or nothing, at most 32 repos per
 call; a token names at most 256.
 
 Examples:
-  gq repo create scratch --json && gq token add-repo alice/scratch
-  gq token add-repo alice/a alice/b --ceiling developer --dry-run --json")]
+  gq token add-repo \"$(gq repo create scratch --json | jq -r .uid)\"
+  gq token add-repo <uid> <uid> --ceiling developer --dry-run --json")]
     AddRepo {
-        /// The repos, as namespace/name
-        #[arg(required = true, value_name = "NAMESPACE/NAME")]
-        repos: Vec<RepoName>,
+        /// The repos, by uid (or namespace/name for one the token names)
+        #[arg(required = true, value_name = "UID")]
+        repos: Vec<String>,
         /// Highest permission the token gets on them, capped by yours (default: owner)
         #[arg(long, value_enum, value_name = "TIER")]
         ceiling: Option<Tier>,
@@ -105,8 +108,12 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
     let client = ctx.client()?;
     match command {
         Command::AddRepo { repos, ceiling, write } => {
+            let mut uids = Vec::with_capacity(repos.len());
+            for repo in &repos {
+                uids.push(repo_uid(&client, repo).await?);
+            }
             let mut fields = Map::new();
-            fields.insert("repos".into(), repos.iter().map(ToString::to_string).collect());
+            fields.insert("repos".into(), json!(uids));
             if let Some(ceiling) = ceiling {
                 fields.insert("ceiling".into(), json!(ceiling.as_str()));
             }
@@ -175,6 +182,25 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `raw` as the uid the API takes: as given, unless it is a
+/// `namespace/name`, which is looked up.
+async fn repo_uid(client: &Client, raw: &str) -> Result<String> {
+    if !raw.contains('/') {
+        return Ok(raw.to_string());
+    }
+    let name: RepoName = raw.parse().map_err(Error::usage)?;
+    client.repo_uid(&name).await.map_err(|e| {
+        if e.is_not_found() {
+            e.with_hint(
+                "a repo the token doesn't name yet is found only by its uid: pass the `uid` \
+                 `gq repo create` or `gq repo fork` answered",
+            )
+        } else {
+            e
+        }
+    })
 }
 
 fn prefix(write: &WriteArgs) -> &'static str {

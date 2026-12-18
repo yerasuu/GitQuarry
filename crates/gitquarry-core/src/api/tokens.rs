@@ -8,14 +8,13 @@
 use super::audit;
 use super::auth::{ApiPrincipal, Area};
 use super::error::{ApiError, ErrorCode};
-use super::repos::no_such_repo;
+use super::repos::{no_such_repo, parse_uid};
 use super::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::pat::{self, MAX_REPOS_PER_TOKEN, ScopeAddition};
 use crate::auth::entities::Permission;
 use crate::storage::uid::Uid;
-use crate::validate;
 use axum::Json;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
@@ -23,15 +22,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// Bounds the reads one request makes: each repo is resolved and checked
-/// against its provenance and its owner's permission before anything is
-/// written.
+/// Bounds the reads one request makes: each repo is checked against its
+/// provenance and its owner's permission before anything is written.
 const MAX_REPOS_PER_REQUEST: usize = 32;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AddReposBody {
-    /// `namespace/name` of each repo.
+    /// The uid of each repo, as `POST /_api/v1/repos` answered it.
     repos: Vec<String>,
     /// `owner` when absent. Stored at most at the owner's permission on
     /// each repo when the request runs.
@@ -86,51 +84,49 @@ fn edit_conflict() -> ApiError {
         .with_hint("retry under a new Idempotency-Key")
 }
 
-/// The request's repo names checked by `validate::sanitize_path`, without
-/// repeats.
-fn repo_names(raw: Vec<String>) -> Result<BTreeSet<String>, ApiError> {
+/// The request's repo uids, without repeats; `None` for one that isn't a
+/// uid, which [`plan`] answers as a missing repo.
+fn repo_uids(raw: &[String]) -> Result<BTreeSet<Option<Uid>>, ApiError> {
     if raw.is_empty() || raw.len() > MAX_REPOS_PER_REQUEST {
         return Err(invalid(format!("`repos` needs 1 to {MAX_REPOS_PER_REQUEST} repos"))
             .with_hint("split a longer list over several requests"));
     }
-    raw.iter()
-        .map(|name| {
-            validate::sanitize_path(name)
-                .map_err(|e| invalid(e.to_string()).with_hint("name each repo as `namespace/name`"))
-        })
-        .collect()
+    Ok(raw.iter().map(|uid| parse_uid(uid)).collect())
 }
 
-/// What adding `full_name` would do. Every refusal is the `not_found` the
-/// rest of the API gives a repo the token can't read, whether the repo is
-/// missing, deleted, made by someone else or out of the owner's reach, so
-/// the endpoint can't be used to learn which repos exist.
-async fn plan(
-    ctx: &AppContext,
-    principal: &ApiPrincipal,
-    full_name: String,
-    requested: Permission,
-) -> Result<AddedRepo, ApiError> {
-    let token = principal.token();
-    let resolved = ctx
-        .resolve_repo(&full_name)
-        .await
-        .map_err(|e| ApiError::internal(&e))?
-        .ok_or_else(no_such_repo)?;
-    let (config, _) = resolved
-        .remote
+/// The current name of the repo `uid`, `not_found` once it is gone or
+/// soft-deleted.
+async fn live_name(ctx: &AppContext, uid: &Uid) -> Result<String, ApiError> {
+    let (config, _) = ctx
+        .remote_for_uid(uid)
         .get_repo_config()
         .await
         .map_err(|e| ApiError::internal(&e))?;
-    if config.deleted_at.is_some() {
+    if config.deleted_at.is_some() || config.full_name.is_empty() {
         return Err(no_such_repo());
     }
-    let repo_uid = resolved.uid;
+    Ok(config.full_name)
+}
+
+/// What adding the repo `repo_uid` would do. Every refusal is the
+/// `not_found` the rest of the API gives a repo the token can't read,
+/// whether the uid is malformed or the repo missing, deleted, made by
+/// someone else or out of the owner's reach, so the endpoint can't be used
+/// to learn which repos exist. A repo this token neither names nor made is
+/// refused before its config is read.
+async fn plan(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    repo_uid: Option<Uid>,
+    requested: Permission,
+) -> Result<AddedRepo, ApiError> {
+    let token = principal.token();
+    let repo_uid = repo_uid.ok_or_else(no_such_repo)?;
     if let Some(&ceiling) = token.scopes.get(&repo_uid) {
         let paths = token.api.as_ref().and_then(|grant| grant.paths.get(&repo_uid)).cloned();
         return Ok(AddedRepo {
+            repo: live_name(ctx, &repo_uid).await?,
             repo_uid,
-            repo: full_name,
             ceiling,
             added: false,
             paths,
@@ -140,6 +136,7 @@ async fn plan(
         .await
         .map_err(|e| ApiError::internal(&e))?
         .ok_or_else(no_such_repo)?;
+    let full_name = live_name(ctx, &repo_uid).await?;
     let owner =
         access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, principal.user(), &full_name)
             .await
@@ -156,8 +153,8 @@ async fn plan(
 }
 
 /// `POST /_api/v1/tokens/self/repos`: adds repos this token created or
-/// forked to its own scope, each at the requested `ceiling` capped by the
-/// owner's permission there. Needs `repo:admin`, the scope that creates
+/// forked, named by their uids, to its own scope, each at the requested
+/// `ceiling` capped by the owner's permission there. Needs `repo:admin`, the scope that creates
 /// repos and the only one whose ceiling reaches `owner`. A repo the token
 /// already names is left as it is, so a repeat succeeds and changes
 /// nothing. All or nothing: one refused repo refuses the request.
@@ -181,10 +178,10 @@ pub(super) async fn add_repos(
             if requested < Permission::Reporter {
                 return Err(invalid("`ceiling` must be at least `reporter`").with_hint("guest grants nothing"));
             }
-            let names = repo_names(body.repos)?;
-            let mut repos = Vec::with_capacity(names.len());
-            for full_name in names {
-                repos.push(plan(ctx, principal, full_name, requested).await?);
+            let uids = repo_uids(&body.repos)?;
+            let mut repos = Vec::with_capacity(uids.len());
+            for uid in uids {
+                repos.push(plan(ctx, principal, uid, requested).await?);
             }
             let token = principal.token();
             let ceilings: BTreeMap<Uid, Permission> = repos

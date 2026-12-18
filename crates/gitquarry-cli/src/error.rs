@@ -86,6 +86,10 @@ impl Error {
         }
     }
 
+    pub fn is_not_found(&self) -> bool {
+        self.class == Class::NotFound
+    }
+
     pub fn with_hint(mut self, hint: impl Into<String>) -> Error {
         self.hint = Some(hint.into());
         self

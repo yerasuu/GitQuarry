@@ -151,11 +151,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
                 .await?;
             ctx.out.show(&body, |body| written(body, &write, "Created"));
-            if !write.dry_run {
-                ctx.out.note(
-                    "note: the new repo is not granted to this token; run `gq token add-repo` to use it from here",
-                );
-            }
+            not_granted(ctx, &body, &write);
         }
         Command::Fork {
             repo,
@@ -171,6 +167,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
                 .await?;
             ctx.out.show(&body, |body| written(body, &write, "Forked into"));
+            not_granted(ctx, &body, &write);
         }
         Command::Edit {
             repo,
@@ -201,6 +198,17 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
 fn insert(fields: &mut Map<String, Value>, key: &str, value: Option<Value>) {
     if let Some(value) = value {
         fields.insert(key.to_string(), value);
+    }
+}
+
+/// A created or forked repo is not added to the token that made it; say
+/// how to add it, by the uid only the answer gives.
+fn not_granted(ctx: &Ctx, body: &Value, write: &WriteArgs) {
+    if !write.dry_run {
+        ctx.out.note(&format!(
+            "note: the new repo is not granted to this token; run `gq token add-repo {}` to use it from here",
+            output::field(body, "uid")
+        ));
     }
 }
 
