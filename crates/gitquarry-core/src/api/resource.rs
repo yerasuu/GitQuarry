@@ -12,7 +12,6 @@
 use super::error::{ApiError, ErrorCode};
 use crate::auth::entities::Permission;
 use crate::git::lfs;
-use crate::storage::audit::format_unix_secs;
 use crate::storage::uid::Uid;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -58,12 +57,12 @@ pub fn can(permission: Option<Permission>) -> Vec<Operation> {
         .collect()
 }
 
-/// When a resource was made and last changed, as Unix seconds, for the
-/// entities that store them; `None` where nothing records it.
+/// When a resource was made and last changed, as the entity stores them
+/// (RFC 3339 UTC, `YYYY-MM-DDTHH:MM:SSZ`); `None` where nothing records it.
 #[derive(Debug, Default)]
 pub struct Stamps {
-    pub created: Option<u64>,
-    pub updated: Option<u64>,
+    pub created: Option<String>,
+    pub updated: Option<String>,
 }
 
 /// One resource as every endpoint answers it: `uid`, `url`, `created_at`,
@@ -105,8 +104,8 @@ impl<T: Serialize> Resource<T> {
         Resource {
             uid,
             url,
-            created_at: stamps.created.map(format_unix_secs),
-            updated_at: stamps.updated.map(format_unix_secs),
+            created_at: stamps.created,
+            updated_at: stamps.updated,
             permission,
             can: can(permission),
             body,

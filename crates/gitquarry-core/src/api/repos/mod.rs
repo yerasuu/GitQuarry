@@ -31,6 +31,7 @@ use axum::extract::{FromRequestParts, Path, RawPathParams};
 use axum::http::request::Parts;
 use axum::http::uri::Authority;
 use axum::http::{HeaderMap, header};
+use gitquarry_wire::time::format_unix_secs;
 use serde::Serialize;
 use std::convert::Infallible;
 
@@ -89,8 +90,8 @@ fn repo_resource(
     };
     let id = uid.map(|uid| (uid.clone(), path(uid)));
     let stamps = Stamps {
-        created: config.created_at,
-        updated: config.updated_at,
+        created: config.created_at.map(format_unix_secs),
+        updated: config.updated_at.map(format_unix_secs),
     };
     Resource::new(headers, id, stamps, permission, body)
 }
