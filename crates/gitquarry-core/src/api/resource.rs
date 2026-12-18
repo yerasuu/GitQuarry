@@ -66,12 +66,14 @@ pub struct Stamps {
 }
 
 /// What the envelope's `uid` holds: the resource's minted [`Uid`], or, for
-/// a merge request, which has none, the number it is known by in its repo.
+/// one that has none, what it is known by in its repo: a merge request's
+/// number, a release's tag.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Id {
     Uid(Uid),
     Number(u64),
+    Tag(String),
 }
 
 /// One resource as every endpoint answers it: `uid`, `url`, `created_at`,

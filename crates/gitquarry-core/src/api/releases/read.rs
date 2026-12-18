@@ -1,29 +1,28 @@
-use super::{Gate, ReleaseBody, ReleaseSummary, domain_error, tag};
+use super::{Gate, ReleaseBody, ReleaseSummary, ReleaseTag, domain_error};
 use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::{self, Page, PageRequest};
 use crate::api::error::{ApiError, ErrorCode};
+use crate::api::repos::RepoUid;
+use crate::api::resource::{Operation, Resource};
 use crate::app::AppContext;
-use crate::auth::entities::Permission;
 use crate::domain::release;
 use axum::Json;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
-use axum::http::Uri;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use gitquarry_i18n::Locale;
-use serde::Serialize;
 use std::sync::Arc;
 
-/// `GET /_api/v1/releases/list/{namespace/name}`: one page of the repo's
-/// releases, newest first; drafts only for a request that could publish
-/// them.
+/// `GET /_api/v1/repos/{uid}/releases`: one page of the repo's releases,
+/// newest first; drafts only for a request that could publish them.
 pub(in crate::api) async fn list(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
+    uid: RepoUid,
     page: PageRequest,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let gate = Gate::open(&ctx, &principal, path, Permission::Reporter).await?;
+    let gate = Gate::open(&ctx, &principal, uid, Operation::Read).await?;
     let with_drafts = gate.may_write();
     let resolved = &gate.target.resolved;
     let scope = format!("releases.list:{}:{}:{with_drafts}", principal.token().uid, resolved.uid);
@@ -52,46 +51,56 @@ pub(in crate::api) async fn list(
         })
         .peekable();
     let mut items = Vec::with_capacity(page.limit());
+    let mut last = None;
     while items.len() < page.limit()
         && let Some(r) = releases.next()
     {
-        items.push(ReleaseSummary::from(r));
+        last = Some(format!("{}\n{}", r.created_at, r.tag));
+        let summary = ReleaseSummary {
+            asset_count: r.assets.len(),
+            title: r.title,
+            draft: r.is_draft,
+            prerelease: r.is_prerelease,
+            created_by: r.created_by,
+            tag: r.tag.clone(),
+        };
+        items.push(gate.resource(&headers, Some(&r.tag), r.created_at, summary));
     }
-    let next_cursor = match (releases.peek(), items.last()) {
-        (Some(_), Some(last)) => Some(cursor::seal(
-            &ctx.cipher,
-            &scope,
-            &format!("{}\n{}", last.created_at, last.tag),
-        )?),
+    let next_cursor = match (releases.peek(), last) {
+        (Some(_), Some(last)) => Some(cursor::seal(&ctx.cipher, &scope, &last)?),
         _ => None,
     };
     Ok(Json(Page { items, next_cursor }).into_response())
 }
 
-#[derive(Debug, Serialize)]
-struct ViewBody {
-    #[serde(flatten)]
-    release: ReleaseBody,
-    /// Whether this token may edit or delete the release and its assets.
-    can_write: bool,
-}
-
-/// `GET /_api/v1/releases/view/{namespace/name}?tag=`: the release with its
-/// notes and assets.
+/// `GET /_api/v1/repos/{uid}/releases/{tag}`: the release with its notes
+/// and assets, with an `ETag` that `If-Match` on its writes takes back.
 pub(in crate::api) async fn view(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
-    uri: Uri,
+    uid: RepoUid,
+    tag: ReleaseTag,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let tag = tag(&uri)?;
-    let gate = Gate::open(&ctx, &principal, path, Permission::Reporter).await?;
-    let release = release::get(&gate.target.resolved, &tag, gate.may_write(), Locale::DEFAULT)
+    let gate = Gate::open(&ctx, &principal, uid, Operation::Read).await?;
+    let tag = tag.get()?;
+    view_resource(&gate, &tag, &headers).await?.tagged(StatusCode::OK)
+}
+
+/// The release of `tag` as its `GET` answers it, so a write's `If-Match`
+/// compares against the very body, and so the tag, a `GET` gives.
+///
+/// # Errors
+///
+/// `not_found` for a tag with no release this request can see, `internal`
+/// on storage failures.
+pub(super) async fn view_resource(
+    gate: &Gate,
+    tag: &str,
+    headers: &HeaderMap,
+) -> Result<Resource<ReleaseBody>, ApiError> {
+    let release = release::get(&gate.target.resolved, tag, gate.may_write(), Locale::DEFAULT)
         .await
         .map_err(|e| domain_error(&e))?;
-    Ok(Json(ViewBody {
-        release: ReleaseBody::new(&gate.target.full_name, release),
-        can_write: gate.may_write(),
-    })
-    .into_response())
+    Ok(gate.answer(headers, release))
 }

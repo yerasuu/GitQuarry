@@ -29,7 +29,7 @@ pub mod write;
 
 use crate::app::AppContext;
 use axum::Router;
-use axum::routing::{any, delete, get, patch, post};
+use axum::routing::{any, delete, get, post};
 use error::{ApiError, ErrorCode};
 use std::sync::Arc;
 
@@ -113,36 +113,25 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
             post(merges::draft).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/releases/list/{*repo}",
-            get(releases::list).fallback(method_not_allowed),
+            "/_api/v1/repos/{uid}/releases",
+            get(releases::list).post(releases::create).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/releases/view/{*repo}",
-            get(releases::view).fallback(method_not_allowed),
+            "/_api/v1/repos/{uid}/releases/{tag}",
+            get(releases::view)
+                .patch(releases::edit)
+                .delete(releases::delete)
+                .fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/releases/create/{*repo}",
-            post(releases::create).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/releases/edit/{*repo}",
-            patch(releases::edit).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/releases/delete/{*repo}",
-            delete(releases::delete).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/releases/assets/upload/{*repo}",
+            "/_api/v1/repos/{uid}/releases/{tag}/assets",
             post(releases::upload).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/releases/assets/download/{*repo}",
-            get(releases::download).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/releases/assets/delete/{*repo}",
-            delete(releases::delete_asset).fallback(method_not_allowed),
+            "/_api/v1/repos/{uid}/releases/{tag}/assets/{name}",
+            get(releases::download)
+                .delete(releases::delete_asset)
+                .fallback(method_not_allowed),
         )
         .route(
             "/_api/v1/tokens/self/repos",

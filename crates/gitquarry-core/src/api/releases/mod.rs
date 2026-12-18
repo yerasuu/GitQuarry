@@ -1,12 +1,14 @@
-//! `/_api/v1/releases/{list,view,create,edit,delete}/{namespace/name}` and
-//! `/_api/v1/releases/assets/{upload,download,delete}/{namespace/name}`
-//! (kb #418): releases and their asset files for an agent or the `gq` CLI,
-//! over the same `domain::release` the web UI's `/_releases/*` forms call.
+//! `/_api/v1/repos/{uid}/releases[/{tag}[/assets[/{name}]]]` (kb #418, kb
+//! #426): releases and their asset files for an agent or the `gq` CLI, over
+//! the same `domain::release` the web UI's `/_releases/*` forms call.
 //!
-//! The operation comes before the repo, as in `/merges/<op>/`: a repo name
-//! has any number of segments and the wildcard holding it must end the
-//! path, and a tag may hold `/` too (`v1/rc1`), so neither could follow it
-//! as a segment of its own. The release is `?tag=` and the asset `?name=`.
+//! The collection lists (`GET`) and creates (`POST`); one release is read
+//! (`GET`, with an `ETag`), edited (`PATCH`) and deleted (`DELETE`, both
+//! taking `If-Match`) at its tag; its assets are uploaded (`POST`) to
+//! `assets` and downloaded or deleted at their name. A tag or asset name is
+//! one path segment, so a tag holding `/` (`v1/rc1`) is sent as `v1%2Frc1`;
+//! a malformed one answers as a missing one. A release has no uid: its
+//! envelope's `uid` is its tag.
 //!
 //! Reads need `repo:read`; a draft, and its assets, exist only for a
 //! request that could publish it. Every write needs `Developer` from the
@@ -25,16 +27,19 @@ pub(super) use write::{create, delete, edit};
 use super::audit;
 use super::auth::{ApiPrincipal, Area};
 use super::error::{ApiError, ErrorCode};
-use super::repos::{Target, target};
+use super::repos::{RepoUid, Target, repo};
+use super::resource::{Id, Operation, Resource, Stamps};
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
 use crate::domain::release::{self, Rejection, RejectionKind};
 use crate::storage::remote::{AssetMeta, ReleaseMeta};
 use crate::validate;
-use axum::extract::Path;
-use axum::extract::rejection::PathRejection;
-use axum::http::Uri;
+use axum::extract::{FromRequestParts, RawPathParams};
+use axum::http::HeaderMap;
+use axum::http::request::Parts;
 use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
+use std::fmt::Write;
 
 /// A repo the request may act on, and the permission it acts with: the
 /// lower of the owner's and the token's.
@@ -44,21 +49,12 @@ struct Gate {
 }
 
 impl Gate {
-    /// Checks the repo, `needed`, then the token's path list, so the answer
+    /// Checks the repo and `op`, then the token's path list, so the answer
     /// never says more than the token may know: `not_found` for a repo it
     /// can't read, `forbidden` for the rest.
-    async fn open(
-        ctx: &AppContext,
-        principal: &ApiPrincipal,
-        repo: Result<Path<String>, PathRejection>,
-        needed: Permission,
-    ) -> Result<Gate, ApiError> {
-        let target = target(ctx, repo).await?;
-        let uid = &target.resolved.uid;
-        let permission = principal
-            .require(ctx, Area::Repo, uid, &target.full_name, needed)
-            .await?;
-        principal.require_path(uid, "").map_err(|_| {
+    async fn open(ctx: &AppContext, principal: &ApiPrincipal, uid: RepoUid, op: Operation) -> Result<Gate, ApiError> {
+        let (target, permission) = repo(ctx, principal, Area::Repo, uid, op).await?;
+        principal.require_path(&target.resolved.uid, "").map_err(|_| {
             ApiError::new(
                 ErrorCode::Forbidden,
                 "this token is confined to paths in this repo, and a release spans all of it",
@@ -91,6 +87,138 @@ impl Gate {
         )
         .await;
     }
+
+    /// The release's path under [`super::PREFIX`].
+    fn path(&self, tag: &str) -> String {
+        format!("/repos/{}/releases/{}", self.target.resolved.uid, segment(tag))
+    }
+
+    fn download_url(&self, tag: &str, name: &str) -> String {
+        format!("{}{}/assets/{}", super::PREFIX, self.path(tag), segment(name))
+    }
+
+    /// `body` in the [`Resource`] envelope of the release of `tag`, made at
+    /// `created_at`; no `tag` for a dry run of a create, which makes none.
+    fn resource<T: Serialize>(
+        &self,
+        headers: &HeaderMap,
+        tag: Option<&str>,
+        created_at: String,
+        body: T,
+    ) -> Resource<T> {
+        let id = tag.map(|tag| (Id::Tag(tag.to_string()), self.path(tag)));
+        let stamps = Stamps {
+            created: (!created_at.is_empty()).then_some(created_at),
+            updated: None,
+        };
+        Resource::new(headers, id, stamps, Some(self.permission), body)
+    }
+
+    fn asset(&self, tag: &str, asset: AssetMeta) -> AssetBody {
+        AssetBody {
+            content_type: validate::guess_content_type(&asset.filename),
+            download_url: self.download_url(tag, &asset.filename),
+            signed: asset.signature.is_some(),
+            signature_verified: asset.signature_verified,
+            name: asset.filename,
+            size: asset.size,
+            sha256: asset.sha256,
+            uploaded_at: asset.uploaded_at,
+            uploaded_by: asset.uploaded_by,
+        }
+    }
+
+    fn release(&self, release: ReleaseMeta) -> ReleaseBody {
+        let tag = release.tag;
+        ReleaseBody {
+            assets: release
+                .assets
+                .into_iter()
+                .map(|asset| self.asset(&tag, asset))
+                .collect(),
+            tag,
+            title: release.title,
+            notes: release.notes,
+            draft: release.is_draft,
+            prerelease: release.is_prerelease,
+            created_by: release.created_by,
+        }
+    }
+
+    /// `release` as the view and every write answer it.
+    fn answer(&self, headers: &HeaderMap, mut release: ReleaseMeta) -> Resource<ReleaseBody> {
+        let created_at = std::mem::take(&mut release.created_at);
+        let tag = release.tag.clone();
+        self.resource(headers, Some(&tag), created_at, self.release(release))
+    }
+}
+
+/// `value` as one path segment: everything but RFC 3986's unreserved
+/// characters percent-encoded, `/` included.
+fn segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+/// The decoded path capture `key`, `None` when the path can't be decoded.
+async fn capture<S: Send + Sync>(parts: &mut Parts, state: &S, key: &str) -> Option<String> {
+    let params = RawPathParams::from_request_parts(parts, state).await.ok()?;
+    params
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, raw)| raw.to_string())
+}
+
+/// The `{tag}` segment of a release path, `None` unless it decodes to a
+/// valid tag name. Never a rejection: [`Self::get`] answers a malformed tag
+/// exactly as a missing release, and only once the handler has checked the
+/// repo and the token.
+pub(in crate::api) struct ReleaseTag(Option<String>);
+
+impl ReleaseTag {
+    fn get(self) -> Result<String, ApiError> {
+        self.0.ok_or_else(no_such_release)
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ReleaseTag {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let tag = capture(parts, state, "tag")
+            .await
+            .filter(|tag| validate::validate_tag_name(tag).is_ok());
+        Ok(ReleaseTag(tag))
+    }
+}
+
+/// The `{name}` segment of an asset path, `None` unless it decodes to a
+/// valid asset file name exactly as `validate_asset_filename` keeps it, so
+/// one asset never has two paths. Answered as [`ReleaseTag`] is.
+pub(in crate::api) struct AssetName(Option<String>);
+
+impl AssetName {
+    fn get(self) -> Result<String, ApiError> {
+        self.0.ok_or_else(no_such_asset)
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for AssetName {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let name = capture(parts, state, "name")
+            .await
+            .filter(|name| validate::validate_asset_filename(name).is_ok_and(|clean| clean == *name));
+        Ok(AssetName(name))
+    }
 }
 
 /// The body of an action that takes none: empty or `{}`.
@@ -98,50 +226,8 @@ impl Gate {
 #[serde(deny_unknown_fields)]
 struct NoFields {}
 
-/// The last `?key=` of `uri`.
-fn query(uri: &Uri, key: &str) -> Option<String> {
-    form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
-        .filter(|(k, _)| k == key)
-        .last()
-        .map(|(_, value)| value.into_owned())
-}
-
-/// `?tag=`, required and a valid tag name.
-fn tag(uri: &Uri) -> Result<String, ApiError> {
-    let tag = query(uri, "tag").unwrap_or_default();
-    if tag.is_empty() {
-        return Err(ApiError::new(ErrorCode::InvalidParameter, "`tag` is required")
-            .with_hint("pass the release's tag as `?tag=`, listed by the list endpoint"));
-    }
-    validate::validate_tag_name(&tag).map_err(|e| invalid("tag", &e))?;
-    Ok(tag)
-}
-
-/// `?name=`, required and a valid asset file name, trimmed.
-fn asset_name(uri: &Uri) -> Result<String, ApiError> {
-    let name = query(uri, "name").unwrap_or_default();
-    validate::validate_asset_filename(&name).map_err(|e| invalid("name", &e))
-}
-
 fn invalid(field: &str, e: &anyhow::Error) -> ApiError {
     ApiError::new(ErrorCode::InvalidParameter, format!("`{field}`: {e}"))
-}
-
-fn encode(value: &str) -> String {
-    form_urlencoded::byte_serialize(value.as_bytes()).collect()
-}
-
-fn view_url(full_name: &str, tag: &str) -> String {
-    format!("{}/releases/view/{full_name}?tag={}", super::PREFIX, encode(tag))
-}
-
-fn download_url(full_name: &str, tag: &str, name: &str) -> String {
-    format!(
-        "{}/releases/assets/download/{full_name}?tag={}&name={}",
-        super::PREFIX,
-        encode(tag),
-        encode(name)
-    )
 }
 
 /// One release in a listing: [`ReleaseBody`] without its notes and assets.
@@ -151,26 +237,12 @@ struct ReleaseSummary {
     title: String,
     draft: bool,
     prerelease: bool,
-    created_at: String,
     created_by: String,
     asset_count: usize,
 }
 
-impl From<ReleaseMeta> for ReleaseSummary {
-    fn from(release: ReleaseMeta) -> Self {
-        ReleaseSummary {
-            asset_count: release.assets.len(),
-            tag: release.tag,
-            title: release.title,
-            draft: release.is_draft,
-            prerelease: release.is_prerelease,
-            created_at: release.created_at,
-            created_by: release.created_by,
-        }
-    }
-}
-
-/// One release as the view and every write answer it.
+/// One release's own fields, after the [`Resource`] envelope, which
+/// carries its `created_at`; nothing records when it last changed.
 #[derive(Debug, Serialize)]
 struct ReleaseBody {
     tag: String,
@@ -179,30 +251,9 @@ struct ReleaseBody {
     notes: String,
     draft: bool,
     prerelease: bool,
-    created_at: String,
     created_by: String,
     /// Upload order.
     assets: Vec<AssetBody>,
-}
-
-impl ReleaseBody {
-    fn new(full_name: &str, release: ReleaseMeta) -> Self {
-        let tag = release.tag;
-        ReleaseBody {
-            assets: release
-                .assets
-                .into_iter()
-                .map(|asset| AssetBody::new(full_name, &tag, asset))
-                .collect(),
-            tag,
-            title: release.title,
-            notes: release.notes,
-            draft: release.is_draft,
-            prerelease: release.is_prerelease,
-            created_at: release.created_at,
-            created_by: release.created_by,
-        }
-    }
 }
 
 #[derive(Debug, Serialize)]
@@ -223,37 +274,44 @@ struct AssetBody {
     download_url: String,
 }
 
-impl AssetBody {
-    fn new(full_name: &str, tag: &str, asset: AssetMeta) -> Self {
-        AssetBody {
-            content_type: validate::guess_content_type(&asset.filename),
-            download_url: download_url(full_name, tag, &asset.filename),
-            signed: asset.signature.is_some(),
-            signature_verified: asset.signature_verified,
-            name: asset.filename,
-            size: asset.size,
-            sha256: asset.sha256,
-            uploaded_at: asset.uploaded_at,
-            uploaded_by: asset.uploaded_by,
-        }
-    }
+/// The one answer for a tag that names no release this request can see:
+/// malformed, missing, or a draft it couldn't publish alike.
+fn no_such_release() -> ApiError {
+    ApiError::new(ErrorCode::NotFound, "no such release in this repo")
+        .with_hint("list the repo's releases with `GET /_api/v1/repos/{uid}/releases`; send a `/` in a tag as `%2F`")
+}
+
+/// The one answer for an asset path whose release or asset is malformed,
+/// missing or hidden.
+fn no_such_asset() -> ApiError {
+    ApiError::new(ErrorCode::NotFound, "no such asset on this release")
+        .with_hint("view the release for its assets and their `download_url`")
 }
 
 /// A `domain::release` failure as the API answers it: each
 /// [`RejectionKind`] its own code, anything else a storage or git failure.
+/// `NotFound` is the release the path names, answered as
+/// [`no_such_release`] so a missing tag reads the same on every endpoint.
 fn domain_error(e: &anyhow::Error) -> ApiError {
     let Some(rejection) = Rejection::of(e) else {
         return ApiError::internal(e);
     };
     let message = rejection.to_string();
     match rejection.kind() {
-        RejectionKind::NotFound => {
-            ApiError::new(ErrorCode::NotFound, message).with_hint("list the repo's releases with the list endpoint")
-        }
+        RejectionKind::NotFound => no_such_release(),
         RejectionKind::Invalid => ApiError::new(ErrorCode::InvalidParameter, message),
         RejectionKind::AlreadyExists => ApiError::new(ErrorCode::AlreadyExists, message),
         RejectionKind::TooLarge => ApiError::new(ErrorCode::RequestTooLarge, message)
             .with_hint(format!("an asset holds at most {} bytes", release::MAX_ASSET_BYTES)),
+    }
+}
+
+/// [`domain_error`] for a request naming an asset, whose `NotFound` may be
+/// the release or the asset.
+fn asset_error(e: &anyhow::Error) -> ApiError {
+    match Rejection::of(e).map(Rejection::kind) {
+        Some(RejectionKind::NotFound) => no_such_asset(),
+        _ => domain_error(e),
     }
 }
 

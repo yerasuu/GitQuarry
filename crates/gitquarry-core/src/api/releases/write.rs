@@ -1,18 +1,19 @@
-use super::{Gate, NoFields, ReleaseBody, domain_error, edit_conflict, invalid, tag, view_url};
+use super::read::view_resource;
+use super::{Gate, NoFields, ReleaseTag, domain_error, edit_conflict, invalid};
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
+use crate::api::repos::RepoUid;
+use crate::api::resource::{IfMatch, Operation};
 use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
-use crate::auth::entities::Permission;
 use crate::domain::release::{self, RejectionKind, ReleaseEdit, TagPlan};
 use crate::domain::repo;
 use crate::storage::Cas;
 use crate::storage::remote::ReleaseMeta;
 use crate::validate;
 use axum::Json;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
-use axum::http::{StatusCode, Uri, header};
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_i18n::Locale;
 use serde::{Deserialize, Serialize};
@@ -50,25 +51,26 @@ struct CreateInput {
 #[derive(Serialize)]
 struct CreateBody {
     #[serde(flatten)]
-    release: ReleaseBody,
+    release: super::ReleaseBody,
     /// `tag` did not exist and this request created it (in a dry run: would
     /// create it) at `target`.
     tag_created: bool,
 }
 
-/// `POST /_api/v1/releases/create/{namespace/name}`: a release of `tag`,
-/// creating the tag at `target` first when the repo doesn't have it.
-/// Answers `201` with the release and its view URL in `Location`. The
+/// `POST /_api/v1/repos/{uid}/releases`: a release of `tag`, creating the
+/// tag at `target` first when the repo doesn't have it. Answers `201` with
+/// the release and its URL in `Location`. The
 /// `.tar.gz` and `.zip` source archives are generated in the background,
 /// as for a release made in the web UI, and show up as assets once done.
 pub(in crate::api) async fn create(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
+    uid: RepoUid,
+    headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let gate = Gate::open(&ctx, &principal, path, Permission::Developer).await?;
-    let (ctx, principal, gate) = (&ctx, &principal, &gate);
+    let gate = Gate::open(&ctx, &principal, uid, Operation::Write).await?;
+    let (ctx, principal, gate, headers) = (&ctx, &principal, &gate, &headers);
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: CreateInput = parse(&body)?;
@@ -126,8 +128,10 @@ pub(in crate::api) async fn create(
                     is_prerelease: input.prerelease,
                     is_draft: input.draft,
                 };
-                let release = ReleaseBody::new(&gate.target.full_name, preview);
-                return Ok(Json(CreateBody { release, tag_created }).into_response());
+                let created_at = preview.created_at.clone();
+                let release = gate.release(preview);
+                let body = gate.resource(headers, None, created_at, CreateBody { release, tag_created });
+                return Ok(Json(body).into_response());
             }
 
             if let TagPlan::Create(sha) = &plan {
@@ -160,18 +164,14 @@ pub(in crate::api) async fn create(
             }
             gate.record(ctx, principal, "release.create", tag, None).await;
             release::spawn_source_archives(ctx, resolved, &gate.target.full_name, tag, username, Locale::DEFAULT);
-            let created = release::get(resolved, tag, true, Locale::DEFAULT)
+            let mut created = release::get(resolved, tag, true, Locale::DEFAULT)
                 .await
                 .map_err(|e| domain_error(&e))?;
-            Ok((
-                StatusCode::CREATED,
-                [(header::LOCATION, view_url(&gate.target.full_name, tag))],
-                Json(CreateBody {
-                    release: ReleaseBody::new(&gate.target.full_name, created),
-                    tag_created,
-                }),
-            )
-                .into_response())
+            let created_at = std::mem::take(&mut created.created_at);
+            let release = gate.release(created);
+            let body = gate.resource(headers, Some(tag), created_at, CreateBody { release, tag_created });
+            let location = format!("{}{}", crate::api::PREFIX, gate.path(tag));
+            Ok((StatusCode::CREATED, [(header::LOCATION, location)], Json(body)).into_response())
         })
         .await;
     Ok(response)
@@ -187,21 +187,39 @@ struct EditInput {
     prerelease: Option<bool>,
 }
 
-/// `PATCH /_api/v1/releases/edit/{namespace/name}?tag=`: the fields given,
-/// the rest left as they are.
+/// Passes when `if_match` is absent or names the `ETag` the release of
+/// `tag` answers a `GET` with now.
+///
+/// # Errors
+///
+/// `precondition_failed` for any other tag, and whatever building the
+/// current view fails with.
+async fn unchanged(gate: &Gate, tag: &str, headers: &HeaderMap, if_match: &IfMatch) -> Result<(), ApiError> {
+    if if_match.is_given() {
+        if_match.check(&view_resource(gate, tag, headers).await?.etag()?)?;
+    }
+    Ok(())
+}
+
+/// `PATCH /_api/v1/repos/{uid}/releases/{tag}`: the fields given, the rest
+/// left as they are; with `If-Match`, only while the release still answers
+/// that `ETag`.
 pub(in crate::api) async fn edit(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
-    uri: Uri,
+    uid: RepoUid,
+    tag: ReleaseTag,
+    if_match: IfMatch,
+    headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let tag = tag(&uri)?;
-    let gate = Gate::open(&ctx, &principal, path, Permission::Developer).await?;
-    let (ctx, principal, gate, tag) = (&ctx, &principal, &gate, tag.as_str());
+    let gate = Gate::open(&ctx, &principal, uid, Operation::Write).await?;
+    let tag = tag.get()?;
+    let (ctx, principal, gate, tag, headers) = (&ctx, &principal, &gate, tag.as_str(), &headers);
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: EditInput = parse(&body)?;
+            unchanged(gate, tag, headers, &if_match).await?;
             let title = input.title.as_deref().map(title).transpose()?;
             if let Some(raw) = input.notes.as_deref() {
                 notes(raw)?;
@@ -229,28 +247,31 @@ pub(in crate::api) async fn edit(
                     (Cas::Conflict, _) => return Err(edit_conflict()),
                 }
             };
-            Ok(Json(ReleaseBody::new(&gate.target.full_name, release)).into_response())
+            Ok(Json(gate.answer(headers, release)).into_response())
         })
         .await;
     Ok(response)
 }
 
-/// `DELETE /_api/v1/releases/delete/{namespace/name}?tag=`: the release and
-/// every asset of it, irreversibly; the tag stays. Answers with the
-/// release as it was.
+/// `DELETE /_api/v1/repos/{uid}/releases/{tag}`: the release and every
+/// asset of it, irreversibly; the tag stays. Answers with the release as it
+/// was; `If-Match` as on `PATCH`.
 pub(in crate::api) async fn delete(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
-    uri: Uri,
+    uid: RepoUid,
+    tag: ReleaseTag,
+    if_match: IfMatch,
+    headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let tag = tag(&uri)?;
-    let gate = Gate::open(&ctx, &principal, path, Permission::Developer).await?;
-    let (ctx, principal, gate, tag) = (&ctx, &principal, &gate, tag.as_str());
+    let gate = Gate::open(&ctx, &principal, uid, Operation::Write).await?;
+    let tag = tag.get()?;
+    let (ctx, principal, gate, tag, headers) = (&ctx, &principal, &gate, tag.as_str(), &headers);
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
+            unchanged(gate, tag, headers, &if_match).await?;
             let resolved = &gate.target.resolved;
             let release = release::get(resolved, tag, true, Locale::DEFAULT)
                 .await
@@ -261,7 +282,7 @@ pub(in crate::api) async fn delete(
                     .map_err(|e| ApiError::internal(&e))?;
                 gate.record(ctx, principal, "release.delete", tag, None).await;
             }
-            Ok(Json(ReleaseBody::new(&gate.target.full_name, release)).into_response())
+            Ok(Json(gate.answer(headers, release)).into_response())
         })
         .await;
     Ok(response)

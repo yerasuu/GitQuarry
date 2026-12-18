@@ -60,10 +60,11 @@ Examples:
     },
 }
 
-fn asset_url(client: &Client, op: &str, repo: &RepoArg, tag: &str, name: &str) -> Result<Url> {
-    let mut url = client.repo_url(&["releases", "assets", op], &repo.repo)?;
-    url.query_pairs_mut().append_pair("tag", tag).append_pair("name", name);
-    Ok(url)
+/// `/repos/<uid>/releases/<tag>/assets/<name>`, each one segment.
+async fn asset_url(client: &Client, repo: &RepoArg, tag: &str, name: &str) -> Result<Url> {
+    client
+        .repo_resource(&repo.repo, &["releases", tag, "assets", name])
+        .await
 }
 
 pub async fn run(command: Command, ctx: &Ctx, client: &Client) -> Result<()> {
@@ -91,7 +92,8 @@ pub async fn run(command: Command, ctx: &Ctx, client: &Client) -> Result<()> {
                 .await
                 .map_err(|e| Error::io(format!("cannot stat {}: {e}", file.display())))?
                 .len();
-            let url = asset_url(client, "upload", &repo, &tag, &name)?;
+            let mut url = client.repo_resource(&repo.repo, &["releases", &tag, "assets"]).await?;
+            url.query_pairs_mut().append_pair("name", &name);
             let body = client.upload(url, opened, len, &write).await?;
             ctx.out.show(&body, |asset| {
                 let prefix = if write.dry_run { "Would upload" } else { "Uploaded" };
@@ -110,7 +112,7 @@ pub async fn run(command: Command, ctx: &Ctx, client: &Client) -> Result<()> {
             clobber,
         } => {
             let target = target.unwrap_or_else(|| name.clone());
-            let url = asset_url(client, "download", &repo, &tag, &name)?;
+            let url = asset_url(client, &repo, &tag, &name).await?;
             if target == "-" {
                 let mut response = client.download(url).await?;
                 let mut stdout = tokio::io::stdout();
@@ -142,7 +144,7 @@ pub async fn run(command: Command, ctx: &Ctx, client: &Client) -> Result<()> {
             if !confirm.yes && !write.dry_run {
                 output::confirm(&format!("Delete asset {name} of release {tag} of {}", repo.repo))?;
             }
-            let url = asset_url(client, "delete", &repo, &tag, &name)?;
+            let url = asset_url(client, &repo, &tag, &name).await?;
             let body = client.write(Method::DELETE, url, None, &write).await?;
             ctx.out.show(&body, |asset| {
                 let prefix = if write.dry_run { "Would delete" } else { "Deleted" };

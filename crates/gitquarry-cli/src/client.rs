@@ -32,12 +32,6 @@ const IDEMPOTENCY_HEADER: &str = "idempotency-key";
 #[derive(Debug, Clone)]
 pub struct RepoName(String);
 
-impl RepoName {
-    fn segments(&self) -> impl Iterator<Item = &str> {
-        self.0.split('/')
-    }
-}
-
 impl FromStr for RepoName {
     type Err = String;
 
@@ -94,17 +88,6 @@ impl Client {
             .pop_if_empty()
             .extend(["_api", "v1"])
             .extend(segments);
-        Ok(url)
-    }
-
-    /// [`Self::url`] with the repo's own segments after `segments`, for the
-    /// endpoints still addressed by name until they move to uids
-    /// ([`Self::repo_resource`], kb #426).
-    pub fn repo_url(&self, segments: &[&str], repo: &RepoName) -> Result<Url> {
-        let mut url = self.url(segments)?;
-        url.path_segments_mut()
-            .map_err(|()| Error::config(format!("{} can't take a path", self.host)))?
-            .extend(repo.segments());
         Ok(url)
     }
 

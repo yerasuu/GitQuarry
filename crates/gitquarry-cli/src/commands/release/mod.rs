@@ -113,17 +113,16 @@ pub enum Command {
     Asset(asset::Command),
 }
 
-fn release_url(client: &Client, op: &str, repo: &RepoArg, tag: &str) -> Result<Url> {
-    let mut url = client.repo_url(&["releases", op], &repo.repo)?;
-    url.query_pairs_mut().append_pair("tag", tag);
-    Ok(url)
+/// `/repos/<uid>/releases/<tag>`, the tag one segment, a `/` in it encoded.
+async fn release_url(client: &Client, repo: &RepoArg, tag: &str) -> Result<Url> {
+    client.repo_resource(&repo.repo, &["releases", tag]).await
 }
 
 pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
     let client = ctx.client()?;
     match command {
         Command::List { repo, page } => {
-            let url = client.repo_url(&["releases", "list"], &repo.repo)?;
+            let url = client.repo_resource(&repo.repo, &["releases"]).await?;
             let body = paging::list(&client, &url, &page, ctx.out).await?;
             ctx.out.show(&body, |body| {
                 let rows: Vec<Vec<String>> = output::items(body)
@@ -143,7 +142,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             ctx.out.more(&body);
         }
         Command::View { repo, tag } => {
-            let body = client.get(release_url(&client, "view", &repo, &tag)?).await?;
+            let body = client.get(release_url(&client, &repo, &tag).await?).await?;
             ctx.out.show(&body, describe);
         }
         Command::Create {
@@ -177,7 +176,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                     fields.insert(key.into(), json!(true));
                 }
             }
-            let url = client.repo_url(&["releases", "create"], &repo.repo)?;
+            let url = client.repo_resource(&repo.repo, &["releases"]).await?;
             let body = client
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
                 .await?;
@@ -216,7 +215,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                 return Err(Error::usage("nothing to change")
                     .with_hint("pass --title, --notes, --notes-file, --draft or --prerelease"));
             }
-            let url = release_url(&client, "edit", &repo, &tag)?;
+            let url = release_url(&client, &repo, &tag).await?;
             let body = client
                 .write(Method::PATCH, url, Some(&Value::Object(fields)), &write)
                 .await?;
@@ -233,7 +232,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             if !confirm.yes && !write.dry_run {
                 output::confirm(&format!("Delete release {tag} of {} and all its assets", repo.repo))?;
             }
-            let url = release_url(&client, "delete", &repo, &tag)?;
+            let url = release_url(&client, &repo, &tag).await?;
             let body = client.write(Method::DELETE, url, None, &write).await?;
             ctx.out.show(&body, |release| {
                 format!("{} release {}", verb(&write, "Deleted"), output::field(release, "tag"))

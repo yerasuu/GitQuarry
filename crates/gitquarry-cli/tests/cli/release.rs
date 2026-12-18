@@ -176,3 +176,19 @@ async fn release_with_an_asset_round_trip() {
     after.exits(4);
     assert_eq!(after.json()["error"]["status"], 404);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tag_holding_a_slash_reaches_its_release() {
+    let server = Server::start().await;
+    server
+        .gq(&["release", "create", "-R", REPO, "v2/rc1", "--target", "main", "--json"])
+        .await
+        .ok();
+    let view = server.gq(&["release", "view", "-R", REPO, "v2/rc1", "--json"]).await;
+    assert_eq!(view.ok().json()["tag"], "v2/rc1");
+    assert!(
+        view.json()["url"].as_str().unwrap().ends_with("/releases/v2%2Frc1"),
+        "{}",
+        view.stdout
+    );
+}

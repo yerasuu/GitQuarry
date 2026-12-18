@@ -1,4 +1,4 @@
-//! `/_api/v1/releases/…` as a client sees them, through `api::router`, over
+//! `/_api/v1/repos/{uid}/releases…` as a client sees them, through `api::router`, over
 //! a real history pushed into a repo: listing, viewing, creating (on an
 //! existing tag or a new one), editing, deleting, and uploading,
 //! downloading and deleting assets, with the token's scopes, its ceiling
@@ -95,6 +95,11 @@ impl Fixture {
         self.token_on(username, scopes, &self.repo, &[]).await
     }
 
+    /// `uri` with `/repos/:uid/` standing for the fixture's repo.
+    fn uri(&self, uri: &str) -> String {
+        uri.replace("/repos/:uid/", &format!("/repos/{}/", self.repo))
+    }
+
     async fn request(&self, request: Request<Body>) -> Page {
         let app = axum::Router::new()
             .merge(api::router(&self.ctx))
@@ -103,12 +108,28 @@ impl Fixture {
     }
 
     async fn call(&self, method: Method, uri: &str, bearer: &str, body: Option<Value>, key: Option<&str>) -> Page {
+        self.call_if(method, uri, bearer, body, key, None).await
+    }
+
+    async fn call_if(
+        &self,
+        method: Method,
+        uri: &str,
+        bearer: &str,
+        body: Option<Value>,
+        key: Option<&str>,
+        if_match: Option<&str>,
+    ) -> Page {
         let mut request = Request::builder()
             .method(method)
-            .uri(uri)
+            .uri(self.uri(uri))
+            .header(header::HOST, "gq.example:8080")
             .header(header::AUTHORIZATION, bearer);
         if let Some(key) = key {
             request = request.header(idempotency::HEADER, key);
+        }
+        if let Some(tag) = if_match {
+            request = request.header(header::IF_MATCH, tag);
         }
         let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
         self.request(request.body(body).unwrap()).await
@@ -129,7 +150,7 @@ impl Fixture {
     async fn upload_keyed(&self, uri: &str, bearer: &str, bytes: Vec<u8>, key: Option<&str>) -> Page {
         let mut request = Request::builder()
             .method(Method::POST)
-            .uri(uri)
+            .uri(self.uri(uri))
             .header(header::AUTHORIZATION, bearer)
             .header(header::CONTENT_LENGTH, bytes.len());
         if let Some(key) = key {
@@ -143,14 +164,14 @@ impl Fixture {
     async fn release_v1(&self, bearer: &str) {
         let page = self
             .post(
-                "/_api/v1/releases/create/alice/proj",
+                "/_api/v1/repos/:uid/releases",
                 bearer,
                 json!({"tag": "v1.0", "title": "First", "notes": "hello"}),
             )
             .await;
         assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
         for _ in 0..600 {
-            let view = body(&self.get("/_api/v1/releases/view/alice/proj?tag=v1.0", bearer).await);
+            let view = body(&self.get("/_api/v1/repos/:uid/releases/v1.0", bearer).await);
             if view["assets"].as_array().unwrap().len() == 2 {
                 return;
             }
@@ -197,7 +218,7 @@ async fn create_list_view_edit_and_delete_a_release() {
 
     let page = fx
         .post(
-            "/_api/v1/releases/create/alice/proj",
+            "/_api/v1/repos/:uid/releases",
             &bob,
             json!({"tag": "v1.0", "notes": "first cut", "prerelease": true}),
         )
@@ -205,7 +226,7 @@ async fn create_list_view_edit_and_delete_a_release() {
     assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
     assert_eq!(
         page.headers[header::LOCATION],
-        "/_api/v1/releases/view/alice/proj?tag=v1.0"
+        fx.uri("/_api/v1/repos/:uid/releases/v1.0").as_str()
     );
     let created = body(&page);
     assert_eq!(created["tag"], "v1.0");
@@ -219,7 +240,7 @@ async fn create_list_view_edit_and_delete_a_release() {
     // A new tag at a branch, with notes generated since `v1.0`.
     let page = fx
         .post(
-            "/_api/v1/releases/create/alice/proj",
+            "/_api/v1/repos/:uid/releases",
             &bob,
             json!({"tag": "v2.0", "target": "main", "generate_notes": true, "draft": true}),
         )
@@ -239,7 +260,7 @@ async fn create_list_view_edit_and_delete_a_release() {
         json!({"tag": "v3.0", "target": "no-such-branch"}),
         json!({"tag": "v3^0", "target": "main"}),
     ] {
-        let page = fx.post("/_api/v1/releases/create/alice/proj", &bob, request).await;
+        let page = fx.post("/_api/v1/repos/:uid/releases", &bob, request).await;
         assert!(
             matches!(code(&page).as_str(), "invalid_parameter" | "already_exists"),
             "{}",
@@ -247,7 +268,7 @@ async fn create_list_view_edit_and_delete_a_release() {
         );
     }
     let page = fx
-        .post("/_api/v1/releases/create/alice/proj", &bob, json!({"tag": "v1.0"}))
+        .post("/_api/v1/repos/:uid/releases", &bob, json!({"tag": "v1.0"}))
         .await;
     assert_eq!(page.status, StatusCode::CONFLICT, "{}", page.body);
     assert_eq!(code(&page), "already_exists");
@@ -255,7 +276,7 @@ async fn create_list_view_edit_and_delete_a_release() {
     // The draft exists only for a request that could publish it: alice owns
     // the repo, but her token only reads.
     let mut seen = Vec::new();
-    let mut uri = "/_api/v1/releases/list/alice/proj?limit=1".to_string();
+    let mut uri = "/_api/v1/repos/:uid/releases?limit=1".to_string();
     loop {
         let page = body(&fx.get(&uri, &bob).await);
         seen.extend(
@@ -266,25 +287,25 @@ async fn create_list_view_edit_and_delete_a_release() {
                 .map(|r| r["tag"].as_str().unwrap().to_string()),
         );
         match page["next_cursor"].as_str() {
-            Some(cursor) => uri = format!("/_api/v1/releases/list/alice/proj?limit=1&cursor={cursor}"),
+            Some(cursor) => uri = format!("/_api/v1/repos/:uid/releases?limit=1&cursor={cursor}"),
             None => break,
         }
     }
     seen.sort();
     assert_eq!(seen, ["v1.0", "v2.0"]);
-    let listed = body(&fx.get("/_api/v1/releases/list/alice/proj", &alice_read).await);
+    let listed = body(&fx.get("/_api/v1/repos/:uid/releases", &alice_read).await);
     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
     assert_eq!(listed["items"][0]["tag"], "v1.0");
-    let page = fx.get("/_api/v1/releases/view/alice/proj?tag=v2.0", &alice_read).await;
+    let page = fx.get("/_api/v1/repos/:uid/releases/v2.0", &alice_read).await;
     assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
-    let view = body(&fx.get("/_api/v1/releases/view/alice/proj?tag=v1.0", &alice_read).await);
+    let view = body(&fx.get("/_api/v1/repos/:uid/releases/v1.0", &alice_read).await);
     assert_eq!(view["notes"], "first cut");
-    assert_eq!(view["can_write"], false);
+    assert_eq!(view["can"], json!(["read"]));
 
     let page = fx
         .call(
             Method::PATCH,
-            "/_api/v1/releases/edit/alice/proj?tag=v2.0",
+            "/_api/v1/repos/:uid/releases/v2.0",
             &bob,
             Some(json!({"title": "Second", "draft": false})),
             None,
@@ -292,21 +313,15 @@ async fn create_list_view_edit_and_delete_a_release() {
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(body(&page)["title"], "Second");
-    let view = body(&fx.get("/_api/v1/releases/view/alice/proj?tag=v2.0", &alice_read).await);
+    let view = body(&fx.get("/_api/v1/repos/:uid/releases/v2.0", &alice_read).await);
     assert_eq!(view["draft"], false);
     assert!(view["notes"].as_str().unwrap().contains("second"));
 
     let page = fx
-        .call(
-            Method::DELETE,
-            "/_api/v1/releases/delete/alice/proj?tag=v2.0",
-            &bob,
-            None,
-            None,
-        )
+        .call(Method::DELETE, "/_api/v1/repos/:uid/releases/v2.0", &bob, None, None)
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    let page = fx.get("/_api/v1/releases/view/alice/proj?tag=v2.0", &bob).await;
+    let page = fx.get("/_api/v1/repos/:uid/releases/v2.0", &bob).await;
     assert_eq!(page.status, StatusCode::NOT_FOUND);
     // The tag outlives its release.
     assert_eq!(fx.tag("v2.0").await.as_deref(), Some(fx.main.as_str()));
@@ -342,26 +357,20 @@ async fn a_reporter_level_token_cannot_write_releases() {
     // owns it, but her token only reads.
     for bearer in [fx.token("carol", WRITE).await, fx.token("alice", READ).await] {
         for page in [
-            fx.post("/_api/v1/releases/create/alice/proj", &bearer, json!({"tag": "v1.0"}))
+            fx.post("/_api/v1/repos/:uid/releases", &bearer, json!({"tag": "v1.0"}))
                 .await,
             fx.call(
                 Method::PATCH,
-                "/_api/v1/releases/edit/alice/proj?tag=v1.0",
+                "/_api/v1/repos/:uid/releases/v1.0",
                 &bearer,
                 Some(json!({"title": "Mine"})),
                 None,
             )
             .await,
-            fx.call(
-                Method::DELETE,
-                "/_api/v1/releases/delete/alice/proj?tag=v1.0",
-                &bearer,
-                None,
-                None,
-            )
-            .await,
+            fx.call(Method::DELETE, "/_api/v1/repos/:uid/releases/v1.0", &bearer, None, None)
+                .await,
             fx.upload(
-                "/_api/v1/releases/assets/upload/alice/proj?tag=v1.0&name=x.bin",
+                "/_api/v1/repos/:uid/releases/v1.0/assets?name=x.bin",
                 &bearer,
                 b"x".to_vec(),
             )
@@ -371,10 +380,10 @@ async fn a_reporter_level_token_cannot_write_releases() {
             assert_eq!(code(&page), "forbidden");
         }
         // Reading is what these tokens are for.
-        let page = fx.get("/_api/v1/releases/view/alice/proj?tag=v1.0", &bearer).await;
+        let page = fx.get("/_api/v1/repos/:uid/releases/v1.0", &bearer).await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     }
-    let view = body(&fx.get("/_api/v1/releases/view/alice/proj?tag=v1.0", &bob).await);
+    let view = body(&fx.get("/_api/v1/repos/:uid/releases/v1.0", &bob).await);
     assert_eq!(view["title"], "First");
     assert_eq!(view["assets"].as_array().unwrap().len(), 2);
 }
@@ -393,25 +402,18 @@ async fn a_token_that_does_not_name_the_repo_gets_not_found() {
     let elsewhere = fx.token_on("alice", WRITE, &other, &[]).await;
 
     for page in [
-        fx.get("/_api/v1/releases/list/alice/proj", &elsewhere).await,
-        fx.get("/_api/v1/releases/view/alice/proj?tag=v1.0", &elsewhere).await,
-        fx.post(
-            "/_api/v1/releases/create/alice/proj",
-            &elsewhere,
-            json!({"tag": "v1.0"}),
-        )
-        .await,
+        fx.get("/_api/v1/repos/:uid/releases", &elsewhere).await,
+        fx.get("/_api/v1/repos/:uid/releases/v1.0", &elsewhere).await,
+        fx.post("/_api/v1/repos/:uid/releases", &elsewhere, json!({"tag": "v1.0"}))
+            .await,
         fx.upload(
-            "/_api/v1/releases/assets/upload/alice/proj?tag=v1.0&name=x.bin",
+            "/_api/v1/repos/:uid/releases/v1.0/assets?name=x.bin",
             &elsewhere,
             b"x".to_vec(),
         )
         .await,
-        fx.get(
-            "/_api/v1/releases/assets/download/alice/proj?tag=v1.0&name=x.bin",
-            &elsewhere,
-        )
-        .await,
+        fx.get("/_api/v1/repos/:uid/releases/v1.0/assets/x.bin", &elsewhere)
+            .await,
     ] {
         assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
         assert_eq!(code(&page), "not_found");
@@ -423,10 +425,10 @@ async fn a_path_confined_token_reaches_no_release() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;
     let confined = fx.token_on("alice", WRITE, &fx.repo, &["docs"]).await;
-    let page = fx.get("/_api/v1/releases/list/alice/proj", &confined).await;
+    let page = fx.get("/_api/v1/repos/:uid/releases", &confined).await;
     assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
     let page = fx
-        .post("/_api/v1/releases/create/alice/proj", &confined, json!({"tag": "v1.0"}))
+        .post("/_api/v1/repos/:uid/releases", &confined, json!({"tag": "v1.0"}))
         .await;
     assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
     assert_eq!(fx.resolved.remote.get_release("v1.0").await.unwrap().1, None);
@@ -444,7 +446,7 @@ async fn the_same_idempotency_key_creates_one_release() {
         let page = fx
             .call(
                 Method::POST,
-                "/_api/v1/releases/create/alice/proj",
+                "/_api/v1/repos/:uid/releases",
                 &bob,
                 Some(request.clone()),
                 Some("release-v1"),
@@ -455,10 +457,10 @@ async fn the_same_idempotency_key_creates_one_release() {
         replayed.push(page.headers.contains_key(idempotency::REPLAYED_HEADER));
     }
     assert_eq!(replayed, [false, true]);
-    let page = body(&fx.get("/_api/v1/releases/list/alice/proj", &bob).await);
+    let page = body(&fx.get("/_api/v1/repos/:uid/releases", &bob).await);
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
 
-    let uri = "/_api/v1/releases/assets/upload/alice/proj?tag=v1.0&name=tool.bin";
+    let uri = "/_api/v1/repos/:uid/releases/v1.0/assets?name=tool.bin";
     let mut replayed = Vec::new();
     for _ in 0..2 {
         let page = fx.upload_keyed(uri, &bob, b"tool".to_vec(), Some("tool-upload")).await;
@@ -469,7 +471,7 @@ async fn the_same_idempotency_key_creates_one_release() {
     // The key is for that body only.
     let page = fx.upload_keyed(uri, &bob, b"other".to_vec(), Some("tool-upload")).await;
     assert_eq!(code(&page), "idempotency_key_reused", "{}", page.body);
-    let view = body(&fx.get("/_api/v1/releases/view/alice/proj?tag=v1.0", &bob).await);
+    let view = body(&fx.get("/_api/v1/repos/:uid/releases/v1.0", &bob).await);
     let tools = view["assets"]
         .as_array()
         .unwrap()
@@ -487,7 +489,7 @@ async fn a_dry_run_changes_nothing() {
 
     let page = fx
         .post(
-            "/_api/v1/releases/create/alice/proj?dry_run=true",
+            "/_api/v1/repos/:uid/releases?dry_run=true",
             &bob,
             json!({"tag": "v2.0", "target": fx.first, "title": "Try"}),
         )
@@ -496,14 +498,14 @@ async fn a_dry_run_changes_nothing() {
     assert_eq!(body(&page)["title"], "Try");
     assert_eq!(body(&page)["tag_created"], true);
     assert_eq!(fx.tag("v2.0").await, None);
-    let page = body(&fx.get("/_api/v1/releases/list/alice/proj", &bob).await);
+    let page = body(&fx.get("/_api/v1/repos/:uid/releases", &bob).await);
     assert_eq!(page["items"], json!([]));
 
     fx.release_v1(&bob).await;
     let page = fx
         .call(
             Method::PATCH,
-            "/_api/v1/releases/edit/alice/proj?tag=v1.0&dry_run=true",
+            "/_api/v1/repos/:uid/releases/v1.0?dry_run=true",
             &bob,
             Some(json!({"title": "Renamed", "draft": true})),
             None,
@@ -512,21 +514,21 @@ async fn a_dry_run_changes_nothing() {
     assert_eq!(body(&page)["title"], "Renamed", "{}", page.body);
     let page = fx
         .upload(
-            "/_api/v1/releases/assets/upload/alice/proj?tag=v1.0&name=tool.bin&dry_run=true",
+            "/_api/v1/repos/:uid/releases/v1.0/assets?name=tool.bin&dry_run=true",
             &bob,
             b"bytes".to_vec(),
         )
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(body(&page)["size"], 5);
-    let archive = body(&fx.get("/_api/v1/releases/view/alice/proj?tag=v1.0", &bob).await)["assets"][0]["name"]
+    let archive = body(&fx.get("/_api/v1/repos/:uid/releases/v1.0", &bob).await)["assets"][0]["name"]
         .as_str()
         .unwrap()
         .to_string();
     let page = fx
         .call(
             Method::DELETE,
-            &format!("/_api/v1/releases/assets/delete/alice/proj?tag=v1.0&name={archive}&dry_run=true"),
+            &format!("/_api/v1/repos/:uid/releases/v1.0/assets/{archive}?dry_run=true"),
             &bob,
             None,
             None,
@@ -536,7 +538,7 @@ async fn a_dry_run_changes_nothing() {
     let page = fx
         .call(
             Method::DELETE,
-            "/_api/v1/releases/delete/alice/proj?tag=v1.0&dry_run=true",
+            "/_api/v1/repos/:uid/releases/v1.0?dry_run=true",
             &bob,
             None,
             None,
@@ -544,7 +546,7 @@ async fn a_dry_run_changes_nothing() {
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
 
-    let view = body(&fx.get("/_api/v1/releases/view/alice/proj?tag=v1.0", &bob).await);
+    let view = body(&fx.get("/_api/v1/repos/:uid/releases/v1.0", &bob).await);
     assert_eq!(view["title"], "First");
     assert_eq!(view["draft"], false);
     let names: Vec<&str> = view["assets"]
@@ -576,7 +578,7 @@ async fn an_uploaded_asset_downloads_byte_for_byte() {
 
     let page = fx
         .upload(
-            "/_api/v1/releases/assets/upload/alice/proj?tag=v1.0&name=notes.txt",
+            "/_api/v1/repos/:uid/releases/v1.0/assets?name=notes.txt",
             &bob,
             bytes.clone(),
         )
@@ -587,11 +589,11 @@ async fn an_uploaded_asset_downloads_byte_for_byte() {
     assert_eq!(asset["size"], bytes.len());
     assert_eq!(asset["sha256"], sha256.as_str());
     assert_eq!(asset["content_type"], "text/plain; charset=utf-8");
-    let url = "/_api/v1/releases/assets/download/alice/proj?tag=v1.0&name=notes.txt";
-    assert_eq!(page.headers[header::LOCATION], url);
+    let url = fx.uri("/_api/v1/repos/:uid/releases/v1.0/assets/notes.txt");
+    assert_eq!(page.headers[header::LOCATION], url.as_str());
     assert_eq!(asset["download_url"], url);
 
-    let page = fx.get(url, &alice_read).await;
+    let page = fx.get(&url, &alice_read).await;
     assert_eq!(page.status, StatusCode::OK);
     assert_eq!(page.headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
     assert_eq!(page.headers[header::CONTENT_LENGTH], bytes.len().to_string().as_str());
@@ -605,7 +607,7 @@ async fn an_uploaded_asset_downloads_byte_for_byte() {
     // Same name again is refused; nothing replaces it.
     let page = fx
         .upload(
-            "/_api/v1/releases/assets/upload/alice/proj?tag=v1.0&name=notes.txt",
+            "/_api/v1/repos/:uid/releases/v1.0/assets?name=notes.txt",
             &bob,
             b"other".to_vec(),
         )
@@ -616,14 +618,14 @@ async fn an_uploaded_asset_downloads_byte_for_byte() {
     let page = fx
         .call(
             Method::DELETE,
-            "/_api/v1/releases/assets/delete/alice/proj?tag=v1.0&name=notes.txt",
+            "/_api/v1/repos/:uid/releases/v1.0/assets/notes.txt",
             &bob,
             None,
             None,
         )
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    let page = fx.get(url, &bob).await;
+    let page = fx.get(&url, &bob).await;
     assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
 
     let entries = audit::list_recent(&fx.ctx.backend, &fx.ctx.cipher).await.unwrap();
@@ -648,7 +650,7 @@ async fn an_upload_over_the_cap_is_refused_and_stores_nothing() {
 
     let request = Request::builder()
         .method(Method::POST)
-        .uri("/_api/v1/releases/assets/upload/alice/proj?tag=v1.0&name=huge.bin")
+        .uri(fx.uri("/_api/v1/repos/:uid/releases/v1.0/assets?name=huge.bin"))
         .header(header::AUTHORIZATION, &bob)
         .header(
             header::CONTENT_LENGTH,
@@ -661,7 +663,7 @@ async fn an_upload_over_the_cap_is_refused_and_stores_nothing() {
     assert_eq!(code(&page), "request_too_large");
     assert!(body(&page)["hint"].is_string());
 
-    let view = body(&fx.get("/_api/v1/releases/view/alice/proj?tag=v1.0", &bob).await);
+    let view = body(&fx.get("/_api/v1/repos/:uid/releases/v1.0", &bob).await);
     assert_eq!(view["assets"].as_array().unwrap().len(), 2);
     assert_eq!(fx.asset_objects().await, before);
 }
@@ -672,7 +674,7 @@ async fn a_dry_run_upload_checks_the_declared_size() {
     let fx = fixture(dir.path()).await;
     let bob = fx.token("bob", WRITE).await;
     fx.release_v1(&bob).await;
-    let dry = "/_api/v1/releases/assets/upload/alice/proj?tag=v1.0&name=tool.bin&dry_run=true";
+    let dry = "/_api/v1/repos/:uid/releases/v1.0/assets?name=tool.bin&dry_run=true";
 
     let page = fx.upload(&format!("{dry}&size=1234"), &bob, Vec::new()).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
@@ -696,7 +698,7 @@ async fn deleting_a_release_deletes_its_assets() {
     fx.release_v1(&bob).await;
     let page = fx
         .upload(
-            "/_api/v1/releases/assets/upload/alice/proj?tag=v1.0&name=tool.bin",
+            "/_api/v1/repos/:uid/releases/v1.0/assets?name=tool.bin",
             &bob,
             vec![7; 4096],
         )
@@ -705,23 +707,295 @@ async fn deleting_a_release_deletes_its_assets() {
     assert_eq!(fx.asset_objects().await.len(), 3);
 
     let page = fx
-        .call(
-            Method::DELETE,
-            "/_api/v1/releases/delete/alice/proj?tag=v1.0",
-            &bob,
-            None,
-            None,
-        )
+        .call(Method::DELETE, "/_api/v1/repos/:uid/releases/v1.0", &bob, None, None)
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(body(&page)["assets"].as_array().unwrap().len(), 3);
     assert_eq!(fx.asset_objects().await, Vec::<String>::new());
-    let page = fx
-        .get(
-            "/_api/v1/releases/assets/download/alice/proj?tag=v1.0&name=tool.bin",
-            &bob,
-        )
-        .await;
+    let page = fx.get("/_api/v1/repos/:uid/releases/v1.0/assets/tool.bin", &bob).await;
     assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
     assert_eq!(fx.tag("v1.0").await.as_deref(), Some(fx.first.as_str()));
+}
+
+fn etag(page: &Page) -> String {
+    page.headers[header::ETAG].to_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_release_answers_in_the_resource_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let page = fx
+        .post(
+            "/_api/v1/repos/:uid/releases?dry_run=true",
+            &bob,
+            json!({"tag": "v1.0"}),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let preview = body(&page);
+    assert_eq!(preview["uid"], Value::Null);
+    assert_eq!(preview["url"], Value::Null);
+    assert_eq!(preview["tag"], "v1.0");
+    fx.release_v1(&bob).await;
+
+    let page = fx.get("/_api/v1/repos/:uid/releases/v1.0", &bob).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(etag(&page).starts_with('"'));
+    let view = body(&page);
+    assert_eq!(view["uid"], "v1.0");
+    assert_eq!(view["tag"], "v1.0");
+    assert_eq!(
+        view["url"],
+        format!("http://gq.example:8080/_api/v1/repos/{}/releases/v1.0", fx.repo)
+    );
+    let created = view["created_at"].as_str().unwrap();
+    assert!(created.len() == 20 && created.ends_with('Z'), "{created}");
+    assert_eq!(view["updated_at"], Value::Null);
+    assert_eq!(view["permission"], "developer");
+    assert_eq!(view["can"], json!(["read", "write"]));
+    assert_eq!(page.body.matches("\"created_at\"").count(), 1, "{}", page.body);
+
+    let listed = body(&fx.get("/_api/v1/repos/:uid/releases", &bob).await);
+    let item = &listed["items"][0];
+    assert_eq!(item["uid"], "v1.0");
+    assert_eq!(item["url"], view["url"]);
+    assert_eq!(item["created_at"], view["created_at"]);
+    assert_eq!(item["asset_count"], 2);
+    let reader = body(
+        &fx.get("/_api/v1/repos/:uid/releases/v1.0", &fx.token("carol", READ).await)
+            .await,
+    );
+    assert_eq!(reader["permission"], "reporter");
+    assert_eq!(reader["can"], json!(["read"]));
+}
+
+#[tokio::test]
+async fn if_match_applies_a_release_write_only_to_the_version_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.release_v1(&bob).await;
+    let release = "/_api/v1/repos/:uid/releases/v1.0";
+
+    let read = etag(&fx.get(release, &bob).await);
+    assert_eq!(
+        etag(&fx.get(release, &bob).await),
+        read,
+        "the same version, the same tag"
+    );
+    let page = fx
+        .call(Method::PATCH, release, &bob, Some(json!({"notes": "changed"})), None)
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let current = etag(&fx.get(release, &bob).await);
+    assert_ne!(current, read);
+
+    for (method, payload) in [(Method::PATCH, Some(json!({"title": "Stale"}))), (Method::DELETE, None)] {
+        let page = fx.call_if(method, release, &bob, payload, None, Some(&read)).await;
+        assert_eq!(page.status, StatusCode::PRECONDITION_FAILED, "{}", page.body);
+        assert_eq!(code(&page), "precondition_failed");
+    }
+    let view = body(&fx.get(release, &bob).await);
+    assert_eq!(view["title"], "First");
+
+    let page = fx
+        .call_if(
+            Method::PATCH,
+            release,
+            &bob,
+            Some(json!({"title": "Fresh"})),
+            None,
+            Some(&current),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(body(&page)["title"], "Fresh");
+    let page = fx.call_if(Method::DELETE, release, &bob, None, None, Some("*")).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(fx.get(release, &bob).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_tag_holding_a_slash_is_one_encoded_segment() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+
+    let page = fx
+        .post(
+            "/_api/v1/repos/:uid/releases",
+            &bob,
+            json!({"tag": "v1/rc1", "target": "main"}),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let encoded = fx.uri("/_api/v1/repos/:uid/releases/v1%2Frc1");
+    assert_eq!(page.headers[header::LOCATION], encoded.as_str());
+    assert_eq!(fx.tag("v1/rc1").await.as_deref(), Some(fx.main.as_str()));
+
+    let page = fx.get(&encoded, &bob).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(body(&page)["tag"], "v1/rc1");
+    assert_eq!(body(&page)["uid"], "v1/rc1");
+    let raw = fx.get("/_api/v1/repos/:uid/releases/v1/rc1", &bob).await;
+    assert_eq!(raw.status, StatusCode::NOT_FOUND, "{}", raw.body);
+
+    let page = fx
+        .upload(
+            "/_api/v1/repos/:uid/releases/v1%2Frc1/assets?name=my%20tool.bin",
+            &bob,
+            b"tool".to_vec(),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let url = body(&page)["download_url"].as_str().unwrap().to_string();
+    assert_eq!(url, format!("{encoded}/assets/my%20tool.bin"));
+    let page = fx.get(&url, &bob).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(page.body, "tool");
+}
+
+#[tokio::test]
+async fn a_malformed_or_missing_tag_answers_as_one_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.release_v1(&bob).await;
+    let reference = fx.get("/_api/v1/repos/:uid/releases/v9.9", &bob).await;
+    assert_eq!(reference.status, StatusCode::NOT_FOUND);
+    assert_eq!(code(&reference), "not_found");
+    let asset_reference = fx.get("/_api/v1/repos/:uid/releases/v9.9/assets/x.bin", &bob).await;
+    assert_eq!(asset_reference.status, StatusCode::NOT_FOUND);
+    assert_eq!(code(&asset_reference), "not_found");
+
+    for tag in ["v3%5E0", "..", ".hidden", "v1.lock", "v1%2F", "%2Fv1", "a%20b", "v9.9"] {
+        let release = format!("/_api/v1/repos/:uid/releases/{tag}");
+        for page in [
+            fx.get(&release, &bob).await,
+            fx.call(Method::PATCH, &release, &bob, Some(json!({"title": "x"})), None)
+                .await,
+            fx.call(Method::DELETE, &release, &bob, None, None).await,
+            fx.upload(&format!("{release}/assets?name=x.bin"), &bob, b"x".to_vec())
+                .await,
+        ] {
+            assert_eq!(page.status, StatusCode::NOT_FOUND, "{tag}: {}", page.body);
+            assert_eq!(page.body, reference.body, "{tag}");
+        }
+        for page in [
+            fx.get(&format!("{release}/assets/x.bin"), &bob).await,
+            fx.call(Method::DELETE, &format!("{release}/assets/x.bin"), &bob, None, None)
+                .await,
+        ] {
+            assert_eq!(page.status, StatusCode::NOT_FOUND, "{tag}: {}", page.body);
+            assert_eq!(page.body, asset_reference.body, "{tag}");
+        }
+    }
+
+    // The repo and the token are checked first: a token that doesn't name
+    // the repo learns nothing about the tag.
+    let other = gitquarry_core::domain::repo::create(&fx.ctx, "alice/other", None, None, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap()
+        .uid;
+    let elsewhere = fx.token_on("alice", WRITE, &other, &[]).await;
+    let repo_reference = fx.get("/_api/v1/repos/:uid/releases/v1.0", &elsewhere).await;
+    assert_eq!(code(&repo_reference), "not_found");
+    assert_ne!(repo_reference.body, reference.body);
+    let page = fx.get("/_api/v1/repos/:uid/releases/v3%5E0", &elsewhere).await;
+    assert_eq!(page.body, repo_reference.body);
+}
+
+#[tokio::test]
+async fn asset_names_in_the_path_are_checked_as_on_upload() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.release_v1(&bob).await;
+    let assets = "/_api/v1/repos/:uid/releases/v1.0/assets";
+    let page = fx
+        .upload(&format!("{assets}?name=notes.txt"), &bob, b"hi".to_vec())
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+
+    for name in ["", "a%2Fb", "a%5Cb", "%22q%22", "a%0Ab", "..", "%20%20"] {
+        let page = fx.upload(&format!("{assets}?name={name}"), &bob, b"x".to_vec()).await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{name:?}: {}", page.body);
+        assert_eq!(code(&page), "invalid_parameter");
+    }
+
+    let reference = fx.get(&format!("{assets}/missing.bin"), &bob).await;
+    assert_eq!(reference.status, StatusCode::NOT_FOUND);
+    for name in [
+        "..",
+        "%2E%2E",
+        "a%2Fb",
+        "a%5Cb",
+        "%22q%22",
+        "a%0Ab",
+        "%20notes.txt",
+        "notes.txt%20",
+    ] {
+        for page in [
+            fx.get(&format!("{assets}/{name}"), &bob).await,
+            fx.call(Method::DELETE, &format!("{assets}/{name}"), &bob, None, None)
+                .await,
+        ] {
+            assert_eq!(page.status, StatusCode::NOT_FOUND, "{name}: {}", page.body);
+            assert_eq!(page.body, reference.body, "{name}");
+        }
+    }
+    let page = fx.get(&format!("{assets}/notes.txt"), &bob).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(page.body, "hi");
+}
+
+#[tokio::test]
+async fn an_unknown_or_malformed_uid_answers_as_a_repo_the_token_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.release_v1(&bob).await;
+    let reference = fx.get("/_api/v1/repos/not-a-uid/releases", &bob).await;
+    assert_eq!(reference.status, StatusCode::NOT_FOUND);
+    for repo in [Uid::new().to_string(), fx.repo.to_string().to_uppercase()] {
+        for page in [
+            fx.get(&format!("/_api/v1/repos/{repo}/releases"), &bob).await,
+            fx.get(&format!("/_api/v1/repos/{repo}/releases/v1.0"), &bob).await,
+            fx.post(&format!("/_api/v1/repos/{repo}/releases"), &bob, json!({"tag": "v1.0"}))
+                .await,
+            fx.get(&format!("/_api/v1/repos/{repo}/releases/v1.0/assets/x.bin"), &bob)
+                .await,
+        ] {
+            assert_eq!(page.status, StatusCode::NOT_FOUND, "{repo}: {}", page.body);
+            assert_eq!(page.body, reference.body, "{repo}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_name_addressed_release_routes_are_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.release_v1(&bob).await;
+    for (method, op) in [
+        (Method::GET, "list"),
+        (Method::GET, "view"),
+        (Method::POST, "create"),
+        (Method::PATCH, "edit"),
+        (Method::DELETE, "delete"),
+        (Method::POST, "assets/upload"),
+        (Method::GET, "assets/download"),
+        (Method::DELETE, "assets/delete"),
+    ] {
+        let uri = format!("/_api/v1/releases/{op}/alice/proj?tag=v1.0&name=x.bin");
+        let page = fx.call(method, &uri, &bob, Some(json!({"tag": "v2.0"})), None).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{uri}: {}", page.body);
+        assert_eq!(code(&page), "not_found");
+    }
+    let listed = body(&fx.get("/_api/v1/repos/:uid/releases", &bob).await);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
 }

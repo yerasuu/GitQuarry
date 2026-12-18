@@ -1,8 +1,9 @@
 //! Every read and mutation of a [`ReleaseMeta`] the web UI's `/_releases/*`
-//! forms and the `/_api/v1/releases/*` endpoints make, so both apply one set
-//! of rules: transport-agnostic, `anyhow::Result`, no CSRF/session/audit
-//! concerns, those stay in the caller. Every refusal made on purpose is a
-//! [`Rejection`], so a caller can tell one from a storage failure.
+//! forms and the `/_api/v1/repos/{uid}/releases` endpoints make, so both
+//! apply one set of rules: transport-agnostic, `anyhow::Result`, no
+//! CSRF/session/audit concerns, those stay in the caller. Every refusal
+//! made on purpose is a [`Rejection`], so a caller can tell one from a
+//! storage failure.
 //!
 //! A release always wraps an *existing* tag (never an arbitrary rev) and
 //! there's at most one release per tag — enforced by

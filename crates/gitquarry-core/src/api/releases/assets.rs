@@ -1,17 +1,17 @@
-use super::{AssetBody, Gate, NoFields, asset_name, domain_error, download_url, edit_conflict, query, tag};
+use super::{AssetName, Gate, NoFields, ReleaseTag, asset_error, domain_error, edit_conflict, invalid, no_such_asset};
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::limits::Streamed;
+use crate::api::repos::RepoUid;
+use crate::api::resource::Operation;
 use crate::api::write::{Mode, StreamedWrite, WriteRequest, parse};
 use crate::app::AppContext;
-use crate::auth::entities::Permission;
 use crate::domain::release::{self, NewAsset, Rejection, RejectionKind, Spool};
 use crate::storage::Cas;
 use crate::validate;
 use axum::Json;
 use axum::body::Body;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
@@ -38,8 +38,16 @@ struct UploadPreview {
     max_bytes: u64,
 }
 
-/// `POST /_api/v1/releases/assets/upload/{namespace/name}?tag=&name=&size=`:
-/// the request body, as is, becomes the asset `name` of the release.
+/// The last `?key=` of `uri`.
+fn query(uri: &Uri, key: &str) -> Option<String> {
+    form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .filter(|(k, _)| k == key)
+        .last()
+        .map(|(_, value)| value.into_owned())
+}
+
+/// `POST /_api/v1/repos/{uid}/releases/{tag}/assets?name=&size=`: the
+/// request body, as is, becomes the asset `name` of the release.
 /// Streamed to a scratch file, never held in memory, and refused with `413
 /// request_too_large` past `release::MAX_ASSET_BYTES` with nothing stored:
 /// up front when `size` or `Content-Length` says so, else once that many
@@ -50,15 +58,16 @@ struct UploadPreview {
 pub(in crate::api) async fn upload(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
+    (uid, tag): (RepoUid, ReleaseTag),
     uri: Uri,
     headers: HeaderMap,
     write: StreamedWrite,
     body: Body,
 ) -> Result<Response, ApiError> {
-    let tag = tag(&uri)?;
-    let name = asset_name(&uri)?;
-    let gate = Gate::open(&ctx, &principal, path, Permission::Developer).await?;
+    let gate = Gate::open(&ctx, &principal, uid, Operation::Write).await?;
+    let tag = tag.get()?;
+    let name =
+        validate::validate_asset_filename(&query(&uri, "name").unwrap_or_default()).map_err(|e| invalid("name", &e))?;
     let size = query(&uri, "size")
         .map(|v| {
             v.parse::<u64>().map_err(|_| {
@@ -136,8 +145,8 @@ pub(in crate::api) async fn upload(
                 .map_err(|e| domain_error(&e))?;
             Ok((
                 StatusCode::CREATED,
-                [(header::LOCATION, download_url(&gate.target.full_name, tag, name))],
-                Json(AssetBody::new(&gate.target.full_name, tag, asset)),
+                [(header::LOCATION, gate.download_url(tag, name))],
+                Json(gate.asset(tag, asset)),
             )
                 .into_response())
         })
@@ -145,19 +154,19 @@ pub(in crate::api) async fn upload(
     Ok(response)
 }
 
-/// `GET /_api/v1/releases/assets/download/{namespace/name}?tag=&name=`: the
-/// asset's bytes, streamed, with its `Content-Type`, `Content-Length` and
+/// `GET /_api/v1/repos/{uid}/releases/{tag}/assets/{name}`: the asset's
+/// bytes, streamed, with its `Content-Type`, `Content-Length` and
 /// an `attachment` disposition. Outside the response cap the JSON answers
 /// have: an asset is bounded where it was uploaded.
 pub(in crate::api) async fn download(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
-    uri: Uri,
+    uid: RepoUid,
+    tag: ReleaseTag,
+    name: AssetName,
 ) -> Result<Response, ApiError> {
-    let tag = tag(&uri)?;
-    let name = asset_name(&uri)?;
-    let gate = Gate::open(&ctx, &principal, path, Permission::Reporter).await?;
+    let gate = Gate::open(&ctx, &principal, uid, Operation::Read).await?;
+    let (tag, name) = (tag.get().map_err(|_| no_such_asset())?, name.get()?);
     let download = release::download_asset(
         &gate.target.resolved.remote,
         &tag,
@@ -166,7 +175,7 @@ pub(in crate::api) async fn download(
         Locale::DEFAULT,
     )
     .await
-    .map_err(|e| domain_error(&e))?;
+    .map_err(|e| asset_error(&e))?;
     let mut response = (
         StatusCode::OK,
         [
@@ -186,19 +195,18 @@ pub(in crate::api) async fn download(
     Ok(response)
 }
 
-/// `DELETE /_api/v1/releases/assets/delete/{namespace/name}?tag=&name=`: the
-/// asset, metadata first and its bytes once that landed. Answers with the
+/// `DELETE /_api/v1/repos/{uid}/releases/{tag}/assets/{name}`: the asset, metadata first and its bytes once that landed. Answers with the
 /// asset as it was.
 pub(in crate::api) async fn delete_asset(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
-    uri: Uri,
+    uid: RepoUid,
+    tag: ReleaseTag,
+    name: AssetName,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let tag = tag(&uri)?;
-    let name = asset_name(&uri)?;
-    let gate = Gate::open(&ctx, &principal, path, Permission::Developer).await?;
+    let gate = Gate::open(&ctx, &principal, uid, Operation::Write).await?;
+    let (tag, name) = (tag.get().map_err(|_| no_such_asset())?, name.get()?);
     let (ctx, principal, gate, tag, name) = (&ctx, &principal, &gate, tag.as_str(), name.as_str());
     let response = write
         .run(ctx, principal, |mode, body| async move {
@@ -206,11 +214,11 @@ pub(in crate::api) async fn delete_asset(
             let resolved = &gate.target.resolved;
             let asset = release::find_asset(resolved, tag, name, Locale::DEFAULT)
                 .await
-                .map_err(|e| domain_error(&e))?;
+                .map_err(|e| asset_error(&e))?;
             if mode == Mode::Apply {
                 match release::remove_asset(resolved, tag, name, Locale::DEFAULT)
                     .await
-                    .map_err(|e| domain_error(&e))?
+                    .map_err(|e| asset_error(&e))?
                 {
                     Cas::Ok => {
                         gate.record(ctx, principal, "release.asset.remove", tag, Some(name.to_string()))
@@ -219,7 +227,7 @@ pub(in crate::api) async fn delete_asset(
                     Cas::Conflict => return Err(edit_conflict()),
                 }
             }
-            Ok(Json(AssetBody::new(&gate.target.full_name, tag, asset)).into_response())
+            Ok(Json(gate.asset(tag, asset)).into_response())
         })
         .await;
     Ok(response)
