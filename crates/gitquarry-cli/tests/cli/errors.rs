@@ -10,21 +10,14 @@ async fn api_prints_the_raw_answer() {
     whoami.ok();
     assert_eq!(whoami.json()["user"]["username"], "alice");
 
+    let uid = server.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
+    let blob = format!("repos/{uid}/blob");
     let blob = server
-        .gq(&[
-            "api",
-            "GET",
-            "code/blob/alice/proj",
-            "-f",
-            "path=README.md",
-            "-F",
-            "end=1",
-        ])
+        .gq(&["api", "GET", &blob, "-f", "path=README.md", "-F", "end=1"])
         .await;
     blob.ok();
     assert_eq!(blob.json()["content"], "# proj\n");
 
-    let uid = server.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
     let path = format!("/_api/v1/repos/{uid}");
     let patch = server
         .gq(&["api", "PATCH", &path, "-f", "description=via api", "--dry-run"])

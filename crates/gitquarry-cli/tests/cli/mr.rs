@@ -23,6 +23,7 @@ async fn open_discuss_and_merge_a_merge_request() {
         .await;
     created.ok();
     assert_eq!(created.json()["number"], 1);
+    assert_eq!(created.json()["uid"], 1);
     assert_eq!(created.json()["status"], "open");
 
     let list = server.gq(&["mr", "list", "-R", REPO]).await;
@@ -117,4 +118,17 @@ async fn edit_and_state_changes() {
     assert!(closed.stdout.contains("Closed"), "{}", closed.stdout);
     let reopened = server.gq(&["mr", "reopen", "-R", REPO, "1", "--json"]).await;
     assert_eq!(reopened.ok().json()["status"], "open");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_merge_request_or_repo_is_exit_4() {
+    let server = Server::start().await;
+    for args in [
+        ["mr", "view", "-R", REPO, "7", "--json"],
+        ["mr", "view", "-R", "alice/missing", "1", "--json"],
+    ] {
+        let run = server.gq(&args).await;
+        run.exits(4);
+        assert_eq!(run.json()["error"]["code"], "not_found", "{args:?}");
+    }
 }

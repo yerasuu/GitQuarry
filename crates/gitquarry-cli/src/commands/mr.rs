@@ -210,10 +210,22 @@ Examples:
     },
 }
 
-fn mr_url(client: &Client, op: &str, target: &Target) -> Result<Url> {
-    let mut url = client.repo_url(&["merges", op], &target.repo.repo)?;
-    url.query_pairs_mut().append_pair("number", &target.number.to_string());
-    Ok(url)
+/// `/repos/<uid>/merges/<number>`, followed by `action` when given.
+async fn mr_url(client: &Client, target: &Target, action: Option<&str>) -> Result<Url> {
+    let number = target.number.to_string();
+    let mut segments = vec!["merges", number.as_str()];
+    segments.extend(action);
+    client.repo_resource(&target.repo.repo, &segments).await
+}
+
+/// `url` with one more path segment.
+fn below(url: &Url, segment: &str) -> Result<Url> {
+    let mut below = url.clone();
+    below
+        .path_segments_mut()
+        .map_err(|()| Error::config(format!("{url} can't take a path")))?
+        .push(segment);
+    Ok(below)
 }
 
 fn insert(fields: &mut Map<String, Value>, key: &str, value: Option<Value>) {
@@ -244,7 +256,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             search,
             page,
         } => {
-            let mut url = client.repo_url(&["merges", "list"], &repo.repo)?;
+            let mut url = client.repo_resource(&repo.repo, &["merges"]).await?;
             if let Some(status) = status {
                 let status = match status {
                     Status::Open => "open",
@@ -279,7 +291,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             ctx.out.more(&body);
         }
         Command::View { target } => {
-            let body = client.get(mr_url(&client, "view", &target)?).await?;
+            let body = client.get(mr_url(&client, &target, None).await?).await?;
             ctx.out.show(&body, describe);
         }
         Command::Create {
@@ -297,7 +309,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             insert(&mut fields, "source_repo", source_repo.map(Value::from));
             insert(&mut fields, "title", title.map(Value::from));
             insert(&mut fields, "description", read_body(&body)?.map(Value::from));
-            let url = client.repo_url(&["merges", "create"], &repo.repo)?;
+            let url = client.repo_resource(&repo.repo, &["merges"]).await?;
             let answer = client
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
                 .await?;
@@ -324,7 +336,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let answer = client
                 .write(
                     Method::POST,
-                    mr_url(&client, "comment", &target)?,
+                    mr_url(&client, &target, Some("comments")).await?,
                     Some(&Value::Object(fields)),
                     &write,
                 )
@@ -354,9 +366,10 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             } else {
                 "commented"
             };
+            let mr = mr_url(&client, &target, None).await?;
             let head = match head {
                 Some(head) => Value::from(head),
-                None => client.get(mr_url(&client, "view", &target)?).await?["head_sha"].clone(),
+                None => client.get(mr.clone()).await?["head_sha"].clone(),
             };
             let mut fields = Map::new();
             fields.insert("verdict".into(), json!(verdict));
@@ -365,7 +378,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let answer = client
                 .write(
                     Method::POST,
-                    mr_url(&client, "review", &target)?,
+                    below(&mr, "reviews")?,
                     Some(&Value::Object(fields)),
                     &write,
                 )
@@ -402,7 +415,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let answer = client
                 .write(
                     Method::PATCH,
-                    mr_url(&client, "edit", &target)?,
+                    mr_url(&client, &target, None).await?,
                     Some(&Value::Object(fields)),
                     &write,
                 )
@@ -439,7 +452,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let answer = client
                 .write(
                     Method::POST,
-                    mr_url(&client, "merge", &target)?,
+                    mr_url(&client, &target, Some("merge")).await?,
                     Some(&Value::Object(fields)),
                     &write,
                 )
@@ -471,7 +484,12 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
 
 async fn change(ctx: &Ctx, client: &Client, op: &str, verb: &str, args: StateArgs) -> Result<()> {
     let answer = client
-        .write(Method::POST, mr_url(client, op, &args.target)?, None, &args.write)
+        .write(
+            Method::POST,
+            mr_url(client, &args.target, Some(op)).await?,
+            None,
+            &args.write,
+        )
         .await?;
     ctx.out.show(&answer, |mr| done(&args.write, verb, mr));
     Ok(())

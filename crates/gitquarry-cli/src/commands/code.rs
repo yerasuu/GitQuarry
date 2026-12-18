@@ -136,8 +136,8 @@ impl FromStr for Lines {
     }
 }
 
-fn code_url(client: &Client, op: &str, repo: &RepoArg, pairs: &[(&str, Option<&str>)]) -> Result<Url> {
-    let mut url = client.repo_url(&["code", op], &repo.repo)?;
+async fn code_url(client: &Client, op: &str, repo: &RepoArg, pairs: &[(&str, Option<&str>)]) -> Result<Url> {
+    let mut url = client.repo_resource(&repo.repo, &[op]).await?;
     append_query(&mut url, pairs);
     Ok(url)
 }
@@ -151,7 +151,8 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                 "tree",
                 &repo,
                 &[("path", path.as_deref()), ("rev", rev.as_deref())],
-            )?;
+            )
+            .await?;
             let body = paging::list(&client, &url, &page, ctx.out).await?;
             ctx.out.show(&body, |body| {
                 let rows: Vec<Vec<String>> = output::items(body)
@@ -183,7 +184,8 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                     ("start", start.as_deref()),
                     ("end", end.as_deref()),
                 ],
-            )?;
+            )
+            .await?;
             let body = client.get(url).await?;
             if ctx.out.json {
                 output::json(&body);
@@ -215,14 +217,15 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
         } => {
             let url = code_url(
                 &client,
-                "log",
+                "commits",
                 &repo,
                 &[
                     ("path", path.as_deref()),
                     ("rev", rev.as_deref()),
                     ("since", since.as_deref()),
                 ],
-            )?;
+            )
+            .await?;
             let body = paging::list(&client, &url, &page, ctx.out).await?;
             ctx.out.show(&body, |body| {
                 output::items(body)
@@ -250,7 +253,8 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                     ("rev", rev.as_deref()),
                     ("path", path.as_deref()),
                 ],
-            )?;
+            )
+            .await?;
             let body = client.get(url).await?;
             if ctx.out.json {
                 output::json(&body);
@@ -291,7 +295,8 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                     ("rev", rev.as_deref()),
                     ("ignore_case", ignore_case.then_some("true")),
                 ],
-            )?;
+            )
+            .await?;
             let body = paging::list(&client, &url, &page, ctx.out).await?;
             ctx.out.show(&body, |body| {
                 output::items(body)

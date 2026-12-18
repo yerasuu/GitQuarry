@@ -11,17 +11,19 @@ PATH is relative to /_api/v1 (a leading /_api/v1 is accepted too) and may carry 
 ?query. Fields go into the query string for GET, HEAD and DELETE, and into a JSON object
 body otherwise. A write gets a fresh Idempotency-Key unless --idempotency-key is given.
 The answer is printed as the server sent it; a failure prints {\"error\": {...}} and exits
-with the code its HTTP status maps to (see gq --help).
+with the code its HTTP status maps to (see gq --help). A repo is addressed by its uid,
+which the first example looks up.
 
 Examples:
   gq api GET /whoami
-  gq api GET code/blob/team/api -f path=README.md -f start=1 -f end=20
-  gq api PATCH repos/team/api -F archived=true
-  gq api POST merges/comment/team/api?number=12 --input comment.json")]
+  gq api GET repos -f full_name=team/api
+  gq api GET repos/<uid>/blob -f path=README.md -f start=1 -f end=20
+  gq api PATCH repos/<uid> -F archived=true
+  gq api POST repos/<uid>/merges/12/comments --input comment.json")]
 pub struct Args {
     /// GET, POST, PATCH, DELETE, ...
     method: String,
-    /// Endpoint path under /_api/v1, such as /whoami or repos/team/api
+    /// Endpoint path under /_api/v1, such as /whoami or repos/<uid>/tree
     path: String,
     /// A field with a typed value: true, false, null and integers are JSON, the rest strings
     #[arg(short = 'F', long = "field", value_name = "KEY=VALUE")]
