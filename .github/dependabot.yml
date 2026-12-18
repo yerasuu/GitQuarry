@@ -1,6 +1,24 @@
 version: 2
 updates:
+  # The workflows pin every action by commit SHA; Dependabot moves the SHA and
+  # its `# vX.Y.Z` comment together. One grouped PR a week instead of one per
+  # action.
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Base images of deploy/Dockerfile. A `rust:` bump must move RUST_VERSION in
+  # ci.yml and the binaries job's container in release.yml with it.
+  - package-ecosystem: docker
+    directory: /deploy
+    schedule:
+      interval: weekly
+    groups:
+      base-images:
+        patterns: ["*"]
