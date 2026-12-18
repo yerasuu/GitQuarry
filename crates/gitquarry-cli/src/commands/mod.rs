@@ -3,13 +3,15 @@
 
 pub mod auth;
 pub mod code;
+pub mod mr;
 pub mod repo;
 
-use crate::cli::{Cli, Command, Global};
+use crate::cli::{BodyArgs, Cli, Command, Global};
 use crate::client::Client;
 use crate::config;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::output::Output;
+use std::io::Read;
 
 /// What every command runs with.
 pub struct Ctx {
@@ -34,5 +36,27 @@ pub async fn run(cli: Cli, out: Output) -> Result<()> {
         Command::Auth(command) => auth::run(command, &ctx).await,
         Command::Repo(command) => repo::run(command, &ctx).await,
         Command::Code(command) => code::run(command, &ctx).await,
+        Command::Mr(command) => mr::run(command, &ctx).await,
     }
+}
+
+/// The text `--body` gave, or `--body-file` holds (`-` reads stdin);
+/// `None` when neither was given.
+pub fn read_body(args: &BodyArgs) -> Result<Option<String>> {
+    if let Some(body) = &args.body {
+        return Ok(Some(body.clone()));
+    }
+    args.body_file.as_deref().map(read_text).transpose()
+}
+
+/// The text in `path`, or on stdin for `-`.
+pub fn read_text(path: &str) -> Result<String> {
+    if path == "-" {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|e| Error::io(format!("cannot read stdin: {e}")))?;
+        return Ok(text);
+    }
+    std::fs::read_to_string(path).map_err(|e| Error::io(format!("cannot read {path}: {e}")))
 }
