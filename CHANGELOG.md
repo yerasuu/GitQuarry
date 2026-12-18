@@ -142,6 +142,13 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   request and 256 per token, at `owner` or the `ceiling` asked for, never
   above what the token's owner holds on the repo. A repo already named keeps
   its ceiling; adding it again changes nothing.
+- `GET /_api/v1/tokens/self/audit`: any API token reads what it did itself
+  through the API (repos created and forked, repos added to its scope,
+  merge requests, merges, releases), newest first and paged, with `?since=`
+  and `?action=`. Each event gives its time, action, the repo's current name,
+  the write's `Idempotency-Key` and its outcome; never another token's
+  events, an address or a user agent, and nothing about a repo the token may
+  no longer read. Revoking the token deletes its trail.
 - `/_api/v1/code` endpoints, to read a repo without cloning it (token with
   `repo:read`, kept inside the token's paths; every answer names the commit
   it read as `revision`, so `?rev=<revision>` repeats it):
@@ -209,7 +216,8 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   built with `cargo build --release -p gitquarry-cli`; not in the server
   image yet): `gq auth`, `gq repo`, `gq code` (read and search without a
   clone), `gq mr`, `gq release` (assets streamed both ways), `gq token add-repo`
-  (names the repos the token created in its own scope) and `gq api` for
+  (names the repos the token created in its own scope), `gq token audit`
+  (what the token did) and `gq api` for
   any endpoint. Every command takes `--json` (one JSON document on stdout),
   lists take `--limit`, `--cursor` and `--all`, writes take `--dry-run` and
   `--idempotency-key`, merging and deleting ask first or need `--yes`, and

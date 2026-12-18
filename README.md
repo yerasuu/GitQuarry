@@ -903,6 +903,7 @@ gq auth status
 | `gq repo list` / `view` / `create` / `fork` / `edit` | Repos the token names; create needs `repo:admin` and an instance admin |
 | `gq code tree` / `cat` / `log` / `diff` / `search` | Read a repo at any revision; `cat --lines A:B`, `search` is a fixed string |
 | `gq token add-repo REPO... [--ceiling TIER]` | Name repos this token created or forked in its own scope (`repo:admin`; 32 per call, 256 per token; a repeat changes nothing) |
+| `gq token audit [--since TIME] [--action ACTION]` | What this token did (`GET /_api/v1/tokens/self/audit`), newest first |
 | `gq mr list` / `view` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number |
 | `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
 | `gq release asset upload` / `download` / `delete` | Release assets, streamed both ways; `download -o -` writes to stdout |
@@ -951,6 +952,20 @@ against the 2 GiB cap. Each run sends a fresh
 safe. `mr merge`, `release delete` and `release asset delete` ask y/N on a
 terminal and otherwise refuse with exit 2 unless `--yes`. A read answered
 429 with a short `Retry-After` is retried once.
+
+**Audit.** `GET /_api/v1/tokens/self/audit` (any API token, no scope needed,
+rate-limited like every read) lists the writes the token itself made through
+the API, newest first: `{items: [{at, action, repo, request_id, outcome}],
+next_cursor}`. `repo` is the repo's current name (`null` for an event about
+no repo), `request_id` the write's `Idempotency-Key` (`null` without one) and
+`outcome` is `ok`, since only completed writes are recorded. It takes
+`?since=` (RFC 3339, inclusive), `?action=` (such as `repo.create`), `limit`
+and `cursor`. Another token's events never show, nor the client address,
+user agent or details the instance-wide audit page keeps. An event about a
+repo shows only while the token may read that repo: one it names at the
+lower of its ceiling and your permission, one it created or forked but has
+not added at your permission capped by its repo scopes; a token confined to
+paths sees only the repos it names. Revoking the token deletes its trail.
 
 **Exit codes.**
 
