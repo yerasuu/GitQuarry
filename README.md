@@ -994,6 +994,50 @@ gq api spec > gitquarry-openapi.json   # the same document
 gq api GET /                           # the index
 ```
 
+### Batch reads
+
+`POST /_api/v1/batch` runs up to 20 reads in one request, so an agent gets a
+tree, a few files and a merge request in one round trip. It needs no scope of
+its own: each read is checked as the `GET` it stands for.
+
+```json
+{"requests": [
+  {"id": "tree",   "path": "/_api/v1/repos/<uid>/tree?path=src"},
+  {"id": "readme", "path": "/_api/v1/repos/<uid>/blob?path=README.md&rev=v1.0"},
+  {"id": "mr",     "path": "/_api/v1/repos/<uid>/merges/12"}
+]}
+```
+
+The answer is `{responses: [{id, status, headers, body}]}`, in the order of
+`requests`. Each entry is what that `GET` answers this token on its own: the
+same status, body and `revision`, the same `not_found` for a repo it can't
+see, the same `forbidden` outside its paths, and its `etag`, `retry-after`
+and `ratelimit-*` headers. A failing read never fails the others.
+
+- A `path` is a `GET` of a JSON endpoint, from `/_api/v1/`, with only the
+  query parameters that endpoint documents, each once. Anything else is
+  answered in its own entry and never run: no route (`not_found`), a route
+  without `GET` (`method_not_allowed`), a file download, another batch, an
+  undocumented or repeated parameter, a host, `.`/`..` segments in any
+  spelling, or broken percent-encoding (`invalid_parameter`).
+- The whole batch is refused (`invalid_parameter`) when it holds no reads,
+  more than 20, an `id` empty, over 64 bytes or repeated, or an unknown
+  field, or when the request has a query string; a body over 64 KiB is
+  `request_too_large`.
+- Rate limit: the batch counts once against the token's window and each
+  read it runs once more, so 3 reads cost 4 requests. A read past the limit
+  gets its own `rate_limited` entry. The batch's own `RateLimit-*` headers
+  are its standing when it was let in; each entry's are its standing after
+  that read.
+- Size: the whole answer is held to `[api] max_response_bytes`. An entry
+  that would take it past is answered `response_too_large` (400) instead,
+  and the reads after it still run. A read is never cut short.
+
+```sh
+gq api batch tree='repos/<uid>/tree?path=src' readme='repos/<uid>/blob?path=README.md'
+gq api batch --input reads.json
+```
+
 ## API errors
 
 Every `/_api/v1` failure is `{"code", "message", "hint"}`. `code` is one of

@@ -138,6 +138,12 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   token can't read never shows, not even in a count; one request looks at
   25 repos at most and hands back a cursor for the rest. `gq search` wraps
   it (`--type`, `--repo`, `--namespace`, `--status`, `--all`).
+- `POST /_api/v1/batch` runs up to 20 reads in one request, each answered
+  in its own entry exactly as its `GET` would be for the same token, in the
+  order sent; a failing read doesn't fail the others. Each read counts
+  against the token's rate limit, and the batch once more, and the whole
+  answer stays under `[api] max_response_bytes` (an entry past it is
+  `response_too_large`). `gq api batch ID=PATH...` sends one.
 - `/_api/v1` errors come from a closed list of 23 codes, each with one fixed
   HTTP status, and every error carries a `hint` string with the next step
   (it was `null` for some). The table is in the README ("API errors").
