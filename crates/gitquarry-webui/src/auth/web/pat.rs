@@ -190,6 +190,14 @@ pub(crate) struct PatForm {
     packages_read: Option<String>,
     #[serde(default, rename = "packages:write")]
     packages_write: Option<String>,
+    #[serde(default, rename = "account:read")]
+    account_read: Option<String>,
+    #[serde(default, rename = "account:write")]
+    account_write: Option<String>,
+    #[serde(default, rename = "admin:read")]
+    admin_read: Option<String>,
+    #[serde(default, rename = "admin:write")]
+    admin_write: Option<String>,
     #[serde(default)]
     paths: String,
 }
@@ -205,6 +213,10 @@ impl PatForm {
             (ApiScope::TrackerWrite, &self.tracker_write),
             (ApiScope::PackagesRead, &self.packages_read),
             (ApiScope::PackagesWrite, &self.packages_write),
+            (ApiScope::AccountRead, &self.account_read),
+            (ApiScope::AccountWrite, &self.account_write),
+            (ApiScope::AdminRead, &self.admin_read),
+            (ApiScope::AdminWrite, &self.admin_write),
         ]
         .into_iter()
         .filter(|(_, checked)| checked.is_some())

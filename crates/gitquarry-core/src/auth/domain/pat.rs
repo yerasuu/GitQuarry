@@ -162,8 +162,8 @@ pub async fn create(
 
 /// [`create`] for a `/_api/v1` and `/_packages/*` token, which git-smart-HTTP
 /// refuses. `grant` needs at least one scope, `scopes` at least one repo
-/// unless every scope is a `packages:*` one (those cap a namespace, not a
-/// repo), and each of its path lists has to name a repo in `scopes` and
+/// unless no scope is repo-bound (`packages:*` caps a namespace,
+/// `account:*` and `admin:*` an account, not a repo), and each of its path lists has to name a repo in `scopes` and
 /// hold only non-root paths `validate::validate_tree_path` accepts: a path is matched against request paths by whole segments, so
 /// anything else would either never match or match more than it says.
 ///

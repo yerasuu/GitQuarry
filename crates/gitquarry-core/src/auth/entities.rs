@@ -270,8 +270,8 @@ impl User {
 /// `gitquarry-federation`, resolved via loopback): this one lives
 /// entirely in core, so it works with no `[federation]` config at all.
 /// `scopes` is never empty — same "explicit repos only, never all" rule
-/// federation's tokens follow — except on an API token whose only scopes
-/// are `packages:*`, which name no repo. It carries a full [`Permission`] ceiling
+/// federation's tokens follow — except on an API token whose scopes are
+/// all `packages:*`, `account:*` or `admin:*`, which name no repo. It carries a full [`Permission`] ceiling
 /// per repo instead of a single read/write bool, since core already has
 /// [`Permission`]'s 5 tiers and [`User::repos`] already uses this exact map
 /// shape. The ceiling never grants more than `owner_uid`'s real, current
@@ -300,7 +300,8 @@ pub struct PersonalAccessToken {
     #[serde(default)]
     #[entity(index)]
     pub token_hash: String,
-    /// Never empty, but for a packages-only API token (see the type's doc).
+    /// Never empty, but for an API token with no repo-bound scope (see the
+    /// type's doc).
     /// Repo uid → the `Permission` ceiling this token grants on
     /// that repo — the actual enforcement (never exceeding `owner_uid`'s own
     /// current permission) happens in `git::http::authorize_impl`.
@@ -362,10 +363,26 @@ pub enum ApiScope {
     /// Publishes to `/_packages/*`; implies [`Self::PackagesRead`].
     #[serde(rename = "packages:write")]
     PackagesWrite,
+    /// Reads the owner's own account through `/_api/v1`: their profile,
+    /// their tokens, the groups they may see.
+    #[serde(rename = "account:read")]
+    AccountRead,
+    /// Changes the owner's own account: preferences, revoking and renewing
+    /// their tokens, the groups they manage; implies [`Self::AccountRead`].
+    #[serde(rename = "account:write")]
+    AccountWrite,
+    /// Instance administration reads (every user, group and token), only
+    /// while the owner is an instance admin: the scope alone grants nothing.
+    #[serde(rename = "admin:read")]
+    AdminRead,
+    /// Instance administration writes, under the same condition as
+    /// [`Self::AdminRead`], which it implies.
+    #[serde(rename = "admin:write")]
+    AdminWrite,
 }
 
 impl ApiScope {
-    pub const ALL: [ApiScope; 7] = [
+    pub const ALL: [ApiScope; 11] = [
         ApiScope::RepoRead,
         ApiScope::RepoWrite,
         ApiScope::RepoAdmin,
@@ -373,12 +390,23 @@ impl ApiScope {
         ApiScope::TrackerWrite,
         ApiScope::PackagesRead,
         ApiScope::PackagesWrite,
+        ApiScope::AccountRead,
+        ApiScope::AccountWrite,
+        ApiScope::AdminRead,
+        ApiScope::AdminWrite,
     ];
 
     /// Whether the scope is about repos (and so needs the token to name at
-    /// least one), as opposed to package namespaces.
+    /// least one), as opposed to package namespaces or accounts.
     pub fn is_repo_bound(self) -> bool {
-        !matches!(self, ApiScope::PackagesRead | ApiScope::PackagesWrite)
+        matches!(
+            self,
+            ApiScope::RepoRead
+                | ApiScope::RepoWrite
+                | ApiScope::RepoAdmin
+                | ApiScope::TrackerRead
+                | ApiScope::TrackerWrite
+        )
     }
 
     pub fn as_str(self) -> &'static str {
@@ -390,6 +418,10 @@ impl ApiScope {
             ApiScope::TrackerWrite => "tracker:write",
             ApiScope::PackagesRead => "packages:read",
             ApiScope::PackagesWrite => "packages:write",
+            ApiScope::AccountRead => "account:read",
+            ApiScope::AccountWrite => "account:write",
+            ApiScope::AdminRead => "admin:read",
+            ApiScope::AdminWrite => "admin:write",
         }
     }
 }
