@@ -42,6 +42,11 @@ struct RepoBody {
     description: Option<String>,
     visibility: Visibility,
     archived: bool,
+    /// RFC 3339, UTC. `null` for a repo that predates these stamps, and
+    /// in a dry run of a create or fork. `updated_at` moves on every write
+    /// of the repo's config, pushes included.
+    created_at: Option<String>,
+    updated_at: Option<String>,
     /// `null` until the first push sets it.
     default_branch: Option<String>,
     permission: Option<Permission>,
@@ -79,6 +84,8 @@ impl RepoBody {
             description: config.description,
             visibility: config.visibility,
             archived: config.archived,
+            created_at: config.created_at.map(gitquarry_wire::time::format_unix_secs),
+            updated_at: config.updated_at.map(gitquarry_wire::time::format_unix_secs),
             default_branch: facts.default_branch,
             permission: facts.permission,
             urls: urls(ctx, headers, full_name),

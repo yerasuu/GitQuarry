@@ -3,7 +3,7 @@ use crate::api::audit;
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::write::{Mode, WriteRequest, parse};
-use crate::app::AppContext;
+use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access::{self, CreatedRepo};
 use crate::auth::entities::Permission;
 use crate::domain;
@@ -154,6 +154,7 @@ pub(in crate::api) async fn create(
             .ok_or_else(|| already_exists(&full_name))?;
             record_provenance(ctx, principal, &resolved.uid, BTreeSet::new()).await;
             audit::record(ctx, principal, "repo.create", &resolved.uid, &full_name, None).await;
+            let config = stored_config(&resolved).await?;
             let facts = Facts {
                 uid: Some(resolved.uid),
                 default_branch: None,
@@ -267,11 +268,7 @@ pub(in crate::api) async fn fork(
                 Some(source_full_name),
             )
             .await;
-            let (config, _) = resolved
-                .remote
-                .get_repo_config()
-                .await
-                .map_err(|e| ApiError::internal(&e))?;
+            let config = stored_config(&resolved).await?;
             let facts = Facts {
                 default_branch: default_branch(&resolved.remote).await?,
                 uid: Some(resolved.uid),
@@ -330,11 +327,13 @@ pub(in crate::api) async fn update(
                 archived: body.archived.unwrap_or(current.archived),
                 is_template: current.is_template,
             };
-            let config = RepoConfig {
+            let mut config = RepoConfig {
                 description: patch.description.clone(),
                 visibility: patch.visibility,
                 archived: patch.archived,
                 display_name: current.display_name,
+                created_at: current.created_at,
+                updated_at: current.updated_at,
                 ..Default::default()
             };
             if mode == Mode::Apply {
@@ -364,6 +363,7 @@ pub(in crate::api) async fn update(
                         .with_hint("read the repo again and retry under a new Idempotency-Key"));
                     }
                 }
+                config.updated_at = stored_config(&resolved).await?.updated_at;
             }
             let facts = Facts {
                 default_branch: default_branch(&resolved.remote).await?,
@@ -374,4 +374,14 @@ pub(in crate::api) async fn update(
         })
         .await;
     Ok(response)
+}
+
+/// The config as stored, with the stamps `put_repo_config` added on write.
+async fn stored_config(resolved: &ResolvedRepo) -> Result<RepoConfig, ApiError> {
+    let (config, _) = resolved
+        .remote
+        .get_repo_config()
+        .await
+        .map_err(|e| ApiError::internal(&e))?;
+    Ok(config)
 }
