@@ -2,41 +2,21 @@
 //! a mailable patch, a raw diff, snapshot archives, and the atom feed.
 
 use super::{AppError, esc, repo_link};
-use anyhow::Context;
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use futures::stream;
+use gitquarry_core::domain::release;
 use gitquarry_core::storage::remote::Remote;
 use gitquarry_core::{git, validate};
 use std::path::Path;
-use tokio::io::AsyncReadExt;
+
+pub use gitquarry_core::validate::guess_content_type;
 
 /// Cap for raw blob downloads. Bigger than `repo::MAX_BLOB_BYTES`:
 /// unlike the HTML blob view, this doesn't get HTML-escaped or highlighted,
 /// so there's no multiplier on the in-memory size — it's just capped so a
 /// single request can't buffer an unbounded amount of memory.
 const PLAIN_MAX_BYTES: u64 = 10 << 20;
-
-pub fn guess_content_type(path: &str) -> &'static str {
-    let ext = Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "svg" => "image/svg+xml",
-        "webp" => "image/webp",
-        "ico" => "image/x-icon",
-        "pdf" => "application/pdf",
-        "txt" | "md" | "markdown" | "rs" | "toml" | "yaml" | "yml" | "json" | "js" | "ts" | "css" | "html" | "htm"
-        | "sh" | "py" | "go" | "c" | "h" | "cpp" | "hpp" => "text/plain; charset=utf-8",
-        _ => "application/octet-stream",
-    }
-}
 
 pub fn is_image(path: &str) -> bool {
     guess_content_type(path).starts_with("image/")
@@ -206,12 +186,8 @@ pub(crate) async fn atom(
 
 /// Streams a release asset back — the one export view that can't reuse
 /// [`respond`]'s fully-buffered `Vec<u8>` (fine for the small, inherently
-/// capped exports above; wrong for an arbitrary release binary). Downloads
-/// (decrypts) to a scratch tempfile via [`Remote::download_asset`], then
-/// streams that plaintext file back in fixed-size chunks — `Content-Length`
-/// comes from measuring the already-decrypted file, not a separate lookup
-/// (the backend only knows the ciphertext's length, which includes
-/// encryption overhead).
+/// capped exports above; wrong for an arbitrary release binary), through
+/// [`release::download_asset`]'s scratch file.
 ///
 /// A draft's assets exist only for `with_drafts` callers (those who could
 /// publish it); anyone else gets the same 404 as for a missing asset, as
@@ -224,43 +200,23 @@ pub(crate) async fn release_asset(
     locale: gitquarry_i18n::Locale,
 ) -> Result<Response, AppError> {
     let filename = validate::validate_asset_filename(filename).map_err(AppError::bad_request)?;
-    let (release, etag) = remote.get_release(tag).await?;
-    let asset = release.assets.iter().find(|a| a.filename == filename);
-    let Some(asset) = asset.filter(|_| etag.is_some() && (with_drafts || !release.is_draft)) else {
-        return Err(AppError::not_found(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::release::no_asset_on_release(locale, &filename, tag)
-        )));
-    };
-
-    let tmp_dir = tempfile::tempdir().context(gitquarry_i18n::shared::release::creating_temp_dir_for_asset(locale))?;
-    let tmp_path = tmp_dir.path().join(&filename);
-    remote.download_asset(tag, asset.object_name(), &tmp_path).await?;
-
-    let len = tokio::fs::metadata(&tmp_path).await?.len();
-    let file = tokio::fs::File::open(&tmp_path).await?;
-
-    const CHUNK_LEN: usize = 64 * 1024;
-    let body_stream = stream::try_unfold(
-        (file, tmp_dir, vec![0u8; CHUNK_LEN]),
-        |(mut f, guard, mut buf)| async move {
-            let n = f.read(&mut buf).await?;
-            if n == 0 {
-                drop(guard); // deletes the scratch dir only once fully read
-                return Ok::<_, std::io::Error>(None);
+    let download = release::download_asset(remote, tag, &filename, with_drafts, locale)
+        .await
+        .map_err(|e| {
+            if release::Rejection::of(&e).is_some() {
+                AppError::not_found(e)
+            } else {
+                AppError::from(e)
             }
-            Ok(Some((Bytes::copy_from_slice(&buf[..n]), (f, guard, buf))))
-        },
-    );
-
+        })?;
     Ok((
         StatusCode::OK,
         [
-            (header::CONTENT_TYPE, guess_content_type(&filename).to_string()),
-            (header::CONTENT_LENGTH, len.to_string()),
+            (header::CONTENT_TYPE, download.content_type.to_string()),
+            (header::CONTENT_LENGTH, download.len.to_string()),
             (header::CONTENT_DISPOSITION, attachment(&filename)),
         ],
-        Body::from_stream(body_stream),
+        download.into_body(),
     )
         .into_response())
 }

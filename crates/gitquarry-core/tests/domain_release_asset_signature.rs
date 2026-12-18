@@ -6,9 +6,9 @@
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::domain::user;
+use gitquarry_core::domain::release::{NewAsset, add_asset, create};
 use gitquarry_core::storage::remote::{Manifest, Remote};
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_domain::release::{NewAsset, add_asset, create};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::ctx;
 use std::sync::Arc;

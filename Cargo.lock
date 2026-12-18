@@ -1902,12 +1902,8 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "gitquarry-core",
- "gitquarry-gpg",
- "gitquarry-i18n",
  "gitquarry-test-support",
- "gitquarry-wire",
  "s3db",
- "sha2 0.11.0",
  "tempfile",
  "tokio",
  "tracing",

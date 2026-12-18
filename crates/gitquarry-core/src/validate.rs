@@ -323,6 +323,29 @@ pub fn sniff_avatar_content_type(bytes: &[u8]) -> Result<&'static str> {
     bail!("unsupported image format (only PNG/JPEG/WebP avatars are accepted)");
 }
 
+/// The `Content-Type` a raw file or a release asset is served with, from
+/// its extension alone, never from bytes or a client's header. Source and
+/// markup, HTML included, come back as `text/plain`.
+pub fn guess_content_type(path: &str) -> &'static str {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "pdf" => "application/pdf",
+        "txt" | "md" | "markdown" | "rs" | "toml" | "yaml" | "yml" | "json" | "js" | "ts" | "css" | "html" | "htm"
+        | "sh" | "py" | "go" | "c" | "h" | "cpp" | "hpp" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
 /// Short sha for display in the UI, without cutting a char in half.
 pub fn short_sha(sha: &str) -> &str {
     // `get`, not a plain byte slice: every caller passes hex today, but a

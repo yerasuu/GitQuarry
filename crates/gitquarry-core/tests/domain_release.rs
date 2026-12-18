@@ -1,8 +1,8 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::domain::release::*;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::{Manifest, Remote};
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_domain::release::*;
 use gitquarry_test_support::ctx;
 use std::sync::Arc;
 
