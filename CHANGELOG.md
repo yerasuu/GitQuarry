@@ -125,6 +125,13 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   covers a Raspberry Pi deployment and the release pipeline. The image still
   ships no configuration: `gitquarry.toml` is yours to write and mount.
 
+- `/_api/v1` describes itself: `GET /_api/v1` lists every resource with
+  its URL template and methods, and `GET /_api/v1/openapi.json` is an
+  OpenAPI 3.1 document of the whole API (parameters and their limits,
+  request and answer bodies, error codes, the scope and repo permission
+  each call needs), both built from the routes the server answers, so they
+  never drift from it. Both need an API token. `gq api spec` prints the
+  document and `gq api GET /` the index.
 - `/_api/v1` errors come from a closed list of 23 codes, each with one fixed
   HTTP status, and every error carries a `hint` string with the next step
   (it was `null` for some). The table is in the README ("API errors").

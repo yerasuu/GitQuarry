@@ -948,6 +948,27 @@ too, and its tag covers the source head, so a push since the read is 412.
 `If-Match` is optional: without it the write applies to the version the
 request read, and a change landing in between is `edit_conflict` (409).
 
+### Discovering the API
+
+Two endpoints describe all the others. They need an API token like
+`whoami` does (no scope), and answer an anonymous request with the same
+`401 unauthenticated`:
+
+| Request | What it answers |
+| --- | --- |
+| `GET /_api/v1` | `{version, openapi, resources: [{name, url_template, methods, operations}]}`: every route, its URL template, its methods and their `operationId`s |
+| `GET /_api/v1/openapi.json` | An OpenAPI 3.1 document of every `/_api/v1` endpoint: path and query parameters with their constraints (`uid` 32 lowercase hex, `{tag}` one percent-encoded segment, `number` from 1, `limit`, `cursor`), `dry_run`, `Idempotency-Key` and `If-Match`, request and answer bodies as JSON Schemas, the error codes and their statuses, the `RateLimit-*`, `ETag` and `Idempotent-Replayed` headers, and per operation the scope it needs (`security`, `x-gitquarry-scope`) and the permission on the repo (`x-gitquarry-permission`) |
+
+Both come from the table the server registers its routes from, so neither
+lists a route that doesn't answer or misses one that does. The document is
+not held to `[api] max_response_bytes`.
+
+```sh
+curl -fsS -H "Authorization: Bearer $GQ_TOKEN" https://git.example.com/_api/v1/openapi.json > gitquarry-openapi.json
+gq api spec > gitquarry-openapi.json   # the same document
+gq api GET /                           # the index
+```
+
 ## API errors
 
 Every `/_api/v1` failure is `{"code", "message", "hint"}`. `code` is one of
@@ -1040,6 +1061,7 @@ gq auth status
 | `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
 | `gq release asset upload` / `download` / `delete` | Release assets, streamed both ways; `download -o -` writes to stdout |
 | `gq api <METHOD> <PATH> [-F k=v] [-f k=v] [--input FILE]` | Any `/_api/v1` endpoint, raw JSON out |
+| `gq api spec` | The OpenAPI document of every endpoint (`GET /_api/v1/openapi.json`); `gq api GET /` prints the index |
 | `gq completion <shell>` | Shell completion script |
 
 The repo is `-R/--repo namespace/name` (nested groups allowed), or `GQ_REPO`;
@@ -1127,6 +1149,7 @@ branch on the exit code and `error.code`:
 
 ```sh
 export GQ_HOST=https://git.example.com GQ_TOKEN=... GQ_REPO=team/api
+gq api spec                                    # every endpoint, its parameters and scopes
 gq code tree src --json                        # what is there
 gq code cat src/auth.rs --lines 1:120 --json   # read a file without cloning
 gq code search "fn login" --json               # find where something lives
