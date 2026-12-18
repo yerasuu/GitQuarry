@@ -360,6 +360,38 @@ pub async fn toggle_admin(ctx: &AppContext, username: &str, locale: gitquarry_i1
     access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await
 }
 
+/// One account-level display default, as `/_account/appearance` sets it.
+/// Each value is one the web UI renders; an empty theme, density or locale
+/// means no personal pick, while a text size is always one of the three.
+#[derive(Debug, Clone, Copy)]
+pub enum Preference<'a> {
+    TextSize(&'a str),
+    Theme(&'a str),
+    Density(&'a str),
+    Locale(&'a str),
+}
+
+/// Sets `preference` on `user`, in memory: the caller writes the record.
+///
+/// # Errors
+///
+/// A value the web UI doesn't render, with `user` left as it was.
+pub fn set_preference(user: &mut User, preference: Preference<'_>, locale: gitquarry_i18n::Locale) -> Result<()> {
+    use gitquarry_i18n::shared::auth as t;
+    let (field, value) = match preference {
+        Preference::TextSize(value) if matches!(value, "sm" | "md" | "lg") => (&mut user.text_size_default, value),
+        Preference::TextSize(value) => bail!("{}", t::invalid_size(locale, value)),
+        Preference::Theme(value) if matches!(value, "" | "dark" | "light") => (&mut user.theme_default, value),
+        Preference::Theme(value) => bail!("{}", t::invalid_theme(locale, value)),
+        Preference::Density(value) if matches!(value, "" | "dense" | "airy") => (&mut user.density_default, value),
+        Preference::Density(value) => bail!("{}", t::invalid_density(locale, value)),
+        Preference::Locale(value) if matches!(value, "" | "es" | "en") => (&mut user.locale_default, value),
+        Preference::Locale(value) => bail!("{}", t::invalid_locale(locale, value)),
+    };
+    *field = value.to_string();
+    Ok(())
+}
+
 /// Same shape as [`toggle_admin`] — a separate, narrower delegation (peer
 /// link/unlink/ban/access-level management, `/_peers`) rather than full
 /// `is_admin` (`docs/federation-binary-split-concept.md` section 6).

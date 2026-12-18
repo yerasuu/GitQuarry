@@ -20,6 +20,8 @@ use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::user::Preference;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::storage::Cas;
 use maud::{Markup, PreEscaped, html};
@@ -93,50 +95,19 @@ pub(crate) async fn handler_appearance_post(
         )));
     };
 
-    match form.action.as_str() {
-        "set_text_size_pref" => {
-            TextSize::parse(&form.text_size).ok_or_else(|| {
-                AppError::bad_request(anyhow::anyhow!(
-                    "{}",
-                    gitquarry_i18n::shared::auth::invalid_size(locale, &form.text_size)
-                ))
-            })?;
-            me.text_size_default = form.text_size.clone();
-        }
-        "set_theme_pref" => {
-            if !matches!(form.theme.as_str(), "" | "dark" | "light") {
-                return Err(AppError::bad_request(anyhow::anyhow!(
-                    "{}",
-                    gitquarry_i18n::shared::auth::invalid_theme(locale, &form.theme)
-                )));
-            }
-            me.theme_default = form.theme.clone();
-        }
-        "set_density_pref" => {
-            if !matches!(form.density.as_str(), "" | "dense" | "airy") {
-                return Err(AppError::bad_request(anyhow::anyhow!(
-                    "{}",
-                    gitquarry_i18n::shared::auth::invalid_density(locale, &form.density)
-                )));
-            }
-            me.density_default = form.density.clone();
-        }
-        "set_locale_pref" => {
-            if !matches!(form.locale.as_str(), "" | "es" | "en") {
-                return Err(AppError::bad_request(anyhow::anyhow!(
-                    "{}",
-                    gitquarry_i18n::shared::auth::invalid_locale(locale, &form.locale)
-                )));
-            }
-            me.locale_default = form.locale.clone();
-        }
+    let preference = match form.action.as_str() {
+        "set_text_size_pref" => Preference::TextSize(&form.text_size),
+        "set_theme_pref" => Preference::Theme(&form.theme),
+        "set_density_pref" => Preference::Density(&form.density),
+        "set_locale_pref" => Preference::Locale(&form.locale),
         other => {
             return Err(AppError::bad_request(anyhow::anyhow!(
                 "{}",
                 gitquarry_i18n::shared::unknown_action(locale, other)
             )));
         }
-    }
+    };
+    domain::user::set_preference(&mut me, preference, locale).map_err(AppError::bad_request)?;
 
     let cas = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &me, etag.as_deref()).await?;
     let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
