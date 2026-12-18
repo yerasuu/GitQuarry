@@ -47,15 +47,15 @@ pub(super) async fn save_conf(
         is_template,
     };
     Ok(match domain::repo::set_conf(ctx, resolved, patch).await? {
-        (Cas::Ok, changed) => {
-            if changed {
+        (Cas::Ok, detail) => {
+            if let Some(detail) = detail {
                 gitquarry_core::storage::audit::record(
                     ctx.backend().as_ref(),
                     &ctx.cipher,
                     actor,
                     "repo.set_conf",
                     name,
-                    Some(format!("archived={archived} is_template={is_template}")),
+                    Some(detail),
                 )
                 .await;
             }

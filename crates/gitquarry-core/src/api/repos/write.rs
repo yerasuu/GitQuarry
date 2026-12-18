@@ -331,24 +331,14 @@ pub(in crate::api) async fn update(
                 ..Default::default()
             };
             if mode == Mode::Apply {
-                let archived = patch.archived;
-                let is_template = patch.is_template;
                 match domain::repo::set_conf_over(ctx, &resolved, current, config_etag.as_deref(), patch)
                     .await
                     .map_err(|e| ApiError::internal(&e))?
                 {
-                    (Cas::Ok, true) => {
-                        audit::record(
-                            ctx,
-                            principal,
-                            "repo.set_conf",
-                            &resolved.uid,
-                            &full_name,
-                            Some(format!("archived={archived} is_template={is_template}")),
-                        )
-                        .await;
+                    (Cas::Ok, Some(detail)) => {
+                        audit::record(ctx, principal, "repo.set_conf", &resolved.uid, &full_name, Some(detail)).await;
                     }
-                    (Cas::Ok, false) => {}
+                    (Cas::Ok, None) => {}
                     (Cas::Conflict, _) => {
                         return Err(ApiError::new(
                             ErrorCode::EditConflict,

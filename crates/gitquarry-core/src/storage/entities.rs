@@ -220,6 +220,18 @@ impl Visibility {
     }
 }
 
+/// The name it is stored and answered under.
+impl std::fmt::Display for Visibility {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Public => "public",
+            Self::Limited => "limited",
+            Self::Private => "private",
+            Self::Unlisted => "unlisted",
+        })
+    }
+}
+
 /// Who a repo belongs to — a [`crate::auth::entities::User`] or
 /// [`crate::auth::entities::Group`], named by uid rather than by the
 /// namespace segment of the repo's own path (those two aren't guaranteed

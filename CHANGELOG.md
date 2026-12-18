@@ -527,6 +527,9 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   that doesn't exist. A token confined to some paths of a repo can't fork
   it, change its settings or open a merge request from it, since each spans
   the whole repo.
+- The audit log's `repo.set_conf` entry records the visibility (old and new
+  when it changes) and whether the description changed, from the web UI and
+  the API alike, so a repo made public shows up in it.
 - Core's git fetch from a federation peer and the remote pull-request tab
   now refuse peers at internal addresses, follow no redirects and connect to
   the checked addresses. A peer on a private network needs

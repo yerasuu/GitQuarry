@@ -95,3 +95,25 @@ async fn saving_unlisted_and_back_moves_the_repo_off_and_onto_the_index() {
     let html = gq.get(&settings_url("settings"), Some(&root)).await.body;
     assert!(html.contains(r#"<option value="unlisted" selected>"#), "{html}");
 }
+
+/// The same detail the API records for `PATCH /_api/v1/repos/{uid}`, so a
+/// visibility flip reads alike whichever surface made it.
+#[tokio::test]
+async fn a_save_audits_the_visibility_flip_and_a_description_change() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let saved = gq.save(&root, &[("visibility", "private"), ("description", "d")]).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+
+    let audit = gitquarry_core::storage::audit::list_recent(&gq.ctx.backend(), &gq.ctx.cipher)
+        .await
+        .unwrap();
+    let detail = audit
+        .iter()
+        .find(|e| e.action == "repo.set_conf" && e.target == REPO)
+        .and_then(|e| e.detail.as_deref());
+    assert_eq!(
+        detail,
+        Some("visibility=public->private archived=false is_template=false description_changed=true")
+    );
+}

@@ -396,7 +396,7 @@ async fn a_path_confined_token_can_neither_fork_nor_reconfigure_its_repo() {
 }
 
 #[tokio::test]
-async fn an_unconfined_token_forks_adds_and_publishes_the_fork() {
+async fn an_unconfined_token_forks_adds_and_publishes_with_the_flip_audited() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path());
     let (source, token) = maintained(&env, &[]).await;
@@ -426,6 +426,18 @@ async fn an_unconfined_token_forks_adds_and_publishes_the_fork() {
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(visibility(&env, "alice/lib").await, Visibility::Public);
+
+    let trail = gitquarry_core::storage::audit::list_recent_for(&env.ctx.backend(), &env.ctx.cipher, "alice/lib")
+        .await
+        .unwrap();
+    let detail = trail
+        .iter()
+        .find(|entry| entry.action == "repo.set_conf")
+        .and_then(|entry| entry.detail.as_deref());
+    assert_eq!(
+        detail,
+        Some("visibility=private->public archived=false is_template=false description_changed=false")
+    );
 }
 
 #[tokio::test]

@@ -665,14 +665,16 @@ pub struct ConfPatch {
 }
 
 /// Re-reads the etag right before writing so a concurrent edit CAS-fails
-/// instead of being silently overwritten. The `bool` half of the return is
-/// whether `patch` actually differs from what was already stored — a
-/// resubmit of an unchanged form still writes (same CAS-freshness reasoning
-/// as any other save) but isn't real activity, so `webui::repo_settings`
-/// skips the audit-log entry for it (`activity`'s own repo-activity feed
-/// would otherwise be mostly "saved general settings" noise from people just
-/// reopening and resaving the form).
-pub async fn set_conf(ctx: &AppContext, resolved: &ResolvedRepo, patch: ConfPatch) -> Result<(Cas, bool)> {
+/// instead of being silently overwritten. The second half of the return is
+/// the `repo.set_conf` audit detail when `patch` actually differs from what
+/// was already stored, `None` when it doesn't — a resubmit of an unchanged
+/// form still writes (same CAS-freshness reasoning as any other save) but
+/// isn't real activity, so its callers skip the audit-log entry for it
+/// (`activity`'s own repo-activity feed would otherwise be mostly "saved
+/// general settings" noise from people just reopening and resaving the
+/// form). The web UI and the API record the same detail, so a visibility
+/// flip reads the same whichever made it.
+pub async fn set_conf(ctx: &AppContext, resolved: &ResolvedRepo, patch: ConfPatch) -> Result<(Cas, Option<String>)> {
     let (current, etag) = resolved.remote.get_repo_config().await?;
     set_conf_over(ctx, resolved, current, etag.as_deref(), patch).await
 }
@@ -687,13 +689,25 @@ pub async fn set_conf_over(
     current: RepoConfig,
     etag: Option<&str>,
     patch: ConfPatch,
-) -> Result<(Cas, bool)> {
+) -> Result<(Cas, Option<String>)> {
     let old_owner = current.owner.clone();
-    let changed = patch.description != current.description
+    let description_changed = patch.description != current.description;
+    let changed = description_changed
         || patch.owner != current.owner
         || patch.visibility != current.visibility
         || patch.archived != current.archived
         || patch.is_template != current.is_template;
+    let visibility = if patch.visibility == current.visibility {
+        patch.visibility.to_string()
+    } else {
+        format!("{}->{}", current.visibility, patch.visibility)
+    };
+    let detail = changed.then(|| {
+        format!(
+            "visibility={visibility} archived={} is_template={} description_changed={description_changed}",
+            patch.archived, patch.is_template
+        )
+    });
     let config = RepoConfig {
         description: patch.description,
         owner: patch.owner,
@@ -727,7 +741,7 @@ pub async fn set_conf_over(
         )
         .await;
     }
-    Ok((cas, changed))
+    Ok((cas, detail))
 }
 
 /// The default branch isn't cosmetic metadata: it's `Manifest::head` (not
