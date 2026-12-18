@@ -281,6 +281,15 @@ async fn a_renewal_repeated_under_its_key_is_replayed() {
         1,
         "{renewals:?}"
     );
+    let trail = env
+        .call(Method::GET, "/_api/v1/tokens/self/audit", &token.bearer, None, None)
+        .await;
+    assert_eq!(trail.status, StatusCode::OK, "{}", trail.body);
+    let items = json(&trail)["items"].as_array().unwrap().clone();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["action"], "pat.renew");
+    assert_eq!(items[0]["repo"], Value::Null);
+    assert_eq!(items[0]["request_id"], "renew-1");
 
     let reused = env
         .call(
