@@ -256,6 +256,31 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   signs merge commits. It lands the way a git push does (the same checks,
   quota, size accounting and `push` webhook event) and is recorded in the
   audit log as `code.commit`.
+- Users, groups and tokens through `/_api/v1`, under four new token
+  scopes: `account:read` / `account:write` for your own account, tokens and
+  the groups you own, and `admin:read` / `admin:write` for every user, group
+  and token, which work only while the token's owner is an instance admin.
+  Neither needs a repo nor reaches into one.
+  - `GET /_api/v1/users?username=` looks a user up; the full list,
+    `POST /_api/v1/users` (a user with no password) and
+    `DELETE /_api/v1/users/{uid}` are for admins. `PATCH` sets your own
+    appearance preferences, and for an admin a user's admin flag and
+    storage quota. An admin can't demote or delete themselves here. Another
+    user's email, admin flag and quota are shown only to admins; password
+    hashes, 2FA secrets and keys never.
+  - `/_api/v1/groups`: the groups you belong to (every group for an admin),
+    subgroups created by a group's owners, description and members edited by
+    them; top-level groups, storage quotas and deletion stay with admins. A
+    change that would leave a group with no owner is refused with the new
+    `last_owner` error (409).
+  - `GET /_api/v1/tokens` and `GET /_api/v1/users/{uid}/tokens` list
+    tokens without their secrets; `DELETE /_api/v1/tokens/{uid}` revokes
+    one of yours (anyone's for an admin) and `POST .../renew` renews one of
+    yours that reaches no further than the calling token.
+  - A user, group or token the token can't see answers the same
+    `not_found` as one that doesn't exist; every change is in the audit log
+    and the token's own trail, and the destructive ones take
+    `?dry_run=true` and `If-Match`.
 - Merge request endpoints (reads need `repo:read`; opening, commenting and
   reviewing need `repo:write`; editing, closing or reopening someone else's
   merge request, and merging, need developer on the repo as in the web UI;
@@ -311,8 +336,9 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   image yet): `gq auth`, `gq repo`, `gq code` (read and search without a
   clone, and `gq code commit` to commit local files to a branch), `gq mr`, `gq release` (assets streamed both ways), `gq token add-repo`
   (names the repos the token created in its own scope), `gq token audit`
-  (what the token did), `gq token renew` and `gq token revoke` (this token's
-  own expiry; revoking asks first) and `gq api` for
+  (what the token did), `gq token renew` and `gq token revoke` (this token
+  or another by uid; revoking asks first), `gq token list` / `view`,
+  `gq user` and `gq group` (users, groups and their members) and `gq api` for
   any endpoint. Every command takes `--json` (one JSON document on stdout),
   lists take `--limit`, `--cursor` and `--all`, writes take `--dry-run` and
   `--idempotency-key`, merging and deleting ask first or need `--yes`, and
