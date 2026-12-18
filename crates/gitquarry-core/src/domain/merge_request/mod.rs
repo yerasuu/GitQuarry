@@ -288,13 +288,14 @@ fn not_found(number: u64, locale: gitquarry_i18n::Locale) -> anyhow::Error {
 }
 
 /// Applies `change` to `number` in one get/CAS-put; closing and reopening
-/// also emit their event. `Err` if `number` doesn't exist or [`StateChange::apply`]
-/// refuses it.
+/// also emit their event, naming `actor` as who acted. `Err` if `number`
+/// doesn't exist or [`StateChange::apply`] refuses it.
 pub async fn change_state(
     ctx: &AppContext,
     target: &ResolvedRepo,
     number: u64,
     change: StateChange,
+    actor: Option<&str>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
     let backend = ctx.backend();
@@ -315,29 +316,33 @@ pub async fn change_state(
                 repo_uid: target.uid.clone(),
                 number,
                 action,
-                actor: None,
+                actor: actor.map(str::to_string),
             },
         );
     }
     Ok(cas)
 }
 
+/// [`change_state`] to closed; `actor` is who closed it, `None` when no
+/// local user did (an external mirror following upstream).
 pub async fn close(
     ctx: &AppContext,
     target: &ResolvedRepo,
     number: u64,
+    actor: Option<&str>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    change_state(ctx, target, number, StateChange::Close, locale).await
+    change_state(ctx, target, number, StateChange::Close, actor, locale).await
 }
 
 pub async fn reopen(
     ctx: &AppContext,
     target: &ResolvedRepo,
     number: u64,
+    actor: Option<&str>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    change_state(ctx, target, number, StateChange::Reopen, locale).await
+    change_state(ctx, target, number, StateChange::Reopen, actor, locale).await
 }
 
 pub async fn mark_draft(
@@ -346,7 +351,7 @@ pub async fn mark_draft(
     number: u64,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    change_state(ctx, target, number, StateChange::MarkDraft, locale).await
+    change_state(ctx, target, number, StateChange::MarkDraft, None, locale).await
 }
 
 pub async fn mark_ready(
@@ -355,7 +360,7 @@ pub async fn mark_ready(
     number: u64,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    change_state(ctx, target, number, StateChange::MarkReady, locale).await
+    change_state(ctx, target, number, StateChange::MarkReady, None, locale).await
 }
 
 /// Bundled so [`edit_metadata`] doesn't cross clippy's `too_many_arguments`
@@ -385,12 +390,14 @@ pub struct MrMetadataEdit<'a> {
 /// way). Every label in `edit.labels_csv` must already exist in `target`'s
 /// `RepoConfig.labels`, every name in `assignees_csv`/`reviewers_csv` must
 /// resolve to a real user — the first one that doesn't bails with a clear
-/// error naming it, before anything is written.
+/// error naming it, before anything is written. `actor` is who edited it,
+/// named in the event.
 pub async fn edit_metadata(
     ctx: &AppContext,
     target: &ResolvedRepo,
     number: u64,
     edit: MrMetadataEdit<'_>,
+    actor: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
     let (mr, etag) = edited(ctx, target, number, &edit, locale).await?;
@@ -403,7 +410,7 @@ pub async fn edit_metadata(
                 repo_uid: target.uid.clone(),
                 number,
                 action: crate::events::MergeRequestAction::Updated,
-                actor: None,
+                actor: Some(actor.to_string()),
             },
         );
     }

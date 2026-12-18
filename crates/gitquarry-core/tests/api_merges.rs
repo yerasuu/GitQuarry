@@ -845,3 +845,44 @@ async fn the_source_repo_of_a_new_merge_request_is_a_uid() {
     assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
     assert_eq!(body(&page)["source_repo_uid"], fx.repo.to_string());
 }
+
+#[tokio::test]
+async fn closing_reopening_and_editing_over_the_api_name_the_tokens_owner() {
+    use gitquarry_core::events::{MergeRequestAction, RepoEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let alice = fx.token("alice", WRITE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    fx.ctx.events.register(Arc::new(move |event| {
+        if let RepoEvent::MergeRequest { action, actor, .. } = event {
+            sink.lock().unwrap().push((action, actor));
+        }
+    }));
+    let mr = format!("/_api/v1/repos/:uid/merges/{number}");
+
+    for op in ["close", "reopen"] {
+        let page = fx.post(&format!("{mr}/{op}"), &alice, json!({})).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    }
+    let page = fx
+        .call(Method::PATCH, &mr, &alice, Some(json!({"title": "renamed"})), None)
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+
+    let seen = seen.lock().unwrap();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                (MergeRequestAction::Closed, Some(a)),
+                (MergeRequestAction::Reopened, Some(b)),
+                (MergeRequestAction::Updated, Some(c)),
+            ] if a == "alice" && b == "alice" && c == "alice"
+        ),
+        "{seen:?}"
+    );
+}

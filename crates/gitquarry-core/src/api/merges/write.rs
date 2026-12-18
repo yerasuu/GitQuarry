@@ -417,7 +417,7 @@ pub(in crate::api) async fn edit(
                 .await
                 .map_err(|e| domain_error(&e))?;
             if mode == Mode::Apply {
-                match mrs::edit_metadata(ctx, resolved, number, edit, Locale::DEFAULT)
+                match mrs::edit_metadata(ctx, resolved, number, edit, &principal.user().username, Locale::DEFAULT)
                     .await
                     .map_err(|e| domain_error(&e))?
                 {
@@ -456,9 +456,16 @@ async fn change_state(
             unchanged(ctx, principal, gate, number, headers, &if_match).await?;
             change.apply(&mut mr, Locale::DEFAULT).map_err(|e| domain_error(&e))?;
             if mode == Mode::Apply {
-                match mrs::change_state(ctx, &gate.target.resolved, number, change, Locale::DEFAULT)
-                    .await
-                    .map_err(|e| domain_error(&e))?
+                match mrs::change_state(
+                    ctx,
+                    &gate.target.resolved,
+                    number,
+                    change,
+                    Some(&principal.user().username),
+                    Locale::DEFAULT,
+                )
+                .await
+                .map_err(|e| domain_error(&e))?
                 {
                     Cas::Ok => {
                         let action = match change {

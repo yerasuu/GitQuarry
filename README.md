@@ -795,12 +795,13 @@ comment (on the thread or on a diff line); the verdict (`approved`,
 push. `number` is the issue or merge request number, `null` for a push;
 `refs` is empty for anything but a push, and `before`/`after` are `null` for a
 ref the push created or deleted (a branch or tag created has `before: null`,
-one deleted `after: null`). `sender` is the pusher when known; the author of a
-merge request when it is opened (`host/login` for one imported by an
-external mirror) and whoever merged it; the author of a comment or review; and
-`null` for issue events, for the other merge request actions and for a merge
-an external mirror recorded from upstream. Marking a merge request draft or
-ready and editing or deleting a comment send nothing. A push whose refs don't fit in 64 KiB keeps those that
+one deleted `after: null`). `sender` is the pusher when known; for a merge
+request, whoever acted: its author when it is opened (`host/login` for one
+imported by an external mirror), whoever merged, closed, reopened or edited it
+(over the API, the token's owner); the author of a comment or review; and
+`null` for issue events and for a close or merge an external mirror recorded
+from upstream. Marking a merge request draft or ready and editing or deleting a
+comment send nothing. A push whose refs don't fit in 64 KiB keeps those that
 do, in ref-name order, and sets `refs_truncated`.
 
 ## Object format (SHA-1 and SHA-256)

@@ -122,7 +122,7 @@ async fn list_returns_newest_first_and_filters_by_status() {
     create(&ctx, &target, new("Second"), gitquarry_i18n::Locale::Es)
         .await
         .unwrap();
-    close(&ctx, &target, 1, gitquarry_i18n::Locale::Es).await.unwrap();
+    close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap();
 
     let all = list(&ctx, &target, None).await.unwrap();
     assert_eq!(all.iter().map(|mr| mr.number).collect::<Vec<_>>(), vec![2, 1]);
@@ -149,19 +149,25 @@ async fn close_then_reopen_roundtrips_and_rejects_wrong_transitions() {
     create(&ctx, &target, new, gitquarry_i18n::Locale::Es).await.unwrap();
 
     // Can't reopen an already-open MR.
-    assert!(reopen(&ctx, &target, 1, gitquarry_i18n::Locale::Es).await.is_err());
+    assert!(
+        reopen(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es)
+            .await
+            .is_err()
+    );
 
     assert_eq!(
-        close(&ctx, &target, 1, gitquarry_i18n::Locale::Es).await.unwrap(),
+        close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap(),
         Cas::Ok
     );
     assert_eq!(get(&ctx, &target, 1).await.unwrap().unwrap().status, MrStatus::Closed);
 
     // Can't close an already-closed MR.
-    assert!(close(&ctx, &target, 1, gitquarry_i18n::Locale::Es).await.is_err());
+    assert!(close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.is_err());
 
     assert_eq!(
-        reopen(&ctx, &target, 1, gitquarry_i18n::Locale::Es).await.unwrap(),
+        reopen(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es)
+            .await
+            .unwrap(),
         Cas::Ok
     );
     assert_eq!(get(&ctx, &target, 1).await.unwrap().unwrap().status, MrStatus::Open);
@@ -172,7 +178,11 @@ async fn transition_on_a_nonexistent_number_errs() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
     let target = test_target(&ctx);
-    assert!(close(&ctx, &target, 999, gitquarry_i18n::Locale::Es).await.is_err());
+    assert!(
+        close(&ctx, &target, 999, None, gitquarry_i18n::Locale::Es)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -923,7 +933,7 @@ async fn diff_is_empty_rather_than_an_error_when_nothing_survives() {
         author: "alice",
     };
     create(&ctx, &target, new, gitquarry_i18n::Locale::Es).await.unwrap();
-    close(&ctx, &target, 1, gitquarry_i18n::Locale::Es).await.unwrap();
+    close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap();
 
     let git_dir = ctx.mirrors_root.join(target.uid.as_str());
     git(&git_dir, &["branch", "-D", "feature"]).await;
@@ -1181,7 +1191,7 @@ async fn merge_rejects_a_mr_thats_not_open() {
         author: "alice",
     };
     create(&ctx, &target, new, gitquarry_i18n::Locale::Es).await.unwrap();
-    close(&ctx, &target, 1, gitquarry_i18n::Locale::Es).await.unwrap();
+    close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap();
 
     assert!(
         merge(
@@ -2026,6 +2036,7 @@ async fn edit_metadata_rejects_an_unknown_label() {
             reviewers_csv: "",
             milestone: None,
         },
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await;
@@ -2053,6 +2064,7 @@ async fn edit_metadata_rejects_an_unknown_assignee() {
             reviewers_csv: "",
             milestone: None,
         },
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await;
@@ -2080,6 +2092,7 @@ async fn edit_metadata_rejects_an_unknown_reviewer() {
             reviewers_csv: "nobody",
             milestone: None,
         },
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await;
@@ -2110,6 +2123,7 @@ async fn edit_metadata_updates_labels_assignees_and_reviewers() {
             reviewers_csv: "carol",
             milestone: None,
         },
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await
@@ -2488,8 +2502,10 @@ async fn closing_and_reopening_emit_their_events_and_draft_toggles_emit_none() {
     create_mr_authored_by_alice(&ctx, &target).await;
     let seen = record_events(&ctx);
 
-    close(&ctx, &target, 1, gitquarry_i18n::Locale::En).await.unwrap();
-    reopen(&ctx, &target, 1, gitquarry_i18n::Locale::En).await.unwrap();
+    close(&ctx, &target, 1, None, gitquarry_i18n::Locale::En).await.unwrap();
+    reopen(&ctx, &target, 1, None, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
     mark_draft(&ctx, &target, 1, gitquarry_i18n::Locale::En).await.unwrap();
     mark_ready(&ctx, &target, 1, gitquarry_i18n::Locale::En).await.unwrap();
 
@@ -2600,5 +2616,57 @@ async fn a_merge_recorded_from_upstream_emits_merged_once_without_an_actor() {
             }]
         ),
         "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn closing_reopening_and_editing_name_who_acted_not_the_author() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    create_mr_authored_by_alice(&ctx, &target).await;
+    let seen = record_events(&ctx);
+
+    close(&ctx, &target, 1, Some("bob"), gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    reopen(&ctx, &target, 1, Some("carol"), gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    let edit = MrMetadataEdit {
+        title: "t2",
+        description: "d",
+        labels_csv: "",
+        assignees_csv: "",
+        reviewers_csv: "",
+        milestone: None,
+    };
+    edit_metadata(&ctx, &target, 1, edit, "dave", gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+
+    let seen = seen.lock().unwrap();
+    let actors: Vec<(&MergeRequestAction, Option<&str>)> = seen
+        .iter()
+        .map(|event| match event {
+            RepoEvent::MergeRequest {
+                number: 1,
+                action,
+                actor,
+                ..
+            } => (action, actor.as_deref()),
+            other => panic!("unexpected event {other:?}"),
+        })
+        .collect();
+    assert!(
+        matches!(
+            actors.as_slice(),
+            [
+                (MergeRequestAction::Closed, Some("bob")),
+                (MergeRequestAction::Reopened, Some("carol")),
+                (MergeRequestAction::Updated, Some("dave")),
+            ]
+        ),
+        "{actors:?}"
     );
 }

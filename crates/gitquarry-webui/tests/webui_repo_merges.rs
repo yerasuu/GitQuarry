@@ -483,6 +483,7 @@ async fn merge_detail_shows_labels_assignees_and_requested_reviewers() {
             reviewers_csv: "carol",
             milestone: None,
         },
+        "alice",
         Locale::En,
     )
     .await

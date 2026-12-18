@@ -650,7 +650,7 @@ async fn a_concurrent_link_write_doesnt_cost_the_comment_dedup_state() {
 async fn only_open_same_repo_mrs_are_exported() {
     let w = world(SyncDirection::Bidirectional, FakeGitLab::default()).await;
     let closed = w.local_mr("closed one", "bob").await;
-    merge_request::close(&w.ctx, &w.repo, closed, gitquarry_i18n::Locale::En)
+    merge_request::close(&w.ctx, &w.repo, closed, None, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let fork = w.local_mr("from a fork", "bob").await;

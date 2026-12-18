@@ -362,7 +362,7 @@ pub(crate) async fn handler_close_post(
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
     require_manage_permission(&ctx, &me, &resolved, &name, form.number, locale).await?;
 
-    let cas = domain::merge_request::close(&ctx, &resolved, form.number, locale)
+    let cas = domain::merge_request::close(&ctx, &resolved, form.number, Some(&me.username), locale)
         .await
         .map_err(mr_error(&headers, &name, form.number))?;
     if cas == Cas::Conflict {
@@ -402,7 +402,7 @@ pub(crate) async fn handler_reopen_post(
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
     require_manage_permission(&ctx, &me, &resolved, &name, form.number, locale).await?;
 
-    let cas = domain::merge_request::reopen(&ctx, &resolved, form.number, locale)
+    let cas = domain::merge_request::reopen(&ctx, &resolved, form.number, Some(&me.username), locale)
         .await
         .map_err(mr_error(&headers, &name, form.number))?;
     if cas == Cas::Conflict {
@@ -888,6 +888,7 @@ pub(crate) async fn handler_edit_metadata_post(
             reviewers_csv: &form.reviewers,
             milestone,
         },
+        &me.username,
         locale,
     )
     .await
@@ -1024,9 +1025,9 @@ pub(crate) async fn handler_bulk_post(
     let mut applied = 0usize;
     for number in &form.numbers {
         let result = if form.action == "close" {
-            domain::merge_request::close(&ctx, &resolved, *number, locale).await
+            domain::merge_request::close(&ctx, &resolved, *number, Some(&me.username), locale).await
         } else {
-            domain::merge_request::reopen(&ctx, &resolved, *number, locale).await
+            domain::merge_request::reopen(&ctx, &resolved, *number, Some(&me.username), locale).await
         };
         if result.is_ok() {
             applied += 1;

@@ -17,10 +17,12 @@
 //!
 //! `action` and `number` are `null` for a push, `refs` is empty for anything
 //! else; `before`/`after` are `null` for a ref created/deleted by the push.
-//! `sender` is the pusher when known, the author or merger of a merge
-//! request that was opened or merged, the author of a comment or review, and
-//! `null` otherwise: issue events and the other merge request actions carry
-//! no actor yet. A comment's `action` is `created`; a review's is its verdict.
+//! `sender` is the pusher when known; for a merge request, the user who
+//! acted: its author on `opened`, or whoever merged, closed, reopened or
+//! edited it (the token's owner through the API). It is the author of a
+//! comment or review, and `null` for issue events and for a merge request
+//! closed or merged upstream by an external mirror. A comment's `action` is
+//! `created`; a review's is its verdict.
 //! New `event` and `action` values are additive and keep schema 1: a receiver
 //! only gets the events its webhook subscribes to. Nothing else goes in
 //! (no titles, bodies, labels or tokens): a receiver that wants more fetches

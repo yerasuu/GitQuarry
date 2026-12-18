@@ -357,7 +357,7 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   are part of backups.
 - Repo webhooks: push, issue, merge request (opened, updated, merged,
   closed, reopened), merge request comment and merge request review events,
-  each naming its sender where known, signed with HMAC SHA-256 over the
+  each naming who acted where known, signed with HMAC SHA-256 over the
   send time and the body (the README shows how to refuse replays), retried up to 6 times over about 7 hours, disabled after 20
   failed deliveries, with a deliveries page and redelivery in the repo
   settings (Maintainers can manage them). Only public `https://`
