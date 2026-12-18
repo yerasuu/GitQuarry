@@ -179,6 +179,9 @@ pub async fn visible_groups(ctx: &AppContext, me: &User) -> Result<Vec<Group>> {
 pub async fn member_groups(ctx: &AppContext, user_uid: &Uid) -> Result<Vec<Group>> {
     let backend = ctx.backend();
     let mut groups = Vec::new();
+    // A member of both a group and one of its subgroups reaches that
+    // subgroup twice: through the user index and through its parent.
+    let mut seen = std::collections::HashSet::new();
     let mut frontier = access::list_groups_for_user(backend.as_ref(), &ctx.cipher, user_uid).await?;
     // Breadth-first over the child index, bounded by `MAX_GROUP_DEPTH`
     // levels the same way `ancestor_group_names` bounds the other
@@ -190,6 +193,9 @@ pub async fn member_groups(ctx: &AppContext, user_uid: &Uid) -> Result<Vec<Group
         }
         let mut next = Vec::new();
         for group in frontier {
+            if !seen.insert(group.uid.clone()) {
+                continue;
+            }
             next.extend(access::list_child_groups(backend.as_ref(), &ctx.cipher, &group.uid).await?);
             groups.push(group);
         }

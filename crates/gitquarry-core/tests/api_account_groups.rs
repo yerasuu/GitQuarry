@@ -171,6 +171,7 @@ async fn members_of_the_chain_see_a_group_and_nobody_else_learns_it_exists() {
     let sub = env.group("sub", &alice, Some(&team)).await;
     let other = env.group("other", &root, None).await;
     env.add(&team, &bob, "developer").await;
+    env.add(&sub, &bob, "maintainer").await;
     let bobs = env.token(&bob, READ).await;
 
     let listed = ok(&env.call(Method::GET, "/_api/v1/groups", &bobs, None).await);
@@ -186,7 +187,7 @@ async fn members_of_the_chain_see_a_group_and_nobody_else_learns_it_exists() {
     assert!(page.headers.contains_key(header::ETAG));
     let seen = ok(&page);
     assert_eq!(seen["parent_uid"], team.uid.as_str());
-    assert_eq!(seen["role"], "developer");
+    assert_eq!(seen["role"], "maintainer");
     assert_eq!(role(&seen, &alice), "owner");
     assert_eq!(seen["members"][0]["username"], "alice");
 
