@@ -31,6 +31,11 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   git token: it still clones and pushes but `/_api/v1` refuses it, and an API
   token is refused by git. Create API tokens on `/_account/pat` (kind
   "API"). A token with only `packages:*` scopes needs no repo.
+- `/_api/v1` addresses repos by `uid`: `/_api/v1/repos/{namespace/name}`
+  and `/_api/v1/forks/{namespace/name}` from the 0.7.0 pre-releases are
+  gone, with no alias, replaced by `/_api/v1/repos/{uid}` and
+  `/_api/v1/repos/{uid}/forks`. Look a name's uid up with
+  `GET /_api/v1/repos?full_name=namespace/name`; `gq` does it for you.
 - `gitquarry-artifacts` and `gitquarry` talk through a new loopback
   contract (`/_internal/artifacts/namespace-permission` and the
   `x-gitquarry-caller`, `-owner`, `-namespace` and `-npm-registry-url`
@@ -141,22 +146,25 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   endpoints that will use them. Only responses for a valid token carry
   `RateLimit-*`; a `429` always carries `Retry-After`, and a write answered
   from its stored `Idempotency-Key` record carries `Idempotent-Replayed: true`.
-- `/_api/v1` repo endpoints, for the `gq` CLI and agents:
+- `/_api/v1` repo endpoints, for the `gq` CLI and agents, addressing a repo
+  by its `uid`, which a rename or move never changes:
   - `GET /_api/v1/repos`: the repos the token names, paged, with
-    `?namespace=` to keep one namespace.
-  - `GET /_api/v1/repos/{namespace/name}`: one repo, with the token's
-    permission on it and its web and clone URLs.
+    `?namespace=` to keep one namespace and `?full_name=namespace/name` to
+    find one repo's `uid` (an empty page when the token can't read it).
+  - `GET /_api/v1/repos/{uid}`: one repo, with the token's permission on it,
+    what it may do (`can`), its web and clone URLs, and an `ETag`.
   - `POST /_api/v1/repos`: create an empty repo (instance admins, token with
     `repo:admin`).
-  - `POST /_api/v1/forks/{namespace/name}`: fork into your own namespace or
-    a group you own (token with `repo:write`).
-  - `PATCH /_api/v1/repos/{namespace/name}`: change the description,
-    visibility or archived flag (`repo:admin`).
-  - Every repo answer carries `created_at` and `updated_at`. Repos now
-    record when they were created (also by fork, template or peer seed) and
-    when their config was last written (settings, pushes, forks, stars).
-    Repos created before 0.7.0 answer `null` until then; nothing backfills
-    them.
+  - `POST /_api/v1/repos/{uid}/forks`: fork into your own namespace or a
+    group you own (token with `repo:write`).
+  - `PATCH /_api/v1/repos/{uid}`: change the description, visibility or
+    archived flag (`repo:admin`); with `If-Match`, only if the repo still
+    has that `ETag` (`precondition_failed`, 412, otherwise).
+  - Every repo answer starts with `uid`, `url`, `created_at`, `updated_at`,
+    `permission` and `can`. Repos now record when they were created (also by
+    fork, template or peer seed) and when their config was last written
+    (settings, pushes, forks, stars). Repos created before 0.7.0 answer
+    `null` until then; nothing backfills them.
 - `POST /_api/v1/tokens/self/repos`: a token with `repo:admin` adds to its
   own scope the repos it created or forked through the API, up to 32 per
   request and 256 per token, at `owner` or the `ceiling` asked for, never
