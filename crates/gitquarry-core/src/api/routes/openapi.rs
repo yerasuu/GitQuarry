@@ -1,0 +1,379 @@
+//! The OpenAPI 3.1 document of [`super::routes`], built as JSON rather than
+//! derived, so describing an endpoint takes no dependency and no attribute
+//! on its handler.
+
+use super::{Access, Body, Content, Kind, Op, Param, Route, schemas};
+use crate::api::PREFIX;
+use crate::api::error::ErrorCode;
+use crate::api::idempotency::{KEY_TTL, MAX_KEY_LEN};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
+
+const DESCRIPTION: &str = "\
+GitQuarry's JSON API: repos, their code, merge requests and releases, for agents and scripts.
+
+Every request carries `Authorization: Bearer <token>`, an API access token minted on `/_account/pat`. \
+A token holds scopes (`repo:read`, `repo:write`, `repo:admin`, ...) and names the repos it reaches, each \
+with a ceiling. On a repo a request acts with the lower of that ceiling and the token owner's own \
+permission, and each operation says the scope and the permission it needs. A repo the token can't read \
+answers `not_found`, never `forbidden`, so a token can't probe which repos exist. `GET /_api/v1/whoami` \
+lists the token's repos and what it may do on each.
+
+A resource answer starts with `uid`, `url`, `created_at`, `updated_at`, `permission` and `can`, then \
+its own fields. `can` lists what this token may do on it right now (`read`, `write`, `admin`), from the \
+same tiers the endpoints check, so it never promises what an endpoint then refuses. A repo is addressed \
+by its `uid`; `GET /_api/v1/repos?full_name=namespace/name` finds a name's uid.
+
+Lists answer `{items, next_cursor}`: pass `next_cursor` back as `cursor` until it is `null`. Every method \
+but `GET` takes `?dry_run=true` (check everything, write nothing) and `Idempotency-Key` (a retry with the \
+same key and request replays the first answer with `Idempotent-Replayed: true`). A `GET` of one resource \
+answers an `ETag`; `If-Match` with it makes a write apply only to that version (`precondition_failed` \
+otherwise). Every answer to a valid token carries its `RateLimit-*` budget.
+
+Every failure is `{code, message, hint}` with a `code` from the closed `ErrorCode` list, each always with \
+the same HTTP status.";
+
+/// Every endpoint may answer these.
+const EVERY: [ErrorCode; 8] = [
+    ErrorCode::Unauthenticated,
+    ErrorCode::InvalidToken,
+    ErrorCode::Forbidden,
+    ErrorCode::NotFound,
+    ErrorCode::InvalidParameter,
+    ErrorCode::ResponseTooLarge,
+    ErrorCode::RateLimited,
+    ErrorCode::Internal,
+];
+
+/// What every write may answer besides [`EVERY`].
+const WRITES: [ErrorCode; 4] = [
+    ErrorCode::RequestTooLarge,
+    ErrorCode::IdempotencyKeyReused,
+    ErrorCode::IdempotencyKeyInUse,
+    ErrorCode::EditConflict,
+];
+
+const RATE_LIMIT_HEADERS: [&str; 4] = [
+    "RateLimit-Limit",
+    "RateLimit-Remaining",
+    "RateLimit-Reset",
+    "RateLimit-Policy",
+];
+
+/// The document describing `routes`.
+pub(super) fn document(routes: &[Route]) -> Value {
+    let schemas = schemas::all();
+    let mut paths = Map::new();
+    let mut tags = BTreeSet::new();
+    for route in routes {
+        let item = route
+            .ops
+            .iter()
+            .map(|op| (op.method.key().to_string(), operation(route, op, &schemas)))
+            .collect();
+        paths.insert(format!("{PREFIX}{}", route.path), Value::Object(item));
+        tags.insert(tag(route));
+    }
+    let tags: Vec<Value> = tags.into_iter().map(|name| json!({ "name": name })).collect();
+    json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "GitQuarry API",
+            "version": env!("CARGO_PKG_VERSION"),
+            "description": DESCRIPTION,
+            "license": { "name": "AGPL-3.0-or-later", "identifier": "AGPL-3.0-or-later" },
+        },
+        "security": [{ "bearer": [] }],
+        "tags": tags,
+        "paths": paths,
+        "components": components(schemas),
+    })
+}
+
+fn tag(route: &Route) -> &'static str {
+    route.name.split_once('.').map_or(route.name, |(tag, _)| tag)
+}
+
+/// The wire name serde gives `value`.
+fn wire<T: Serialize>(value: T) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
+    let (scope, permission) = match op.access {
+        Access::Token => (Value::Null, Value::Null),
+        Access::Scope(scope) => (wire(scope), Value::Null),
+        Access::Repo(scope, permission) => (wire(scope), wire(permission)),
+    };
+    let needs = match (&scope, &permission) {
+        (Value::String(scope), Value::String(permission)) => format!(
+            "Needs the `{scope}` scope and `{permission}` on the repo: the lower of the token's ceiling there \
+             and its owner's permission. A repo the token can't read is `not_found`; one it reads but can't do \
+             this on, `forbidden`."
+        ),
+        (Value::String(scope), _) => format!("Needs the `{scope}` scope."),
+        _ => "Any API token, whatever its scopes.".to_string(),
+    };
+    let mut parameters: Vec<Value> = route
+        .path
+        .split('/')
+        .filter_map(|segment| segment.strip_prefix('{')?.strip_suffix('}'))
+        .map(path_parameter)
+        .collect();
+    parameters.extend(op.query.iter().map(query_parameter));
+    if op.method.writes() {
+        parameters.push(parameter_ref("DryRun"));
+        parameters.push(parameter_ref("IdempotencyKey"));
+    }
+    if op.if_match {
+        parameters.push(parameter_ref("IfMatch"));
+    }
+    let security: Vec<&Value> = std::iter::once(&scope).filter(|s| s.is_string()).collect();
+    let mut operation = Map::new();
+    operation.insert("operationId".into(), json!(op.id));
+    operation.insert("summary".into(), json!(op.summary));
+    operation.insert("description".into(), json!(format!("{}\n\n{needs}", op.description)));
+    operation.insert("tags".into(), json!([tag(route)]));
+    operation.insert("security".into(), json!([{ "bearer": security }]));
+    operation.insert("x-gitquarry-scope".into(), scope);
+    operation.insert("x-gitquarry-permission".into(), permission);
+    operation.insert("parameters".into(), Value::Array(parameters));
+    if let Some(body) = request_body(op.body, schemas) {
+        operation.insert("requestBody".into(), body);
+    }
+    operation.insert("responses".into(), responses(op));
+    Value::Object(operation)
+}
+
+fn parameter_ref(name: &str) -> Value {
+    json!({ "$ref": format!("#/components/parameters/{name}") })
+}
+
+fn path_parameter(capture: &str) -> Value {
+    match capture {
+        "uid" => parameter_ref("RepoUid"),
+        "number" => parameter_ref("MergeRequestNumber"),
+        "tag" => parameter_ref("ReleaseTag"),
+        "name" => parameter_ref("AssetName"),
+        other => json!({ "name": other, "in": "path", "required": true, "schema": { "type": "string" } }),
+    }
+}
+
+fn query_parameter(param: &Param) -> Value {
+    let schema = match param.kind {
+        Kind::Text => json!({ "type": "string" }),
+        Kind::Rev => json!({ "type": "string", "minLength": 1, "maxLength": 255 }),
+        Kind::TreePath => json!({ "type": "string" }),
+        Kind::Count => json!({ "type": "integer", "minimum": 1 }),
+        Kind::Bytes => json!({ "type": "integer", "minimum": 0 }),
+        Kind::Flag => json!({ "type": "boolean", "default": false }),
+        Kind::Time => json!({ "type": "string", "format": "date-time" }),
+        Kind::OneOf(values) => json!({ "type": "string", "enum": values }),
+        Kind::Limit => schemas::limit(),
+        Kind::Cursor => json!({ "type": "string" }),
+    };
+    json!({
+        "name": param.name,
+        "in": "query",
+        "required": param.required,
+        "description": param.about,
+        "schema": schema,
+    })
+}
+
+fn binary() -> Value {
+    json!({ "application/octet-stream": { "schema": { "type": "string", "contentMediaType": "application/octet-stream" } } })
+}
+
+fn json_content(schema: &str) -> Value {
+    json!({ "application/json": { "schema": schemas::reference(schema) } })
+}
+
+fn request_body(body: Body, schemas: &Map<String, Value>) -> Option<Value> {
+    match body {
+        Body::None => None,
+        Body::Json(name) => {
+            let required = schemas
+                .get(name)
+                .and_then(|schema| schema.get("required"))
+                .and_then(Value::as_array)
+                .is_some_and(|required| !required.is_empty());
+            Some(json!({ "required": required, "content": json_content(name) }))
+        }
+        Body::Empty => Some(json!({ "required": false, "content": json_content("Empty") })),
+        Body::Binary => Some(json!({
+            "required": false,
+            "description": "The file, as is. A dry run sends none.",
+            "content": binary(),
+        })),
+    }
+}
+
+fn header_ref(name: &str) -> Value {
+    json!({ "$ref": format!("#/components/headers/{name}") })
+}
+
+fn responses(op: &Op) -> Value {
+    let content = match op.answer.content {
+        Content::Json(schema) => json_content(schema),
+        Content::Binary => binary(),
+    };
+    let mut headers: Map<String, Value> = RATE_LIMIT_HEADERS
+        .iter()
+        .map(|name| (name.to_string(), header_ref(name)))
+        .collect();
+    if op.answer.etag {
+        headers.insert("ETag".into(), header_ref("ETag"));
+    }
+    if op.method.writes() {
+        headers.insert("Idempotent-Replayed".into(), header_ref("Idempotent-Replayed"));
+    }
+    let mut responses = Map::new();
+    if op.answer.created {
+        let preview = op.answer.preview.map_or_else(|| content.clone(), json_content);
+        let mut created = headers.clone();
+        created.insert("Location".into(), header_ref("Location"));
+        responses.insert(
+            "201".into(),
+            json!({ "description": "Created; `Location` is its URL.", "headers": created, "content": content }),
+        );
+        responses.insert(
+            "200".into(),
+            json!({ "description": "A dry run: what the request would make. Nothing is written.", "headers": headers, "content": preview }),
+        );
+    } else {
+        responses.insert(
+            "200".into(),
+            json!({ "description": "OK", "headers": headers, "content": content }),
+        );
+    }
+    let mut codes: Vec<ErrorCode> = EVERY.to_vec();
+    if op.method.writes() {
+        codes.extend(WRITES);
+    }
+    if op.if_match {
+        codes.push(ErrorCode::PreconditionFailed);
+    }
+    let statuses: BTreeSet<u16> = codes.iter().map(|code| code.status().as_u16()).collect();
+    for status in statuses {
+        responses.insert(status.to_string(), json!({ "$ref": "#/components/responses/Error" }));
+    }
+    Value::Object(responses)
+}
+
+fn components(schemas: Map<String, Value>) -> Value {
+    let codes: Vec<String> = ErrorCode::ALL
+        .iter()
+        .map(|code| {
+            format!(
+                "- `{}` ({}): {}",
+                code.as_str(),
+                code.status().as_u16(),
+                code.description()
+            )
+        })
+        .collect();
+    let rate_limit_headers: Map<String, Value> = RATE_LIMIT_HEADERS
+        .iter()
+        .map(|name| (name.to_string(), header_ref(name)))
+        .chain([
+            ("Retry-After".to_string(), header_ref("Retry-After")),
+            ("WWW-Authenticate".to_string(), header_ref("WWW-Authenticate")),
+        ])
+        .collect();
+    json!({
+        "securitySchemes": {
+            "bearer": {
+                "type": "http",
+                "scheme": "bearer",
+                "bearerFormat": "gqpat_ followed by 40 lowercase hex digits",
+                "description": "An API access token from `/_account/pat`. A git token, a session cookie or a \
+                    federation token is refused. Each operation's security lists the scope it needs, and \
+                    `x-gitquarry-permission` the permission on the repo.",
+            },
+        },
+        "parameters": {
+            "RepoUid": {
+                "name": "uid",
+                "in": "path",
+                "required": true,
+                "description": "The repo's uid. One the token can't see, malformed ones included, answers the same `not_found`.",
+                "schema": schemas::reference("Uid"),
+            },
+            "MergeRequestNumber": {
+                "name": "number",
+                "in": "path",
+                "required": true,
+                "description": "The merge request's number, in plain decimal; anything else answers as a missing one.",
+                "schema": { "type": "integer", "minimum": 1 },
+            },
+            "ReleaseTag": {
+                "name": "tag",
+                "in": "path",
+                "required": true,
+                "description": "The release's tag as one path segment: a `/` in it is sent as `%2F` (`v1/rc1` is `v1%2Frc1`).",
+                "schema": { "type": "string", "minLength": 1, "maxLength": 255 },
+            },
+            "AssetName": {
+                "name": "name",
+                "in": "path",
+                "required": true,
+                "description": "The asset's file name as one path segment, percent-encoded.",
+                "schema": { "type": "string", "minLength": 1, "maxLength": 255 },
+            },
+            "DryRun": {
+                "name": "dry_run",
+                "in": "query",
+                "required": false,
+                "description": "`true`: check everything the write would, with the same permissions, and answer what it would do; nothing is written and no `Idempotency-Key` is taken. Only `true` or `false`.",
+                "schema": { "type": "boolean", "default": false },
+            },
+            "IdempotencyKey": {
+                "name": "Idempotency-Key",
+                "in": "header",
+                "required": false,
+                "description": format!(
+                    "Makes a retry safe: a repeat with the same method, path, query and body gets the first answer \
+                     back with `Idempotent-Replayed: true` and nothing runs again; the same key with another request \
+                     is `idempotency_key_reused`, and while the first still runs `idempotency_key_in_use`. Keys \
+                     belong to one token and expire {} hours after their first request; a 5xx answer is not kept.",
+                    KEY_TTL.as_secs() / 3600
+                ),
+                "schema": { "type": "string", "minLength": 1, "maxLength": MAX_KEY_LEN },
+            },
+            "IfMatch": {
+                "name": "If-Match",
+                "in": "header",
+                "required": false,
+                "description": "The `ETag` a `GET` of the resource answered, quotes included, or `*`: the write applies only to that version, else `precondition_failed` with nothing written.",
+                "schema": { "type": "string" },
+            },
+        },
+        "headers": {
+            "RateLimit-Limit": { "description": "Requests the token may make per window.", "schema": { "type": "integer" } },
+            "RateLimit-Remaining": { "description": "Requests left in this window.", "schema": { "type": "integer" } },
+            "RateLimit-Reset": { "description": "Seconds until the window ends.", "schema": { "type": "integer" } },
+            "RateLimit-Policy": { "description": "`<limit>;w=60`.", "schema": { "type": "string" } },
+            "Retry-After": { "description": "On a `429`: seconds to wait.", "schema": { "type": "integer" } },
+            "WWW-Authenticate": { "description": "On a `401`: the Bearer challenge.", "schema": { "type": "string" } },
+            "ETag": { "description": "The resource's strong entity tag, for `If-Match`.", "schema": { "type": "string" } },
+            "Location": { "description": "The new resource's path.", "schema": { "type": "string" } },
+            "Idempotent-Replayed": {
+                "description": "`true` on an answer replayed from the first request with this `Idempotency-Key`.",
+                "schema": { "type": "string", "const": "true" },
+            },
+        },
+        "responses": {
+            "Error": {
+                "description": format!(
+                    "A failure. `code` is one of a closed list, each with one status whatever the endpoint:\n\n{}",
+                    codes.join("\n")
+                ),
+                "headers": rate_limit_headers,
+                "content": json_content("Error"),
+            },
+        },
+        "schemas": schemas,
+    })
+}

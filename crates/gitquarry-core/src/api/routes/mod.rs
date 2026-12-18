@@ -1,9 +1,22 @@
-//! Every `/_api/v1` endpoint, as one table ([`table::routes`]) the router
-//! registers from, so nothing answers that the table doesn't list.
+//! Every `/_api/v1` endpoint, as one table ([`table::routes`]) that the
+//! router registers from and that both `GET /_api/v1` ([`discovery::index`])
+//! and `GET /_api/v1/openapi.json` ([`openapi::document`]) describe, so the
+//! description can't list a route that doesn't answer or miss one that does.
+//!
+//! An entry holds the handler and what a client needs to call it: the scope
+//! and repo permission it asks for, its query parameters, its body and what
+//! it answers. Parameters every endpoint of a kind shares are not listed per
+//! entry but follow from the entry itself: the path's `{…}` captures, and on
+//! every method but `GET` the `dry_run` and `Idempotency-Key` of
+//! [`super::write`].
 
+mod discovery;
+mod openapi;
+mod schemas;
 mod table;
 
 use crate::app::AppContext;
+use crate::auth::entities::{ApiScope, Permission};
 use axum::handler::Handler;
 use axum::routing::{MethodFilter, MethodRouter, on};
 use std::sync::Arc;
@@ -27,17 +40,45 @@ impl Method {
             Method::Delete => MethodFilter::DELETE,
         }
     }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::Post => "POST",
+            Method::Patch => "PATCH",
+            Method::Delete => "DELETE",
+        }
+    }
+
+    /// Every method but `GET` changes data, and so takes a
+    /// [`super::write::WriteRequest`] or [`super::write::StreamedWrite`].
+    fn writes(self) -> bool {
+        self != Method::Get
+    }
+
+    /// The key of the OpenAPI path item that holds it.
+    fn key(self) -> &'static str {
+        match self {
+            Method::Get => "get",
+            Method::Post => "post",
+            Method::Patch => "patch",
+            Method::Delete => "delete",
+        }
+    }
 }
 
 /// One path template under [`super::PREFIX`] and the methods it takes.
 pub(super) struct Route {
     pub(super) path: &'static str,
-    pub(super) ops: Vec<Op>,
+    /// What the index calls it, such as `repo.tree`; the part before the
+    /// first `.` is the OpenAPI tag.
+    name: &'static str,
+    ops: Vec<Op>,
 }
 
 impl Route {
-    fn new(path: &'static str, ops: Vec<Op>) -> Route {
-        Route { path, ops }
+    fn new(path: &'static str, name: &'static str, ops: Vec<Op>) -> Route {
+        Route { path, name, ops }
     }
 
     /// The methods of this route as one axum [`MethodRouter`], without a
@@ -49,35 +90,205 @@ impl Route {
     }
 }
 
-/// One method of a [`Route`] and the handler that answers it.
-pub(super) struct Op {
+/// What a request must hold to be let through, beyond a live API token.
+#[derive(Debug, Clone, Copy)]
+enum Access {
+    /// Any API token, whatever its scopes.
+    Token,
+    /// `scope` on the token; no repo in the path caps it.
+    Scope(ApiScope),
+    /// `scope` on the token, and `permission` on the repo in the path: the
+    /// lower of the token's ceiling there and its owner's own permission.
+    Repo(ApiScope, Permission),
+}
+
+/// The JSON Schema type of a query parameter, with its constraints.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Text,
+    /// A branch, tag or commit sha; no range.
+    Rev,
+    /// A path from the repo root, `""` for the root.
+    TreePath,
+    /// A whole number from 1.
+    Count,
+    /// A whole number of bytes.
+    Bytes,
+    Flag,
+    /// RFC 3339.
+    Time,
+    OneOf(&'static [&'static str]),
+    Limit,
+    Cursor,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Param {
+    name: &'static str,
+    kind: Kind,
+    required: bool,
+    about: &'static str,
+}
+
+impl Param {
+    const fn optional(name: &'static str, kind: Kind, about: &'static str) -> Param {
+        Param {
+            name,
+            kind,
+            required: false,
+            about,
+        }
+    }
+
+    const fn required(name: &'static str, kind: Kind, about: &'static str) -> Param {
+        Param {
+            name,
+            kind,
+            required: true,
+            about,
+        }
+    }
+}
+
+/// A request body.
+#[derive(Debug, Clone, Copy)]
+enum Body {
+    None,
+    /// A JSON object of the named component schema; unknown fields are
+    /// refused, and an empty body is `{}`.
+    Json(&'static str),
+    /// Empty or `{}`.
+    Empty,
+    /// Raw bytes, streamed.
+    Binary,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Content {
+    /// JSON of the named component schema.
+    Json(&'static str),
+    /// A file's bytes, with its own `Content-Type`.
+    Binary,
+}
+
+/// What a successful request answers.
+#[derive(Debug, Clone, Copy)]
+struct Answer {
+    content: Content,
+    /// `201` with `Location` when applied, `200` for a dry run.
+    created: bool,
+    /// Carries the `ETag` that `If-Match` takes back.
+    etag: bool,
+    /// The schema of a dry run's answer, where it isn't `content`'s.
+    preview: Option<&'static str>,
+}
+
+impl Answer {
+    const fn json(schema: &'static str) -> Answer {
+        Answer {
+            content: Content::Json(schema),
+            created: false,
+            etag: false,
+            preview: None,
+        }
+    }
+
+    const BINARY: Answer = Answer {
+        content: Content::Binary,
+        created: false,
+        etag: false,
+        preview: None,
+    };
+
+    const fn created(self) -> Answer {
+        Answer { created: true, ..self }
+    }
+
+    const fn etag(self) -> Answer {
+        Answer { etag: true, ..self }
+    }
+
+    const fn previewed_as(self, schema: &'static str) -> Answer {
+        Answer {
+            preview: Some(schema),
+            ..self
+        }
+    }
+}
+
+/// One method of a [`Route`]: the handler that answers it and what the
+/// OpenAPI document says of it.
+struct Op {
+    method: Method,
     handler: MethodRouter<Arc<AppContext>>,
+    id: &'static str,
+    summary: &'static str,
+    description: &'static str,
+    access: Access,
+    query: &'static [Param],
+    body: Body,
+    answer: Answer,
+    /// Takes `If-Match` ([`super::resource::IfMatch`]).
+    if_match: bool,
 }
 
 impl Op {
-    fn new<H, T>(method: Method, handler: H) -> Op
+    fn new<H, T>(method: Method, id: &'static str, handler: H, answer: Answer) -> Op
     where
         H: Handler<T, Arc<AppContext>>,
         T: 'static,
     {
         Op {
+            method,
             handler: on(method.filter(), handler),
+            id,
+            summary: "",
+            description: "",
+            access: Access::Token,
+            query: &[],
+            body: if method.writes() { Body::Empty } else { Body::None },
+            answer,
+            if_match: false,
         }
     }
 
-    fn get<H: Handler<T, Arc<AppContext>>, T: 'static>(handler: H) -> Op {
-        Op::new(Method::Get, handler)
+    fn get<H: Handler<T, Arc<AppContext>>, T: 'static>(id: &'static str, handler: H, answer: Answer) -> Op {
+        Op::new(Method::Get, id, handler, answer)
     }
 
-    fn post<H: Handler<T, Arc<AppContext>>, T: 'static>(handler: H) -> Op {
-        Op::new(Method::Post, handler)
+    fn post<H: Handler<T, Arc<AppContext>>, T: 'static>(id: &'static str, handler: H, answer: Answer) -> Op {
+        Op::new(Method::Post, id, handler, answer)
     }
 
-    fn patch<H: Handler<T, Arc<AppContext>>, T: 'static>(handler: H) -> Op {
-        Op::new(Method::Patch, handler)
+    fn patch<H: Handler<T, Arc<AppContext>>, T: 'static>(id: &'static str, handler: H, answer: Answer) -> Op {
+        Op::new(Method::Patch, id, handler, answer)
     }
 
-    fn delete<H: Handler<T, Arc<AppContext>>, T: 'static>(handler: H) -> Op {
-        Op::new(Method::Delete, handler)
+    fn delete<H: Handler<T, Arc<AppContext>>, T: 'static>(id: &'static str, handler: H, answer: Answer) -> Op {
+        Op::new(Method::Delete, id, handler, answer)
+    }
+
+    fn doc(self, summary: &'static str, description: &'static str) -> Op {
+        Op {
+            summary,
+            description,
+            ..self
+        }
+    }
+
+    fn needs(self, access: Access) -> Op {
+        Op { access, ..self }
+    }
+
+    fn query(self, query: &'static [Param]) -> Op {
+        Op { query, ..self }
+    }
+
+    fn body(self, body: Body) -> Op {
+        Op { body, ..self }
+    }
+
+    fn if_match(self) -> Op {
+        Op { if_match: true, ..self }
     }
 }

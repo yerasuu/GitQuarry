@@ -331,9 +331,10 @@ pub(crate) fn rate_limited(message: &'static str) -> ApiError {
         .with_hint("wait the seconds `Retry-After` gives, then retry; `RateLimit-Remaining` counts what is left")
 }
 
-/// A response extension for a body that is a file, not an answer: a
+/// A response extension for a body [`middleware`] leaves uncapped: a
 /// release asset, whose size has its own cap where it was uploaded and
-/// which [`middleware`] must not hold in memory.
+/// which must not be held in memory, and the OpenAPI document, whose size
+/// the build fixes.
 #[derive(Clone, Copy)]
 pub(crate) struct Streamed;
 

@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 /// Bounds the reads one request makes: each repo is checked against its
 /// provenance and its owner's permission before anything is written.
-const MAX_REPOS_PER_REQUEST: usize = 32;
+pub(super) const MAX_REPOS_PER_REQUEST: usize = 32;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

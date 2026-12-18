@@ -1,0 +1,255 @@
+//! The JSON Schemas of every body `/_api/v1` takes and answers, as the
+//! OpenAPI document's `components.schemas`. Each mirrors the `Serialize` or
+//! `Deserialize` type its handler uses; `tests/api_openapi.rs` holds the
+//! answers of live requests to them.
+
+mod code;
+mod merges;
+mod releases;
+mod repos;
+mod tokens;
+
+use crate::api::cursor::{DEFAULT_LIMIT, MAX_LIMIT};
+use crate::api::error::ErrorCode;
+use crate::auth::entities::{ApiScope, Permission};
+use serde_json::{Map, Value, json};
+
+/// A `$ref` to the component schema `name`.
+pub(super) fn reference(name: &str) -> Value {
+    json!({ "$ref": format!("#/components/schemas/{name}") })
+}
+
+fn or_null(schema: Value) -> Value {
+    json!({ "anyOf": [schema, { "type": "null" }] })
+}
+
+/// An answer's object: every property is always sent, `null` included.
+fn object(properties: Value) -> Value {
+    let required: Vec<&String> = properties.as_object().map(|p| p.keys().collect()).unwrap_or_default();
+    json!({ "type": "object", "required": required, "properties": properties })
+}
+
+/// A request body: unknown fields are refused.
+fn input(required: &[&str], properties: Value) -> Value {
+    json!({
+        "type": "object",
+        "required": required,
+        "properties": properties,
+        "additionalProperties": false,
+    })
+}
+
+/// `fields` after the shared resource envelope.
+fn enveloped(fields: Value) -> Value {
+    json!({ "allOf": [reference("Resource"), object(fields)] })
+}
+
+fn page(item: Value) -> Value {
+    object(json!({
+        "items": { "type": "array", "items": item },
+        "next_cursor": { "type": ["string", "null"], "description": "Pass back as `cursor` for the next page; `null` on the last." },
+    }))
+}
+
+fn text() -> Value {
+    json!({ "type": "string" })
+}
+
+fn text_or_null() -> Value {
+    json!({ "type": ["string", "null"] })
+}
+
+fn time() -> Value {
+    json!({ "type": "string", "format": "date-time" })
+}
+
+fn time_or_null() -> Value {
+    json!({ "type": ["string", "null"], "format": "date-time" })
+}
+
+fn flag() -> Value {
+    json!({ "type": "boolean" })
+}
+
+fn count() -> Value {
+    json!({ "type": "integer", "minimum": 0 })
+}
+
+fn texts() -> Value {
+    json!({ "type": "array", "items": text() })
+}
+
+fn uid() -> Value {
+    reference("Uid")
+}
+
+fn sha() -> Value {
+    reference("Sha")
+}
+
+/// Every component schema, by name.
+pub(super) fn all() -> Map<String, Value> {
+    let mut schemas = Map::new();
+    for (name, schema) in shared()
+        .into_iter()
+        .chain(discovery())
+        .chain(repos::repos())
+        .chain(code::code())
+        .chain(merges::merges())
+        .chain(releases::releases())
+        .chain(tokens::tokens())
+    {
+        schemas.insert(name.to_string(), schema);
+    }
+    schemas
+}
+
+fn shared() -> Vec<(&'static str, Value)> {
+    let permissions = [
+        Permission::Guest,
+        Permission::Reporter,
+        Permission::Developer,
+        Permission::Maintainer,
+        Permission::Owner,
+    ];
+    let codes: Vec<&str> = ErrorCode::ALL.iter().map(|code| code.as_str()).collect();
+    let code_meanings: Vec<Value> = ErrorCode::ALL
+        .iter()
+        .map(|code| {
+            json!({
+                "const": code.as_str(),
+                "description": code.description(),
+                "x-http-status": code.status().as_u16(),
+            })
+        })
+        .collect();
+    vec![
+        (
+            "Uid",
+            json!({ "type": "string", "pattern": "^[0-9a-f]{32}$", "description": "32 lowercase hex digits; never changes once minted." }),
+        ),
+        (
+            "Sha",
+            json!({ "type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$", "description": "A full commit or object id, SHA-1 or SHA-256." }),
+        ),
+        (
+            "Permission",
+            json!({ "type": "string", "enum": permissions, "description": "Tiers in increasing order; each allows what the lower ones do." }),
+        ),
+        (
+            "Operation",
+            json!({
+                "type": "string",
+                "enum": ["read", "write", "admin"],
+                "description": "`read` needs reporter, `write` (push, merge requests, releases) developer, `admin` (settings) maintainer.",
+            }),
+        ),
+        ("Scope", json!({ "type": "string", "enum": ApiScope::ALL })),
+        (
+            "Visibility",
+            json!({ "type": "string", "enum": ["public", "limited", "private", "unlisted"] }),
+        ),
+        (
+            "ErrorCode",
+            json!({
+                "type": "string",
+                "enum": codes,
+                "oneOf": code_meanings,
+                "description": "The closed list of codes; each always comes with the HTTP status its `x-http-status` gives.",
+            }),
+        ),
+        (
+            "Error",
+            object(json!({
+                "code": reference("ErrorCode"),
+                "message": { "type": "string", "description": "For a person or an agent to read; may be reworded." },
+                "hint": { "type": "string", "description": "What to do next; may be reworded." },
+            })),
+        ),
+        (
+            "Resource",
+            object(json!({
+                "uid": {
+                    "type": ["string", "integer", "null"],
+                    "description": "The resource's uid; a merge request's number, a release's tag. `null` only in a dry run of a create.",
+                },
+                "url": { "type": ["string", "null"], "format": "uri", "description": "Its absolute API URL, from the request's `Host`." },
+                "created_at": time_or_null(),
+                "updated_at": time_or_null(),
+                "permission": {
+                    "anyOf": [reference("Permission"), { "type": "null" }],
+                    "description": "The lower of the token owner's permission on the repo and the token's ceiling there; `null` when the token names no repo it lives in.",
+                },
+                "can": {
+                    "type": "array",
+                    "items": reference("Operation"),
+                    "description": "What this token may do on it now: each operation whose tier `permission` reaches.",
+                },
+            })),
+        ),
+        (
+            "Empty",
+            json!({ "type": "object", "maxProperties": 0, "description": "Empty, or `{}`." }),
+        ),
+    ]
+}
+
+fn discovery() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "Index",
+            object(json!({
+                "version": text(),
+                "openapi": { "type": "string", "description": "The URL of this OpenAPI document." },
+                "resources": {
+                    "type": "array",
+                    "items": object(json!({
+                        "name": text(),
+                        "url_template": { "type": "string", "description": "RFC 6570 level 1: `{uid}` and the rest are one path segment each." },
+                        "methods": texts(),
+                        "operations": {
+                            "type": "array",
+                            "items": object(json!({
+                                "method": text(),
+                                "operation_id": text(),
+                                "summary": text(),
+                            })),
+                        },
+                    })),
+                },
+            })),
+        ),
+        (
+            "OpenApi",
+            json!({ "type": "object", "description": "An OpenAPI 3.1 document." }),
+        ),
+        (
+            "Whoami",
+            object(json!({
+                "user": object(json!({ "uid": uid(), "username": text(), "is_admin": flag() })),
+                "token": object(json!({
+                    "uid": uid(),
+                    "label": text(),
+                    "created_at": time(),
+                    "expires_at": time_or_null(),
+                    "last_used_at": time_or_null(),
+                    "scopes": or_null(json!({ "type": "array", "items": reference("Scope") })),
+                })),
+                "scopes": page(object(json!({
+                    "repo_uid": uid(),
+                    "repo": { "type": ["string", "null"], "description": "`null` once the repo is gone." },
+                    "ceiling": reference("Permission"),
+                    "permission": or_null(reference("Permission")),
+                    "tracker_permission": or_null(reference("Permission")),
+                    "paths": { "type": ["array", "null"], "items": text(), "description": "`null` when the whole repo is open to the token." },
+                }))),
+            })),
+        ),
+    ]
+}
+
+/// The schema of `?limit=`: the instance's `[api] max_page_size` may lower
+/// the maximum, never raise it.
+pub(super) fn limit() -> Value {
+    json!({ "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": DEFAULT_LIMIT })
+}

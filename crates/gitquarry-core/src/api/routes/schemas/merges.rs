@@ -1,0 +1,153 @@
+use super::{
+    enveloped, flag, input, object, or_null, page, reference, sha, text, text_or_null, texts, time, time_or_null, uid,
+};
+use serde_json::{Value, json};
+
+fn merge_request_fields() -> Value {
+    json!({
+        "number": { "type": ["integer", "null"], "minimum": 1, "description": "`null` only in a dry run of a create." },
+        "title": text(),
+        "description": text(),
+        "status": { "type": "string", "enum": ["open", "closed", "merged"] },
+        "draft": flag(),
+        "author": text(),
+        "source_repo_uid": uid(),
+        "source_branch": text(),
+        "target_branch": text(),
+        "labels": texts(),
+        "assignees": texts(),
+        "requested_reviewers": texts(),
+        "merged_at": time_or_null(),
+        "merged_by": text_or_null(),
+        "merge_commit_sha": or_null(sha()),
+    })
+}
+
+pub(super) fn merges() -> Vec<(&'static str, Value)> {
+    let verdict = json!({ "type": "string", "enum": ["commented", "approved", "changes_requested"] });
+    let mut view = merge_request_fields();
+    if let Some(fields) = view.as_object_mut() {
+        let details = json!({
+            "source_repo": { "type": ["string", "null"], "description": "The source repo's full name; `null` when it is gone." },
+            "head_sha": { "anyOf": [sha(), { "type": "null" }], "description": "The source branch's head now, the one a review must name." },
+            "mergeability": or_null(object(json!({ "conflicts": texts(), "fast_forwardable": flag() }))),
+            "reviews": object(json!({
+                "approved_by": texts(),
+                "changes_requested_by": texts(),
+                "items": { "type": "array", "items": reference("Review") },
+            })),
+            "comments": { "type": "array", "items": reference("Comment") },
+            "can_manage": { "type": "boolean", "description": "Whether this token may edit, close, reopen or flip the draft flag." },
+            "can_merge": flag(),
+        });
+        if let Value::Object(details) = details {
+            fields.extend(details);
+        }
+    }
+    let anchor = |required: &[&str]| {
+        json!({
+            "type": "object",
+            "required": required,
+            "properties": {
+                "path": text(),
+                "side": { "type": "string", "enum": ["old", "new"] },
+                "line": { "type": "integer", "minimum": 1 },
+            },
+        })
+    };
+    vec![
+        ("MergeRequest", enveloped(merge_request_fields())),
+        ("MergeRequestPage", page(reference("MergeRequest"))),
+        ("MergeRequestView", enveloped(view)),
+        (
+            "Review",
+            object(json!({
+                "author": text(),
+                "verdict": verdict,
+                "body": text(),
+                "created_at": time(),
+                "head_sha": or_null(sha()),
+                "current": { "type": "boolean", "description": "Made on the current `head_sha`." },
+            })),
+        ),
+        (
+            "Comment",
+            object(json!({
+                "id": { "type": ["string", "null"], "description": "`null` in the answer to the request that adds it." },
+                "author": text(),
+                "body": text(),
+                "created_at": time(),
+                "anchor": or_null(anchor(&["path", "side", "line"])),
+            })),
+        ),
+        (
+            "MergeResult",
+            object(json!({
+                "merge_commit_sha": { "anyOf": [sha(), { "type": "null" }], "description": "Where the target branch now points; `null` in a dry run." },
+                "head_sha": { "anyOf": [sha(), { "type": "null" }], "description": "In a dry run, the source commit that would land." },
+                "source_branch_deleted": flag(),
+                "merge_request": reference("MergeRequest"),
+            })),
+        ),
+        (
+            "MergeRequestCreate",
+            input(
+                &["source_branch", "target_branch"],
+                json!({
+                    "source_repo": { "allOf": [uid()], "description": "The uid of a fork of this repo the source branch lives on; this repo when absent." },
+                    "source_branch": text(),
+                    "target_branch": text(),
+                    "title": { "type": "string", "description": "The source tip's subject when absent or blank." },
+                    "description": { "type": "string", "description": "The source tip's body when absent or blank." },
+                }),
+            ),
+        ),
+        (
+            "MergeRequestUpdate",
+            input(
+                &[],
+                json!({
+                    "title": text(),
+                    "description": { "type": "string", "description": "`\"\"` clears it." },
+                    "labels": { "type": "array", "items": text(), "description": "The whole list; `[]` clears it." },
+                    "assignees": { "type": "array", "items": text(), "description": "Usernames; the whole list." },
+                    "reviewers": { "type": "array", "items": text(), "description": "Usernames asked to review; the whole list." },
+                }),
+            ),
+        ),
+        (
+            "CommentCreate",
+            input(
+                &["body"],
+                json!({
+                    "body": text(),
+                    "anchor": {
+                        "allOf": [anchor(&["path", "line"])],
+                        "description": "A diff line to hang the comment off (`side` is `new` when absent); the thread when absent.",
+                    },
+                }),
+            ),
+        ),
+        (
+            "ReviewCreate",
+            input(
+                &["verdict"],
+                json!({
+                    "verdict": verdict,
+                    "body": text(),
+                    "head_sha": { "anyOf": [sha(), { "type": "null" }], "description": "The `head_sha` the view answered; `null` only when the source branch is gone." },
+                }),
+            ),
+        ),
+        (
+            "MergeOptions",
+            input(
+                &[],
+                json!({
+                    "strategy": { "type": "string", "enum": ["merge", "squash", "rebase", "fast_forward"], "default": "merge" },
+                    "delete_source_branch": { "type": "boolean", "default": false, "description": "Deletes a same-repo source branch once merged, unless protected or the default branch." },
+                }),
+            ),
+        ),
+    ]
+}

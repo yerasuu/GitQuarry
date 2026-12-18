@@ -3,7 +3,9 @@
 //! ([`cursor`]) shared by every endpoint, so a client learns them once.
 //! Every endpoint that changes data takes a [`write::WriteRequest`], and
 //! every repo read answers at a [`revision::Revision`]. A resource is
-//! addressed by its `uid` and answered in the `resource` envelope.
+//! addressed by its `uid` and answered in the `resource` envelope. Every
+//! route is one entry of the table in [`routes`], which `GET /_api/v1` and
+//! the OpenAPI document at `GET /_api/v1/openapi.json` describe.
 //!
 //! Mounted by `gitquarry_webui::webui::router` on the same port as the web
 //! UI and git-smart-HTTP. Everything under the prefix answers JSON, an
@@ -57,7 +59,8 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
 }
 
 async fn not_found() -> ApiError {
-    ApiError::new(ErrorCode::NotFound, "no such endpoint").with_hint("endpoints live under /_api/v1")
+    ApiError::new(ErrorCode::NotFound, "no such endpoint")
+        .with_hint("`GET /_api/v1` lists every endpoint, `GET /_api/v1/openapi.json` describes them")
 }
 
 async fn method_not_allowed() -> ApiError {

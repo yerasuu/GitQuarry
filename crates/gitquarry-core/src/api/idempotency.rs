@@ -53,7 +53,7 @@ const PENDING_LEASE: Duration = Duration::from_secs(5 * 60);
 
 /// Same ceiling as the draft's examples and as most providers allow; the
 /// key only ever reaches a hash, so this bounds work, not storage.
-const MAX_KEY_LEN: usize = 255;
+pub(crate) const MAX_KEY_LEN: usize = 255;
 
 /// Above anything `[api] max_response_bytes` lets out; an answer this
 /// large is sent but not kept, and its key is released.
