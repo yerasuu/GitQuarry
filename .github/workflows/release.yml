@@ -326,6 +326,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # The same link flags and path remaps as deploy/Dockerfile's builder. The
+      # checkout path inside a container job is only known at run time
+      # (`github.workspace` names the host's), hence a step and not `env:`.
+      - name: Hardening flags
+        env:
+          EPOCH: ${{ needs.verify.outputs.epoch }}
+        run: |
+          set -eu
+          {
+            echo "RUSTFLAGS=-C link-arg=-Wl,-z,relro,-z,now -C link-arg=-Wl,-z,noexecstack --remap-path-prefix=$GITHUB_WORKSPACE=/build --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+            echo "SOURCE_DATE_EPOCH=$EPOCH"
+          } >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
@@ -333,6 +345,12 @@ jobs:
           cargo build --release --locked
           -p gitquarry -p gitquarry-tracker -p gitquarry-artifacts
           -p gitquarry-federation -p gitquarry-cli
+      - name: Check the hardening
+        run: >-
+          scripts/check-hardening.sh
+          target/release/gitquarry target/release/gitquarry-tracker
+          target/release/gitquarry-artifacts target/release/gitquarry-federation
+          target/release/gq
       - name: Package
         env:
           VERSION: ${{ needs.verify.outputs.version }}
