@@ -506,3 +506,70 @@ async fn update_needs_the_settings_tier_which_repo_write_does_not_reach() {
     assert_eq!(page.status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(code(&page), "method_not_allowed");
 }
+
+/// Rewrites the stored config's stamps directly: `put_repo_config` would
+/// stamp `updated_at` with the current time.
+async fn set_stamps(env: &Env, full_name: &str, created_at: Option<u64>, updated_at: Option<u64>) {
+    let resolved = env.ctx.resolve_repo(full_name).await.unwrap().unwrap();
+    let (current, etag) = resolved.remote.get_repo_config().await.unwrap();
+    let config = RepoConfig {
+        created_at,
+        updated_at,
+        ..current
+    };
+    let key = format!("repos/{}/.conf/config.json", resolved.uid.as_str());
+    s3db::payload::put_json(
+        env.ctx.backend().as_ref(),
+        &key,
+        &config,
+        etag.as_deref(),
+        &env.ctx.cipher,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn repo_bodies_carry_the_stored_stamps_as_rfc3339_or_null() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let root = env.admin("root").await;
+    let bearer = env.token(&root.uid, ADMIN, env.seed("root").await).await;
+
+    let page = env
+        .call(
+            Method::POST,
+            "/_api/v1/repos",
+            &bearer,
+            Some(r#"{"name":"stamped"}"#),
+            None,
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let stored = env.stored("root/stamped").await;
+    let stamp = |secs: Option<u64>| gitquarry_wire::time::format_unix_secs(secs.unwrap());
+    assert_eq!(json(&page)["created_at"], stamp(stored.created_at));
+    assert_eq!(json(&page)["updated_at"], stamp(stored.updated_at));
+
+    set_stamps(&env, "root/seed", None, None).await;
+    let old = env.get("/_api/v1/repos/root/seed", &bearer).await;
+    assert_eq!(old.status, StatusCode::OK, "{}", old.body);
+    assert_eq!(json(&old)["created_at"], Value::Null);
+    assert_eq!(json(&old)["updated_at"], Value::Null);
+
+    set_stamps(&env, "root/seed", Some(1_000_000_000), Some(1_000_000_000)).await;
+    let patched = env
+        .call(
+            Method::PATCH,
+            "/_api/v1/repos/root/seed",
+            &bearer,
+            Some(r#"{"description":"touched"}"#),
+            None,
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+    assert_eq!(json(&patched)["created_at"], "2001-09-09T01:46:40Z");
+    let stored = env.stored("root/seed").await;
+    assert!(stored.updated_at.unwrap() > 1_000_000_000);
+    assert_eq!(json(&patched)["updated_at"], stamp(stored.updated_at));
+}
