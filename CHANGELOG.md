@@ -158,8 +158,8 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   repos or paths, and under a maximum never takes a token past its creation
   plus that maximum, however often it renews.
 - `[api] max_token_lifetime_days`: the most days a personal access token may
-  be created or renewed for (`0` or absent: no maximum, and only then may a
-  token be created without an expiry).
+  be created or renewed for (absent: 365; an explicit `0`: no maximum, and
+  only then may a token be created without an expiry).
 - `/_api/v1/code` endpoints, to read a repo without cloning it (token with
   `repo:read`, kept inside the token's paths; every answer names the commit
   it read as `revision`, so `?rev=<revision>` repeats it):
@@ -304,6 +304,12 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   left without an expiry never expired. Tokens that already exist keep the
   expiry they have, none included. The token form on `/_account/pat` offers
   the choice.
+- An instance whose `gitquarry.toml` leaves out `[api]
+  max_token_lifetime_days` now caps every new or renewed token at 365 days
+  (and at its creation plus 365 days on renewal), and no longer lets a token
+  be created without an expiry. Set `max_token_lifetime_days = 0` to keep
+  tokens without a maximum. Existing tokens keep the expiry they have, none
+  included.
 - Visual refresh of the web UI: the top bar separates its items with
   spacing, "repos" is now "explore" (all repos) and "my repos" (yours), the
   instance settings link reads "admin" and shows only to administrators,
@@ -386,12 +392,12 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 
 ### Security
 
-- New personal access tokens expire after 90 days by default, operators can
-  cap every token's lifetime (`[api] max_token_lifetime_days`), and an API
-  token can renew within that cap or revoke itself. Under a maximum, renewals
-  never take a token past its creation plus the maximum, so a leaked agent
-  token can't keep itself alive by renewing; without one it can, so set the
-  maximum for a hard ceiling.
+- New personal access tokens expire after 90 days by default, every token's
+  lifetime is capped at 365 days unless the operator sets another maximum
+  (`[api] max_token_lifetime_days`) or opts out with `0`, and an API token can
+  renew within that cap or revoke itself. Under a maximum, renewals never take
+  a token past its creation plus the maximum, so a leaked agent token can't
+  keep itself alive by renewing; with the opt-out it can.
 - An API token can add to its own scope only a repo it created or forked
   itself: any other repo, even one its owner could grant, answers as a repo
   that doesn't exist. A fork taken by a token confined to some paths of the

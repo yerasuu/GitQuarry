@@ -240,7 +240,7 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 # max_page_size = 100            # items per listing page (up to 100)
 # max_response_bytes = 1048576   # per response body (4096 to 8388608)
 # path_required_above_mib = 256  # log and search on a larger repo need a path (0 to 65536)
-# max_token_lifetime_days = 0    # most days a new or renewed access token may live; 0 = no maximum (up to 3650)
+# max_token_lifetime_days = 365  # most days a new or renewed access token may live; 0 = no maximum (up to 3650)
 
 # [lfs]                            # Git LFS objects over HTTP
 # max_object_bytes = 2147483648    # largest upload, spooled to TMPDIR while hashed; 413 past it (1 MiB to 64 GiB)
@@ -852,12 +852,13 @@ optional paths; the read-only scopes (`repo:read`, `tracker:read`,
 `packages:read`) are how a token is kept to reading.
 
 A token expires after 90 days unless another lifetime is picked: 30 days, a
-custom number of days, or no expiry. `[api] max_token_lifetime_days` sets the
-most days a token may be created or renewed for; asking for more is refused,
-the default becomes the maximum when that is lower, and "no expiry" is only
-offered while it is `0` or absent (no maximum, the default). A token keeps the
-expiry it was created with: tokens minted before 0.7.0 never expire unless
-revoked, and setting a maximum later does not shorten them.
+custom number of days, the maximum, or (with no maximum) no expiry.
+`[api] max_token_lifetime_days` sets the most days a token may be created or
+renewed for, 365 when the key is left out; asking for more is refused and the
+default becomes the maximum when that is lower. Only an explicit `0` lifts the
+maximum, and only then is "no expiry" offered. A token keeps the expiry it was
+created with: tokens minted before 0.7.0 never expire unless revoked, and a
+maximum (the 365-day default included) does not shorten them.
 
 A token manages its own lifetime through the API, with no particular scope:
 
@@ -870,13 +871,13 @@ Both take `?dry_run=true` and `Idempotency-Key` like every write, and are
 recorded in the audit log (`pat.renew`, `pat.revoke`; a renewal also in the
 token's own trail). An expired token can't renew itself: mint a new one.
 
-With a maximum set, renewing can't keep a token alive for good: however often
+Under a maximum, renewing can't keep a token alive for good: however often
 it renews, it expires at the latest its maximum after it was created, and a
 token whose stored record has no creation time can't renew at all. Past that
 it answers `forbidden`, and the way on is a new token from `/_account/pat`.
-Without a maximum (`0` or absent), each renewal is bounded only by the days
-it asks for, so a token that keeps renewing never expires: operators who
-want a hard ceiling on every token must set `max_token_lifetime_days`.
+With `max_token_lifetime_days = 0` (no maximum), each renewal is bounded only
+by the days it asks for, so a token that keeps renewing never expires: leave
+the key out, or set a number, to keep a ceiling on every token.
 
 ## API errors
 
