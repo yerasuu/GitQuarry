@@ -666,6 +666,28 @@ async fn an_upload_over_the_cap_is_refused_and_stores_nothing() {
 }
 
 #[tokio::test]
+async fn a_dry_run_upload_checks_the_declared_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.release_v1(&bob).await;
+    let dry = "/_api/v1/releases/assets/upload/alice/proj?tag=v1.0&name=tool.bin&dry_run=true";
+
+    let page = fx.upload(&format!("{dry}&size=1234"), &bob, Vec::new()).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(body(&page)["size"], 1234);
+
+    let over = gitquarry_core::domain::release::MAX_ASSET_BYTES + 1;
+    let page = fx.upload(&format!("{dry}&size={over}"), &bob, Vec::new()).await;
+    assert_eq!(page.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", page.body);
+    assert_eq!(code(&page), "request_too_large");
+
+    let page = fx.upload(&format!("{dry}&size=lots"), &bob, Vec::new()).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    assert_eq!(code(&page), "invalid_parameter");
+}
+
+#[tokio::test]
 async fn deleting_a_release_deletes_its_assets() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;

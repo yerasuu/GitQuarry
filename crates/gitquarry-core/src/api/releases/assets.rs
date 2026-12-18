@@ -1,4 +1,4 @@
-use super::{AssetBody, Gate, NoFields, asset_name, domain_error, download_url, edit_conflict, tag};
+use super::{AssetBody, Gate, NoFields, asset_name, domain_error, download_url, edit_conflict, query, tag};
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::limits::Streamed;
@@ -33,19 +33,20 @@ fn too_large() -> ApiError {
 struct UploadPreview {
     name: String,
     content_type: &'static str,
-    /// `Content-Length`, when the request sent one.
+    /// `?size=`, else `Content-Length`, when the request sent one.
     size: Option<u64>,
     max_bytes: u64,
 }
 
-/// `POST /_api/v1/releases/assets/upload/{namespace/name}?tag=&name=`: the
-/// request body, as is, becomes the asset `name` of the release. Streamed
-/// to a scratch file, never held in memory, and refused with `413
+/// `POST /_api/v1/releases/assets/upload/{namespace/name}?tag=&name=&size=`:
+/// the request body, as is, becomes the asset `name` of the release.
+/// Streamed to a scratch file, never held in memory, and refused with `413
 /// request_too_large` past `release::MAX_ASSET_BYTES` with nothing stored:
-/// up front when `Content-Length` says so, else once that many bytes
-/// arrived. Nothing is read before the token, the release and the name
-/// pass. A dry run reads no body. Answers `201` with the asset and its
-/// download URL in `Location`.
+/// up front when `size` or `Content-Length` says so, else once that many
+/// bytes arrived. Nothing is read before the token, the release and the
+/// name pass. A dry run reads no body, so `size` is how it previews the
+/// real file against the cap; on a real upload the body decides. Answers
+/// `201` with the asset and its download URL in `Location`.
 pub(in crate::api) async fn upload(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -58,12 +59,24 @@ pub(in crate::api) async fn upload(
     let tag = tag(&uri)?;
     let name = asset_name(&uri)?;
     let gate = Gate::open(&ctx, &principal, path, Permission::Developer).await?;
-    let declared = headers
+    let size = query(&uri, "size")
+        .map(|v| {
+            v.parse::<u64>().map_err(|_| {
+                ApiError::new(ErrorCode::InvalidParameter, "`size` must be a whole number of bytes")
+                    .with_hint("pass the file's size in bytes, or omit `size`")
+            })
+        })
+        .transpose()?;
+    let content_length = headers
         .get(header::CONTENT_LENGTH)
         .map(|v| v.to_str().ok().and_then(|v| v.parse::<u64>().ok()))
         .map(|v| v.ok_or_else(|| ApiError::new(ErrorCode::InvalidParameter, "`Content-Length` is not a number")))
         .transpose()?;
-    if declared.is_some_and(|len| len > release::MAX_ASSET_BYTES) {
+    if size
+        .into_iter()
+        .chain(content_length)
+        .any(|len| len > release::MAX_ASSET_BYTES)
+    {
         return Err(too_large());
     }
     let resolved = &gate.target.resolved;
@@ -79,7 +92,7 @@ pub(in crate::api) async fn upload(
         return Ok(Json(UploadPreview {
             content_type: validate::guess_content_type(&name),
             name,
-            size: declared,
+            size: size.or(content_length),
             max_bytes: release::MAX_ASSET_BYTES,
         })
         .into_response());
