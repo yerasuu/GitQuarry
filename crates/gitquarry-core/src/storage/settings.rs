@@ -29,6 +29,13 @@ pub async fn put_settings(
     SETTINGS.put(backend, cipher, settings, expected_etag).await
 }
 
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 /// Reads the repo's config. The etag is `None` if it doesn't exist yet.
 pub async fn get_repo_config(
     backend: &dyn Backend,
@@ -46,6 +53,10 @@ pub async fn get_repo_config(
 /// repo config goes through here, so no path (create, settings, fork,
 /// template, restore) can store one without the floor.
 ///
+/// For the same reason it is where [`RepoConfig::updated_at`] is stamped:
+/// what lands carries the current time there, whatever `config` held. The
+/// caller's own `config` is left as it was.
+///
 /// # Errors
 ///
 /// The floor couldn't be raised (nothing is written then), or the backend
@@ -60,8 +71,12 @@ pub async fn put_repo_config(
     if config.visibility == Visibility::Unlisted {
         crate::migrations::raise_reader_floor(backend, cipher, crate::migrations::READER_FLOOR).await?;
     }
+    let stamped = RepoConfig {
+        updated_at: Some(now_secs()),
+        ..config.clone()
+    };
     RepoConfig::COLLECTION
-        .put(backend, cipher, repo, config, expected_etag)
+        .put(backend, cipher, repo, &stamped, expected_etag)
         .await
 }
 
@@ -258,11 +273,7 @@ pub async fn touch_last_push(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, 
     let Ok((mut config, etag)) = get_repo_config(backend, uid.as_str(), cipher).await else {
         return;
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    config.last_push = Some(now);
+    config.last_push = Some(now_secs());
     config.last_push_commits = Some(commits);
     config.last_push_branch = Some(branch.to_string());
     let _ = put_repo_config(backend, uid.as_str(), &config, etag.as_deref(), cipher).await;

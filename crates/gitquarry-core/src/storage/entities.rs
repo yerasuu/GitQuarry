@@ -291,6 +291,20 @@ pub struct RepoConfig {
     /// the actual irreversible wipe this field used to trigger directly.
     #[serde(default)]
     pub deleted_at: Option<u64>,
+    /// Unix seconds of when this repo was created, forked, made from a
+    /// template or seeded from a peer (`domain::repo::create`/`fork`/
+    /// `create_from_template`, `domain::remote_fork::seed_from_remote`);
+    /// nothing changes it afterwards, and a backup restore keeps the stored
+    /// value. `None` for a repo that predates this field: nothing backfills
+    /// it, since no stored fact says when that was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<u64>,
+    /// Unix seconds of the last write of this config, stamped by
+    /// `storage::settings::put_repo_config` on every write: settings edits
+    /// as well as the bookkeeping ones (push stamp, byte counters, fork and
+    /// star counts). `None` until the first write after this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
     /// Unix seconds of the last successful manifest write — set by
     /// `storage::settings::touch_last_push`, called from both
     /// `mirror::hook::run_pre_receive_hook` (a real push) and

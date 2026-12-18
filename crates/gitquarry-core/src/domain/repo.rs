@@ -38,7 +38,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// `gitquarry.toml`'s encryption section.
 pub const DELETE_GRACE_SECS: u64 = 30 * 24 * 60 * 60;
 
-fn now_secs() -> u64 {
+pub(super) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -165,6 +165,7 @@ pub async fn create(
         description,
         owner,
         visibility,
+        created_at: Some(now_secs()),
         ..Default::default()
     };
     // Best-effort: the repo already exists (manifest just created) even if
@@ -465,6 +466,8 @@ pub async fn fork(
         visibility: source_config.visibility,
         archived: false,
         deleted_at: None,
+        created_at: Some(now_secs()),
+        updated_at: None,
         // A byte-for-byte copy landing right now is itself a content change
         // for the new repo, same as a push or a mirror sync would be.
         last_push: Some(now_secs()),
@@ -596,6 +599,8 @@ pub async fn create_from_template(
         visibility: source_config.visibility,
         archived: false,
         deleted_at: None,
+        created_at: Some(now_secs()),
+        updated_at: None,
         // Same reasoning as `fork`'s own doc comment on this field: a
         // byte-for-byte copy landing right now is itself a content change.
         last_push: Some(now_secs()),
