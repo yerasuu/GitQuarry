@@ -118,6 +118,8 @@ enum Kind {
     /// RFC 3339.
     Time,
     OneOf(&'static [&'static str]),
+    /// A repo's uid.
+    Uid,
     Limit,
     Cursor,
 }

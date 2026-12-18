@@ -14,6 +14,8 @@ use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::merge_requests::{self, MergeRequestMeta};
+use gitquarry_core::storage::search_index::{self, IndexedCommit, SearchIndex};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{Page, Work, account, send};
 use serde_json::Value;
@@ -371,6 +373,42 @@ async fn the_schemas_hold_the_fields_the_answers_send() {
     same_fields(&spec, "MergeRequestPage", &fixture.get(&format!("{repo}/merges")).await);
     same_fields(&spec, "ReleasePage", &fixture.get(&format!("{repo}/releases")).await);
     same_fields(&spec, "AuditPage", &fixture.get("/_api/v1/tokens/self/audit").await);
+
+    let hits = fixture.get("/_api/v1/search?type=repos&q=proj").await;
+    same_fields(&spec, "SearchHits", &hits);
+    same_fields(&spec, "Repo", &hits["items"][0]);
+    let backend = fixture.ctx.backend();
+    let mr = MergeRequestMeta {
+        number: 1,
+        title: "proj fix".to_string(),
+        ..MergeRequestMeta::default()
+    };
+    merge_requests::put_merge_request(backend.as_ref(), &fixture.ctx.cipher, &fixture.repo, &mr, None)
+        .await
+        .unwrap();
+    let merges = fixture.get("/_api/v1/search?type=merges&q=proj").await;
+    same_fields(&spec, "MergeRequestHit", &merges["items"][0]);
+    same_fields(&spec, "SearchRepo", &merges["items"][0]["repo"]);
+    let index = SearchIndex {
+        last_indexed_sha: Some("a".repeat(40)),
+        files: Vec::new(),
+        commits: vec![IndexedCommit {
+            sha: "b".repeat(40),
+            subject: "proj start".to_string(),
+        }],
+    };
+    search_index::put_search_index(backend.as_ref(), &fixture.ctx.cipher, &fixture.repo, &index, None)
+        .await
+        .unwrap();
+    let commits = fixture.get("/_api/v1/search?type=commits&q=proj").await;
+    same_fields(&spec, "CommitHit", &commits["items"][0]);
+    same_fields(
+        &spec,
+        "Search",
+        &fixture
+            .get(&format!("/_api/v1/search?type=code&q=fn&repo={}", fixture.repo))
+            .await,
+    );
 
     let missing = fixture.call("GET", "/_api/v1/nope", Some(&fixture.bearer)).await;
     same_fields(&spec, "Error", &serde_json::from_str(&missing.body).unwrap());

@@ -142,15 +142,8 @@ pub(in crate::api) async fn view(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let (target, permission) = repo(&ctx, &principal, Area::Repo, uid, Operation::Read).await?;
-    let branch = default_branch(&target.resolved.remote).await?;
-    repo_resource(
-        &ctx,
-        &headers,
-        Some(&target.resolved.uid),
-        &target.full_name,
-        &target.config,
-        branch,
-        Some(permission),
-    )
-    .tagged(StatusCode::OK)
+    target
+        .resource(&ctx, &headers, permission)
+        .await?
+        .tagged(StatusCode::OK)
 }

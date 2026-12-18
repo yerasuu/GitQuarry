@@ -23,7 +23,7 @@ mod read;
 mod write;
 
 pub(super) use merge::merge;
-pub(super) use read::{list, view};
+pub(super) use read::{list, status, view};
 pub(super) use write::{close, comment, create, draft, edit, ready, reopen, review};
 
 use super::auth::{ApiPrincipal, Area};
@@ -32,7 +32,7 @@ use super::repos::{RepoUid, Target, repo};
 use super::resource::{Id, Operation, Resource, Stamps};
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
-use crate::domain::merge_request::{Rejection, RejectionKind};
+use crate::domain::merge_request::{self as mrs, Rejection, RejectionKind, StatusFilter};
 use crate::storage::merge_requests::{MergeRequestMeta, MergeStrategy, MrStatus, ReviewVerdict};
 use crate::storage::uid::Uid;
 use axum::extract::{FromRequestParts, RawPathParams};
@@ -112,7 +112,7 @@ impl From<Strategy> for MergeStrategy {
 /// carries its `created_at` and `updated_at`; `view` adds to them. `number`
 /// is `null` only in a dry run of a create.
 #[derive(Debug, Serialize)]
-struct MrBody {
+pub(in crate::api) struct MrBody {
     number: Option<u64>,
     title: String,
     description: String,
@@ -213,6 +213,34 @@ impl Gate {
         };
         (id, stamps)
     }
+}
+
+/// `target`'s merge requests in `status` whose title or description holds
+/// `query` as a list's `?q=` matches them, or whose number it names (`12`
+/// or `#12`), newest first, each as a list answers it. The caller has
+/// checked that the token may read the whole repo, path list included.
+///
+/// # Errors
+///
+/// `internal` on storage failures.
+pub(in crate::api) async fn matching(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    target: Target,
+    permission: Permission,
+    status: StatusFilter,
+    query: &str,
+) -> Result<Vec<Resource<MrBody>>, ApiError> {
+    let number = query.strip_prefix('#').unwrap_or(query).parse::<u64>().ok();
+    let mrs = mrs::search(ctx, &target.resolved, status, None)
+        .await
+        .map_err(|e| domain_error(&e))?;
+    let gate = Gate { target, permission };
+    Ok(mrs
+        .into_iter()
+        .filter(|mr| Some(mr.number) == number || mrs::matches_query(mr, query))
+        .map(|mr| gate.resource(headers, mr))
+        .collect())
 }
 
 /// The `{number}` segment of a merge request path, `None` unless it is a

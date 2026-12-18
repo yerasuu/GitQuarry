@@ -4,6 +4,7 @@
 mod merges;
 mod releases;
 mod repos;
+mod search;
 mod tokens;
 
 use super::Kind::{Cursor, Limit, Rev};
@@ -31,6 +32,7 @@ pub(in crate::api) fn routes() -> Vec<Route> {
     routes.extend(repos::code_routes());
     routes.extend(merges::merge_routes());
     routes.extend(releases::release_routes());
+    routes.extend(search::search_routes());
     routes.extend(tokens::token_routes());
     routes
 }

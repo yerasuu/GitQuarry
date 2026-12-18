@@ -170,6 +170,7 @@ fn query_parameter(param: &Param) -> Value {
         Kind::Flag => json!({ "type": "boolean", "default": false }),
         Kind::Time => json!({ "type": "string", "format": "date-time" }),
         Kind::OneOf(values) => json!({ "type": "string", "enum": values }),
+        Kind::Uid => schemas::reference("Uid"),
         Kind::Limit => schemas::limit(),
         Kind::Cursor => json!({ "type": "string" }),
     };

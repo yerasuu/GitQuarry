@@ -32,20 +32,7 @@ fn filter(uri: &Uri) -> Result<Filter, ApiError> {
     };
     for (key, value) in form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()) {
         match key.as_ref() {
-            "status" => {
-                (filter.status, filter.status_raw) = match value.as_ref() {
-                    "" | "open" => (StatusFilter::Open, "open"),
-                    "closed" => (StatusFilter::NotOpen, "closed"),
-                    "all" => (StatusFilter::All, "all"),
-                    _ => {
-                        return Err(ApiError::new(
-                            ErrorCode::InvalidParameter,
-                            "`status` must be `open`, `closed` or `all`",
-                        )
-                        .with_hint("`closed` lists closed and merged ones; omit it for `open`"));
-                    }
-                };
-            }
+            "status" => (filter.status, filter.status_raw) = status(&value)?,
             "q" if value.is_empty() => filter.q = None,
             "q" => {
                 validate::validate_query(&value).map_err(|e| super::invalid("q", &e))?;
@@ -55,6 +42,21 @@ fn filter(uri: &Uri) -> Result<Filter, ApiError> {
         }
     }
     Ok(filter)
+}
+
+/// `?status=` of a merge request list or search, and its name as sent;
+/// empty is `open`.
+pub(in crate::api) fn status(raw: &str) -> Result<(StatusFilter, &'static str), ApiError> {
+    match raw {
+        "" | "open" => Ok((StatusFilter::Open, "open")),
+        "closed" => Ok((StatusFilter::NotOpen, "closed")),
+        "all" => Ok((StatusFilter::All, "all")),
+        _ => Err(ApiError::new(
+            ErrorCode::InvalidParameter,
+            "`status` must be `open`, `closed` or `all`",
+        )
+        .with_hint("`closed` lists closed and merged ones; omit it for `open`")),
+    }
 }
 
 /// `GET /_api/v1/repos/{uid}/merges[?status=open|closed|all][&q=]`: one

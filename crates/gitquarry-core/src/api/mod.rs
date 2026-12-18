@@ -25,6 +25,7 @@ mod repos;
 mod resource;
 pub mod revision;
 mod routes;
+mod search;
 mod token_lifetime;
 mod tokens;
 mod whoami;

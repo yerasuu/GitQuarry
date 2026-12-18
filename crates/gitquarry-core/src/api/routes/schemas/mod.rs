@@ -7,6 +7,7 @@ mod code;
 mod merges;
 mod releases;
 mod repos;
+mod search;
 mod tokens;
 
 use crate::api::cursor::{DEFAULT_LIMIT, MAX_LIMIT};
@@ -97,6 +98,7 @@ pub(super) fn all() -> Map<String, Value> {
         .chain(code::code())
         .chain(merges::merges())
         .chain(releases::releases())
+        .chain(search::search())
         .chain(tokens::tokens())
     {
         schemas.insert(name.to_string(), schema);

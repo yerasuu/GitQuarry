@@ -36,7 +36,7 @@ use std::convert::Infallible;
 
 /// A repo's own fields, after the [`Resource`] envelope.
 #[derive(Debug, Serialize)]
-struct RepoBody {
+pub(in crate::api) struct RepoBody {
     full_name: String,
     /// `null` for a repo at the top level, with no namespace segment.
     namespace: Option<String>,
@@ -133,6 +133,31 @@ pub(in crate::api) struct Target {
     pub(in crate::api) resolved: ResolvedRepo,
     config: RepoConfig,
     config_etag: Option<String>,
+}
+
+impl Target {
+    pub(in crate::api) fn config(&self) -> &RepoConfig {
+        &self.config
+    }
+
+    /// The repo as `GET /repos/{uid}` answers it, at `permission`.
+    pub(in crate::api) async fn resource(
+        &self,
+        ctx: &AppContext,
+        headers: &HeaderMap,
+        permission: Permission,
+    ) -> Result<Resource<RepoBody>, ApiError> {
+        let branch = default_branch(&self.resolved.remote).await?;
+        Ok(repo_resource(
+            ctx,
+            headers,
+            Some(&self.resolved.uid),
+            &self.full_name,
+            &self.config,
+            branch,
+            Some(permission),
+        ))
+    }
 }
 
 /// The `{uid}` segment of a repo resource path, `None` when it isn't a uid

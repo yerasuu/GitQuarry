@@ -24,7 +24,8 @@
 //! file or diff comes back cut and flagged `truncated` instead of refused
 //! as `response_too_large`: [`MAX_BLOB_BYTES`], [`MAX_DIFF_BYTES`],
 //! [`MAX_DIFF_FILES`], [`MAX_SEARCH_SCAN_BYTES`] and
-//! [`MAX_SEARCH_LINE_BYTES`].
+//! [`MAX_SEARCH_LINE_BYTES`]; a cross-repo search stops at
+//! [`MAX_SEARCH_REPOS`] and answers a cursor for the rest.
 
 use super::error::{ApiError, ErrorCode};
 use crate::app::AppContext;
@@ -63,6 +64,12 @@ pub const MAX_DIFF_FILES: usize = 1000;
 pub const MAX_SEARCH_SCAN_BYTES: u64 = 4 * 1024 * 1024;
 /// Most bytes of one matching line a search answers with.
 pub const MAX_SEARCH_LINE_BYTES: usize = 512;
+/// Most repos one cross-repo search (`GET /_api/v1/search`) examines. Each
+/// costs a few small storage reads and never a git process; past it the
+/// answer is what was found, with a `next_cursor` that resumes at the next
+/// repo, so a token naming many repos pages through them instead of one
+/// request reading them all.
+pub const MAX_SEARCH_REPOS: usize = 25;
 
 const WINDOW: Duration = Duration::from_secs(60);
 
