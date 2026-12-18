@@ -298,3 +298,142 @@ async fn a_packages_token_is_created_without_a_repo() {
         assert!(html.contains("needs at least one repo"), "{fields:?}: {html}");
     }
 }
+
+/// alice and `alice/proj` under `[api] max_token_lifetime_days = max`; the
+/// context is kept to read back what the form stored.
+async fn app_with_max(
+    root: &std::path::Path,
+    max: u32,
+) -> (axum::Router, Session, Arc<gitquarry_core::app::AppContext>) {
+    let ctx = Arc::new(gitquarry_core::app::AppContext {
+        api_limits: gitquarry_core::api::limits::ApiLimits::new(&gitquarry_core::config::ApiSection {
+            max_token_lifetime_days: max,
+            ..Default::default()
+        }),
+        ..ctx(root)
+    });
+    user(&ctx, "alice", false).await;
+    let public = gitquarry_core::storage::entities::Visibility::Public;
+    gitquarry_core::domain::repo::create(&ctx, "alice/proj", None, None, None, public)
+        .await
+        .unwrap()
+        .unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let session = Session::login(&app, "alice").await;
+    (app, session, ctx)
+}
+
+/// The `expires_at` of every token alice holds, oldest first.
+async fn expiries(ctx: &gitquarry_core::app::AppContext) -> Vec<Option<String>> {
+    let alice = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    gitquarry_core::auth::access::list_tokens_for_owner(ctx.backend().as_ref(), &ctx.cipher, &alice.uid)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|token| token.expires_at)
+        .collect()
+}
+
+/// `days` from now, to the day: enough to tell 30 from 90 from none.
+fn day_in(days: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    gitquarry_core::storage::audit::format_unix_secs(now + days * 86400)[..10].to_string()
+}
+
+#[tokio::test]
+async fn without_a_maximum_the_form_offers_no_expiry_and_defaults_to_ninety_days() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, ctx) = app_with_max(dir.path(), 0).await;
+
+    let html = pat_page(&app, &session).await;
+    assert!(html.contains(r#"<option value="30">30 days</option>"#), "{html}");
+    assert!(
+        html.contains(r#"<option value="90" selected>90 days</option>"#),
+        "{html}"
+    );
+    assert!(html.contains(r#"<option value="never">no expiry</option>"#), "{html}");
+    assert!(!html.contains(r#"value="max""#), "{html}");
+
+    let create = |lifetime: &'static str, days: &'static str| {
+        [
+            ("pat_action", "create"),
+            ("label", "ci"),
+            ("scopes", "alice/proj:developer"),
+            ("lifetime", lifetime),
+            ("expires_days", days),
+        ]
+    };
+    for (lifetime, days) in [("90", ""), ("30", ""), ("never", ""), ("custom", "7"), ("", "")] {
+        let html = session.post(&app, "/_account/pat", &create(lifetime, days)).await.body;
+        assert!(html.contains("flash-ok"), "{lifetime}/{days}: {html}");
+    }
+    let custom = session.post(&app, "/_account/pat", &create("custom", "")).await.body;
+    assert!(custom.contains("flash-err"), "{custom}");
+
+    let stored: Vec<Option<String>> = expiries(&ctx)
+        .await
+        .into_iter()
+        .map(|at| at.map(|at| at[..10].to_string()))
+        .collect();
+    let expected = [
+        Some(day_in(90)),
+        Some(day_in(30)),
+        None,
+        Some(day_in(7)),
+        Some(day_in(90)),
+    ];
+    assert_eq!(stored.len(), expected.len());
+    for at in &expected {
+        assert!(stored.contains(at), "{at:?} in {stored:?}");
+    }
+}
+
+#[tokio::test]
+async fn under_a_maximum_the_form_offers_it_instead_of_no_expiry_and_refuses_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, ctx) = app_with_max(dir.path(), 60).await;
+
+    let html = pat_page(&app, &session).await;
+    assert!(html.contains(r#"<option value="30">30 days</option>"#), "{html}");
+    assert!(!html.contains(r#"<option value="90""#), "{html}");
+    assert!(
+        html.contains(r#"<option value="max" selected>the maximum (60 days)</option>"#),
+        "{html}"
+    );
+    assert!(!html.contains(r#"value="never""#), "{html}");
+    assert!(html.contains(r#"max="60""#), "{html}");
+
+    let create = |lifetime: &'static str, days: &'static str| {
+        [
+            ("pat_action", "create"),
+            ("label", "ci"),
+            ("scopes", "alice/proj:developer"),
+            ("lifetime", lifetime),
+            ("expires_days", days),
+        ]
+    };
+    for (lifetime, days) in [("never", ""), ("custom", "61"), ("90", "")] {
+        let html = session.post(&app, "/_account/pat", &create(lifetime, days)).await.body;
+        assert!(html.contains("flash-err"), "{lifetime}/{days}: {html}");
+    }
+    let above = session.post(&app, "/_account/pat", &create("custom", "61")).await.body;
+    assert!(above.contains("at most 60 days"), "{above}");
+    assert!(expiries(&ctx).await.is_empty());
+
+    let html = session.post(&app, "/_account/pat", &create("max", "")).await.body;
+    assert!(html.contains("flash-ok"), "{html}");
+    let html = session.post(&app, "/_account/pat", &create("", "")).await.body;
+    assert!(html.contains("flash-ok"), "{html}");
+    let stored = expiries(&ctx).await;
+    assert_eq!(stored.len(), 2);
+    for at in stored {
+        assert_eq!(at.unwrap()[..10], day_in(60));
+    }
+}
