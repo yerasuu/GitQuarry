@@ -107,7 +107,7 @@ impl Class {
 /// Indexes `gitquarry backfill-repo-index` can rebuild from the entities
 /// they point at. Deliberately *only* these four: the command's own usage
 /// text names exactly them, and every other index under `.conf/index/`
-/// (`namespace`, `pubkey`, `secondary-email`, `pat-owner`, `passkey-owner`,
+/// (`namespace`, `pubkey`, `secondary-email`, `pat-owner`, `pat-created`, `passkey-owner`,
 /// `mirrors-enabled`, `repo-deleted`) has no rebuild path at all — an instance restored without
 /// `pubkey`/`namespace` can't authenticate anyone, which is a correctness
 /// problem, not a cost tradeoff. Those stay [`Class::Entities`], and they're

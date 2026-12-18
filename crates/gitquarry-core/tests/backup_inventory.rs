@@ -244,6 +244,7 @@ fn placeholder_samples() -> BTreeMap<&'static str, &'static str> {
         ("owner", "sampleowner"),
         ("parent_uid", "sampleuid"),
         ("user_uid", "sampleuid"),
+        ("token_uid", "sampleuid"),
         ("mirror_id", "samplemirror"),
         ("webhook_id", "0123456789abcdef"),
         ("number", "1"),
