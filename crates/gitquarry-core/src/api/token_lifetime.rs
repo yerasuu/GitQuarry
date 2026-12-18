@@ -9,6 +9,7 @@ use super::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::auth::domain::pat::{self, Renewal, RenewalError};
 use crate::storage::audit;
+use crate::storage::token_audit::{self, TokenEvent};
 use crate::storage::uid::Uid;
 use axum::Json;
 use axum::extract::State;
@@ -97,6 +98,12 @@ pub(super) async fn renew(
                             Some(format!("token={} expires_at={expires_at}", token.uid)),
                         )
                         .await;
+                        let event = TokenEvent {
+                            action: "pat.renew".to_string(),
+                            request_id: principal.request_id().map(str::to_string),
+                            ..Default::default()
+                        };
+                        token_audit::record(ctx.backend().as_ref(), &ctx.cipher, &token.uid, event).await;
                         (previous, expires_at)
                     }
                     Renewal::Refused(refused) => return Err(renewal_refused(refused)),
