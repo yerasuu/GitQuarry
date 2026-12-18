@@ -243,6 +243,19 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
     paged.
   - On a repo larger than `[api] path_required_above_mib` (256 MiB by
     default), commits and search need a `path`.
+- `POST /_api/v1/repos/{uid}/commits`: commit file changes (`put`,
+  `delete`, `move`; at most 100 changes, 1 MiB per file, 8 MiB per request)
+  on top of `base_sha` to a branch, without a clone. Only to a branch that
+  is neither the default one nor protected, whatever the token's
+  permission: those answer `forbidden` and take changes through a merge
+  request. Needs `repo:write` and developer on the repo, and every path
+  inside the token's paths. `base_sha` is the branch's head the caller
+  read, and a branch that moved since is refused with `stale_head`;
+  `create_branch` makes a new branch at `base_sha`. The commit's author is
+  the token's owner and its committer the instance, which signs it as it
+  signs merge commits. It lands the way a git push does (the same checks,
+  quota, size accounting and `push` webhook event) and is recorded in the
+  audit log as `code.commit`.
 - Merge request endpoints (reads need `repo:read`; opening, commenting and
   reviewing need `repo:write`; editing, closing or reopening someone else's
   merge request, and merging, need developer on the repo as in the web UI;
@@ -296,7 +309,7 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - `gq`, a command-line client of `/_api/v1` (new crate `gitquarry-cli`,
   built with `cargo build --release -p gitquarry-cli`; not in the server
   image yet): `gq auth`, `gq repo`, `gq code` (read and search without a
-  clone), `gq mr`, `gq release` (assets streamed both ways), `gq token add-repo`
+  clone, and `gq code commit` to commit local files to a branch), `gq mr`, `gq release` (assets streamed both ways), `gq token add-repo`
   (names the repos the token created in its own scope), `gq token audit`
   (what the token did), `gq token renew` and `gq token revoke` (this token's
   own expiry; revoking asks first) and `gq api` for

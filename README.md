@@ -908,6 +908,7 @@ changes, and everything in a repo below it:
 | `GET`, `PATCH /_api/v1/repos/{uid}` | The repo; its description, visibility, archived flag |
 | `POST /_api/v1/repos/{uid}/forks` | Fork it |
 | `GET /_api/v1/repos/{uid}/{tree,blob,commits,diff,search}` | Read it at `?rev=`, with `path`, `base`, `q` and the rest as query parameters |
+| `POST /_api/v1/repos/{uid}/commits` | Commit file changes to a branch that is neither the default one nor protected (see below) |
 | `GET`, `POST /_api/v1/repos/{uid}/merges` | List merge requests (`?status=`, `?q=`), open one (from a fork: `source_repo` is its uid) |
 | `GET`, `PATCH /_api/v1/repos/{uid}/merges/{number}` | One merge request; edit its title, description, labels, assignees, reviewers |
 | `POST /_api/v1/repos/{uid}/merges/{number}/{comments,reviews}` | Comment, review |
@@ -934,7 +935,7 @@ Every resource answer starts with the same fields:
 
 | Field | Meaning |
 | --- | --- |
-| `uid` | The resource's id (a merge request's is its number, a release's its tag); `null` only in a dry run of a create or fork |
+| `uid` | The resource's id (a merge request's is its number, a release's its tag, a commit's its sha); `null` only in a dry run of a create, fork or commit |
 | `url` | Its absolute API URL, from the request's `Host` |
 | `created_at`, `updated_at` | RFC 3339 UTC, `null` where not recorded (a repo made before 0.7.0, a release's `updated_at`) |
 | `permission` | The lower of the token owner's permission and the token's ceiling; `null` when the token doesn't name the repo |
@@ -972,6 +973,57 @@ paths adds no merge requests or commits, which span the whole tree (with
 repos and never runs git over them; past that the page ends with
 `budget_exhausted: true` and a `next_cursor` that resumes at the next repo,
 so a page can be short of `limit` and still have more.
+### Committing through the API
+
+`POST /_api/v1/repos/{uid}/commits` makes one commit on a branch without a
+clone. **It only commits to a branch that is neither the repo's default
+branch nor a protected one.** The default branch and every protected branch
+take changes through a merge request, whoever asks: even the repo's owner or
+an instance admin, who may push to a protected branch over git, gets
+`forbidden` (403) here, with a hint naming `POST /_api/v1/repos/{uid}/merges`.
+Commit to a feature branch, then open a merge request into the target.
+
+```json
+{
+  "branch": "fix-login",
+  "base_sha": "<the branch's head as read>",
+  "message": "Fix the login redirect",
+  "create_branch": false,
+  "changes": [
+    {"op": "put", "path": "src/auth.rs", "content": "...", "executable": false},
+    {"op": "put", "path": "assets/logo.png", "content_base64": "iVBORw0..."},
+    {"op": "delete", "path": "src/old.rs"},
+    {"op": "move", "from": "src/a.rs", "path": "src/b.rs"}
+  ]
+}
+```
+
+- Needs `repo:write` and developer on the repo (the lower of the token's
+  ceiling and its owner's permission), and every path, a move's `from`
+  included, inside the token's paths.
+- `base_sha` is the branch's head the caller read; once the branch has moved
+  the commit is refused with `stale_head` (409) and nothing is written.
+  With `create_branch: true` the branch must not exist yet (`already_exists`)
+  and starts at `base_sha`.
+- At most 100 changes, 1 MiB per file and 8 MiB per request
+  (`request_too_large`). A path has no `.`, `..` or `.git` segment (in any
+  case, or with trailing dots or spaces), no backslash, and appears in one
+  change only. A `put` writes a regular file (no symlinks), `delete` removes
+  a file, `move` takes a file to a free path. An LFS pointer is an ordinary
+  file here; the LFS object itself is not uploaded.
+- The commit's author is the token's owner, its committer the instance,
+  which signs it with its own key as it signs merge commits.
+- It lands the way a git push does: the same compare-and-swap of the branch,
+  quota, `require_signed_commits` and `lfs_max_blob_size` checks, size and
+  last-push accounting, and a `push` webhook event. It is audited as
+  `code.commit`. A branch with `require_signed_commits` refuses it
+  (`forbidden`): the instance's signature says the server built the commit,
+  not that someone with push access signed it.
+- The answer is the commit (`sha`, `tree`, `branch`, `parent`, `changes`)
+  with `Location` and `url` pointing at
+  `/_api/v1/repos/{uid}/commits?rev=<sha>`. `?dry_run=true` checks it
+  against the tree and answers the tree it would commit with `sha` `null`;
+  `Idempotency-Key` replays the first answer.
 
 ### Discovering the API
 
@@ -1124,6 +1176,7 @@ gq auth status
 | `gq repo list` / `view` / `create` / `fork` / `edit` | Repos the token names; create needs `repo:admin` and an instance admin |
 | `gq code tree` / `cat` / `log` / `diff` / `search` | Read a repo at any revision; `cat --lines A:B`, `search` is a fixed string |
 | `gq search QUERY [--type repos\|merges\|commits\|code] [--repo NAME] [--namespace NS] [--status S]` | Search across the token's repos (`GET /_api/v1/search`); `--type code` needs `--repo` |
+| `gq code commit --branch B -m MSG --put PATH=FILE --delete PATH --move FROM=TO [--base SHA] [--create-branch]` | Commit local files to a branch that is neither the default nor protected; without `--base`, the branch's head now |
 | `gq token add-repo UID... [--ceiling TIER]` | Name repos this token created or forked in its own scope, by the uid `gq repo create` or `fork` printed (`repo:admin`; 32 per call, 256 per token; a repeat changes nothing) |
 | `gq token audit [--since TIME] [--action ACTION]` | What this token did (`GET /_api/v1/tokens/self/audit`), newest first |
 | `gq token renew [--days N]` / `revoke [--yes]` | Push this token's expiry to N days from now (default 90), or revoke it (asks first) |
@@ -1227,6 +1280,7 @@ gq code tree src --json                        # what is there
 gq code cat src/auth.rs --lines 1:120 --json   # read a file without cloning
 gq code search "fn login" --json               # find where something lives
 gq code log src/auth.rs --limit 5 --json       # who touched it last
+gq code commit --branch fix-login --create-branch --put src/auth.rs=auth.rs -m "Fix login redirect" --json
 gq mr create --source fix-login --target main --title "Fix login redirect" --json
 gq mr view 12 --json                           # reviews, head_sha, mergeability
 gq mr review 12 --approve --head <head_sha> --json

@@ -173,7 +173,7 @@ fn shared() -> Vec<(&'static str, Value)> {
             object(json!({
                 "uid": {
                     "type": ["string", "integer", "null"],
-                    "description": "The resource's uid; a merge request's number, a release's tag. `null` only in a dry run of a create.",
+                    "description": "The resource's uid; a merge request's number, a release's tag, a commit's sha. `null` only in a dry run of a create or a commit.",
                 },
                 "url": { "type": ["string", "null"], "format": "uri", "description": "Its absolute API URL, from the request's `Host`." },
                 "created_at": time_or_null(),
