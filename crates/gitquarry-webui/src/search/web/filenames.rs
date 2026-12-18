@@ -78,15 +78,9 @@ async fn search_one(ctx: &AppContext, repo: &str, query: &str) -> Option<(String
     if let Some(uid) = super::repo_uid_if_local(ctx, repo).await
         && let Ok((Some(index), _etag)) =
             gitquarry_core::storage::search_index::get_search_index(ctx.backend().as_ref(), &ctx.cipher, &uid).await
-        && let Some(head) = index.last_indexed_sha
+        && let Some(head) = index.last_indexed_sha.clone()
     {
-        let query_lower = query.to_ascii_lowercase();
-        let matches = index
-            .files
-            .into_iter()
-            .filter(|f| f.to_ascii_lowercase().contains(&query_lower))
-            .collect();
-        return Some((head, matches));
+        return Some((head, index.into_matching_files(query).collect()));
     }
     // No stored index (never pushed to since this feature shipped, or a
     // peer mirror) — live git subprocess, same as before this index

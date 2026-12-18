@@ -83,11 +83,8 @@ async fn search_one(ctx: &AppContext, repo: &str, query: &str) -> Option<Vec<(St
             gitquarry_core::storage::search_index::get_search_index(ctx.backend().as_ref(), &ctx.cipher, &uid).await
         && index.last_indexed_sha.is_some()
     {
-        let query_lower = query.to_ascii_lowercase();
         let hits = index
-            .commits
-            .into_iter()
-            .filter(|c| c.subject.to_ascii_lowercase().contains(&query_lower))
+            .into_matching_commits(query)
             .take(super::MAX_RESULTS)
             .map(|c| (c.sha, c.subject))
             .collect();
