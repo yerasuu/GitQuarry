@@ -95,7 +95,7 @@ jobs:
           set -eu
           [ "$HAS_USER" = true ] || { echo "secret DOCKERHUB_USERNAME is not set" >&2; exit 1; }
           [ "$HAS_TOKEN" = true ] || { echo "secret DOCKERHUB_TOKEN is not set" >&2; exit 1; }
-          [ -n "$IMAGE" ] || { echo "repository variable DOCKERHUB_IMAGE is not set" >&2; exit 1; }
+          [ -n "$IMAGE" ] || { echo "variable DOCKERHUB_IMAGE is not set in the docker environment" >&2; exit 1; }
           if ! printf '%s' "$IMAGE" | grep -Eq '^[a-z0-9]+([._-][a-z0-9]+)*/[a-z0-9]+([._-][a-z0-9]+)*$'; then
             echo "DOCKERHUB_IMAGE must be lowercase <namespace>/<repository>" >&2
             exit 1
