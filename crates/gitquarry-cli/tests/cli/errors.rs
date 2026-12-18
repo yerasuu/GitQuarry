@@ -24,6 +24,14 @@ async fn api_prints_the_raw_answer() {
         .await;
     assert_eq!(patch.ok().json()["description"], "via api");
 
+    let release = format!("repos/{uid}/releases");
+    server
+        .gq(&["api", "POST", &release, "-f", "tag=v1/rc1", "-f", "target=main"])
+        .await
+        .ok();
+    let view = server.gq(&["api", "GET", &format!("{release}/v1%2Frc1")]).await;
+    assert_eq!(view.ok().json()["tag"], "v1/rc1");
+
     let outside = server.gq(&["api", "GET", "../../_new"]).await;
     outside.exits(2);
 }

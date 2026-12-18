@@ -12,14 +12,17 @@ PATH is relative to /_api/v1 (a leading /_api/v1 is accepted too) and may carry 
 body otherwise. A write gets a fresh Idempotency-Key unless --idempotency-key is given.
 The answer is printed as the server sent it; a failure prints {\"error\": {...}} and exits
 with the code its HTTP status maps to (see gq --help). A repo is addressed by its uid,
-which the first example looks up.
+which the first example looks up. PATH is sent as written: a `/` inside one segment,
+such as in the tag v1/rc1, is written %2F.
 
 Examples:
   gq api GET /whoami
   gq api GET repos -f full_name=team/api
   gq api GET repos/<uid>/blob -f path=README.md -f start=1 -f end=20
   gq api PATCH repos/<uid> -F archived=true
-  gq api POST repos/<uid>/merges/12/comments --input comment.json")]
+  gq api POST repos/<uid>/merges/12/comments --input comment.json
+  gq api DELETE repos/<uid>/releases/v1%2Frc1 --dry-run
+  gq api POST tokens/self/repos --input repos.json")]
 pub struct Args {
     /// GET, POST, PATCH, DELETE, ...
     method: String,
