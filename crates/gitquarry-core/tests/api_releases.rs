@@ -14,8 +14,9 @@ use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::Visibility;
-use gitquarry_core::storage::list_all_keys;
+use gitquarry_core::storage::remote::{AssetMeta, ReleaseMeta};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Backend, Cas, get_json, list_all_keys, put_json};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Work, account, send};
 use serde_json::{Value, json};
@@ -23,6 +24,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 const READ: &[ApiScope] = &[ApiScope::RepoRead];
@@ -41,7 +43,16 @@ struct Fixture {
 /// `alice/proj` with two commits on `main` and the tag `v1.0` on the first.
 /// `bob` is a developer on it, `carol` a reporter.
 async fn fixture(dir: &Path) -> Fixture {
-    let ctx = Arc::new(gitquarry_test_support::ctx(dir));
+    fixture_over(dir, |backend| backend).await
+}
+
+/// [`fixture`] over the backend `wrap` makes of the real one.
+async fn fixture_over(dir: &Path, wrap: impl FnOnce(Arc<dyn Backend>) -> Arc<dyn Backend>) -> Fixture {
+    let base = gitquarry_test_support::ctx(dir);
+    let ctx = Arc::new(AppContext {
+        backend: wrap(Arc::clone(&base.backend)),
+        ..base
+    });
     account(&ctx, "alice", None).await;
     account(&ctx, "bob", None).await;
     account(&ctx, "carol", None).await;
@@ -998,4 +1009,261 @@ async fn the_name_addressed_release_routes_are_gone() {
     }
     let listed = body(&fx.get("/_api/v1/repos/:uid/releases", &bob).await);
     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+}
+
+/// The real backend, except that while `left` is above zero each CAS write
+/// over an existing release record first lets another writer append an
+/// asset to that record, as the source-archive task a create spawns does.
+/// The write it interrupts then loses its CAS every time, on demand rather
+/// than by timing.
+#[derive(Debug)]
+struct Interloper {
+    inner: Arc<dyn Backend>,
+    left: Arc<AtomicU32>,
+}
+
+#[async_trait::async_trait]
+impl Backend for Interloper {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.inner.get(key).await
+    }
+
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        let release_record = key.contains("/releases/") && key.ends_with("/meta.json");
+        if release_record
+            && expected_etag.is_some()
+            && self
+                .left
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+        {
+            let cipher = gitquarry_test_support::cipher();
+            let (mut release, etag) = get_json::<ReleaseMeta>(self.inner.as_ref(), key, &cipher).await?;
+            release.assets.push(AssetMeta {
+                filename: format!("other-{}.bin", release.assets.len()),
+                size: 0,
+                sha256: String::new(),
+                uploaded_at: String::new(),
+                uploaded_by: "alice".to_string(),
+                signature: None,
+                signature_verified: false,
+                object: None,
+            });
+            let cas = put_json(self.inner.as_ref(), key, &release, etag.as_deref(), &cipher).await?;
+            assert_eq!(cas, Cas::Ok, "the interloper's own write");
+        }
+        self.inner.put_cas(key, body, expected_etag).await
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete(key).await
+    }
+
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete_many(keys).await
+    }
+
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.inner.list_prefix(prefix).await
+    }
+
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.get_range(key, offset, len).await
+    }
+
+    async fn list_page(&self, prefix: &str, after: Option<&str>, limit: usize) -> anyhow::Result<s3db::ListPage> {
+        self.inner.list_page(prefix, after, limit).await
+    }
+
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        self.inner.put_stream(key, source).await
+    }
+
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.inner.get_stream(key, dest).await
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// [`fixture`] over an [`Interloper`], with `v1.0` released and its source
+/// archives in place, and `bob`'s write token. The interloper stays idle
+/// until a test raises its counter.
+async fn contended(dir: &Path) -> (Fixture, Arc<AtomicU32>, String) {
+    let left = Arc::new(AtomicU32::new(0));
+    let interloper_left = Arc::clone(&left);
+    let fx = fixture_over(dir, move |inner| {
+        Arc::new(Interloper {
+            inner,
+            left: interloper_left,
+        })
+    })
+    .await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.release_v1(&bob).await;
+    (fx, left, bob)
+}
+
+fn asset_names(view: &Value) -> Vec<String> {
+    view["assets"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no assets in {view}"))
+        .iter()
+        .map(|a| a["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_upload_lands_when_another_writer_changes_the_release_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fx, left, bob) = contended(dir.path()).await;
+    let release = "/_api/v1/repos/:uid/releases/v1.0";
+
+    left.store(2, Ordering::SeqCst);
+    let page = fx
+        .upload(&format!("{release}/assets?name=tool.bin"), &bob, b"tool".to_vec())
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(left.load(Ordering::SeqCst), 0, "both interruptions were hit");
+    let names = asset_names(&body(&fx.get(release, &bob).await));
+    assert_eq!(names.len(), 5, "{names:?}");
+    assert!(names.contains(&"other-2.bin".to_string()), "{names:?}");
+    assert!(names.contains(&"other-3.bin".to_string()), "{names:?}");
+    assert_eq!(names.last().map(String::as_str), Some("tool.bin"), "{names:?}");
+    let page = fx.get(&format!("{release}/assets/tool.bin"), &bob).await;
+    assert_eq!(page.body, "tool");
+    assert_eq!(
+        fx.asset_objects()
+            .await
+            .iter()
+            .filter(|k| k.ends_with("-tool.bin"))
+            .count(),
+        1,
+        "the bytes are stored once, under the name the record lists"
+    );
+}
+
+#[tokio::test]
+async fn an_edit_or_asset_delete_lands_when_another_writer_changes_the_release_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fx, left, bob) = contended(dir.path()).await;
+    let release = "/_api/v1/repos/:uid/releases/v1.0";
+    let archive = asset_names(&body(&fx.get(release, &bob).await))[0].clone();
+
+    left.store(1, Ordering::SeqCst);
+    let page = fx
+        .call(Method::PATCH, release, &bob, Some(json!({"title": "Renamed"})), None)
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let view = body(&fx.get(release, &bob).await);
+    assert_eq!(view["title"], "Renamed");
+    assert_eq!(asset_names(&view).len(), 3, "the other writer's asset stays");
+
+    left.store(1, Ordering::SeqCst);
+    let page = fx
+        .call(Method::DELETE, &format!("{release}/assets/{archive}"), &bob, None, None)
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let names = asset_names(&body(&fx.get(release, &bob).await));
+    assert!(!names.contains(&archive), "{names:?}");
+    assert_eq!(names.len(), 3, "{names:?}");
+}
+
+#[tokio::test]
+async fn an_if_match_edit_raced_by_another_writer_fails_its_precondition() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fx, left, bob) = contended(dir.path()).await;
+    let release = "/_api/v1/repos/:uid/releases/v1.0";
+    let read = etag(&fx.get(release, &bob).await);
+
+    left.store(1, Ordering::SeqCst);
+    let page = fx
+        .call_if(
+            Method::PATCH,
+            release,
+            &bob,
+            Some(json!({"title": "Stale"})),
+            None,
+            Some(&read),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::PRECONDITION_FAILED, "{}", page.body);
+    assert_eq!(code(&page), "precondition_failed");
+    assert_eq!(body(&fx.get(release, &bob).await)["title"], "First");
+}
+
+#[tokio::test]
+async fn a_write_that_keeps_losing_the_race_is_an_edit_conflict_and_stores_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fx, left, bob) = contended(dir.path()).await;
+    let release = "/_api/v1/repos/:uid/releases/v1.0";
+    let archive = asset_names(&body(&fx.get(release, &bob).await))[0].clone();
+
+    left.store(u32::MAX, Ordering::SeqCst);
+    let pages = [
+        fx.upload(&format!("{release}/assets?name=late.bin"), &bob, b"late".to_vec())
+            .await,
+        fx.call(Method::PATCH, release, &bob, Some(json!({"title": "Late"})), None)
+            .await,
+        fx.call(Method::DELETE, &format!("{release}/assets/{archive}"), &bob, None, None)
+            .await,
+    ];
+    left.store(0, Ordering::SeqCst);
+    for page in pages {
+        assert_eq!(page.status, StatusCode::CONFLICT, "{}", page.body);
+        assert_eq!(code(&page), "edit_conflict");
+    }
+    let view = body(&fx.get(release, &bob).await);
+    assert_eq!(view["title"], "First");
+    let names = asset_names(&view);
+    assert!(names.contains(&archive), "{names:?}");
+    assert!(!names.contains(&"late.bin".to_string()), "{names:?}");
+    assert!(
+        fx.asset_objects().await.iter().all(|k| !k.ends_with("-late.bin")),
+        "the losing upload's bytes are deleted"
+    );
+}
+
+#[tokio::test]
+async fn an_asset_uploaded_right_after_the_create_lands_beside_the_source_archives() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let tags: Vec<String> = (0..10).map(|i| format!("v2.{i}")).collect();
+    for tag in &tags {
+        let page = fx
+            .post(
+                "/_api/v1/repos/:uid/releases",
+                &bob,
+                json!({"tag": tag, "target": "main"}),
+            )
+            .await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+        let page = fx
+            .upload(
+                &format!("/_api/v1/repos/:uid/releases/{tag}/assets?name=tool.bin"),
+                &bob,
+                b"tool".to_vec(),
+            )
+            .await;
+        assert_eq!(page.status, StatusCode::CREATED, "{tag}: {}", page.body);
+    }
+    for tag in &tags {
+        let mut names = Vec::new();
+        for _ in 0..600 {
+            // Read past the API so the wait spends none of the token's rate.
+            let release = gitquarry_core::domain::release::get(&fx.resolved, tag, true, Locale::En)
+                .await
+                .unwrap();
+            names = release.assets.into_iter().map(|a| a.filename).collect::<Vec<_>>();
+            if names.len() == 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(names.len(), 3, "{tag}: the upload and both source archives: {names:?}");
+        assert!(names.contains(&"tool.bin".to_string()), "{tag}: {names:?}");
+    }
 }
