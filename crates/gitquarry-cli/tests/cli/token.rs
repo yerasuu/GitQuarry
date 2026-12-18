@@ -74,3 +74,49 @@ async fn more_than_the_per_request_cap_is_refused() {
     run.exits(1);
     assert_eq!(run.json()["error"]["code"], "invalid_parameter");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_audit_lists_what_the_token_did() {
+    let server = Server::start().await;
+    server.gq(&["repo", "create", "tools", "--json"]).await.ok();
+    server.gq(&["token", "add-repo", "alice/tools", "--json"]).await.ok();
+
+    let all = server.gq(&["token", "audit", "--limit", "1", "--all", "--json"]).await;
+    all.ok();
+    let body = all.json();
+    let actions: Vec<_> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| (event["action"].as_str().unwrap(), event["repo"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        actions,
+        [("pat.add_repo", "alice/tools"), ("repo.create", "alice/tools")]
+    );
+    assert_eq!(body["next_cursor"], serde_json::Value::Null);
+
+    let filtered = server
+        .gq(&[
+            "token",
+            "audit",
+            "--action",
+            "repo.create",
+            "--since",
+            "2000-01-01T00:00:00Z",
+            "--json",
+        ])
+        .await;
+    filtered.ok();
+    assert_eq!(filtered.json()["items"].as_array().unwrap().len(), 1);
+
+    let human = server.gq(&["token", "audit"]).await;
+    human.ok();
+    assert!(human.stdout.contains("ACTION"), "{}", human.stdout);
+    assert!(human.stdout.contains("pat.add_repo"), "{}", human.stdout);
+
+    server
+        .gq(&["token", "audit", "--since", "yesterday", "--json"])
+        .await
+        .exits(1);
+}
