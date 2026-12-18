@@ -3,17 +3,16 @@ use super::{Access, Gate, MrNumber, Verdict, domain_error, edit_conflict, invali
 use crate::api::audit;
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::error::{ApiError, ErrorCode};
-use crate::api::repos::{RepoUid, no_such_repo, target};
-use crate::api::resource::IfMatch;
+use crate::api::repos::{RepoUid, no_such_repo, repo};
+use crate::api::resource::{IfMatch, Operation};
 use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
-use crate::auth::entities::Permission;
 use crate::domain::merge_request::{self as mrs, Rejection, RejectionKind, StateChange};
 use crate::storage::Cas;
 use crate::storage::merge_requests::{CommentAnchor, DiffSide, MergeRequestMeta};
 use crate::validate;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_i18n::Locale;
@@ -56,7 +55,7 @@ async fn existing(ctx: &AppContext, gate: &Gate, number: u64) -> Result<MergeReq
 }
 
 /// [`domain_error`], but for a create, whose only `NotFound` is a fork
-/// `source_repo` gone since [`target`] found it.
+/// `source_repo` gone since [`repo`] found it.
 fn create_error(e: &anyhow::Error) -> ApiError {
     match Rejection::of(e).map(Rejection::kind) {
         Some(RejectionKind::NotFound) => no_such_repo(),
@@ -67,8 +66,8 @@ fn create_error(e: &anyhow::Error) -> ApiError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateBody {
-    /// A fork of this repo the source branch lives on, as `namespace/name`;
-    /// this repo when absent. The token must be able to read it.
+    /// The uid of a fork of this repo the source branch lives on; this repo
+    /// when absent. The token must be able to read it.
     source_repo: Option<String>,
     source_branch: String,
     target_branch: String,
@@ -105,17 +104,8 @@ pub(in crate::api) async fn create(
             let resolved = &gate.target.resolved;
             let source_uid = match body.source_repo.as_deref() {
                 None | Some("") => resolved.uid.clone(),
-                Some(name) => {
-                    let source = target(ctx, Ok(Path(name.to_string()))).await?;
-                    principal
-                        .require(
-                            ctx,
-                            Area::Repo,
-                            &source.resolved.uid,
-                            &source.full_name,
-                            Permission::Reporter,
-                        )
-                        .await?;
+                Some(raw) => {
+                    let (source, _) = repo(ctx, principal, Area::Repo, RepoUid::parse(raw), Operation::Read).await?;
                     source.resolved.uid
                 }
             };

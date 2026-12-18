@@ -132,3 +132,42 @@ async fn a_missing_merge_request_or_repo_is_exit_4() {
         assert_eq!(run.json()["error"]["code"], "not_found", "{args:?}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_source_repo_is_sent_as_its_uid() {
+    let server = Server::start().await;
+    let opened = server
+        .gq(&[
+            "mr",
+            "create",
+            "-R",
+            REPO,
+            "--source-repo",
+            REPO,
+            "--source",
+            "feature",
+            "--target",
+            "main",
+            "--json",
+        ])
+        .await;
+    let uid = server.gq(&["repo", "view", REPO, "--json"]).await.ok().json()["uid"].clone();
+    assert_eq!(opened.ok().json()["source_repo_uid"], uid);
+    let missing = server
+        .gq(&[
+            "mr",
+            "create",
+            "-R",
+            REPO,
+            "--source-repo",
+            "alice/missing",
+            "--source",
+            "feature",
+            "--target",
+            "main",
+            "--json",
+        ])
+        .await;
+    missing.exits(4);
+    assert_eq!(missing.json()["error"]["code"], "not_found");
+}

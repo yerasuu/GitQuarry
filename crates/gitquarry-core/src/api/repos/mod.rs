@@ -26,8 +26,7 @@ use crate::storage::entities::{RepoConfig, Visibility};
 use crate::storage::remote::Remote;
 use crate::storage::uid::Uid;
 use crate::validate;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{FromRequestParts, Path, RawPathParams};
+use axum::extract::{FromRequestParts, RawPathParams};
 use axum::http::request::Parts;
 use axum::http::uri::Authority;
 use axum::http::{HeaderMap, header};
@@ -136,40 +135,6 @@ pub(in crate::api) struct Target {
     config_etag: Option<String>,
 }
 
-/// A repo named by `namespace/name` in the request path, validated and
-/// resolved, for the endpoints still addressed by name until they move to
-/// [`RepoUid`] (kb #426). A repo that doesn't exist or is soft-deleted is
-/// `not_found`, the same answer [`ApiPrincipal::require`] gives one the
-/// token can't read, so the caller must still check the token against it.
-pub(in crate::api) async fn target(
-    ctx: &AppContext,
-    path: Result<Path<String>, PathRejection>,
-) -> Result<Target, ApiError> {
-    let Path(raw) = path.map_err(|_| ApiError::new(ErrorCode::InvalidParameter, "the repo path is not valid"))?;
-    let full_name = validate::sanitize_path(&raw).map_err(|e| {
-        ApiError::new(ErrorCode::InvalidParameter, e.to_string()).with_hint("name the repo as `namespace/name`")
-    })?;
-    let resolved = ctx
-        .resolve_repo(&full_name)
-        .await
-        .map_err(|e| ApiError::internal(&e))?
-        .ok_or_else(no_such_repo)?;
-    let (config, config_etag) = resolved
-        .remote
-        .get_repo_config()
-        .await
-        .map_err(|e| ApiError::internal(&e))?;
-    if config.deleted_at.is_some() {
-        return Err(no_such_repo());
-    }
-    Ok(Target {
-        full_name,
-        resolved,
-        config,
-        config_etag,
-    })
-}
-
 /// The `{uid}` segment of a repo resource path, `None` when it isn't a uid
 /// [`crate::storage::uid::Uid::new`] could have minted. Never a rejection:
 /// [`repo`] answers a malformed uid exactly as a missing repo, and only
@@ -188,9 +153,17 @@ impl<S: Send + Sync> FromRequestParts<S> for RepoUid {
                 params
                     .iter()
                     .find(|(name, _)| *name == "uid")
-                    .and_then(|(_, raw)| validate::validate_repo_uid(raw).ok().filter(|uid| uid.as_str() == raw))
+                    .map(|(_, raw)| RepoUid::parse(raw))
             });
-        Ok(RepoUid(uid))
+        Ok(uid.unwrap_or(RepoUid(None)))
+    }
+}
+
+impl RepoUid {
+    /// A uid given in a request body rather than the path, held to the same
+    /// form, so [`repo`] answers it as it answers a path's.
+    pub(in crate::api) fn parse(raw: &str) -> RepoUid {
+        RepoUid(validate::validate_repo_uid(raw).ok().filter(|uid| uid.as_str() == raw))
     }
 }
 

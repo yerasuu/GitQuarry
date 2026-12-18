@@ -91,26 +91,39 @@ impl Client {
         Ok(url)
     }
 
-    /// `<host>/_api/v1/repos/<uid>/<segments>`: a repo resource, the uid
-    /// looked up by name with `GET /repos?full_name=`, since the API
-    /// addresses repos by uid alone (kb #426). Each command looks its repo
-    /// up once.
+    /// The uid of `repo`, looked up by name with `GET /repos?full_name=`,
+    /// since the API addresses repos by uid alone (kb #426). Only a repo the
+    /// token names is found.
     ///
     /// # Errors
     ///
     /// `not_found` for a name the token can't read, as the server answers a
     /// uid it can't see; whatever the lookup itself fails with.
-    pub async fn repo_resource(&self, repo: &RepoName, segments: &[&str]) -> Result<Url> {
+    pub async fn repo_uid(&self, repo: &RepoName) -> Result<String> {
         let mut lookup = self.url(&["repos"])?;
         lookup.query_pairs_mut().append_pair("full_name", &repo.0);
         let page = self.get(lookup).await?;
-        let uid = match page["items"].as_array().map(Vec::as_slice) {
-            Some([]) => return Err(Error::repo_not_found(repo)),
-            Some([item]) => item["uid"].as_str(),
-            _ => None,
+        match page["items"].as_array().map(Vec::as_slice) {
+            Some([]) => Err(Error::repo_not_found(repo)),
+            Some([item]) => item["uid"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| Error::invalid_response(format!("looking up {repo} answered no repo uid"))),
+            _ => Err(Error::invalid_response(format!(
+                "looking up {repo} answered no single repo uid"
+            ))),
         }
-        .ok_or_else(|| Error::invalid_response(format!("looking up {repo} answered no single repo uid")))?;
-        let mut url = self.url(&["repos", uid])?;
+    }
+
+    /// `<host>/_api/v1/repos/<uid>/<segments>`, `repo`'s uid looked up with
+    /// [`Self::repo_uid`]. Each command looks its repo up once.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::repo_uid`].
+    pub async fn repo_resource(&self, repo: &RepoName, segments: &[&str]) -> Result<Url> {
+        let uid = self.repo_uid(repo).await?;
+        let mut url = self.url(&["repos", &uid])?;
         url.path_segments_mut()
             .map_err(|()| Error::config(format!("{} can't take a path", self.host)))?
             .extend(segments);

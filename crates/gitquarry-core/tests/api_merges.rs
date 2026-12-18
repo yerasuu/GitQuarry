@@ -824,3 +824,24 @@ async fn a_push_to_the_source_fails_a_merge_under_the_tag_read_before_it() {
     assert_eq!(page.status, StatusCode::PRECONDITION_FAILED, "{}", page.body);
     assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
 }
+
+#[tokio::test]
+async fn the_source_repo_of_a_new_merge_request_is_a_uid() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let open = |source: Value| json!({"source_repo": source, "source_branch": "topic-merge", "target_branch": "main"});
+
+    let reference = fx.get(&format!("/_api/v1/repos/{}/merges", Uid::new()), &bob).await;
+    assert_eq!(reference.status, StatusCode::NOT_FOUND);
+    for source in [json!("alice/proj"), json!(Uid::new().to_string()), json!("not-a-uid")] {
+        let page = fx.post("/_api/v1/repos/:uid/merges", &bob, open(source.clone())).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{source}: {}", page.body);
+        assert_eq!(page.body, reference.body, "{source}");
+    }
+    let page = fx
+        .post("/_api/v1/repos/:uid/merges", &bob, open(json!(fx.repo.to_string())))
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(body(&page)["source_repo_uid"], fx.repo.to_string());
+}

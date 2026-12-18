@@ -1,6 +1,6 @@
 use super::{Ctx, read_body};
 use crate::cli::{BodyArgs, ConfirmArgs, PageArgs, RepoArg, WriteArgs};
-use crate::client::Client;
+use crate::client::{Client, RepoName};
 use crate::error::{Error, Result};
 use crate::output;
 use crate::paging;
@@ -90,7 +90,7 @@ Examples:
         target: String,
         /// The fork the source branch lives on, as namespace/name (default: this repo)
         #[arg(long, value_name = "NAMESPACE/NAME")]
-        source_repo: Option<String>,
+        source_repo: Option<RepoName>,
         #[arg(long)]
         title: Option<String>,
         #[command(flatten)]
@@ -306,7 +306,9 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let mut fields = Map::new();
             fields.insert("source_branch".into(), json!(source));
             fields.insert("target_branch".into(), json!(target));
-            insert(&mut fields, "source_repo", source_repo.map(Value::from));
+            if let Some(source_repo) = source_repo {
+                fields.insert("source_repo".into(), json!(client.repo_uid(&source_repo).await?));
+            }
             insert(&mut fields, "title", title.map(Value::from));
             insert(&mut fields, "description", read_body(&body)?.map(Value::from));
             let url = client.repo_resource(&repo.repo, &["merges"]).await?;
