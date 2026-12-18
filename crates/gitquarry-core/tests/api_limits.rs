@@ -342,3 +342,85 @@ async fn a_response_over_the_byte_cap_is_a_400_response_too_large() {
     assert_eq!(code(&page), "response_too_large");
     assert!(page.headers.get("ratelimit-remaining").is_some());
 }
+
+/// Mirrors `limits::MAX_KEYS`, which is private.
+const MAX_KEYS: u32 = 100_000;
+
+#[tokio::test]
+async fn a_full_failure_table_refuses_new_failures_but_not_a_valid_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let owner = owner(&ctx).await;
+    let valid = format!("Bearer {}", token(&ctx, &owner).await);
+    let app = axum::Router::new()
+        .merge(api::router(&ctx))
+        .with_state(Arc::clone(&ctx));
+    let from = |peer: [u8; 4], authorization: &str| {
+        let mut request = Request::get("/_api/v1/whoami")
+            .header(header::AUTHORIZATION, authorization)
+            .body(Body::empty())
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from((peer, 4242))));
+        request
+    };
+
+    // A malformed secret is refused before any lookup, so filling the table
+    // costs no storage read.
+    for n in 0..MAX_KEYS {
+        let [_, a, b, c] = n.to_be_bytes();
+        let page = send(&app, from([10, a, b, c], "Bearer x")).await;
+        assert_eq!(page.status, StatusCode::UNAUTHORIZED, "{n}");
+    }
+
+    let page = send(&app, from([198, 51, 100, 7], &valid)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let page = send(&app, from([198, 51, 100, 8], "Bearer x")).await;
+    assert_eq!(page.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn ipv6_failures_count_against_the_whole_64() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = limited(
+        dir.path(),
+        ApiSection {
+            failed_auth_per_minute: 1,
+            ..ApiSection::default()
+        },
+    );
+    let app = axum::Router::new()
+        .merge(api::router(&ctx))
+        .with_state(Arc::clone(&ctx));
+    let from = |peer: &str| {
+        let mut request = Request::get("/_api/v1/whoami").body(Body::empty()).unwrap();
+        let peer: std::net::IpAddr = peer.parse().unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::new(peer, 4242)));
+        request
+    };
+
+    assert_eq!(
+        send(&app, from("2001:db8:1:2::1")).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&app, from("2001:db8:1:2:ffff::9")).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        send(&app, from("2001:db8:1:3::1")).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // Two IPv4 clients seen through a dual-stack listener stay apart.
+    assert_eq!(
+        send(&app, from("::ffff:192.0.2.1")).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&app, from("::ffff:192.0.2.2")).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}

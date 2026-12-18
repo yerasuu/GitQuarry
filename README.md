@@ -240,7 +240,7 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 
 # [api]                          # /_api/v1 limits: lower them, never past the ceiling
 # requests_per_minute = 120      # per token (up to 1200)
-# failed_auth_per_minute = 30    # per client address, missing or refused token (up to 300)
+# failed_auth_per_minute = 30    # per client address (IPv6: per /64), missing or refused token (up to 300)
 # max_page_size = 100            # items per listing page (up to 100)
 # max_response_bytes = 1048576   # per response body (4096 to 8388608)
 # path_required_above_mib = 256  # log and search on a larger repo need a path (0 to 65536)

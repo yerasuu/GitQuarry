@@ -41,7 +41,7 @@ use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -87,9 +87,11 @@ const WINDOW: Duration = Duration::from_secs(60);
 
 /// Keys one table holds at most. Token keys are bounded by the tokens that
 /// exist, but failure keys are client addresses, which a client with a
-/// large address block mints at will. Past this a new key is refused as if
-/// it were over its limit: failing closed only costs fresh addresses their
-/// failed attempts, while failing open would leave such a client unlimited.
+/// large address block mints at will. Past this [`Windows::hit`] refuses a
+/// new key as if it were over its limit, so a fresh address's failed
+/// attempts are refused rather than left unlimited, while
+/// [`Windows::peek`] still answers a missing key as fresh: a full table
+/// must not refuse a valid token it was never asked to count.
 const MAX_KEYS: usize = 100_000;
 
 /// Where one key stands in its current window, as the `RateLimit-*` fields
@@ -206,9 +208,7 @@ impl Windows {
                 reset: seconds_left(window.started, now),
                 exceeded: window.count >= max,
             },
-            Some(_) => fresh(max),
-            None if table.by_key.len() >= MAX_KEYS => full_table(max),
-            None => fresh(max),
+            Some(_) | None => fresh(max),
         }
     }
 
@@ -344,11 +344,21 @@ impl Default for ApiLimits {
 /// git-smart-HTTP resolves it for its anonymous limit (`trust_forwarded_for`,
 /// see #20). Served without `ConnectInfo`, every client falls into one
 /// shared bucket: the limit then gets stricter, never absent.
+///
+/// An IPv6 address counts as its /64, since one host is routinely handed a
+/// whole /64 and could otherwise start over at every address in it. An
+/// IPv4-mapped IPv6 address, which a dual-stack listener reports for an
+/// IPv4 client, counts as that IPv4 address.
 pub fn client(ctx: &AppContext, headers: &HeaderMap, extensions: &Extensions) -> String {
     let socket = extensions
         .get::<ConnectInfo<SocketAddr>>()
         .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |info| info.0.ip());
-    crate::git::http::client_key(ctx, headers, socket)
+    let key = crate::git::http::client_key(ctx, headers, socket);
+    match key.parse::<IpAddr>().ok().as_ref().map(IpAddr::to_canonical) {
+        Some(IpAddr::V6(v6)) => format!("{}/64", Ipv6Addr::from(u128::from(v6) & !u128::from(u64::MAX))),
+        Some(IpAddr::V4(v4)) => v4.to_string(),
+        None => key,
+    }
 }
 
 pub(crate) fn rate_limited(message: &'static str) -> ApiError {
