@@ -331,47 +331,101 @@ async fn adding_needs_the_repo_admin_scope() {
     }
 }
 
-#[tokio::test]
-async fn a_fork_added_by_a_path_confined_token_keeps_the_sources_paths() {
-    let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path());
+/// `bob/lib`, private, on which `alice` is a maintainer, and an
+/// `repo:admin` token of hers over it, confined to `paths` there if any.
+async fn maintained(env: &Env, paths: &[&str]) -> (Uid, Token) {
     let alice = account(&env.ctx, "alice", None).await;
     account(&env.ctx, "bob", None).await;
     let source = env.repo("bob/lib").await;
-    let fork_uri = format!("/_api/v1/repos/{source}/forks");
-    gitquarry_core::domain::repo::set_permission(&env.ctx, &source, "alice", Some(Permission::Reporter), Locale::En)
+    gitquarry_core::domain::repo::set_permission(&env.ctx, &source, "alice", Some(Permission::Maintainer), Locale::En)
         .await
         .unwrap();
-    let docs = BTreeSet::from(["docs".to_string()]);
+    let paths = if paths.is_empty() {
+        BTreeMap::new()
+    } else {
+        BTreeMap::from([(source.clone(), paths.iter().map(|p| p.to_string()).collect())])
+    };
     let token = env
         .token(
             &alice.uid,
             ADMIN,
-            BTreeMap::from([(source.clone(), Permission::Reporter)]),
-            BTreeMap::from([(source, docs.clone())]),
+            BTreeMap::from([(source.clone(), Permission::Maintainer)]),
+            paths,
             Lifetime::Default,
         )
         .await;
-    let fork = env.call(Method::POST, &fork_uri, &token, None, None).await;
-    assert_eq!(fork.status, StatusCode::CREATED, "{}", fork.body);
-    let fork_uid = Uid::from(json(&fork)["uid"].as_str().unwrap().to_string());
+    (source, token)
+}
 
-    let page = env.add(&token, &add_body(&[fork_uid.as_str()])).await;
-    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    assert_eq!(json(&page)["repos"][0]["paths"], json!(["docs"]));
-    let stored = env.stored(&token).await;
-    assert_eq!(stored.api.unwrap().paths.get(&fork_uid), Some(&docs));
+async fn visibility(env: &Env, full_name: &str) -> Visibility {
+    let resolved = env.ctx.resolve_repo(full_name).await.unwrap().unwrap();
+    resolved.remote.get_repo_config().await.unwrap().0.visibility
+}
 
-    let root = env
+#[tokio::test]
+async fn a_path_confined_token_can_neither_fork_nor_reconfigure_its_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let (source, token) = maintained(&env, &["src"]).await;
+
+    let fork = env
         .call(
-            Method::GET,
-            &format!("/_api/v1/repos/{fork_uid}/tree"),
+            Method::POST,
+            &format!("/_api/v1/repos/{source}/forks"),
             &token,
             None,
             None,
         )
         .await;
-    assert_eq!(root.status, StatusCode::FORBIDDEN, "{}", root.body);
+    let publish = env
+        .call(
+            Method::PATCH,
+            &format!("/_api/v1/repos/{source}"),
+            &token,
+            Some(r#"{"visibility":"public"}"#),
+            None,
+        )
+        .await;
+    for page in [&fork, &publish] {
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+        assert_eq!(code(page), "forbidden");
+        assert!(page.body.contains("spans all of it"), "{}", page.body);
+    }
+    assert!(env.ctx.resolve_repo("alice/lib").await.unwrap().is_none());
+    assert_eq!(visibility(&env, "bob/lib").await, Visibility::Private);
+}
+
+#[tokio::test]
+async fn an_unconfined_token_forks_adds_and_publishes_the_fork() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let (source, token) = maintained(&env, &[]).await;
+
+    let fork = env
+        .call(
+            Method::POST,
+            &format!("/_api/v1/repos/{source}/forks"),
+            &token,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(fork.status, StatusCode::CREATED, "{}", fork.body);
+    let fork_uid = json(&fork)["uid"].as_str().unwrap().to_string();
+    let page = env.add(&token, &add_body(&[&fork_uid])).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(json(&page)["repos"][0]["paths"], Value::Null);
+    let page = env
+        .call(
+            Method::PATCH,
+            &format!("/_api/v1/repos/{fork_uid}"),
+            &token,
+            Some(r#"{"visibility":"public"}"#),
+            None,
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(visibility(&env, "alice/lib").await, Visibility::Public);
 }
 
 #[tokio::test]

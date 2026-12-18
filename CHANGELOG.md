@@ -197,9 +197,10 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   - `POST /_api/v1/repos`: create an empty repo (instance admins, token with
     `repo:admin`).
   - `POST /_api/v1/repos/{uid}/forks`: fork into your own namespace or a
-    group you own (token with `repo:write`).
+    group you own (token with `repo:write`, not confined to paths of the
+    source).
   - `PATCH /_api/v1/repos/{uid}`: change the description, visibility or
-    archived flag (`repo:admin`); with `If-Match`, only if the repo still
+    archived flag (`repo:admin`, not confined to paths of the repo); with `If-Match`, only if the repo still
     has that `ETag` (`precondition_failed`, 412, otherwise).
   - Every repo answer starts with `uid`, `url`, `created_at`, `updated_at`,
     `permission` and `can`. Repos now record when they were created (also by
@@ -284,7 +285,8 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - Merge request endpoints (reads need `repo:read`; opening, commenting and
   reviewing need `repo:write`; editing, closing or reopening someone else's
   merge request, and merging, need developer on the repo as in the web UI;
-  a token confined to paths gets none of them):
+  a token confined to paths of the repo, or of the fork a new merge request
+  comes from, gets none of them):
   - `GET /_api/v1/repos/{uid}/merges?status=&q=`: merge requests, newest
     first, paged; `status` is `open` (default), `closed` or `all`.
   - `POST /_api/v1/repos/{uid}/merges`: open a merge request from a branch
@@ -522,8 +524,9 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   keep itself alive by renewing; with the opt-out it can.
 - An API token can add to its own scope only a repo it created or forked
   itself: any other repo, even one its owner could grant, answers as a repo
-  that doesn't exist. A fork taken by a token confined to some paths of the
-  source stays confined to them.
+  that doesn't exist. A token confined to some paths of a repo can't fork
+  it, change its settings or open a merge request from it, since each spans
+  the whole repo.
 - Core's git fetch from a federation peer and the remote pull-request tab
   now refuse peers at internal addresses, follow no redirects and connect to
   the checked addresses. A peer on a private network needs

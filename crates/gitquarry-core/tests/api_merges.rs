@@ -886,3 +886,53 @@ async fn closing_reopening_and_editing_over_the_api_name_the_tokens_owner() {
         "{seen:?}"
     );
 }
+
+#[tokio::test]
+async fn a_token_confined_on_the_source_fork_cannot_open_a_merge_request_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let (bob, _) = gitquarry_core::auth::access::get_user(fx.ctx.backend().as_ref(), &fx.ctx.cipher, "bob")
+        .await
+        .unwrap();
+    let bob = bob.unwrap().uid;
+    let fork = gitquarry_core::domain::repo::fork(
+        &fx.ctx,
+        &fx.resolved,
+        "bob/proj",
+        None,
+        gitquarry_core::storage::entities::OwnerRef::User(bob.clone()),
+        Locale::En,
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .uid;
+    let bearer = |paths: BTreeMap<Uid, BTreeSet<String>>| {
+        let (ctx, bob) = (&fx.ctx, &bob);
+        let repos = BTreeMap::from([(fx.repo.clone(), Permission::Owner), (fork.clone(), Permission::Owner)]);
+        async move {
+            let grant = ApiGrant {
+                scopes: WRITE.iter().copied().collect(),
+                paths,
+            };
+            let secret = domain::pat::create_api(ctx, bob, "agent", repos, grant, Lifetime::Default)
+                .await
+                .unwrap()
+                .unwrap()
+                .1;
+            format!("Bearer {secret}")
+        }
+    };
+    let open = json!({"source_repo": fork.to_string(), "source_branch": "topic-merge", "target_branch": "main"});
+
+    let confined = bearer(BTreeMap::from([(fork.clone(), BTreeSet::from(["docs".to_string()]))])).await;
+    let page = fx.post("/_api/v1/repos/:uid/merges", &confined, open.clone()).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert!(page.body.contains("spans all of it"), "{}", page.body);
+
+    let page = fx
+        .post("/_api/v1/repos/:uid/merges", &bearer(BTreeMap::new()).await, open)
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(body(&page)["source_repo_uid"], fork.to_string());
+}

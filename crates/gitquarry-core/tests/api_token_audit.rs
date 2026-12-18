@@ -241,7 +241,6 @@ async fn a_path_confined_token_sees_only_the_repos_it_names() {
     let alice = env.admin("alice").await;
     account(&env.ctx, "bob", None).await;
     let source = env.repo("bob/lib").await;
-    let fork_uri = format!("/_api/v1/repos/{source}/forks");
     gitquarry_core::domain::repo::set_permission(&env.ctx, &source, "alice", Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
@@ -253,19 +252,18 @@ async fn a_path_confined_token_sees_only_the_repos_it_names() {
             BTreeMap::from([(source, docs)]),
         )
         .await;
-    let fork = env.call(Method::POST, &fork_uri, &token, None, None).await;
-    assert_eq!(fork.status, StatusCode::CREATED, "{}", fork.body);
-    let fork_uid = Uid::from(json(&fork)["uid"].as_str().unwrap().to_string());
+    env.create(&token, "made", None).await;
+    let made = env.ctx.resolve_repo("alice/made").await.unwrap().unwrap().uid;
     assert_eq!(
         env.audit(&token, "").await["items"],
         serde_json::json!([]),
         "not named yet"
     );
 
-    env.add(&token, "alice/lib").await;
+    env.add(&token, "alice/made").await;
     assert_eq!(
         events(&env.audit(&token, "").await),
-        [event("pat.add_repo", "alice/lib"), event("repo.fork", "alice/lib")]
+        [event("pat.add_repo", "alice/made"), event("repo.create", "alice/made")]
     );
 
     // Out of its scope again: out of its trail too.
@@ -274,8 +272,7 @@ async fn a_path_confined_token_sees_only_the_repos_it_names() {
         .await
         .unwrap();
     let mut stored = stored.unwrap();
-    stored.scopes.remove(&fork_uid);
-    stored.api.as_mut().unwrap().paths.remove(&fork_uid);
+    stored.scopes.remove(&made);
     stored
         .put(backend.as_ref(), &env.ctx.cipher, etag.as_deref())
         .await

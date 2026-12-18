@@ -162,6 +162,18 @@ enum Access {
     Write,
 }
 
+/// Refuses a token confined to paths in `uid`, the target or the source
+/// fork of a merge request, since its diff and merge span all of both.
+fn require_whole_repo(principal: &ApiPrincipal, uid: &Uid) -> Result<(), ApiError> {
+    principal.require_path(uid, "").map_err(|_| {
+        ApiError::new(
+            ErrorCode::Forbidden,
+            "this token is confined to paths in this repo, and a merge request spans all of it",
+        )
+        .with_hint("use a token without a path list for this repo")
+    })
+}
+
 /// A repo the request may act on, and the permission it acts with: the
 /// lower of the owner's and the token's.
 struct Gate {
@@ -176,13 +188,7 @@ impl Gate {
     async fn open(ctx: &AppContext, principal: &ApiPrincipal, uid: RepoUid, access: Access) -> Result<Gate, ApiError> {
         let (target, permission) = repo(ctx, principal, Area::Repo, uid, Operation::Read).await?;
         let uid = &target.resolved.uid;
-        principal.require_path(uid, "").map_err(|_| {
-            ApiError::new(
-                ErrorCode::Forbidden,
-                "this token is confined to paths in this repo, and a merge request spans all of it",
-            )
-            .with_hint("use a token without a path list for this repo")
-        })?;
+        require_whole_repo(principal, uid)?;
         if access == Access::Write && principal.ceiling(Area::Repo, uid) < Some(Permission::Developer) {
             return Err(
                 ApiError::new(ErrorCode::Forbidden, "this needs the `repo:write` scope on this repo")

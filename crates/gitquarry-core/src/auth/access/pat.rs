@@ -94,10 +94,11 @@ fn created_index(token_uid: &Uid) -> Collection {
 /// What a token's provenance entry carries besides the fact itself.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct CreatedRepo {
-    /// The token's path list on the source of a fork, which the fork
-    /// inherits once added: a fork copies the source's whole tree, so a token
-    /// confined to some paths of the source would otherwise read the rest
-    /// through its copy. Empty for a created repo and an unconfined fork.
+    /// A path list the repo inherits once added to the token's scope. The API
+    /// writes it empty, since a token confined to paths of a repo can't fork
+    /// it (`api::repos` refuses that, as the fork copies the whole tree); an
+    /// entry that does carry one still confines the fork it names, so a
+    /// fork taken by an earlier build stays confined.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) paths: BTreeSet<String>,
 }

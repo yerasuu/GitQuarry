@@ -1,5 +1,5 @@
 use super::read::{AnchorBody, CommentBody, ReviewBody, view_resource};
-use super::{Access, Gate, MrNumber, Verdict, domain_error, edit_conflict, invalid, no_such_mr};
+use super::{Access, Gate, MrNumber, Verdict, domain_error, edit_conflict, invalid, no_such_mr, require_whole_repo};
 use crate::api::audit;
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::error::{ApiError, ErrorCode};
@@ -106,6 +106,7 @@ pub(in crate::api) async fn create(
                 None | Some("") => resolved.uid.clone(),
                 Some(raw) => {
                     let (source, _) = repo(ctx, principal, Area::Repo, RepoUid::parse(raw), Operation::Read).await?;
+                    require_whole_repo(principal, &source.resolved.uid)?;
                     source.resolved.uid
                 }
             };

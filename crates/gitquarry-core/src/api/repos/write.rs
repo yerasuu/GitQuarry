@@ -34,6 +34,19 @@ fn already_exists(full_name: &str) -> ApiError {
     .with_hint("pick another `name`")
 }
 
+/// Refuses a token confined to paths in `uid` an operation over the whole
+/// repo, which would hand it, or anyone the repo is opened to, the subtrees
+/// it is kept out of.
+fn require_whole_repo(principal: &ApiPrincipal, uid: &Uid, what: &str) -> Result<(), ApiError> {
+    principal.require_path(uid, "").map_err(|_| {
+        ApiError::new(
+            ErrorCode::Forbidden,
+            format!("this token is confined to paths in this repo, and {what} spans all of it"),
+        )
+        .with_hint("use a token without a path list for this repo")
+    })
+}
+
 fn description(raw: Option<&str>) -> Result<Option<Option<String>>, ApiError> {
     raw.map(|d| validate::validate_repo_description(d).map_err(|e| invalid(&e)))
         .transpose()
@@ -54,9 +67,9 @@ async fn taken(ctx: &AppContext, full_name: &str) -> Result<bool, ApiError> {
 /// repo exists, since the create mints its uid. A failure leaves a repo the
 /// token can't add, never one it shouldn't, and the repo is there either
 /// way, so the create still answers `201`.
-async fn record_provenance(ctx: &AppContext, principal: &ApiPrincipal, repo_uid: &Uid, paths: BTreeSet<String>) {
+async fn record_provenance(ctx: &AppContext, principal: &ApiPrincipal, repo_uid: &Uid) {
     let token_uid = &principal.token().uid;
-    let entry = CreatedRepo { paths };
+    let entry = CreatedRepo { paths: BTreeSet::new() };
     if let Err(e) = access::record_created_repo(ctx.backend().as_ref(), &ctx.cipher, token_uid, repo_uid, &entry).await
     {
         error!(target: "gitquarry::api", token = %token_uid, repo = %repo_uid, error = %format!("{e:#}"),
@@ -148,7 +161,7 @@ pub(in crate::api) async fn create(
             .await
             .map_err(|e| ApiError::internal(&e))?
             .ok_or_else(|| already_exists(&full_name))?;
-            record_provenance(ctx, principal, &resolved.uid, BTreeSet::new()).await;
+            record_provenance(ctx, principal, &resolved.uid).await;
             audit::record(ctx, principal, "repo.create", &resolved.uid, &full_name, None).await;
             let config = stored_config(&resolved).await?;
             let body = repo_resource(ctx, headers, Some(&resolved.uid), &full_name, &config, None, None);
@@ -170,7 +183,7 @@ struct ForkBody {
 
 /// `POST /_api/v1/repos/{uid}/forks`: a copy of the repo into the owner's
 /// namespace or a group they own, as `/_fork` makes one. Needs read on the
-/// source and the `repo:write` scope.
+/// source, no path list for it, and the `repo:write` scope.
 pub(in crate::api) async fn fork(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -179,6 +192,7 @@ pub(in crate::api) async fn fork(
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
     let (source, _) = repo(&ctx, &principal, Area::Repo, uid, Operation::Read).await?;
+    require_whole_repo(&principal, &source.resolved.uid, "a fork")?;
     if principal.scope_ceiling(Area::Repo) < Some(Permission::Developer) {
         return Err(
             ApiError::new(ErrorCode::Forbidden, "forking a repo needs the `repo:write` scope")
@@ -229,14 +243,7 @@ pub(in crate::api) async fn fork(
                 .await
                 .map_err(|e| ApiError::internal(&e))?
                 .ok_or_else(|| already_exists(&dest))?;
-            let source_paths = principal
-                .token()
-                .api
-                .as_ref()
-                .and_then(|grant| grant.paths.get(&source_resolved.uid))
-                .cloned()
-                .unwrap_or_default();
-            record_provenance(ctx, principal, &resolved.uid, source_paths).await;
+            record_provenance(ctx, principal, &resolved.uid).await;
             audit::record(
                 ctx,
                 principal,
@@ -266,7 +273,9 @@ struct UpdateBody {
 
 /// `PATCH /_api/v1/repos/{uid}`: the fields given, the rest left as they
 /// are. The settings tier (`Maintainer`), as the web UI's general settings
-/// need, which only `repo:admin` reaches. Without `If-Match` it applies to
+/// need, which only `repo:admin` reaches, and no path list for the repo:
+/// every field here acts on the whole repo, and visibility alone opens all
+/// of it to whoever it is widened to. Without `If-Match` it applies to
 /// the settings as this request read them; with one, only if the repo still
 /// answers that `ETag`. Either way a change landing in between is
 /// `edit_conflict`, never overwritten.
@@ -279,6 +288,7 @@ pub(in crate::api) async fn update(
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
     let (target, permission) = repo(&ctx, &principal, Area::Repo, uid, Operation::Admin).await?;
+    require_whole_repo(&principal, &target.resolved.uid, "its settings")?;
     let (ctx, principal, headers) = (&ctx, &principal, &headers);
     let response = write
         .run(ctx, principal, |mode, body| async move {
