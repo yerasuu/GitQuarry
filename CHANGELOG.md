@@ -44,6 +44,20 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   carries the shared fields every resource has, with its number as `uid`.
   An invalid repo or merge request number answers `not_found`, as a missing
   one does.
+- The release endpoints of the 0.7.0 pre-releases moved under the repo's uid,
+  with no alias: `/_api/v1/releases/<op>/{namespace/name}?tag=` is now
+  `/_api/v1/repos/{uid}/releases[/{tag}]` and
+  `/_api/v1/releases/assets/<op>/{namespace/name}?tag=&name=` is now
+  `/_api/v1/repos/{uid}/releases/{tag}/assets[/{name}]`. The tag and the
+  asset name are one path segment each, so a `/` in a tag is sent as `%2F`.
+  A release answer carries the shared fields every resource has, with its
+  tag as `uid`, and `created_at` moved there; the view's `can_write` is gone
+  (`can` lists `write`). A malformed tag or asset name answers `not_found`,
+  as a missing one does.
+- `POST /_api/v1/tokens/self/repos` takes repo uids in `repos`, and a merge
+  request's `source_repo` is the fork's uid, no longer its
+  `namespace/name`. `gq token add-repo` takes the uid that `gq repo create`
+  and `gq repo fork` print.
 - `gitquarry-artifacts` and `gitquarry` talk through a new loopback
   contract (`/_internal/artifacts/namespace-permission` and the
   `x-gitquarry-caller`, `-owner`, `-namespace` and `-npm-registry-url`
@@ -174,7 +188,9 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
     (settings, pushes, forks, stars). Repos created before 0.7.0 answer
     `null` until then; nothing backfills them.
 - `POST /_api/v1/tokens/self/repos`: a token with `repo:admin` adds to its
-  own scope the repos it created or forked through the API, up to 32 per
+  own scope the repos it created or forked through the API, named by the
+  uid the create or fork answered (until then the token can't look the
+  repo up by name), up to 32 per
   request and 256 per token, at `owner` or the `ceiling` asked for, never
   above what the token's owner holds on the repo. A repo already named keeps
   its ceiling; adding it again changes nothing.
@@ -215,7 +231,7 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   - `GET /_api/v1/repos/{uid}/merges?status=&q=`: merge requests, newest
     first, paged; `status` is `open` (default), `closed` or `all`.
   - `POST /_api/v1/repos/{uid}/merges`: open a merge request from a branch
-    of the repo or of a fork of it.
+    of the repo or of a fork of it (`source_repo`, the fork's uid).
   - `GET /_api/v1/repos/{uid}/merges/{number}`: one merge request with its
     reviews, comments, source head and whether it would merge cleanly, and
     an `ETag`.
@@ -233,32 +249,31 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   - Edits, state changes and merges take `If-Match` with the `ETag` read,
     and then apply only if the merge request (its source head included) is
     still that version.
-- `/_api/v1/releases` endpoints, to work with releases and their files
-  (reads need `repo:read`, and a draft shows only to a token that could
-  publish it; every write needs `repo:write` and developer on the repo, as
-  the web UI's release forms do; a token confined to paths gets none of
-  them). The release's tag goes in `?tag=`, an asset's file name in
-  `?name=`:
-  - `GET /_api/v1/releases/list/{namespace/name}`: releases, newest first,
-    paged.
-  - `GET /_api/v1/releases/view/{namespace/name}?tag=`: one release with
-    its notes, flags and assets (size, type, SHA-256, download URL).
-  - `POST /_api/v1/releases/create/{namespace/name}`: a release of an
-    existing tag, or of a new tag created at `target` (a branch, tag or
-    commit); `generate_notes` fills the notes from the commits since the
-    previous tag. The source archives follow in the background, as in the
-    web UI.
-  - `PATCH /_api/v1/releases/edit/{namespace/name}?tag=`: title, notes,
-    draft, prerelease.
-  - `DELETE /_api/v1/releases/delete/{namespace/name}?tag=`: the release and
-    its files; the tag stays.
-  - `POST /_api/v1/releases/assets/upload/{namespace/name}?tag=&name=`: the
-    request body is the file, up to 2 GiB, streamed to disk. A dry run sends
-    no body; pass the file's size as `&size=` to have it checked against the
+- Release endpoints, to work with releases and their files (reads need
+  `repo:read`, and a draft shows only to a token that could publish it;
+  every write needs `repo:write` and developer on the repo, as the web UI's
+  release forms do; a token confined to paths gets none of them). A release
+  is addressed by its tag, one path segment (`v1/rc1` is `v1%2Frc1`):
+  - `GET /_api/v1/repos/{uid}/releases`: releases, newest first, paged.
+  - `GET /_api/v1/repos/{uid}/releases/{tag}`: one release with its notes,
+    flags and assets (size, type, SHA-256, download URL), and an `ETag`.
+  - `POST /_api/v1/repos/{uid}/releases`: a release of an existing tag, or
+    of a new tag created at `target` (a branch, tag or commit);
+    `generate_notes` fills the notes from the commits since the previous
+    tag. The source archives follow in the background, as in the web UI.
+  - `PATCH /_api/v1/repos/{uid}/releases/{tag}`: title, notes, draft,
+    prerelease.
+  - `DELETE /_api/v1/repos/{uid}/releases/{tag}`: the release and its files;
+    the tag stays.
+  - Edits and deletes take `If-Match` with the `ETag` read, and then apply
+    only if the release is still that version.
+  - `POST /_api/v1/repos/{uid}/releases/{tag}/assets?name=`: the request
+    body is the file, up to 2 GiB, streamed to disk. A dry run sends no
+    body; pass the file's size as `&size=` to have it checked against the
     2 GiB cap too (`gq release asset upload --dry-run` does).
-  - `GET /_api/v1/releases/assets/download/{namespace/name}?tag=&name=`: the
-    file, streamed.
-  - `DELETE /_api/v1/releases/assets/delete/{namespace/name}?tag=&name=`.
+  - `GET /_api/v1/repos/{uid}/releases/{tag}/assets/{name}`: the file,
+    streamed.
+  - `DELETE /_api/v1/repos/{uid}/releases/{tag}/assets/{name}`.
 - `gq`, a command-line client of `/_api/v1` (new crate `gitquarry-cli`,
   built with `cargo build --release -p gitquarry-cli`; not in the server
   image yet): `gq auth`, `gq repo`, `gq code` (read and search without a
