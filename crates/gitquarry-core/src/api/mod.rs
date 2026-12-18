@@ -22,6 +22,7 @@ mod releases;
 mod repos;
 mod resource;
 pub mod revision;
+mod routes;
 mod token_lifetime;
 mod tokens;
 mod whoami;
@@ -29,7 +30,7 @@ pub mod write;
 
 use crate::app::AppContext;
 use axum::Router;
-use axum::routing::{any, delete, get, post};
+use axum::routing::any;
 use error::{ApiError, ErrorCode};
 use std::sync::Arc;
 
@@ -42,113 +43,12 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
     // A per-route fallback, not the merged router's: the web UI sets its own
     // `method_not_allowed_fallback` (a redirect to `/`), which only replaces
     // the routes still on axum's default one.
-    Router::new()
-        .route("/_api/v1/whoami", get(whoami::handler).fallback(method_not_allowed))
-        .route(
-            "/_api/v1/repos",
-            get(repos::list).post(repos::create).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}",
-            get(repos::view).patch(repos::update).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/forks",
-            post(repos::fork).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/tree",
-            get(code::tree).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/blob",
-            get(code::blob).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/commits",
-            get(code::commits).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/diff",
-            get(code::diff).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/search",
-            get(code::search).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/merges",
-            get(merges::list).post(merges::create).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/merges/{number}",
-            get(merges::view).patch(merges::edit).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/merges/{number}/comments",
-            post(merges::comment).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/merges/{number}/reviews",
-            post(merges::review).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/merges/{number}/merge",
-            post(merges::merge).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/merges/{number}/close",
-            post(merges::close).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/merges/{number}/reopen",
-            post(merges::reopen).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/merges/{number}/ready",
-            post(merges::ready).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/merges/{number}/draft",
-            post(merges::draft).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/releases",
-            get(releases::list).post(releases::create).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/releases/{tag}",
-            get(releases::view)
-                .patch(releases::edit)
-                .delete(releases::delete)
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/releases/{tag}/assets",
-            post(releases::upload).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/repos/{uid}/releases/{tag}/assets/{name}",
-            get(releases::download)
-                .delete(releases::delete_asset)
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/tokens/self/repos",
-            post(tokens::add_repos).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/tokens/self/audit",
-            get(audit::list).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/tokens/self",
-            delete(token_lifetime::revoke).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/tokens/self/renew",
-            post(token_lifetime::renew).fallback(method_not_allowed),
-        )
+    routes::routes()
+        .into_iter()
+        .fold(Router::new(), |router, route| {
+            let path = format!("{PREFIX}{}", route.path);
+            router.route(&path, route.methods().fallback(method_not_allowed))
+        })
         .route("/_api/v1/{*rest}", any(not_found))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(ctx),
