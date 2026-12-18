@@ -5,13 +5,19 @@ name: release
 # DOCKERHUB_IMAGE variable) and a GitHub release with binaries.
 #
 # Two kinds of job, split so a dry run can't reach a secret by construction:
-# - Publishing jobs (`preflight`, `image`, `merge`) run only on a tag push and
-#   are the only ones that declare `environment: docker`, where the Docker Hub
-#   secrets and the DOCKERHUB_IMAGE variable live.
+# - Publishing jobs (`preflight`, `image`, `merge`, `latest`) run only on a
+#   tag push and are the only ones that declare `environment: docker`, where
+#   the Docker Hub secrets and the DOCKERHUB_IMAGE variable live.
 # - Everything else declares no environment. `image-dry-run` is what a
 #   workflow_dispatch runs instead of `image`: the same build
 #   (.github/actions/build-image), loaded on the runner instead of pushed, no
 #   login, then smoke-tested (scripts/smoke-image.sh).
+#
+# Order on a tag: verify -> preflight -> image (per arch, pushed by digest) ->
+# merge (`X.Y.Z` only, provenance attested) -> smoke (per arch, anonymous pull
+# of that digest, scripts/smoke-image.sh) -> latest (stable tags only) and the
+# GitHub release. A failed smoke test leaves `X.Y.Z` published and `latest`
+# and the GitHub release where they were.
 # Nothing here runs on pull requests, so no fork can reach the secrets or the
 # write tokens.
 on:
@@ -184,6 +190,11 @@ jobs:
       attestations: write
     env:
       IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+    outputs:
+      image: ${{ steps.manifest.outputs.image }}
+      digest: ${{ steps.manifest.outputs.digest }}
+      # {"amd64": "sha256:...", "arm64": "sha256:..."}: platform manifests.
+      platforms: ${{ steps.manifest.outputs.platforms }}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -195,35 +206,104 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
-        with:
-          images: ${{ env.IMAGE }}
-          tags: |
-            type=raw,value=${{ needs.verify.outputs.version }}
-            type=raw,value=latest,enable=${{ needs.verify.outputs.stable == 'true' }}
-      - name: Create the multi-arch manifest
+      # Only the version tag here: `latest` moves in the `latest` job, after
+      # the published image passed the smoke test on both architectures.
+      - id: manifest
+        name: Create the multi-arch manifest
         working-directory: ${{ runner.temp }}/digests
-        run: |
-          set -eu
-          tags=$(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
-          # shellcheck disable=SC2046,SC2086 # one word per tag and per digest
-          docker buildx imagetools create $tags $(printf "$IMAGE@sha256:%s " *)
-      - id: digest
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -eu
+          set --
+          for d in *; do set -- "$@" "$IMAGE@sha256:$d"; done
+          docker buildx imagetools create -t "$IMAGE:$VERSION" "$@"
           digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          platforms=$(docker buildx imagetools inspect "$IMAGE@$digest" --format '{{json .Manifest}}' |
+            jq -c '[.manifests[] | {key: .platform.architecture, value: .digest}] | from_entries')
+          if ! jq -e 'keys == ["amd64", "arm64"]' <<< "$platforms" > /dev/null; then
+            echo "$IMAGE:$VERSION holds $platforms, expected exactly amd64 and arm64" >&2
+            exit 1
+          fi
+          {
+            echo "image=$IMAGE"
+            echo "digest=$digest"
+            echo "platforms=$platforms"
+          } >> "$GITHUB_OUTPUT"
           echo "$IMAGE:$VERSION is $digest" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-name: index.docker.io/${{ env.IMAGE }}
-          subject-digest: ${{ steps.digest.outputs.digest }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
           # The attestation stays on GitHub; Docker Hub is not assumed to
           # store it. Verify with `gh attestation verify oci://...`.
           push-to-registry: false
+
+  smoke:
+    if: needs.verify.outputs.publish == 'true'
+    needs: [verify, merge]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # Anonymous on purpose: it is the pull a Pi does, so it also proves the
+      # repository is public.
+      - name: Pull the published image by digest
+        env:
+          REF: ${{ needs.merge.outputs.image }}@${{ needs.merge.outputs.digest }}
+        run: |
+          set -eu
+          for attempt in 1 2 3; do
+            docker pull "$REF" && exit 0
+            echo "pull attempt $attempt failed" >&2
+            sleep 20
+          done
+          exit 1
+      - name: Smoke test
+        env:
+          REF: ${{ needs.merge.outputs.image }}@${{ needs.merge.outputs.digest }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: scripts/smoke-image.sh "$REF" "$VERSION" "$ARCH"
+
+  # A failed smoke test leaves `X.Y.Z` published but `latest` where it was.
+  latest:
+    if: needs.verify.outputs.publish == 'true' && needs.verify.outputs.stable == 'true'
+    needs: [verify, merge, smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: docker
+    permissions: {}
+    env:
+      IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+      DIGEST: ${{ needs.merge.outputs.digest }}
+    steps:
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Move latest to the tested digest
+        run: |
+          set -eu
+          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE@$DIGEST"
+          got=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{json .Manifest}}' | jq -r .digest)
+          if [ "$got" != "$DIGEST" ]; then
+            echo "::warning::$IMAGE:latest is $got, not $DIGEST: the same platform images under a rewritten index"
+          fi
+          echo "$IMAGE:latest is $got" >> "$GITHUB_STEP_SUMMARY"
 
   binaries:
     needs: verify
@@ -275,7 +355,7 @@ jobs:
 
   release:
     if: needs.verify.outputs.publish == 'true'
-    needs: [verify, merge, binaries]
+    needs: [verify, merge, smoke, binaries]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
