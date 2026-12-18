@@ -7,7 +7,7 @@ use super::auth::ApiPrincipal;
 use super::error::{ApiError, ErrorCode};
 use super::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
-use crate::auth::domain::pat::{self, LifetimeError, Renewal};
+use crate::auth::domain::pat::{self, Renewal, RenewalError};
 use crate::storage::audit;
 use crate::storage::uid::Uid;
 use axum::Json;
@@ -43,9 +43,17 @@ struct Revoked<'a> {
 #[serde(deny_unknown_fields)]
 struct NoFields {}
 
-fn lifetime_refused(refused: LifetimeError) -> ApiError {
-    ApiError::new(ErrorCode::InvalidParameter, refused.to_string())
-        .with_hint("ask for fewer `days`, or leave `days` out for the default")
+/// Too many `days` is the request's fault; a token past its renewal cap
+/// can't be helped by any request, so that is `forbidden`.
+fn renewal_refused(refused: RenewalError) -> ApiError {
+    match refused {
+        RenewalError::Lifetime(_) => ApiError::new(ErrorCode::InvalidParameter, refused.to_string())
+            .with_hint("ask for fewer `days`, or leave `days` out for the default"),
+        RenewalError::PastCap { .. } => ApiError::new(ErrorCode::Forbidden, refused.to_string())
+            .with_hint("ask for fewer `days`, or create a new token on /_account/pat in the web UI"),
+        RenewalError::NoCreationTime => ApiError::new(ErrorCode::Forbidden, refused.to_string())
+            .with_hint("create a new token on /_account/pat in the web UI"),
+    }
 }
 
 /// Answered as the extractor answers a token it no longer finds, so a
@@ -57,8 +65,9 @@ fn token_gone() -> ApiError {
 
 /// `POST /_api/v1/tokens/self/renew` (`{days?}`): sets the calling token's
 /// `expires_at` to `days` from now, bounded by `[api]
-/// max_token_lifetime_days`. An expired token can't call it, since it no
-/// longer authenticates.
+/// max_token_lifetime_days` and, under that maximum, by the token's
+/// creation plus it (`pat::renewal_expires_at`). An expired token can't
+/// call it, since it no longer authenticates.
 pub(super) async fn renew(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -72,7 +81,7 @@ pub(super) async fn renew(
             let (previous, expires_at) = match mode {
                 Mode::DryRun => (
                     token.expires_at.clone(),
-                    pat::renewal_expires_at(ctx, body.days).map_err(lifetime_refused)?,
+                    pat::renewal_expires_at(ctx, token, body.days).map_err(renewal_refused)?,
                 ),
                 Mode::Apply => match pat::renew(ctx, &token.uid, body.days)
                     .await
@@ -90,7 +99,7 @@ pub(super) async fn renew(
                         .await;
                         (previous, expires_at)
                     }
-                    Renewal::Refused(refused) => return Err(lifetime_refused(refused)),
+                    Renewal::Refused(refused) => return Err(renewal_refused(refused)),
                     Renewal::Gone => return Err(token_gone()),
                     Renewal::Conflict => {
                         return Err(

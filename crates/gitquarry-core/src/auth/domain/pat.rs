@@ -333,14 +333,74 @@ pub async fn add_created_repos(
     Ok(ScopeAddition::Conflict)
 }
 
-/// The `expires_at` [`renew`] would give a token now: `days` from now
-/// (`None`: [`DEFAULT_LIFETIME_DAYS`]), within the operator maximum.
+/// Why [`renewal_expires_at`] refuses a renewal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenewalError {
+    Lifetime(LifetimeError),
+    /// The renewal would take the token past `cap`: its creation plus the
+    /// operator maximum, which no sum of renewals may pass.
+    PastCap {
+        cap: String,
+        max: u32,
+    },
+    /// Under an operator maximum, a token with no readable `created_at`
+    /// has no cap to measure from, so it is never renewed.
+    NoCreationTime,
+}
+
+impl fmt::Display for RenewalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RenewalError::Lifetime(refused) => refused.fmt(f),
+            RenewalError::PastCap { cap, max } => write!(
+                f,
+                "this token can't be renewed past {cap}, {max} days after it was created"
+            ),
+            RenewalError::NoCreationTime => write!(f, "this token has no creation time to renew it from"),
+        }
+    }
+}
+
+impl std::error::Error for RenewalError {}
+
+/// The `expires_at` [`renew`] would give `token` now: `days` from now
+/// (`None`: [`DEFAULT_LIFETIME_DAYS`]), within the operator maximum. Under a
+/// maximum, never later than `token.created_at` plus that maximum, so a
+/// leaked token can't keep itself alive by renewing: an explicit `days`
+/// past that cap is refused, the default is cut to it, and once it is
+/// reached nothing renews. Without a maximum there is no such cap.
 ///
 /// # Errors
 ///
-/// [`LifetimeError::ZeroDays`] or [`LifetimeError::AboveMax`].
-pub fn renewal_expires_at(ctx: &AppContext, days: Option<u32>) -> Result<String, LifetimeError> {
-    bounded_days(days, ctx.api_limits.max_token_lifetime_days()).map(expiry_after)
+/// [`RenewalError`] as above.
+pub fn renewal_expires_at(
+    ctx: &AppContext,
+    token: &PersonalAccessToken,
+    days: Option<u32>,
+) -> Result<String, RenewalError> {
+    let max = ctx.api_limits.max_token_lifetime_days();
+    let now = access::now_secs();
+    let wanted = now + u64::from(bounded_days(days, max).map_err(RenewalError::Lifetime)?) * 86400;
+    let Some(max) = max else {
+        return Ok(format_unix_secs(wanted));
+    };
+    let created = gitquarry_forge_clients::stamp::to_unix(&token.created_at)
+        .and_then(|secs| u64::try_from(secs).ok())
+        .ok_or(RenewalError::NoCreationTime)?;
+    let cap = created + u64::from(max) * 86400;
+    let past_cap = || RenewalError::PastCap {
+        cap: format_unix_secs(cap),
+        max,
+    };
+    let expires = match days {
+        Some(_) if wanted > cap => return Err(past_cap()),
+        Some(_) => wanted,
+        None => wanted.min(cap),
+    };
+    if expires <= now {
+        return Err(past_cap());
+    }
+    Ok(format_unix_secs(expires))
 }
 
 /// How [`renew`] ended. Nothing is written unless it is
@@ -351,7 +411,7 @@ pub enum Renewal {
         previous: Option<String>,
         expires_at: String,
     },
-    Refused(LifetimeError),
+    Refused(RenewalError),
     /// The token was revoked.
     Gone,
     /// Every attempt lost its race with another write to the token.
@@ -370,16 +430,16 @@ pub enum Renewal {
 /// differently are [`Renewal`] variants.
 pub async fn renew(ctx: &AppContext, token_uid: &Uid, days: Option<u32>) -> Result<Renewal> {
     const MAX_ATTEMPTS: u32 = 5;
-    let expires_at = match renewal_expires_at(ctx, days) {
-        Ok(expires_at) => expires_at,
-        Err(refused) => return Ok(Renewal::Refused(refused)),
-    };
     let backend = ctx.backend();
     for attempt in 1..=MAX_ATTEMPTS {
         let (Some(mut token), etag) =
             PersonalAccessToken::get(backend.as_ref(), &ctx.cipher, token_uid.as_str()).await?
         else {
             return Ok(Renewal::Gone);
+        };
+        let expires_at = match renewal_expires_at(ctx, &token, days) {
+            Ok(expires_at) => expires_at,
+            Err(refused) => return Ok(Renewal::Refused(refused)),
         };
         let previous = token.expires_at.replace(expires_at.clone());
         match token.put(backend.as_ref(), &ctx.cipher, etag.as_deref()).await? {
