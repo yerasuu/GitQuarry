@@ -468,12 +468,22 @@ jobs:
           path: dist
           pattern: sbom-*
           merge-multiple: true
+      # What a Pi needs besides the image, downloadable from the release
+      # page without cloning (docs/deploy-raspberry-pi.md).
+      - name: Deployment files
+        run: cp deploy/docker-compose.hub.yml deploy/hub.env.example dist/
       - name: Checksums
         working-directory: dist
-        run: sha256sum ./*.tar.gz ./*.sbom.spdx.json | sed 's# \./# #' > SHA256SUMS
+        run: >-
+          sha256sum ./*.tar.gz ./*.sbom.spdx.json ./docker-compose.hub.yml ./hub.env.example
+          | sed 's# \./# #' > SHA256SUMS
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
-          subject-path: dist/*.tar.gz
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.sbom.spdx.json
+            dist/docker-compose.hub.yml
+            dist/hub.env.example
       - name: Create the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -490,4 +500,5 @@ jobs:
           [ "$STABLE" = true ] || pre="--prerelease"
           # shellcheck disable=SC2086 # flags, one word each
           gh release create "$TAG" --verify-tag --title "$TAG" $notes $pre \
-            dist/*.tar.gz dist/*.sbom.spdx.json dist/SHA256SUMS
+            dist/*.tar.gz dist/*.sbom.spdx.json \
+            dist/docker-compose.hub.yml dist/hub.env.example dist/SHA256SUMS
