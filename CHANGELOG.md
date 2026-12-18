@@ -199,6 +199,17 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   - `GET /_api/v1/releases/assets/download/{namespace/name}?tag=&name=`: the
     file, streamed.
   - `DELETE /_api/v1/releases/assets/delete/{namespace/name}?tag=&name=`.
+- `gq`, a command-line client of `/_api/v1` (new crate `gitquarry-cli`,
+  built with `cargo build --release -p gitquarry-cli`; not in the server
+  image yet): `gq auth`, `gq repo`, `gq code` (read and search without a
+  clone), `gq mr`, `gq release` (assets streamed both ways) and `gq api` for
+  any endpoint. Every command takes `--json` (one JSON document on stdout),
+  lists take `--limit`, `--cursor` and `--all`, writes take `--dry-run` and
+  `--idempotency-key`, merging and deleting ask first or need `--yes`, and
+  the exit code says what failed (3 auth, 4 not found, 5 conflict, 6 rate
+  limited, 7 network, 8 server). The token comes from `GQ_TOKEN` or from
+  `gq auth login --with-token` (stdin), stored 0600 in
+  `~/.config/gq/hosts.toml`; see the README.
 - Repo visibility `unlisted`: anyone with the URL reads and clones the
   repo without signing in, but it is left out of the index, search,
   profiles, group pages and federation, and every page carries `noindex`.

@@ -842,6 +842,106 @@ there.
 The threat model, what to configure in the proxy and how to verify each hop are in
 [docs/post-quantum.md](docs/post-quantum.md).
 
+## Command-line client (`gq`)
+
+`gq` (crate `gitquarry-cli`) is a `gh`-style client of the `/_api/v1` API: it
+reads, searches and edits repos, merge requests and releases without a local
+clone. It is built to be driven by AI agents as much as by people: every
+command takes `--json`, lists are small and paged, errors carry a stable code
+and a hint, and it never prompts unless stdin is a terminal. It is a thin HTTP
+client (no server crate linked in) and is not part of the server image yet;
+build it with `cargo build --release -p gitquarry-cli` (binary `target/release/gq`).
+
+```sh
+# Mint an API token on /_account/pat (kind "API"), then:
+gq auth login --host https://git.example.com --with-token < token.txt
+gq auth status
+```
+
+| Command | What it does |
+| --- | --- |
+| `gq auth login --with-token` / `status` / `logout` | Store (from stdin, checked against `/whoami`), show, forget a token |
+| `gq repo list` / `view` / `create` / `fork` / `edit` | Repos the token names; create needs `repo:admin` and an instance admin |
+| `gq code tree` / `cat` / `log` / `diff` / `search` | Read a repo at any revision; `cat --lines A:B`, `search` is a fixed string |
+| `gq mr list` / `view` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number |
+| `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
+| `gq release asset upload` / `download` / `delete` | Release assets, streamed both ways; `download -o -` writes to stdout |
+| `gq api <METHOD> <PATH> [-F k=v] [-f k=v] [--input FILE]` | Any `/_api/v1` endpoint, raw JSON out |
+| `gq completion <shell>` | Shell completion script |
+
+The repo is `-R/--repo namespace/name` (nested groups allowed), or `GQ_REPO`;
+`gq repo view|fork|edit` also take it as an argument. Every command has
+`--help` with examples.
+
+**Server and token.** The host is `--host`, else `GQ_HOST`, else the host last
+logged in to. The token is `GQ_TOKEN`, else the one stored for that host in
+`$XDG_CONFIG_HOME/gq/hosts.toml` (`~/.config/gq/hosts.toml`):
+
+```toml
+# Written by gq. Holds API tokens: keep it mode 0600.
+default = "https://git.example.com"
+
+[hosts."https://git.example.com"]
+token = "gqpat_..."
+user = "alice"
+```
+
+`gq` writes it 0600 in a 0700 directory and refuses to read it when group or
+others can. There is no `--token` flag, so a token never lands in shell
+history or a process listing, and `gq` never prints it (`--verbose` traces
+method, URL and status only). `http://` is refused except to `localhost`,
+`127.0.0.1` and `::1` unless `--allow-http`; redirects are followed only within
+the same origin.
+
+**Output.** Without `--json`, results are text for a person on stdout and
+notes (next page, truncation, confirmations) on stderr. With `--json`, stdout
+is exactly one JSON document: the server's answer as it sent it (lists keep
+`items` and `next_cursor`), or on failure
+`{"error": {"status", "code", "message", "hint"}}`, with a one-line message on
+stderr. `code` is the server's (`not_found`, `stale_head`, `merge_conflict`,
+...) or the client's (`usage`, `not_logged_in`, `config`, `network`, `io`,
+`invalid_response`, `aborted`). Lists take `--limit` and `--cursor`; `--all`
+follows `next_cursor` up to 1000 items and keeps the cursor to resume from.
+
+**Writes.** `--dry-run` sends `?dry_run=true`: the server checks everything
+and answers what it would do, changing nothing. Each run sends a fresh
+`Idempotency-Key`; pass `--idempotency-key` to make a retry of the same write
+safe. `mr merge`, `release delete` and `release asset delete` ask y/N on a
+terminal and otherwise refuse with exit 2 unless `--yes`. A read answered
+429 with a short `Retry-After` is retried once.
+
+**Exit codes.**
+
+| Code | Meaning |
+| --- | --- |
+| 0 | success |
+| 1 | any other error (bad response, local file, config, aborted) |
+| 2 | usage error, or a destructive command without `--yes` and without a terminal |
+| 3 | not authenticated or not allowed (401, 403, no token configured) |
+| 4 | not found (404) |
+| 5 | conflict or failed precondition (409, 412) |
+| 6 | rate limited (429; the message gives `Retry-After`) |
+| 7 | network or transport failure (DNS, refused, TLS, timeout) |
+| 8 | server error (5xx) |
+
+**For agents.** Set `GQ_HOST`, `GQ_TOKEN` and `GQ_REPO` once, add `--json`, and
+branch on the exit code and `error.code`:
+
+```sh
+export GQ_HOST=https://git.example.com GQ_TOKEN=... GQ_REPO=team/api
+gq code tree src --json                        # what is there
+gq code cat src/auth.rs --lines 1:120 --json   # read a file without cloning
+gq code search "fn login" --json               # find where something lives
+gq code log src/auth.rs --limit 5 --json       # who touched it last
+gq mr create --source fix-login --target main --title "Fix login redirect" --json
+gq mr view 12 --json                           # reviews, head_sha, mergeability
+gq mr review 12 --approve --head <head_sha> --json
+gq mr merge 12 --strategy squash --dry-run --json && gq mr merge 12 --strategy squash --yes --json
+```
+
+A large file comes back cut on a line boundary with `"truncated": true` and
+`end_line`; ask again with `--lines <end_line+1>:`.
+
 ## Project layout
 
 | Crate | Role |
@@ -859,6 +959,7 @@ The threat model, what to configure in the proxy and how to verify each hop are 
 | `gitquarry-federation` | The optional `gitquarry-federation` binary and its library |
 | `gitquarry-tracker` | The optional `gitquarry-tracker` binary (issues, boards, milestones) and its library |
 | `gitquarry-artifacts` | The optional `gitquarry-artifacts` binary and its library |
+| `gitquarry-cli` | The `gq` command-line client of `/_api/v1` (see above) |
 | `gitquarry-test-support` | Shared fixtures for the integration tests (dev-only) |
 
 The storage engine is [`s3db`](https://git.yerasuu.com/yerasuu/s3db), a
