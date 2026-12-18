@@ -8,8 +8,8 @@ use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::domain::release::{self, RejectionKind, ReleaseEdit, TagPlan};
 use crate::domain::repo;
-use crate::storage::Cas;
 use crate::storage::remote::ReleaseMeta;
+use crate::storage::{Cas, cas_retry_backoff};
 use crate::validate;
 use axum::Json;
 use axum::extract::State;
@@ -219,7 +219,6 @@ pub(in crate::api) async fn edit(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: EditInput = parse(&body)?;
-            unchanged(gate, tag, headers, &if_match).await?;
             let title = input.title.as_deref().map(title).transpose()?;
             if let Some(raw) = input.notes.as_deref() {
                 notes(raw)?;
@@ -231,23 +230,31 @@ pub(in crate::api) async fn edit(
                 is_draft: input.draft,
             };
             let resolved = &gate.target.resolved;
-            let release = if mode == Mode::DryRun {
-                release::preview_update(resolved, tag, &edit, Locale::DEFAULT)
+            if mode == Mode::DryRun {
+                unchanged(gate, tag, headers, &if_match).await?;
+                let release = release::preview_update(resolved, tag, &edit, Locale::DEFAULT)
                     .await
-                    .map_err(|e| domain_error(&e))?
-            } else {
-                match release::update(resolved, tag, &edit, Locale::DEFAULT)
+                    .map_err(|e| domain_error(&e))?;
+                return Ok(Json(gate.answer(headers, release)).into_response());
+            }
+            // `If-Match` is checked before every round, so a release that
+            // changed under a lost CAS fails the precondition of a request
+            // that named a version, and only one that named none re-applies
+            // its fields over the change.
+            for attempt in 1..=release::WRITE_ATTEMPTS {
+                unchanged(gate, tag, headers, &if_match).await?;
+                let (cas, release) = release::update(resolved, tag, &edit, Locale::DEFAULT)
                     .await
-                    .map_err(|e| domain_error(&e))?
-                {
-                    (Cas::Ok, release) => {
-                        gate.record(ctx, principal, "release.edit", tag, None).await;
-                        release
-                    }
-                    (Cas::Conflict, _) => return Err(edit_conflict()),
+                    .map_err(|e| domain_error(&e))?;
+                if cas == Cas::Ok {
+                    gate.record(ctx, principal, "release.edit", tag, None).await;
+                    return Ok(Json(gate.answer(headers, release)).into_response());
                 }
-            };
-            Ok(Json(gate.answer(headers, release)).into_response())
+                if attempt < release::WRITE_ATTEMPTS {
+                    cas_retry_backoff(attempt).await;
+                }
+            }
+            Err(edit_conflict())
         })
         .await;
     Ok(response)

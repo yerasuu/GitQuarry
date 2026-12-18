@@ -1,9 +1,9 @@
 use super::rejection::{RejectionKind, reject};
-use super::{encode_hex, msg, release_not_found};
+use super::{WRITE_ATTEMPTS, encode_hex, msg, release_not_found};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::git;
-use crate::storage::Cas;
 use crate::storage::remote::{AssetMeta, ReleaseMeta, Remote, unique_asset_object};
+use crate::storage::{Cas, cas_retry_backoff};
 use anyhow::{Context, Result};
 use axum::body::{Body, Bytes};
 use futures::stream;
@@ -148,8 +148,14 @@ pub async fn check_new_asset(
 /// one filename both pass it, and with a shared key the CAS loser's bytes
 /// would land under the winner's sha256/signature. If the CAS conflicts,
 /// the just-uploaded object is deleted — safe because nothing else can
-/// reference that name. The caller surfaces a CAS conflict as "reload and
-/// retry".
+/// reference that name.
+///
+/// A lost CAS re-reads the release and appends to it again, up to
+/// [`WRITE_ATTEMPTS`] times, reusing the bytes already uploaded: adding an
+/// asset only touches its own entry, so another writer's change (the
+/// source-archive task a create spawns, or a concurrent upload) is no
+/// reason to refuse it. `Cas::Conflict` only once every attempt lost; the
+/// caller surfaces that as "reload and retry".
 pub async fn add_asset(ctx: &AppContext, resolved: &ResolvedRepo, asset: NewAsset<'_>) -> Result<Cas> {
     let NewAsset {
         tag,
@@ -161,7 +167,7 @@ pub async fn add_asset(ctx: &AppContext, resolved: &ResolvedRepo, asset: NewAsse
         signature,
         locale,
     } = asset;
-    let (mut release, etag) = check_new_asset(resolved, tag, filename, locale).await?;
+    let (mut release, mut etag) = check_new_asset(resolved, tag, filename, locale).await?;
     let signature_verified = match signature {
         Some(sig) => {
             let (uploader, _etag) =
@@ -188,14 +194,29 @@ pub async fn add_asset(ctx: &AppContext, resolved: &ResolvedRepo, asset: NewAsse
         signature_verified,
         object: Some(object.clone()),
     });
-    let cas = resolved.remote.put_release(&release, Some(&etag)).await?;
-    // Only a definite conflict proves the metadata never names `object`;
-    // an `Err` may have landed anyway (e.g. a timeout after the write), so
-    // deleting then could strip bytes from a listed asset.
-    if cas == Cas::Conflict {
-        resolved.remote.delete_asset(tag, &object).await;
+    for attempt in 1..=WRITE_ATTEMPTS {
+        // Only a definite conflict proves the metadata never names `object`;
+        // an `Err` may have landed anyway (e.g. a timeout after the write), so
+        // deleting then could strip bytes from a listed asset.
+        if resolved.remote.put_release(&release, Some(&etag)).await? == Cas::Ok {
+            return Ok(Cas::Ok);
+        }
+        if attempt == WRITE_ATTEMPTS {
+            break;
+        }
+        cas_retry_backoff(attempt).await;
+        let (mut fresh, fresh_etag) = match check_new_asset(resolved, tag, filename, locale).await {
+            Ok(fresh) => fresh,
+            Err(e) => {
+                resolved.remote.delete_asset(tag, &object).await;
+                return Err(e);
+            }
+        };
+        fresh.assets.extend(release.assets.pop());
+        (release, etag) = (fresh, fresh_etag);
     }
-    Ok(cas)
+    resolved.remote.delete_asset(tag, &object).await;
+    Ok(Cas::Conflict)
 }
 
 /// The asset `filename` of the release of `tag`, writing nothing.
@@ -226,26 +247,33 @@ pub async fn find_asset(
 /// never deletes bytes a concurrently-still-live release version still
 /// references (same ordering
 /// [`crate::storage::remote::Remote::delete_pack`]'s doc comment
-/// describes). Refused as [`find_asset`] refuses.
+/// describes). Refused as [`find_asset`] refuses, checked again on each of
+/// up to [`WRITE_ATTEMPTS`] re-reads after a lost CAS, as [`add_asset`]
+/// retries.
 pub async fn remove_asset(
     resolved: &ResolvedRepo,
     tag: &str,
     filename: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    let (mut release, etag) = resolved.remote.get_release(tag).await?;
-    if etag.is_none() {
-        return Err(release_not_found(tag, locale));
+    for attempt in 1..=WRITE_ATTEMPTS {
+        let (mut release, etag) = resolved.remote.get_release(tag).await?;
+        if etag.is_none() {
+            return Err(release_not_found(tag, locale));
+        }
+        let Some(index) = release.assets.iter().position(|a| a.filename == filename) else {
+            return Err(reject(RejectionKind::NotFound, msg::asset_not_found(locale, filename)));
+        };
+        let removed = release.assets.remove(index);
+        if resolved.remote.put_release(&release, etag.as_deref()).await? == Cas::Ok {
+            resolved.remote.delete_asset(tag, removed.object_name()).await;
+            return Ok(Cas::Ok);
+        }
+        if attempt < WRITE_ATTEMPTS {
+            cas_retry_backoff(attempt).await;
+        }
     }
-    let Some(index) = release.assets.iter().position(|a| a.filename == filename) else {
-        return Err(reject(RejectionKind::NotFound, msg::asset_not_found(locale, filename)));
-    };
-    let removed = release.assets.remove(index);
-    let cas = resolved.remote.put_release(&release, etag.as_deref()).await?;
-    if cas == Cas::Ok {
-        resolved.remote.delete_asset(tag, removed.object_name()).await;
-    }
-    Ok(cas)
+    Ok(Cas::Conflict)
 }
 
 /// One asset's plaintext on a scratch file, ready to stream back. The

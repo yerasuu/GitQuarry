@@ -22,8 +22,8 @@ pub use rejection::{Rejection, RejectionKind};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::entities::Permission;
 use crate::git;
-use crate::storage::Cas;
 use crate::storage::remote::ReleaseMeta;
+use crate::storage::{Cas, cas_retry_backoff};
 use anyhow::Result;
 use gitquarry_i18n::shared::release as msg;
 use gitquarry_wire::time::now_stamp;
@@ -38,6 +38,13 @@ fn encode_hex(bytes: &[u8]) -> String {
         s
     })
 }
+
+/// How many read-modify-CAS rounds a release write that changes only its
+/// own fields makes before answering `Cas::Conflict`. The record is shared
+/// with the source-archive task every create spawns, which writes it twice
+/// right after the create, so a client that edits or uploads at once would
+/// otherwise lose to the server's own work.
+pub const WRITE_ATTEMPTS: u32 = 5;
 
 /// Whether someone with `permission` on the repo may create, edit and
 /// delete its releases and assets, and see its drafts: `Developer`.
@@ -323,6 +330,8 @@ pub async fn preview_update(
 /// Applies `edit` in one get/CAS-put and returns the release as written.
 /// [`RejectionKind::NotFound`] if `tag` has no release; `Cas::Conflict`
 /// if it changed between the read and the write, with nothing written.
+/// Never retries, so a caller holding a precondition (an `If-Match`) can
+/// check it again before it does; [`edit`] retries without one.
 pub async fn update(
     resolved: &ResolvedRepo,
     tag: &str,
@@ -334,7 +343,8 @@ pub async fn update(
     Ok((cas, release))
 }
 
-/// [`update`] of every field. [`RejectionKind::NotFound`] if no release
+/// [`update`] of every field, retried over a fresh read up to
+/// [`WRITE_ATTEMPTS`] times. [`RejectionKind::NotFound`] if no release
 /// exists for `tag` yet.
 #[allow(clippy::too_many_arguments)]
 pub async fn edit(
@@ -352,7 +362,15 @@ pub async fn edit(
         is_prerelease: Some(is_prerelease),
         is_draft: Some(is_draft),
     };
-    Ok(update(resolved, tag, &edit, locale).await?.0)
+    for attempt in 1..=WRITE_ATTEMPTS {
+        if update(resolved, tag, &edit, locale).await?.0 == Cas::Ok {
+            return Ok(Cas::Ok);
+        }
+        if attempt < WRITE_ATTEMPTS {
+            cas_retry_backoff(attempt).await;
+        }
+    }
+    Ok(Cas::Conflict)
 }
 
 /// Best-effort, irreversible — same convention as [`crate::domain::repo::delete`].
