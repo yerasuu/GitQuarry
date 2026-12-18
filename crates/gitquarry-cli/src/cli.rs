@@ -83,7 +83,7 @@ pub enum Command {
     /// This token: add the repos it created, read its audit trail, renew or revoke it
     #[command(subcommand)]
     Token(token::Command),
-    /// Call any /_api/v1 endpoint and print its raw JSON
+    /// Call any /_api/v1 endpoint and print its raw JSON; `gq api spec` prints the OpenAPI document
     Api(api::Args),
     /// Print a shell completion script
     #[command(

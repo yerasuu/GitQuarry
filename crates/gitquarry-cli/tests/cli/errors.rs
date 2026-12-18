@@ -37,6 +37,39 @@ async fn api_prints_the_raw_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn api_spec_and_the_index_describe_every_endpoint() {
+    let server = Server::start().await;
+    for args in [&["api", "spec"][..], &["api", "spec", "--json"]] {
+        let spec = server.gq(args).await;
+        let spec = spec.ok().json();
+        assert_eq!(spec["openapi"], "3.1.0");
+        assert!(spec["paths"]["/_api/v1/whoami"]["get"].is_object(), "{spec}");
+    }
+
+    let index = server.gq(&["api", "GET", "/"]).await;
+    let index = index.ok().json();
+    assert_eq!(index["openapi"], format!("{}/_api/v1/openapi.json", server.url));
+    let whoami = format!("{}/_api/v1/whoami", server.url);
+    assert!(
+        index["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["url_template"] == whoami.as_str()),
+        "{index}"
+    );
+
+    let unauthorized = server
+        .gq_with(
+            &["api", "spec"],
+            &[("GQ_HOST", &server.url), ("GQ_TOKEN", "gqp_wrong")],
+            None,
+        )
+        .await;
+    unauthorized.exits(3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn each_error_class_has_its_exit_code() {
     let server = Server::start().await;
 
