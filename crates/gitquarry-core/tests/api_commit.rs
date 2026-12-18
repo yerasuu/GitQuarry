@@ -564,3 +564,28 @@ async fn a_dry_run_answers_the_tree_and_a_replay_answers_the_first_commit() {
     let log = fx.get(&format!("{COMMITS}?rev=feature"), &bob).await;
     assert_eq!(log["items"].as_array().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn the_push_rules_of_the_branch_apply_to_the_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob").await;
+    let base = fx.branch("feature").await.unwrap();
+    gitquarry_core::domain::repo::set_require_signed_commits(&fx.ctx, &fx.resolved, "feature", Locale::En)
+        .await
+        .unwrap();
+
+    let page = fx
+        .commit(&bob, body("feature", &base, json!([put("a.txt", "a\n")])))
+        .await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert!(
+        json(&page)["message"]
+            .as_str()
+            .unwrap()
+            .contains("requires signed commits"),
+        "{}",
+        page.body
+    );
+    assert_eq!(fx.branch("feature").await, Some(base));
+}
