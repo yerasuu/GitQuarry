@@ -914,6 +914,30 @@ when `gitquarry-artifacts` does.
 | `artifacts_unreachable` | 502 | `/_packages/*` couldn't reach `gitquarry-artifacts`. |
 | `artifacts_unavailable` | 503 | `/_packages/*` on an instance without `[artifacts]`. |
 
+### Rate limits, replays and paging
+
+A response to a request with a valid token, success or error, carries the
+token's budget, as draft-ietf-httpapi-ratelimit-headers names the fields:
+
+| Header | Value |
+|---|---|
+| `RateLimit-Limit` | Requests the token may make per window (`[api] requests_per_minute`). |
+| `RateLimit-Remaining` | Requests left in this window. |
+| `RateLimit-Reset` | Seconds until the window ends and the quota is whole again. |
+| `RateLimit-Policy` | `<limit>;w=60`, the limit and its window in seconds. |
+| `Retry-After` | On a `429` only: seconds to wait, equal to `RateLimit-Reset`. |
+| `Idempotent-Replayed` | `true` only on a write answered from the stored record of its `Idempotency-Key`; a fresh answer doesn't carry it. |
+
+A response without a valid token (no credential, a refused one, an unknown
+route) carries no `RateLimit-*` field, so it tells nothing about any token's
+budget. If that client address is past `[api] failed_auth_per_minute`, its
+`429` carries only `Retry-After`.
+
+Lists answer `{items, next_cursor}` and take `limit` (default 50, at most
+`[api] max_page_size`, itself at most 100; `limit` over the maximum is
+`invalid_parameter` and its hint names the maximum). No list gives a `total`:
+counting would mean walking the whole history, tree or bucket listing.
+
 `gq` maps the status to its exit code (see below): 401 and 403 to 3, 404 to 4,
 409 to 5, 429 to 6, 5xx to 8, any other 4xx to 1.
 

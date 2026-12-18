@@ -125,7 +125,9 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   per minute per address, page size and response size, set under `[api]` in
   `gitquarry.toml` with `RateLimit-*` response headers; `?dry_run=true`,
   `Idempotency-Key` replay and `?rev=` pinned to a commit are ready for the
-  endpoints that will use them.
+  endpoints that will use them. Only responses for a valid token carry
+  `RateLimit-*`; a `429` always carries `Retry-After`, and a write answered
+  from its stored `Idempotency-Key` record carries `Idempotent-Replayed: true`.
 - `/_api/v1` repo endpoints, for the `gq` CLI and agents:
   - `GET /_api/v1/repos`: the repos the token names, paged, with
     `?namespace=` to keep one namespace.
