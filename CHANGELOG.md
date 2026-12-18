@@ -149,6 +149,14 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   the write's `Idempotency-Key` and its outcome; never another token's
   events, an address or a user agent, and nothing about a repo the token may
   no longer read. Revoking the token deletes its trail.
+- `POST /_api/v1/tokens/self/renew` (`{"days": N}`, default 90) pushes the
+  calling token's expiry to N days from now, within the instance's maximum,
+  and `DELETE /_api/v1/tokens/self` revokes it; both are audited and take
+  `dry_run` and `Idempotency-Key`. Renewing never changes the token's scopes,
+  repos or paths.
+- `[api] max_token_lifetime_days`: the most days a personal access token may
+  be created or renewed for (`0` or absent: no maximum, and only then may a
+  token be created without an expiry).
 - `/_api/v1/code` endpoints, to read a repo without cloning it (token with
   `repo:read`, kept inside the token's paths; every answer names the commit
   it read as `revision`, so `?rev=<revision>` repeats it):
@@ -217,7 +225,8 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   image yet): `gq auth`, `gq repo`, `gq code` (read and search without a
   clone), `gq mr`, `gq release` (assets streamed both ways), `gq token add-repo`
   (names the repos the token created in its own scope), `gq token audit`
-  (what the token did) and `gq api` for
+  (what the token did), `gq token renew` and `gq token revoke` (this token's
+  own expiry; revoking asks first) and `gq api` for
   any endpoint. Every command takes `--json` (one JSON document on stdout),
   lists take `--limit`, `--cursor` and `--all`, writes take `--dry-run` and
   `--idempotency-key`, merging and deleting ask first or need `--yes`, and
@@ -286,6 +295,12 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 
 ### Changed
 
+- Personal access tokens created from now on expire after 90 days unless
+  another lifetime is picked (30 days, a custom number of days, the instance
+  maximum, or no expiry where the instance sets no maximum); before, a token
+  left without an expiry never expired. Tokens that already exist keep the
+  expiry they have, none included. The token form on `/_account/pat` offers
+  the choice.
 - Visual refresh of the web UI: the top bar separates its items with
   spacing, "repos" is now "explore" (all repos) and "my repos" (yours), the
   instance settings link reads "admin" and shows only to administrators,
@@ -368,6 +383,10 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 
 ### Security
 
+- New personal access tokens expire after 90 days by default, operators can
+  cap every token's lifetime (`[api] max_token_lifetime_days`), and an API
+  token can renew within that cap or revoke itself, so a leaked agent token
+  doesn't stay valid forever.
 - An API token can add to its own scope only a repo it created or forked
   itself: any other repo, even one its owner could grant, answers as a repo
   that doesn't exist. A fork taken by a token confined to some paths of the
