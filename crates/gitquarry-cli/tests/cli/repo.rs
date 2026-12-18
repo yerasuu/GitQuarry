@@ -94,3 +94,23 @@ async fn a_dry_run_edit_changes_nothing() {
     let view = server.gq(&["repo", "view", REPO, "--json"]).await;
     assert_eq!(view.ok().json()["description"], "the project");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repo_commands_find_the_uid_by_name_and_fork_through_it() {
+    let server = Server::start().await;
+    let uid = server.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
+
+    let view = server.gq(&["repo", "view", REPO, "--json"]).await;
+    view.ok();
+    assert_eq!(view.json()["uid"], uid.as_str());
+    assert_eq!(view.json()["url"], format!("{}/_api/v1/repos/{uid}", server.url));
+    assert_eq!(view.json()["can"], serde_json::json!(["read", "write", "admin"]));
+
+    let fork = server
+        .gq(&["repo", "fork", REPO, "--name", "proj-copy", "--json"])
+        .await;
+    fork.ok();
+    assert_eq!(fork.json()["full_name"], "alice/proj-copy");
+    let copy = server.ctx.resolve_repo("alice/proj-copy").await.unwrap().unwrap();
+    assert_eq!(fork.json()["uid"], copy.uid.as_str());
+}

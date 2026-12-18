@@ -24,15 +24,10 @@ async fn api_prints_the_raw_answer() {
     blob.ok();
     assert_eq!(blob.json()["content"], "# proj\n");
 
+    let uid = server.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
+    let path = format!("/_api/v1/repos/{uid}");
     let patch = server
-        .gq(&[
-            "api",
-            "PATCH",
-            "/_api/v1/repos/alice/proj",
-            "-f",
-            "description=via api",
-            "--dry-run",
-        ])
+        .gq(&["api", "PATCH", &path, "-f", "description=via api", "--dry-run"])
         .await;
     assert_eq!(patch.ok().json()["description"], "via api");
 

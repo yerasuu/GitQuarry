@@ -97,12 +97,40 @@ impl Client {
         Ok(url)
     }
 
-    /// [`Self::url`] with the repo's own segments after `segments`.
+    /// [`Self::url`] with the repo's own segments after `segments`, for the
+    /// endpoints still addressed by name until they move to uids
+    /// ([`Self::repo_resource`], kb #426).
     pub fn repo_url(&self, segments: &[&str], repo: &RepoName) -> Result<Url> {
         let mut url = self.url(segments)?;
         url.path_segments_mut()
             .map_err(|()| Error::config(format!("{} can't take a path", self.host)))?
             .extend(repo.segments());
+        Ok(url)
+    }
+
+    /// `<host>/_api/v1/repos/<uid>/<segments>`: a repo resource, the uid
+    /// looked up by name with `GET /repos?full_name=`, since the API
+    /// addresses repos by uid alone (kb #426). Each command looks its repo
+    /// up once.
+    ///
+    /// # Errors
+    ///
+    /// `not_found` for a name the token can't read, as the server answers a
+    /// uid it can't see; whatever the lookup itself fails with.
+    pub async fn repo_resource(&self, repo: &RepoName, segments: &[&str]) -> Result<Url> {
+        let mut lookup = self.url(&["repos"])?;
+        lookup.query_pairs_mut().append_pair("full_name", &repo.0);
+        let page = self.get(lookup).await?;
+        let uid = match page["items"].as_array().map(Vec::as_slice) {
+            Some([]) => return Err(Error::repo_not_found(repo)),
+            Some([item]) => item["uid"].as_str(),
+            _ => None,
+        }
+        .ok_or_else(|| Error::invalid_response(format!("looking up {repo} answered no single repo uid")))?;
+        let mut url = self.url(&["repos", uid])?;
+        url.path_segments_mut()
+            .map_err(|()| Error::config(format!("{} can't take a path", self.host)))?
+            .extend(segments);
         Ok(url)
     }
 

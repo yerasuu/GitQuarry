@@ -131,7 +131,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             ctx.out.more(&body);
         }
         Command::View { repo } => {
-            let body = client.get(client.repo_url(&["repos"], &repo)?).await?;
+            let body = client.get(client.repo_resource(&repo, &[]).await?).await?;
             ctx.out.show(&body, describe);
         }
         Command::Create {
@@ -166,7 +166,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let mut fields = Map::new();
             insert(&mut fields, "namespace", namespace.map(Value::from));
             insert(&mut fields, "name", name.map(Value::from));
-            let url = client.repo_url(&["forks"], &repo)?;
+            let url = client.repo_resource(&repo, &["forks"]).await?;
             let body = client
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
                 .await?;
@@ -188,7 +188,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                     Error::usage("nothing to change").with_hint("pass --description, --visibility or --archived")
                 );
             }
-            let url = client.repo_url(&["repos"], &repo)?;
+            let url = client.repo_resource(&repo, &[]).await?;
             let body = client
                 .write(Method::PATCH, url, Some(&Value::Object(fields)), &write)
                 .await?;

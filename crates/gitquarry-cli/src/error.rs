@@ -115,6 +115,14 @@ impl Error {
         Error::new(Class::Generic, "invalid_response", message)
     }
 
+    /// A repo name that resolves to no repo the token can read. Classed and
+    /// coded as the server's `not_found`, with no HTTP status: the lookup
+    /// itself succeeded, with no match.
+    pub fn repo_not_found(repo: &impl fmt::Display) -> Error {
+        Error::new(Class::NotFound, "not_found", format!("no repo {repo} for this token"))
+            .with_hint("check the name (namespace/name); the token must name the repo, see `gq api GET /whoami`")
+    }
+
     pub fn aborted() -> Error {
         Error::new(Class::Generic, "aborted", "aborted, nothing was changed")
     }
