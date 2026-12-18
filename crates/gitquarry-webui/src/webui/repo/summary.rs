@@ -407,7 +407,7 @@ async fn render_sidebar(
     // enumerating every group in the bucket, which is what this had to do
     // before that index existed.
     let groups = match &viewer {
-        Some(me) => Some(crate::auth::web::groups::visible_groups(ctx, me).await?),
+        Some(me) => Some(gitquarry_core::auth::domain::group::visible_groups(ctx, me).await?),
         None => None,
     };
     let release_count = resolved.remote.list_release_tags().await?.len();

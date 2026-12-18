@@ -11,7 +11,7 @@
 
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::entities::{Group, Permission};
+use crate::auth::entities::{Group, Permission, User};
 use crate::storage::Cas;
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result, bail};
@@ -141,6 +141,43 @@ pub async fn delete(ctx: &AppContext, name: &str, locale: gitquarry_i18n::Locale
     access::delete_group_object(ctx.backend().as_ref(), &ctx.cipher, name).await;
     access::release_namespace(ctx.backend().as_ref(), name).await;
     Ok(())
+}
+
+/// The groups `me` may see, by name: every group in the bucket for a global
+/// admin, and otherwise only the ones they belong to, read from
+/// `access::list_groups_for_user` rather than by fetching every group and
+/// testing its member map, which is the whole-bucket scan that index exists
+/// to avoid. Subgroups of a group `me` belongs to are included: membership
+/// is inherited downward (`access::effective_permission`), so a group whose
+/// repos `me` can reach is one `me` can see too.
+///
+/// # Errors
+///
+/// Storage or decryption failures.
+pub async fn visible_groups(ctx: &AppContext, me: &User) -> Result<Vec<Group>> {
+    if me.is_admin {
+        return access::list_all_groups(&ctx.backend(), &ctx.cipher).await;
+    }
+    let backend = ctx.backend();
+    let mut groups = Vec::new();
+    let mut frontier = access::list_groups_for_user(backend.as_ref(), &ctx.cipher, &me.uid).await?;
+    // Breadth-first over the child index, bounded by `MAX_GROUP_DEPTH`
+    // levels the same way `ancestor_group_names` bounds the other
+    // direction: a subtree can be wide, but never deeper than a group path
+    // is allowed to be.
+    for _ in 0..access::MAX_GROUP_DEPTH {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next = Vec::new();
+        for group in frontier {
+            next.extend(access::list_child_groups(backend.as_ref(), &ctx.cipher, &group.uid).await?);
+            groups.push(group);
+        }
+        frontier = next;
+    }
+    groups.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(groups)
 }
 
 pub fn set_description(group: &mut Group, description: Option<String>) {
