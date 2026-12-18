@@ -150,6 +150,7 @@ pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admi
         .context("couldn't delete the token, it is still active")?;
     let _ = token.release_token_hash(ctx.backend().as_ref()).await;
     access::remove_owner_index(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid, &token.uid).await;
+    access::clear_created_repos(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;
     forget_deleted_history(ctx.backend().as_ref(), &PersonalAccessToken::COLLECTION)
         .await
         .context("token revoked, but a sealed copy of its hash is still in the bucket")

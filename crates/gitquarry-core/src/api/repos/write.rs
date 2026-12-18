@@ -3,11 +3,13 @@ use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
+use crate::auth::access::{self, CreatedRepo};
 use crate::auth::entities::Permission;
 use crate::domain;
 use crate::storage::Cas;
 use crate::storage::audit;
 use crate::storage::entities::{RepoConfig, Visibility};
+use crate::storage::uid::Uid;
 use crate::validate;
 use axum::Json;
 use axum::extract::rejection::PathRejection;
@@ -16,7 +18,9 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_i18n::Locale;
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use tracing::error;
 
 fn invalid(e: &anyhow::Error) -> ApiError {
     ApiError::new(ErrorCode::InvalidParameter, e.to_string())
@@ -43,6 +47,21 @@ async fn taken(ctx: &AppContext, full_name: &str) -> Result<bool, ApiError> {
         .await
         .map_err(|e| ApiError::internal(&e))?
         .is_some())
+}
+
+/// Records `repo_uid` as made by this request's token, which is what lets
+/// the token add it to its own scope later (`api::tokens`). Runs once the
+/// repo exists, since the create mints its uid. A failure leaves a repo the
+/// token can't add, never one it shouldn't, and the repo is there either
+/// way, so the create still answers `201`.
+async fn record_provenance(ctx: &AppContext, principal: &ApiPrincipal, repo_uid: &Uid, paths: BTreeSet<String>) {
+    let token_uid = &principal.token().uid;
+    let entry = CreatedRepo { paths };
+    if let Err(e) = access::record_created_repo(ctx.backend().as_ref(), &ctx.cipher, token_uid, repo_uid, &entry).await
+    {
+        error!(target: "gitquarry::api", token = %token_uid, repo = %repo_uid, error = %format!("{e:#}"),
+            "couldn't record which token made a repo; the token can't add it to its scope");
+    }
 }
 
 fn created(full_name: &str, body: RepoBody) -> Response {
@@ -133,6 +152,7 @@ pub(in crate::api) async fn create(
             .await
             .map_err(|e| ApiError::internal(&e))?
             .ok_or_else(|| already_exists(&full_name))?;
+            record_provenance(ctx, principal, &resolved.uid, BTreeSet::new()).await;
             audit::record(
                 ctx.backend().as_ref(),
                 &ctx.cipher,
@@ -238,6 +258,14 @@ pub(in crate::api) async fn fork(
                 .await
                 .map_err(|e| ApiError::internal(&e))?
                 .ok_or_else(|| already_exists(&dest))?;
+            let source_paths = principal
+                .token()
+                .api
+                .as_ref()
+                .and_then(|grant| grant.paths.get(&source_resolved.uid))
+                .cloned()
+                .unwrap_or_default();
+            record_provenance(ctx, principal, &resolved.uid, source_paths).await;
             audit::record(
                 ctx.backend().as_ref(),
                 &ctx.cipher,
