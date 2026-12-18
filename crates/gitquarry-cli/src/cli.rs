@@ -3,7 +3,7 @@
 //! module under [`crate::commands`].
 
 use crate::client::RepoName;
-use crate::commands::{auth, code, mr, repo};
+use crate::commands::{auth, code, mr, release, repo};
 use crate::error::EXIT_CODES_HELP;
 use clap::{Args, Parser, Subcommand};
 
@@ -77,6 +77,9 @@ pub enum Command {
     /// Merge requests: list, view, create, comment, review, edit, merge
     #[command(subcommand)]
     Mr(mr::Command),
+    /// Releases and their assets
+    #[command(subcommand)]
+    Release(release::Command),
 }
 
 /// The repo a command acts on.

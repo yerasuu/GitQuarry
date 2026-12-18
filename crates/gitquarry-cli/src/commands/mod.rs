@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod code;
 pub mod mr;
+pub mod release;
 pub mod repo;
 
 use crate::cli::{BodyArgs, Cli, Command, Global};
@@ -37,6 +38,7 @@ pub async fn run(cli: Cli, out: Output) -> Result<()> {
         Command::Repo(command) => repo::run(command, &ctx).await,
         Command::Code(command) => code::run(command, &ctx).await,
         Command::Mr(command) => mr::run(command, &ctx).await,
+        Command::Release(command) => release::run(command, &ctx).await,
     }
 }
 
