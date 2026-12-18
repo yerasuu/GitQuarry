@@ -2,13 +2,13 @@
 
 The release workflow (`.github/workflows/release.yml`) publishes a multi-arch
 image (`linux/amd64`, `linux/arm64`) to a public Docker Hub repository,
-`<user>/gitquarry` below, for every `vX.Y.Z` tag, plus
+`yerasuu/gitquarry` below, for every `vX.Y.Z` tag, plus
 `gitquarry-X.Y.Z-<target>.tar.gz` binaries and `SHA256SUMS` on the GitHub
 release.
 
 ## One-time setup (owner)
 
-1. Docker Hub: create the repository `<user>/gitquarry` as **Public** before
+1. Docker Hub: create the repository `yerasuu/gitquarry` as **Public** before
    the first release, and fill in its description. Free accounts allow
    unlimited public repositories.
 2. Docker Hub, Account settings, Personal access tokens: create a token with
@@ -16,7 +16,7 @@ release.
 3. GitHub, repository Settings, Secrets and variables, Actions: add secrets
    `DOCKERHUB_USERNAME` (the Docker Hub user) and `DOCKERHUB_TOKEN` (the
    token), and a repository variable `DOCKERHUB_IMAGE` set to the lowercase
-   `<user>/gitquarry`.
+   `yerasuu/gitquarry`.
 4. Restrict who may push `v*` tags: only a tag push reads those secrets, and
    the first step of the release fails early, naming what is missing, if any
    of the three is unset.
@@ -36,7 +36,7 @@ release.
 ## Pull the image
 
 ```sh
-docker pull <user>/gitquarry:0.7.0
+docker pull yerasuu/gitquarry:0.7.0
 ```
 
 A public repository needs no login to pull. Anonymous pulls are rate limited
@@ -50,7 +50,7 @@ cp deploy/gitquarry.minio-test.toml.example gitquarry.toml   # edit: bucket, pas
 sudo chown 10001:10001 gitquarry.toml && chmod 0600 gitquarry.toml
 # volumes written as root by an older image (README, "Running") need
 # `chown -R 10001:10001` once; a fresh named volume is already owned by 10001.
-export GITQUARRY_IMAGE=<user>/gitquarry GITQUARRY_VERSION=0.7.0
+export GITQUARRY_IMAGE=yerasuu/gitquarry GITQUARRY_VERSION=0.7.0
 docker compose -f deploy/docker-compose.hub.yml up -d
 ```
 
@@ -66,8 +66,8 @@ front of it. ssh is published on `2222`.
 The image digest is what the release attests, not the tag:
 
 ```sh
-docker buildx imagetools inspect <user>/gitquarry:0.7.0   # Digest: sha256:...
-gh attestation verify oci://docker.io/<user>/gitquarry@sha256:<digest> --repo OWNER/REPO
+docker buildx imagetools inspect yerasuu/gitquarry:0.7.0   # Digest: sha256:...
+gh attestation verify oci://docker.io/yerasuu/gitquarry@sha256:<digest> --repo OWNER/REPO
 sha256sum -c SHA256SUMS --ignore-missing                        # for the tarballs
 gh attestation verify gitquarry-0.7.0-aarch64-unknown-linux-gnu.tar.gz --repo OWNER/REPO
 ```
@@ -97,7 +97,7 @@ previous version, unless the notes say the bucket was migrated past it.
 
 Blue/green (`scripts/deploy/deploy.sh`) installs a release from
 `gitquarry-image.tar` in the verified release directory, loaded as
-`gitquarry:X.Y.Z`. To feed it from Docker Hub, pull `<user>/gitquarry@sha256:<verified digest>`,
+`gitquarry:X.Y.Z`. To feed it from Docker Hub, pull `yerasuu/gitquarry@sha256:<verified digest>`,
 tag it `gitquarry:X.Y.Z` (`docker tag`) and
 `docker save -o gitquarry-image.tar gitquarry:X.Y.Z` as the `FETCH` step; the tag signature check is unchanged.
 

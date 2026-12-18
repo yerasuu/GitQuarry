@@ -1,13 +1,13 @@
 # Pull-only variant of docker-compose.yml for the image the release workflow
 # publishes to Docker Hub. Set GITQUARRY_IMAGE to the lowercase Docker Hub
 # repository and GITQUARRY_VERSION to a release (`0.7.0`, no `v`):
-#   GITQUARRY_IMAGE=someuser/gitquarry GITQUARRY_VERSION=0.7.0 \
+#   GITQUARRY_IMAGE=yerasuu/gitquarry GITQUARRY_VERSION=0.7.0 \
 #     docker compose -f deploy/docker-compose.hub.yml up -d
 # Nothing is built here. No reverse proxy labels: put your own in front of
 # 127.0.0.1:8080, see docs/deploy-raspberry-pi.md.
 services:
   gitquarry:
-    image: ${GITQUARRY_IMAGE:?set GITQUARRY_IMAGE, e.g. someuser/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION}
+    image: ${GITQUARRY_IMAGE:?set GITQUARRY_IMAGE, e.g. yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION}
     container_name: gitquarry
     restart: unless-stopped
     # Docker sends SIGKILL 10 s after SIGTERM by default
@@ -75,7 +75,7 @@ services:
   # only route is `/_internal/health`, which needs the internal token; the
   # image has no curl, so there is no check to run here.
   gitquarry-tracker:
-    image: ${GITQUARRY_IMAGE:?set GITQUARRY_IMAGE, e.g. someuser/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION}
+    image: ${GITQUARRY_IMAGE:?set GITQUARRY_IMAGE, e.g. yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION}
     container_name: gitquarry-tracker
     entrypoint: ["gitquarry-tracker"]
     # Resets the image CMD, which holds core's `--web-bind` flags.
@@ -95,7 +95,7 @@ services:
       - ../gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
 
   gitquarry-artifacts:
-    image: ${GITQUARRY_IMAGE:?set GITQUARRY_IMAGE, e.g. someuser/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION}
+    image: ${GITQUARRY_IMAGE:?set GITQUARRY_IMAGE, e.g. yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION}
     container_name: gitquarry-artifacts
     entrypoint: ["gitquarry-artifacts"]
     command: []
