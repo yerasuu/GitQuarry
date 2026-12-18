@@ -132,9 +132,9 @@ fn expires_in(expires_at: &str, before: u64, days: u64) {
 async fn renewing_extends_the_expiry_within_the_maximum_and_nothing_else() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path(), 60).await;
+    let before = now();
     let token = env.token(Lifetime::Days(10)).await;
     let before_renewal = env.stored(&token).await.unwrap();
-    let before = now();
 
     let page = env.renew(&token, "").await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
@@ -407,4 +407,120 @@ async fn only_the_documented_methods_are_taken() {
         let page = env.call(method, uri, &token.bearer, None, None).await;
         assert_eq!(page.status, StatusCode::METHOD_NOT_ALLOWED, "{uri}");
     }
+}
+
+/// Moves the token's `created_at` back to `secs`, as if it had been created
+/// then.
+async fn created_at(env: &Env, token: &Token, secs: u64) {
+    let (stored, etag) = PersonalAccessToken::get(env.ctx.backend().as_ref(), &env.ctx.cipher, token.uid.as_str())
+        .await
+        .unwrap();
+    let mut stored = stored.unwrap();
+    stored.created_at = format_unix_secs(secs);
+    stored
+        .put(env.ctx.backend().as_ref(), &env.ctx.cipher, etag.as_deref())
+        .await
+        .unwrap();
+}
+
+/// Under a maximum of 60 days, no sum of renewals takes a token past its
+/// creation plus 60 days: a token made 50 days ago (and an hour) renews for
+/// 10 days, not 11, and the default renewal stops at the cap.
+#[tokio::test]
+async fn renewals_never_take_a_token_past_its_creation_plus_the_maximum() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path(), 60).await;
+    let token = env.token(Lifetime::Days(10)).await;
+    let created = now() - 50 * 86400 + 3600;
+    created_at(&env, &token, created).await;
+    let cap = format_unix_secs(created + 60 * 86400);
+
+    let up_to = env.renew(&token, r#"{"days":10}"#).await;
+    assert_eq!(up_to.status, StatusCode::OK, "{}", up_to.body);
+    let renewed = env.stored(&token).await.unwrap().expires_at;
+
+    let past = env.renew(&token, r#"{"days":11}"#).await;
+    assert_eq!(past.status, StatusCode::FORBIDDEN, "{}", past.body);
+    let body = json(&past);
+    assert_eq!(body["code"], "forbidden");
+    assert!(body["message"].as_str().unwrap().contains(&cap), "{body}");
+    assert!(body["hint"].as_str().unwrap().contains("/_account/pat"), "{body}");
+    assert_eq!(env.stored(&token).await.unwrap().expires_at, renewed);
+
+    let dry = env
+        .call(
+            Method::POST,
+            &format!("{RENEW}?dry_run=true"),
+            &token.bearer,
+            Some(r#"{"days":11}"#),
+            None,
+        )
+        .await;
+    assert_eq!(dry.status, StatusCode::FORBIDDEN, "{}", dry.body);
+
+    let default = env.renew(&token, "{}").await;
+    assert_eq!(default.status, StatusCode::OK, "{}", default.body);
+    assert_eq!(json(&default)["expires_at"], cap.as_str());
+
+    // A token made now, as the web UI makes one, still gets the whole maximum.
+    let before = now();
+    let fresh = env.token(Lifetime::Default).await;
+    expires_in(
+        env.stored(&fresh).await.unwrap().expires_at.as_deref().unwrap(),
+        before,
+        60,
+    );
+    let fresh_renewal = env.renew(&fresh, r#"{"days":60}"#).await;
+    assert_eq!(fresh_renewal.status, StatusCode::OK, "{}", fresh_renewal.body);
+}
+
+#[tokio::test]
+async fn a_token_past_its_cap_is_never_renewed_but_still_works_until_it_expires() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path(), 60).await;
+    let token = env.token(Lifetime::Days(30)).await;
+    created_at(&env, &token, now() - 61 * 86400).await;
+    let expires = env.stored(&token).await.unwrap().expires_at;
+
+    for body in ["{}", r#"{"days":1}"#] {
+        let page = env.renew(&token, body).await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{body}: {}", page.body);
+    }
+    assert_eq!(env.stored(&token).await.unwrap().expires_at, expires);
+    let whoami = env.call(Method::GET, WHOAMI, &token.bearer, None, None).await;
+    assert_eq!(whoami.status, StatusCode::OK, "{}", whoami.body);
+}
+
+#[tokio::test]
+async fn under_a_maximum_a_token_without_a_creation_time_is_never_renewed() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path(), 60).await;
+    let token = env.token(Lifetime::Days(30)).await;
+    let (stored, etag) = PersonalAccessToken::get(env.ctx.backend().as_ref(), &env.ctx.cipher, token.uid.as_str())
+        .await
+        .unwrap();
+    let mut stored = stored.unwrap();
+    stored.created_at = String::new();
+    stored
+        .put(env.ctx.backend().as_ref(), &env.ctx.cipher, etag.as_deref())
+        .await
+        .unwrap();
+
+    let page = env.renew(&token, r#"{"days":1}"#).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert!(json(&page)["hint"].as_str().unwrap().contains("/_account/pat"));
+}
+
+/// Without a maximum there is no cap: an old token renews for what it asks.
+#[tokio::test]
+async fn without_a_maximum_an_old_token_still_renews() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path(), 0).await;
+    let token = env.token(Lifetime::Days(30)).await;
+    created_at(&env, &token, now() - 400 * 86400).await;
+    let before = now();
+
+    let page = env.renew(&token, r#"{"days":365}"#).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    expires_in(json(&page)["expires_at"].as_str().unwrap(), before, 365);
 }
