@@ -842,6 +842,45 @@ there.
 The threat model, what to configure in the proxy and how to verify each hop are in
 [docs/post-quantum.md](docs/post-quantum.md).
 
+## API errors
+
+Every `/_api/v1` failure is `{"code", "message", "hint"}`. `code` is one of
+a closed list (below), and each code always carries the same HTTP status,
+whatever the endpoint. `message` and `hint` are text and may be reworded;
+`hint` is always a string saying what to do next (the request or command that
+fixes it). A new code is a new release, never a reuse of a close one.
+`/_packages/*` answers with these codes when core refuses the request, and
+with the registry's own (`quota_exceeded`, `scope_mismatch`, `busy`, ...)
+when `gitquarry-artifacts` does.
+
+| `code` | HTTP | Meaning |
+|---|---|---|
+| `unauthenticated` | 401 | No bearer credential was sent. |
+| `invalid_token` | 401 | Malformed, unknown, revoked or expired token, or its owner is gone. |
+| `forbidden` | 403 | The token's scopes, ceiling, paths or owner's permission don't allow it. |
+| `not_found` | 404 | No such endpoint, repo, revision, path, merge request or release for this token. |
+| `method_not_allowed` | 405 | The endpoint doesn't take that method. |
+| `invalid_cursor` | 400 | A `cursor` this server did not issue for this listing. |
+| `invalid_parameter` | 400 | A parameter, header, path or body field is missing or invalid. |
+| `response_too_large` | 400 | The answer is over `[api] max_response_bytes`. |
+| `request_too_large` | 413 | The request body is over what the write accepts. |
+| `idempotency_key_reused` | 422 | The `Idempotency-Key` was used for a different request. |
+| `idempotency_key_in_use` | 409 | The first request with this key is still running. |
+| `already_exists` | 409 | A repo or release with that name exists. |
+| `edit_conflict` | 409 | The thing changed between read and write; nothing written. |
+| `invalid_state` | 409 | The merge request's status or draft state doesn't allow the action. |
+| `stale_head` | 409 | The review names a source head that is no longer current. |
+| `merge_blocked` | 409 | A gate refuses the merge for now. |
+| `merge_conflict` | 409 | The merge would conflict; nothing written. |
+| `token_scope_full` | 409 | Adding the repos passes the most repos one token may name. |
+| `rate_limited` | 429 | Over the rate limit; `Retry-After` says when to retry. |
+| `internal` | 500 | Server-side failure; details only in the server log. |
+| `artifacts_unreachable` | 502 | `/_packages/*` couldn't reach `gitquarry-artifacts`. |
+| `artifacts_unavailable` | 503 | `/_packages/*` on an instance without `[artifacts]`. |
+
+`gq` maps the status to its exit code (see below): 401 and 403 to 3, 404 to 4,
+409 to 5, 429 to 6, 5xx to 8, any other 4xx to 1.
+
 ## Command-line client (`gq`)
 
 `gq` (crate `gitquarry-cli`) is a `gh`-style client of the `/_api/v1` API: it

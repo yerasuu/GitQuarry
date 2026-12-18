@@ -85,6 +85,10 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 
 ### Added
 
+- `/_api/v1` errors come from a closed list of 22 codes, each with one fixed
+  HTTP status, and every error carries a `hint` string with the next step
+  (it was `null` for some). The table is in the README ("API errors").
+
 - Every config key can be overridden without editing the file: `--set
   section.key=value`, or an environment variable `GITQUARRY__SECTION__KEY`
   (`GITQUARRY_TRACKER__`, `GITQUARRY_ARTIFACTS__` and `GITQUARRY_FEDERATION__`
