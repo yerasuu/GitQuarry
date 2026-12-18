@@ -901,18 +901,30 @@ the key out, or set a number, to keep a ceiling on every token.
 ## API resources
 
 `/_api/v1` addresses a repo by its `uid`, which a rename or move never
-changes: `GET /_api/v1/repos/{uid}`, `PATCH /_api/v1/repos/{uid}`,
-`POST /_api/v1/repos/{uid}/forks`. `GET /_api/v1/repos?full_name=team/api`
+changes, and everything in a repo below it:
+
+| Request | What it does |
+| --- | --- |
+| `GET`, `PATCH /_api/v1/repos/{uid}` | The repo; its description, visibility, archived flag |
+| `POST /_api/v1/repos/{uid}/forks` | Fork it |
+| `GET /_api/v1/repos/{uid}/{tree,blob,commits,diff,search}` | Read it at `?rev=`, with `path`, `base`, `q` and the rest as query parameters |
+| `GET`, `POST /_api/v1/repos/{uid}/merges` | List merge requests (`?status=`, `?q=`), open one |
+| `GET`, `PATCH /_api/v1/repos/{uid}/merges/{number}` | One merge request; edit its title, description, labels, assignees, reviewers |
+| `POST /_api/v1/repos/{uid}/merges/{number}/{comments,reviews}` | Comment, review |
+| `POST /_api/v1/repos/{uid}/merges/{number}/{merge,close,reopen,ready,draft}` | Merge or change its state |
+
+`GET /_api/v1/repos?full_name=team/api`
 finds a name's uid: a page holding that one repo, or an empty one when the
 token can't read it. A uid the token can't see, whether it doesn't name it,
 its owner can't read it, it was deleted, it never existed or it is not a
-uid at all, answers the same `not_found` body.
+uid at all, answers the same `not_found` body; so does a merge request
+`{number}` that is missing or not a number.
 
 Every resource answer starts with the same fields:
 
 | Field | Meaning |
 | --- | --- |
-| `uid` | The resource's id; `null` only in a dry run of a create or fork |
+| `uid` | The resource's id (a merge request's is its number); `null` only in a dry run of a create or fork |
 | `url` | Its absolute API URL, from the request's `Host` |
 | `created_at`, `updated_at` | RFC 3339 UTC, `null` where not recorded (a repo made before 0.7.0) |
 | `permission` | The lower of the token owner's permission and the token's ceiling; `null` when the token doesn't name the repo |
@@ -921,10 +933,12 @@ Every resource answer starts with the same fields:
 A `GET` of a resource answers a strong `ETag`. A `PATCH` (and, as they move
 over, a `DELETE`) takes `If-Match` with it to apply only to that version:
 any other version answers `precondition_failed` (412) and writes nothing;
-`*` matches any version. `If-Match` is optional: without it the write
-applies to the version the request read, and a change landing in between
-is `edit_conflict` (409). Code, merge request and release endpoints still
-take `{namespace/name}` paths; they move to uids before 0.7.0 is tagged.
+`*` matches any version. A merge request's state changes and merge take it
+too, and its tag covers the source head, so a push since the read is 412.
+`If-Match` is optional: without it the write applies to the version the
+request read, and a change landing in between is `edit_conflict` (409).
+Release endpoints still take `{namespace/name}` paths; they move to uids
+before 0.7.0 is tagged.
 
 ## API errors
 
@@ -1021,8 +1035,8 @@ gq auth status
 | `gq completion <shell>` | Shell completion script |
 
 The repo is `-R/--repo namespace/name` (nested groups allowed), or `GQ_REPO`;
-`gq repo view|fork|edit` also take it as an argument and look its uid up
-with `?full_name=` first. Every command has
+`gq repo view|fork|edit` also take it as an argument. `gq repo`, `gq code`
+and `gq mr` look its uid up with `?full_name=` first. Every command has
 `--help` with examples.
 
 **Repo timestamps.** Every repo answer carries `created_at` and `updated_at`

@@ -36,6 +36,14 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   gone, with no alias, replaced by `/_api/v1/repos/{uid}` and
   `/_api/v1/repos/{uid}/forks`. Look a name's uid up with
   `GET /_api/v1/repos?full_name=namespace/name`; `gq` does it for you.
+- The code and merge request endpoints of the 0.7.0 pre-releases moved under
+  the repo's uid, with no alias: `/_api/v1/code/<op>/{namespace/name}` is now
+  `/_api/v1/repos/{uid}/<op>` (`log` is now `commits`), and
+  `/_api/v1/merges/<op>/{namespace/name}?number=N` is now
+  `/_api/v1/repos/{uid}/merges[/N[/<action>]]`. A merge request answer
+  carries the shared fields every resource has, with its number as `uid`.
+  An invalid repo or merge request number answers `not_found`, as a missing
+  one does.
 - `gitquarry-artifacts` and `gitquarry` talk through a new loopback
   contract (`/_internal/artifacts/namespace-permission` and the
   `x-gitquarry-caller`, `-owner`, `-namespace` and `-npm-registry-url`
@@ -186,43 +194,45 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - `[api] max_token_lifetime_days`: the most days a personal access token may
   be created or renewed for (absent: 365; an explicit `0`: no maximum, and
   only then may a token be created without an expiry).
-- `/_api/v1/code` endpoints, to read a repo without cloning it (token with
-  `repo:read`, kept inside the token's paths; every answer names the commit
-  it read as `revision`, so `?rev=<revision>` repeats it):
-  - `GET /_api/v1/code/tree/{namespace/name}?path=`: a directory, paged.
-  - `GET /_api/v1/code/blob/{namespace/name}?path=&start=&end=`: a file or
-    a range of its lines; a large one comes back cut with `truncated`, a
-    binary one without content.
-  - `GET /_api/v1/code/log/{namespace/name}?path=&since=`: commits, paged.
-  - `GET /_api/v1/code/diff/{namespace/name}?base=&path=`: changed files
-    and their patch between two revisions, cut with `truncated` when large.
-  - `GET /_api/v1/code/search/{namespace/name}?q=&path=`: lines that
-    contain a text, paged.
+- Code endpoints, to read a repo without cloning it (token with `repo:read`,
+  kept inside the token's paths; every answer names the commit it read as
+  `revision`, so `?rev=<revision>` repeats it):
+  - `GET /_api/v1/repos/{uid}/tree?path=`: a directory, paged.
+  - `GET /_api/v1/repos/{uid}/blob?path=&start=&end=`: a file or a range of
+    its lines; a large one comes back cut with `truncated`, a binary one
+    without content.
+  - `GET /_api/v1/repos/{uid}/commits?path=&since=`: commits, paged.
+  - `GET /_api/v1/repos/{uid}/diff?base=&path=`: changed files and their
+    patch between two revisions, cut with `truncated` when large.
+  - `GET /_api/v1/repos/{uid}/search?q=&path=`: lines that contain a text,
+    paged.
   - On a repo larger than `[api] path_required_above_mib` (256 MiB by
-    default), log and search need a `path`.
-- `/_api/v1/merges` endpoints, to work with merge requests (reads need
-  `repo:read`; opening, commenting and reviewing need `repo:write`; editing,
-  closing or reopening someone else's merge request, and merging, need
-  developer on the repo as in the web UI; a token confined to paths gets
-  none of them). The merge request's number goes in `?number=`:
-  - `GET /_api/v1/merges/list/{namespace/name}?status=&q=`: merge requests,
-    newest first, paged; `status` is `open` (default), `closed` or `all`.
-  - `GET /_api/v1/merges/view/{namespace/name}?number=`: one merge request
-    with its reviews, comments, source head and whether it would merge
-    cleanly.
-  - `POST /_api/v1/merges/create/{namespace/name}`: open a merge request
-    from a branch of the repo or of a fork of it.
-  - `POST /_api/v1/merges/comment/{namespace/name}?number=`: comment on the
+    default), commits and search need a `path`.
+- Merge request endpoints (reads need `repo:read`; opening, commenting and
+  reviewing need `repo:write`; editing, closing or reopening someone else's
+  merge request, and merging, need developer on the repo as in the web UI;
+  a token confined to paths gets none of them):
+  - `GET /_api/v1/repos/{uid}/merges?status=&q=`: merge requests, newest
+    first, paged; `status` is `open` (default), `closed` or `all`.
+  - `POST /_api/v1/repos/{uid}/merges`: open a merge request from a branch
+    of the repo or of a fork of it.
+  - `GET /_api/v1/repos/{uid}/merges/{number}`: one merge request with its
+    reviews, comments, source head and whether it would merge cleanly, and
+    an `ETag`.
+  - `PATCH /_api/v1/repos/{uid}/merges/{number}`: title, description,
+    labels, assignees, reviewers.
+  - `POST /_api/v1/repos/{uid}/merges/{number}/comments`: comment on the
     thread or on a diff line.
-  - `POST /_api/v1/merges/review/{namespace/name}?number=`: approve,
-    request changes or comment, naming the source head reviewed; a review
-    of an older head is refused.
-  - `PATCH /_api/v1/merges/edit/{namespace/name}?number=`: title,
-    description, labels, assignees, reviewers.
-  - `POST /_api/v1/merges/{close,reopen,ready,draft}/{namespace/name}?number=`.
-  - `POST /_api/v1/merges/merge/{namespace/name}?number=`: merge with
-    `merge`, `squash`, `rebase` or `fast_forward`, optionally deleting the
-    source branch.
+  - `POST /_api/v1/repos/{uid}/merges/{number}/reviews`: approve, request
+    changes or comment, naming the source head reviewed; a review of an
+    older head is refused.
+  - `POST /_api/v1/repos/{uid}/merges/{number}/{close,reopen,ready,draft}`.
+  - `POST /_api/v1/repos/{uid}/merges/{number}/merge`: merge with `merge`,
+    `squash`, `rebase` or `fast_forward`, optionally deleting the source
+    branch.
+  - Edits, state changes and merges take `If-Match` with the `ETag` read,
+    and then apply only if the merge request (its source head included) is
+    still that version.
 - `/_api/v1/releases` endpoints, to work with releases and their files
   (reads need `repo:read`, and a draft shows only to a token that could
   publish it; every write needs `repo:write` and developer on the repo, as
