@@ -103,11 +103,27 @@ fn highest_tier(scopes: &BTreeSet<ApiScope>, tiers: &[(ApiScope, Permission)]) -
         .map(|&(_, tier)| tier)
 }
 
+/// Which half of a read/write scope pair a request needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Read,
+    Write,
+}
+
+/// Whether `path` is `prefix` or under it, by whole segments: `src/api`
+/// covers `src/api/v1.rs`, never `src/apis`.
+pub(super) fn path_covers(prefix: &str, path: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// Who a `/_api/v1` request acts as: a live API token and its live owner.
 /// Never carries the secret, and nothing here logs it.
 ///
 /// Nothing here applies the owner's global-admin bypass: a token is held by
 /// an agent, and an admin's token gets only what its scopes and repos say.
+/// Its `admin:*` scopes reach users, groups and tokens
+/// ([`Self::instance_admin`]), never a repo.
 #[derive(Debug)]
 pub struct ApiPrincipal {
     user: User,
@@ -229,10 +245,7 @@ impl ApiPrincipal {
         validate::validate_tree_path(path).map_err(|e| ApiError::new(ErrorCode::InvalidParameter, e.to_string()))?;
         let inside = match self.token.api.as_ref().map(|grant| grant.paths.get(repo_uid)) {
             Some(None) => true,
-            Some(Some(allowed)) => allowed.iter().any(|prefix| {
-                path.strip_prefix(prefix.as_str())
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            }),
+            Some(Some(allowed)) => allowed.iter().any(|prefix| path_covers(prefix, path)),
             None => false,
         };
         if inside {
@@ -244,6 +257,29 @@ impl ApiPrincipal {
             )
             .with_hint("ask for a path under one of the token's paths, listed by whoami"))
         }
+    }
+
+    /// Whether the token holds `write`, or `read` when `level` is
+    /// [`Level::Read`]: the write scope of a pair implies the read one.
+    fn holds(&self, read: ApiScope, write: ApiScope, level: Level) -> bool {
+        self.token.api.as_ref().is_some_and(|grant| {
+            grant.scopes.contains(&write) || (level == Level::Read && grant.scopes.contains(&read))
+        })
+    }
+
+    /// Whether the token may act on its owner's own account at `level`
+    /// (`account:read`, or `account:write`): the owner's profile and
+    /// tokens, and the groups the owner sees or runs as a member.
+    pub fn account(&self, level: Level) -> bool {
+        self.holds(ApiScope::AccountRead, ApiScope::AccountWrite, level)
+    }
+
+    /// Whether this request acts as an instance admin at `level`: the owner
+    /// is one right now and the token holds `admin:read`, or `admin:write`.
+    /// Only the user, group and token endpoints ask; nothing about a repo
+    /// does, so these scopes never reach a repo the token doesn't name.
+    pub fn instance_admin(&self, level: Level) -> bool {
+        self.user.is_admin && self.holds(ApiScope::AdminRead, ApiScope::AdminWrite, level)
     }
 
     /// This principal, for [`super::batch`] to hand each of its reads.

@@ -3,6 +3,7 @@
 //! `Deserialize` type its handler uses; `tests/api_openapi.rs` holds the
 //! answers of live requests to them.
 
+mod account;
 mod code;
 mod merges;
 mod releases;
@@ -100,6 +101,7 @@ pub(super) fn all() -> Map<String, Value> {
         .chain(releases::releases())
         .chain(search::search())
         .chain(tokens::tokens())
+        .chain(account::account())
     {
         schemas.insert(name.to_string(), schema);
     }

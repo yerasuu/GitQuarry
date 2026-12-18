@@ -11,7 +11,8 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
 const DESCRIPTION: &str = "\
-GitQuarry's JSON API: repos, their code, merge requests and releases, for agents and scripts.
+GitQuarry's JSON API: repos, their code, merge requests and releases, users, groups and tokens, for agents \
+and scripts.
 
 Every request carries `Authorization: Bearer <token>`, an API access token minted on `/_account/pat`. \
 A token holds scopes (`repo:read`, `repo:write`, `repo:admin`, ...) and names the repos it reaches, each \
@@ -19,6 +20,10 @@ with a ceiling. On a repo a request acts with the lower of that ceiling and the 
 permission, and each operation says the scope and the permission it needs. A repo the token can't read \
 answers `not_found`, never `forbidden`, so a token can't probe which repos exist. `GET /_api/v1/whoami` \
 lists the token's repos and what it may do on each.
+
+`account:read` and `account:write` reach the token owner's own account, tokens and groups; `admin:read` and \
+`admin:write` reach every user, group and token, and only while the owner is an instance admin. A user, group or \
+token the token can't see answers `not_found`.
 
 A resource answer starts with `uid`, `url`, `created_at`, `updated_at`, `permission` and `can`, then \
 its own fields. `can` lists what this token may do on it right now (`read`, `write`, `admin`), from the \
@@ -156,6 +161,9 @@ fn path_parameter(capture: &str) -> Value {
         "number" => parameter_ref("MergeRequestNumber"),
         "tag" => parameter_ref("ReleaseTag"),
         "name" => parameter_ref("AssetName"),
+        "user_uid" => parameter_ref("UserUid"),
+        "group_uid" => parameter_ref("GroupUid"),
+        "token_uid" => parameter_ref("TokenUid"),
         other => json!({ "name": other, "in": "path", "required": true, "schema": { "type": "string" } }),
     }
 }
@@ -324,6 +332,27 @@ fn components(schemas: Map<String, Value>) -> Value {
                 "required": true,
                 "description": "The asset's file name as one path segment, percent-encoded.",
                 "schema": { "type": "string", "minLength": 1, "maxLength": 255 },
+            },
+            "UserUid": {
+                "name": "user_uid",
+                "in": "path",
+                "required": true,
+                "description": "The user's uid; a malformed or unknown one answers `not_found`.",
+                "schema": schemas::reference("Uid"),
+            },
+            "GroupUid": {
+                "name": "group_uid",
+                "in": "path",
+                "required": true,
+                "description": "The group's uid. One the token can't see, malformed ones included, answers the same `not_found`.",
+                "schema": schemas::reference("Uid"),
+            },
+            "TokenUid": {
+                "name": "token_uid",
+                "in": "path",
+                "required": true,
+                "description": "The token's uid. One the token can't see, malformed ones included, answers the same `not_found`.",
+                "schema": schemas::reference("Uid"),
             },
             "DryRun": {
                 "name": "dry_run",

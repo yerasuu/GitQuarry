@@ -57,7 +57,7 @@ struct AddedRepo {
     paths: Option<BTreeSet<String>>,
 }
 
-fn permission_name(permission: Permission) -> &'static str {
+pub(in crate::api) fn permission_name(permission: Permission) -> &'static str {
     match permission {
         Permission::Guest => "guest",
         Permission::Reporter => "reporter",

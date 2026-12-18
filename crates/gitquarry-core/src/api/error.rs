@@ -68,6 +68,8 @@ pub enum ErrorCode {
     /// Adding the repos would take the token past the most repos one token
     /// may name; nothing was added.
     TokenScopeFull,
+    /// The change would leave a group with no owner; nothing was written.
+    LastOwner,
     /// `/_packages/*` on an instance without `[artifacts]`.
     ArtifactsUnavailable,
     /// `/_packages/*` couldn't reach `gitquarry-artifacts`, or it stalled
@@ -78,7 +80,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code, in the order the README table lists them.
-    pub const ALL: [ErrorCode; 23] = [
+    pub const ALL: [ErrorCode; 24] = [
         ErrorCode::Unauthenticated,
         ErrorCode::InvalidToken,
         ErrorCode::Forbidden,
@@ -99,6 +101,7 @@ impl ErrorCode {
         ErrorCode::MergeBlocked,
         ErrorCode::MergeConflict,
         ErrorCode::TokenScopeFull,
+        ErrorCode::LastOwner,
         ErrorCode::ArtifactsUnavailable,
         ErrorCode::ArtifactsUnreachable,
         ErrorCode::Internal,
@@ -126,6 +129,7 @@ impl ErrorCode {
             ErrorCode::MergeBlocked => "merge_blocked",
             ErrorCode::MergeConflict => "merge_conflict",
             ErrorCode::TokenScopeFull => "token_scope_full",
+            ErrorCode::LastOwner => "last_owner",
             ErrorCode::ArtifactsUnavailable => "artifacts_unavailable",
             ErrorCode::ArtifactsUnreachable => "artifacts_unreachable",
             ErrorCode::Internal => "internal",
@@ -150,7 +154,8 @@ impl ErrorCode {
             | ErrorCode::StaleHead
             | ErrorCode::MergeBlocked
             | ErrorCode::MergeConflict
-            | ErrorCode::TokenScopeFull => StatusCode::CONFLICT,
+            | ErrorCode::TokenScopeFull
+            | ErrorCode::LastOwner => StatusCode::CONFLICT,
             ErrorCode::PreconditionFailed => StatusCode::PRECONDITION_FAILED,
             ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::ArtifactsUnavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -165,7 +170,9 @@ impl ErrorCode {
             ErrorCode::Unauthenticated => "No bearer credential was sent.",
             ErrorCode::InvalidToken => "The bearer token is malformed, unknown, revoked, expired or its owner is gone.",
             ErrorCode::Forbidden => "The token's scopes, ceiling, paths or owner's permission don't allow this.",
-            ErrorCode::NotFound => "No such endpoint, repo, revision, path, merge request or release for this token.",
+            ErrorCode::NotFound => {
+                "No such endpoint, repo, revision, path, merge request, release, user, group or token for this token."
+            }
             ErrorCode::MethodNotAllowed => "The endpoint doesn't take that HTTP method.",
             ErrorCode::InvalidCursor => "The `cursor` was not issued for this listing.",
             ErrorCode::InvalidParameter => "A query parameter, header, path or JSON body field is missing or invalid.",
@@ -174,16 +181,19 @@ impl ErrorCode {
             ErrorCode::IdempotencyKeyInUse => "The first request with this `Idempotency-Key` is still running.",
             ErrorCode::RateLimited => "Over the token's rate limit, or the client address's for failed credentials.",
             ErrorCode::ResponseTooLarge => "The answer is over the instance's `[api] max_response_bytes`.",
-            ErrorCode::AlreadyExists => "A repo, release or branch with that name already exists.",
+            ErrorCode::AlreadyExists => "A repo, release, branch, user or group with that name already exists.",
             ErrorCode::EditConflict => "The thing changed between the read and the write; nothing was written.",
             ErrorCode::PreconditionFailed => "`If-Match` names an older version of the resource; nothing was written.",
-            ErrorCode::InvalidState => "The merge request's status or draft state doesn't allow the action.",
+            ErrorCode::InvalidState => {
+                "The merge request's status or draft state, or a group's subgroups, don't allow the action."
+            }
             ErrorCode::StaleHead => "The review or commit names a head that is no longer the branch's head.",
             ErrorCode::MergeBlocked => {
                 "A gate refuses the merge for now: reviews, a diverged fast-forward, a gone branch."
             }
             ErrorCode::MergeConflict => "The merge would conflict; nothing was written.",
             ErrorCode::TokenScopeFull => "Adding the repos would pass the most repos one token may name.",
+            ErrorCode::LastOwner => "The change would leave a group without an owner; nothing was written.",
             ErrorCode::ArtifactsUnavailable => "`/_packages/*` on an instance without `[artifacts]`.",
             ErrorCode::ArtifactsUnreachable => "The package registry didn't answer or stalled.",
             ErrorCode::Internal => "A server-side failure; the details are in the server log, not in the answer.",
@@ -222,6 +232,7 @@ impl ErrorCode {
                 "merge the target branch into the source, resolve the conflicts, push and retry"
             }
             ErrorCode::TokenScopeFull => "use another token for the rest of the repos",
+            ErrorCode::LastOwner => "make another member an owner first, then retry",
             ErrorCode::ArtifactsUnavailable => "an operator enables it with an `[artifacts]` section in gitquarry.toml",
             ErrorCode::ArtifactsUnreachable => {
                 "retry later; if it persists, an operator should check gitquarry-artifacts"

@@ -47,23 +47,7 @@ pub async fn create(
     parent: Option<&Group>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Option<Cas>> {
-    access::validate_username(segment)?; // same charset rules as a username
-    let name = match parent {
-        Some(parent) => {
-            // `+ 1` for the segment about to be appended: the cap is on the
-            // resulting path, and past it `ancestor_group_names` would stop
-            // short of the new group, silently dropping its own members from
-            // every permission check on its repos.
-            if access::ancestor_group_names(&parent.name).len() + 1 > access::MAX_GROUP_DEPTH {
-                bail!(
-                    "{}",
-                    gitquarry_i18n::shared::auth::group_nesting_too_deep(locale, access::MAX_GROUP_DEPTH)
-                );
-            }
-            format!("{}/{segment}", parent.name)
-        }
-        None => segment.to_string(),
-    };
+    let name = full_name(segment, parent, locale)?;
     // A group path and a repo path share one URL space (`/<namespace>/<name>`),
     // so a subgroup can't take a name a repo already holds — the namespace
     // reservation below only guards against other users/groups, which is the
@@ -106,6 +90,31 @@ pub async fn create(
         access::add_user_group_index(ctx.backend().as_ref(), &ctx.cipher, member_uid, &group.uid).await;
     }
     Ok(Some(cas))
+}
+
+/// The path a group named `segment` under `parent` (top level when `None`)
+/// gets, which is also its name.
+///
+/// # Errors
+///
+/// `segment` breaks the username rules, or the path would nest deeper than
+/// `access::MAX_GROUP_DEPTH`.
+pub fn full_name(segment: &str, parent: Option<&Group>, locale: gitquarry_i18n::Locale) -> Result<String> {
+    access::validate_username(segment)?; // same charset rules as a username
+    let Some(parent) = parent else {
+        return Ok(segment.to_string());
+    };
+    // `+ 1` for the segment about to be appended: the cap is on the resulting
+    // path, and past it `ancestor_group_names` would stop short of the new
+    // group, silently dropping its own members from every permission check
+    // on its repos.
+    if access::ancestor_group_names(&parent.name).len() + 1 > access::MAX_GROUP_DEPTH {
+        bail!(
+            "{}",
+            gitquarry_i18n::shared::auth::group_nesting_too_deep(locale, access::MAX_GROUP_DEPTH)
+        );
+    }
+    Ok(format!("{}/{segment}", parent.name))
 }
 
 /// Best-effort: deletes the group object then releases its uid/namespace/
@@ -158,9 +167,19 @@ pub async fn visible_groups(ctx: &AppContext, me: &User) -> Result<Vec<Group>> {
     if me.is_admin {
         return access::list_all_groups(&ctx.backend(), &ctx.cipher).await;
     }
+    member_groups(ctx, &me.uid).await
+}
+
+/// [`visible_groups`] without the global-admin case: the groups `user_uid`
+/// belongs to and their subgroups, by name.
+///
+/// # Errors
+///
+/// Storage or decryption failures.
+pub async fn member_groups(ctx: &AppContext, user_uid: &Uid) -> Result<Vec<Group>> {
     let backend = ctx.backend();
     let mut groups = Vec::new();
-    let mut frontier = access::list_groups_for_user(backend.as_ref(), &ctx.cipher, &me.uid).await?;
+    let mut frontier = access::list_groups_for_user(backend.as_ref(), &ctx.cipher, user_uid).await?;
     // Breadth-first over the child index, bounded by `MAX_GROUP_DEPTH`
     // levels the same way `ancestor_group_names` bounds the other
     // direction: a subtree can be wide, but never deeper than a group path
@@ -231,12 +250,24 @@ pub async fn set_member(
 /// needs cleaning up.
 pub async fn remove_member(ctx: &AppContext, group: &mut Group, username: &str) -> Result<()> {
     if let Some(user) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?.0 {
-        group.members.remove(&user.uid);
-        group.legacy_owners.remove(&user.uid);
-        for team in &mut group.legacy_teams {
-            team.members.remove(&user.uid);
-        }
-        access::remove_user_group_index(ctx.backend().as_ref(), &ctx.cipher, &user.uid, &group.uid).await;
+        remove_member_uid(ctx, group, &user.uid).await;
     }
     Ok(())
+}
+
+/// [`remove_member`] by uid, which also reaches the orphaned entry of a
+/// since-deleted user that no username names any more.
+pub async fn remove_member_uid(ctx: &AppContext, group: &mut Group, user_uid: &Uid) {
+    drop_member(group, user_uid);
+    access::remove_user_group_index(ctx.backend().as_ref(), &ctx.cipher, user_uid, &group.uid).await;
+}
+
+/// What [`remove_member_uid`] changes in `group` itself, for a caller that
+/// only previews the removal and so must leave the index alone.
+pub fn drop_member(group: &mut Group, user_uid: &Uid) {
+    group.members.remove(user_uid);
+    group.legacy_owners.remove(user_uid);
+    for team in &mut group.legacy_teams {
+        team.members.remove(user_uid);
+    }
 }

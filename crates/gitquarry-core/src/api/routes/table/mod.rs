@@ -1,6 +1,7 @@
 //! The routes, one file per resource family; [`routes`] is their order in
 //! the index and the document.
 
+mod account;
 mod merges;
 mod releases;
 mod repos;
@@ -34,6 +35,9 @@ pub(in crate::api) fn routes() -> Vec<Route> {
     routes.extend(releases::release_routes());
     routes.extend(search::search_routes());
     routes.extend(tokens::token_routes());
+    routes.extend(account::token_uid_routes());
+    routes.extend(account::user_routes());
+    routes.extend(account::group_routes());
     routes
 }
 

@@ -17,6 +17,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::merge_requests::{self, MergeRequestMeta};
 use gitquarry_core::storage::search_index::{self, IndexedCommit, SearchIndex};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Work, account, send};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +29,7 @@ const METHODS: [&str; 5] = ["GET", "POST", "PATCH", "DELETE", "PUT"];
 struct Fixture {
     ctx: Arc<AppContext>,
     repo: Uid,
+    alice: Uid,
     bearer: String,
     _work: Work,
 }
@@ -65,6 +67,7 @@ async fn fixture(dir: &Path) -> Fixture {
     Fixture {
         ctx,
         repo: resolved.uid,
+        alice: alice.uid,
         bearer: format!("Bearer {secret}"),
         _work: work,
     }
@@ -99,6 +102,9 @@ impl Fixture {
             .replace("{number}", "1")
             .replace("{tag}", "v1%2Frc1")
             .replace("{name}", "a.txt")
+            .replace("{user_uid}", self.alice.as_str())
+            .replace("{group_uid}", Uid::new().as_str())
+            .replace("{token_uid}", Uid::new().as_str())
     }
 }
 
@@ -374,6 +380,20 @@ async fn the_schemas_hold_the_fields_the_answers_send() {
     same_fields(&spec, "MergeRequestPage", &fixture.get(&format!("{repo}/merges")).await);
     same_fields(&spec, "ReleasePage", &fixture.get(&format!("{repo}/releases")).await);
     same_fields(&spec, "AuditPage", &fixture.get("/_api/v1/tokens/self/audit").await);
+
+    let users = fixture.get("/_api/v1/users?username=alice").await;
+    same_fields(&spec, "UserPage", &users);
+    same_fields(&spec, "User", &users["items"][0]);
+    let tokens = fixture.get("/_api/v1/tokens").await;
+    same_fields(&spec, "TokenPage", &tokens);
+    same_fields(&spec, "Token", &tokens["items"][0]);
+    domain::group::create(&fixture.ctx, "team", None, fixture.alice.clone(), None, Locale::DEFAULT)
+        .await
+        .unwrap()
+        .unwrap();
+    let groups = fixture.get("/_api/v1/groups").await;
+    same_fields(&spec, "GroupPage", &groups);
+    same_fields(&spec, "Group", &groups["items"][0]);
 
     let hits = fixture.get("/_api/v1/search?type=repos&q=proj").await;
     same_fields(&spec, "SearchHits", &hits);

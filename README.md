@@ -415,7 +415,8 @@ Authenticate with an API personal access token from `/_account/pat` (kind
 "API") holding `packages:read` (download) or `packages:write` (publish), sent
 as `Authorization: Bearer`; such a token needs no repo. API tokens carry
 scopes (`repo:read`, `repo:write`, `repo:admin`, `tracker:read`,
-`tracker:write`, `packages:read`, `packages:write`) and may confine a repo to
+`tracker:write`, `packages:read`, `packages:write`, `account:read`,
+`account:write`, `admin:read`, `admin:write`) and may confine a repo to
 paths; they work on `/_api/v1` and `/_packages/*` and are refused by git, and
 git tokens are refused by both. What it may do is the
 lower of its scope and your own permission over the namespace (reporter to
@@ -868,7 +869,12 @@ The threat model, what to configure in the proxy and how to verify each hop are 
 works: git tokens clone and push over HTTPS, API tokens work on `/_api/v1`
 and `/_packages/*`. An API token carries scopes, a ceiling per repo and
 optional paths; the read-only scopes (`repo:read`, `tracker:read`,
-`packages:read`) are how a token is kept to reading.
+`packages:read`, `account:read`, `admin:read`) are how a token is kept to
+reading. `account:*` reaches the owner's own account, tokens and groups;
+`admin:*` every user, group and token, and only while the owner is an
+instance admin: the check is made on each request, so a demoted admin's
+tokens lose it at once. Neither needs a repo, and neither reaches into a
+repo.
 
 A token expires after 90 days unless another lifetime is picked: 30 days, a
 custom number of days, the maximum, or (with no maximum) no expiry.
@@ -889,6 +895,21 @@ A token manages its own lifetime through the API, with no particular scope:
 Both take `?dry_run=true` and `Idempotency-Key` like every write, and are
 recorded in the audit log (`pat.renew`, `pat.revoke`; a renewal also in the
 token's own trail). An expired token can't renew itself: mint a new one.
+
+The owner's other tokens, and for an instance admin everyone's, are managed
+through the API too:
+
+| Request | What it does |
+| --- | --- |
+| `GET /_api/v1/tokens` | The owner's tokens, git and API, this one marked `current` (`account:read`) |
+| `GET /_api/v1/users/{user_uid}/tokens` | One user's tokens: your own with `account:read`, anyone's for an admin with `admin:read` |
+| `GET`, `DELETE /_api/v1/tokens/{token_uid}` | One token; revoke it (your own with `account:write`, anyone's for an admin with `admin:write`) |
+| `POST /_api/v1/tokens/{token_uid}/renew` `{"days": N}` | Renew another token of yours (`account:write`), only one that reaches no further than the calling token: no scope, repo, higher ceiling or path outside its own |
+
+A token answer has `owner_uid`, `label`, `kind` (`git` or `api`), `scopes`,
+`repos` (`[{repo_uid, ceiling, paths}]`), `expires_at`, `last_used_at` and
+`current`, and never a secret or hash. Another user's token is the same
+`not_found` as a missing one unless an admin with `admin:read` asks.
 
 Under a maximum, renewing can't keep a token alive for good: however often
 it renews, it expires at the latest its maximum after it was created, and a
@@ -918,6 +939,30 @@ changes, and everything in a repo below it:
 | `POST /_api/v1/repos/{uid}/releases/{tag}/assets?name=` | Upload the request body as an asset, streamed, up to 2 GiB |
 | `GET`, `DELETE /_api/v1/repos/{uid}/releases/{tag}/assets/{name}` | Download an asset, delete it |
 | `POST /_api/v1/tokens/self/repos` `{"repos": [uid...], "ceiling"}` | Add repos this token created or forked to its own scope (`repo:admin`; 32 per request, 256 per token; a repeat changes nothing) |
+
+Users and groups, by uid, with the web UI's rules (`/_users`, `/_groups`):
+
+| Request | What it does |
+| --- | --- |
+| `GET /_api/v1/users?username=` | Look a user up (`account:read`); without `username`, every user, for an admin with `admin:read` |
+| `POST /_api/v1/users` `{username, email, is_admin, pubkey}` | Create a user, with no password (admin, `admin:write`) |
+| `GET`, `PATCH`, `DELETE /_api/v1/users/{user_uid}` | One user; your own preferences (`text_size`, `theme`, `density`, `locale`, `favorites_public`; `account:write`); `is_admin` and `storage_quota_bytes` (admin, `admin:write`); delete (admin, `admin:write`) |
+| `GET /_api/v1/groups?name=` | The groups you belong to and their subgroups (`account:read`), every group for an admin (`admin:read`); `name` looks one up by path |
+| `POST /_api/v1/groups` `{name, parent, description}` | A subgroup of a group you own (`account:write`), or a top-level group (admin, `admin:write`); you become its owner |
+| `GET`, `PATCH`, `DELETE /_api/v1/groups/{group_uid}` | One group; its description (its owners), `storage_quota_bytes` (admin, `admin:write`); delete it once it has no subgroups (admin, `admin:write`) |
+| `POST /_api/v1/groups/{group_uid}/members` `{user, role}` | Add a member, or set the role of one (the group's owners, `account:write`) |
+| `PATCH`, `DELETE /_api/v1/groups/{group_uid}/members/{user_uid}` | Change a member's role, remove a member |
+
+A user answer always has `username`; its `account` (email, admin flag,
+quota, preferences, whether a password and 2FA are set, never their
+secrets) is `null` unless it is your own with `account:read` or you are an
+admin with `admin:read`. A group answer has `name` (its path),
+`parent_uid`, `description`, `storage_quota_bytes`, your own `role` (the
+highest over its chain) and its `members`. A group you can't see is the same
+`not_found` as a missing one. A change that would leave a group with no
+owner is `last_owner`; an admin can't revoke their own admin flag or delete
+their own account here. Every write is in the audit log and the token's
+own trail.
 
 `GET /_api/v1/repos?full_name=team/api`
 finds a name's uid: a page holding that one repo, or an empty one when the
@@ -1106,7 +1151,7 @@ when `gitquarry-artifacts` does.
 | `unauthenticated` | 401 | No bearer credential was sent. |
 | `invalid_token` | 401 | Malformed, unknown, revoked or expired token, or its owner is gone. |
 | `forbidden` | 403 | The token's scopes, ceiling, paths or owner's permission don't allow it. |
-| `not_found` | 404 | No such endpoint, repo, revision, path, merge request or release for this token. |
+| `not_found` | 404 | No such endpoint, repo, revision, path, merge request, release, user, group or token for this token. |
 | `method_not_allowed` | 405 | The endpoint doesn't take that method. |
 | `invalid_cursor` | 400 | A `cursor` this server did not issue for this listing. |
 | `invalid_parameter` | 400 | A parameter, header, path or body field is missing or invalid. |
@@ -1114,10 +1159,11 @@ when `gitquarry-artifacts` does.
 | `request_too_large` | 413 | The request body is over what the write accepts. |
 | `idempotency_key_reused` | 422 | The `Idempotency-Key` was used for a different request. |
 | `idempotency_key_in_use` | 409 | The first request with this key is still running. |
-| `already_exists` | 409 | A repo, release or branch with that name exists. |
+| `already_exists` | 409 | A repo, release, branch, user or group with that name exists. |
 | `edit_conflict` | 409 | The thing changed between read and write; nothing written. |
 | `precondition_failed` | 412 | `If-Match` names an older version of the resource; nothing written. |
-| `invalid_state` | 409 | The merge request's status or draft state doesn't allow the action. |
+| `invalid_state` | 409 | The merge request's status or draft state, or a group's subgroups, don't allow the action. |
+| `last_owner` | 409 | The change would leave a group without an owner; nothing written. |
 | `stale_head` | 409 | The review or commit names a branch head that is no longer current. |
 | `merge_blocked` | 409 | A gate refuses the merge for now. |
 | `merge_conflict` | 409 | The merge would conflict; nothing written. |

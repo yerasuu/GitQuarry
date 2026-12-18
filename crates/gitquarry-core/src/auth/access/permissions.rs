@@ -73,10 +73,14 @@ fn effective_permission(user: &User, chain: &[Group], repo: &str, repo_uid: &Uid
 /// page from, so going through the async wrapper there would re-fetch every
 /// group in it just to answer a question the caller can already answer.
 pub fn can_manage_group(user: Option<&User>, chain: &[Group]) -> bool {
-    if user.is_some_and(|u| u.is_admin) {
-        return true;
-    }
-    user.is_some_and(|u| chain.iter().any(|g| g.role_of(&u.uid) >= Some(Permission::Owner)))
+    user.is_some_and(|u| u.is_admin || owns_group(&u.uid, chain))
+}
+
+/// The half of [`can_manage_group`] that membership grants, without the
+/// global-admin bypass: for `/_api/v1`, where an admin's token gets that
+/// bypass only through the `admin:write` scope.
+pub fn owns_group(user_uid: &Uid, chain: &[Group]) -> bool {
+    chain.iter().any(|g| g.role_of(user_uid) >= Some(Permission::Owner))
 }
 
 /// `true` if `perm` (the caller's [`effective_permission`] on some repo)

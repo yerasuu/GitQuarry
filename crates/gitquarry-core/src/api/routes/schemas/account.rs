@@ -1,0 +1,147 @@
+use super::{enveloped, flag, input, object, or_null, page, reference, text, text_or_null, time_or_null, uid};
+use serde_json::{Value, json};
+
+fn quota() -> Value {
+    json!({ "type": ["integer", "null"], "minimum": 0, "description": "Bytes; `null` is unlimited." })
+}
+
+/// A preference as answered: one of `values`, or `null` for no personal
+/// pick.
+fn pick(values: &[&str]) -> Value {
+    json!({ "anyOf": [{ "type": "string", "enum": values }, { "type": "null" }], "description": "`null`: no personal pick." })
+}
+
+/// A preference as sent: one of `values`, `""` clearing it where allowed.
+fn preference(values: &[&str]) -> Value {
+    json!({ "type": "string", "enum": values })
+}
+
+pub(super) fn account() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "User",
+            enveloped(json!({
+                "username": text(),
+                "account": or_null(object(json!({
+                    "email": text_or_null(),
+                    "is_admin": flag(),
+                    "is_federation_moderator": flag(),
+                    "has_password": flag(),
+                    "totp_enabled": flag(),
+                    "storage_quota_bytes": quota(),
+                    "preferences": object(json!({
+                        "text_size": pick(&["sm", "md", "lg"]),
+                        "theme": pick(&["dark", "light"]),
+                        "density": pick(&["dense", "airy"]),
+                        "locale": pick(&["es", "en"]),
+                        "favorites_public": flag(),
+                    })),
+                }))),
+            })),
+        ),
+        ("UserPage", page(reference("User"))),
+        (
+            "UserCreate",
+            input(
+                &["username"],
+                json!({
+                    "username": text(),
+                    "email": text(),
+                    "is_admin": { "type": "boolean", "default": false },
+                    "pubkey": { "type": "string", "description": "One OpenSSH public key line." },
+                }),
+            ),
+        ),
+        (
+            "UserUpdate",
+            input(
+                &[],
+                json!({
+                    "text_size": preference(&["sm", "md", "lg"]),
+                    "theme": preference(&["", "dark", "light"]),
+                    "density": preference(&["", "dense", "airy"]),
+                    "locale": preference(&["", "es", "en"]),
+                    "favorites_public": flag(),
+                    "is_admin": flag(),
+                    "storage_quota_bytes": quota(),
+                }),
+            ),
+        ),
+        (
+            "Group",
+            enveloped(json!({
+                "name": { "type": "string", "description": "The full path, which is also its repo namespace." },
+                "parent_uid": or_null(uid()),
+                "description": text_or_null(),
+                "storage_quota_bytes": quota(),
+                "role": {
+                    "anyOf": [reference("Permission"), { "type": "null" }],
+                    "description": "The token owner's own tier: the highest on the group or an ancestor.",
+                },
+                "members": {
+                    "type": "array",
+                    "description": "The group's own members; inherited ones are left out.",
+                    "items": object(json!({
+                        "user_uid": uid(),
+                        "username": { "type": ["string", "null"], "description": "`null` once the user is gone." },
+                        "role": reference("Permission"),
+                    })),
+                },
+            })),
+        ),
+        ("GroupPage", page(reference("Group"))),
+        (
+            "GroupCreate",
+            input(
+                &["name"],
+                json!({
+                    "name": { "type": "string", "description": "One path segment." },
+                    "description": text(),
+                    "parent": { "allOf": [uid()], "description": "The parent group's uid; a top-level group when absent." },
+                }),
+            ),
+        ),
+        (
+            "GroupUpdate",
+            input(
+                &[],
+                json!({
+                    "description": { "type": "string", "description": "`\"\"` clears it." },
+                    "storage_quota_bytes": quota(),
+                }),
+            ),
+        ),
+        (
+            "GroupMemberAdd",
+            input(
+                &["user", "role"],
+                json!({ "user": { "allOf": [uid()], "description": "The user's uid." }, "role": reference("Permission") }),
+            ),
+        ),
+        (
+            "GroupMemberUpdate",
+            input(&["role"], json!({ "role": reference("Permission") })),
+        ),
+        (
+            "Token",
+            enveloped(json!({
+                "owner_uid": uid(),
+                "label": text(),
+                "kind": { "type": "string", "enum": ["git", "api"] },
+                "scopes": or_null(json!({ "type": "array", "items": reference("Scope") })),
+                "repos": {
+                    "type": "array",
+                    "items": object(json!({
+                        "repo_uid": uid(),
+                        "ceiling": reference("Permission"),
+                        "paths": { "type": ["array", "null"], "items": text(), "description": "`null` when the whole repo is open to the token." },
+                    })),
+                },
+                "expires_at": time_or_null(),
+                "last_used_at": time_or_null(),
+                "current": { "type": "boolean", "description": "The token this request authenticated with." },
+            })),
+        ),
+        ("TokenPage", page(reference("Token"))),
+    ]
+}

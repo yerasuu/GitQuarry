@@ -14,6 +14,7 @@
 //! unknown path or method included, so a client never has to parse an HTML
 //! page the UI's catch-all would otherwise render.
 
+mod account;
 mod audit;
 pub mod auth;
 mod batch;

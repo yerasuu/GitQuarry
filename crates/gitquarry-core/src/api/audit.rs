@@ -38,6 +38,30 @@ pub(super) async fn record(
     target: &str,
     detail: Option<String>,
 ) {
+    record_event(ctx, principal, action, Some(repo_uid), target, detail).await;
+}
+
+/// [`record`] for a write about no repo: a user, a group or a token. The
+/// token's own trail holds only the action, so a later read of it learns
+/// nothing about the account it named.
+pub(super) async fn record_account(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    action: &str,
+    target: &str,
+    detail: Option<String>,
+) {
+    record_event(ctx, principal, action, None, target, detail).await;
+}
+
+async fn record_event(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    action: &str,
+    repo_uid: Option<&Uid>,
+    target: &str,
+    detail: Option<String>,
+) {
     let backend = ctx.backend();
     audit::record(
         backend.as_ref(),
@@ -50,7 +74,7 @@ pub(super) async fn record(
     .await;
     let event = TokenEvent {
         action: action.to_string(),
-        repo_uid: Some(repo_uid.clone()),
+        repo_uid: repo_uid.cloned(),
         request_id: principal.request_id().map(str::to_string),
         ..Default::default()
     };
