@@ -16,8 +16,9 @@ name: release
 # Order on a tag: verify -> preflight -> image (per arch, pushed by digest) ->
 # merge (`X.Y.Z` only, provenance attested) -> smoke (per arch, anonymous pull
 # of that digest, scripts/smoke-image.sh) -> latest (stable tags only) and the
-# GitHub release. A failed smoke test leaves `X.Y.Z` published and `latest`
-# and the GitHub release where they were.
+# GitHub release. In parallel with smoke: sbom (per arch, attested, release
+# assets) -> scan (informational, never gating). A failed smoke test leaves
+# `X.Y.Z` published and `latest` and the GitHub release where they were.
 # Nothing here runs on pull requests, so no fork can reach the secrets or the
 # write tokens.
 on:
@@ -305,6 +306,79 @@ jobs:
           fi
           echo "$IMAGE:latest is $got" >> "$GITHUB_STEP_SUMMARY"
 
+  # One SPDX SBOM per platform image (the binaries differ), read anonymously
+  # from Docker Hub by the platform digest and attested on GitHub against
+  # that digest. No environment: the image is public.
+  sbom:
+    if: needs.verify.outputs.publish == 'true'
+    needs: [verify, merge]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      FILE: gitquarry-${{ needs.verify.outputs.version }}-linux-${{ matrix.arch }}.sbom.spdx.json
+      DIGEST: ${{ fromJSON(needs.merge.outputs.platforms)[matrix.arch] }}
+    steps:
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: docker.io/${{ needs.merge.outputs.image }}@${{ env.DIGEST }}
+          format: spdx-json
+          output-file: ${{ env.FILE }}
+          upload-artifact: false
+          upload-release-assets: false
+      - uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2.4.0
+        with:
+          subject-name: index.docker.io/${{ needs.merge.outputs.image }}
+          subject-digest: ${{ env.DIGEST }}
+          sbom-path: ${{ env.FILE }}
+          push-to-registry: false
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-${{ matrix.arch }}
+          path: ${{ env.FILE }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # Informational only: never gates the release (`fail-build: false`, and
+  # nothing needs this job). Findings land in the Security tab as code
+  # scanning alerts. Grype reads the SBOM above, so the image is not pulled
+  # again.
+  scan:
+    if: needs.verify.outputs.publish == 'true'
+    needs: [verify, sbom]
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sbom-${{ matrix.arch }}
+      - id: scan
+        uses: anchore/scan-action@1638637db639e0ade3258b51db49a9a137574c3e # v6.5.1
+        with:
+          sbom: gitquarry-${{ needs.verify.outputs.version }}-linux-${{ matrix.arch }}.sbom.spdx.json
+          fail-build: false
+          severity-cutoff: high
+          output-format: sarif
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+          category: image-linux-${{ matrix.arch }}
+
   binaries:
     needs: verify
     strategy:
@@ -373,7 +447,7 @@ jobs:
 
   release:
     if: needs.verify.outputs.publish == 'true'
-    needs: [verify, merge, smoke, binaries]
+    needs: [verify, merge, smoke, sbom, binaries]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -389,9 +463,14 @@ jobs:
           path: dist
           pattern: binaries-*
           merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          pattern: sbom-*
+          merge-multiple: true
       - name: Checksums
         working-directory: dist
-        run: sha256sum ./*.tar.gz | sed 's# \./# #' > SHA256SUMS
+        run: sha256sum ./*.tar.gz ./*.sbom.spdx.json | sed 's# \./# #' > SHA256SUMS
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: dist/*.tar.gz
@@ -411,4 +490,4 @@ jobs:
           [ "$STABLE" = true ] || pre="--prerelease"
           # shellcheck disable=SC2086 # flags, one word each
           gh release create "$TAG" --verify-tag --title "$TAG" $notes $pre \
-            dist/*.tar.gz dist/SHA256SUMS
+            dist/*.tar.gz dist/*.sbom.spdx.json dist/SHA256SUMS
