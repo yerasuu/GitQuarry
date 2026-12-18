@@ -333,6 +333,63 @@ pub async fn add_created_repos(
     Ok(ScopeAddition::Conflict)
 }
 
+/// The `expires_at` [`renew`] would give a token now: `days` from now
+/// (`None`: [`DEFAULT_LIFETIME_DAYS`]), within the operator maximum.
+///
+/// # Errors
+///
+/// [`LifetimeError::ZeroDays`] or [`LifetimeError::AboveMax`].
+pub fn renewal_expires_at(ctx: &AppContext, days: Option<u32>) -> Result<String, LifetimeError> {
+    bounded_days(days, ctx.api_limits.max_token_lifetime_days()).map(expiry_after)
+}
+
+/// How [`renew`] ended. Nothing is written unless it is
+/// [`Renewal::Renewed`].
+#[derive(Debug)]
+pub enum Renewal {
+    Renewed {
+        previous: Option<String>,
+        expires_at: String,
+    },
+    Refused(LifetimeError),
+    /// The token was revoked.
+    Gone,
+    /// Every attempt lost its race with another write to the token.
+    Conflict,
+}
+
+/// Sets `token_uid`'s expiry to [`renewal_expires_at`]: `days` from now,
+/// which is shorter than what the token has left if it asks for fewer. Only
+/// `expires_at` changes, so a renewal can't raise the token's scopes, repos
+/// or paths. Read-modify-write under the token's etag, retried on a lost
+/// race as [`add_created_repos`] is.
+///
+/// # Errors
+///
+/// Storage or decryption failures; the outcomes a caller answers
+/// differently are [`Renewal`] variants.
+pub async fn renew(ctx: &AppContext, token_uid: &Uid, days: Option<u32>) -> Result<Renewal> {
+    const MAX_ATTEMPTS: u32 = 5;
+    let expires_at = match renewal_expires_at(ctx, days) {
+        Ok(expires_at) => expires_at,
+        Err(refused) => return Ok(Renewal::Refused(refused)),
+    };
+    let backend = ctx.backend();
+    for attempt in 1..=MAX_ATTEMPTS {
+        let (Some(mut token), etag) =
+            PersonalAccessToken::get(backend.as_ref(), &ctx.cipher, token_uid.as_str()).await?
+        else {
+            return Ok(Renewal::Gone);
+        };
+        let previous = token.expires_at.replace(expires_at.clone());
+        match token.put(backend.as_ref(), &ctx.cipher, etag.as_deref()).await? {
+            Cas::Ok => return Ok(Renewal::Renewed { previous, expires_at }),
+            Cas::Conflict => crate::storage::cas_retry_backoff(attempt).await,
+        }
+    }
+    Ok(Renewal::Conflict)
+}
+
 /// Revokes `uid` — a no-op if it doesn't exist, isn't owned by `owner_uid`,
 /// and the caller isn't an admin (`caller_is_admin`, same "admin can manage
 /// anything" carve-out `access::can_manage_repo_settings` already applies

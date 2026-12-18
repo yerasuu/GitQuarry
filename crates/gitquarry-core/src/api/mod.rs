@@ -20,6 +20,7 @@ mod merges;
 mod releases;
 mod repos;
 pub mod revision;
+mod token_lifetime;
 mod tokens;
 mod whoami;
 pub mod write;
@@ -150,6 +151,14 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
         .route(
             "/_api/v1/tokens/self/audit",
             get(audit::list).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/tokens/self",
+            delete(token_lifetime::revoke).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/tokens/self/renew",
+            post(token_lifetime::renew).fallback(method_not_allowed),
         )
         .route("/_api/v1/{*rest}", any(not_found))
         .layer(axum::middleware::from_fn_with_state(
