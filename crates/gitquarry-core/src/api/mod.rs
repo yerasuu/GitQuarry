@@ -16,6 +16,7 @@ pub mod error;
 pub mod idempotency;
 pub mod limits;
 mod merges;
+mod releases;
 mod repos;
 pub mod revision;
 mod whoami;
@@ -107,6 +108,14 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
         .route(
             "/_api/v1/merges/merge/{*repo}",
             post(merges::merge).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/releases/list/{*repo}",
+            get(releases::list).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/releases/view/{*repo}",
+            get(releases::view).fallback(method_not_allowed),
         )
         .route("/_api/v1/{*rest}", any(not_found))
         .layer(axum::middleware::from_fn_with_state(

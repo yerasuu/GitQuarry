@@ -90,6 +90,26 @@ pub fn validate_rev(rev: &str) -> Result<()> {
     Ok(())
 }
 
+/// Validates a tag name a client sends: [`validate_rev`]'s charset minus
+/// the rev operators `^ ~ @{ }`, and the `git check-ref-format` rules that
+/// charset still lets through (an empty, dot-led or `.lock` component, a
+/// trailing `.` or `/`). A name that passes is a valid `refs/tags/<name>`
+/// and a valid segment of the `releases/<tag>/` storage prefix.
+pub fn validate_tag_name(tag: &str) -> Result<()> {
+    validate_rev(tag)?;
+    if tag.contains(['^', '~', '@', '{', '}']) {
+        bail!("invalid tag name (disallowed characters): {tag}");
+    }
+    if tag.ends_with(['.', '/'])
+        || tag
+            .split('/')
+            .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(".lock"))
+    {
+        bail!("invalid tag name: {tag}");
+    }
+    Ok(())
+}
+
 pub fn validate_sha(sha: &str) -> Result<()> {
     if !matches!(sha.len(), 40 | 64) || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
         bail!("invalid sha: {sha}");
