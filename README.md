@@ -863,12 +863,20 @@ A token manages its own lifetime through the API, with no particular scope:
 
 | Request | What it does |
 | --- | --- |
-| `POST /_api/v1/tokens/self/renew` `{"days": N}` | Sets the calling token's expiry to N days from now (default 90, or the maximum if lower); more than the maximum is `invalid_parameter`. Changes nothing else about the token. Answers `{token_uid, previous_expires_at, expires_at, max_lifetime_days}` |
+| `POST /_api/v1/tokens/self/renew` `{"days": N}` | Sets the calling token's expiry to N days from now (default 90, or the maximum if lower); more than the maximum is `invalid_parameter`. Under a maximum, never past the token's creation plus that maximum: more days than that is `forbidden`, the default stops there. Changes nothing else about the token. Answers `{token_uid, previous_expires_at, expires_at, max_lifetime_days}` |
 | `DELETE /_api/v1/tokens/self` | Revokes the calling token; its next request gets the same `invalid_token` an unknown secret gets. Answers `{token_uid, label}` |
 
 Both take `?dry_run=true` and `Idempotency-Key` like every write, and are
-recorded in the audit log (`pat.renew`, `pat.revoke`). An expired token can't
-renew itself: mint a new one.
+recorded in the audit log (`pat.renew`, `pat.revoke`; a renewal also in the
+token's own trail). An expired token can't renew itself: mint a new one.
+
+With a maximum set, renewing can't keep a token alive for good: however often
+it renews, it expires at the latest its maximum after it was created, and a
+token whose stored record has no creation time can't renew at all. Past that
+it answers `forbidden`, and the way on is a new token from `/_account/pat`.
+Without a maximum (`0` or absent), each renewal is bounded only by the days
+it asks for, so a token that keeps renewing never expires: operators who
+want a hard ceiling on every token must set `max_token_lifetime_days`.
 
 ## API errors
 

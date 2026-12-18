@@ -153,7 +153,8 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   calling token's expiry to N days from now, within the instance's maximum,
   and `DELETE /_api/v1/tokens/self` revokes it; both are audited and take
   `dry_run` and `Idempotency-Key`. Renewing never changes the token's scopes,
-  repos or paths.
+  repos or paths, and under a maximum never takes a token past its creation
+  plus that maximum, however often it renews.
 - `[api] max_token_lifetime_days`: the most days a personal access token may
   be created or renewed for (`0` or absent: no maximum, and only then may a
   token be created without an expiry).
@@ -385,8 +386,10 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 
 - New personal access tokens expire after 90 days by default, operators can
   cap every token's lifetime (`[api] max_token_lifetime_days`), and an API
-  token can renew within that cap or revoke itself, so a leaked agent token
-  doesn't stay valid forever.
+  token can renew within that cap or revoke itself. Under a maximum, renewals
+  never take a token past its creation plus the maximum, so a leaked agent
+  token can't keep itself alive by renewing; without one it can, so set the
+  maximum for a hard ceiling.
 - An API token can add to its own scope only a repo it created or forked
   itself: any other repo, even one its owner could grant, answers as a repo
   that doesn't exist. A fork taken by a token confined to some paths of the
