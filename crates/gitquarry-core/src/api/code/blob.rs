@@ -2,12 +2,12 @@ use super::{Params, Read, cut, no_such_path};
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::limits::{MAX_BLOB_BYTES, MAX_BLOB_READ_BYTES};
+use crate::api::repos::RepoUid;
 use crate::api::revision::{Pinned, RevisionRequest};
 use crate::app::AppContext;
 use crate::git::browse;
 use axum::Json;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -89,14 +89,14 @@ fn slice(text: &str, start: u64, end: Option<u64>, budget: usize) -> Slice<'_> {
     }
 }
 
-/// `GET /_api/v1/code/blob/{namespace/name}?path=[&rev=&start=&end=]`: the
+/// `GET /_api/v1/repos/{uid}/blob?path=[&rev=&start=&end=]`: the
 /// text of the file at `path`, or the lines `start` to `end` of it, cut at
 /// the byte cap; a binary file answers its facts with no content.
 pub(in crate::api) async fn blob(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
     rev: RevisionRequest,
-    repo: Result<Path<String>, PathRejection>,
+    uid: RepoUid,
     uri: Uri,
 ) -> Result<Response, ApiError> {
     let params = Params::new(&uri);
@@ -113,7 +113,7 @@ pub(in crate::api) async fn blob(
             "`end` must not be before `start`",
         ));
     }
-    let read = Read::open(&ctx, &principal, repo, path, &rev).await?;
+    let read = Read::open(&ctx, &principal, uid, path, &rev).await?;
     let entry = browse::entry_at(read.git_dir(), read.sha(), path)
         .await
         .map_err(|e| ApiError::internal(&e))?

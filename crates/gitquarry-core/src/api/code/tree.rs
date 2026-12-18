@@ -2,12 +2,12 @@ use super::{Params, Read, next_cursor, no_such_path, offset};
 use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::PageRequest;
 use crate::api::error::{ApiError, ErrorCode};
+use crate::api::repos::RepoUid;
 use crate::api::revision::{Pinned, RevisionRequest};
 use crate::app::AppContext;
 use crate::git::browse;
 use axum::Json;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -34,7 +34,7 @@ struct TreeBody {
     next_cursor: Option<String>,
 }
 
-/// `GET /_api/v1/code/tree/{namespace/name}[?rev=&path=&cursor=&limit=]`:
+/// `GET /_api/v1/repos/{uid}/tree[?rev=&path=&cursor=&limit=]`:
 /// one page of the directory at `path` (the root when absent), in git's
 /// order.
 pub(in crate::api) async fn tree(
@@ -42,12 +42,12 @@ pub(in crate::api) async fn tree(
     principal: ApiPrincipal,
     rev: RevisionRequest,
     page: PageRequest,
-    repo: Result<Path<String>, PathRejection>,
+    uid: RepoUid,
     uri: Uri,
 ) -> Result<Response, ApiError> {
     let params = Params::new(&uri);
     let path = params.path();
-    let read = Read::open(&ctx, &principal, repo, path, &rev).await?;
+    let read = Read::open(&ctx, &principal, uid, path, &rev).await?;
     if !path.is_empty() {
         let entry = browse::entry_at(read.git_dir(), read.sha(), path)
             .await

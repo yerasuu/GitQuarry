@@ -2,12 +2,12 @@ use super::{Params, Read, literal_pathspec, next_cursor, offset};
 use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::PageRequest;
 use crate::api::error::{ApiError, ErrorCode};
+use crate::api::repos::RepoUid;
 use crate::api::revision::{Pinned, RevisionRequest};
 use crate::app::AppContext;
 use crate::git::browse;
 use axum::Json;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -29,7 +29,7 @@ struct Commit {
 }
 
 #[derive(Debug, Serialize)]
-struct LogBody {
+struct CommitsBody {
     path: String,
     /// The commit `since` resolved to; `null` without one.
     since: Option<String>,
@@ -37,21 +37,21 @@ struct LogBody {
     next_cursor: Option<String>,
 }
 
-/// `GET /_api/v1/code/log/{namespace/name}[?rev=&since=&path=&cursor=&limit=]`:
+/// `GET /_api/v1/repos/{uid}/commits[?rev=&since=&path=&cursor=&limit=]`:
 /// one page of the commits reachable from `rev` and not from `since`, that
 /// touch `path` when given, newest first as `git log` orders them.
-pub(in crate::api) async fn log(
+pub(in crate::api) async fn commits(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
     rev: RevisionRequest,
     page: PageRequest,
-    repo: Result<Path<String>, PathRejection>,
+    uid: RepoUid,
     uri: Uri,
 ) -> Result<Response, ApiError> {
     let params = Params::new(&uri);
     let path = params.path();
     let since = params.rev("since")?;
-    let read = Read::open(&ctx, &principal, repo, path, &rev).await?;
+    let read = Read::open(&ctx, &principal, uid, path, &rev).await?;
     read.require_scope(&ctx, path).await?;
     let since = match since {
         None => None,
@@ -100,7 +100,7 @@ pub(in crate::api) async fn log(
             subject: c.subject,
         })
         .collect();
-    let body = LogBody {
+    let body = CommitsBody {
         path: path.to_string(),
         since,
         items,

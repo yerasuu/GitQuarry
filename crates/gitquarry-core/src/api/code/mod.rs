@@ -1,11 +1,7 @@
-//! `/_api/v1/code/{tree,blob,log,diff,search}/{namespace/name}` (kb #416,
-//! decision #142): read a repo without cloning it, for an agent or the `gq`
-//! CLI.
-//!
-//! The operation comes before the repo in the path because a repo name has
-//! any number of segments and the file path is a query parameter: neither
-//! can then be mistaken for the other, as `/repos/{*repo}` already takes
-//! every path below it.
+//! `/_api/v1/repos/{uid}/{tree,blob,commits,diff,search}` (kb #416, decision
+//! #142, kb #426): read a repo without cloning it, for an agent or the `gq`
+//! CLI. The file path is a query parameter, never a path segment, so it can't
+//! be mistaken for another endpoint.
 //!
 //! Every read needs `repo:read` on the repo, stays inside the token's path
 //! list for it ([`ApiPrincipal::require_path`]), answers at one resolved
@@ -14,28 +10,26 @@
 //! `next_cursor`.
 
 mod blob;
+mod commits;
 mod diff;
-mod log;
 mod search;
 mod tree;
 
 pub(super) use blob::blob;
+pub(super) use commits::commits;
 pub(super) use diff::diff;
-pub(super) use log::log;
 pub(super) use search::search;
 pub(super) use tree::tree;
 
 use super::auth::{ApiPrincipal, Area};
 use super::cursor::{self, PageRequest};
 use super::error::{ApiError, ErrorCode};
-use super::repos::{Target, target};
+use super::repos::{RepoUid, Target, repo};
+use super::resource::Operation;
 use super::revision::{Revision, RevisionRequest};
 use crate::app::{AppContext, Mirror};
-use crate::auth::entities::Permission;
 use crate::git::browse;
 use crate::validate;
-use axum::extract::Path;
-use axum::extract::rejection::PathRejection;
 use axum::http::Uri;
 
 /// The query string's parameters; a key given twice keeps its last value,
@@ -122,20 +116,11 @@ impl Read {
     async fn open(
         ctx: &AppContext,
         principal: &ApiPrincipal,
-        repo: Result<Path<String>, PathRejection>,
+        uid: RepoUid,
         path: &str,
         rev: &RevisionRequest,
     ) -> Result<Read, ApiError> {
-        let target = target(ctx, repo).await?;
-        principal
-            .require(
-                ctx,
-                Area::Repo,
-                &target.resolved.uid,
-                &target.full_name,
-                Permission::Reporter,
-            )
-            .await?;
+        let (target, _) = repo(ctx, principal, Area::Repo, uid, Operation::Read).await?;
         principal.require_path(&target.resolved.uid, path)?;
         let mirror = ctx
             .open_mirror_read(&target.resolved)

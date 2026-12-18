@@ -3,13 +3,13 @@ use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::PageRequest;
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::limits::{MAX_SEARCH_LINE_BYTES, MAX_SEARCH_SCAN_BYTES};
+use crate::api::repos::RepoUid;
 use crate::api::revision::{Pinned, RevisionRequest};
 use crate::app::AppContext;
 use crate::git::browse;
 use crate::validate;
 use axum::Json;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -34,7 +34,7 @@ struct SearchBody {
     truncated: bool,
 }
 
-/// `GET /_api/v1/code/search/{namespace/name}?q=[&rev=&path=&ignore_case=&cursor=&limit=]`:
+/// `GET /_api/v1/repos/{uid}/search?q=[&rev=&path=&ignore_case=&cursor=&limit=]`:
 /// one page of the lines of text files under `path` that contain `q` as a
 /// fixed string, in path then line order.
 pub(in crate::api) async fn search(
@@ -42,7 +42,7 @@ pub(in crate::api) async fn search(
     principal: ApiPrincipal,
     rev: RevisionRequest,
     page: PageRequest,
-    repo: Result<Path<String>, PathRejection>,
+    uid: RepoUid,
     uri: Uri,
 ) -> Result<Response, ApiError> {
     let params = Params::new(&uri);
@@ -53,7 +53,7 @@ pub(in crate::api) async fn search(
             .with_hint("pass the text to find as `q`; it is matched as a fixed string")
     })?;
     let ignore_case = params.flag("ignore_case")?;
-    let read = Read::open(&ctx, &principal, repo, path, &rev).await?;
+    let read = Read::open(&ctx, &principal, uid, path, &rev).await?;
     read.require_scope(&ctx, path).await?;
 
     let scope = read.cursor_scope(&principal, "search", &format!("{ignore_case}:{query}\0{path}"));

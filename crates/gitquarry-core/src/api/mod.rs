@@ -57,20 +57,23 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
             post(repos::fork).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/code/tree/{*repo}",
+            "/_api/v1/repos/{uid}/tree",
             get(code::tree).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/code/blob/{*repo}",
+            "/_api/v1/repos/{uid}/blob",
             get(code::blob).fallback(method_not_allowed),
         )
-        .route("/_api/v1/code/log/{*repo}", get(code::log).fallback(method_not_allowed))
         .route(
-            "/_api/v1/code/diff/{*repo}",
+            "/_api/v1/repos/{uid}/commits",
+            get(code::commits).fallback(method_not_allowed),
+        )
+        .route(
+            "/_api/v1/repos/{uid}/diff",
             get(code::diff).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/code/search/{*repo}",
+            "/_api/v1/repos/{uid}/search",
             get(code::search).fallback(method_not_allowed),
         )
         .route(

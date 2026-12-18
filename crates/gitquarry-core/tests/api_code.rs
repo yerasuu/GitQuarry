@@ -1,5 +1,5 @@
-//! `/_api/v1/code/…` as a client sees them, through `api::router`, over a
-//! real history pushed into a repo: tree, blob, log, diff and search at a
+//! `/_api/v1/repos/{uid}/{tree,blob,commits,diff,search}` as a client sees
+//! them, through `api::router`, over a real history pushed into a repo: at a
 //! resolved revision, inside the token's paths and under the caps.
 
 use axum::body::Body;
@@ -100,10 +100,12 @@ impl Fixture {
         format!("Bearer {secret}")
     }
 
+    /// `uri` with `/repos/:uid/` standing for the fixture's repo.
     async fn call(&self, method: Method, uri: &str, bearer: &str) -> Page {
         let app = axum::Router::new()
             .merge(api::router(&self.ctx))
             .with_state(Arc::clone(&self.ctx));
+        let uri = uri.replace("/repos/:uid/", &format!("/repos/{}/", self.repo));
         let request = Request::builder()
             .method(method)
             .uri(uri)
@@ -146,7 +148,7 @@ async fn tree_pages_through_a_directory_at_the_resolved_revision() {
     let bearer = fx.token(READ, &[]).await;
 
     let mut names = Vec::new();
-    let mut uri = "/_api/v1/code/tree/alice/proj?limit=2".to_string();
+    let mut uri = "/_api/v1/repos/:uid/tree?limit=2".to_string();
     loop {
         let body = fx.ok(&uri, &bearer).await;
         assert_eq!(body["revision"], fx.second.as_str());
@@ -155,13 +157,13 @@ async fn tree_pages_through_a_directory_at_the_resolved_revision() {
         assert!(items.len() <= 2);
         names.extend(items.iter().map(|i| i["name"].as_str().unwrap().to_string()));
         match body["next_cursor"].as_str() {
-            Some(cursor) => uri = format!("/_api/v1/code/tree/alice/proj?limit=2&cursor={cursor}"),
+            Some(cursor) => uri = format!("/_api/v1/repos/:uid/tree?limit=2&cursor={cursor}"),
             None => break,
         }
     }
     assert_eq!(names, ["README.md", "big.txt", "bin.dat", "secret", "src"]);
 
-    let body = fx.ok("/_api/v1/code/tree/alice/proj?path=src&rev=v1", &bearer).await;
+    let body = fx.ok("/_api/v1/repos/:uid/tree?path=src&rev=v1", &bearer).await;
     assert_eq!(body["revision"], fx.first.as_str());
     let items = body["items"].as_array().unwrap();
     assert_eq!(items[0]["name"], "api");
@@ -184,113 +186,98 @@ async fn a_bad_path_or_rev_is_a_structured_error() {
 
     for (uri, status, code) in [
         (
-            "/_api/v1/code/tree/alice/proj?path=README.md",
+            "/_api/v1/repos/:uid/tree?path=README.md",
             StatusCode::BAD_REQUEST,
             "invalid_parameter",
         ),
         (
-            "/_api/v1/code/tree/alice/proj?path=src/*",
+            "/_api/v1/repos/:uid/tree?path=src/*",
+            StatusCode::NOT_FOUND,
+            "not_found",
+        ),
+        ("/_api/v1/repos/:uid/tree?path=nope", StatusCode::NOT_FOUND, "not_found"),
+        (
+            "/_api/v1/repos/:uid/tree?path=README.md/x",
             StatusCode::NOT_FOUND,
             "not_found",
         ),
         (
-            "/_api/v1/code/tree/alice/proj?path=nope",
+            "/_api/v1/repos/:uid/tree?path=../etc",
+            StatusCode::BAD_REQUEST,
+            "invalid_parameter",
+        ),
+        (
+            "/_api/v1/repos/:uid/tree?path=src/",
+            StatusCode::BAD_REQUEST,
+            "invalid_parameter",
+        ),
+        (
+            "/_api/v1/repos/:uid/tree?rev=-x",
+            StatusCode::BAD_REQUEST,
+            "invalid_parameter",
+        ),
+        (
+            "/_api/v1/repos/:uid/tree?rev=v1..main",
+            StatusCode::BAD_REQUEST,
+            "invalid_parameter",
+        ),
+        ("/_api/v1/repos/:uid/tree?rev=nope", StatusCode::NOT_FOUND, "not_found"),
+        (
+            "/_api/v1/repos/0123456789abcdef0123456789abcdef/tree",
+            StatusCode::NOT_FOUND,
+            "not_found",
+        ),
+        ("/_api/v1/repos/not-a-uid/tree", StatusCode::NOT_FOUND, "not_found"),
+        ("/_api/v1/repos/:uid/blob", StatusCode::BAD_REQUEST, "invalid_parameter"),
+        (
+            "/_api/v1/repos/:uid/blob?path=src",
+            StatusCode::BAD_REQUEST,
+            "invalid_parameter",
+        ),
+        (
+            "/_api/v1/repos/:uid/blob?path=nope.rs",
             StatusCode::NOT_FOUND,
             "not_found",
         ),
         (
-            "/_api/v1/code/tree/alice/proj?path=README.md/x",
+            "/_api/v1/repos/:uid/blob?path=README.md&start=0",
+            StatusCode::BAD_REQUEST,
+            "invalid_parameter",
+        ),
+        (
+            "/_api/v1/repos/:uid/blob?path=README.md&start=3&end=2",
+            StatusCode::BAD_REQUEST,
+            "invalid_parameter",
+        ),
+        (
+            "/_api/v1/repos/:uid/blob?path=README.md&start=5",
+            StatusCode::BAD_REQUEST,
+            "invalid_parameter",
+        ),
+        (
+            "/_api/v1/repos/:uid/commits?since=nope",
             StatusCode::NOT_FOUND,
             "not_found",
         ),
+        ("/_api/v1/repos/:uid/diff", StatusCode::BAD_REQUEST, "invalid_parameter"),
         (
-            "/_api/v1/code/tree/alice/proj?path=../etc",
+            "/_api/v1/repos/:uid/diff?base=-p",
+            StatusCode::BAD_REQUEST,
+            "invalid_parameter",
+        ),
+        ("/_api/v1/repos/:uid/diff?base=nope", StatusCode::NOT_FOUND, "not_found"),
+        (
+            "/_api/v1/repos/:uid/search",
             StatusCode::BAD_REQUEST,
             "invalid_parameter",
         ),
         (
-            "/_api/v1/code/tree/alice/proj?path=src/",
+            "/_api/v1/repos/:uid/search?q=-e",
             StatusCode::BAD_REQUEST,
             "invalid_parameter",
         ),
         (
-            "/_api/v1/code/tree/alice/proj?rev=-x",
-            StatusCode::BAD_REQUEST,
-            "invalid_parameter",
-        ),
-        (
-            "/_api/v1/code/tree/alice/proj?rev=v1..main",
-            StatusCode::BAD_REQUEST,
-            "invalid_parameter",
-        ),
-        (
-            "/_api/v1/code/tree/alice/proj?rev=nope",
-            StatusCode::NOT_FOUND,
-            "not_found",
-        ),
-        ("/_api/v1/code/tree/alice/missing", StatusCode::NOT_FOUND, "not_found"),
-        (
-            "/_api/v1/code/blob/alice/proj",
-            StatusCode::BAD_REQUEST,
-            "invalid_parameter",
-        ),
-        (
-            "/_api/v1/code/blob/alice/proj?path=src",
-            StatusCode::BAD_REQUEST,
-            "invalid_parameter",
-        ),
-        (
-            "/_api/v1/code/blob/alice/proj?path=nope.rs",
-            StatusCode::NOT_FOUND,
-            "not_found",
-        ),
-        (
-            "/_api/v1/code/blob/alice/proj?path=README.md&start=0",
-            StatusCode::BAD_REQUEST,
-            "invalid_parameter",
-        ),
-        (
-            "/_api/v1/code/blob/alice/proj?path=README.md&start=3&end=2",
-            StatusCode::BAD_REQUEST,
-            "invalid_parameter",
-        ),
-        (
-            "/_api/v1/code/blob/alice/proj?path=README.md&start=5",
-            StatusCode::BAD_REQUEST,
-            "invalid_parameter",
-        ),
-        (
-            "/_api/v1/code/log/alice/proj?since=nope",
-            StatusCode::NOT_FOUND,
-            "not_found",
-        ),
-        (
-            "/_api/v1/code/diff/alice/proj",
-            StatusCode::BAD_REQUEST,
-            "invalid_parameter",
-        ),
-        (
-            "/_api/v1/code/diff/alice/proj?base=-p",
-            StatusCode::BAD_REQUEST,
-            "invalid_parameter",
-        ),
-        (
-            "/_api/v1/code/diff/alice/proj?base=nope",
-            StatusCode::NOT_FOUND,
-            "not_found",
-        ),
-        (
-            "/_api/v1/code/search/alice/proj",
-            StatusCode::BAD_REQUEST,
-            "invalid_parameter",
-        ),
-        (
-            "/_api/v1/code/search/alice/proj?q=-e",
-            StatusCode::BAD_REQUEST,
-            "invalid_parameter",
-        ),
-        (
-            "/_api/v1/code/search/alice/proj?q=x&ignore_case=maybe",
+            "/_api/v1/repos/:uid/search?q=x&ignore_case=maybe",
             StatusCode::BAD_REQUEST,
             "invalid_parameter",
         ),
@@ -298,7 +285,7 @@ async fn a_bad_path_or_rev_is_a_structured_error() {
         assert_eq!(fx.fails(uri, &bearer).await, (status, code.to_string()), "{uri}");
     }
 
-    let page = fx.call(Method::POST, "/_api/v1/code/tree/alice/proj", &bearer).await;
+    let page = fx.call(Method::POST, "/_api/v1/repos/:uid/tree", &bearer).await;
     assert_eq!(page.status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(json(&page)["code"], "method_not_allowed");
 }
@@ -309,7 +296,7 @@ async fn blob_answers_text_line_ranges_and_binary_facts() {
     let fx = fixture(dir.path(), ApiSection::default()).await;
     let bearer = fx.token(READ, &[]).await;
 
-    let body = fx.ok("/_api/v1/code/blob/alice/proj?path=src/api/v1.rs", &bearer).await;
+    let body = fx.ok("/_api/v1/repos/:uid/blob?path=src/api/v1.rs", &bearer).await;
     assert_eq!(body["revision"], fx.second.as_str());
     assert_eq!(body["content"], "fn v1() {}\n// needle one\n// needle two\n");
     assert_eq!(body["lines"], 3);
@@ -321,7 +308,7 @@ async fn blob_answers_text_line_ranges_and_binary_facts() {
     assert_eq!(body["size"], 39);
 
     let body = fx
-        .ok("/_api/v1/code/blob/alice/proj?path=big.txt&start=10&end=11", &bearer)
+        .ok("/_api/v1/repos/:uid/blob?path=big.txt&start=10&end=11", &bearer)
         .await;
     assert_eq!(
         body["content"],
@@ -333,12 +320,12 @@ async fn blob_answers_text_line_ranges_and_binary_facts() {
     assert_eq!(body["truncated"], false);
 
     let at_v1 = fx
-        .ok("/_api/v1/code/blob/alice/proj?path=src/api/v1.rs&rev=v1", &bearer)
+        .ok("/_api/v1/repos/:uid/blob?path=src/api/v1.rs&rev=v1", &bearer)
         .await;
     assert_eq!(at_v1["revision"], fx.first.as_str());
     assert_eq!(at_v1["content"], "fn v1() {}\n// needle one\n");
 
-    let body = fx.ok("/_api/v1/code/blob/alice/proj?path=bin.dat", &bearer).await;
+    let body = fx.ok("/_api/v1/repos/:uid/blob?path=bin.dat", &bearer).await;
     assert_eq!(body["binary"], true);
     assert_eq!(body["content"], Value::Null);
     assert_eq!(body["size"], 10);
@@ -354,7 +341,7 @@ async fn a_blob_or_diff_over_the_byte_cap_comes_back_cut_and_flagged() {
     let fx = fixture(dir.path(), section).await;
     let bearer = fx.token(READ, &[]).await;
 
-    let body = fx.ok("/_api/v1/code/blob/alice/proj?path=big.txt", &bearer).await;
+    let body = fx.ok("/_api/v1/repos/:uid/blob?path=big.txt", &bearer).await;
     assert_eq!(body["truncated"], true);
     let content = body["content"].as_str().unwrap();
     assert!(content.len() <= 4096, "{}", content.len());
@@ -365,7 +352,7 @@ async fn a_blob_or_diff_over_the_byte_cap_comes_back_cut_and_flagged() {
 
     let next = fx
         .ok(
-            &format!("/_api/v1/code/blob/alice/proj?path=big.txt&start={}", end + 1),
+            &format!("/_api/v1/repos/:uid/blob?path=big.txt&start={}", end + 1),
             &bearer,
         )
         .await;
@@ -377,7 +364,7 @@ async fn a_blob_or_diff_over_the_byte_cap_comes_back_cut_and_flagged() {
             .starts_with(&format!("line {:04}", end + 1))
     );
 
-    let body = fx.ok("/_api/v1/code/diff/alice/proj?base=v1", &bearer).await;
+    let body = fx.ok("/_api/v1/repos/:uid/diff?base=v1", &bearer).await;
     assert_eq!(body["truncated"], true);
     let patch = body["patch"].as_str().unwrap();
     assert!(patch.len() <= 4096 && patch.ends_with('\n'), "{}", patch.len());
@@ -389,7 +376,7 @@ async fn log_pages_commits_filtered_by_range_and_path() {
     let fx = fixture(dir.path(), ApiSection::default()).await;
     let bearer = fx.token(READ, &[]).await;
 
-    let body = fx.ok("/_api/v1/code/log/alice/proj?limit=1", &bearer).await;
+    let body = fx.ok("/_api/v1/repos/:uid/commits?limit=1", &bearer).await;
     assert_eq!(body["revision"], fx.second.as_str());
     let items = body["items"].as_array().unwrap();
     assert_eq!(items.len(), 1);
@@ -401,10 +388,7 @@ async fn log_pages_commits_filtered_by_range_and_path() {
     let cursor = body["next_cursor"].as_str().unwrap();
 
     let body = fx
-        .ok(
-            &format!("/_api/v1/code/log/alice/proj?limit=1&cursor={cursor}"),
-            &bearer,
-        )
+        .ok(&format!("/_api/v1/repos/:uid/commits?limit=1&cursor={cursor}"), &bearer)
         .await;
     assert_eq!(body["items"][0]["sha"], fx.first.as_str());
     assert_eq!(body["next_cursor"], Value::Null);
@@ -412,13 +396,13 @@ async fn log_pages_commits_filtered_by_range_and_path() {
     // A cursor resumes only the listing it came from.
     let (status, code) = fx
         .fails(
-            &format!("/_api/v1/code/log/alice/proj?limit=1&path=src&cursor={cursor}"),
+            &format!("/_api/v1/repos/:uid/commits?limit=1&path=src&cursor={cursor}"),
             &bearer,
         )
         .await;
     assert_eq!((status, code.as_str()), (StatusCode::BAD_REQUEST, "invalid_cursor"));
 
-    let body = fx.ok("/_api/v1/code/log/alice/proj?since=v1", &bearer).await;
+    let body = fx.ok("/_api/v1/repos/:uid/commits?since=v1", &bearer).await;
     assert_eq!(body["since"], fx.first.as_str());
     let shas: Vec<&str> = body["items"]
         .as_array()
@@ -428,7 +412,7 @@ async fn log_pages_commits_filtered_by_range_and_path() {
         .collect();
     assert_eq!(shas, [fx.second.as_str()]);
 
-    let body = fx.ok("/_api/v1/code/log/alice/proj?path=README.md", &bearer).await;
+    let body = fx.ok("/_api/v1/repos/:uid/commits?path=README.md", &bearer).await;
     let shas: Vec<&str> = body["items"]
         .as_array()
         .unwrap()
@@ -444,7 +428,7 @@ async fn diff_lists_files_and_patch_between_two_revisions() {
     let fx = fixture(dir.path(), ApiSection::default()).await;
     let bearer = fx.token(READ, &[]).await;
 
-    let body = fx.ok("/_api/v1/code/diff/alice/proj?base=v1", &bearer).await;
+    let body = fx.ok("/_api/v1/repos/:uid/diff?base=v1", &bearer).await;
     assert_eq!(body["revision"], fx.second.as_str());
     assert_eq!(body["base"], fx.first.as_str());
     assert_eq!(body["truncated"], false);
@@ -456,7 +440,7 @@ async fn diff_lists_files_and_patch_between_two_revisions() {
     assert_eq!(files[1]["binary"], false);
     assert!(body["patch"].as_str().unwrap().contains("+// needle two\n"));
 
-    let body = fx.ok("/_api/v1/code/diff/alice/proj?base=v1&path=src", &bearer).await;
+    let body = fx.ok("/_api/v1/repos/:uid/diff?base=v1&path=src", &bearer).await;
     let files = body["files"].as_array().unwrap();
     assert_eq!(files.len(), 1);
     assert!(!body["patch"].as_str().unwrap().contains("big.txt"));
@@ -468,7 +452,7 @@ async fn search_finds_fixed_strings_in_text_files_page_by_page() {
     let fx = fixture(dir.path(), ApiSection::default()).await;
     let bearer = fx.token(READ, &[]).await;
 
-    let body = fx.ok("/_api/v1/code/search/alice/proj?q=needle", &bearer).await;
+    let body = fx.ok("/_api/v1/repos/:uid/search?q=needle", &bearer).await;
     assert_eq!(body["revision"], fx.second.as_str());
     assert_eq!(body["truncated"], false);
     let hits: Vec<(String, u64)> = body["items"]
@@ -489,25 +473,23 @@ async fn search_finds_fixed_strings_in_text_files_page_by_page() {
     assert_eq!(body["items"][0]["text"], "// needle one");
 
     let body = fx
-        .ok("/_api/v1/code/search/alice/proj?q=needle&ignore_case=true", &bearer)
+        .ok("/_api/v1/repos/:uid/search?q=needle&ignore_case=true", &bearer)
         .await;
     assert_eq!(body["items"].as_array().unwrap().len(), 4);
 
-    let body = fx.ok("/_api/v1/code/search/alice/proj?q=needle&limit=2", &bearer).await;
+    let body = fx.ok("/_api/v1/repos/:uid/search?q=needle&limit=2", &bearer).await;
     assert_eq!(body["items"].as_array().unwrap().len(), 2);
     let cursor = body["next_cursor"].as_str().unwrap();
     let body = fx
         .ok(
-            &format!("/_api/v1/code/search/alice/proj?q=needle&limit=2&cursor={cursor}"),
+            &format!("/_api/v1/repos/:uid/search?q=needle&limit=2&cursor={cursor}"),
             &bearer,
         )
         .await;
     assert_eq!(body["items"][0]["path"], "src/apis.rs");
     assert_eq!(body["next_cursor"], Value::Null);
 
-    let body = fx
-        .ok("/_api/v1/code/search/alice/proj?q=needle&path=src/api", &bearer)
-        .await;
+    let body = fx.ok("/_api/v1/repos/:uid/search?q=needle&path=src/api", &bearer).await;
     assert_eq!(body["items"].as_array().unwrap().len(), 2);
 }
 
@@ -518,16 +500,16 @@ async fn a_path_confined_token_reads_nothing_outside_its_paths() {
     let bearer = fx.token(READ, &["src/api"]).await;
 
     for uri in [
-        "/_api/v1/code/tree/alice/proj",
-        "/_api/v1/code/tree/alice/proj?path=src",
-        "/_api/v1/code/blob/alice/proj?path=secret/keys.txt",
-        "/_api/v1/code/blob/alice/proj?path=src/apis.rs",
-        "/_api/v1/code/log/alice/proj",
-        "/_api/v1/code/log/alice/proj?path=src",
-        "/_api/v1/code/diff/alice/proj?base=v1",
-        "/_api/v1/code/diff/alice/proj?base=v1&path=src/apis.rs",
-        "/_api/v1/code/search/alice/proj?q=needle",
-        "/_api/v1/code/search/alice/proj?q=needle&path=src",
+        "/_api/v1/repos/:uid/tree",
+        "/_api/v1/repos/:uid/tree?path=src",
+        "/_api/v1/repos/:uid/blob?path=secret/keys.txt",
+        "/_api/v1/repos/:uid/blob?path=src/apis.rs",
+        "/_api/v1/repos/:uid/commits",
+        "/_api/v1/repos/:uid/commits?path=src",
+        "/_api/v1/repos/:uid/diff?base=v1",
+        "/_api/v1/repos/:uid/diff?base=v1&path=src/apis.rs",
+        "/_api/v1/repos/:uid/search?q=needle",
+        "/_api/v1/repos/:uid/search?q=needle&path=src",
     ] {
         assert_eq!(
             fx.fails(uri, &bearer).await,
@@ -536,18 +518,16 @@ async fn a_path_confined_token_reads_nothing_outside_its_paths() {
         );
     }
 
-    let body = fx.ok("/_api/v1/code/tree/alice/proj?path=src/api", &bearer).await;
+    let body = fx.ok("/_api/v1/repos/:uid/tree?path=src/api", &bearer).await;
     assert_eq!(body["items"][0]["path"], "src/api/v1.rs");
-    fx.ok("/_api/v1/code/blob/alice/proj?path=src/api/v1.rs", &bearer).await;
-    let body = fx.ok("/_api/v1/code/log/alice/proj?path=src/api", &bearer).await;
+    fx.ok("/_api/v1/repos/:uid/blob?path=src/api/v1.rs", &bearer).await;
+    let body = fx.ok("/_api/v1/repos/:uid/commits?path=src/api", &bearer).await;
     assert_eq!(body["items"].as_array().unwrap().len(), 2);
-    let body = fx
-        .ok("/_api/v1/code/diff/alice/proj?base=v1&path=src/api", &bearer)
-        .await;
+    let body = fx.ok("/_api/v1/repos/:uid/diff?base=v1&path=src/api", &bearer).await;
     assert_eq!(body["files"].as_array().unwrap().len(), 1);
     let body = fx
         .ok(
-            "/_api/v1/code/search/alice/proj?q=needle&ignore_case=true&path=src/api",
+            "/_api/v1/repos/:uid/search?q=needle&ignore_case=true&path=src/api",
             &bearer,
         )
         .await;
@@ -563,7 +543,7 @@ async fn a_token_without_repo_read_finds_no_repo() {
     let bearer = fx.token(&[ApiScope::TrackerRead], &[]).await;
 
     assert_eq!(
-        fx.fails("/_api/v1/code/tree/alice/proj", &bearer).await,
+        fx.fails("/_api/v1/repos/:uid/tree", &bearer).await,
         (StatusCode::NOT_FOUND, "not_found".to_string())
     );
 }
@@ -578,20 +558,16 @@ async fn past_the_size_threshold_log_and_search_need_a_path() {
     let fx = fixture(dir.path(), section).await;
     let bearer = fx.token(READ, &[]).await;
 
-    for uri in [
-        "/_api/v1/code/log/alice/proj",
-        "/_api/v1/code/search/alice/proj?q=needle",
-    ] {
+    for uri in ["/_api/v1/repos/:uid/commits", "/_api/v1/repos/:uid/search?q=needle"] {
         assert_eq!(
             fx.fails(uri, &bearer).await,
             (StatusCode::BAD_REQUEST, "invalid_parameter".to_string()),
             "{uri}"
         );
     }
-    fx.ok("/_api/v1/code/log/alice/proj?path=src", &bearer).await;
-    fx.ok("/_api/v1/code/search/alice/proj?q=needle&path=src", &bearer)
-        .await;
-    fx.ok("/_api/v1/code/tree/alice/proj", &bearer).await;
+    fx.ok("/_api/v1/repos/:uid/commits?path=src", &bearer).await;
+    fx.ok("/_api/v1/repos/:uid/search?q=needle&path=src", &bearer).await;
+    fx.ok("/_api/v1/repos/:uid/tree", &bearer).await;
 }
 
 #[tokio::test]
@@ -602,9 +578,55 @@ async fn a_search_past_its_scan_cap_says_it_was_truncated() {
     let bearer = fx.token(READ, &[]).await;
 
     let body = fx
-        .ok("/_api/v1/code/search/alice/proj?q=needle&path=many.txt", &bearer)
+        .ok("/_api/v1/repos/:uid/search?q=needle&path=many.txt", &bearer)
         .await;
     assert_eq!(body["truncated"], true);
     assert_eq!(body["items"][0]["text"], "needle 1");
     assert!(body["next_cursor"].is_string());
+}
+
+#[tokio::test]
+async fn an_unknown_or_malformed_uid_answers_as_a_repo_the_token_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path(), ApiSection::default()).await;
+    let bearer = fx.token(READ, &[]).await;
+    let other = gitquarry_core::domain::repo::create(&fx.ctx, "alice/other", None, None, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap()
+        .uid;
+    let reference = fx.get("/_api/v1/repos/not-a-uid/tree", &bearer).await;
+    assert_eq!(reference.status, StatusCode::NOT_FOUND);
+    for op in [
+        "tree",
+        "blob?path=README.md",
+        "commits",
+        "diff?base=v1",
+        "search?q=needle",
+    ] {
+        for repo in [
+            "not-a-uid".to_string(),
+            Uid::new().to_string(),
+            other.to_string(),
+            fx.repo.to_string().to_uppercase(),
+        ] {
+            let page = fx.get(&format!("/_api/v1/repos/{repo}/{op}"), &bearer).await;
+            assert_eq!(page.status, StatusCode::NOT_FOUND, "{repo}/{op}: {}", page.body);
+            assert_eq!(page.body, reference.body, "{repo}/{op}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_name_addressed_code_routes_are_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path(), ApiSection::default()).await;
+    let bearer = fx.token(READ, &[]).await;
+    for op in ["tree", "blob", "log", "diff", "search"] {
+        let uri = format!("/_api/v1/code/{op}/alice/proj?path=README.md&base=v1&q=x");
+        let (status, code) = fx.fails(&uri, &bearer).await;
+        assert_eq!((status, code.as_str()), (StatusCode::NOT_FOUND, "not_found"), "{uri}");
+    }
+    let (status, _) = fx.fails("/_api/v1/repos/:uid/log", &bearer).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

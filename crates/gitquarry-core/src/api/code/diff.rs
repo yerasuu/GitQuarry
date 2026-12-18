@@ -2,12 +2,12 @@ use super::{Params, Read, literal_pathspec};
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::limits::{MAX_DIFF_BYTES, MAX_DIFF_FILES};
+use crate::api::repos::RepoUid;
 use crate::api::revision::{Pinned, RevisionRequest};
 use crate::app::AppContext;
 use crate::git::browse;
 use axum::Json;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -43,14 +43,14 @@ struct DiffBody {
     truncated: bool,
 }
 
-/// `GET /_api/v1/code/diff/{namespace/name}?base=[&rev=&path=]`: what
+/// `GET /_api/v1/repos/{uid}/diff?base=[&rev=&path=]`: what
 /// changed from the tree of `base` to the tree of `rev`, as
 /// `git diff base rev -- path` shows it, without rename detection.
 pub(in crate::api) async fn diff(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
     rev: RevisionRequest,
-    repo: Result<Path<String>, PathRejection>,
+    uid: RepoUid,
     uri: Uri,
 ) -> Result<Response, ApiError> {
     let params = Params::new(&uri);
@@ -59,7 +59,7 @@ pub(in crate::api) async fn diff(
         ApiError::new(ErrorCode::InvalidParameter, "`base` is required")
             .with_hint("pass the branch, tag or commit sha to compare `rev` against")
     })?;
-    let read = Read::open(&ctx, &principal, repo, path, &rev).await?;
+    let read = Read::open(&ctx, &principal, uid, path, &rev).await?;
     let base = browse::resolve_commit(read.git_dir(), base)
         .await
         .map_err(|e| ApiError::internal(&e))?

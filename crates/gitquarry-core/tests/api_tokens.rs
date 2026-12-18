@@ -349,7 +349,13 @@ async fn a_fork_added_by_a_path_confined_token_keeps_the_sources_paths() {
     assert_eq!(stored.api.unwrap().paths.get(&fork_uid), Some(&docs));
 
     let root = env
-        .call(Method::GET, "/_api/v1/code/tree/alice/lib", &token, None, None)
+        .call(
+            Method::GET,
+            &format!("/_api/v1/repos/{fork_uid}/tree"),
+            &token,
+            None,
+            None,
+        )
         .await;
     assert_eq!(root.status, StatusCode::FORBIDDEN, "{}", root.body);
 }
