@@ -3,7 +3,7 @@ use crate::cli::WriteArgs;
 use crate::error::{Error, Result};
 use crate::output;
 use reqwest::{Method, Url};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 #[derive(Debug, clap::Args)]
 #[command(
@@ -20,7 +20,8 @@ such as in the tag v1/rc1, is written %2F.
 
 What there is to call: `gq api GET /` lists every resource with its URL template and
 methods, and `gq api spec` prints the OpenAPI 3.1 document that describes each endpoint's
-parameters, bodies, answers, scopes and error codes.
+parameters, bodies, answers, scopes and error codes. `gq api batch` runs up to 20 GETs in
+one request.
 
 Examples:
   gq api spec > gitquarry-openapi.json
@@ -31,7 +32,8 @@ Examples:
   gq api PATCH repos/<uid> -F archived=true
   gq api POST repos/<uid>/merges/12/comments --input comment.json
   gq api DELETE repos/<uid>/releases/v1%2Frc1 --dry-run
-  gq api POST tokens/self/repos --input repos.json"
+  gq api POST tokens/self/repos --input repos.json
+  gq api batch tree='repos/<uid>/tree?path=src' readme='repos/<uid>/blob?path=README.md'"
 )]
 pub struct Args {
     #[command(subcommand)]
@@ -59,15 +61,52 @@ pub struct Args {
 enum Command {
     /// Print the server's OpenAPI document (GET /_api/v1/openapi.json), always JSON
     Spec,
+    /// Run several GETs in one request (POST /_api/v1/batch) and print its answer, always JSON
+    Batch(BatchArgs),
+}
+
+#[derive(Debug, clap::Args)]
+#[command(after_help = "\
+Each read is ID=PATH, PATH as `gq api` takes it (relative to /_api/v1, with its own
+?query); quote it for the shell. Up to 20 reads, run in order as this token, each
+answered exactly as its own GET would be. The answer is {\"responses\": [{\"id\",
+\"status\", \"headers\", \"body\"}]} in the order given: one failing read doesn't fail
+the others, so gq exits 0 whenever the batch itself ran; check each entry's status.
+Every read counts against the token's rate limit, and the batch once more.
+
+Examples:
+  gq api batch tree='repos/<uid>/tree?path=src' readme='repos/<uid>/blob?path=README.md'
+  gq api batch mr='repos/<uid>/merges/12' release='repos/<uid>/releases/v1.0'
+  gq api batch --input reads.json")]
+struct BatchArgs {
+    /// A read as ID=PATH, such as tree=repos/<uid>/tree
+    #[arg(value_name = "ID=PATH", required_unless_present = "input")]
+    reads: Vec<String>,
+    /// Send this file (or - for stdin) as the batch, as is: {"requests": [{"id", "path"}]}
+    #[arg(long, value_name = "FILE", conflicts_with = "reads")]
+    input: Option<String>,
 }
 
 pub async fn run(args: Args, ctx: &Ctx) -> Result<()> {
     let client = ctx.client()?;
-    if let Some(Command::Spec) = args.command {
-        let answer = client
-            .raw(Method::GET, client.url(&["openapi.json"])?, None, None)
-            .await?;
-        return print(&answer);
+    match args.command {
+        Some(Command::Spec) => {
+            let answer = client
+                .raw(Method::GET, client.url(&["openapi.json"])?, None, None)
+                .await?;
+            return print(&answer);
+        }
+        Some(Command::Batch(batch)) => {
+            let body = match &batch.input {
+                Some(input) => read_text(input)?.into_bytes(),
+                None => batch_body(&client.url(&[])?, &batch.reads)?,
+            };
+            let answer = client
+                .raw(Method::POST, client.url(&["batch"])?, Some(body), None)
+                .await?;
+            return print(&answer);
+        }
+        None => {}
     }
     let (Some(method), Some(path)) = (&args.method, &args.path) else {
         return Err(Error::usage("`gq api` takes METHOD and PATH, or `spec`"));
@@ -146,6 +185,20 @@ fn endpoint(root: &Url, path: &str) -> Result<Url> {
         return Err(Error::usage(format!("`{path}` is not a path under /_api/v1")));
     }
     Ok(url)
+}
+
+/// The batch body for `reads`, each `ID=PATH` with PATH as [`endpoint`]
+/// takes it, sent from `/_api/v1` whatever path the host itself has.
+fn batch_body(root: &Url, reads: &[String]) -> Result<Vec<u8>> {
+    let mut requests = Vec::with_capacity(reads.len());
+    for raw in reads {
+        let (id, path) = split_field(raw).map_err(|_| Error::usage(format!("`{raw}` is not ID=PATH")))?;
+        let url = endpoint(root, path)?;
+        let rest = url.path().strip_prefix(root.path()).unwrap_or_default();
+        let query = url.query().map(|q| format!("?{q}")).unwrap_or_default();
+        requests.push(json!({ "id": id, "path": format!("/_api/v1{rest}{query}") }));
+    }
+    Ok(json!({ "requests": requests }).to_string().into_bytes())
 }
 
 fn split_field(raw: &str) -> Result<(&str, &str)> {

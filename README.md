@@ -1088,6 +1088,7 @@ gq auth status
 | `gq release asset upload` / `download` / `delete` | Release assets, streamed both ways; `download -o -` writes to stdout |
 | `gq api <METHOD> <PATH> [-F k=v] [-f k=v] [--input FILE]` | Any `/_api/v1` endpoint, raw JSON out |
 | `gq api spec` | The OpenAPI document of every endpoint (`GET /_api/v1/openapi.json`); `gq api GET /` prints the index |
+| `gq api batch ID=PATH... [--input FILE]` | Up to 20 `GET`s in one request (`POST /_api/v1/batch`), raw JSON out; exits 0 when the batch ran, whatever each read answered |
 | `gq completion <shell>` | Shell completion script |
 
 The repo is `-R/--repo namespace/name` (nested groups allowed), or `GQ_REPO`;

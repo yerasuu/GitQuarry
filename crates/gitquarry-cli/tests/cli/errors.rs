@@ -37,6 +37,48 @@ async fn api_prints_the_raw_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn api_batch_runs_several_reads_in_one_request() {
+    let server = Server::start().await;
+    let uid = server.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
+    let readme = format!("readme=repos/{uid}/blob?path=README.md&end=1");
+    let tree = format!("tree=/_api/v1/repos/{uid}/tree?path=src");
+    let missing = format!("missing=repos/{}/tree", "0".repeat(32));
+    let batch = server.gq(&["api", "batch", &readme, &tree, &missing, "--json"]).await;
+    let answer = batch.ok().json();
+    let entries = answer["responses"].as_array().unwrap();
+    let ids: Vec<&str> = entries.iter().map(|e| e["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["readme", "tree", "missing"]);
+    assert_eq!(entries[0]["status"], 200);
+    assert_eq!(entries[0]["body"]["content"], "# proj\n");
+    assert_eq!(entries[1]["body"]["path"], "src");
+    assert_eq!(entries[2]["status"], 404);
+    assert_eq!(entries[2]["body"]["code"], "not_found");
+
+    let input = r#"{"requests": [{"id": "me", "path": "/_api/v1/whoami"}]}"#;
+    let from_stdin = server
+        .gq_with(
+            &["api", "batch", "--input", "-"],
+            &[("GQ_HOST", &server.url), ("GQ_TOKEN", &server.token)],
+            Some(input.as_bytes()),
+        )
+        .await;
+    assert_eq!(
+        from_stdin.ok().json()["responses"][0]["body"]["user"]["username"],
+        "alice"
+    );
+
+    server.gq(&["api", "batch", "no-equals-sign"]).await.exits(2);
+    server.gq(&["api", "batch", "out=../../_new"]).await.exits(2);
+    server.gq(&["api", "batch"]).await.exits(2);
+    let reads: Vec<String> = (0..21).map(|n| format!("r{n}=/whoami")).collect();
+    let mut args = vec!["api", "batch", "--json"];
+    args.extend(reads.iter().map(String::as_str));
+    let too_many = server.gq(&args).await;
+    too_many.exits(1);
+    assert_eq!(too_many.json()["error"]["code"], "invalid_parameter");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn api_spec_and_the_index_describe_every_endpoint() {
     let server = Server::start().await;
     for args in [&["api", "spec"][..], &["api", "spec", "--json"]] {
