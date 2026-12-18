@@ -139,6 +139,11 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
     a group you own (token with `repo:write`).
   - `PATCH /_api/v1/repos/{namespace/name}`: change the description,
     visibility or archived flag (`repo:admin`).
+  - Every repo answer carries `created_at` and `updated_at`. Repos now
+    record when they were created (also by fork, template or peer seed) and
+    when their config was last written (settings, pushes, forks, stars).
+    Repos created before 0.7.0 answer `null` until then; nothing backfills
+    them.
 - `POST /_api/v1/tokens/self/repos`: a token with `repo:admin` adds to its
   own scope the repos it created or forked through the API, up to 32 per
   request and 256 per token, at `owner` or the `ceiling` asked for, never

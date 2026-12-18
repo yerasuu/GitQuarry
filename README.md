@@ -991,6 +991,14 @@ The repo is `-R/--repo namespace/name` (nested groups allowed), or `GQ_REPO`;
 `gq repo view|fork|edit` also take it as an argument. Every command has
 `--help` with examples.
 
+**Repo timestamps.** Every repo answer carries `created_at` and `updated_at`
+(RFC 3339, UTC), stored in the repo's own config (`RepoConfig`). `created_at`
+is set when the repo is created, forked, made from a template or seeded from a
+peer; `updated_at` moves on every write of that config: settings edits, pushes,
+being forked or starred. A repo created before 0.7.0 answers `null` for
+`created_at`, and for `updated_at` until its config is next written; nothing
+backfills them.
+
 **Server and token.** The host is `--host`, else `GQ_HOST`, else the host last
 logged in to. The token is `GQ_TOKEN`, else the one stored for that host in
 `$XDG_CONFIG_HOME/gq/hosts.toml` (`~/.config/gq/hosts.toml`):
