@@ -85,6 +85,12 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 
 ### Added
 
+- GitHub workflows build and publish a multi-arch (amd64, arm64) image to
+  GHCR and release binaries from a `vX.Y.Z` tag, and check fmt, clippy and
+  tests on pull requests. `deploy/docker-compose.ghcr.yml` runs the published
+  image, and [docs/deploy-raspberry-pi.md](docs/deploy-raspberry-pi.md) covers
+  a Raspberry Pi deployment.
+
 - `/_api/v1` errors come from a closed list of 22 codes, each with one fixed
   HTTP status, and every error carries a `hint` string with the next step
   (it was `null` for some). The table is in the README ("API errors").
