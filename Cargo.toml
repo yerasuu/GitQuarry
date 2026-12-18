@@ -15,6 +15,7 @@ members = [
     "crates/gitquarry-forge-clients",
     "crates/gitquarry-mirror-external",
     "crates/gitquarry-test-support",
+    "crates/gitquarry-cli",
 ]
 # No root [package]: this manifest is workspace-only. `cargo build` from
 # here builds every member; `cargo build -p gitquarry` builds just the

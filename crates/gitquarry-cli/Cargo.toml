@@ -1,0 +1,30 @@
+[package]
+name = "gitquarry-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "gq: command-line client for a GitQuarry server's /_api/v1, for people and AI agents"
+license.workspace = true
+
+[[bin]]
+name = "gq"
+path = "src/main.rs"
+
+# A thin client of `/_api/v1` over HTTP: it never links the server crates,
+# so the binary stays small and can't reach past the public API.
+[dependencies]
+clap = { version = "4.6.10", features = ["derive", "env"] }
+rand = { workspace = true }
+# `stream` for release assets: uploads read the file and downloads write it
+# chunk by chunk, never holding a whole asset in memory.
+reqwest = { workspace = true, features = ["stream"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros", "fs", "io-std", "io-util", "time"] }
+toml = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

@@ -1,0 +1,129 @@
+//! The command line: the top-level parser and the argument groups several
+//! commands share. Each command family declares its own subcommands in its
+//! module under [`crate::commands`].
+
+use crate::client::RepoName;
+use crate::commands::auth;
+use crate::error::EXIT_CODES_HELP;
+use clap::{Args, Parser, Subcommand};
+
+const ABOUT: &str = "Work with a GitQuarry server from the command line: repos, code, merge requests, releases.";
+
+const LONG_ABOUT: &str = "\
+Work with a GitQuarry server from the command line: repos, code, merge requests, releases.
+
+Built to be driven by scripts and AI agents as much as by people: every command takes
+--json and then prints exactly one JSON document on stdout (the server's answer), lists
+are paged with --limit/--cursor (or --all), code is read and searched without a clone,
+and nothing ever prompts unless stdin is a terminal.
+
+Server: --host, else GQ_HOST, else the host last logged in to.
+Token:  GQ_TOKEN, else the token `gq auth login --with-token` stored for that host
+        in $XDG_CONFIG_HOME/gq/hosts.toml (~/.config/gq/hosts.toml), mode 0600.
+Repo:   -R/--repo namespace/name, else GQ_REPO.";
+
+const EXAMPLES: &str = "\
+Examples:
+  echo \"$TOKEN\" | gq auth login --host https://git.example.com --with-token
+  gq code cat -R team/api src/main.rs --lines 1:80
+  gq code search -R team/api \"fn handler\" --json
+  gq mr create -R team/api --source fix-login --target main --title \"Fix login\"
+  gq mr merge -R team/api 12 --strategy squash --yes";
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "gq",
+    version,
+    about = ABOUT,
+    long_about = LONG_ABOUT,
+    after_help = format!("{EXAMPLES}\n\n{EXIT_CODES_HELP}"),
+    propagate_version = true,
+    disable_help_subcommand = true
+)]
+pub struct Cli {
+    #[command(flatten)]
+    pub global: Global,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Args)]
+pub struct Global {
+    /// Server URL, such as https://git.example.com
+    #[arg(long, global = true, env = "GQ_HOST", hide_env_values = true, value_name = "URL")]
+    pub host: Option<String>,
+    /// Print one JSON document on stdout: the server's answer, or {"error": {...}}
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Allow plain http:// to a host other than localhost (the token travels in clear)
+    #[arg(long, global = true)]
+    pub allow_http: bool,
+    /// Print each request and its status on stderr (never the token)
+    #[arg(short, long, global = true)]
+    pub verbose: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Log in, check and log out
+    #[command(subcommand)]
+    Auth(auth::Command),
+}
+
+/// The repo a command acts on.
+#[derive(Debug, Args)]
+pub struct RepoArg {
+    /// The repo, as namespace/name
+    #[arg(
+        short = 'R',
+        long = "repo",
+        env = "GQ_REPO",
+        hide_env_values = true,
+        value_name = "NAMESPACE/NAME"
+    )]
+    pub repo: RepoName,
+}
+
+/// What every command that changes data takes.
+#[derive(Debug, Args)]
+pub struct WriteArgs {
+    /// Check everything and print what would happen, changing nothing
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Key that makes a retry of this exact write safe (default: a fresh one per run)
+    #[arg(long, value_name = "KEY")]
+    pub idempotency_key: Option<String>,
+}
+
+/// Confirmation for a command that can't be undone.
+#[derive(Debug, Args)]
+pub struct ConfirmArgs {
+    /// Don't ask; required when stdin is not a terminal
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+}
+
+/// Paging of a list.
+#[derive(Debug, Args)]
+pub struct PageArgs {
+    /// Items per page (the server caps it, usually at 100)
+    #[arg(long, value_name = "N")]
+    pub limit: Option<u32>,
+    /// Resume from a previous page's next_cursor
+    #[arg(long, value_name = "CURSOR")]
+    pub cursor: Option<String>,
+    /// Follow next_cursor and print every page as one list (stops at 1000 items)
+    #[arg(long)]
+    pub all: bool,
+}
+
+/// A text body given inline or read from a file (`-` for stdin).
+#[derive(Debug, Args)]
+pub struct BodyArgs {
+    /// The text
+    #[arg(short = 'b', long, conflicts_with = "body_file")]
+    pub body: Option<String>,
+    /// Read the text from a file, or - for stdin
+    #[arg(short = 'F', long, value_name = "FILE")]
+    pub body_file: Option<String>,
+}
