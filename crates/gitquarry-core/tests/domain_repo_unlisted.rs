@@ -206,5 +206,12 @@ async fn a_config_written_directly_round_trips_unlisted() {
     let (read, _etag) = settings::get_repo_config(ctx.backend().as_ref(), resolved.uid.as_str(), &ctx.cipher)
         .await
         .unwrap();
-    assert_eq!(read, config);
+    assert!(read.updated_at.is_some(), "every write stamps updated_at");
+    assert_eq!(
+        read,
+        RepoConfig {
+            updated_at: read.updated_at,
+            ..config
+        }
+    );
 }
