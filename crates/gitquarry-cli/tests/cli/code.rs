@@ -74,3 +74,148 @@ async fn a_missing_file_is_exit_4() {
     run.exits(4);
     assert_eq!(run.json()["error"]["code"], "not_found");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_local_files_to_a_feature_branch() {
+    let server = Server::start().await;
+    let home = server.home.path();
+    std::fs::write(home.join("notes.md"), "# notes\n").unwrap();
+    std::fs::write(home.join("blob.bin"), [0u8, 159, 146, 150, 255]).unwrap();
+
+    let dry = server
+        .gq(&[
+            "code",
+            "commit",
+            "-R",
+            REPO,
+            "--branch",
+            "feature",
+            "--put",
+            "docs/notes.md=notes.md",
+            "-m",
+            "Notes",
+            "--dry-run",
+            "--json",
+        ])
+        .await;
+    dry.ok();
+    assert_eq!(dry.json()["sha"], serde_json::Value::Null);
+    let before = server
+        .gq(&["code", "log", "-R", REPO, "--rev", "feature", "--json"])
+        .await;
+    let head = before.json()["revision"].as_str().unwrap().to_string();
+
+    let run = server
+        .gq(&[
+            "code",
+            "commit",
+            "-R",
+            REPO,
+            "--branch",
+            "feature",
+            "--put",
+            "docs/notes.md=notes.md",
+            "--put",
+            "data/blob.bin=blob.bin",
+            "--move",
+            "src/extra.rs=src/more.rs",
+            "--delete",
+            "README.md",
+            "-m",
+            "Add notes",
+            "--json",
+        ])
+        .await;
+    run.ok();
+    let commit = run.json();
+    assert_eq!(commit["parent"], head.as_str());
+    assert_eq!(commit["changes"].as_array().unwrap().len(), 4);
+    let sha = commit["sha"].as_str().unwrap();
+
+    let cat = server
+        .gq(&["code", "cat", "-R", REPO, "docs/notes.md", "--rev", "feature"])
+        .await;
+    cat.ok();
+    assert_eq!(cat.stdout, "# notes\n");
+    let blob = server
+        .gq(&["code", "cat", "-R", REPO, "data/blob.bin", "--rev", sha, "--json"])
+        .await;
+    blob.ok();
+    assert_eq!(blob.json()["size"], 5);
+    assert_eq!(blob.json()["binary"], true);
+
+    let human = server
+        .gq(&[
+            "code",
+            "commit",
+            "-R",
+            REPO,
+            "--branch",
+            "topic",
+            "--create-branch",
+            "--put",
+            "t.md=notes.md",
+            "-m",
+            "Topic",
+        ])
+        .await;
+    human.ok();
+    assert!(human.stdout.starts_with("Committed "), "{}", human.stdout);
+    let topic = server
+        .gq(&["code", "log", "-R", REPO, "--rev", "topic", "--json"])
+        .await;
+    topic.ok();
+    assert_eq!(topic.json()["items"][1]["subject"], "second");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_refuses_the_default_branch_and_a_stale_base() {
+    let server = Server::start().await;
+    std::fs::write(server.home.path().join("a.txt"), "a\n").unwrap();
+
+    let main = server
+        .gq(&[
+            "code",
+            "commit",
+            "-R",
+            REPO,
+            "--branch",
+            "main",
+            "--put",
+            "a.txt=a.txt",
+            "-m",
+            "A",
+            "--json",
+        ])
+        .await;
+    main.exits(3);
+    assert_eq!(main.json()["error"]["code"], "forbidden");
+    assert!(main.json()["error"]["hint"].as_str().unwrap().contains("/merges"));
+
+    let old = server.gq(&["code", "log", "-R", REPO, "--rev", "v0.1", "--json"]).await;
+    let old = old.json()["revision"].as_str().unwrap().to_string();
+    let stale = server
+        .gq(&[
+            "code",
+            "commit",
+            "-R",
+            REPO,
+            "--branch",
+            "feature",
+            "--base",
+            &old,
+            "--put",
+            "a.txt=a.txt",
+            "-m",
+            "A",
+            "--json",
+        ])
+        .await;
+    stale.exits(5);
+    assert_eq!(stale.json()["error"]["code"], "stale_head");
+
+    let empty = server
+        .gq(&["code", "commit", "-R", REPO, "--branch", "feature", "-m", "A"])
+        .await;
+    empty.exits(2);
+}

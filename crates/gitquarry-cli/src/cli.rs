@@ -72,7 +72,7 @@ pub enum Command {
     /// List, view, create, fork and edit repos
     #[command(subcommand)]
     Repo(repo::Command),
-    /// Read a repo without cloning it: tree, cat, log, diff, search
+    /// Read a repo without cloning it (tree, cat, log, diff, search) and commit to a branch
     #[command(subcommand)]
     Code(code::Command),
     /// Merge requests: list, view, create, comment, review, edit, merge

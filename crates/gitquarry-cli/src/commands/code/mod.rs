@@ -1,3 +1,5 @@
+mod commit;
+
 use super::Ctx;
 use crate::cli::{PageArgs, RepoArg};
 use crate::client::{Client, append_query};
@@ -100,6 +102,20 @@ Examples:
         #[command(flatten)]
         page: PageArgs,
     },
+    /// Commit local files to a branch, without a clone
+    #[command(after_help = "\
+Only to a branch that is neither the default one nor protected: those take
+changes through a merge request (`gq mr create`), and the server answers 403
+(exit 3). The commit's author is you, its committer the server, which signs it.
+Without --base, gq sends the branch's head it reads now; a branch that moved
+since --base is refused (exit 5, code stale_head). At most 100 changes and
+1 MiB per file.
+
+Examples:
+  gq code commit -R team/api --branch fix-login --put src/auth.rs=./auth.rs -m \"Fix login redirect\"
+  gq code commit -R team/api --branch docs --create-branch --put README.md=README.md --delete old.md -m \"Docs\" --dry-run
+  gq code commit -R team/api --branch fix-login --base 3f2c9e1d... --move src/a.rs=src/b.rs -m \"Rename\" --json")]
+    Commit(commit::CommitArgs),
 }
 
 /// `--lines`: a 1-based inclusive range, either end open.
@@ -145,6 +161,7 @@ async fn code_url(client: &Client, op: &str, repo: &RepoArg, pairs: &[(&str, Opt
 pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
     let client = ctx.client()?;
     match command {
+        Command::Commit(args) => commit::run(args, &client, ctx.out).await?,
         Command::Tree { repo, path, rev, page } => {
             let url = code_url(
                 &client,
