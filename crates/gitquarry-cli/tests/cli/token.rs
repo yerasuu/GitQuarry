@@ -120,3 +120,73 @@ async fn the_audit_lists_what_the_token_did() {
         .await
         .exits(1);
 }
+
+/// The stored expiry of the token `uid`.
+async fn expires_at(server: &Server, uid: &str) -> Option<String> {
+    gitquarry_core::auth::access::get_pat(server.ctx.backend().as_ref(), &server.ctx.cipher, uid)
+        .await
+        .unwrap()
+        .unwrap()
+        .expires_at
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn renew_sets_the_expiry_and_a_dry_run_leaves_it() {
+    let server = Server::start().await;
+
+    let dry = server
+        .gq(&["token", "renew", "--days", "7", "--dry-run", "--json"])
+        .await;
+    dry.ok();
+    let uid = dry.json()["token_uid"].as_str().unwrap().to_string();
+    let created = expires_at(&server, &uid).await;
+    assert_eq!(dry.json()["previous_expires_at"].as_str(), created.as_deref());
+    assert_ne!(dry.json()["expires_at"].as_str(), created.as_deref());
+
+    let renewed = server.gq(&["token", "renew", "--days", "7", "--json"]).await;
+    renewed.ok();
+    let stored = expires_at(&server, &uid).await;
+    assert_eq!(renewed.json()["expires_at"].as_str(), stored.as_deref());
+    assert!(stored < created, "7 days is sooner than the default 90");
+
+    let human = server.gq(&["token", "renew"]).await;
+    human.ok();
+    assert!(
+        human.stdout.contains(&format!("Token {uid} expires at ")),
+        "{}",
+        human.stdout
+    );
+    server.gq(&["repo", "view", REPO]).await.ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn renew_past_the_longest_lifetime_is_refused() {
+    let server = Server::start().await;
+    let ceiling = gitquarry_core::auth::domain::pat::MAX_LIFETIME_DAYS + 1;
+    let run = server
+        .gq(&["token", "renew", "--days", &ceiling.to_string(), "--json"])
+        .await;
+    run.exits(1);
+    assert_eq!(run.json()["error"]["code"], "invalid_parameter");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoke_asks_first_and_then_the_token_stops_working() {
+    let server = Server::start().await;
+
+    let unconfirmed = server.gq(&["token", "revoke"]).await;
+    unconfirmed.exits(2);
+    assert!(unconfirmed.stderr.contains("--yes"), "{}", unconfirmed.stderr);
+    let dry = server.gq(&["token", "revoke", "--dry-run", "--json"]).await;
+    dry.ok();
+    assert_eq!(dry.json()["label"], "cli");
+    server.gq(&["repo", "view", REPO]).await.ok();
+
+    let revoked = server.gq(&["token", "revoke", "--yes"]).await;
+    revoked.ok();
+    assert!(revoked.stdout.contains("Revoked token"), "{}", revoked.stdout);
+    let after = server.gq(&["repo", "view", REPO, "--json"]).await;
+    after.exits(3);
+    assert_eq!(after.json()["error"]["code"], "invalid_token");
+    server.gq(&["token", "revoke", "--yes"]).await.exits(3);
+}
