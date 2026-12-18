@@ -1,20 +1,20 @@
-use super::read::{AnchorBody, CommentBody, ReviewBody};
-use super::{Access, Gate, MrBody, Verdict, domain_error, edit_conflict, invalid, no_such_mr, number};
+use super::read::{AnchorBody, CommentBody, ReviewBody, view_resource};
+use super::{Access, Gate, MrNumber, Verdict, domain_error, edit_conflict, invalid, no_such_mr};
 use crate::api::audit;
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::error::{ApiError, ErrorCode};
-use crate::api::repos::target;
+use crate::api::repos::{RepoUid, no_such_repo, target};
+use crate::api::resource::IfMatch;
 use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
-use crate::domain::merge_request::{self as mrs, StateChange};
+use crate::domain::merge_request::{self as mrs, Rejection, RejectionKind, StateChange};
 use crate::storage::Cas;
 use crate::storage::merge_requests::{CommentAnchor, DiffSide, MergeRequestMeta};
 use crate::validate;
 use axum::Json;
-use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
-use axum::http::{StatusCode, Uri, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_i18n::Locale;
 use serde::Deserialize;
@@ -52,7 +52,16 @@ async fn existing(ctx: &AppContext, gate: &Gate, number: u64) -> Result<MergeReq
     mrs::get(ctx, &gate.target.resolved, number)
         .await
         .map_err(|e| ApiError::internal(&e))?
-        .ok_or_else(|| no_such_mr(number))
+        .ok_or_else(no_such_mr)
+}
+
+/// [`domain_error`], but for a create, whose only `NotFound` is a fork
+/// `source_repo` gone since [`target`] found it.
+fn create_error(e: &anyhow::Error) -> ApiError {
+    match Rejection::of(e).map(Rejection::kind) {
+        Some(RejectionKind::NotFound) => no_such_repo(),
+        _ => domain_error(e),
+    }
 }
 
 #[derive(Deserialize)]
@@ -69,19 +78,19 @@ struct CreateBody {
     description: Option<String>,
 }
 
-/// `POST /_api/v1/merges/create/{namespace/name}`: opens a merge request
-/// from `source_branch` (of this repo, or of a fork of it named by
-/// `source_repo`) into `target_branch`, as the web UI's new-merge-request
-/// form does. Answers `201` with the merge request and its view URL in
-/// `Location`.
+/// `POST /_api/v1/repos/{uid}/merges`: opens a merge request from
+/// `source_branch` (of this repo, or of a fork of it named by `source_repo`)
+/// into `target_branch`, as the web UI's new-merge-request form does.
+/// Answers `201` with the merge request and its URL in `Location`.
 pub(in crate::api) async fn create(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
+    uid: RepoUid,
+    headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let gate = Gate::open(&ctx, &principal, path, Access::Write).await?;
-    let (ctx, principal, gate) = (&ctx, &principal, &gate);
+    let gate = Gate::open(&ctx, &principal, uid, Access::Write).await?;
+    let (ctx, principal, gate, headers) = (&ctx, &principal, &gate, &headers);
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let body: CreateBody = parse(&body)?;
@@ -121,23 +130,18 @@ pub(in crate::api) async fn create(
             if mode == Mode::DryRun {
                 let mr = mrs::preview_create(ctx, resolved, &new, Locale::DEFAULT)
                     .await
-                    .map_err(|e| domain_error(&e))?;
-                return Ok(Json(MrBody::from(mr)).into_response());
+                    .map_err(|e| create_error(&e))?;
+                return Ok(Json(gate.resource(headers, mr)).into_response());
             }
             let mr = mrs::create(ctx, resolved, new, Locale::DEFAULT)
                 .await
-                .map_err(|e| domain_error(&e))?;
+                .map_err(|e| create_error(&e))?;
             record(ctx, principal, "merge_request.create", gate, mr.number, None).await;
-            let location = format!(
-                "{}/merges/view/{}?number={}",
-                crate::api::PREFIX,
-                gate.target.full_name,
-                mr.number
-            );
+            let location = format!("{}/repos/{}/merges/{}", crate::api::PREFIX, resolved.uid, mr.number);
             Ok((
                 StatusCode::CREATED,
                 [(header::LOCATION, location)],
-                Json(MrBody::from(mr)),
+                Json(gate.resource(headers, mr)),
             )
                 .into_response())
         })
@@ -171,18 +175,18 @@ struct CommentInput {
     anchor: Option<AnchorInput>,
 }
 
-/// `POST /_api/v1/merges/comment/{namespace/name}?number=`: adds a comment
-/// to the thread, or to one diff line with `anchor`. Answers `201` with
-/// the comment.
+/// `POST /_api/v1/repos/{uid}/merges/{number}/comments`: adds a comment to
+/// the thread, or to one diff line with `anchor`. Answers `201` with the
+/// comment.
 pub(in crate::api) async fn comment(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
-    uri: Uri,
+    uid: RepoUid,
+    number: MrNumber,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let number = number(&uri)?;
-    let gate = Gate::open(&ctx, &principal, path, Access::Write).await?;
+    let gate = Gate::open(&ctx, &principal, uid, Access::Write).await?;
+    let number = number.get()?;
     let (ctx, principal, gate) = (&ctx, &principal, &gate);
     let response = write
         .run(ctx, principal, |mode, body| async move {
@@ -256,17 +260,17 @@ struct ReviewInput {
     head_sha: Option<String>,
 }
 
-/// `POST /_api/v1/merges/review/{namespace/name}?number=`: records a
-/// review bound to `head_sha`. Answers `201` with the review.
+/// `POST /_api/v1/repos/{uid}/merges/{number}/reviews`: records a review
+/// bound to `head_sha`. Answers `201` with the review.
 pub(in crate::api) async fn review(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
-    uri: Uri,
+    uid: RepoUid,
+    number: MrNumber,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let number = number(&uri)?;
-    let gate = Gate::open(&ctx, &principal, path, Access::Write).await?;
+    let gate = Gate::open(&ctx, &principal, uid, Access::Write).await?;
+    let number = number.get()?;
     let (ctx, principal, gate) = (&ctx, &principal, &gate);
     let response = write
         .run(ctx, principal, |mode, body| async move {
@@ -329,6 +333,28 @@ async fn manageable(
     }
 }
 
+/// Passes when `if_match` is absent or names the `ETag` merge request
+/// `number` answers a `GET` with now.
+///
+/// # Errors
+///
+/// `precondition_failed` for any other tag, and whatever building the
+/// current view fails with.
+pub(super) async fn unchanged(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    gate: &Gate,
+    number: u64,
+    headers: &HeaderMap,
+    if_match: &IfMatch,
+) -> Result<(), ApiError> {
+    if if_match.is_given() {
+        let current = view_resource(ctx, principal, gate, number, headers).await?;
+        if_match.check(&current.etag()?)?;
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EditInput {
@@ -361,22 +387,26 @@ fn csv(field: &str, names: Option<Vec<String>>, current: &[String]) -> Result<St
     Ok(names.join(","))
 }
 
-/// `PATCH /_api/v1/merges/edit/{namespace/name}?number=`: the fields given,
-/// the rest left as they are, as the web UI's edit form saves them.
+/// `PATCH /_api/v1/repos/{uid}/merges/{number}`: the fields given, the
+/// rest left as they are, as the web UI's edit form saves them; with
+/// `If-Match`, only while the merge request still answers that `ETag`.
 pub(in crate::api) async fn edit(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
-    uri: Uri,
+    uid: RepoUid,
+    number: MrNumber,
+    if_match: IfMatch,
+    headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let number = number(&uri)?;
-    let gate = Gate::open(&ctx, &principal, path, Access::Write).await?;
-    let (ctx, principal, gate) = (&ctx, &principal, &gate);
+    let gate = Gate::open(&ctx, &principal, uid, Access::Write).await?;
+    let number = number.get()?;
+    let (ctx, principal, gate, headers) = (&ctx, &principal, &gate, &headers);
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: EditInput = parse(&body)?;
             let current = manageable(ctx, principal, gate, number).await?;
+            unchanged(ctx, principal, gate, number, headers, &if_match).await?;
             let title = input.title.unwrap_or(current.title);
             validate::validate_issue_title(&title).map_err(|e| invalid("title", &e))?;
             let description = input.description.unwrap_or(current.description);
@@ -405,7 +435,7 @@ pub(in crate::api) async fn edit(
                     Cas::Conflict => return Err(edit_conflict()),
                 }
             }
-            Ok(Json(MrBody::from(preview)).into_response())
+            Ok(Json(gate.resource(headers, preview)).into_response())
         })
         .await;
     Ok(response)
@@ -416,22 +446,24 @@ pub(in crate::api) async fn edit(
 #[serde(deny_unknown_fields)]
 struct NoFields {}
 
-/// Applies `change` to `?number=`, for the four routes below.
+/// Applies `change` to merge request `number`, for the four actions below;
+/// `If-Match` as on `PATCH`.
 async fn change_state(
-    ctx: Arc<AppContext>,
-    principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
-    uri: &Uri,
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    (uid, number, if_match): (RepoUid, MrNumber, IfMatch),
+    headers: &HeaderMap,
     write: WriteRequest,
     change: StateChange,
 ) -> Result<Response, ApiError> {
-    let number = number(uri)?;
-    let gate = Gate::open(&ctx, &principal, path, Access::Write).await?;
-    let (ctx, principal, gate) = (&ctx, &principal, &gate);
+    let gate = Gate::open(ctx, principal, uid, Access::Write).await?;
+    let number = number.get()?;
+    let gate = &gate;
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
             let mut mr = manageable(ctx, principal, gate, number).await?;
+            unchanged(ctx, principal, gate, number, headers, &if_match).await?;
             change.apply(&mut mr, Locale::DEFAULT).map_err(|e| domain_error(&e))?;
             if mode == Mode::Apply {
                 match mrs::change_state(ctx, &gate.target.resolved, number, change, Locale::DEFAULT)
@@ -450,56 +482,68 @@ async fn change_state(
                     Cas::Conflict => return Err(edit_conflict()),
                 }
             }
-            Ok(Json(MrBody::from(mr)).into_response())
+            Ok(Json(gate.resource(headers, mr)).into_response())
         })
         .await;
     Ok(response)
 }
 
-/// `POST /_api/v1/merges/close/{namespace/name}?number=`: an open merge
+/// `POST /_api/v1/repos/{uid}/merges/{number}/close`: an open merge
 /// request, draft or not, to closed.
 pub(in crate::api) async fn close(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
-    uri: Uri,
+    uid: RepoUid,
+    number: MrNumber,
+    if_match: IfMatch,
+    headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    change_state(ctx, principal, path, &uri, write, StateChange::Close).await
+    let mr = (uid, number, if_match);
+    change_state(&ctx, &principal, mr, &headers, write, StateChange::Close).await
 }
 
-/// `POST /_api/v1/merges/reopen/{namespace/name}?number=`: a closed merge
+/// `POST /_api/v1/repos/{uid}/merges/{number}/reopen`: a closed merge
 /// request back to open; a merged one never reopens.
 pub(in crate::api) async fn reopen(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
-    uri: Uri,
+    uid: RepoUid,
+    number: MrNumber,
+    if_match: IfMatch,
+    headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    change_state(ctx, principal, path, &uri, write, StateChange::Reopen).await
+    let mr = (uid, number, if_match);
+    change_state(&ctx, &principal, mr, &headers, write, StateChange::Reopen).await
 }
 
-/// `POST /_api/v1/merges/ready/{namespace/name}?number=`: an open draft to
+/// `POST /_api/v1/repos/{uid}/merges/{number}/ready`: an open draft to
 /// ready for merging.
 pub(in crate::api) async fn ready(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
-    uri: Uri,
+    uid: RepoUid,
+    number: MrNumber,
+    if_match: IfMatch,
+    headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    change_state(ctx, principal, path, &uri, write, StateChange::MarkReady).await
+    let mr = (uid, number, if_match);
+    change_state(&ctx, &principal, mr, &headers, write, StateChange::MarkReady).await
 }
 
-/// `POST /_api/v1/merges/draft/{namespace/name}?number=`: an open merge
+/// `POST /_api/v1/repos/{uid}/merges/{number}/draft`: an open merge
 /// request back to draft, which can't be merged.
 pub(in crate::api) async fn draft(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
-    uri: Uri,
+    uid: RepoUid,
+    number: MrNumber,
+    if_match: IfMatch,
+    headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    change_state(ctx, principal, path, &uri, write, StateChange::MarkDraft).await
+    let mr = (uid, number, if_match);
+    change_state(&ctx, &principal, mr, &headers, write, StateChange::MarkDraft).await
 }

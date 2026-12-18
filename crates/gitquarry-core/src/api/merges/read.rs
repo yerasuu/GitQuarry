@@ -1,16 +1,17 @@
-use super::{Access, Gate, MrBody, Verdict, domain_error, no_such_mr, number};
+use super::{Access, Gate, MrBody, MrNumber, Verdict, domain_error, no_such_mr};
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::cursor::{self, Page, PageRequest};
 use crate::api::error::{ApiError, ErrorCode};
+use crate::api::repos::RepoUid;
+use crate::api::resource::Resource;
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
 use crate::domain::merge_request::{self as mrs, StatusFilter};
 use crate::storage::merge_requests::{CommentAnchor, DiffSide, MrStatus};
 use crate::validate;
 use axum::Json;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
-use axum::http::Uri;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use std::sync::Arc;
@@ -56,19 +57,20 @@ fn filter(uri: &Uri) -> Result<Filter, ApiError> {
     Ok(filter)
 }
 
-/// `GET /_api/v1/merges/list/{namespace/name}[?status=open|closed|all][&q=]`:
-/// one page of the repo's merge requests, newest first. `closed` keeps
-/// closed and merged ones; `q` keeps those whose title or description
-/// contains it, ignoring ASCII case.
+/// `GET /_api/v1/repos/{uid}/merges[?status=open|closed|all][&q=]`: one
+/// page of the repo's merge requests, newest first. `closed` keeps closed
+/// and merged ones; `q` keeps those whose title or description contains it,
+/// ignoring ASCII case.
 pub(in crate::api) async fn list(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
+    uid: RepoUid,
     page: PageRequest,
+    headers: HeaderMap,
     uri: Uri,
 ) -> Result<Response, ApiError> {
     let filter = filter(&uri)?;
-    let gate = Gate::open(&ctx, &principal, path, Access::Read).await?;
+    let gate = Gate::open(&ctx, &principal, uid, Access::Read).await?;
     let resolved = &gate.target.resolved;
     let scope = format!(
         "merges.list:{}:{}:{}:{}",
@@ -93,12 +95,14 @@ pub(in crate::api) async fn list(
         .filter(|mr| before.is_none_or(|b| mr.number < b))
         .peekable();
     let mut items = Vec::with_capacity(page.limit());
+    let mut last = None;
     while items.len() < page.limit()
         && let Some(mr) = mrs.next()
     {
-        items.push(MrBody::from(mr));
+        last = Some(mr.number);
+        items.push(gate.resource(&headers, mr));
     }
-    let next_cursor = match (mrs.peek(), items.last().and_then(|mr| mr.number)) {
+    let next_cursor = match (mrs.peek(), last) {
         (Some(_), Some(last)) => Some(cursor::seal(&ctx.cipher, &scope, &last.to_string())?),
         _ => None,
     };
@@ -106,7 +110,7 @@ pub(in crate::api) async fn list(
 }
 
 #[derive(Debug, Serialize)]
-struct ViewBody {
+pub(super) struct ViewBody {
     #[serde(flatten)]
     mr: MrBody,
     /// The source repo's full name; `null` when it is gone.
@@ -187,25 +191,45 @@ impl From<&CommentAnchor> for AnchorBody {
     }
 }
 
-/// `GET /_api/v1/merges/view/{namespace/name}?number=`: the merge request
-/// with its reviews, comments, source head and, while open, whether it
-/// would merge cleanly.
+/// `GET /_api/v1/repos/{uid}/merges/{number}`: the merge request with its
+/// reviews, comments, source head and, while open, whether it would merge
+/// cleanly, with an `ETag` that `If-Match` on its writes takes back.
 pub(in crate::api) async fn view(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
-    path: Result<Path<String>, PathRejection>,
-    uri: Uri,
+    uid: RepoUid,
+    number: MrNumber,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let number = number(&uri)?;
-    let gate = Gate::open(&ctx, &principal, path, Access::Read).await?;
+    let gate = Gate::open(&ctx, &principal, uid, Access::Read).await?;
+    let number = number.get()?;
+    view_resource(&ctx, &principal, &gate, number, &headers)
+        .await?
+        .tagged(StatusCode::OK)
+}
+
+/// Merge request `number` as its `GET` answers it, so a write's `If-Match`
+/// compares against the very body, and so the tag, a `GET` gives.
+///
+/// # Errors
+///
+/// `not_found` for a number the repo has no merge request under,
+/// `internal` on storage or git failures.
+pub(super) async fn view_resource(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    gate: &Gate,
+    number: u64,
+    headers: &HeaderMap,
+) -> Result<Resource<ViewBody>, ApiError> {
     let target = &gate.target.resolved;
-    let mr = mrs::get(&ctx, target, number)
+    let mr = mrs::get(ctx, target, number)
         .await
         .map_err(|e| ApiError::internal(&e))?
-        .ok_or_else(|| no_such_mr(number))?;
+        .ok_or_else(no_such_mr)?;
     let internal = |e: anyhow::Error| ApiError::internal(&e);
 
-    let head_sha = mrs::source_head(&ctx, target, &mr).await.map_err(internal)?;
+    let head_sha = mrs::source_head(ctx, target, &mr).await.map_err(internal)?;
     let source_repo = if mr.source_repo == target.uid {
         Some(gate.target.full_name.clone())
     } else {
@@ -218,11 +242,11 @@ pub(in crate::api) async fn view(
     };
     let mergeability = if mr.status == MrStatus::Open && head_sha.is_some() {
         let mirror = ctx.open_mirror(target).await.map_err(internal)?;
-        let conflicts = mrs::conflicts(&ctx, target, &mirror.path, &mr)
+        let conflicts = mrs::conflicts(ctx, target, &mirror.path, &mr)
             .await
             .map_err(internal)?
             .unwrap_or_default();
-        let fast_forwardable = mrs::fast_forwardable(&ctx, target, &mirror.path, &mr)
+        let fast_forwardable = mrs::fast_forwardable(ctx, target, &mirror.path, &mr)
             .await
             .map_err(internal)?;
         Some(Mergeability {
@@ -233,7 +257,7 @@ pub(in crate::api) async fn view(
         None
     };
 
-    let reviews = mrs::list_reviews(&ctx, target, number).await.map_err(internal)?;
+    let reviews = mrs::list_reviews(ctx, target, number).await.map_err(internal)?;
     let summary = mrs::review_summary(&reviews, head_sha.as_deref());
     let reviews = Reviews {
         approved_by: summary.approved_by,
@@ -250,7 +274,7 @@ pub(in crate::api) async fn view(
             })
             .collect(),
     };
-    let comments = mrs::list_comments(&ctx, target, number)
+    let comments = mrs::list_comments(ctx, target, number)
         .await
         .map_err(internal)?
         .into_iter()
@@ -266,7 +290,8 @@ pub(in crate::api) async fn view(
     let can_write = principal.ceiling(Area::Repo, &target.uid) >= Some(Permission::Developer);
     let can_manage = can_write && mrs::may_manage(&mr.author, &principal.user().username, Some(gate.permission));
     let can_merge = mrs::may_merge(Some(gate.permission));
-    Ok(Json(ViewBody {
+    let (id, stamps) = gate.identity(&mr);
+    let body = ViewBody {
         mr: MrBody::from(mr),
         source_repo,
         head_sha,
@@ -275,6 +300,6 @@ pub(in crate::api) async fn view(
         comments,
         can_manage,
         can_merge,
-    })
-    .into_response())
+    };
+    Ok(Resource::new(headers, id, stamps, Some(gate.permission), body))
 }

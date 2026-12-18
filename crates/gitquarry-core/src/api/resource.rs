@@ -65,6 +65,15 @@ pub struct Stamps {
     pub updated: Option<String>,
 }
 
+/// What the envelope's `uid` holds: the resource's minted [`Uid`], or, for
+/// a merge request, which has none, the number it is known by in its repo.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum Id {
+    Uid(Uid),
+    Number(u64),
+}
+
 /// One resource as every endpoint answers it: `uid`, `url`, `created_at`,
 /// `updated_at`, `permission` and `can` first, then the resource's own
 /// fields. `uid` and `url` are `null` only for a dry run of a create, before
@@ -73,7 +82,7 @@ pub struct Stamps {
 /// resource lives in, as for a repo it just created.
 #[derive(Debug, Serialize)]
 pub struct Resource<T> {
-    uid: Option<Uid>,
+    uid: Option<Id>,
     url: Option<String>,
     created_at: Option<String>,
     updated_at: Option<String>,
@@ -84,12 +93,12 @@ pub struct Resource<T> {
 }
 
 impl<T: Serialize> Resource<T> {
-    /// `id` is the resource's uid and its path under [`super::PREFIX`]
+    /// `id` is the resource's id and its path under [`super::PREFIX`]
     /// (`/repos/<uid>`), from which `url` is made absolute with the
     /// request's own `Host` and `X-Forwarded-Proto`.
     pub fn new(
         headers: &HeaderMap,
-        id: Option<(Uid, String)>,
+        id: Option<(Id, String)>,
         stamps: Stamps,
         permission: Option<Permission>,
         body: T,

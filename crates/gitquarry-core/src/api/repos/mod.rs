@@ -18,7 +18,7 @@ pub(super) use write::{create, fork, update};
 
 use super::auth::{ApiPrincipal, Area};
 use super::error::{ApiError, ErrorCode};
-use super::resource::{Operation, Resource, Stamps};
+use super::resource::{Id, Operation, Resource, Stamps};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::entities::Permission;
 use crate::git::lfs;
@@ -88,7 +88,7 @@ fn repo_resource(
         default_branch,
         urls: urls(ctx, headers, full_name),
     };
-    let id = uid.map(|uid| (uid.clone(), path(uid)));
+    let id = uid.map(|uid| (Id::Uid(uid.clone()), path(uid)));
     let stamps = Stamps {
         created: config.created_at.map(format_unix_secs),
         updated: config.updated_at.map(format_unix_secs),

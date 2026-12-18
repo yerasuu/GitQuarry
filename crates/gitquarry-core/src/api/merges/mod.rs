@@ -1,13 +1,15 @@
-//! `/_api/v1/merges/{list,view,create,comment,review,edit,close,reopen,ready,draft,merge}/{namespace/name}`
-//! (kb #417): merge requests for an agent or the `gq` CLI, over the same
+//! `/_api/v1/repos/{uid}/merges[/{number}[/<action>]]` (kb #417, kb #426):
+//! merge requests for an agent or the `gq` CLI, over the same
 //! `domain::merge_request` the web UI's `/_merges/*` forms call, gated by
 //! the same `may_manage`/`may_merge` rules.
 //!
-//! The operation comes before the repo, as in `/code/<op>/`: a repo name
-//! has any number of segments and the wildcard holding it must end the
-//! path, so neither the number nor the action can follow it, and a repo
-//! whose last segment is `merge` can't be read as an action. The merge
-//! request's number is `?number=` on every operation on one.
+//! The collection lists (`GET`) and opens (`POST`); one merge request is
+//! read (`GET`, with an `ETag`) and edited (`PATCH`, `If-Match`) at its
+//! number; comments and reviews are `POST`ed below it; and each status
+//! change is a `POST` action of its own (`merge`, `close`, `reopen`, `ready`,
+//! `draft`), so each keeps the precondition and `409` code its
+//! `StateChange` or merge gate answers with. A merge request has no uid:
+//! its envelope's `uid` is its number.
 //!
 //! Reads need `repo:read`. Opening, commenting and reviewing need
 //! `repo:write` on the token and read on the repo for its owner, as the
@@ -26,16 +28,18 @@ pub(super) use write::{close, comment, create, draft, edit, ready, reopen, revie
 
 use super::auth::{ApiPrincipal, Area};
 use super::error::{ApiError, ErrorCode};
-use super::repos::{Target, target};
+use super::repos::{RepoUid, Target, repo};
+use super::resource::{Id, Operation, Resource, Stamps};
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
 use crate::domain::merge_request::{Rejection, RejectionKind};
 use crate::storage::merge_requests::{MergeRequestMeta, MergeStrategy, MrStatus, ReviewVerdict};
 use crate::storage::uid::Uid;
-use axum::extract::Path;
-use axum::extract::rejection::PathRejection;
-use axum::http::Uri;
+use axum::extract::{FromRequestParts, RawPathParams};
+use axum::http::HeaderMap;
+use axum::http::request::Parts;
 use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -104,8 +108,9 @@ impl From<Strategy> for MergeStrategy {
     }
 }
 
-/// One merge request as every endpoint here answers it; `view` adds to it.
-/// `number` is `null` only in a dry run of a create.
+/// One merge request's own fields, after the [`Resource`] envelope, which
+/// carries its `created_at` and `updated_at`; `view` adds to them. `number`
+/// is `null` only in a dry run of a create.
 #[derive(Debug, Serialize)]
 struct MrBody {
     number: Option<u64>,
@@ -121,8 +126,6 @@ struct MrBody {
     labels: Vec<String>,
     assignees: Vec<String>,
     requested_reviewers: Vec<String>,
-    created_at: String,
-    updated_at: String,
     merged_at: Option<String>,
     merged_by: Option<String>,
     merge_commit_sha: Option<String>,
@@ -143,8 +146,6 @@ impl From<MergeRequestMeta> for MrBody {
             labels: mr.labels,
             assignees: mr.assignees,
             requested_reviewers: mr.requested_reviewers,
-            created_at: mr.created_at,
-            updated_at: mr.updated_at,
             merged_at: mr.merged_at,
             merged_by: mr.merged_by,
             merge_commit_sha: mr.merge_commit_sha,
@@ -172,17 +173,9 @@ impl Gate {
     /// Checks the repo, then the token's path list, then `access`, so the
     /// answer never says more than the token may know: `not_found` for a
     /// repo it can't read, `forbidden` for the rest.
-    async fn open(
-        ctx: &AppContext,
-        principal: &ApiPrincipal,
-        repo: Result<Path<String>, PathRejection>,
-        access: Access,
-    ) -> Result<Gate, ApiError> {
-        let target = target(ctx, repo).await?;
+    async fn open(ctx: &AppContext, principal: &ApiPrincipal, uid: RepoUid, access: Access) -> Result<Gate, ApiError> {
+        let (target, permission) = repo(ctx, principal, Area::Repo, uid, Operation::Read).await?;
         let uid = &target.resolved.uid;
-        let permission = principal
-            .require(ctx, Area::Repo, uid, &target.full_name, Permission::Reporter)
-            .await?;
         principal.require_path(uid, "").map_err(|_| {
             ApiError::new(
                 ErrorCode::Forbidden,
@@ -198,26 +191,64 @@ impl Gate {
         }
         Ok(Gate { target, permission })
     }
+
+    /// `mr` in the [`Resource`] envelope, as every endpoint here answers
+    /// one merge request.
+    fn resource(&self, headers: &HeaderMap, mr: MergeRequestMeta) -> Resource<MrBody> {
+        let (id, stamps) = self.identity(&mr);
+        Resource::new(headers, id, stamps, Some(self.permission), MrBody::from(mr))
+    }
+
+    /// The envelope's id, path and stamps of `mr`: none of the first two for
+    /// the preview of a create, which has no number yet.
+    fn identity(&self, mr: &MergeRequestMeta) -> (Option<(Id, String)>, Stamps) {
+        let id = (mr.number != 0).then(|| {
+            let path = format!("/repos/{}/merges/{}", self.target.resolved.uid, mr.number);
+            (Id::Number(mr.number), path)
+        });
+        let stored = |stamp: &str| (!stamp.is_empty()).then(|| stamp.to_string());
+        let stamps = Stamps {
+            created: stored(&mr.created_at),
+            updated: stored(&mr.updated_at),
+        };
+        (id, stamps)
+    }
 }
 
-/// `?number=`, required, a whole number from 1.
-fn number(uri: &Uri) -> Result<u64, ApiError> {
-    let raw = form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
-        .filter(|(key, _)| key == "number")
-        .last()
-        .map(|(_, value)| value.into_owned());
-    raw.as_deref()
-        .and_then(|n| n.parse().ok())
-        .filter(|n| *n >= 1)
-        .ok_or_else(|| {
-            ApiError::new(ErrorCode::InvalidParameter, "`number` must be a whole number from 1")
-                .with_hint("pass the merge request's number as `?number=`, listed by the list endpoint")
-        })
+/// The `{number}` segment of a merge request path, `None` unless it is a
+/// whole number from 1 written as `u64` displays it. Never a rejection:
+/// [`Self::get`] answers a malformed number exactly as a missing merge
+/// request, and only once the handler has checked the repo and the token.
+pub(in crate::api) struct MrNumber(Option<u64>);
+
+impl MrNumber {
+    fn get(self) -> Result<u64, ApiError> {
+        self.0.ok_or_else(no_such_mr)
+    }
 }
 
-fn no_such_mr(number: u64) -> ApiError {
-    ApiError::new(ErrorCode::NotFound, format!("no merge request #{number} in this repo"))
-        .with_hint("list the repo's merge requests with the list endpoint")
+impl<S: Send + Sync> FromRequestParts<S> for MrNumber {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let number = RawPathParams::from_request_parts(parts, state)
+            .await
+            .ok()
+            .and_then(|params| {
+                params
+                    .iter()
+                    .find(|(name, _)| *name == "number")
+                    .and_then(|(_, raw)| raw.parse::<u64>().ok().filter(|n| *n >= 1 && n.to_string() == raw))
+            });
+        Ok(MrNumber(number))
+    }
+}
+
+/// The one answer for a merge request number that names none, malformed
+/// or missing alike.
+fn no_such_mr() -> ApiError {
+    ApiError::new(ErrorCode::NotFound, "no such merge request in this repo")
+        .with_hint("list the repo's merge requests with `GET /_api/v1/repos/{uid}/merges`")
 }
 
 fn invalid(field: &str, e: &anyhow::Error) -> ApiError {
@@ -226,13 +257,15 @@ fn invalid(field: &str, e: &anyhow::Error) -> ApiError {
 
 /// A `domain::merge_request` failure as the API answers it: each
 /// [`RejectionKind`] its own code, anything else a storage or git failure.
+/// `NotFound` is the merge request the path names, answered as
+/// [`no_such_mr`] so a missing number reads the same on every endpoint.
 fn domain_error(e: &anyhow::Error) -> ApiError {
     let Some(rejection) = Rejection::of(e) else {
         return ApiError::internal(e);
     };
     let message = rejection.to_string();
     match rejection.kind() {
-        RejectionKind::NotFound => ApiError::new(ErrorCode::NotFound, message),
+        RejectionKind::NotFound => no_such_mr(),
         RejectionKind::Invalid => ApiError::new(ErrorCode::InvalidParameter, message),
         RejectionKind::NotAllowed => ApiError::new(ErrorCode::Forbidden, message),
         RejectionKind::WrongStatus => {

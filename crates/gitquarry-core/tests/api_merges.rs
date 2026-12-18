@@ -1,4 +1,4 @@
-//! `/_api/v1/merges/…` as a client sees them, through `api::router`, over a
+//! `/_api/v1/repos/{uid}/merges…` as a client sees them, through `api::router`, over a
 //! real history pushed into a repo: listing, viewing, opening, commenting,
 //! reviewing, editing, state changes and merging, with the token's scopes,
 //! its ceiling and its owner's permission applied.
@@ -111,15 +111,33 @@ impl Fixture {
     }
 
     async fn call(&self, method: Method, uri: &str, bearer: &str, body: Option<Value>, key: Option<&str>) -> Page {
+        self.request(method, uri, bearer, body, key, None).await
+    }
+
+    /// `uri` with `/repos/:uid/` standing for the fixture's repo.
+    async fn request(
+        &self,
+        method: Method,
+        uri: &str,
+        bearer: &str,
+        body: Option<Value>,
+        key: Option<&str>,
+        if_match: Option<&str>,
+    ) -> Page {
         let app = axum::Router::new()
             .merge(api::router(&self.ctx))
             .with_state(Arc::clone(&self.ctx));
+        let uri = uri.replace("/repos/:uid/", &format!("/repos/{}/", self.repo));
         let mut request = Request::builder()
             .method(method)
             .uri(uri)
+            .header(header::HOST, "gq.example:8080")
             .header(header::AUTHORIZATION, bearer);
         if let Some(key) = key {
             request = request.header(idempotency::HEADER, key);
+        }
+        if let Some(tag) = if_match {
+            request = request.header(header::IF_MATCH, tag);
         }
         let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
         send(&app, request.body(body).unwrap()).await
@@ -138,7 +156,7 @@ impl Fixture {
     async fn open(&self, bearer: &str, branch: &str) -> u64 {
         let page = self
             .post(
-                "/_api/v1/merges/create/alice/proj",
+                "/_api/v1/repos/:uid/merges",
                 bearer,
                 json!({"source_branch": branch, "target_branch": "main", "title": format!("Land {branch}")}),
             )
@@ -148,9 +166,7 @@ impl Fixture {
     }
 
     async fn view(&self, number: u64, bearer: &str) -> Value {
-        let page = self
-            .get(&format!("/_api/v1/merges/view/alice/proj?number={number}"), bearer)
-            .await;
+        let page = self.get(&format!("/_api/v1/repos/:uid/merges/{number}"), bearer).await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
         body(&page)
     }
@@ -179,7 +195,7 @@ async fn open_list_and_view_a_merge_request() {
 
     let page = fx
         .post(
-            "/_api/v1/merges/create/alice/proj",
+            "/_api/v1/repos/:uid/merges",
             &bob,
             json!({"source_branch": "topic-merge", "target_branch": "main"}),
         )
@@ -187,10 +203,15 @@ async fn open_list_and_view_a_merge_request() {
     assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
     assert_eq!(
         page.headers[header::LOCATION],
-        "/_api/v1/merges/view/alice/proj?number=1"
+        format!("/_api/v1/repos/{}/merges/1", fx.repo).as_str()
     );
     let created = body(&page);
     assert_eq!(created["number"], 1);
+    assert_eq!(created["uid"], 1);
+    assert_eq!(
+        created["url"],
+        format!("http://gq.example:8080/_api/v1/repos/{}/merges/1", fx.repo)
+    );
     // No title given: the source tip's subject.
     assert_eq!(created["title"], "add topic-merge");
     assert_eq!(created["status"], "open");
@@ -208,7 +229,7 @@ async fn open_list_and_view_a_merge_request() {
     assert_eq!(view["can_merge"], false);
 
     let mut seen = Vec::new();
-    let mut uri = "/_api/v1/merges/list/alice/proj?limit=1".to_string();
+    let mut uri = "/_api/v1/repos/:uid/merges?limit=1".to_string();
     loop {
         let page = body(&fx.get(&uri, &alice_read).await);
         seen.extend(
@@ -219,23 +240,20 @@ async fn open_list_and_view_a_merge_request() {
                 .map(|mr| mr["number"].as_u64().unwrap()),
         );
         match page["next_cursor"].as_str() {
-            Some(cursor) => uri = format!("/_api/v1/merges/list/alice/proj?limit=1&cursor={cursor}"),
+            Some(cursor) => uri = format!("/_api/v1/repos/:uid/merges?limit=1&cursor={cursor}"),
             None => break,
         }
     }
     assert_eq!(seen, [2, 1]);
 
-    let page = body(&fx.get("/_api/v1/merges/list/alice/proj?q=SQUASH", &alice_read).await);
+    let page = body(&fx.get("/_api/v1/repos/:uid/merges?q=SQUASH", &alice_read).await);
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     assert_eq!(page["items"][0]["number"], 2);
-    let page = body(
-        &fx.get("/_api/v1/merges/list/alice/proj?status=closed", &alice_read)
-            .await,
-    );
+    let page = body(&fx.get("/_api/v1/repos/:uid/merges?status=closed", &alice_read).await);
     assert_eq!(page["items"], json!([]));
-    let page = fx.get("/_api/v1/merges/list/alice/proj?status=nope", &alice_read).await;
+    let page = fx.get("/_api/v1/repos/:uid/merges?status=nope", &alice_read).await;
     assert_eq!(code(&page), "invalid_parameter");
-    let page = fx.get("/_api/v1/merges/view/alice/proj?number=99", &alice_read).await;
+    let page = fx.get("/_api/v1/repos/:uid/merges/99", &alice_read).await;
     assert_eq!(page.status, StatusCode::NOT_FOUND);
 }
 
@@ -272,9 +290,9 @@ async fn a_token_that_does_not_name_the_repo_gets_not_found() {
     let elsewhere = format!("Bearer {secret}");
 
     for page in [
-        fx.get("/_api/v1/merges/list/alice/proj", &elsewhere).await,
-        fx.get("/_api/v1/merges/view/alice/proj?number=1", &elsewhere).await,
-        fx.post("/_api/v1/merges/merge/alice/proj?number=1", &elsewhere, json!({}))
+        fx.get("/_api/v1/repos/:uid/merges", &elsewhere).await,
+        fx.get("/_api/v1/repos/:uid/merges/1", &elsewhere).await,
+        fx.post("/_api/v1/repos/:uid/merges/1/merge", &elsewhere, json!({}))
             .await,
     ] {
         assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
@@ -289,7 +307,7 @@ async fn a_reporter_level_token_cannot_merge() {
     let fx = fixture(dir.path()).await;
     let bob = fx.token("bob", WRITE).await;
     let number = fx.open(&bob, "topic-merge").await;
-    let uri = format!("/_api/v1/merges/merge/alice/proj?number={number}");
+    let uri = format!("/_api/v1/repos/:uid/merges/{number}/merge");
 
     // carol is a reporter on the repo, whatever her token allows; alice
     // owns it, but her token only reads.
@@ -306,9 +324,24 @@ async fn a_reporter_level_token_cannot_merge() {
 async fn a_path_confined_token_reaches_no_merge_request() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;
+    let number = fx.open(&fx.token("bob", WRITE).await, "topic-merge").await;
     let confined = fx.token_for("alice", WRITE, &["docs"]).await;
-    let page = fx.get("/_api/v1/merges/list/alice/proj", &confined).await;
-    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    let mr = format!("/_api/v1/repos/:uid/merges/{number}");
+    let open = json!({"source_branch": "topic-squash", "target_branch": "main"});
+    for page in [
+        fx.get("/_api/v1/repos/:uid/merges", &confined).await,
+        fx.get(&mr, &confined).await,
+        fx.post("/_api/v1/repos/:uid/merges", &confined, open).await,
+        fx.post(&format!("{mr}/comments"), &confined, json!({"body": "hi"}))
+            .await,
+        fx.post(&format!("{mr}/close"), &confined, json!({})).await,
+        fx.post(&format!("{mr}/merge"), &confined, json!({})).await,
+        fx.call(Method::PATCH, &mr, &confined, Some(json!({"title": "x"})), None)
+            .await,
+    ] {
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    }
+    assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
 }
 
 #[tokio::test]
@@ -323,7 +356,7 @@ async fn the_same_idempotency_key_opens_one_merge_request() {
         let page = fx
             .call(
                 Method::POST,
-                "/_api/v1/merges/create/alice/proj",
+                "/_api/v1/repos/:uid/merges",
                 &bob,
                 Some(request.clone()),
                 Some("open-topic-merge"),
@@ -333,7 +366,7 @@ async fn the_same_idempotency_key_opens_one_merge_request() {
         answers.push(body(&page)["number"].as_u64().unwrap());
     }
     assert_eq!(answers, [1, 1]);
-    let page = body(&fx.get("/_api/v1/merges/list/alice/proj?status=all", &bob).await);
+    let page = body(&fx.get("/_api/v1/repos/:uid/merges?status=all", &bob).await);
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
 }
 
@@ -345,7 +378,7 @@ async fn a_dry_run_changes_nothing() {
 
     let page = fx
         .post(
-            "/_api/v1/merges/create/alice/proj?dry_run=true",
+            "/_api/v1/repos/:uid/merges?dry_run=true",
             &bob,
             json!({"source_branch": "topic-merge", "target_branch": "main", "title": "Try"}),
         )
@@ -353,11 +386,11 @@ async fn a_dry_run_changes_nothing() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(body(&page)["number"], Value::Null);
     assert_eq!(body(&page)["title"], "Try");
-    let page = body(&fx.get("/_api/v1/merges/list/alice/proj?status=all", &bob).await);
+    let page = body(&fx.get("/_api/v1/repos/:uid/merges?status=all", &bob).await);
     assert_eq!(page["items"], json!([]));
     let page = fx
         .post(
-            "/_api/v1/merges/create/alice/proj?dry_run=true",
+            "/_api/v1/repos/:uid/merges?dry_run=true",
             &bob,
             json!({"source_branch": "nope", "target_branch": "main"}),
         )
@@ -367,7 +400,7 @@ async fn a_dry_run_changes_nothing() {
     let number = fx.open(&bob, "topic-merge").await;
     let page = fx
         .post(
-            &format!("/_api/v1/merges/merge/alice/proj?number={number}&dry_run=true"),
+            &format!("/_api/v1/repos/:uid/merges/{number}/merge?dry_run=true"),
             &bob,
             json!({"strategy": "squash", "delete_source_branch": true}),
         )
@@ -377,7 +410,7 @@ async fn a_dry_run_changes_nothing() {
     assert_eq!(body(&page)["head_sha"], fx.tips["topic-merge"].as_str());
     let page = fx
         .post(
-            &format!("/_api/v1/merges/close/alice/proj?number={number}&dry_run=true"),
+            &format!("/_api/v1/repos/:uid/merges/{number}/close?dry_run=true"),
             &bob,
             json!({}),
         )
@@ -385,7 +418,7 @@ async fn a_dry_run_changes_nothing() {
     assert_eq!(body(&page)["status"], "closed", "{}", page.body);
     let page = fx
         .post(
-            &format!("/_api/v1/merges/comment/alice/proj?number={number}&dry_run=true"),
+            &format!("/_api/v1/repos/:uid/merges/{number}/comments?dry_run=true"),
             &bob,
             json!({"body": "looks fine"}),
         )
@@ -394,7 +427,7 @@ async fn a_dry_run_changes_nothing() {
     let page = fx
         .call(
             Method::PATCH,
-            &format!("/_api/v1/merges/edit/alice/proj?number={number}&dry_run=true"),
+            &format!("/_api/v1/repos/:uid/merges/{number}?dry_run=true"),
             &bob,
             Some(json!({"title": "Renamed"})),
             None,
@@ -417,7 +450,7 @@ async fn a_review_is_bound_to_the_head_its_reviewer_saw() {
     let alice = fx.token("alice", WRITE).await;
     let bob = fx.token("bob", WRITE).await;
     let number = fx.open(&alice, "topic-merge").await;
-    let uri = format!("/_api/v1/merges/review/alice/proj?number={number}");
+    let uri = format!("/_api/v1/repos/:uid/merges/{number}/reviews");
     let head = fx.tips["topic-merge"].as_str();
 
     let page = fx
@@ -452,13 +485,14 @@ async fn comment_edit_and_state_changes_follow_the_web_ui_rules() {
     let bob = fx.token("bob", WRITE).await;
     let mine = fx.open(&carol, "topic-merge").await;
     let bobs = fx.open(&bob, "topic-squash").await;
-    let at = |op: &str, number: u64| format!("/_api/v1/merges/{op}/alice/proj?number={number}");
+    let mr = |number: u64| format!("/_api/v1/repos/:uid/merges/{number}");
+    let at = |op: &str, number: u64| format!("{}/{op}", mr(number));
 
-    let page = fx.post(&at("comment", bobs), &carol, json!({"body": "  "})).await;
+    let page = fx.post(&at("comments", bobs), &carol, json!({"body": "  "})).await;
     assert_eq!(code(&page), "invalid_parameter", "{}", page.body);
     let page = fx
         .post(
-            &at("comment", bobs),
+            &at("comments", bobs),
             &carol,
             json!({"body": "why?", "anchor": {"path": "topic-squash.txt", "line": 1}}),
         )
@@ -474,7 +508,7 @@ async fn comment_edit_and_state_changes_follow_the_web_ui_rules() {
     let page = fx
         .call(
             Method::PATCH,
-            &at("edit", bobs),
+            &mr(bobs),
             &carol,
             Some(json!({"title": "mine now"})),
             None,
@@ -492,7 +526,7 @@ async fn comment_edit_and_state_changes_follow_the_web_ui_rules() {
     let page = fx
         .call(
             Method::PATCH,
-            &at("edit", bobs),
+            &mr(bobs),
             &bob,
             Some(json!({"title": "Squash it", "assignees": ["carol"], "labels": ["nope"]})),
             None,
@@ -502,7 +536,7 @@ async fn comment_edit_and_state_changes_follow_the_web_ui_rules() {
     let page = fx
         .call(
             Method::PATCH,
-            &at("edit", bobs),
+            &mr(bobs),
             &bob,
             Some(json!({"title": "Squash it", "assignees": ["carol"], "reviewers": ["alice"]})),
             None,
@@ -527,7 +561,7 @@ async fn merge_lands_with_each_strategy() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;
     let bob = fx.token("bob", WRITE).await;
-    let at = |number: u64| format!("/_api/v1/merges/merge/alice/proj?number={number}");
+    let at = |number: u64| format!("/_api/v1/repos/:uid/merges/{number}/merge");
 
     // Only cut from main's tip can fast-forward; the topics fork earlier.
     let page = fx
@@ -583,7 +617,7 @@ async fn fast_forward_moves_main_to_the_source_tip() {
     assert_eq!(fx.view(number, &bob).await["mergeability"]["fast_forwardable"], true);
     let page = fx
         .post(
-            &format!("/_api/v1/merges/merge/alice/proj?number={number}"),
+            &format!("/_api/v1/repos/:uid/merges/{number}/merge"),
             &bob,
             json!({"strategy": "fast_forward"}),
         )
@@ -605,15 +639,188 @@ async fn a_conflicting_merge_is_refused_and_writes_nothing() {
     );
 
     let page = fx
-        .post(
-            &format!("/_api/v1/merges/merge/alice/proj?number={number}"),
-            &bob,
-            json!({}),
-        )
+        .post(&format!("/_api/v1/repos/:uid/merges/{number}/merge"), &bob, json!({}))
         .await;
     assert_eq!(page.status, StatusCode::CONFLICT, "{}", page.body);
     assert_eq!(code(&page), "merge_conflict");
     assert!(body(&page)["message"].as_str().unwrap().contains("shared.txt"));
     assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
     assert_eq!(fx.view(number, &bob).await["status"], "open");
+}
+
+fn etag(page: &Page) -> String {
+    page.headers[header::ETAG].to_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_merge_request_answers_in_the_resource_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+
+    let view = fx.view(number, &bob).await;
+    assert_eq!(view["uid"], number);
+    assert_eq!(view["number"], number);
+    assert_eq!(
+        view["url"],
+        format!("http://gq.example:8080/_api/v1/repos/{}/merges/{number}", fx.repo)
+    );
+    let created = view["created_at"].as_str().unwrap();
+    assert!(created.len() == 20 && created.ends_with('Z'), "{created}");
+    assert!(view["updated_at"].is_string());
+    assert_eq!(view["permission"], "developer");
+    assert_eq!(view["can"], json!(["read", "write"]));
+
+    let reader = fx.view(number, &fx.token("carol", READ).await).await;
+    assert_eq!(reader["permission"], "reporter");
+    assert_eq!(reader["can"], json!(["read"]));
+    let listed = body(&fx.get("/_api/v1/repos/:uid/merges", &bob).await);
+    assert_eq!(listed["items"][0]["uid"], number);
+    assert_eq!(listed["items"][0]["can"], json!(["read", "write"]));
+    assert_eq!(listed["items"][0]["created_at"], view["created_at"]);
+}
+
+#[tokio::test]
+async fn if_match_applies_a_write_only_to_the_version_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    let mr = format!("/_api/v1/repos/:uid/merges/{number}");
+
+    let first = fx.get(&mr, &bob).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    let read = etag(&first);
+    assert_eq!(etag(&fx.get(&mr, &bob).await), read, "the same version, the same tag");
+    fx.post(&format!("{mr}/comments"), &bob, json!({"body": "first"})).await;
+    assert_ne!(etag(&fx.get(&mr, &bob).await), read);
+
+    let rename = json!({"title": "Renamed"});
+    for (method, uri, payload) in [
+        (Method::PATCH, mr.clone(), rename.clone()),
+        (Method::POST, format!("{mr}/close"), json!({})),
+        (Method::POST, format!("{mr}/merge"), json!({})),
+    ] {
+        let page = fx.request(method, &uri, &bob, Some(payload), None, Some(&read)).await;
+        assert_eq!(page.status, StatusCode::PRECONDITION_FAILED, "{uri}: {}", page.body);
+        assert_eq!(code(&page), "precondition_failed");
+    }
+    let view = fx.view(number, &bob).await;
+    assert_eq!(view["title"], "Land topic-merge");
+    assert_eq!(view["status"], "open");
+    assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
+
+    let current = etag(&fx.get(&mr, &bob).await);
+    let page = fx
+        .request(Method::PATCH, &mr, &bob, Some(rename), None, Some(&current))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(body(&page)["title"], "Renamed");
+    let page = fx
+        .request(
+            Method::POST,
+            &format!("{mr}/merge"),
+            &bob,
+            Some(json!({})),
+            None,
+            Some("*"),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(body(&page)["merge_request"]["status"], "merged");
+}
+
+#[tokio::test]
+async fn a_malformed_or_missing_number_answers_as_one_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.open(&bob, "topic-merge").await;
+    let reference = fx.get("/_api/v1/repos/:uid/merges/99", &bob).await;
+    assert_eq!(reference.status, StatusCode::NOT_FOUND);
+    assert_eq!(code(&reference), "not_found");
+
+    for number in ["0", "01", "+1", "-1", "abc", "1.0", "18446744073709551616", "99"] {
+        let mr = format!("/_api/v1/repos/:uid/merges/{number}");
+        for page in [
+            fx.get(&mr, &bob).await,
+            fx.call(Method::PATCH, &mr, &bob, Some(json!({"title": "x"})), None)
+                .await,
+            fx.post(&format!("{mr}/comments"), &bob, json!({"body": "hi"})).await,
+            fx.post(&format!("{mr}/reviews"), &bob, json!({"verdict": "commented"}))
+                .await,
+            fx.post(&format!("{mr}/close"), &bob, json!({})).await,
+            fx.post(&format!("{mr}/merge"), &bob, json!({})).await,
+        ] {
+            assert_eq!(page.status, StatusCode::NOT_FOUND, "{number}: {}", page.body);
+            assert_eq!(page.body, reference.body, "{number}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_or_malformed_uid_answers_as_a_repo_the_token_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.open(&bob, "topic-merge").await;
+    let reference = fx.get("/_api/v1/repos/not-a-uid/merges", &bob).await;
+    assert_eq!(reference.status, StatusCode::NOT_FOUND);
+    for repo in [Uid::new().to_string(), fx.repo.to_string().to_uppercase()] {
+        for page in [
+            fx.get(&format!("/_api/v1/repos/{repo}/merges"), &bob).await,
+            fx.get(&format!("/_api/v1/repos/{repo}/merges/1"), &bob).await,
+            fx.post(&format!("/_api/v1/repos/{repo}/merges/1/merge"), &bob, json!({}))
+                .await,
+        ] {
+            assert_eq!(page.status, StatusCode::NOT_FOUND, "{repo}: {}", page.body);
+            assert_eq!(page.body, reference.body, "{repo}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_name_addressed_merge_routes_are_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    for (method, op) in [
+        (Method::GET, "list"),
+        (Method::GET, "view"),
+        (Method::POST, "create"),
+        (Method::POST, "comment"),
+        (Method::POST, "review"),
+        (Method::PATCH, "edit"),
+        (Method::POST, "close"),
+        (Method::POST, "merge"),
+    ] {
+        let uri = format!("/_api/v1/merges/{op}/alice/proj?number={number}");
+        let page = fx.call(method, &uri, &bob, Some(json!({})), None).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{uri}: {}", page.body);
+        assert_eq!(code(&page), "not_found");
+    }
+    assert_eq!(fx.view(number, &bob).await["status"], "open");
+}
+
+#[tokio::test]
+async fn a_push_to_the_source_fails_a_merge_under_the_tag_read_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    let mr = format!("/_api/v1/repos/:uid/merges/{number}");
+    let read = etag(&fx.get(&mr, &bob).await);
+
+    git(fx.work.path(), &["checkout", "-q", "topic-merge"]).await;
+    fx.work.commit(&[("late.txt", "late\n")], "late change").await;
+    fx.work.push(&fx.resolved, "refs/heads/main").await;
+
+    let merge = format!("{mr}/merge");
+    let page = fx
+        .request(Method::POST, &merge, &bob, Some(json!({})), None, Some(&read))
+        .await;
+    assert_eq!(page.status, StatusCode::PRECONDITION_FAILED, "{}", page.body);
+    assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
 }

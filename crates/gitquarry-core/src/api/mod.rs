@@ -77,48 +77,40 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
             get(code::search).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/merges/list/{*repo}",
-            get(merges::list).fallback(method_not_allowed),
+            "/_api/v1/repos/{uid}/merges",
+            get(merges::list).post(merges::create).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/merges/view/{*repo}",
-            get(merges::view).fallback(method_not_allowed),
+            "/_api/v1/repos/{uid}/merges/{number}",
+            get(merges::view).patch(merges::edit).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/merges/create/{*repo}",
-            post(merges::create).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/merges/comment/{*repo}",
+            "/_api/v1/repos/{uid}/merges/{number}/comments",
             post(merges::comment).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/merges/review/{*repo}",
+            "/_api/v1/repos/{uid}/merges/{number}/reviews",
             post(merges::review).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/merges/edit/{*repo}",
-            patch(merges::edit).fallback(method_not_allowed),
+            "/_api/v1/repos/{uid}/merges/{number}/merge",
+            post(merges::merge).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/merges/close/{*repo}",
+            "/_api/v1/repos/{uid}/merges/{number}/close",
             post(merges::close).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/merges/reopen/{*repo}",
+            "/_api/v1/repos/{uid}/merges/{number}/reopen",
             post(merges::reopen).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/merges/ready/{*repo}",
+            "/_api/v1/repos/{uid}/merges/{number}/ready",
             post(merges::ready).fallback(method_not_allowed),
         )
         .route(
-            "/_api/v1/merges/draft/{*repo}",
+            "/_api/v1/repos/{uid}/merges/{number}/draft",
             post(merges::draft).fallback(method_not_allowed),
-        )
-        .route(
-            "/_api/v1/merges/merge/{*repo}",
-            post(merges::merge).fallback(method_not_allowed),
         )
         .route(
             "/_api/v1/releases/list/{*repo}",
