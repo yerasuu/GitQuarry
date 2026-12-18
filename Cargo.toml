@@ -98,3 +98,16 @@ tracing = "0.1.44"
 [profile.release]
 debug = false
 incremental = false
+# A network server: an integer overflow panics (the request fails, unwinding
+# as any panic does) instead of wrapping into a bad length or index.
+overflow-checks = true
+# Whole-program optimisation for the shipped binaries. Thin, not fat: fat LTO
+# with one codegen unit pushes the four-binary image build on the arm64
+# runner towards its time limit for little gain.
+lto = "thin"
+codegen-units = 1
+# Drops the debug info the dependencies' rlibs still carry but keeps the
+# symbol table, so a panic backtrace still names its functions.
+strip = "debuginfo"
+# `panic` stays `unwind`: `abort` would turn a panicking request task into a
+# dead server.
