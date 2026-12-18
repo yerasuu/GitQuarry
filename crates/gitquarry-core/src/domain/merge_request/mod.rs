@@ -245,6 +245,8 @@ pub async fn create(
             number: mr.number,
             action: crate::events::MergeRequestAction::Opened,
             actor: Some(mr.author.clone()),
+            head_sha: event_head(ctx, target, &mr).await,
+            merge_commit_sha: None,
         },
     );
     Ok(mr)
@@ -317,6 +319,8 @@ pub async fn change_state(
                 number,
                 action,
                 actor: actor.map(str::to_string),
+                head_sha: event_head(ctx, target, &mr).await,
+                merge_commit_sha: None,
             },
         );
     }
@@ -411,6 +415,8 @@ pub async fn edit_metadata(
                 number,
                 action: crate::events::MergeRequestAction::Updated,
                 actor: Some(actor.to_string()),
+                head_sha: event_head(ctx, target, &mr).await,
+                merge_commit_sha: None,
             },
         );
     }
@@ -650,6 +656,18 @@ pub async fn source_head(ctx: &AppContext, target: &ResolvedRepo, mr: &MergeRequ
     };
     let (mut manifest, _etag) = remote.get_manifest().await?;
     Ok(manifest.refs.remove(&format!("refs/heads/{}", mr.source_branch)))
+}
+
+/// [`source_head`] for an event's `head_sha`: a failed read leaves it out
+/// rather than failing a change that has already been stored.
+async fn event_head(ctx: &AppContext, target: &ResolvedRepo, mr: &MergeRequestMeta) -> Option<String> {
+    match source_head(ctx, target, mr).await {
+        Ok(head) => head,
+        Err(e) => {
+            warn!(number = mr.number, error = %format!("{e:#}"), "couldn't read a merge request's source head for its event");
+            None
+        }
+    }
 }
 
 pub struct NewReview<'a> {
@@ -1370,7 +1388,7 @@ pub async fn merge(
     // metadata update) is identical either way, which is why this only
     // picks the sha.
     let merge_sha = if strategy == MergeStrategy::FastForward {
-        head_sha
+        head_sha.clone()
     } else {
         let (merger_name, merger_email) = merger_identity(ctx, merged_by).await?;
         // Loaded (and, the very first time, generated) only on the path
@@ -1445,6 +1463,8 @@ pub async fn merge(
             number,
             action: crate::events::MergeRequestAction::Merged,
             actor: Some(merged_by.to_string()),
+            head_sha: Some(head_sha),
+            merge_commit_sha: Some(merge_sha.clone()),
         },
     );
     // `gitquarry-tracker`'s own issue-auto-close logic — an in-process
@@ -1547,6 +1567,8 @@ pub async fn mark_merged_externally(
                     number,
                     action: crate::events::MergeRequestAction::Merged,
                     actor: None,
+                    head_sha: event_head(ctx, target, &mr).await,
+                    merge_commit_sha: Some(merge_commit_sha.to_string()),
                 },
             );
             Ok(())

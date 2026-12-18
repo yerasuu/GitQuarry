@@ -339,6 +339,8 @@ async fn a_push_is_delivered_once_signed_with_every_header() {
             "repository": { "uid": uid.as_str(), "path": "alice/proj" },
             "sender": { "name": "alice" },
             "number": null,
+            "head_sha": null,
+            "merge_commit_sha": null,
             "refs": [{
                 "ref": "refs/heads/main",
                 "before": null,
@@ -396,6 +398,8 @@ async fn the_bus_consumer_queues_only_subscribed_events() {
             number: 4,
             action: MergeRequestAction::Merged,
             actor: Some("bob".to_string()),
+            head_sha: Some("a".repeat(40)),
+            merge_commit_sha: Some("b".repeat(40)),
         },
     );
     for _ in 0..250 {
@@ -423,13 +427,16 @@ async fn the_bus_consumer_queues_only_subscribed_events() {
         serde_json::json!({
             "schema": 1, "event": "issue", "action": "opened",
             "repository": { "uid": uid.as_str(), "path": "alice/proj" },
-            "sender": null, "number": 3, "refs": [], "refs_truncated": false,
+            "sender": null, "number": 3, "head_sha": null, "merge_commit_sha": null,
+            "refs": [], "refs_truncated": false,
         })
     );
     assert_eq!(seen[1].0, "merge_request");
     assert_eq!(seen[1].1["action"], "merged");
     assert_eq!(seen[1].1["number"], 4);
     assert_eq!(seen[1].1["sender"], serde_json::json!({ "name": "bob" }));
+    assert_eq!(seen[1].1["head_sha"], "a".repeat(40));
+    assert_eq!(seen[1].1["merge_commit_sha"], "b".repeat(40));
 }
 
 #[tokio::test]
@@ -478,7 +485,8 @@ async fn comment_and_review_events_reach_only_the_webhooks_subscribed_to_them() 
         serde_json::json!({
             "schema": 1, "event": "merge_request_comment", "action": "created",
             "repository": { "uid": uid.as_str(), "path": "alice/proj" },
-            "sender": { "name": "bob" }, "number": 5, "refs": [], "refs_truncated": false,
+            "sender": { "name": "bob" }, "number": 5, "head_sha": null, "merge_commit_sha": null,
+            "refs": [], "refs_truncated": false,
         })
     );
     assert_eq!(seen[1].0, "merge_request_review");

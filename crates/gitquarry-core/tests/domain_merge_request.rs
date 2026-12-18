@@ -2645,6 +2645,7 @@ async fn closing_reopening_and_editing_name_who_acted_not_the_author() {
         .await
         .unwrap();
 
+    let head = "b".repeat(40);
     let seen = seen.lock().unwrap();
     let actors: Vec<(&MergeRequestAction, Option<&str>)> = seen
         .iter()
@@ -2653,8 +2654,10 @@ async fn closing_reopening_and_editing_name_who_acted_not_the_author() {
                 number: 1,
                 action,
                 actor,
+                head_sha,
+                merge_commit_sha: None,
                 ..
-            } => (action, actor.as_deref()),
+            } if head_sha.as_deref() == Some(head.as_str()) => (action, actor.as_deref()),
             other => panic!("unexpected event {other:?}"),
         })
         .collect();
@@ -2669,4 +2672,60 @@ async fn closing_reopening_and_editing_name_who_acted_not_the_author() {
         ),
         "{actors:?}"
     );
+}
+
+#[tokio::test]
+async fn opening_carries_the_source_head_and_merging_the_merge_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    let (_main_sha, feature_sha) = init_target_mirror(&ctx, &target, false).await;
+    let seen = record_events(&ctx);
+    let new = NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "t",
+        description: "d",
+        author: "alice",
+    };
+    create(&ctx, &target, new, gitquarry_i18n::Locale::En).await.unwrap();
+    let merge_sha = match merge(
+        &ctx,
+        &target,
+        1,
+        "bob",
+        MergeStrategy::Merge,
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap()
+    {
+        MergeOutcome::Merged(sha) => sha,
+        MergeOutcome::Conflict(paths) => panic!("expected a clean merge, got {paths:?}"),
+    };
+
+    let seen = seen.lock().unwrap();
+    let [
+        RepoEvent::MergeRequest {
+            action: MergeRequestAction::Opened,
+            head_sha: opened_head,
+            merge_commit_sha: None,
+            ..
+        },
+        RepoEvent::MergeRequest {
+            action: MergeRequestAction::Merged,
+            actor: Some(merger),
+            head_sha: merged_head,
+            merge_commit_sha: Some(merged_as),
+            ..
+        },
+    ] = seen.as_slice()
+    else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(opened_head.as_deref(), Some(feature_sha.as_str()));
+    assert_eq!(merged_head.as_deref(), Some(feature_sha.as_str()));
+    assert_eq!(merger, "bob");
+    assert_eq!(merged_as, &merge_sha);
 }

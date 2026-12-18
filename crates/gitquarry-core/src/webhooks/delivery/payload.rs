@@ -10,6 +10,8 @@
 //!   "repository": { "uid": "<32 hex>", "path": "<owner>/<name>" },
 //!   "sender": null | { "name": "<username>" },
 //!   "number": null | 42,
+//!   "head_sha": null | "<sha>",
+//!   "merge_commit_sha": null | "<sha>",
 //!   "refs": [ { "ref": "refs/heads/main", "before": null | "<sha>", "after": null | "<sha>" } ],
 //!   "refs_truncated": false
 //! }
@@ -23,6 +25,11 @@
 //! comment or review, and `null` for issue events and for a merge request
 //! closed or merged upstream by an external mirror. A comment's `action` is
 //! `created`; a review's is its verdict.
+//!
+//! On a `merge_request` event, `head_sha` is the source branch's head when
+//! the event was raised (`null` if the branch or its fork is gone) and
+//! `merge_commit_sha` is the commit a `merged` landed as; both are `null` on
+//! every other event, and `merge_commit_sha` on every other action.
 //! New `event` and `action` values are additive and keep schema 1: a receiver
 //! only gets the events its webhook subscribes to. Nothing else goes in
 //! (no titles, bodies, labels or tokens): a receiver that wants more fetches
@@ -51,6 +58,8 @@ struct Body<'a> {
     repository: Repository<'a>,
     sender: Option<Sender<'a>>,
     number: Option<u64>,
+    head_sha: Option<&'a str>,
+    merge_commit_sha: Option<&'a str>,
     refs: &'a [Ref<'a>],
     refs_truncated: bool,
 }
@@ -102,6 +111,8 @@ pub(crate) fn render(event: &RepoEvent, repo_path: &str) -> Option<String> {
         },
         sender: None,
         number: None,
+        head_sha: None,
+        merge_commit_sha: None,
         refs: &[],
         refs_truncated: false,
     };
@@ -126,10 +137,17 @@ pub(crate) fn render(event: &RepoEvent, repo_path: &str) -> Option<String> {
             });
         }
         RepoEvent::MergeRequest {
-            number, action, actor, ..
+            number,
+            action,
+            actor,
+            head_sha,
+            merge_commit_sha,
+            ..
         } => {
             body.number = Some(*number);
             body.sender = actor.as_deref().map(|name| Sender { name });
+            body.head_sha = head_sha.as_deref();
+            body.merge_commit_sha = merge_commit_sha.as_deref();
             body.action = Some(match action {
                 MergeRequestAction::Opened => "opened",
                 MergeRequestAction::Updated => "updated",

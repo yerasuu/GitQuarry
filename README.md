@@ -781,6 +781,8 @@ The body is JSON, schema 1, at most 64 KiB, every key always present:
   "repository": { "uid": "<32 hex>", "path": "alice/proj" },
   "sender": { "name": "alice" },
   "number": null,
+  "head_sha": null,
+  "merge_commit_sha": null,
   "refs": [ { "ref": "refs/heads/main", "before": "<sha>", "after": "<sha>" } ],
   "refs_truncated": false
 }
@@ -800,9 +802,15 @@ request, whoever acted: its author when it is opened (`host/login` for one
 imported by an external mirror), whoever merged, closed, reopened or edited it
 (over the API, the token's owner); the author of a comment or review; and
 `null` for issue events and for a close or merge an external mirror recorded
-from upstream. Marking a merge request draft or ready and editing or deleting a
-comment send nothing. A push whose refs don't fit in 64 KiB keeps those that
-do, in ref-name order, and sets `refs_truncated`.
+from upstream.
+
+On a `merge_request` event, `head_sha` is the head of the source branch when
+the event was raised (`null` if that branch or its fork is gone) and
+`merge_commit_sha` is the commit a `merged` landed as; both are `null` on every
+other event, and `merge_commit_sha` on every other action. Marking a merge
+request draft or ready and editing or deleting a comment send nothing. A push
+whose refs don't fit in 64 KiB keeps those that do, in ref-name order, and
+sets `refs_truncated`.
 
 ## Object format (SHA-1 and SHA-256)
 

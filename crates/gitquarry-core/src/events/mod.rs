@@ -105,6 +105,11 @@ pub enum RepoEvent {
         /// closed, reopened or edited it. `None` when no local user acted
         /// (an external mirror recording an upstream close or merge).
         actor: Option<String>,
+        /// The source branch's head when the event was raised; `None` when
+        /// the branch, or the fork holding it, is gone or couldn't be read.
+        head_sha: Option<String>,
+        /// The commit the merge landed as; set only on `Merged`.
+        merge_commit_sha: Option<String>,
     },
     /// A comment left on a merge request, on its thread or on a diff line.
     MergeRequestComment {
