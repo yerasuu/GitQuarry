@@ -21,8 +21,8 @@ use crate::storage::uid::Uid;
 use crate::validate;
 use anyhow::Result;
 use axum::extract::FromRequestParts;
-use axum::http::header;
 use axum::http::request::Parts;
+use axum::http::{Method, header};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -111,7 +111,8 @@ fn highest_tier(scopes: &BTreeSet<ApiScope>, tiers: &[(ApiScope, Permission)]) -
 #[derive(Debug)]
 pub struct ApiPrincipal {
     user: User,
-    token: PersonalAccessToken,
+    /// Shared with the principal of each read of a batch it runs.
+    token: Arc<PersonalAccessToken>,
     request_id: Option<String>,
 }
 
@@ -244,7 +245,25 @@ impl ApiPrincipal {
             .with_hint("ask for a path under one of the token's paths, listed by whoami"))
         }
     }
+
+    /// This principal, for [`super::batch`] to hand each of its reads.
+    pub(super) fn delegate(&self) -> Delegated {
+        Delegated(Arc::new(ApiPrincipal {
+            user: self.user.clone(),
+            token: Arc::clone(&self.token),
+            request_id: None,
+        }))
+    }
 }
+
+/// A principal already authenticated by the batch a sub-request belongs
+/// to, put in the sub-request's extensions in place of a credential. Only
+/// this module can make one and a client can't put anything into a
+/// request's extensions, so it never comes from the wire. It stands for
+/// the credential and nothing else: the token's rate limit, scopes, ceilings
+/// and path lists still apply to the sub-request as to any request.
+#[derive(Clone)]
+pub(super) struct Delegated(Arc<ApiPrincipal>);
 
 /// The principal `parts` carry, or why it has none.
 async fn authenticate(parts: &Parts, ctx: &AppContext) -> Result<ApiPrincipal, ApiError> {
@@ -274,7 +293,7 @@ async fn authenticate(parts: &Parts, ctx: &AppContext) -> Result<ApiPrincipal, A
         .and_then(|value| idempotency::parse_key(value).ok());
     Ok(ApiPrincipal {
         user,
-        token,
+        token: Arc::new(token),
         request_id,
     })
 }
@@ -284,27 +303,31 @@ const TOO_MANY_FAILURES: &str = "too many requests without a valid token from th
 /// Rate-limited as [`limits`] describes: a client address past its failed
 /// credentials is refused before its token is looked up, a missing or
 /// refused token counts as one more failure, and an accepted one counts
-/// against its own quota.
+/// against its own quota. A batch's sub-request carries [`Delegated`]
+/// instead of a credential and counts against the same quota.
 impl FromRequestParts<Arc<AppContext>> for ApiPrincipal {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, ctx: &Arc<AppContext>) -> Result<Self, Self::Rejection> {
+        if let Some(Delegated(principal)) = parts.extensions.get::<Delegated>() {
+            // A batch only reads; a delegated write would run without the
+            // `Idempotency-Key` and audit id its own request carries.
+            if parts.method != Method::GET {
+                return Err(ApiError::new(ErrorCode::MethodNotAllowed, "a batch only reads"));
+            }
+            let principal = ApiPrincipal {
+                user: principal.user.clone(),
+                token: Arc::clone(&principal.token),
+                request_id: None,
+            };
+            return admit(ctx, parts, principal);
+        }
         let client = limits::client(ctx, &parts.headers, &parts.extensions);
         if ctx.api_limits.failures(&client).exceeded() {
             return Err(limits::rate_limited(TOO_MANY_FAILURES));
         }
         match authenticate(parts, ctx).await {
-            Ok(principal) => {
-                let quota = ctx.api_limits.hit_token(principal.token.uid.as_str());
-                if let Some(slot) = parts.extensions.get::<limits::TokenQuota>() {
-                    slot.set(quota);
-                }
-                if quota.exceeded() {
-                    Err(limits::rate_limited("this token is over its request rate"))
-                } else {
-                    Ok(principal)
-                }
-            }
+            Ok(principal) => admit(ctx, parts, principal),
             Err(e) if matches!(e.code(), ErrorCode::Unauthenticated | ErrorCode::InvalidToken) => {
                 if ctx.api_limits.record_failure(&client).exceeded() {
                     Err(limits::rate_limited(TOO_MANY_FAILURES))
@@ -314,5 +337,19 @@ impl FromRequestParts<Arc<AppContext>> for ApiPrincipal {
             }
             Err(e) => Err(e),
         }
+    }
+}
+
+/// Counts the request against `principal`'s token, and lets it through if
+/// that keeps the token within its rate.
+fn admit(ctx: &AppContext, parts: &Parts, principal: ApiPrincipal) -> Result<ApiPrincipal, ApiError> {
+    let quota = ctx.api_limits.hit_token(principal.token.uid.as_str());
+    if let Some(slot) = parts.extensions.get::<limits::TokenQuota>() {
+        slot.set(quota);
+    }
+    if quota.exceeded() {
+        Err(limits::rate_limited("this token is over its request rate"))
+    } else {
+        Ok(principal)
     }
 }

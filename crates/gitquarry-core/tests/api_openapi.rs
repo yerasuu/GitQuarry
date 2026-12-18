@@ -243,7 +243,8 @@ async fn the_document_is_structurally_valid_openapi_3_1() {
                 );
                 assert!(p["schema"].is_object(), "{id}: {p}");
             }
-            let writes = method != "get";
+            // The batch is a `POST` that only reads.
+            let writes = method != "get" && id != "batch";
             let named = |name: &str| params.iter().any(|p| p["name"] == name);
             assert_eq!(named("dry_run"), writes, "{id}: dry_run");
             assert_eq!(named("Idempotency-Key"), writes, "{id}: Idempotency-Key");

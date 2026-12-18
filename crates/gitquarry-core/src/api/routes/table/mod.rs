@@ -9,7 +9,7 @@ mod tokens;
 
 use super::Kind::{Cursor, Limit, Rev};
 use super::{Answer, Op, Param, Route, discovery};
-use crate::api::whoami;
+use crate::api::{batch, whoami};
 
 const LIMIT: Param = Param::optional("limit", Limit, "Items per page.");
 const CURSOR: Param = Param::optional(
@@ -67,6 +67,27 @@ fn discovery_routes() -> Vec<Route> {
                          on each right now.",
                     )
                     .query(PAGE_QUERY),
+            ],
+        ),
+        Route::new(
+            batch::PATH,
+            "api.batch",
+            vec![
+                Op::post("batch", batch::handler, Answer::json("Batch"))
+                    .doc(
+                        "Several reads in one request",
+                        "Up to 20 `GET`s of JSON endpoints, each a `path` under `/_api/v1/` with only the query \
+                         parameters its endpoint documents, run in order as this token. Each entry of \
+                         `responses`, in the order of `requests`, holds the status, the `ETag` and `RateLimit-*` \
+                         headers and the body that `GET` would have answered on its own; one failing read never \
+                         fails the others. A path that names no route, a route without `GET`, a file download, \
+                         a batch or an undocumented parameter gets its own error entry and is not run. The \
+                         batch counts once against the token's rate and each read it runs once more. An entry \
+                         that would take the whole answer past `[api] max_response_bytes` is answered \
+                         `response_too_large` instead. The body is at most 64 KiB, and an `id` at most 64 bytes, \
+                         unique in the batch.",
+                    )
+                    .reads(),
             ],
         ),
     ]

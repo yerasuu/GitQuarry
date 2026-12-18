@@ -232,6 +232,9 @@ struct Op {
     answer: Answer,
     /// Takes `If-Match` ([`super::resource::IfMatch`]).
     if_match: bool,
+    /// A `POST` that only reads, and so takes no `dry_run` or
+    /// `Idempotency-Key`.
+    reads: bool,
 }
 
 impl Op {
@@ -251,6 +254,7 @@ impl Op {
             body: if method.writes() { Body::Empty } else { Body::None },
             answer,
             if_match: false,
+            reads: false,
         }
     }
 
@@ -292,5 +296,59 @@ impl Op {
 
     fn if_match(self) -> Op {
         Op { if_match: true, ..self }
+    }
+
+    fn reads(self) -> Op {
+        Op {
+            reads: true,
+            body: Body::Json("BatchRequest"),
+            ..self
+        }
+    }
+
+    /// Takes `dry_run` and `Idempotency-Key`.
+    fn writes(&self) -> bool {
+        self.method.writes() && !self.reads
+    }
+}
+
+/// What a `GET` of a path reaches, as [`target`] finds it.
+pub(super) enum Target {
+    /// No route has the path.
+    Missing,
+    /// The route takes no `GET`.
+    NotRead,
+    /// The `GET` answers a file, not JSON.
+    Binary,
+    /// The `GET` answers JSON and takes these query parameters.
+    Json(Vec<&'static str>),
+}
+
+/// What a `GET` of `path` (under [`super::PREFIX`], without it and without
+/// a query) reaches in `routes`. Matched one raw segment at a time as the
+/// router matches it: a template's `{…}` takes any one non-empty segment,
+/// and every other segment must be equal byte for byte, so a
+/// percent-encoded spelling of a literal segment reaches no route here as
+/// it reaches none there.
+pub(super) fn target(routes: &[Route], path: &str) -> Target {
+    let matches = |template: &str| {
+        let mut wanted = template.split('/');
+        let mut given = path.split('/');
+        loop {
+            match (wanted.next(), given.next()) {
+                (None, None) => return true,
+                (Some(w), Some(g)) if w.starts_with('{') && !g.is_empty() => {}
+                (Some(w), Some(g)) if w == g => {}
+                _ => return false,
+            }
+        }
+    };
+    let Some(route) = routes.iter().find(|route| matches(route.path)) else {
+        return Target::Missing;
+    };
+    match route.ops.iter().find(|op| op.method == Method::Get) {
+        None => Target::NotRead,
+        Some(op) if matches!(op.answer.content, Content::Binary) => Target::Binary,
+        Some(op) => Target::Json(op.query.iter().map(|param| param.name).collect()),
     }
 }

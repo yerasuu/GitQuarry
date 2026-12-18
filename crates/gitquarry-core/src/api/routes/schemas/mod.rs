@@ -222,6 +222,51 @@ fn discovery() -> Vec<(&'static str, Value)> {
             })),
         ),
         (
+            "BatchRequest",
+            input(
+                &["requests"],
+                json!({
+                    "requests": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": crate::api::batch::MAX_REQUESTS,
+                        "items": input(&["id", "path"], json!({
+                            "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": crate::api::batch::MAX_ID_BYTES,
+                                "description": "The caller's name for the read, unique in the batch; its entry carries it back.",
+                            },
+                            "path": {
+                                "type": "string",
+                                "maxLength": crate::api::batch::MAX_PATH_BYTES,
+                                "description": "The `GET` path with its query, from `/_api/v1/`, as it would be sent on its own.",
+                            },
+                        })),
+                    },
+                }),
+            ),
+        ),
+        (
+            "Batch",
+            object(json!({
+                "responses": {
+                    "type": "array",
+                    "description": "One entry per request, in the order of `requests`.",
+                    "items": object(json!({
+                        "id": text(),
+                        "status": { "type": "integer", "description": "The HTTP status the read answered." },
+                        "headers": {
+                            "type": "object",
+                            "additionalProperties": text(),
+                            "description": "The read's `etag`, `retry-after` and `ratelimit-*` headers, the ones it sent, by lowercase name.",
+                        },
+                        "body": { "description": "The read's JSON answer: its endpoint's schema on a 2xx, an `Error` otherwise." },
+                    })),
+                },
+            })),
+        ),
+        (
             "OpenApi",
             json!({ "type": "object", "description": "An OpenAPI 3.1 document." }),
         ),

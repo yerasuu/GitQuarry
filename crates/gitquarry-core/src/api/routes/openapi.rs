@@ -122,7 +122,7 @@ fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
         .map(path_parameter)
         .collect();
     parameters.extend(op.query.iter().map(query_parameter));
-    if op.method.writes() {
+    if op.writes() {
         parameters.push(parameter_ref("DryRun"));
         parameters.push(parameter_ref("IdempotencyKey"));
     }
@@ -227,7 +227,7 @@ fn responses(op: &Op) -> Value {
     if op.answer.etag {
         headers.insert("ETag".into(), header_ref("ETag"));
     }
-    if op.method.writes() {
+    if op.writes() {
         headers.insert("Idempotent-Replayed".into(), header_ref("Idempotent-Replayed"));
     }
     let mut responses = Map::new();
@@ -250,8 +250,10 @@ fn responses(op: &Op) -> Value {
         );
     }
     let mut codes: Vec<ErrorCode> = EVERY.to_vec();
-    if op.method.writes() {
+    if op.writes() {
         codes.extend(WRITES);
+    } else if op.reads {
+        codes.push(ErrorCode::RequestTooLarge);
     }
     if op.if_match {
         codes.push(ErrorCode::PreconditionFailed);

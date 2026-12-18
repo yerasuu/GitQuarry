@@ -20,6 +20,11 @@
 //! [`ApiLimits::path_required_above_bytes`]. The code endpoints that walk a
 //! whole repo refuse an empty `path` with `invalid_parameter` past it.
 //!
+//! A batch (`POST /_api/v1/batch`, [`super::batch`]) counts once, and
+//! each read it dispatches counts once more, as the request of its own it
+//! stands for: N reads cost N + 1, so batching never stretches a token's
+//! rate. A read past it answers its own `rate_limited` entry.
+//!
 //! Each code read has a cap of its own below the response cap, so a large
 //! file or diff comes back cut and flagged `truncated` instead of refused
 //! as `response_too_large`: [`MAX_BLOB_BYTES`], [`MAX_DIFF_BYTES`],
@@ -286,6 +291,12 @@ impl ApiLimits {
         self.failures_by_client.hit(client, self.failed_auth_per_minute)
     }
 
+    /// The most bytes one response body holds; a batch's whole answer
+    /// included.
+    pub(crate) fn max_response_bytes(&self) -> usize {
+        self.max_response_bytes
+    }
+
     pub(crate) fn max_page_size(&self) -> u32 {
         self.max_page_size
     }
@@ -396,9 +407,7 @@ async fn capped(response: Response, max: usize) -> Response {
     match axum::body::to_bytes(body, max).await {
         Ok(bytes) => Response::from_parts(parts, Body::from(bytes)),
         Err(e) => {
-            let over = std::iter::successors(Some(&e as &(dyn std::error::Error + 'static)), |err| err.source())
-                .any(|err| err.is::<http_body_util::LengthLimitError>());
-            if over {
+            if over_limit(&e) {
                 ApiError::new(
                     ErrorCode::ResponseTooLarge,
                     "the answer is larger than this server sends at once",
@@ -410,4 +419,11 @@ async fn capped(response: Response, max: usize) -> Response {
             }
         }
     }
+}
+
+/// Whether `error`, from reading a body under a byte limit, is that limit
+/// being reached rather than the body failing.
+pub(super) fn over_limit(error: &axum::Error) -> bool {
+    std::iter::successors(Some(error as &(dyn std::error::Error + 'static)), |err| err.source())
+        .any(|err| err.is::<http_body_util::LengthLimitError>())
 }

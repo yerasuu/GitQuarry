@@ -6,6 +6,8 @@
 //! addressed by its `uid` and answered in the `resource` envelope. Every
 //! route is one entry of the table in [`routes`], which `GET /_api/v1` and
 //! the OpenAPI document at `GET /_api/v1/openapi.json` describe.
+//! `POST /_api/v1/batch` ([`batch`]) runs several of its reads in one
+//! request, each as the request of its own it stands for.
 //!
 //! Mounted by `gitquarry_webui::webui::router` on the same port as the web
 //! UI and git-smart-HTTP. Everything under the prefix answers JSON, an
@@ -14,6 +16,7 @@
 
 mod audit;
 pub mod auth;
+mod batch;
 mod code;
 pub mod cursor;
 pub mod error;
@@ -60,10 +63,18 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
 }
 
 async fn not_found() -> ApiError {
+    no_such_endpoint()
+}
+
+async fn method_not_allowed() -> ApiError {
+    wrong_method()
+}
+
+fn no_such_endpoint() -> ApiError {
     ApiError::new(ErrorCode::NotFound, "no such endpoint")
         .with_hint("`GET /_api/v1` lists every endpoint, `GET /_api/v1/openapi.json` describes them")
 }
 
-async fn method_not_allowed() -> ApiError {
+fn wrong_method() -> ApiError {
     ApiError::new(ErrorCode::MethodNotAllowed, "this endpoint does not take that method")
 }
