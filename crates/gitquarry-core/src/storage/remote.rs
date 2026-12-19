@@ -144,6 +144,16 @@ impl Remote {
         get_json(self.backend.as_ref(), &self.key(MANIFEST_SUFFIX), &self.cipher).await
     }
 
+    /// The manifest's etag alone, without decrypting or decoding the
+    /// manifest itself — for callers that only compare the etag (the
+    /// mirror's sync-marker fast path). Costs one raw `get` instead of
+    /// `get_manifest`'s decrypt + decode, which the s3db cache still
+    /// dedupes to a memory hit.
+    pub async fn get_manifest_etag(&self) -> Result<Option<String>> {
+        let (_, etag) = self.backend.get(&self.key(MANIFEST_SUFFIX)).await?;
+        Ok(etag)
+    }
+
     /// Compare-and-swap of the manifest. `expected_etag = None` means "must
     /// not exist yet".
     pub async fn put_manifest(&self, manifest: &Manifest, expected_etag: Option<&str>) -> Result<Cas> {

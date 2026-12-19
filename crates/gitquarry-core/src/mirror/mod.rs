@@ -250,7 +250,7 @@ const SYNC_MARKER: &str = ".gitquarry-synced-etag";
 /// "can't prove it's current", and the only cost of being wrong that way is
 /// taking the exclusive path that was the sole path before.
 pub async fn is_synced(remote: &crate::storage::remote::Remote, bare_repo: &Path) -> Result<bool> {
-    let (_manifest, etag) = remote.get_manifest().await?;
+    let etag = remote.get_manifest_etag().await?;
     let Some(etag) = etag else {
         return Ok(false);
     };

@@ -1,6 +1,7 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::merge_request::*;
 use gitquarry_core::events::{MergeRequestAction, RepoEvent};
+use gitquarry_core::mirror;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::merge_requests::{
     CommentAnchor, DiffSide, MergeRequestMeta, MergeStrategy, MrReview, MrStatus, ReviewVerdict,
@@ -2740,4 +2741,38 @@ async fn opening_carries_the_source_head_and_merging_the_merge_commit() {
             && update.new.as_deref() == Some(merge_sha.as_str())),
         "{pushed:?}"
     );
+}
+
+/// `is_synced` compares only the manifest's etag against the marker; a
+/// manifest whose *contents* changed but whose etag stayed equal can't
+/// happen (every write goes through `put_cas`), so the marker test is
+/// the whole contract: synced when the marker matches, stale when it
+/// doesn't, unsynced when the repo isn't in the bucket yet.
+#[tokio::test]
+async fn is_synced_compares_the_manifest_etag_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let remote = Remote::new(ctx.backend(), "repos/team/proj".to_string(), ctx.cipher.clone());
+    let mirror_dir = dir.path().join("mirror");
+    std::fs::create_dir_all(&mirror_dir).unwrap();
+
+    // No manifest yet: can't prove anything is current.
+    assert!(!mirror::is_synced(&remote, &mirror_dir).await.unwrap());
+
+    let manifest = Manifest {
+        refs: [("refs/heads/main".to_string(), "aaa".to_string())].into(),
+        head: None,
+    };
+    remote.put_manifest(&manifest, None).await.unwrap();
+    assert!(!mirror::is_synced(&remote, &mirror_dir).await.unwrap(), "no marker yet");
+
+    let (_, etag) = remote.get_manifest().await.unwrap();
+    std::fs::write(mirror_dir.join(".gitquarry-synced-etag"), etag.clone().unwrap()).unwrap();
+    assert!(mirror::is_synced(&remote, &mirror_dir).await.unwrap());
+
+    // A push moves the manifest (new etag); the stale marker says nothing.
+    let (mut newer, etag) = remote.get_manifest().await.unwrap();
+    newer.refs.insert("refs/heads/feature".to_string(), "bbb".to_string());
+    remote.put_manifest(&newer, etag.as_deref()).await.unwrap();
+    assert!(!mirror::is_synced(&remote, &mirror_dir).await.unwrap(), "stale marker");
 }
