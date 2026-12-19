@@ -1,0 +1,261 @@
+//! The issue page's right-hand column: each field shown as its current
+//! value, and for whoever can manage the issue a `<details>` picker that
+//! posts just that field to `/_issues/field`. The pickers are plain forms,
+//! so nothing here needs JavaScript; `style/app.js` only adds the label
+//! filter on top.
+
+use super::fields::{FieldChoices, IssueField};
+use crate::webui::repo::components::label_pill;
+use crate::webui::repo_link;
+use gitquarry_core::storage::entities::RepoConfig;
+use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::repo::issues as t;
+use gitquarry_wire::tracker::{IssueRelationsDto, IssueSummary, MilestoneSummaryDto};
+use maud::{Markup, PreEscaped, html};
+
+/// The colour a label shows in when the repo no longer defines it.
+const UNKNOWN_LABEL_COLOR: &str = "#999999";
+
+pub(super) struct Sidebar<'a> {
+    pub issue: &'a IssueSummary,
+    pub relations: &'a IssueRelationsDto,
+    pub config: &'a RepoConfig,
+    pub choices: &'a FieldChoices<'a>,
+    /// What the milestone picker offers: the open ones plus the one the
+    /// issue already holds.
+    pub milestones: &'a [MilestoneSummaryDto],
+    /// Number and display title of the milestone the issue is on.
+    pub milestone: Option<&'a (u64, String)>,
+    pub can_manage: bool,
+    pub repo_name: &'a str,
+    pub csrf_html: &'a str,
+    pub locale: Locale,
+}
+
+impl Sidebar<'_> {
+    pub(super) fn render(&self) -> Markup {
+        let locale = self.locale;
+        let issue = self.issue;
+        html! {
+            aside class="issue-sidebar" aria-label=(t::sidebar_label(locale)) {
+                (self.section("sidebar-labels", &t::labels_label(locale), self.labels_value(), self.labels_picker()))
+                (self.section("sidebar-assignees", &t::assignees_label(locale), self.assignees_value(), self.text_picker("assignees", "assignees", &issue.assignees.join(", "), &t::assignees_picker_hint(locale))))
+                (self.section("sidebar-milestone", &t::milestone_label(locale), self.milestone_value(), self.milestone_picker()))
+                (self.section("sidebar-priority", &t::priority_label(locale), self.choice_value(IssueField::Priority, issue.priority.as_deref()), self.choice_picker(IssueField::Priority)))
+                (self.section("sidebar-kind", &t::kind_label(locale), self.choice_value(IssueField::Kind, issue.kind.as_deref()), self.choice_picker(IssueField::Kind)))
+                (self.section("sidebar-estimate", &t::estimate_label(locale), self.plain_value(issue.estimate.map(|p| t::estimate_points(locale, p)).as_deref()), self.estimate_picker()))
+                (self.section("sidebar-relations", &t::relations_heading(locale), self.relations_value(), None))
+            }
+        }
+    }
+
+    fn section(&self, id: &str, heading: &str, value: Markup, picker: Option<Markup>) -> Markup {
+        html! {
+            section class="sidebar-field" id=(id) {
+                h4 class="sidebar-field-title" { (heading) }
+                div class="sidebar-field-value" { (value) }
+                @if let Some(picker) = picker {
+                    details class="picker" {
+                        summary { (t::sidebar_edit(self.locale)) }
+                        (picker)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The picker's form, carrying the issue and the field it saves.
+    fn form(&self, field: &str, inner: Markup) -> Markup {
+        html! {
+            form method="post" action="/_issues/field" class="picker-form" {
+                (PreEscaped(self.csrf_html))
+                input type="hidden" name="repo" value=(self.repo_name);
+                input type="hidden" name="number" value=(self.issue.number);
+                input type="hidden" name="field" value=(field);
+                (inner)
+                p { button type="submit" { (t::save_button(self.locale)) } }
+            }
+        }
+    }
+
+    fn none(&self) -> Markup {
+        html! { span class="muted" { (t::no_choice_option(self.locale)) } }
+    }
+
+    fn plain_value(&self, value: Option<&str>) -> Markup {
+        match value {
+            Some(text) => html! { (text) },
+            None => self.none(),
+        }
+    }
+
+    fn milestone_value(&self) -> Markup {
+        match self.milestone {
+            Some((number, title)) => html! {
+                a href=(repo_link(self.repo_name, "milestone", "").number(*number).to_string()) { (title) }
+            },
+            None => self.none(),
+        }
+    }
+
+    fn label_color(&self, name: &str) -> &str {
+        self.config
+            .labels
+            .iter()
+            .find(|l| l.name == name)
+            .map_or(UNKNOWN_LABEL_COLOR, |l| l.color.as_str())
+    }
+
+    fn labels_value(&self) -> Markup {
+        if self.issue.labels.is_empty() {
+            return self.none();
+        }
+        html! {
+            @for name in &self.issue.labels {
+                (label_pill(name, self.label_color(name))) " "
+            }
+        }
+    }
+
+    /// Every repo label, plus any the issue holds that the repo has since
+    /// dropped: they stay ticked so saving the picker doesn't silently
+    /// take them off.
+    fn labels_picker(&self) -> Option<Markup> {
+        if !self.can_manage {
+            return None;
+        }
+        let dropped = self
+            .issue
+            .labels
+            .iter()
+            .filter(|name| !self.config.labels.iter().any(|l| &l.name == *name));
+        let entries: Vec<(&str, &str)> = self
+            .config
+            .labels
+            .iter()
+            .map(|l| (l.name.as_str(), l.color.as_str()))
+            .chain(dropped.map(|name| (name.as_str(), UNKNOWN_LABEL_COLOR)))
+            .collect();
+        let locale = self.locale;
+        Some(self.form(
+            "labels",
+            html! {
+                @if entries.is_empty() {
+                    p class="muted" { (t::sidebar_no_labels_defined(locale)) }
+                } @else {
+                    // Hidden until `style/app.js` runs: without it the box
+                    // would be a control that does nothing.
+                    input type="search" class="picker-filter" data-picker-filter hidden placeholder=(t::sidebar_filter_placeholder(locale)) aria-label=(t::sidebar_filter_placeholder(locale));
+                    ul class="picker-list" {
+                        @for (name, color) in &entries {
+                            li data-filter-text=(name.to_lowercase()) {
+                                label {
+                                    input type="checkbox" name="label" value=(name) checked[self.issue.labels.iter().any(|l| l == name)];
+                                    " " span class="label-swatch" data-label-swatch=(color) {} " " (name)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        ))
+    }
+
+    fn assignees_value(&self) -> Markup {
+        if self.issue.assignees.is_empty() {
+            return self.none();
+        }
+        html! {
+            ul class="sidebar-people" {
+                @for name in &self.issue.assignees { li { (name) } }
+            }
+        }
+    }
+
+    fn text_picker(&self, field: &str, name: &str, value: &str, hint: &str) -> Option<Markup> {
+        self.can_manage.then(|| {
+            self.form(
+                field,
+                html! {
+                    input name=(name) size="24" value=(value) aria-label=(hint) placeholder=(hint);
+                },
+            )
+        })
+    }
+
+    fn milestone_picker(&self) -> Option<Markup> {
+        self.can_manage.then(|| {
+            self.form(
+                "milestone",
+                crate::webui::repo::milestones::render_milestone_select(
+                    self.milestones,
+                    self.issue.milestone,
+                    self.locale,
+                ),
+            )
+        })
+    }
+
+    fn choice_value(&self, field: IssueField, id: Option<&str>) -> Markup {
+        match id {
+            Some(id) => self.choices.badge(field, id, self.locale),
+            None => self.none(),
+        }
+    }
+
+    fn choice_picker(&self, field: IssueField) -> Option<Markup> {
+        let (name, selected) = match field {
+            IssueField::Priority => ("priority", self.issue.priority.as_deref()),
+            IssueField::Kind => ("kind", self.issue.kind.as_deref()),
+        };
+        self.can_manage
+            .then(|| self.form(name, self.choices.select(field, selected, self.locale)))
+    }
+
+    fn estimate_picker(&self) -> Option<Markup> {
+        let current = self.issue.estimate.map(|p| p.to_string()).unwrap_or_default();
+        self.can_manage.then(|| {
+            self.form(
+                "estimate",
+                html! {
+                    input name="estimate" type="number" min="0" max="1000" value=(current) aria-label=(t::estimate_label(self.locale)) placeholder=(t::estimate_placeholder(self.locale));
+                },
+            )
+        })
+    }
+
+    /// Counts and the parent, each reading as a link to the full lists the
+    /// page already shows; editing stays on the relations form below.
+    fn relations_value(&self) -> Markup {
+        let relations = self.relations;
+        let locale = self.locale;
+        let parent = self.issue.parent;
+        let empty = parent.is_none()
+            && relations.children.issues.is_empty()
+            && relations.blocked_by.is_empty()
+            && relations.blocks.is_empty();
+        html! {
+            @if empty {
+                span class="muted" { (t::sidebar_relations_none(locale)) }
+            } @else {
+                ul class="sidebar-relations" {
+                    @if let Some(parent) = parent {
+                        li { (t::sidebar_parent(locale)) ": " a href=(repo_link(self.repo_name, "issue", "").number(parent).to_string()) { "#" (parent) } }
+                    }
+                    @if !relations.children.issues.is_empty() {
+                        li { (t::sidebar_children_count(locale, relations.children.issues.len())) @if relations.children.partial { "+" } }
+                    }
+                    @if !relations.blocked_by.is_empty() {
+                        li { (t::sidebar_blocked_by_count(locale, relations.blocked_by.len())) }
+                    }
+                    @if !relations.blocks.is_empty() {
+                        li { (t::sidebar_blocks_count(locale, relations.blocks.len())) }
+                    }
+                }
+            }
+            @if self.can_manage {
+                p { a href="#issue-relations" { (t::sidebar_edit_relations(locale)) } }
+            }
+        }
+    }
+}

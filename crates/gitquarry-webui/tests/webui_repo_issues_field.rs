@@ -197,3 +197,52 @@ async fn a_bad_field_or_value_is_a_400_and_a_stranger_is_refused() {
     assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
     assert_eq!(stored(&f, number).await.kind, None);
 }
+
+async fn issue_page(app: &axum::Router, session: Option<&Session>, number: u64) -> String {
+    let page = Session::get_as(
+        app,
+        &format!("/team/proj?view=issue&number={number}"),
+        session.map(|s| s.cookie.as_str()),
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    page.body
+}
+
+#[tokio::test]
+async fn the_sidebar_shows_colored_labels_and_offers_pickers_only_to_who_can_manage() {
+    let f = tracker_fixture(&[]).await;
+    with_labels(&f, &["bug", "docs"]).await;
+    let (app, carol) = session_for(&f, "carol", Some(Permission::Developer)).await;
+    let number = new_issue(&f).await;
+    issue::change(
+        &f.tracker,
+        &f.target,
+        number,
+        issue::IssueChange::AddLabel("bug"),
+        Locale::En,
+    )
+    .await
+    .unwrap();
+
+    let html = issue_page(&app, Some(&carol), number).await;
+    assert!(html.contains(r##"<aside class="issue-sidebar""##), "{html}");
+    assert!(
+        html.contains(r##"<span class="decoration" data-label-color="#d73a4a">bug</span>"##),
+        "{html}"
+    );
+    assert!(html.contains(r#"action="/_issues/field""#), "{html}");
+    assert!(
+        html.contains(r#"<input type="checkbox" name="label" value="bug" checked>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<input type="checkbox" name="label" value="docs">"#),
+        "{html}"
+    );
+    assert!(html.contains("data-label-swatch="), "{html}");
+
+    let anonymous = issue_page(&app, None, number).await;
+    assert!(anonymous.contains(r##"data-label-color="#d73a4a""##), "{anonymous}");
+    assert!(!anonymous.contains("/_issues/field"), "{anonymous}");
+}

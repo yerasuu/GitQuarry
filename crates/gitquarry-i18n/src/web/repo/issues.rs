@@ -133,3 +133,24 @@ msg!(delete_comment_confirm() {
     Locale::Es => "borrar este comentario? esta accion no se puede deshacer.",
     Locale::En => "delete this comment? this cannot be undone.",
 });
+
+msg!(sidebar_label() { Locale::Es => "detalles del issue", Locale::En => "issue details" });
+msg!(sidebar_edit() { Locale::Es => "cambiar", Locale::En => "change" });
+msg!(sidebar_filter_placeholder() { Locale::Es => "filtrar etiquetas", Locale::En => "filter labels" });
+msg!(sidebar_no_labels_defined() {
+    Locale::Es => "(el repo aun no define etiquetas)",
+    Locale::En => "(this repo defines no labels yet)",
+});
+msg!(sidebar_relations_none() { Locale::Es => "(sin relaciones)", Locale::En => "(no relations)" });
+msg!(sidebar_edit_relations() { Locale::Es => "editar relaciones", Locale::En => "edit relations" });
+msg!(sidebar_parent() { Locale::Es => "padre", Locale::En => "parent" });
+msg!(sidebar_children_count(count: usize) { Locale::Es => "{count} hijos", Locale::En => "{count} children" });
+msg!(sidebar_blocked_by_count(count: usize) { Locale::Es => "bloqueado por {count}", Locale::En => "blocked by {count}" });
+msg!(sidebar_blocks_count(count: usize) { Locale::Es => "bloquea a {count}", Locale::En => "blocks {count}" });
+msg!(assignees_picker_hint() {
+    Locale::Es => "usuarios separados por comas; vacio para dejar sin asignar",
+    Locale::En => "comma-separated usernames; empty for unassigned",
+});
+msg!(status_tab_count(label: &str, count: usize) { Locale::Es => "{label} ({count})", Locale::En => "{label} ({count})" });
+msg!(no_open_issues_hint() { Locale::Es => "(sin issues abiertos)", Locale::En => "(no open issues)" });
+msg!(no_closed_issues_hint() { Locale::Es => "(sin issues cerrados)", Locale::En => "(no closed issues)" });

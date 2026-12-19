@@ -124,15 +124,24 @@ impl<'a> FieldChoices<'a> {
         }
     }
 
+    /// One entry as the badge the issue views show it in.
+    pub(super) fn badge(&self, field: IssueField, id: &str, locale: Locale) -> Markup {
+        let (class, title) = match field {
+            IssueField::Priority => ("badge warn issue-priority", t::priority_label(locale)),
+            IssueField::Kind => ("badge info issue-kind", t::kind_label(locale)),
+        };
+        html! { span class=(class) title=(title) { (self.name(field, id, locale)) } }
+    }
+
     /// Priority and kind badges, each preceded by a space, or nothing for
     /// an issue with neither.
     pub(super) fn badges(&self, issue: &IssueSummary, locale: Locale) -> Markup {
         html! {
             @if let Some(id) = &issue.priority {
-                " " span class="badge warn issue-priority" title=(t::priority_label(locale)) { (self.name(IssueField::Priority, id, locale)) }
+                " " (self.badge(IssueField::Priority, id, locale))
             }
             @if let Some(id) = &issue.kind {
-                " " span class="badge info issue-kind" title=(t::kind_label(locale)) { (self.name(IssueField::Kind, id, locale)) }
+                " " (self.badge(IssueField::Kind, id, locale))
             }
         }
     }

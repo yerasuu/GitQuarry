@@ -26,6 +26,7 @@ use maud::{Markup, PreEscaped, html};
 
 mod fields;
 mod list;
+mod sidebar;
 
 pub use list::{IssueListQuery, IssueSort, MilestoneFilter, render_issues_list};
 
@@ -224,7 +225,7 @@ fn render_relations_form(
     locale: Locale,
 ) -> Markup {
     html! {
-        h4 { (t::relations_heading(locale)) }
+        h4 id="issue-relations" { (t::relations_heading(locale)) }
         form method="post" action="/_issues/relations" {
             (PreEscaped(csrf_html))
             input type="hidden" name="repo" value=(repo_name);
@@ -383,11 +384,6 @@ pub async fn render_issue_detail(
     let viewer = login::current_user(ctx, headers).await.map(|u| u.username);
     let logged_in = viewer.is_some();
     let (config, _etag) = target.remote.get_repo_config().await?;
-    let label_colors: std::collections::HashMap<&str, &str> = config
-        .labels
-        .iter()
-        .map(|l| (l.name.as_str(), l.color.as_str()))
-        .collect();
     let milestones = tracker_client::list_milestones(tracker, &target.uid).await?;
     let milestone_title = issue
         .milestone
@@ -408,30 +404,12 @@ pub async fn render_issue_detail(
     }
 
     Ok(html! {
+        div class="issue-layout" {
+        div class="issue-main" {
         (render_ancestors(&issue, &relations, repo_name, locale))
         h3 { "#" (issue.number) " " (issue.title) }
         (render_relations(&issue, &relations, repo_name, locale))
         p class="muted" { (t::opened_by_prefix(locale)) (issue.author) (t::opened_by_middle(locale)) (issue.created_at) }
-        @if issue.priority.is_some() || issue.kind.is_some() {
-            p id="issue-fields" { (choices.badges(&issue, locale)) }
-        }
-        @if !issue.labels.is_empty() {
-            p {
-                @for name in &issue.labels {
-                    (super::components::label_pill(name, label_colors.get(name.as_str()).copied().unwrap_or("#999999")))
-                    " "
-                }
-            }
-        }
-        @if !issue.assignees.is_empty() {
-            p class="muted" { (t::assignees_label(locale)) ": " (issue.assignees.join(", ")) }
-        }
-        @if let Some((number, title)) = &milestone_title {
-            p class="muted" {
-                (t::milestone_label(locale)) ": "
-                a href=(repo_link(repo_name, "milestone", "").number(*number).to_string()) { (title) }
-            }
-        }
         @if !issue.body.is_empty() {
             p { (PreEscaped(&body_html)) }
         }
@@ -511,6 +489,21 @@ pub async fn render_issue_detail(
                 textarea name="body" rows="4" cols="60" {}
                 p { button type="submit" { (t::comment_button(locale)) } }
             }
+        }
+        }
+        (sidebar::Sidebar {
+            issue: &issue,
+            relations: &relations,
+            config: &config,
+            choices: &choices,
+            milestones: &selectable_milestones,
+            milestone: milestone_title.as_ref(),
+            can_manage,
+            repo_name,
+            csrf_html: &csrf_html,
+            locale,
+        }
+        .render())
         }
     }
     .into_string())

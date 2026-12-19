@@ -1,0 +1,22 @@
+/* Issue page: main column plus a right-hand column of field pickers
+   (`repo::issues::sidebar`). Below 900px the column drops under the main
+   one instead of squeezing both. */
+.issue-layout { display: flex; gap: 2rem; align-items: flex-start; }
+.issue-main { flex: 1 1 auto; min-width: 0; }
+.issue-sidebar { flex: 0 0 16rem; width: 16rem; display: flex; flex-direction: column; gap: 0.2rem; }
+.sidebar-field { padding: 0.6rem 0; border-bottom: 1px solid var(--border); }
+.sidebar-field-title { margin: 0 0 0.3rem; font-size: var(--fs-sm); font-weight: bold; color: var(--muted);
+                       text-transform: uppercase; letter-spacing: 0.04em; border-bottom: none; padding-bottom: 0; }
+.sidebar-field-value { overflow-wrap: anywhere; }
+.sidebar-people, .sidebar-relations { list-style: none; margin: 0; padding: 0; }
+.picker { margin-top: 0.4rem; }
+.picker > summary { cursor: pointer; color: var(--accent); font-size: var(--fs-sm); }
+.picker-form select, .picker-form input:not([type="checkbox"]) { width: 100%; box-sizing: border-box; }
+.picker-list { list-style: none; margin: 0.3rem 0; padding: 0; max-height: 14rem; overflow-y: auto; }
+.picker-list li { padding: 0.15rem 0; }
+.picker-list li[hidden] { display: none; }
+.label-swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 50%; vertical-align: middle; background: var(--muted); }
+@media (max-width: 900px) {
+  .issue-layout { flex-direction: column; gap: 0; }
+  .issue-sidebar { flex-basis: auto; width: 100%; }
+}
