@@ -46,6 +46,7 @@ async-trait = { workspace = true }
 # Serialization / config
 serde = { workspace = true }
 serde_json = { workspace = true }
+rmp-serde = { workspace = true }
 toml = { workspace = true }
 
 # General utilities

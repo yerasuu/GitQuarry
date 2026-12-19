@@ -448,3 +448,40 @@ async fn a_tag_with_a_release_cant_be_deleted_until_its_release_is() {
     f.push(Some("bob"), &deletion).unwrap();
     assert!(!f.refs().await.contains_key("refs/tags/rel"));
 }
+
+/// kb #211: a push whose projected refs.json would exceed s3db's object
+/// ceiling is refused BEFORE any pack is uploaded — otherwise the hook
+/// would drag hundreds of megabytes of unreachable packs into the bucket
+/// and fail the CAS put at the end anyway. The message names the size and
+/// the escape hatch, and the manifest stays untouched.
+#[tokio::test]
+async fn a_push_whose_manifest_would_exceed_the_object_limit_is_refused_before_any_pack_lands() {
+    let f = Fixture::new("sha1", Owner::Alice).await;
+    let zero = f.zero();
+    // ~70 bytes of msgpack per entry; 8000 new refs project past 256 KiB.
+    let input: String = (0..8000)
+        .map(|i| format!("{zero} {} refs/heads/b{i}\n", f.base))
+        .collect();
+    let stderr = f.push(Some("alice"), &input).expect_err("push should be rejected");
+    assert!(
+        stderr.contains("object limit"),
+        "rejection should name the limit, got: {stderr}"
+    );
+    assert_eq!(f.refs().await, f.initial_refs(), "no pack, no manifest change");
+}
+
+/// Just under the ceiling the same machinery lets the push through — the
+/// check measures the projected manifest, not a hard ref count.
+#[tokio::test]
+async fn a_push_right_below_the_manifest_ceiling_still_lands() {
+    let f = Fixture::new("sha1", Owner::Alice).await;
+    let zero = f.zero();
+    // 1500 new refs (~105 KiB projected) plus the initial ones: under the
+    // 256 KiB object ceiling, accepted.
+    let input: String = (0..1500)
+        .map(|i| format!("{zero} {} refs/heads/c{i}\n", f.base))
+        .collect();
+    f.push(Some("alice"), &input).unwrap();
+    let refs = f.refs().await;
+    assert_eq!(refs.len(), 3 + 1500);
+}

@@ -437,6 +437,27 @@ pub(crate) async fn receive(
     let tmp_dir = git::scratch_dir(git_dir)?;
     let mut uploaded_bytes = 0u64;
 
+    // Reject before any pack lands: a manifest this push would push past
+    // s3db's object-size ceiling can never be written, so the packs it
+    // drags along would be garbage the GC has to sweep. Checked on a
+    // projection with every non-delete applied — deletes only shrink the
+    // map — and serialized exactly as `put_manifest` will seal it (kb #211).
+    for update in updates {
+        if !is_zero_sha(&update.new) {
+            new_manifest.refs.insert(update.refname.clone(), update.new.clone());
+        }
+    }
+    let projected =
+        rmp_serde::to_vec_named(&new_manifest).context("serializing the pushed manifest for the size check")?;
+    if projected.len() > s3db::payload::MAX_OBJECT_BYTES {
+        return refuse(format!(
+            "push rejected: refs.json would grow to {} bytes past the {}-byte object limit; \
+             prune old refs (branches, tags or forks) and retry",
+            projected.len(),
+            s3db::payload::MAX_OBJECT_BYTES,
+        ));
+    }
+
     for update in updates {
         if is_zero_sha(&update.new) {
             new_manifest.refs.remove(&update.refname);

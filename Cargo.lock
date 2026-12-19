@@ -1999,6 +1999,7 @@ dependencies = [
  "rand 0.10.3",
  "rcgen",
  "reqwest 0.13.5",
+ "rmp-serde",
  "russh",
  "rustls",
  "s3db",
