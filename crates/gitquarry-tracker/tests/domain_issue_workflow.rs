@@ -41,7 +41,7 @@ async fn state_of(state: &TrackerState, target: &TrackerTarget, number: u64) -> 
 
 /// One issue on a milestone, in a repo using [`WORKFLOW`].
 async fn issue_on_a_milestone(state: &TrackerState, target: &TrackerTarget) -> (u64, u64) {
-    let m = milestone::create(state, target, "v1.0", "", "").await.unwrap();
+    let m = milestone::create(state, target, "v1.0", "", "", "").await.unwrap();
     let issue = create(state, target, "Bug", "b", "alice").await.unwrap();
     let edit = IssueEdit {
         title: "Bug",

@@ -131,6 +131,7 @@ fn milestone_summary(m: MilestoneMeta) -> MilestoneSummaryDto {
         title: m.title,
         description: m.description,
         due_date: m.due_date,
+        start_date: m.start_date,
         overdue,
         status: match m.status {
             MilestoneStatus::Open => gitquarry_wire::tracker::MilestoneStatus::Open,
@@ -768,7 +769,16 @@ async fn handler_milestone_create(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match milestone::create(&state, &target, &req.title, &req.description, &req.due_date).await {
+    match milestone::create(
+        &state,
+        &target,
+        &req.title,
+        &req.description,
+        &req.due_date,
+        &req.start_date,
+    )
+    .await
+    {
         Ok(m) => Json(milestone_summary(m)).into_response(),
         Err(e) => error_response(e),
     }
@@ -788,9 +798,12 @@ async fn handler_milestone_edit(
         &state,
         &target,
         number,
-        &req.title,
-        &req.description,
-        &req.due_date,
+        milestone::MilestoneEdit {
+            title: &req.title,
+            description: &req.description,
+            due_date: &req.due_date,
+            start_date: &req.start_date,
+        },
         API_LOCALE,
     )
     .await

@@ -498,6 +498,7 @@ pub(crate) async fn create_milestone(
     title: &str,
     description: &str,
     due_date: &str,
+    start_date: &str,
 ) -> Result<MilestoneSummaryDto> {
     post(
         tracker,
@@ -506,6 +507,7 @@ pub(crate) async fn create_milestone(
             title: title.to_string(),
             description: description.to_string(),
             due_date: due_date.to_string(),
+            start_date: start_date.to_string(),
         },
     )
     .await
@@ -518,6 +520,7 @@ pub(crate) async fn edit_milestone(
     title: &str,
     description: &str,
     due_date: &str,
+    start_date: &str,
 ) -> Result<bool> {
     post(
         tracker,
@@ -526,6 +529,7 @@ pub(crate) async fn edit_milestone(
             title: title.to_string(),
             description: description.to_string(),
             due_date: due_date.to_string(),
+            start_date: start_date.to_string(),
         },
     )
     .await

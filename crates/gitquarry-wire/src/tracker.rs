@@ -263,6 +263,10 @@ pub struct MilestoneSummaryDto {
     pub description: String,
     #[serde(default)]
     pub due_date: String,
+    /// `YYYY-MM-DD`, empty when the milestone has no start date; an older
+    /// tracker omits it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub start_date: String,
     /// Open and past its `due_date`; computed by tracker so every reader
     /// agrees on the day. An older tracker omits it, which reads as `false`.
     #[serde(default)]
@@ -415,6 +419,8 @@ pub struct CreateMilestoneRequest {
     pub title: String,
     pub description: String,
     pub due_date: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub start_date: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -422,6 +428,8 @@ pub struct EditMilestoneRequest {
     pub title: String,
     pub description: String,
     pub due_date: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub start_date: String,
 }
 
 /// `POST /_internal/tracker/event` (tracker → core): tracker's own domain

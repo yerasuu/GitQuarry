@@ -21,6 +21,7 @@ fn sample(number: u64) -> MilestoneMeta {
         title: "v1.0".to_string(),
         description: "first stable release".to_string(),
         due_date: "2026-12-01".to_string(),
+        start_date: String::new(),
         status: MilestoneStatus::Open,
         open_issues: 0,
         closed_issues: 0,

@@ -37,6 +37,10 @@ pub struct MilestoneMeta {
     /// means no due date set.
     #[serde(default)]
     pub due_date: String,
+    /// `YYYY-MM-DD` and never after `due_date` (validated on write); empty
+    /// means no start date, and then nothing is stored.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub start_date: String,
     #[serde(default)]
     pub status: MilestoneStatus,
     /// How many currently-open issues have this milestone set — maintained

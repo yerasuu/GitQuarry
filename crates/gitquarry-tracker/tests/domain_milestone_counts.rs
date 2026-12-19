@@ -59,7 +59,7 @@ async fn concurrent_bumps_are_not_lost_to_cas_conflicts() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
-    let created = milestone::create(&state, &target, "v1.0", "", "").await.unwrap();
+    let created = milestone::create(&state, &target, "v1.0", "", "", "").await.unwrap();
 
     let bumps: Vec<_> = (0..6)
         .map(|_| {
@@ -86,7 +86,7 @@ async fn recount_heals_counters_that_drifted() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
-    let created = milestone::create(&state, &target, "v1.0", "", "").await.unwrap();
+    let created = milestone::create(&state, &target, "v1.0", "", "", "").await.unwrap();
     issue_in(&state, &target, created.number).await;
     let second = issue_in(&state, &target, created.number).await;
     issue::close(&state, &target, second, Locale::En).await.unwrap();
@@ -108,8 +108,8 @@ async fn list_reconciled_returns_and_stores_the_derived_counts() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
-    let with_issue = milestone::create(&state, &target, "v1.0", "", "").await.unwrap();
-    let empty = milestone::create(&state, &target, "v2.0", "", "").await.unwrap();
+    let with_issue = milestone::create(&state, &target, "v1.0", "", "", "").await.unwrap();
+    let empty = milestone::create(&state, &target, "v2.0", "", "", "").await.unwrap();
     issue_in(&state, &target, with_issue.number).await;
     corrupt_counts(&state, &target, with_issue.number, 0, 3).await;
     corrupt_counts(&state, &target, empty.number, 2, 2).await;

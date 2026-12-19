@@ -98,8 +98,14 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
         .await
         .unwrap()
         .number;
-    let first = milestone::create(&state, &target, "v1", "", "").await.unwrap().number;
-    let second = milestone::create(&state, &target, "v2", "", "").await.unwrap().number;
+    let first = milestone::create(&state, &target, "v1", "", "", "")
+        .await
+        .unwrap()
+        .number;
+    let second = milestone::create(&state, &target, "v2", "", "", "")
+        .await
+        .unwrap()
+        .number;
 
     issue::change(
         &state,
