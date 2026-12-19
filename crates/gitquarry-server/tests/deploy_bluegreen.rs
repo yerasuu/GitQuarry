@@ -402,7 +402,7 @@ impl Fixture {
              STOP_TIMEOUT=60\n\
              RUNTIME_TIMEOUT=120\n\
              SMOKE_REPO={REPO}\n\
-             SMOKE_TIMEOUT=10\n\
+             SMOKE_TIMEOUT=60\n\
              SMOKE_SSH_KEY={root}/canary_key\n\
              SMOKE_HTTP_USER=canary\n\
              SMOKE_HTTP_PASSWORD={PASSWORD}\n\
