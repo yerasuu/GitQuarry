@@ -549,6 +549,11 @@ pub async fn reopen(state: &TrackerState, target: &TrackerTarget, number: u64, l
     move_to(state, target, number, &states, to, Some(IssueStatus::Closed), locale).await
 }
 
+/// The MR merge handler retries a conflicted auto-close this many times
+/// before warning and giving up — same bound spirit as
+/// `issues::COUNTER_MAX_RETRIES`.
+const CLOSE_MAX_RETRIES: u32 = 4;
+
 /// The `POST /_internal/tracker/merge-request-merged` handler's own logic —
 /// what used to be a `RepoEvent::MergeRequest{action: Merged}` in-process bus
 /// consumer before the binary split, now a pushed notification instead
@@ -564,8 +569,26 @@ pub async fn close_referenced_by_merge_request(
     description: &str,
     locale: Locale,
 ) -> Result<()> {
+    // The merged MR already happened; losing the auto-close to a racing
+    // editor is worth one bounded CAS retry, and a warning when even
+    // that fails so the issue doesn't sit open unnoticed.
     for issue_number in closing_issue_numbers(&format!("{title} {description}")) {
-        let _ = close(state, target, issue_number, locale).await;
+        for attempt in 1..=CLOSE_MAX_RETRIES {
+            match close(state, target, issue_number, locale).await {
+                Ok(Cas::Ok) => break,
+                Err(err) if err.is::<DomainError>() => {
+                    // Same tolerance the handler documents: a closed or
+                    // missing issue number is skipped, not retried.
+                    tracing::debug!(repo = %target.uid, issue = issue_number, "%err");
+                    break;
+                }
+                _ if attempt < CLOSE_MAX_RETRIES => crate::storage::cas_retry_backoff(attempt).await,
+                _ => {
+                    tracing::warn!(repo = %target.uid, issue = issue_number,
+                        "auto-close of #{issue_number} after a merged MR gave up after {CLOSE_MAX_RETRIES} attempts");
+                }
+            }
+        }
     }
     Ok(())
 }

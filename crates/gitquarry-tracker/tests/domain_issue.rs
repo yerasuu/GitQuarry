@@ -567,6 +567,48 @@ async fn close_referenced_by_merge_request_ignores_a_bare_hash_mention() {
     assert_eq!(untouched.status, IssueStatus::Open);
 }
 
+/// A racing edit holds a stale etag for the auto-close: the merged MR's
+/// "Closes #N" must survive it — one bounded CAS retry re-reads and
+/// closes anyway, instead of the `let _ =` silently leaving the issue open.
+#[tokio::test]
+async fn close_referenced_by_merge_request_retries_past_a_conflicting_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+
+    // One stale writer between the close's read and its write: the first
+    // attempt conflicts, the retry (fresh read, same body) lands it.
+    let (mut stale, stale_etag) =
+        gitquarry_tracker::storage::issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, issue.number)
+            .await
+            .unwrap();
+    stale.as_mut().unwrap().title = "Renamed mid-merge".to_string();
+    gitquarry_tracker::storage::issues::put_issue(
+        state.backend.as_ref(),
+        &state.cipher,
+        &target.uid,
+        stale.as_ref().unwrap(),
+        stale_etag.as_deref(),
+    )
+    .await
+    .unwrap();
+
+    close_referenced_by_merge_request(
+        &state,
+        &target,
+        "Add widget",
+        &format!("Closes #{}", issue.number),
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
+
+    let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
+    assert_eq!(closed.title, "Renamed mid-merge", "the edit survived the retry");
+    assert_eq!(closed.status, IssueStatus::Closed, "the auto-close won on retry");
+}
+
 /// `!N` is a merge request (kb #169), so a closing keyword before one closes
 /// nothing, not even the issue that happens to share the number.
 #[tokio::test]
