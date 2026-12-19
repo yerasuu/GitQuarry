@@ -35,24 +35,36 @@ const MAX_TITLE_BYTES: usize = 256;
 /// issue body still fits a long release plan.
 const MAX_DESCRIPTION_BYTES: usize = 16 * 1024;
 
-/// Returns the trimmed title and due date, the empty due date meaning none.
-/// A due date must be a real `YYYY-MM-DD` day, except `unchanged`: the value
-/// the milestone already stores, which an edit of another field resubmits
-/// as it was and which may be free text from before validation.
+/// Returns the trimmed title, due date and start date, an empty date meaning
+/// none. A due date must be a real `YYYY-MM-DD` day, except `unchanged`: the
+/// value the milestone already stores, which an edit of another field
+/// resubmits as it was and which may be free text from before validation.
+/// A start date is always validated, and may not fall after a due date that
+/// is itself a date (free-text ones can't be compared).
 fn validate_fields(
     title: &str,
     description: &str,
     due_date: &str,
+    start_date: &str,
     unchanged: Option<&str>,
     locale: Locale,
-) -> Result<(String, String)> {
+) -> Result<(String, String, String)> {
     let title = validate_line("milestone title", title, MAX_TITLE_BYTES)?;
     validate_text("milestone description", description, MAX_DESCRIPTION_BYTES)?;
     let due_date = due_date.trim();
     if !due_date.is_empty() && unchanged != Some(due_date) && !is_iso_date(due_date) {
         bail!(DomainError::Invalid(i18n::invalid_due_date(locale)));
     }
-    Ok((title, due_date.to_string()))
+    let start_date = start_date.trim();
+    if !start_date.is_empty() {
+        if !is_iso_date(start_date) {
+            bail!(DomainError::Invalid(i18n::invalid_start_date(locale)));
+        }
+        if is_iso_date(due_date) && start_date > due_date {
+            bail!(DomainError::Invalid(i18n::start_after_due(locale)));
+        }
+    }
+    Ok((title, due_date.to_string(), start_date.to_string()))
 }
 
 pub async fn create(
@@ -61,8 +73,9 @@ pub async fn create(
     title: &str,
     description: &str,
     due_date: &str,
+    start_date: &str,
 ) -> Result<MilestoneMeta> {
-    let (title, due_date) = validate_fields(title, description, due_date, None, Locale::En)?;
+    let (title, due_date, start_date) = validate_fields(title, description, due_date, start_date, None, Locale::En)?;
     let number = milestones::next_milestone_number(state.backend.as_ref(), &state.cipher, &target.uid).await?;
     let stamp = now_stamp();
     let milestone = MilestoneMeta {
@@ -70,6 +83,7 @@ pub async fn create(
         title,
         description: description.to_string(),
         due_date,
+        start_date,
         status: MilestoneStatus::Open,
         open_issues: 0,
         closed_issues: 0,
@@ -89,27 +103,48 @@ pub async fn get(state: &TrackerState, target: &TrackerTarget, number: u64) -> R
     Ok(milestone)
 }
 
-/// Title/description/due-date, changed together in a single get-etag/
+/// What [`edit`] writes: all of it replaces what is stored.
+#[derive(Debug, Clone, Copy)]
+pub struct MilestoneEdit<'a> {
+    pub title: &'a str,
+    pub description: &'a str,
+    pub due_date: &'a str,
+    pub start_date: &'a str,
+}
+
+/// Title/description/dates, changed together in a single get-etag/
 /// mutate/CAS-put. `status` doesn't move through here; [`close`]/[`reopen`]
 /// stay the only way to change it.
 pub async fn edit(
     state: &TrackerState,
     target: &TrackerTarget,
     number: u64,
-    title: &str,
-    description: &str,
-    due_date: &str,
+    fields: MilestoneEdit<'_>,
     locale: Locale,
 ) -> Result<Cas> {
+    let MilestoneEdit {
+        title,
+        description,
+        due_date,
+        start_date,
+    } = fields;
     let (milestone, etag) =
         milestones::get_milestone(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
     let Some(mut milestone) = milestone else {
         bail!(DomainError::NotFound(i18n::milestone_not_found(locale, number)));
     };
-    let (title, due_date) = validate_fields(title, description, due_date, Some(&milestone.due_date), locale)?;
+    let (title, due_date, start_date) = validate_fields(
+        title,
+        description,
+        due_date,
+        start_date,
+        Some(&milestone.due_date),
+        locale,
+    )?;
     milestone.title = title;
     milestone.description = description.to_string();
     milestone.due_date = due_date;
+    milestone.start_date = start_date;
     milestone.updated_at = now_stamp();
     milestones::put_milestone(
         state.backend.as_ref(),

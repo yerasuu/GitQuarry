@@ -84,6 +84,18 @@ gitquarry_i18n::msg!(
         Locale::En => "the due date must be a real date written YYYY-MM-DD",
     }
 );
+gitquarry_i18n::msg!(
+    invalid_start_date() {
+        Locale::Es => "la fecha de inicio debe ser una fecha real con formato AAAA-MM-DD",
+        Locale::En => "the start date must be a real date written YYYY-MM-DD",
+    }
+);
+gitquarry_i18n::msg!(
+    start_after_due() {
+        Locale::Es => "la fecha de inicio no puede ser posterior a la de vencimiento",
+        Locale::En => "the start date cannot be after the due date",
+    }
+);
 
 gitquarry_i18n::msg!(
     board_column_not_found() {

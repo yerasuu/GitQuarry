@@ -28,10 +28,10 @@ async fn milestones_list_shows_hint_when_empty() {
 #[tokio::test]
 async fn milestones_list_shows_each_milestone_split_by_status() {
     let f = tracker_fixture(&[]).await;
-    gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "first stable", "2026-12-01")
+    gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "first stable", "2026-12-01", "")
         .await
         .unwrap();
-    let closed = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v0.9", "beta", "")
+    let closed = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v0.9", "beta", "", "")
         .await
         .unwrap();
     gitquarry_tracker::domain::milestone::close(&f.tracker, &f.target, closed.number, Locale::En)
@@ -50,10 +50,10 @@ async fn milestones_list_shows_each_milestone_split_by_status() {
 #[tokio::test]
 async fn issue_edit_form_marks_the_current_milestone_selected() {
     let f = tracker_fixture(&[]).await;
-    gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "", "")
+    gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "", "", "")
         .await
         .unwrap();
-    let current = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v2.0", "", "")
+    let current = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v2.0", "", "", "")
         .await
         .unwrap();
     let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
@@ -163,7 +163,7 @@ async fn milestones_bulk_close_and_reopen_apply_to_every_repeated_number() {
     use gitquarry_tracker::storage::milestones::MilestoneStatus;
     let f = tracker_fixture(&[]).await;
     for title in ["v1", "v2", "v3"] {
-        gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, title, "", "")
+        gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, title, "", "", "")
             .await
             .unwrap();
     }
@@ -204,7 +204,7 @@ async fn milestones_bulk_refuses_a_selection_over_the_cap() {
 async fn an_open_milestone_past_its_due_date_is_marked_overdue() {
     let f = tracker_fixture(&[]).await;
     let create = |title: &'static str, due: &'static str| {
-        gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, title, "", due)
+        gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, title, "", due, "")
     };
     create("stale", "2020-01-01").await.unwrap();
     create("distant", "2999-01-01").await.unwrap();
@@ -214,8 +214,8 @@ async fn an_open_milestone_past_its_due_date_is_marked_overdue() {
         .unwrap();
 
     let html = view(&f, "view=milestones", None).await;
-    assert_eq!(html.matches("(overdue)").count(), 1, "{html}");
-    let marker = html.find("(overdue)").unwrap();
+    assert_eq!(html.matches(r#"class="overdue badge""#).count(), 1, "{html}");
+    let marker = html.find(r#"class="overdue badge""#).unwrap();
     assert!(
         html[..marker].rfind("stale").is_some_and(|at| marker - at < 400),
         "{html}"
@@ -226,7 +226,7 @@ async fn an_open_milestone_past_its_due_date_is_marked_overdue() {
 async fn milestones_are_listed_soonest_due_first() {
     let f = tracker_fixture(&[]).await;
     for (title, due) in [("later", "2998-06-01"), ("nodate", ""), ("sooner", "2997-01-01")] {
-        gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, title, "", due)
+        gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, title, "", due, "")
             .await
             .unwrap();
     }
@@ -247,6 +247,7 @@ async fn a_milestone_description_renders_as_sanitised_markdown_with_mentions() {
         "v1.0",
         "**ship it** see #1 and #77\n\n<script>alert(1)</script>\n\n[bad](javascript:alert(1))",
         "",
+        "",
     )
     .await
     .unwrap();
@@ -262,7 +263,7 @@ async fn a_milestone_description_renders_as_sanitised_markdown_with_mentions() {
 #[tokio::test]
 async fn the_milestones_page_shows_counts_derived_from_the_issues() {
     let f = tracker_fixture(&[]).await;
-    let milestone = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "", "")
+    let milestone = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "", "", "")
         .await
         .unwrap();
     let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
@@ -316,10 +317,10 @@ async fn the_milestones_page_shows_counts_derived_from_the_issues() {
 #[tokio::test]
 async fn issue_edit_form_still_offers_the_closed_milestone_the_issue_holds() {
     let f = tracker_fixture(&[]).await;
-    let held = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "", "")
+    let held = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "", "", "")
         .await
         .unwrap();
-    let other = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v0.9", "", "")
+    let other = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v0.9", "", "", "")
         .await
         .unwrap();
     let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "alice")

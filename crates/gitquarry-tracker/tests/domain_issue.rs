@@ -276,7 +276,7 @@ async fn edit_assigns_and_clears_a_milestone() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
-    let milestone = gitquarry_tracker::domain::milestone::create(&state, &target, "v1.0", "", "")
+    let milestone = gitquarry_tracker::domain::milestone::create(&state, &target, "v1.0", "", "", "")
         .await
         .unwrap();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
@@ -329,10 +329,10 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
-    let m1 = gitquarry_tracker::domain::milestone::create(&state, &target, "v1.0", "", "")
+    let m1 = gitquarry_tracker::domain::milestone::create(&state, &target, "v1.0", "", "", "")
         .await
         .unwrap();
-    let m2 = gitquarry_tracker::domain::milestone::create(&state, &target, "v2.0", "", "")
+    let m2 = gitquarry_tracker::domain::milestone::create(&state, &target, "v2.0", "", "", "")
         .await
         .unwrap();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
@@ -777,7 +777,7 @@ async fn edit_refuses_a_closed_milestone_and_leaves_the_issue_alone() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let locale = gitquarry_i18n::Locale::En;
-    let milestone = gitquarry_tracker::domain::milestone::create(&state, &target, "v1.0", "", "")
+    let milestone = gitquarry_tracker::domain::milestone::create(&state, &target, "v1.0", "", "", "")
         .await
         .unwrap();
     gitquarry_tracker::domain::milestone::close(&state, &target, milestone.number, locale)
@@ -809,7 +809,7 @@ async fn an_issue_keeps_its_closed_milestone_through_an_edit_that_does_not_move_
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let locale = gitquarry_i18n::Locale::En;
-    let milestone = gitquarry_tracker::domain::milestone::create(&state, &target, "v1.0", "", "")
+    let milestone = gitquarry_tracker::domain::milestone::create(&state, &target, "v1.0", "", "", "")
         .await
         .unwrap();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();

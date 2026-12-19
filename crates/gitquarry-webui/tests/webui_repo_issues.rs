@@ -231,7 +231,7 @@ async fn issue_detail_leaves_an_unresolved_hash_mention_as_plain_text() {
 #[tokio::test]
 async fn issue_detail_shows_its_assigned_milestone() {
     let f = tracker_fixture(&[]).await;
-    let milestone = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "", "")
+    let milestone = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "", "", "")
         .await
         .unwrap();
     let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "alice")

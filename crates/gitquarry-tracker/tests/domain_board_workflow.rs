@@ -182,7 +182,10 @@ async fn moving_an_issue_card_into_a_bound_column_transitions_the_issue() {
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
     let number = bound_board(&state, &target).await;
-    let m = milestone::create(&state, &target, "v1", "", "").await.unwrap().number;
+    let m = milestone::create(&state, &target, "v1", "", "", "")
+        .await
+        .unwrap()
+        .number;
     let edit = issue::IssueEdit {
         title: "Bug",
         body: "b",

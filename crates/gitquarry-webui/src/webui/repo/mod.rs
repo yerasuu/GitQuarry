@@ -54,7 +54,7 @@ use issues::{
 use log::render_log;
 use merges::{NewMergeFormValues, render_merge_detail, render_merges_list, render_new_merge_form};
 #[cfg(feature = "tracker")]
-use milestones::render_milestones_list;
+use milestones::{render_milestone_detail, render_milestones_list};
 use refs::render_refs;
 use releases::{render_release_detail, render_releases_list};
 use stats::render_stats;
@@ -1008,7 +1008,7 @@ struct RepoViewArgs<'a> {
 }
 
 #[cfg(feature = "tracker")]
-const TRACKER_VIEWS: &[&str] = &["issues", "issue", "new_issue", "milestones", "board"];
+const TRACKER_VIEWS: &[&str] = &["issues", "issue", "new_issue", "milestones", "milestone", "board"];
 
 /// The issues/board/milestones views, split out of `render_repo_view`'s
 /// `match view` so this whole group can become a no-op together once the
@@ -1106,6 +1106,11 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
             )
             .into_string())
         }
+        "milestone" => {
+            let number = require_number(a.params, a.locale)?;
+            let show_closed = a.params.get("status").is_some_and(|status| status == "closed");
+            render_milestone_detail(a.ctx, a.resolved, a.name, number, show_closed, a.locale).await
+        }
         "milestones" => render_milestones_list(a.ctx, a.resolved, a.name, a.headers, a.locale).await,
         "board" => render_board(a.ctx, a.resolved, a.name, a.headers, a.params, a.locale).await,
         _ => unreachable!("checked by TRACKER_VIEWS above"),
@@ -1144,7 +1149,7 @@ async fn render_repo_view(
         "about" | "activity" => "about",
         "summary" => "summary",
         "releases" | "release" => "releases",
-        "issues" | "issue" | "new_issue" | "milestones" | "merges" | "merge" | "new_merge" | "board"
+        "issues" | "issue" | "new_issue" | "milestones" | "milestone" | "merges" | "merge" | "new_merge" | "board"
             if tracker_active =>
         {
             "issues"
@@ -1162,7 +1167,7 @@ async fn render_repo_view(
     let active_sub = match view {
         "merges" | "merge" | "new_merge" => "merges",
         "board" => "board",
-        "milestones" => "milestones",
+        "milestones" | "milestone" => "milestones",
         _ => "issues",
     };
     let density = effective_density(ctx, headers).await;

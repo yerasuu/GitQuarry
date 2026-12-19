@@ -92,6 +92,8 @@ pub(crate) struct CreateMilestoneForm {
     #[serde(default)]
     due_date: String,
     #[serde(default)]
+    start_date: String,
+    #[serde(default)]
     csrf: String,
 }
 
@@ -112,10 +114,16 @@ pub(crate) async fn handler_create_post(
         return Err(tracker_unavailable(locale));
     };
 
-    let milestone =
-        tracker_client::create_milestone(tracker, &resolved.uid, &form.title, &form.description, &form.due_date)
-            .await
-            .map_err(tracker_client::app_error)?;
+    let milestone = tracker_client::create_milestone(
+        tracker,
+        &resolved.uid,
+        &form.title,
+        &form.description,
+        &form.due_date,
+        &form.start_date,
+    )
+    .await
+    .map_err(tracker_client::app_error)?;
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
@@ -139,6 +147,8 @@ pub(crate) struct EditMilestoneForm {
     description: String,
     #[serde(default)]
     due_date: String,
+    #[serde(default)]
+    start_date: String,
     #[serde(default)]
     csrf: String,
 }
@@ -167,6 +177,7 @@ pub(crate) async fn handler_edit_post(
         &form.title,
         &form.description,
         &form.due_date,
+        &form.start_date,
     )
     .await
     .map_err(tracker_client::app_error)?;
