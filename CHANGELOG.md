@@ -26,11 +26,13 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   load), so set every unlisted repo to another visibility before
   downgrading.
 - API tokens are now a kind of their own, with scopes (`repo:read`,
-  `repo:write`, `repo:admin`, `tracker:read`, `tracker:write`,
-  `packages:read`, `packages:write`). A token made before this version is a
+  `repo:write`, `repo:admin`, `packages:read`, `packages:write`,
+  `account:read`, `account:write`, `admin:read`, `admin:write`; `tracker:read`
+  and `tracker:write` are reserved and grant nothing yet, since no tracker
+  API route exists). A token made before this version is a
   git token: it still clones and pushes but `/_api/v1` refuses it, and an API
   token is refused by git. Create API tokens on `/_account/pat` (kind
-  "API"). A token with only `packages:*` scopes needs no repo.
+  "API"). A token with only `packages:*`, `account:*` or `admin:*` scopes needs no repo.
 - `/_api/v1` addresses repos by `uid`: `/_api/v1/repos/{namespace/name}`
   and `/_api/v1/forks/{namespace/name}` from the 0.7.0 pre-releases are
   gone, with no alias, replaced by `/_api/v1/repos/{uid}` and
@@ -109,6 +111,23 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - Each server needs its own mirrors directory and disk cache directory; a
   second server on the same one refuses to start. A relative cache
   directory now lives under the user cache directory.
+- Personal access tokens can no longer be created without an expiry unless
+  `[api] max_token_lifetime_days = 0`: the default maximum is 365 days and
+  the default lifetime 90 days (see Changed).
+- `internal_bind` of `[federation]`, `[tracker]` and `[artifacts]` must be a
+  loopback address, or the configuration is refused.
+- The compose files publish the web port on `127.0.0.1` only: a setup with
+  no reverse proxy on the host loses remote access.
+- An empty `[federation]` `internal_token` is refused at startup.
+- External mirrors: a plain `http://` host needs an `http://host` entry in
+  `mirror_extra_hosts`, and a push-only mirror no longer downloads from the
+  remote.
+- LFS uploads are capped at 2 GiB (`[lfs] max_object_bytes`) and at most 16
+  downloads run at once (`max_concurrent_downloads`; 503 with `Retry-After`
+  beyond that).
+- An account with two-factor authentication can no longer use its password
+  for git over HTTP (use an access token), and every web session is closed
+  when 0.7.0 is deployed.
 
 ### Added
 
@@ -124,7 +143,6 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   `hub.env.example`. [docs/deploy-raspberry-pi.md](docs/deploy-raspberry-pi.md)
   covers a Raspberry Pi deployment and the release pipeline. The image still
   ships no configuration: `gitquarry.toml` is yours to write and mount.
-
 - `/_api/v1` describes itself: `GET /_api/v1` lists every resource with
   its URL template and methods, and `GET /_api/v1/openapi.json` is an
   OpenAPI 3.1 document of the whole API (parameters and their limits,
@@ -144,10 +162,9 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   against the token's rate limit, and the batch once more, and the whole
   answer stays under `[api] max_response_bytes` (an entry past it is
   `response_too_large`). `gq api batch ID=PATH...` sends one.
-- `/_api/v1` errors come from a closed list of 23 codes, each with one fixed
+- `/_api/v1` errors come from a closed list of 24 codes, each with one fixed
   HTTP status, and every error carries a `hint` string with the next step
   (it was `null` for some). The table is in the README ("API errors").
-
 - Every config key can be overridden without editing the file: `--set
   section.key=value`, or an environment variable `GITQUARRY__SECTION__KEY`
   (`GITQUARRY_TRACKER__`, `GITQUARRY_ARTIFACTS__` and `GITQUARRY_FEDERATION__`
@@ -177,14 +194,15 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - npm scopes belong to their namespace: `@alice/x` is published only
   through `/_packages/alice/npm/`. Package names are first come, first
   served across namespaces.
-- API tokens with scopes, optionally confined to paths of a repo, and
-  `packages:read` / `packages:write` for the registry. What a token may do
+- API tokens with scopes, optionally confined to paths of a repo:
+  `repo:*`, `packages:*` for the registry, `account:*` and `admin:*`. What a token may do
   is the lower of its scope and its owner's own permission.
 - `/_api/v1` limits: requests per minute per token, failed authentications
-  per minute per address (an IPv6 client counts as its /64), page size and response size, set under `[api]` in
-  `gitquarry.toml` with `RateLimit-*` response headers; `?dry_run=true`,
-  `Idempotency-Key` replay and `?rev=` pinned to a commit are ready for the
-  endpoints that will use them. Only responses for a valid token carry
+  per minute per address (an IPv6 client counts as its /64), page size and
+  response size, set under `[api]` in `gitquarry.toml` with `RateLimit-*`
+  response headers. Every write takes `?dry_run=true` (checks everything,
+  writes nothing) and `Idempotency-Key` (a retry replays the stored answer),
+  and reads accept `?rev=` to pin a commit. Only responses for a valid token carry
   `RateLimit-*`; a `429` always carries `Retry-After`, and a write answered
   from its stored `Idempotency-Key` record carries `Idempotent-Replayed: true`.
 - `/_api/v1` repo endpoints, for the `gq` CLI and agents, addressing a repo
@@ -207,6 +225,8 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
     fork, template or peer seed) and when their config was last written
     (settings, pushes, forks, stars). Repos created before 0.7.0 answer
     `null` until then; nothing backfills them.
+- `GET /_api/v1/whoami`: the calling token's scopes and, for each repo it
+  names, its permission, ceiling and paths.
 - `POST /_api/v1/tokens/self/repos`: a token with `repo:admin` adds to its
   own scope the repos it created or forked through the API, named by the
   uid the create or fork answered (until then the token can't look the
@@ -333,15 +353,17 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   - `GET /_api/v1/repos/{uid}/releases/{tag}/assets/{name}`: the file,
     streamed.
   - `DELETE /_api/v1/repos/{uid}/releases/{tag}/assets/{name}`.
-- `gq`, a command-line client of `/_api/v1` (new crate `gitquarry-cli`,
-  built with `cargo build --release -p gitquarry-cli`; not in the server
-  image yet): `gq auth`, `gq repo`, `gq code` (read and search without a
-  clone, and `gq code commit` to commit local files to a branch), `gq mr`, `gq release` (assets streamed both ways), `gq token add-repo`
+- `gq`, a command-line client of `/_api/v1` (new crate `gitquarry-cli`; the
+  `gq` binary ships in the release tarballs and is not in the server image,
+  and `cargo build --release -p gitquarry-cli` builds it): `gq auth`,
+  `gq repo`, `gq code` (read and search without a clone, and `gq code commit`
+  to commit local files to a branch), `gq mr`, `gq release` (assets streamed
+  both ways), `gq token add-repo`
   (names the repos the token created in its own scope), `gq token audit`
   (what the token did), `gq token renew` and `gq token revoke` (this token
   or another by uid; revoking asks first), `gq token list` / `view`,
   `gq user` and `gq group` (users, groups and their members) and `gq api` for
-  any endpoint. Every command takes `--json` (one JSON document on stdout),
+  any endpoint, and `gq completion <shell>` for shell completions. Every command takes `--json` (one JSON document on stdout),
   lists take `--limit`, `--cursor` and `--all`, writes take `--dry-run` and
   `--idempotency-key`, merging and deleting ask first or need `--yes`, and
   the exit code says what failed (3 auth, 4 not found, 5 conflict, 6 rate
@@ -361,7 +383,7 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   closed, reopened), new commits on a merge request, merge request comment
   and merge request review events,
   each naming who acted where known, signed with HMAC SHA-256 over the
-  send time and the body (the README shows how to refuse replays), retried up to 6 times over about 7 hours, disabled after 20
+  send time and the body (the README shows how to refuse replays), 6 attempts in all (the first send, then retries after 10 s, 1 min, 10 min, 1 h and 6 h), disabled after 20
   failed deliveries, with a deliveries page and redelivery in the repo
   settings (Maintainers can manage them). Only public `https://`
   destinations unless `[webhooks]` in `gitquarry.toml` allows more.
@@ -370,7 +392,10 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   branch of an open merge request (a push from the repo or a fork, an API
   commit, or a merge into that branch) send `updated` as its own event,
   `merge_request_updated`, which a webhook subscribes to separately. A merge
-  in GitQuarry also sends a `push` event for its target branch.
+  in GitQuarry also sends a `push` event for its target branch. Releases,
+  issue comments, draft/ready toggles and the deletion of a source branch
+  send nothing, and a merge request merged on the remote of an external
+  mirror sends `merged` with no `sender`.
 - Issue workflow states per repo (Open/Closed by default), shown and
   changed from the issue page, and board columns bound to a state with an
   advisory WIP limit; columns can be renamed and reordered.
@@ -465,7 +490,6 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - New repos are always created as SHA-1 (`--object-format=sha1`), whatever
   `init.defaultObjectFormat` the server's git has; a repo already stored as
   SHA-256 stays SHA-256.
-- A federation `internal_token` that is empty is refused at startup.
 - The issue list, boards and relations read issues in bounded batches and
   from a per-repo index instead of every issue at once.
 - `.dockerignore` keeps `gitquarry*.toml` configs (passphrase, S3 keys)
@@ -516,12 +540,8 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 
 ### Security
 
-- New personal access tokens expire after 90 days by default, every token's
-  lifetime is capped at 365 days unless the operator sets another maximum
-  (`[api] max_token_lifetime_days`) or opts out with `0`, and an API token can
-  renew within that cap or revoke itself. Under a maximum, renewals never take
-  a token past its creation plus the maximum, so a leaked agent token can't
-  keep itself alive by renewing; with the opt-out it can.
+- Personal access token lifetimes are capped and a renewal can't outlive the
+  cap (see Changed and Added).
 - An API token can add to its own scope only a repo it created or forked
   itself: any other repo, even one its owner could grant, answers as a repo
   that doesn't exist. A token confined to some paths of a repo can't fork
@@ -540,31 +560,28 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   failures a minute) and with at most four password hashes at a time. Behind
   a proxy without `trust_forwarded_for` every client shares one address, so
   30 failures from anyone pause password logins for everyone for that minute.
-- An account with two-factor authentication can no longer use its password
-  over git-HTTP; it needs an access token.
+- An account with two-factor authentication can't use its password over
+  git-HTTP (see Breaking).
 - Web sessions are bound to the account's uid: a cookie of a deleted user
-  doesn't open a new account with the same name. Every existing web session
-  is closed when 0.7.0 is deployed.
+  doesn't open a new account with the same name (every session ends on deploy;
+  see Breaking).
 - A refused write on a private repo you can't see answers 404, as a missing
   repo does, and the preference toggles need the CSRF token when signed in.
 - A `//` or `%2F` in the repo part of a mutation URL can no longer redirect
   off the site.
 - Compare, merge request diffs and blame stop at a size cap and say so;
   gzip-encoded git requests are decoded in small steps under a total cap;
-  LFS uploads are capped (`[lfs] max_object_bytes`, default 2 GiB) and
-  concurrent downloads limited (`max_concurrent_downloads`, default 16, 503
-  with `Retry-After` beyond that).
+  LFS uploads and concurrent downloads are capped (see Breaking).
 - The assets of a draft release download only for Developers and above.
 - External mirrors: a URL with `\` or an odd host is refused, merge-request
-  sync honours the host allowlist, a sync fetches once under a byte budget
-  and a ref cap (a push-only mirror no longer downloads from the remote),
-  and `http://` hosts must be listed in `mirror_extra_hosts` as
-  `http://host`. Imported `merged_by` names are prefixed like other imported
+  sync honours the host allowlist, and a sync fetches once under a byte
+  budget and a ref cap (`http://` hosts and push-only mirrors: see
+  Breaking). Imported `merged_by` names are prefixed like other imported
   authors.
-- The `internal_bind` of `[federation]`, `[tracker]` and `[artifacts]` must
-  be a loopback address, or the configuration is refused.
-- The Docker compose files publish the web port on 127.0.0.1 only and mount
-  `gitquarry.toml` read-only, and the image no longer runs as root.
+- The `internal_bind` of the module sections must be loopback (see Breaking).
+- The Docker compose files publish the web port on 127.0.0.1 only (see
+  Breaking), mount `gitquarry.toml` read-only, and the image no longer runs as
+  root.
 - Released binaries, in the image and the tarballs, are position-independent
   with full RELRO and a non-executable stack, checked on every release
   (`scripts/check-hardening.sh`). `docker-compose.hub.yml` has an opt-in
@@ -581,23 +598,20 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   routes with the internal token. Every path segment is now checked.
 - A peer can't be named `.` or `..`, which let its mirrors land outside
   the remote-mirror directory.
-- Restoring a backup authenticates the objects it copies, in a dry run too.
-- An external mirror's token is no longer sent to another host by editing
-  the URL (it must be typed again), is no longer shown after saving and is
-  redacted from its errors and logs.
+- Restoring a backup authenticates the objects it copies (see Fixed).
+- An external mirror's token is never sent to another host, shown or logged
+  (see Changed and Fixed).
 - The pre-receive hook no longer sends bucket paths or internal errors to
   the pushing client; they go to `<GIT_DIR>/gitquarry-hook.log` in the
-  mirror directory, which has no rotation yet (task #247).
+  mirror directory, which has no rotation yet.
 - `/_api/instance` no longer publishes the bucket label (the local bucket's
   absolute path or the S3 bucket name): its `name` is the host of
   `own_web_base_url`, or `gitquarry`. The federation gossip self-announce
-  still sends the label to linked peers (task #246).
+  still sends the label to linked peers.
 - Outbound TLS, OIDC included, runs on rustls with aws-lc-rs and offers
   X25519MLKEM768 first, keeping classical groups for servers without it.
-- Registry quotas, version counts, metadata size, concurrent transfers and
-  slow downloads are all bounded, and a package name or npm scope can't be
-  reserved through another namespace.
-- API tokens can't be used for git, and git tokens can't be used on the API.
+- Registry quotas, versions, sizes and transfers are bounded (see Added).
+- API and git tokens are separate kinds (see Breaking).
 - Gossip auto-linking only counts a candidate as vouched for by a linked
   peer when that peer's own list, fetched by this instance, includes it;
   an anonymous announce can no longer claim to speak for linked peers.
@@ -612,7 +626,7 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
 - git and gpg children no longer see the server's environment (where
   `env:` secrets live), and mirror fetches can't switch git to another
   transport.
-- Config files and secret files that others can write are refused.
+- Config files that others can write and that hold secrets are refused (see Breaking).
 - Deleting a user revokes their federation tokens first, so a new account
   given the same name doesn't inherit them; with federation configured,
   the delete waits until federation can be reached.
