@@ -480,11 +480,19 @@ jobs:
       # What a Pi needs besides the image, downloadable from the release
       # page without cloning (docs/deploy-raspberry-pi.md).
       - name: Deployment files
-        run: cp deploy/docker-compose.hub.yml deploy/hub.env.example dist/
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          cp deploy/docker-compose.hub.yml deploy/hub.env.example dist/
+          # The technical notes outgrow a release body (125000 characters at
+          # most), so they travel as an asset and the body is the CHANGELOG
+          # section.
+          cp "tag-changelog/$TAG.md" "dist/technical-notes-$TAG.md"
       - name: Checksums
         working-directory: dist
         run: >-
-          sha256sum ./*.tar.gz ./*.sbom.spdx.json ./docker-compose.hub.yml ./hub.env.example
+          sha256sum ./*.tar.gz ./*.sbom.spdx.json ./docker-compose.hub.yml ./hub.env.example ./technical-notes-*.md
           | sed 's# \./# #' > SHA256SUMS
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
@@ -493,6 +501,7 @@ jobs:
             dist/*.sbom.spdx.json
             dist/docker-compose.hub.yml
             dist/hub.env.example
+            dist/technical-notes-*.md
       - name: Create the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -500,8 +509,12 @@ jobs:
           STABLE: ${{ needs.verify.outputs.stable }}
         run: |
           set -eu
-          if [ -f "tag-changelog/$TAG.md" ]; then
-            notes="--notes-file tag-changelog/$TAG.md"
+          # The CHANGELOG section of this version is the body; without one
+          # GitHub generates it.
+          awk -v v="${TAG#v}" 'index($0, "## [" v "]") == 1 { p = 1; next } /^## \[/ { p = 0 } p' CHANGELOG.md > notes.md
+          if [ -s notes.md ]; then
+            printf '\nTechnical notes: the attached `technical-notes-%s.md`.\n' "$TAG" >> notes.md
+            notes="--notes-file notes.md"
           else
             notes="--generate-notes"
           fi
@@ -510,4 +523,4 @@ jobs:
           # shellcheck disable=SC2086 # flags, one word each
           gh release create "$TAG" --verify-tag --title "$TAG" $notes $pre \
             dist/*.tar.gz dist/*.sbom.spdx.json \
-            dist/docker-compose.hub.yml dist/hub.env.example dist/SHA256SUMS
+            dist/docker-compose.hub.yml dist/hub.env.example dist/technical-notes-*.md dist/SHA256SUMS
