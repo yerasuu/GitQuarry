@@ -981,7 +981,7 @@ quota, preferences, whether a password and 2FA are set, never their
 secrets) is `null` unless it is your own with `account:read` or you are an
 admin with `admin:read`. A group answer has `name` (its path),
 `parent_uid`, `description`, `storage_quota_bytes`, your own `role` (the
-highest over its chain) and its `members`. A group you can't see is the same
+highest over its chain) and its `members`, by username. A group you can't see is the same
 `not_found` as a missing one. A change that would leave a group with no
 owner is `last_owner`; an admin can't revoke their own admin flag or delete
 their own account here. Every write is in the audit log and the token's

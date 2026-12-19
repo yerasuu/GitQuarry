@@ -43,7 +43,8 @@ pub(in crate::api) struct GroupBody {
     /// The token owner's own tier here: the highest they hold on the group
     /// or any ancestor; `null` for none.
     role: Option<Permission>,
-    /// The group's own members, inherited ones left out.
+    /// The group's own members, inherited ones left out, by username with
+    /// deleted users last.
     members: Vec<Member>,
 }
 
@@ -95,6 +96,9 @@ async fn group_resource(
             role,
         });
     }
+    members.sort_by(|a, b| {
+        (a.username.is_none(), &a.username, &a.user_uid).cmp(&(b.username.is_none(), &b.username, &b.user_uid))
+    });
     let body = GroupBody {
         name: group.name.clone(),
         parent_uid: group.parent.clone(),

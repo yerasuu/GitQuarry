@@ -189,7 +189,13 @@ async fn members_of_the_chain_see_a_group_and_nobody_else_learns_it_exists() {
     assert_eq!(seen["parent_uid"], team.uid.as_str());
     assert_eq!(seen["role"], "maintainer");
     assert_eq!(role(&seen, &alice), "owner");
-    assert_eq!(seen["members"][0]["username"], "alice");
+    let usernames: Vec<&str> = seen["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["username"].as_str().unwrap())
+        .collect();
+    assert_eq!(usernames, ["alice", "bob"]);
 
     let found = ok(&env
         .call(Method::GET, "/_api/v1/groups?name=team/sub", &bobs, None)
