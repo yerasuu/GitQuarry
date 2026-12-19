@@ -38,6 +38,8 @@ struct Fixture {
     dir: TempDir,
     git_dir: PathBuf,
     repo_uid: Uid,
+    /// Whether the toml names the files engine; readers must match it.
+    files: bool,
     base: String,
     child: String,
     unrelated: String,
@@ -75,6 +77,13 @@ async fn put_user(backend: &dyn Backend, cipher: &Cipher, name: &str, is_admin: 
 
 impl Fixture {
     async fn new(object_format: &str, owner: Owner) -> Self {
+        Self::with_engine(object_format, owner, "redb").await
+    }
+
+    /// `engine = "files"` variant for tests that race two hook processes:
+    /// redb holds an exclusive file lock, so only one hook could open the
+    /// bucket at a time and the second one died with an internal error.
+    async fn with_engine(object_format: &str, owner: Owner, engine: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let git_dir = dir.path().join("mirror.git");
         let out = Command::new("git")
@@ -101,7 +110,7 @@ impl Fixture {
         gitquarry_test_support::private_file::write_private(
             dir.path().join("gitquarry.toml"),
             format!(
-                "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
+                "[buckets.main]\ndriver = \"local\"\nengine = {engine:?}\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
                 bucket.to_string_lossy()
             ),
         )
@@ -110,7 +119,15 @@ impl Fixture {
         let repo_uid = Uid::new();
         {
             // Dropped before the binary runs: redb holds an exclusive lock.
-            let backend = backend(&bucket);
+            let backend = match engine {
+                "files" => {
+                    // Bootstrap with the SAME engine the hook will open:
+                    // seeding a files bucket through redb leaves an
+                    // s3db.redb object behind that files then refuses.
+                    gitquarry_test_support::files_backend(&bucket)
+                }
+                _ => backend(&bucket),
+            };
             let cipher = Arc::new(
                 bootstrap::get_or_create_cipher(backend.as_ref(), PASSPHRASE)
                     .await
@@ -162,6 +179,7 @@ impl Fixture {
             dir,
             git_dir,
             repo_uid,
+            files: engine == "files",
             base,
             child,
             unrelated,
@@ -172,9 +190,28 @@ impl Fixture {
         "0".repeat(self.base.len())
     }
 
+    /// Opens the bucket the same engine the toml names: a mismatched
+    /// reader either locks the bucket (redb) or refuses its leftovers.
+    fn reader_backend(&self) -> Arc<dyn Backend> {
+        if self.files {
+            gitquarry_test_support::files_backend(&self.dir.path().join("bucket"))
+        } else {
+            backend(&self.dir.path().join("bucket"))
+        }
+    }
+
     /// Runs the hook the way `receive-pack` would; `Err` carries its stderr
     /// (where the rejection reason is logged) when it refuses the push.
     fn push(&self, actor: Option<&str>, input: &str) -> Result<(), String> {
+        let mut child = self.spawn_hook(actor, input);
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        if out.status.success() { Ok(()) } else { Err(stderr) }
+    }
+
+    /// Spawns the hook without waiting, for tests that race two pushes.
+    /// Stdin is already fed and closed; the caller only waits.
+    fn spawn_hook(&self, actor: Option<&str>, input: &str) -> std::process::Child {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_gitquarry"));
         cmd.arg("pre-receive-hook")
             .env("GITQUARRY_BUCKET", "main")
@@ -192,13 +229,11 @@ impl Fixture {
         }
         let mut child = cmd.spawn().unwrap();
         child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
-        let out = child.wait_with_output().unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        if out.status.success() { Ok(()) } else { Err(stderr) }
+        child
     }
 
     async fn refs(&self) -> BTreeMap<String, String> {
-        let backend = backend(&self.dir.path().join("bucket"));
+        let backend = self.reader_backend();
         let cipher = Arc::new(bootstrap::open_cipher(backend.as_ref(), PASSPHRASE).await.unwrap());
         Remote::new(backend, format!("repos/{}", self.repo_uid), cipher)
             .get_manifest()
@@ -484,4 +519,36 @@ async fn a_push_right_below_the_manifest_ceiling_still_lands() {
     f.push(Some("alice"), &input).unwrap();
     let refs = f.refs().await;
     assert_eq!(refs.len(), 3 + 1500);
+}
+
+/// kb #210: two pushes racing on disjoint refs both land. Whichever put
+/// hits the CAS conflict first re-reads the winner's manifest, verifies
+/// none of ITS OWN `old` tips moved, and re-puts with the concurrent
+/// push's refs merged in — no lost update, no `Stale` bounce to a client
+/// whose push was actually fine.
+#[tokio::test]
+async fn two_concurrent_pushes_on_disjoint_refs_both_land() {
+    let f = Fixture::with_engine("sha1", Owner::Alice, "files").await;
+    let zero = f.zero();
+    f.push(Some("alice"), &format!("{zero} {} refs/heads/one\n", f.child))
+        .unwrap();
+    let mut a = f.spawn_hook(Some("alice"), &format!("{zero} {} refs/heads/three\n", f.child));
+    let mut b = f.spawn_hook(Some("bob"), &format!("{zero} {} refs/heads/two\n", f.child));
+    let (out_a, out_b) = {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tx.send(b.wait_with_output().unwrap()).unwrap();
+        });
+        let a_out = a.wait_with_output().unwrap();
+        (a_out, rx.recv().unwrap())
+    };
+    assert!(
+        out_a.status.success() && out_b.status.success(),
+        "a: {}\nb: {}",
+        String::from_utf8_lossy(&out_a.stderr),
+        String::from_utf8_lossy(&out_b.stderr),
+    );
+    let refs = f.refs().await;
+    assert_eq!(refs["refs/heads/three"], f.child);
+    assert_eq!(refs["refs/heads/two"], f.child);
 }

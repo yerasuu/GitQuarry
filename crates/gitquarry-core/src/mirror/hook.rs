@@ -281,6 +281,26 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
     }
 }
 
+// The bounded CAS retry for refs.json in `receive` (kb #210): the first
+// re-put after a merge usually wins, four is a generous ceiling.
+const MANIFEST_PUT_MAX_ATTEMPTS: u32 = 4;
+
+/// Whether a fresh manifest won by a concurrent push leaves our push
+/// mergeable: every ref we touch still sits at the very `old` tip every
+/// gate above validated against, so applying our updates on top loses
+/// nothing. A ref we touch that moved (including one we create) is a
+/// genuine lost race.
+fn merges_cleanly(fresh: &crate::storage::remote::Manifest, updates: &[RefUpdate]) -> bool {
+    updates.iter().all(|u| {
+        fresh
+            .refs
+            .get(&u.refname)
+            .cloned()
+            .unwrap_or_else(|| zero_sha_like(&u.new))
+            == u.old
+    })
+}
+
 /// Lands `updates` in the bucket as a push does: checks that the repo
 /// isn't deleted, archived or over its owner's quota, that no protected
 /// branch/tag is force-pushed, moved, or deleted by a non-owner, that no
@@ -327,7 +347,7 @@ pub(crate) async fn receive(
         return Ok(Ok(()));
     }
 
-    let (manifest, etag) = remote.get_manifest().await?;
+    let (manifest, mut etag) = remote.get_manifest().await?;
 
     let branches_touched = touched_refs(updates, "refs/heads/", &repo_config.protected_branches);
     let tags_touched = touched_refs(updates, "refs/tags/", &repo_config.protected_tags);
@@ -487,74 +507,97 @@ pub(crate) async fn receive(
         have_tips.push(update.new.clone());
     }
 
-    match remote.put_manifest(&new_manifest, etag.as_deref()).await? {
-        Cas::Ok => {
-            if new_manifest.head != manifest.head
-                && let Some(head) = &new_manifest.head
-                && let Err(e) = super::record_pushed_head(git_dir, head).await
-            {
-                // The push itself landed; the mirror's HEAD catches up on
-                // the first sync that sees the new manifest.
-                warn!(error = %e, "couldn't record the pushed HEAD for the server");
+    // CAS with one bounded ref-merge retry: a Conflict usually means a
+    // concurrent push from another host landed between our read and our
+    // put. Every gate above validated OUR updates against THEIR `old`
+    // tips, so as long as none of the refs we touch has moved since, the
+    // two pushes are disjoint and merging their ref entries is safe —
+    // no lost update, no re-run of policy checks. A moved touched ref is
+    // a genuine lost-race and stays a Stale refusal for the client.
+    let put_landed = async {
+        for attempt in 1..=MANIFEST_PUT_MAX_ATTEMPTS {
+            let cas = remote.put_manifest(&new_manifest, etag.as_deref()).await?;
+            if cas == Cas::Ok {
+                return Ok(());
             }
-            let uid = crate::storage::uid::Uid::from(repo_uid.to_string());
-            if uploaded_bytes > 0 {
-                crate::storage::settings::bump_pack_bytes(
-                    target.backend.as_ref(),
-                    &target.cipher,
-                    &uid,
-                    uploaded_bytes,
-                )
-                .await;
+            let (fresh, fresh_etag) = remote.get_manifest().await?;
+            if merges_cleanly(&fresh, updates) {
+                for (refname, sha) in &fresh.refs {
+                    if !updates.iter().any(|u| u.refname == *refname) {
+                        new_manifest.refs.insert(refname.clone(), sha.clone());
+                    }
+                }
+                if fresh.head.is_some() && new_manifest.head.is_none() {
+                    new_manifest.head = fresh.head.clone();
+                }
+                etag = fresh_etag;
+                continue;
             }
-            // Any branch moves the "last updated" stamp, so work on a
-            // feature branch shows up on the home page too. Tags don't:
-            // those already surface as releases. When one push moves
-            // several branches, the default one names the activity line.
-            let is_branch_push = |u: &&RefUpdate| u.refname.starts_with("refs/heads/") && !is_zero_sha(&u.new);
-            let stamped_update = updates
-                .iter()
-                .filter(is_branch_push)
-                .find(|u| new_manifest.head.as_deref() == Some(u.refname.as_str()))
-                .or_else(|| updates.iter().find(is_branch_push));
-            if let Some(stamped_update) = stamped_update {
-                // A brand-new branch has no `old` to range from — every
-                // commit reachable from `new` counts, same as git's own
-                // "new branch" push summary.
-                let range = if is_zero_sha(&stamped_update.old) {
-                    stamped_update.new.clone()
-                } else {
-                    format!("{}..{}", stamped_update.old, stamped_update.new)
-                };
-                let commits = git::rev_list_count(git_dir, &range).await.unwrap_or(0);
-                let branch = stamped_update
-                    .refname
-                    .strip_prefix("refs/heads/")
-                    .unwrap_or(&stamped_update.refname);
-                crate::storage::settings::touch_last_push(
-                    target.backend.as_ref(),
-                    &target.cipher,
-                    &uid,
-                    commits.try_into().unwrap_or(u32::MAX),
-                    branch,
-                )
-                .await;
-            }
-            // The push itself never triggers an external-mirror sync
-            // directly — this hook process is short-lived (git kills it as
-            // soon as it exits), so it can't hold a long-running task past
-            // its own return the way an in-process `tokio::spawn` inside
-            // the main server can. Whatever's wired into `ctx.mirror_sync`
-            // instead picks this repo up the next time anyone reads or
-            // writes it (`mirror::sync_external_before_serving`, called
-            // from `git::ssh`/`git::http` before every upload-pack/
-            // receive-pack) or on the periodic sweep `gitquarry-server`
-            // spawns in-process at startup — see
-            // `docs/mirror-external-extraction-concept.md`.
-            Ok(Ok(()))
+            return Err(anyhow::anyhow!("stale"));
         }
-        Cas::Conflict => Ok(Err(Refusal::Raced(
-            "another push won the race updating the repo, retry".to_string(),
-        ))),
+        Err(anyhow::anyhow!("stale"))
     }
+    .await;
+    if put_landed.is_err() {
+        return Ok(Err(Refusal::Stale(
+            "another push won the race updating the repo, retry".to_string(),
+        )));
+    }
+    if new_manifest.head != manifest.head
+        && let Some(head) = &new_manifest.head
+        && let Err(e) = super::record_pushed_head(git_dir, head).await
+    {
+        // The push itself landed; the mirror's HEAD catches up on
+        // the first sync that sees the new manifest.
+        warn!(error = %e, "couldn't record the pushed HEAD for the server");
+    }
+    let uid = crate::storage::uid::Uid::from(repo_uid.to_string());
+    if uploaded_bytes > 0 {
+        crate::storage::settings::bump_pack_bytes(target.backend.as_ref(), &target.cipher, &uid, uploaded_bytes).await;
+    }
+    // Any branch moves the "last updated" stamp, so work on a
+    // feature branch shows up on the home page too. Tags don't:
+    // those already surface as releases. When one push moves
+    // several branches, the default one names the activity line.
+    let is_branch_push = |u: &&RefUpdate| u.refname.starts_with("refs/heads/") && !is_zero_sha(&u.new);
+    let stamped_update = updates
+        .iter()
+        .filter(is_branch_push)
+        .find(|u| new_manifest.head.as_deref() == Some(u.refname.as_str()))
+        .or_else(|| updates.iter().find(is_branch_push));
+    if let Some(stamped_update) = stamped_update {
+        // A brand-new branch has no `old` to range from — every
+        // commit reachable from `new` counts, same as git's own
+        // "new branch" push summary.
+        let range = if is_zero_sha(&stamped_update.old) {
+            stamped_update.new.clone()
+        } else {
+            format!("{}..{}", stamped_update.old, stamped_update.new)
+        };
+        let commits = git::rev_list_count(git_dir, &range).await.unwrap_or(0);
+        let branch = stamped_update
+            .refname
+            .strip_prefix("refs/heads/")
+            .unwrap_or(&stamped_update.refname);
+        crate::storage::settings::touch_last_push(
+            target.backend.as_ref(),
+            &target.cipher,
+            &uid,
+            commits.try_into().unwrap_or(u32::MAX),
+            branch,
+        )
+        .await;
+    }
+    // The push itself never triggers an external-mirror sync
+    // directly — this hook process is short-lived (git kills it as
+    // soon as it exits), so it can't hold a long-running task past
+    // its own return the way an in-process `tokio::spawn` inside
+    // the main server can. Whatever's wired into `ctx.mirror_sync`
+    // instead picks this repo up the next time anyone reads or
+    // writes it (`mirror::sync_external_before_serving`, called
+    // from `git::ssh`/`git::http` before every upload-pack/
+    // receive-pack) or on the periodic sweep `gitquarry-server`
+    // spawns in-process at startup — see
+    // `docs/mirror-external-extraction-concept.md`.
+    Ok(Ok(()))
 }
