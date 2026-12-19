@@ -17,6 +17,122 @@ fn test_resolved(root: &std::path::Path) -> ResolvedRepo {
     }
 }
 
+fn two_browsers_on_one_bucket(root: &std::path::Path) -> (ResolvedRepo, ResolvedRepo) {
+    let mk = || {
+        Remote::new(
+            gitquarry_test_support::files_backend(root),
+            "repos/team/proj".to_string(),
+            gitquarry_test_support::cipher(),
+        )
+    };
+    (
+        ResolvedRepo {
+            uid: Uid::from("team/proj".to_string()),
+            remote: mk(),
+        },
+        ResolvedRepo {
+            uid: Uid::from("team/proj".to_string()),
+            remote: mk(),
+        },
+    )
+}
+
+/// Two writers with independent LocalBackends over one bucket: the rev
+/// counter is in-process state, so the tab whose read predates the other
+/// tab's write holds a stale etag — exactly what the web UI's 30 s settings
+/// cache serves its handlers (kb #213). The writers then retry past the
+/// first conflict: after it, their fresh read sees the other tab's write
+/// and their re-put lands, which is the whole point of the loop.
+#[tokio::test]
+async fn manifest_writers_retry_once_past_a_push_that_raced_their_cached_etag() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ui, pusher) = two_browsers_on_one_bucket(dir.path());
+    let (_empty, etag0) = ui.remote.get_manifest().await.unwrap();
+    assert_eq!(
+        ui.remote
+            .put_manifest(&Manifest::default(), etag0.as_deref())
+            .await
+            .unwrap(),
+        Cas::Ok
+    );
+    let (mut manifest, manifest_etag) = ui.remote.get_manifest().await.unwrap();
+    manifest.refs.insert("refs/heads/main".to_string(), "1".repeat(40));
+    assert_eq!(
+        ui.remote
+            .put_manifest(&manifest, manifest_etag.as_deref())
+            .await
+            .unwrap(),
+        Cas::Ok
+    );
+
+    // The UI's writer reads; a push (an independent writer) then lands
+    // refs/heads/feature; the UI's stale etag conflicts on its first put.
+    let (stale_manifest, stale_etag) = ui.remote.get_manifest().await.unwrap();
+    let (mut pushed, _push_etag) = pusher.remote.get_manifest().await.unwrap();
+    pushed.refs.insert("refs/heads/feature".to_string(), "2".repeat(40));
+    let (_, push_etag) = pusher.remote.get_manifest().await.unwrap();
+    assert_eq!(
+        pusher.remote.put_manifest(&pushed, push_etag.as_deref()).await.unwrap(),
+        Cas::Ok
+    );
+    assert_eq!(
+        ui.remote
+            .put_manifest(&stale_manifest, stale_etag.as_deref())
+            .await
+            .unwrap(),
+        Cas::Conflict,
+        "precondition: the stale etag really does conflict"
+    );
+
+    // After that first conflict the key was evicted, so one retry wins.
+    assert_eq!(
+        set_default_branch(&ui, "feature", gitquarry_i18n::Locale::Es)
+            .await
+            .unwrap(),
+        Cas::Ok
+    );
+    let (manifest, _) = ui.remote.get_manifest().await.unwrap();
+    assert_eq!(manifest.head.as_deref(), Some("refs/heads/feature"));
+
+    let (stale, stale_etag) = ui.remote.get_manifest().await.unwrap();
+    let (mut pushed, _) = pusher.remote.get_manifest().await.unwrap();
+    pushed.refs.insert("refs/heads/hotfix".to_string(), "3".repeat(40));
+    let (_, push_etag) = pusher.remote.get_manifest().await.unwrap();
+    assert_eq!(
+        pusher.remote.put_manifest(&pushed, push_etag.as_deref()).await.unwrap(),
+        Cas::Ok
+    );
+    assert_eq!(
+        ui.remote.put_manifest(&stale, stale_etag.as_deref()).await.unwrap(),
+        Cas::Conflict
+    );
+    assert_eq!(
+        create_tag(&ui, "v1.0", &"4".repeat(40), gitquarry_i18n::Locale::Es)
+            .await
+            .unwrap(),
+        Cas::Ok
+    );
+
+    let (stale, stale_etag) = ui.remote.get_manifest().await.unwrap();
+    let (mut pushed, _) = pusher.remote.get_manifest().await.unwrap();
+    pushed.refs.insert("refs/heads/topic".to_string(), "5".repeat(40));
+    let (_, push_etag) = pusher.remote.get_manifest().await.unwrap();
+    assert_eq!(
+        pusher.remote.put_manifest(&pushed, push_etag.as_deref()).await.unwrap(),
+        Cas::Ok
+    );
+    assert_eq!(
+        ui.remote.put_manifest(&stale, stale_etag.as_deref()).await.unwrap(),
+        Cas::Conflict
+    );
+    assert_eq!(
+        delete_branch(&ui, "hotfix", gitquarry_i18n::Locale::Es).await.unwrap(),
+        Cas::Ok
+    );
+    let (manifest, _) = ui.remote.get_manifest().await.unwrap();
+    assert!(!manifest.refs.contains_key("refs/heads/hotfix"));
+}
+
 #[tokio::test]
 async fn create_tag_writes_the_ref_into_the_manifest() {
     let dir = tempfile::tempdir().unwrap();

@@ -36,6 +36,16 @@ pub fn backend(root: &Path) -> Arc<dyn Backend> {
     }))
 }
 
+/// The Files driver, whose revision counter is a sidecar on disk: two
+/// instances over one bucket each keep their own view, which is what a
+/// stale-etag race test needs (Redb takes a process-wide file lock).
+pub fn files_backend(root: &Path) -> Arc<dyn Backend> {
+    Arc::new(s3db::LocalBackend::new(&LocalParams {
+        bucket: root.to_string_lossy().to_string(),
+        engine: LocalEngine::Files,
+    }))
+}
+
 /// Argon2id is deliberately slow, so this is derived once per process.
 pub fn cipher() -> Arc<Cipher> {
     static CIPHER: std::sync::LazyLock<Arc<Cipher>> = std::sync::LazyLock::new(|| {

@@ -664,6 +664,12 @@ pub struct ConfPatch {
     pub is_template: bool,
 }
 
+/// How many times a web-UI manifest write (default branch, tags, branch
+/// deletion, MR merge) re-reads and re-puts after a CAS conflict before
+/// giving the race up to the other writer — one retry usually clears the
+/// 30 s settings cache staleness (kb #213).
+const MANIFEST_MAX_ATTEMPTS: u32 = 4;
+
 /// Re-reads the etag right before writing so a concurrent edit CAS-fails
 /// instead of being silently overwritten. The second half of the return is
 /// the `repo.set_conf` audit detail when `patch` actually differs from what
@@ -750,13 +756,22 @@ pub async fn set_conf_over(
 /// any transport see the new default too, not just the web UI. `Err` if
 /// `branch` isn't one of the repo's actual branches.
 pub async fn set_default_branch(resolved: &ResolvedRepo, branch: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
-    let (mut manifest, etag) = resolved.remote.get_manifest().await?;
     let target = format!("refs/heads/{branch}");
-    if !manifest.refs.contains_key(&target) {
-        bail!("{}", gitquarry_i18n::shared::repo::not_a_branch(locale, branch));
+    for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
+        let (mut manifest, etag) = resolved.remote.get_manifest().await?;
+        if !manifest.refs.contains_key(&target) {
+            bail!("{}", gitquarry_i18n::shared::repo::not_a_branch(locale, branch));
+        }
+        manifest.head = Some(target.clone());
+        match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
+            Cas::Ok => return Ok(Cas::Ok),
+            // A push since the read (often just the 30 s settings cache,
+            // kb #213) evicts the key, so one fresh read suffices.
+            Cas::Conflict if attempt < MANIFEST_MAX_ATTEMPTS => storage::cas_retry_backoff(attempt).await,
+            Cas::Conflict => return Ok(Cas::Conflict),
+        }
     }
-    manifest.head = Some(target);
-    resolved.remote.put_manifest(&manifest, etag.as_deref()).await
+    unreachable!("attempt loop always returns")
 }
 
 /// `Err` if `tag` already names a ref (branch or tag) in this repo — no
@@ -766,13 +781,20 @@ pub async fn set_default_branch(resolved: &ResolvedRepo, branch: &str, locale: g
 /// calling this, same division of labor as `domain::release::create`
 /// trusting its `tag` param already passed `validate::validate_rev`.
 pub async fn create_tag(resolved: &ResolvedRepo, tag: &str, sha: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
-    let (mut manifest, etag) = resolved.remote.get_manifest().await?;
     let target = format!("refs/tags/{tag}");
-    if manifest.refs.contains_key(&target) {
-        bail!("{}", gitquarry_i18n::shared::repo::tag_already_exists(locale, tag));
+    for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
+        let (mut manifest, etag) = resolved.remote.get_manifest().await?;
+        if manifest.refs.contains_key(&target) {
+            bail!("{}", gitquarry_i18n::shared::repo::tag_already_exists(locale, tag));
+        }
+        manifest.refs.insert(target.clone(), sha.to_string());
+        match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
+            Cas::Ok => return Ok(Cas::Ok),
+            Cas::Conflict if attempt < MANIFEST_MAX_ATTEMPTS => storage::cas_retry_backoff(attempt).await,
+            Cas::Conflict => return Ok(Cas::Conflict),
+        }
     }
-    manifest.refs.insert(target, sha.to_string());
-    resolved.remote.put_manifest(&manifest, etag.as_deref()).await
+    unreachable!("attempt loop always returns")
 }
 
 /// [`delete_tag`] refused because `releases/<tag>/` exists (decision #278):
@@ -813,24 +835,31 @@ pub async fn delete_tag(resolved: &ResolvedRepo, tag: &str, locale: gitquarry_i1
             gitquarry_i18n::shared::repo::protected_tag_cannot_be_deleted(locale, tag)
         );
     }
-    let (mut manifest, etag) = resolved.remote.get_manifest().await?;
     let target = format!("refs/tags/{tag}");
-    if manifest.refs.remove(&target).is_none() {
-        bail!("{}", gitquarry_i18n::shared::repo::not_a_tag(locale, tag));
-    }
-    let (_release, release_etag) = resolved
-        .remote
-        .get_release(tag)
-        .await
-        .with_context(|| format!("reading the release of tag {tag} before deleting the tag"))?;
-    if release_etag.is_some() {
-        return Err(TagHasRelease {
-            tag: tag.to_string(),
-            locale,
+    for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
+        let (mut manifest, etag) = resolved.remote.get_manifest().await?;
+        if manifest.refs.remove(&target).is_none() {
+            bail!("{}", gitquarry_i18n::shared::repo::not_a_tag(locale, tag));
         }
-        .into());
+        let (_release, release_etag) = resolved
+            .remote
+            .get_release(tag)
+            .await
+            .with_context(|| format!("reading the release of tag {tag} before deleting the tag"))?;
+        if release_etag.is_some() {
+            return Err(TagHasRelease {
+                tag: tag.to_string(),
+                locale,
+            }
+            .into());
+        }
+        match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
+            Cas::Ok => return Ok(Cas::Ok),
+            Cas::Conflict if attempt < MANIFEST_MAX_ATTEMPTS => storage::cas_retry_backoff(attempt).await,
+            Cas::Conflict => return Ok(Cas::Conflict),
+        }
     }
-    resolved.remote.put_manifest(&manifest, etag.as_deref()).await
+    unreachable!("attempt loop always returns")
 }
 
 /// `Err` if `branch` is protected (same unconditional bar [`delete_tag`]
@@ -845,18 +874,25 @@ pub async fn delete_branch(resolved: &ResolvedRepo, branch: &str, locale: gitqua
             gitquarry_i18n::shared::repo::protected_branch_cannot_be_deleted(locale, branch)
         );
     }
-    let (mut manifest, etag) = resolved.remote.get_manifest().await?;
     let target = format!("refs/heads/{branch}");
-    if manifest.head.as_deref() == Some(target.as_str()) {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::repo::default_branch_cannot_be_deleted(locale, branch)
-        );
+    for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
+        let (mut manifest, etag) = resolved.remote.get_manifest().await?;
+        if manifest.head.as_deref() == Some(target.as_str()) {
+            bail!(
+                "{}",
+                gitquarry_i18n::shared::repo::default_branch_cannot_be_deleted(locale, branch)
+            );
+        }
+        if manifest.refs.remove(&target).is_none() {
+            bail!("{}", gitquarry_i18n::shared::repo::not_a_branch(locale, branch));
+        }
+        match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
+            Cas::Ok => return Ok(Cas::Ok),
+            Cas::Conflict if attempt < MANIFEST_MAX_ATTEMPTS => storage::cas_retry_backoff(attempt).await,
+            Cas::Conflict => return Ok(Cas::Conflict),
+        }
     }
-    if manifest.refs.remove(&target).is_none() {
-        bail!("{}", gitquarry_i18n::shared::repo::not_a_branch(locale, branch));
-    }
-    resolved.remote.put_manifest(&manifest, etag.as_deref()).await
+    unreachable!("attempt loop always returns")
 }
 
 pub fn parse_csv_field(s: &str) -> BTreeSet<String> {
