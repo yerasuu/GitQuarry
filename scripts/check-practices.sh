@@ -99,7 +99,14 @@ if [ "${1:-}" = "--all" ]; then
     range="origin/master..HEAD"
     files=$(git ls-files -- '*.rs')
 elif [ -n "${GITHUB_BASE_REF:-}" ]; then
-    git fetch --depth=1 origin "$GITHUB_BASE_REF" >/dev/null 2>&1
+    # CI checks out shallow, so a one-commit fetch is enough there. In a full
+    # clone `--depth` would write a boundary into the shared `.git/shallow`
+    # and cut the history for every later command, so fetch it whole.
+    if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+        git fetch --depth=1 origin "$GITHUB_BASE_REF" >/dev/null 2>&1
+    else
+        git fetch origin "$GITHUB_BASE_REF" >/dev/null 2>&1
+    fi
     range="origin/${GITHUB_BASE_REF}...HEAD"
     files=$(git diff --name-only --diff-filter=ACM "$range" -- '*.rs')
 else
