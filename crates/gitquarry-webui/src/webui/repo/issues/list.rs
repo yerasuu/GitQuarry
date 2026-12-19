@@ -3,6 +3,7 @@
 use super::fields::{self, FieldChoices, IssueField};
 use super::{can_moderate_comments, state_label, status_badge_class, tracker_unavailable};
 use crate::auth::web::login;
+use crate::webui::repo::components::label_pill;
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client, url_encode};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -112,15 +113,19 @@ impl IssueListQuery<'_> {
         url
     }
 
-    fn narrowed(&self) -> bool {
-        self.status != "open"
-            || self.q.is_some()
+    /// Whether anything besides the status tab narrows the list.
+    fn filtered(&self) -> bool {
+        self.q.is_some()
             || self.priority.is_some()
             || self.kind.is_some()
             || self.label.is_some()
             || self.assignee.is_some()
             || self.milestone.is_some()
             || self.author.is_some()
+    }
+
+    fn narrowed(&self) -> bool {
+        self.status != "open" || self.filtered()
     }
 
     /// Whether `issue` passes the label, assignee, milestone and author
@@ -143,16 +148,23 @@ impl IssueListQuery<'_> {
 }
 
 /// `status` is one of `"open"`/`"closed"`/`"all"`; an unrecognized value
-/// behaves like `"all"` (see [`render_issues_list`]'s own filter).
-fn status_tabs(repo_name: &str, query: &IssueListQuery<'_>, locale: Locale) -> Markup {
+/// behaves like `"all"` (see [`render_issues_list`]'s own filter). Each tab
+/// carries how many issues it would list under the other filters.
+fn status_tabs(repo_name: &str, query: &IssueListQuery<'_>, counts: [usize; 3], locale: Locale) -> Markup {
     let status = query.status;
     let tabs: Vec<(&str, String, String)> = [
-        ("open", t::open_status(locale)),
-        ("closed", t::closed_status(locale)),
-        ("all", t::all_status_filter(locale)),
+        ("open", t::open_status(locale), counts[0]),
+        ("closed", t::closed_status(locale), counts[1]),
+        ("all", t::all_status_filter(locale), counts[2]),
     ]
     .into_iter()
-    .map(|(id, label)| (id, query.link(repo_name, id, 1), label))
+    .map(|(id, label, count)| {
+        (
+            id,
+            query.link(repo_name, id, 1),
+            t::status_tab_count(locale, &label, count),
+        )
+    })
     .collect();
     html! {
         // `.subnav`: stacks directly under `page_chrome::project_subnav`'s
@@ -189,11 +201,6 @@ pub async fn render_issues_list(
     let mut issues = tracker_client::list_issues(tracker, &target.uid, None).await?;
     let milestones = tracker_client::list_milestones(tracker, &target.uid).await?;
     let (config, _etag) = target.remote.get_repo_config().await?;
-    match status {
-        "open" => issues.retain(|issue| issue.status == IssueStatus::Open),
-        "closed" => issues.retain(|issue| issue.status == IssueStatus::Closed),
-        _ => {}
-    }
     if let Some(q) = q {
         let q_lower = q.to_ascii_lowercase();
         issues.retain(|issue| {
@@ -203,6 +210,14 @@ pub async fn render_issues_list(
     issues.retain(|issue| query.keeps(issue));
     let choices = FieldChoices::new(&config);
     fields::narrow_and_sort(&mut issues, query, &choices);
+    // Counted before the status cut so each tab shows what it would list.
+    let open_count = issues.iter().filter(|i| i.status == IssueStatus::Open).count();
+    let counts = [open_count, issues.len() - open_count, issues.len()];
+    match status {
+        "open" => issues.retain(|issue| issue.status == IssueStatus::Open),
+        "closed" => issues.retain(|issue| issue.status == IssueStatus::Closed),
+        _ => {}
+    }
     match query.sort {
         IssueSort::Oldest => issues.reverse(),
         IssueSort::Updated => issues.sort_by(|a, b| b.updated_at.cmp(&a.updated_at)),
@@ -222,10 +237,11 @@ pub async fn render_issues_list(
     .await;
     let logged_in = login::current_user(ctx, headers).await.is_some();
     let can_bulk_manage = can_moderate_comments(ctx, headers, repo_name).await?;
-    let no_matches_hint = if query.narrowed() {
-        t::no_matches_hint(locale)
-    } else {
-        t::no_issues_yet_hint(locale)
+    let no_matches_hint = match status {
+        _ if !query.narrowed() => t::no_issues_yet_hint(locale),
+        "open" if !query.filtered() => t::no_open_issues_hint(locale),
+        "closed" if !query.filtered() => t::no_closed_issues_hint(locale),
+        _ => t::no_matches_hint(locale),
     };
     let csrf_html = csrf_field(headers);
     let label_names: Vec<&str> = config.labels.iter().map(|label| label.name.as_str()).collect();
@@ -240,6 +256,11 @@ pub async fn render_issues_list(
         (IssueSort::Updated, t::sort_updated_option(locale)),
         (IssueSort::Priority, t::sort_priority_option(locale)),
     ];
+    let label_colors: std::collections::HashMap<&str, &str> = config
+        .labels
+        .iter()
+        .map(|l| (l.name.as_str(), l.color.as_str()))
+        .collect();
     let rows = |with_checkbox: bool| {
         html! {
             @if shown.is_empty() {
@@ -251,7 +272,13 @@ pub async fn render_issues_list(
                         td { input type="checkbox" name="numbers" value=(issue.number); }
                     }
                     td { (issue.number) }
-                    td { a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) } (choices.badges(issue, locale)) }
+                    td {
+                        a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) }
+                        @for name in &issue.labels {
+                            " " (label_pill(name, label_colors.get(name.as_str()).copied().unwrap_or("#999999")))
+                        }
+                        (choices.badges(issue, locale))
+                    }
                     td { span class=(status_badge_class(issue.status)) { (state_label(issue, &config, locale)) } }
                     td { (crate::webui::identicon::account_avatar(&issue.author, avatars.get(&issue.author).map(String::as_str))) " " (issue.author) }
                 }
@@ -260,8 +287,8 @@ pub async fn render_issues_list(
     };
 
     Ok(html! {
-        (status_tabs(repo_name, query, locale))
-        form method="get" action=(format!("/{}", url_encode(repo_name))) {
+        (status_tabs(repo_name, query, counts, locale))
+        form method="get" action=(format!("/{}", url_encode(repo_name))) class="issue-filters" {
             input type="hidden" name="view" value="issues";
             input type="hidden" name="status" value=(status);
             input name="q" value=(q.unwrap_or("")) placeholder=(t::search_issues_placeholder(locale));

@@ -20,3 +20,11 @@
   .issue-layout { flex-direction: column; gap: 0; }
   .issue-sidebar { flex-basis: auto; width: 100%; }
 }
+
+/* Issue list: labels wrap under a long title instead of widening the table,
+   and the filter row stacks on a phone. */
+table.list td .decoration { white-space: nowrap; }
+@media (max-width: 640px) {
+  table.list td { overflow-wrap: anywhere; }
+  .issue-filters select, .issue-filters input { max-width: 100%; }
+}

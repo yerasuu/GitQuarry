@@ -217,3 +217,55 @@ async fn malformed_list_parameters_are_a_400() {
         assert_eq!(page(&f, query).await.status, StatusCode::BAD_REQUEST, "{query}");
     }
 }
+
+#[tokio::test]
+async fn status_tabs_count_issues_and_rows_carry_colored_label_pills() {
+    let f = gitquarry_test_support::tracker_fixture(&[]).await;
+    let (mut config, etag) = f.repo.remote.get_repo_config().await.unwrap();
+    config.labels.push(gitquarry_core::storage::entities::Label {
+        name: "bug".to_string(),
+        color: "#d73a4a".to_string(),
+    });
+    gitquarry_core::storage::settings::put_repo_config(
+        f.ctx.backend().as_ref(),
+        f.repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &f.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    for title in ["one", "two", "three"] {
+        gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, title, "", "alice")
+            .await
+            .unwrap();
+    }
+    gitquarry_tracker::domain::issue::change(
+        &f.tracker,
+        &f.target,
+        1,
+        gitquarry_tracker::domain::issue::IssueChange::AddLabel("bug"),
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
+    gitquarry_tracker::domain::issue::close(&f.tracker, &f.target, 3, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+
+    let app = gitquarry_webui::webui::router(std::sync::Arc::clone(&f.ctx));
+    let page = gitquarry_test_support::Session::get_as(&app, "/team/proj?view=issues", None).await;
+    assert_eq!(page.status, axum::http::StatusCode::OK, "{}", page.body);
+    for tab in ["open (2)", "closed (1)", "all (3)"] {
+        assert!(page.body.contains(tab), "{tab}: {}", page.body);
+    }
+    assert!(
+        page.body
+            .contains(r##"<span class="decoration" data-label-color="#d73a4a">bug</span>"##),
+        "{}",
+        page.body
+    );
+
+    let none = gitquarry_test_support::Session::get_as(&app, "/team/proj?view=issues&status=closed&q=zzz", None).await;
+    assert!(none.body.contains("(no matches)"), "{}", none.body);
+}
