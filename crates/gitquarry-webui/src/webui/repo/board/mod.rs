@@ -1,10 +1,9 @@
 //! The `board` view: one kanban board per repo, columns of cards pointing
-//! at an issue, an MR, or a freeform note. Everything is plain forms, no
-//! JavaScript: reordering within a column swaps a card with its neighbor
-//! (the backend has no "move to this exact position" call), and a card
-//! changes column through a `<select>` form POSTing to `/_board/move_to_column`.
-//! The `draggable`/`data-column-index` attributes rendered below are inert:
-//! no script listens for them.
+//! at an issue, an MR, or a freeform note. Everything works as plain forms:
+//! up/down buttons swap a card with its neighbor, and a `<select>` form
+//! POSTing to `/_board/move_to_column` changes its column. `style/board.js`
+//! adds drag and drop on top, reading the `data-*` attributes rendered below
+//! and POSTing to `/_board/move_card`.
 //! The `/_board*` mutation handlers these forms POST to live in [`handlers`],
 //! same top-level-route shape `webui::repo::issues`/`milestones` use.
 //!
@@ -15,8 +14,9 @@
 //! MRs stay a kernel concept, not a tracker one.
 
 use crate::auth::web::login;
-use crate::webui::{AppError, csrf_field, repo_link, tracker_client};
+use crate::webui::{AppError, csrf_field, repo_link, tracker_client, url_encode};
 use axum::http::HeaderMap;
+use filter::BoardFilter;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain;
@@ -140,6 +140,7 @@ struct CardRenderCtx<'a> {
     column_count: usize,
     column_index: usize,
     can_manage: bool,
+    draggable: bool,
     csrf_html: &'a str,
     locale: Locale,
 }
@@ -155,13 +156,14 @@ async fn render_card(
         column_count,
         column_index,
         can_manage,
+        draggable,
         csrf_html,
         locale,
         ..
     } = *render;
     let body = render_card_body(ctx, target, &card.card, render).await;
     html! {
-        div class="commit-meta" draggable=[can_manage.then_some("true")] {
+        div class="commit-meta" draggable=[draggable.then_some("true")] data-card-id=(card.id) {
             p { (body) }
             @if can_manage {
                 form method="post" action="/_board/move_up" class="inline-form" {
@@ -207,6 +209,7 @@ pub async fn render_board(
     target: &ResolvedRepo,
     repo_name: &str,
     headers: &HeaderMap,
+    params: &HashMap<String, String>,
     locale: Locale,
 ) -> Result<String, AppError> {
     let Some(tracker) = &ctx.tracker else {
@@ -216,6 +219,8 @@ pub async fn render_board(
     let (config, _etag) = target.remote.get_repo_config().await?;
     let states = config.effective_workflow_states();
     let can_manage = can_manage(ctx, headers, repo_name).await?;
+    let filter = BoardFilter::from_params(params);
+    let can_drag = can_manage && !filter.is_active();
     let csrf_html = csrf_field(headers);
     let column_count = board.columns.len();
     let numbers: Vec<u64> = board
@@ -239,6 +244,9 @@ pub async fn render_board(
             .collect()
     };
 
+    let label_names: Vec<&str> = config.labels.iter().map(|label| label.name.as_str()).collect();
+    let milestones = tracker_client::list_milestones(tracker, &target.uid).await?;
+
     let mut columns_markup = Vec::with_capacity(column_count);
     for (column_index, column) in board.columns.iter().enumerate() {
         let mut cards_markup = Vec::with_capacity(column.cards.len());
@@ -255,17 +263,20 @@ pub async fn render_board(
             column_count,
             column_index,
             can_manage,
+            draggable: can_drag,
             csrf_html: &csrf_html,
             locale,
         };
-        for card in &column.cards {
+        for card in column.cards.iter().filter(|c| filter.shows(&c.card, &issues)) {
             cards_markup.push(render_card(ctx, target, card, &render_ctx).await);
         }
+        let count = column.cards.len();
+        let over = column.wip_limit.is_some_and(|limit| count > limit as usize);
         columns_markup.push(html! {
-            div class="board-column" data-column-index=(column_index) {
+            div class=(if over { "board-column wip-over" } else { "board-column" })
+                data-column-index=(column_index) data-card-total=(count) data-wip-limit=[column.wip_limit] {
                 h4 {
                     (column.name) " "
-                    @let count = column.cards.len();
                     @match column.wip_limit {
                         Some(limit) if count > limit as usize => {
                             span class="badge danger" title=(t::wip_over_limit_title(locale)) { (count) " / " (limit) }
@@ -282,8 +293,10 @@ pub async fn render_board(
                         }
                     }
                 }
-                @for card in &cards_markup {
-                    (card)
+                div class="board-cards" {
+                    @for card in &cards_markup {
+                        (card)
+                    }
                 }
                 @if can_manage {
                     @if column_count > 1 {
@@ -373,10 +386,15 @@ pub async fn render_board(
         @if board.columns.is_empty() {
             div class="empty-state" { div class="empty-state-title" { (t::no_columns_hint(locale)) } }
         }
-        div class="board-columns" {
+        (filter.bar(&format!("/{}", url_encode(repo_name)), &label_names, &milestones, locale))
+        div class="board-columns" data-move-url=[can_drag.then_some("/_board/move_card")]
+            data-repo=[can_drag.then_some(repo_name)] {
             @for column in &columns_markup {
                 (column)
             }
+        }
+        @if can_drag {
+            script src=(crate::webui::board_js_url()) defer {}
         }
         @if can_manage {
             h4 { (t::new_column_heading(locale)) }
@@ -391,10 +409,11 @@ pub async fn render_board(
     .into_string())
 }
 
+mod filter;
 mod handlers;
 
 pub(crate) use handlers::{
     handler_add_card_post, handler_add_column_post, handler_column_settings_post, handler_move_card_down_post,
-    handler_move_card_to_column_post, handler_move_card_up_post, handler_move_column_down_post,
+    handler_move_card_post, handler_move_card_to_column_post, handler_move_card_up_post, handler_move_column_down_post,
     handler_move_column_up_post, handler_remove_card_post, handler_remove_column_post, handler_rename_column_post,
 };

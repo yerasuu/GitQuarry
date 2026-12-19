@@ -19,6 +19,12 @@
    tallest column. */
 .board-columns { display: flex; gap: var(--gap); overflow-x: auto; align-items: flex-start; }
 .board-column { flex: 0 0 16em; }
+.board-column.wip-over { outline: 2px solid var(--danger, #c0392b); outline-offset: 2px; border-radius: var(--radius-sm); }
+.board-column.drop-target { background: var(--hover, rgba(127, 127, 127, 0.12)); }
+.board-cards { min-height: 2em; }
+.board-cards .dragging { opacity: 0.5; }
+.board-cards [draggable="true"] { cursor: grab; }
+.board-filter { display: flex; gap: var(--gap); flex-wrap: wrap; align-items: center; }
 .board-column .commit-meta { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--pad-y-sm); }
 /* Cross-column drag (`app.js`'s dragstart/dragover/drop) — only rendered
    `draggable` at all when the viewer can manage the board. */

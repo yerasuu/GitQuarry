@@ -461,9 +461,28 @@ fn tracker_routes(router: Router<Arc<AppContext>>) -> Router<Arc<AppContext>> {
             axum::routing::post(repo::board::handler_move_card_down_post),
         )
         .route(
+            "/_board/move_card",
+            axum::routing::post(repo::board::handler_move_card_post),
+        )
+        .route(
             "/_board/move_to_column",
             axum::routing::post(repo::board::handler_move_card_to_column_post),
         )
+}
+
+/// `GET /_assets/board.js` — drag and drop for the board, its own file so only
+/// the board page loads it (see that file's own comment).
+async fn handler_board_js(headers: axum::http::HeaderMap) -> Response {
+    static ETAG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| asset_etag(BOARD_JS));
+    static_asset_response(&headers, "text/javascript; charset=utf-8", BOARD_JS, &ETAG, true)
+}
+const BOARD_JS: &str = include_str!("style/board.js");
+
+/// The `<script src>` for [`handler_board_js`] — see [`versioned_asset_url`].
+pub(crate) fn board_js_url() -> &'static str {
+    static URL: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| versioned_asset_url("/_assets/board.js", BOARD_JS));
+    &URL
 }
 
 /// `GET /_assets/passkey.js` — the WebAuthn ceremonies (see that file's own
@@ -539,6 +558,7 @@ pub fn asset_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/_assets/favicon.svg", get(handler_favicon_svg))
         .route("/_assets/styler.js", get(handler_styler_js))
         .route("/_assets/passkey.js", get(handler_passkey_js))
+        .route("/_assets/board.js", get(handler_board_js))
         .route("/_assets/hljs.js", get(handler_hljs_js))
         .route("/_assets/hljs-line-numbers.js", get(handler_hljs_line_numbers_js))
 }
