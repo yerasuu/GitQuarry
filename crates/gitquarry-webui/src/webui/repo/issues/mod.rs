@@ -392,7 +392,7 @@ pub async fn render_issue_detail(
     let milestone_title = issue
         .milestone
         .and_then(|number| milestones.iter().find(|m| m.number == number))
-        .map(|m| format!("#{} {}", m.number, m.title));
+        .map(|m| (m.number, format!("#{} {}", m.number, m.title)));
     // The one the issue already holds stays selectable even when closed;
     // otherwise saving this form would silently clear it.
     let selectable_milestones: Vec<_> = milestones
@@ -426,8 +426,11 @@ pub async fn render_issue_detail(
         @if !issue.assignees.is_empty() {
             p class="muted" { (t::assignees_label(locale)) ": " (issue.assignees.join(", ")) }
         }
-        @if let Some(title) = &milestone_title {
-            p class="muted" { (t::milestone_label(locale)) ": " (title) }
+        @if let Some((number, title)) = &milestone_title {
+            p class="muted" {
+                (t::milestone_label(locale)) ": "
+                a href=(repo_link(repo_name, "milestone", "").number(*number).to_string()) { (title) }
+            }
         }
         @if !issue.body.is_empty() {
             p { (PreEscaped(&body_html)) }

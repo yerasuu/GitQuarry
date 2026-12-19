@@ -126,11 +126,11 @@ async fn bulk_sets_and_clears_the_assignee() {
 async fn bulk_reports_each_issue_it_could_not_change_and_changes_the_rest() {
     let f = tracker_fixture(&[]).await;
     issues(&f, 3).await;
-    let open = milestone::create(&f.tracker, &f.target, "v1", "", "")
+    let open = milestone::create(&f.tracker, &f.target, "v1", "", "", "")
         .await
         .unwrap()
         .number;
-    let closed = milestone::create(&f.tracker, &f.target, "v0", "", "")
+    let closed = milestone::create(&f.tracker, &f.target, "v0", "", "", "")
         .await
         .unwrap()
         .number;

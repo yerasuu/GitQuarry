@@ -114,6 +114,8 @@ table.diff-annotated tr.diff-comment td { white-space: normal; padding: var(--pa
 .blob-actions { margin: 0; white-space: nowrap; }
 .muted { color: var(--muted); }
 .overdue { color: var(--danger); }
+.milestone-bar { display: block; width: 100%; max-width: 30em; height: 0.75em; }
+.milestone-progress p { margin: 0.25em 0; }
 /* Per-viewer (see `effective_text_size`): the summary tab's own
    README/tables can get dense fast, unlike the tabs bar above which never
    should. `.text-sm` is the original pre-ergonomics-pass size, scaled by

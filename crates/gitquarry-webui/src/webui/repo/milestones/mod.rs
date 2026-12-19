@@ -6,7 +6,7 @@
 //! top-level-route shape every other repo mutation set uses.
 
 use crate::auth::web::login;
-use crate::webui::{AppError, csrf_field, tracker_client};
+use crate::webui::{AppError, csrf_field, repo_link, tracker_client};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::Permission;
@@ -14,6 +14,13 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::milestones as t;
 use gitquarry_wire::tracker::{MilestoneStatus, MilestoneSummaryDto};
 use maud::{Markup, PreEscaped, html};
+
+mod detail;
+mod handlers;
+mod progress;
+
+pub use detail::render_milestone_detail;
+use progress::{render_dates, render_progress};
 
 fn tracker_unavailable(locale: Locale) -> AppError {
     AppError::service_unavailable(anyhow::anyhow!(
@@ -50,16 +57,15 @@ fn render_milestone_row(
 ) -> Markup {
     html! {
         div class="commit-meta" {
-            p { strong { "#" (milestone.number) " " (milestone.title) } }
-            p class="muted" { (t::progress_summary(locale, milestone.open_issues, milestone.closed_issues)) }
-            @if !milestone.due_date.is_empty() {
-                p class="muted" {
-                    (t::due_date_prefix(locale)) (milestone.due_date)
-                    @if milestone.overdue {
-                        " " strong class="overdue" { (t::overdue_marker(locale)) }
+            p {
+                strong {
+                    a href=(repo_link(repo_name, "milestone", "").number(milestone.number).to_string()) {
+                        "#" (milestone.number) " " (milestone.title)
                     }
                 }
             }
+            (render_progress(milestone, locale))
+            (render_dates(milestone, locale))
             @if !milestone.description.is_empty() {
                 div class="readme" { (PreEscaped(description_html)) }
             }
@@ -99,6 +105,10 @@ fn render_milestone_row(
                         div class="field" {
                             label { (t::due_date_label(locale)) }
                             input name="due_date" size="20" value=(milestone.due_date);
+                        }
+                        div class="field" {
+                            label { (t::start_date_label(locale)) }
+                            input name="start_date" size="20" value=(milestone.start_date);
                         }
                         p { button type="submit" { (t::save_button(locale)) } }
                     }
@@ -210,6 +220,10 @@ pub async fn render_milestones_list(
                     label { (t::due_date_label(locale)) }
                     input name="due_date" size="20";
                 }
+                div class="field" {
+                    label { (t::start_date_label(locale)) }
+                    input name="start_date" size="20";
+                }
                 p { button type="submit" { (t::create_milestone_button(locale)) } }
             }
         }
@@ -234,8 +248,6 @@ pub fn render_milestone_select(milestones: &[MilestoneSummaryDto], selected: Opt
         }
     }
 }
-
-mod handlers;
 
 pub(crate) use handlers::{
     handler_bulk_post, handler_close_post, handler_create_post, handler_edit_post, handler_reopen_post,
