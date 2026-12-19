@@ -117,7 +117,7 @@ async fn priority_kind_estimate_assignees_and_milestone_each_save_alone() {
     let f = tracker_fixture(&[]).await;
     let (app, carol) = session_for(&f, "carol", Some(Permission::Developer)).await;
     gitquarry_test_support::user(&f.ctx, "bob", false).await;
-    let milestone = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1", "", "")
+    let milestone = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1", "", "", "")
         .await
         .unwrap()
         .number;
