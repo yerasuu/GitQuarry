@@ -102,21 +102,32 @@ impl Server {
     }
 
     async fn start(root: &Path, colour: &str, mirrors: &Path) -> Self {
-        let mut server = Self::spawn(root, colour, mirrors);
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while tokio::net::TcpStream::connect(("127.0.0.1", server.web_port))
-            .await
-            .is_err()
-        {
-            assert!(
-                server.child.try_wait().unwrap().is_none(),
-                "{colour} exited at startup:\n{}",
-                server.log()
-            );
-            assert!(Instant::now() < deadline, "{colour} never listened:\n{}", server.log());
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        // The pick-and-release free_port leaves a window for another
+        // process to claim the port; when the child dies at startup,
+        // re-pick and relaunch instead of failing the test.
+        let mut last = String::new();
+        for attempt in 0..4 {
+            let mut server = Self::spawn(root, colour, mirrors);
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut came_up = true;
+            while tokio::net::TcpStream::connect(("127.0.0.1", server.web_port))
+                .await
+                .is_err()
+            {
+                if let Some(status) = server.child.try_wait().unwrap() {
+                    came_up = false;
+                    last = format!("{colour} exited ({status}) at startup:\n{}", server.log());
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{colour} never listened:\n{}", server.log());
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if came_up {
+                return server;
+            }
+            tokio::time::sleep(Duration::from_millis(100 * (attempt as u64 + 1))).await;
         }
-        server
+        panic!("{colour} never came up on any port:\n{last}");
     }
 
     async fn wait_exit(&mut self, within: Duration) -> ExitStatus {

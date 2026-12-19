@@ -20,6 +20,12 @@ pub fn free_port() -> u16 {
         .port()
 }
 
+/// How many times [`ModuleProcess::start`] re-picks a port when the child
+/// dies at startup. Between picking and the child's bind, another process
+/// (a parallel test, an OS service) can claim the port, and the old
+/// pick-and-release shape left the test blaming the module for it.
+const START_RETRIES: usize = 4;
+
 /// The process, killed on drop if a failed assertion leaves it running.
 pub struct ModuleProcess {
     child: Child,
@@ -31,8 +37,24 @@ impl ModuleProcess {
     /// Writes a config under `dir` (a local bucket in `dir/bucket`,
     /// `core_internal_url` pointing at `core_url`, then `extra` lines
     /// verbatim), points `config_env` at it, runs `exe` and waits until it
-    /// accepts connections.
+    /// accepts connections. Re-picks the port and relaunches when the child
+    /// dies right away — its port may have been stolen between the pick and
+    /// the child's bind.
     pub fn start(exe: &str, config_env: &str, dir: &Path, core_url: &str, extra: &str) -> Self {
+        let mut last_log = String::new();
+        for attempt in 0..START_RETRIES {
+            match Self::start_once(exe, config_env, dir, core_url, extra) {
+                Ok(module) => return module,
+                Err(log) => {
+                    last_log = log;
+                    std::thread::sleep(Duration::from_millis(100 * (attempt as u64 + 1)));
+                }
+            }
+        }
+        panic!("the module never came up on any of {START_RETRIES} ports:\n{last_log}");
+    }
+
+    fn start_once(exe: &str, config_env: &str, dir: &Path, core_url: &str, extra: &str) -> Result<Self, String> {
         let port = free_port();
         let bucket = dir.join("bucket");
         std::fs::create_dir_all(&bucket).expect("creating the bucket dir");
@@ -58,11 +80,11 @@ impl ModuleProcess {
         let mut module = ModuleProcess { child, port, log };
         let deadline = Instant::now() + Duration::from_secs(60);
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            assert!(
-                module.child.try_wait().expect("polling the module").is_none(),
-                "the module exited at startup:\n{}",
-                module.log()
-            );
+            if let Some(status) = module.child.try_wait().expect("polling the module") {
+                // Died at startup — most likely the port was claimed
+                // between the pick and the child's bind.
+                return Err(format!("the module exited ({status}) at startup:\n{}", module.log()));
+            }
             assert!(
                 Instant::now() < deadline,
                 "the module never listened:\n{}",
@@ -70,7 +92,7 @@ impl ModuleProcess {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
-        module
+        Ok(module)
     }
 
     pub fn pid(&self) -> u32 {

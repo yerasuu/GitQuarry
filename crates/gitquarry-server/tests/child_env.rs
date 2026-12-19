@@ -75,10 +75,31 @@ fn free_port() -> u16 {
 
 /// The binary, with the passphrase and the stray secret in its environment,
 /// killed on drop.
-struct Server(Child);
+struct Server {
+    child: Child,
+    web_port: u16,
+}
 
 impl Server {
-    fn start(root: &Path, web_port: u16) -> Self {
+    fn start(root: &Path) -> Self {
+        // The pick-and-release free_port leaves a window for another
+        // process to claim the port; when the child dies at startup,
+        // re-pick and relaunch instead of failing the test.
+        let mut last = String::new();
+        for attempt in 0..4 {
+            match Self::start_once(root) {
+                Ok(server) => return server,
+                Err(log) => {
+                    last = log;
+                    std::thread::sleep(Duration::from_millis(100 * (attempt as u64 + 1)));
+                }
+            }
+        }
+        panic!("the server never came up on any port:\n{last}");
+    }
+
+    fn start_once(root: &Path) -> Result<Self, String> {
+        let web_port = free_port();
         let child = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
             .arg("--web-bind")
             .arg(format!("127.0.0.1:{web_port}"))
@@ -97,25 +118,26 @@ impl Server {
             .stderr(std::fs::File::create(root.join("server.log")).unwrap())
             .spawn()
             .unwrap();
-        let mut server = Server(child);
+        let mut server = Server { child, web_port };
         let deadline = Instant::now() + Duration::from_secs(60);
         while std::net::TcpStream::connect(("127.0.0.1", web_port)).is_err() {
-            assert!(
-                server.0.try_wait().unwrap().is_none(),
-                "the server exited at startup: {}",
-                std::fs::read_to_string(root.join("server.log")).unwrap_or_default()
-            );
+            if let Some(status) = server.child.try_wait().unwrap() {
+                return Err(format!(
+                    "the server exited ({status}) at startup: {}",
+                    std::fs::read_to_string(root.join("server.log")).unwrap_or_default()
+                ));
+            }
             assert!(Instant::now() < deadline, "never listened");
             std::thread::sleep(Duration::from_millis(200));
         }
-        server
+        Ok(server)
     }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -156,11 +178,11 @@ async fn a_push_with_an_env_passphrase_works_and_git_never_sees_an_unnamed_secre
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     seed(root).await;
-    let web_port = free_port();
-    let _server = Server::start(root, web_port);
+    let _server = Server::start(root);
     let url = format!(
-        "http://alice:{}@127.0.0.1:{web_port}/alice/proj",
-        PASSWORD.replace(' ', "%20")
+        "http://alice:{}@127.0.0.1:{}/alice/proj",
+        PASSWORD.replace(' ', "%20"),
+        _server.web_port
     );
     let work = Work::new().await;
     work.commit(&[("a.txt", "one\n")], "first").await;

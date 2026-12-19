@@ -111,6 +111,23 @@ struct Server {
 
 impl Server {
     fn start(root: &Path) -> Self {
+        // The pick-and-release free_port leaves a window for another
+        // process to claim the port; when the child dies at startup,
+        // re-pick and relaunch instead of failing the test.
+        let mut last = String::new();
+        for attempt in 0..4 {
+            match Self::start_once(root) {
+                Ok(server) => return server,
+                Err(log) => {
+                    last = log;
+                    std::thread::sleep(Duration::from_millis(100 * (attempt as u64 + 1)));
+                }
+            }
+        }
+        panic!("the server never came up on any port:\n{last}");
+    }
+
+    fn start_once(root: &Path) -> Result<Self, String> {
         let (web_port, ssh_port) = (free_port(), free_port());
         let child = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
             .arg("--web-bind")
@@ -141,12 +158,11 @@ impl Server {
                 .status()
                 .is_ok_and(|s| s.success());
             if ready {
-                return server;
+                return Ok(server);
             }
-            assert!(
-                server.child.try_wait().unwrap().is_none(),
-                "the server exited at startup"
-            );
+            if let Some(status) = server.child.try_wait().unwrap() {
+                return Err(format!("the server exited ({status}) at startup"));
+            }
             assert!(Instant::now() < deadline, "never ready");
             std::thread::sleep(Duration::from_millis(200));
         }

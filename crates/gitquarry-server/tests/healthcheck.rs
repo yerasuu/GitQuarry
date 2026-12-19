@@ -61,6 +61,23 @@ struct Server {
 
 impl Server {
     async fn start(root: &Path) -> Self {
+        // The pick-and-release free_port leaves a window for another
+        // process to claim the port; when the child dies at startup,
+        // re-pick and relaunch instead of failing the test.
+        let mut last = String::new();
+        for attempt in 0..4 {
+            match Self::start_once(root).await {
+                Ok(server) => return server,
+                Err(log) => {
+                    last = log;
+                    tokio::time::sleep(Duration::from_millis(100 * (attempt as u64 + 1))).await;
+                }
+            }
+        }
+        panic!("the server never came up on any port:\n{last}");
+    }
+
+    async fn start_once(root: &Path) -> Result<Self, String> {
         let web_port = free_port();
         let log = root.join("server.log");
         let child = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
@@ -82,15 +99,13 @@ impl Server {
         let mut server = Server { child, web_port, log };
         let deadline = Instant::now() + Duration::from_secs(60);
         while healthcheck(&["--url", &server.readyz()]).0 != Some(0) {
-            assert!(
-                server.child.try_wait().unwrap().is_none(),
-                "the server exited at startup:\n{}",
-                server.log()
-            );
+            if let Some(status) = server.child.try_wait().unwrap() {
+                return Err(format!("the server exited ({status}) at startup:\n{}", server.log()));
+            }
             assert!(Instant::now() < deadline, "never ready:\n{}", server.log());
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        server
+        Ok(server)
     }
 
     fn readyz(&self) -> String {

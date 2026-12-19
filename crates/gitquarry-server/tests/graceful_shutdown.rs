@@ -106,6 +106,23 @@ struct Server {
 
 impl Server {
     async fn start(root: &Path, grace_secs: u64, unready_secs: u64) -> Self {
+        // The pick-and-release free_port leaves a window for another
+        // process to claim the port; when the child dies at startup,
+        // re-pick and relaunch instead of failing the test.
+        let mut last = String::new();
+        for attempt in 0..4 {
+            match Self::start_once(root, grace_secs, unready_secs).await {
+                Ok(server) => return server,
+                Err(log) => {
+                    last = log;
+                    tokio::time::sleep(Duration::from_millis(100 * (attempt as u64 + 1))).await;
+                }
+            }
+        }
+        panic!("the server never came up on any port:\n{last}");
+    }
+
+    async fn start_once(root: &Path, grace_secs: u64, unready_secs: u64) -> Result<Self, String> {
         let web_port = free_port();
         let ssh_port = free_port();
         let log = root.join("server.log");
@@ -137,11 +154,9 @@ impl Server {
         };
         let deadline = Instant::now() + Duration::from_secs(60);
         while !(accepts(web_port).await && accepts(ssh_port).await) {
-            assert!(
-                server.child.try_wait().unwrap().is_none(),
-                "the server exited at startup:\n{}",
-                server.log()
-            );
+            if let Some(status) = server.child.try_wait().unwrap() {
+                return Err(format!("the server exited ({status}) at startup:\n{}", server.log()));
+            }
             assert!(
                 Instant::now() < deadline,
                 "the server never listened:\n{}",
@@ -149,7 +164,7 @@ impl Server {
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        server
+        Ok(server)
     }
 
     fn signal(&self) {
