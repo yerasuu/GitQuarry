@@ -8,6 +8,11 @@ name: release
 # - Publishing jobs (`preflight`, `image`, `merge`, `latest`) run only on a
 #   tag push and are the only ones that declare `environment: docker`, where
 #   the Docker Hub secrets and the DOCKERHUB_IMAGE variable live.
+# - `smoke` and `sbom` need the image name but declare no environment, so
+#   DOCKERHUB_IMAGE is also a repository variable (an Environment variable is
+#   only visible to jobs that use the environment). It can't travel as a job
+#   output: it contains the Docker Hub username, a secret, and GitHub drops
+#   any output holding a secret's value.
 # - Everything else declares no environment. `image-dry-run` is what a
 #   workflow_dispatch runs instead of `image`: the same build
 #   (.github/actions/build-image), loaded on the runner instead of pushed, no
@@ -192,7 +197,6 @@ jobs:
     env:
       IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
     outputs:
-      image: ${{ steps.manifest.outputs.image }}
       digest: ${{ steps.manifest.outputs.digest }}
       # {"amd64": "sha256:...", "arm64": "sha256:..."}: platform manifests.
       platforms: ${{ steps.manifest.outputs.platforms }}
@@ -263,7 +267,7 @@ jobs:
       # repository is public.
       - name: Pull the published image by digest
         env:
-          REF: ${{ needs.merge.outputs.image }}@${{ needs.merge.outputs.digest }}
+          REF: ${{ vars.DOCKERHUB_IMAGE }}@${{ needs.merge.outputs.digest }}
         run: |
           set -eu
           for attempt in 1 2 3; do
@@ -274,7 +278,7 @@ jobs:
           exit 1
       - name: Smoke test
         env:
-          REF: ${{ needs.merge.outputs.image }}@${{ needs.merge.outputs.digest }}
+          REF: ${{ vars.DOCKERHUB_IMAGE }}@${{ needs.merge.outputs.digest }}
           VERSION: ${{ needs.verify.outputs.version }}
           ARCH: ${{ matrix.arch }}
         run: scripts/smoke-image.sh "$REF" "$VERSION" "$ARCH"
@@ -328,14 +332,14 @@ jobs:
     steps:
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          image: docker.io/${{ needs.merge.outputs.image }}@${{ env.DIGEST }}
+          image: docker.io/${{ vars.DOCKERHUB_IMAGE }}@${{ env.DIGEST }}
           format: spdx-json
           output-file: ${{ env.FILE }}
           upload-artifact: false
           upload-release-assets: false
       - uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2.4.0
         with:
-          subject-name: index.docker.io/${{ needs.merge.outputs.image }}
+          subject-name: index.docker.io/${{ vars.DOCKERHUB_IMAGE }}
           subject-digest: ${{ env.DIGEST }}
           sbom-path: ${{ env.FILE }}
           push-to-registry: false
