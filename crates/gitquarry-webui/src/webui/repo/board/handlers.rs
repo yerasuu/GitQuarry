@@ -3,12 +3,13 @@
 //! `/_issues`/`/_milestones` (`milestones::handlers`'s own doc comment
 //! explains why).
 
+use crate::auth::web::login;
 use crate::webui::repo::can_view_repo;
 use crate::webui::{
     AppError, State_, effective_locale, repo_link, require_csrf, require_login, tracker_client, url_encode,
 };
 use axum::extract::{Form, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::{Permission, User};
@@ -495,10 +496,15 @@ pub(crate) struct MoveToColumnForm {
     repo: String,
     card_id: u64,
     to_column: usize,
+    /// Exact place in the destination column; empty or absent appends.
+    #[serde(default)]
+    position: String,
     #[serde(default)]
     csrf: String,
 }
 
+/// The select-and-button form: moves the card to the end of a column and
+/// redirects back to the board.
 pub(crate) async fn handler_move_card_to_column_post(
     State(ctx): State_,
     headers: HeaderMap,
@@ -508,15 +514,45 @@ pub(crate) async fn handler_move_card_to_column_post(
         Ok(u) => u,
         Err(resp) => return Ok(*resp),
     };
-    require_csrf(&headers, &form.csrf)?;
-    let locale = effective_locale(&ctx, &headers).await;
-    let (resolved, name) = resolve_target(&ctx, &headers, &form.repo, locale).await?;
-    require_developer_permission(&ctx, &me, &name, locale).await?;
+    let name = move_card(&ctx, &headers, &me, &form).await?;
+    Ok(Redirect::to(&repo_link(&name, "board", "").to_string()).into_response())
+}
+
+/// What `style/board.js` POSTs on a drop: same move as the form above plus an
+/// exact position, answered with `204` instead of a redirect because the
+/// script already updated the page. A session that expired answers `401`
+/// here rather than a login redirect the script could not show.
+pub(crate) async fn handler_move_card_post(
+    State(ctx): State_,
+    headers: HeaderMap,
+    Form(form): Form<MoveToColumnForm>,
+) -> Result<Response, AppError> {
+    let Some(me) = login::current_user(&ctx, &headers).await else {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    };
+    move_card(&ctx, &headers, &me, &form).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn move_card(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    me: &User,
+    form: &MoveToColumnForm,
+) -> Result<String, AppError> {
+    require_csrf(headers, &form.csrf)?;
+    let locale = effective_locale(ctx, headers).await;
+    let (resolved, name) = resolve_target(ctx, headers, &form.repo, locale).await?;
+    require_developer_permission(ctx, me, &name, locale).await?;
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let position = match form.position.trim() {
+        "" => None,
+        p => Some(p.parse::<usize>().map_err(|e| AppError::bad_request(e.into()))?),
+    };
 
-    let moved = tracker_client::move_board_card(tracker, &resolved.uid, form.card_id, form.to_column)
+    let moved = tracker_client::move_board_card(tracker, &resolved.uid, form.card_id, form.to_column, position)
         .await
         .map_err(tracker_client::app_error)?;
     if let Some(transitioned) = moved.transitioned {
@@ -541,5 +577,5 @@ pub(crate) async fn handler_move_card_to_column_post(
         None,
     )
     .await;
-    Ok(Redirect::to(&repo_link(&name, "board", "").to_string()).into_response())
+    Ok(name)
 }

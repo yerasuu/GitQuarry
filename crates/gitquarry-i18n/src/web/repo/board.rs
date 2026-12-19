@@ -60,3 +60,19 @@ msg!(state_differs_badge(state: &str) {
 msg!(closed_badge() { Locale::Es => "cerrado", Locale::En => "closed" });
 msg!(merged_badge() { Locale::Es => "mergeado", Locale::En => "merged" });
 msg!(broken_reference_hint() { Locale::Es => "(referencia rota)", Locale::En => "(broken reference)" });
+
+msg!(filter_label_any() { Locale::Es => "cualquier etiqueta", Locale::En => "any label" });
+msg!(filter_label_aria() { Locale::Es => "filtrar por etiqueta", Locale::En => "filter by label" });
+msg!(filter_milestone_any() { Locale::Es => "cualquier hito", Locale::En => "any milestone" });
+msg!(filter_milestone_aria() { Locale::Es => "filtrar por hito", Locale::En => "filter by milestone" });
+msg!(filter_assignee_placeholder() { Locale::Es => "asignado a", Locale::En => "assignee" });
+msg!(filter_button() { Locale::Es => "filtrar", Locale::En => "filter" });
+msg!(filter_clear() { Locale::Es => "quitar filtros", Locale::En => "clear filters" });
+msg!(filter_active_hint() {
+    Locale::Es => "filtro activo: solo se muestran issues que lo cumplen y no se puede arrastrar",
+    Locale::En => "filter active: only matching issues are shown and dragging is off",
+});
+msg!(filter_hidden_count(shown: usize, total: usize) {
+    Locale::Es => "{shown} de {total}",
+    Locale::En => "{shown} of {total}",
+});

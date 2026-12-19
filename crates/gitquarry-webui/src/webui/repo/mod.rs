@@ -1107,7 +1107,7 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
             .into_string())
         }
         "milestones" => render_milestones_list(a.ctx, a.resolved, a.name, a.headers, a.locale).await,
-        "board" => render_board(a.ctx, a.resolved, a.name, a.headers, a.locale).await,
+        "board" => render_board(a.ctx, a.resolved, a.name, a.headers, a.params, a.locale).await,
         _ => unreachable!("checked by TRACKER_VIEWS above"),
     }
 }

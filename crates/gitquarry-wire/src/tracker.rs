@@ -385,6 +385,10 @@ pub struct AddBoardCardRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MoveBoardCardRequest {
     pub to_column_index: usize,
+    /// Index in the destination column once the card has left its old
+    /// place; past the end (or absent) appends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_position: Option<usize>,
 }
 
 /// Answer to a card move or add. `transitioned` is the issue whose state it

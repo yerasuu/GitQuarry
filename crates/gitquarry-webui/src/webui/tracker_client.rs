@@ -435,11 +435,15 @@ pub(crate) async fn move_board_card(
     uid: &Uid,
     card_id: u64,
     to_column_index: usize,
+    to_position: Option<usize>,
 ) -> Result<MoveBoardCardResponse> {
     post(
         tracker,
         endpoint(tracker, uid, &["board", "cards", &card_id.to_string(), "move"])?,
-        &MoveBoardCardRequest { to_column_index },
+        &MoveBoardCardRequest {
+            to_column_index,
+            to_position,
+        },
     )
     .await
 }

@@ -9,8 +9,8 @@
 //! surfaces to the caller to show "someone else changed this, try again"
 //! and re-render, same as `domain::milestone::edit`.
 //!
-//! Reordering is button-driven (move a card to another column, or swap it
-//! with its neighbor within one), not drag-and-drop.
+//! A card moves to another column, to an exact position, or swaps with its
+//! neighbor within its column.
 //!
 //! `CardRef::MergeRequest` cards are validated against `state.core.mr_summary`
 //! — this is the one place tracker code depends on core's merge-request
@@ -335,15 +335,30 @@ async fn follow_bound_state(
     Ok((cas, transition))
 }
 
-/// Moves `card_id` to the end of `to_column_index`'s list — always appends,
-/// never a specific position. An `Issue` card moved into a bound column
-/// transitions its issue first; if that fails the card stays put and the
-/// error is returned.
+/// Moves `card_id` to the end of `to_column_index`'s list. See
+/// [`move_card_to_position`] for dropping it at an exact place.
 pub async fn move_card_to_column(
     state: &TrackerState,
     target: &TrackerTarget,
     card_id: u64,
     to_column_index: usize,
+    locale: gitquarry_i18n::Locale,
+) -> Result<CardMove> {
+    move_card_to_position(state, target, card_id, to_column_index, None, locale).await
+}
+
+/// Moves `card_id` to `position` in `to_column_index`'s list, counted after
+/// the card has been taken out of its old place (so the same column works as
+/// a reorder); `None` or a position past the end appends. An `Issue` card
+/// moved into a bound column transitions its issue first, even when it only
+/// moves within that column (a no-op then, the issue is already there); if
+/// that fails the card stays put and the error is returned.
+pub async fn move_card_to_position(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    card_id: u64,
+    to_column_index: usize,
+    position: Option<usize>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<CardMove> {
     let (mut board, etag) = board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await?;
@@ -365,7 +380,9 @@ pub async fn move_card_to_column(
         return Ok(CardMove { cas, transition });
     }
     let card = board.columns[from_column].cards.remove(from_pos);
-    board.columns[to_column_index].cards.push(card);
+    let cards = &mut board.columns[to_column_index].cards;
+    let at = position.map_or(cards.len(), |p| p.min(cards.len()));
+    cards.insert(at, card);
     let cas = board::put_board(
         state.backend.as_ref(),
         &state.cipher,

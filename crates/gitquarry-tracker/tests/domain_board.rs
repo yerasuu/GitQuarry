@@ -260,3 +260,37 @@ async fn a_board_caps_its_columns_and_cards() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn move_card_to_position_inserts_at_the_index_and_clamps() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let locale = gitquarry_i18n::Locale::En;
+    add_column(&state, &target, "todo").await.unwrap();
+    add_column(&state, &target, "done").await.unwrap();
+    for text in ["a", "b", "c"] {
+        add_card(&state, &target, 0, CardRef::Note(text.to_string()), locale)
+            .await
+            .unwrap();
+    }
+    move_card_to_column(&state, &target, 0, 1, locale).await.unwrap();
+    move_card_to_position(&state, &target, 2, 1, Some(0), locale)
+        .await
+        .unwrap();
+    move_card_to_position(&state, &target, 1, 1, Some(99), locale)
+        .await
+        .unwrap();
+
+    let (board, _etag) = get(&state, &target).await.unwrap();
+    let ids: Vec<u64> = board.columns[1].cards.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [2, 0, 1]);
+    assert!(board.columns[0].cards.is_empty());
+
+    move_card_to_position(&state, &target, 1, 1, Some(1), locale)
+        .await
+        .unwrap();
+    let (board, _etag) = get(&state, &target).await.unwrap();
+    let ids: Vec<u64> = board.columns[1].cards.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [2, 1, 0]);
+}
