@@ -1,9 +1,14 @@
+# Runs the image the release workflow publishes on Docker Hub; nothing is
+# built here. Set GITQUARRY_VERSION (a release without the `v`) in
+# deploy/.env, next to this file, or in the shell: it is required, never an
+# implicit `latest`, because a release can need a stop-the-world upgrade.
+# GITQUARRY_IMAGE picks another repository. To run a local build instead:
+#   docker build -f deploy/Dockerfile -t gitquarry:dev .
+#   GITQUARRY_IMAGE=gitquarry GITQUARRY_VERSION=dev docker compose -f deploy/docker-compose.yml up -d
+# Upgrade: new GITQUARRY_VERSION, then `pull` and `up -d --force-recreate`.
 services:
   gitquarry:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-    image: gitquarry:latest
+    image: ${GITQUARRY_IMAGE:-yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION, e.g. 0.7.0}
     container_name: gitquarry
     restart: unless-stopped
     # Docker sends SIGKILL 10 s after SIGTERM by default
@@ -81,7 +86,7 @@ services:
   # only route is `/_internal/health`, which needs the internal token; the
   # image has no curl, so there is no check to run here.
   gitquarry-tracker:
-    image: gitquarry:latest
+    image: ${GITQUARRY_IMAGE:-yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION, e.g. 0.7.0}
     container_name: gitquarry-tracker
     entrypoint: ["gitquarry-tracker"]
     # Resets the image CMD, which holds core's `--web-bind` flags.
@@ -101,7 +106,7 @@ services:
       - ../gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
 
   gitquarry-artifacts:
-    image: gitquarry:latest
+    image: ${GITQUARRY_IMAGE:-yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION, e.g. 0.7.0}
     container_name: gitquarry-artifacts
     entrypoint: ["gitquarry-artifacts"]
     command: []

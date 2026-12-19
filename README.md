@@ -83,8 +83,12 @@ Storage drivers: S3, Cloudflare R2 and a local filesystem directory.
 
 ```bash
 cp deploy/gitquarry.minio-test.toml.example gitquarry.toml   # then edit it
-docker compose -f deploy/docker-compose.yml up -d
+echo GITQUARRY_VERSION=0.7.0 > deploy/.env                    # the release to run
+docker compose -f deploy/docker-compose.yml up -d gitquarry
 ```
+
+The image comes from Docker Hub (`yerasuu/gitquarry`); to run a build of your
+own, see the header of `deploy/docker-compose.yml`.
 
 Ports: `8080` for the web UI and smart-HTTP, `2222` for SSH. The image also
 carries `gitquarry-tracker`, `gitquarry-artifacts` and `gitquarry-federation`;
