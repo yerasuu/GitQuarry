@@ -1,0 +1,347 @@
+//! Issue metadata — same `s3db` [`Collection`] convention as
+//! `gitquarry_core::storage::pull_requests` (see that module's own doc
+//! comment for why: metadata like `RepoConfig`, scoped per-repo-uid at
+//! runtime, so `#[derive(Entity)]`'s compile-time-literal collection name
+//! can't be used and `Collection::new_owned` is the escape hatch instead).
+//!
+//! Unlike pull requests, issues never cross the core/federation IPC
+//! boundary in this version — no `gitquarry-wire` detour, the types just
+//! live here.
+
+use crate::storage::thread::{append_to_thread, list_thread};
+use crate::storage::{READ_CONCURRENCY, REPOS_PREFIX};
+use anyhow::{Result, bail};
+use futures::stream::{self, StreamExt, TryStreamExt};
+use gitquarry_wire::Uid;
+use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID, WorkflowState};
+use s3db::Collection;
+use s3db::{Backend, Cas};
+use s3db_crypto::Cipher;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum IssueStatus {
+    #[default]
+    Open,
+    Closed,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct IssueMeta {
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub title: String,
+    /// Markdown, same rendering path as a PR description.
+    #[serde(default)]
+    pub body: String,
+    /// The id of a state in the repo's workflow
+    /// (`gitquarry_wire::tracker::WorkflowState`), validated against it when
+    /// written. Empty on an issue stored before workflow states existed:
+    /// read it through [`IssueMeta::state_id`], which falls back to
+    /// [`Self::status`].
+    #[serde(default)]
+    pub state: String,
+    /// What a release without workflow states reads as the issue's status,
+    /// kept in step with [`Self::state`] by [`IssueMeta::set_state`] so
+    /// rolling back doesn't lose or reopen anything. Nothing here reads it,
+    /// except [`IssueMeta::state_id`] on an issue that predates `state`.
+    #[serde(default)]
+    pub status: IssueStatus,
+    #[serde(default)]
+    pub author: String,
+    /// Usernames, validated against `access::list_all_users` at edit time
+    /// (`domain::issue::edit`) — never a `Uid`, same free-text-then-validate
+    /// convention every other username field in this codebase follows.
+    #[serde(default)]
+    pub assignees: Vec<String>,
+    /// Label names, validated against the repo's own `RepoConfig.labels`
+    /// vocabulary at edit time. A name that no longer resolves (its label
+    /// was deleted from the repo since) is just absent from the rendered
+    /// pills — harmless orphan reference, no cleanup needed, same tolerance
+    /// as a deleted user still listed in `Group::owners`.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// A milestone number ([`super::milestones::MilestoneMeta::number`]),
+    /// validated against `super::milestones::get_milestone` at edit time
+    /// (`domain::issue::edit`) — `None` for "no milestone", same optional-
+    /// single-value shape a milestone's own not-a-vec design implies (an
+    /// issue belongs to at most one). A number that no longer resolves
+    /// (its milestone was deleted) reads back as if unset, same orphan-
+    /// reference tolerance `labels`'s own doc comment describes.
+    #[serde(default)]
+    pub milestone: Option<u64>,
+    /// The issue this one is part of, in the same repo; an "epic" is just an
+    /// issue other issues name here. Children are never stored on the
+    /// parent: they are found through the derived issue index
+    /// (`storage::issue_index`), or by scanning for this field when it can't
+    /// answer (`domain::issue::relations`).
+    /// Checked for cycles when written, but a read walking the chain still
+    /// stops after a bounded depth, since two concurrent edits can each pass
+    /// the check and close a loop between them.
+    ///
+    /// This and the three fields below are skipped when empty, so an issue
+    /// that never used them is stored exactly as before. A tracker built
+    /// before they existed reads such an issue fine, but drops all four when
+    /// it rewrites it (any edit, transition or close).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+    /// Issues this one blocks. Mirrors the other side's
+    /// [`Self::blocked_by`]; the pair can disagree after a crash between the
+    /// two writes (`domain::issue::edit_relations`), so readers take the
+    /// union of both sides rather than trusting either alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<u64>,
+    /// Issues blocking this one; see [`Self::blocks`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<u64>,
+    /// Unitless story points, not time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<u32>,
+    /// An `IssueChoice::id` from the repo's effective priorities, checked
+    /// against them when written (`domain::issue::edit`). The id may later
+    /// be removed from the set; readers then show it bare and sort it as
+    /// unset. Skipped when `None` like the fields above, with the same
+    /// consequence: a tracker built before this field drops it (and
+    /// [`Self::kind`]) when it rewrites the issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    /// As [`Self::priority`], from the repo's effective kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+impl IssueMeta {
+    /// The issue's workflow state id. An issue stored before workflow states
+    /// existed maps its old `Open`/`Closed` onto the ids of the default
+    /// pair, which is the workflow every repo started with; no stored issue
+    /// is ever rewritten for this.
+    pub fn state_id(&self) -> &str {
+        if !self.state.is_empty() {
+            return &self.state;
+        }
+        match self.status {
+            IssueStatus::Open => OPEN_STATE_ID,
+            IssueStatus::Closed => CLOSED_STATE_ID,
+        }
+    }
+
+    /// Open unless its state is terminal in `states`. A state id `states`
+    /// doesn't have (deleted while an issue was moving into it) counts as
+    /// open, so the issue stays in front of someone instead of vanishing
+    /// into the closed list.
+    pub fn is_open(&self, states: &[WorkflowState]) -> bool {
+        let id = self.state_id();
+        !states.iter().any(|s| s.id == id && s.terminal)
+    }
+
+    pub fn status(&self, states: &[WorkflowState]) -> IssueStatus {
+        if self.is_open(states) {
+            IssueStatus::Open
+        } else {
+            IssueStatus::Closed
+        }
+    }
+
+    pub fn set_state(&mut self, state: &WorkflowState) {
+        self.state.clone_from(&state.id);
+        self.status = if state.terminal {
+            IssueStatus::Closed
+        } else {
+            IssueStatus::Open
+        };
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IssueComment {
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct IssueCounter {
+    #[serde(default)]
+    next: u64,
+}
+
+/// Reserved key in every repo's issues collection, never a valid issue
+/// number (numbers start at 1) — same convention as
+/// `pull_requests::COUNTER_KEY`.
+const COUNTER_KEY: &str = "_counter";
+
+/// Same retry bound as `pull_requests::COUNTER_MAX_RETRIES`.
+const COUNTER_MAX_RETRIES: u32 = 8;
+
+pub fn issues_collection(uid: &Uid) -> Collection {
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issues"))
+}
+
+/// Mints the next sequential issue number for this repo — same CAS get/
+/// increment/put retry loop as `pull_requests::next_pr_number`, against its
+/// own counter (issue numbers and PR numbers are independent sequences,
+/// same as GitHub's are not).
+pub async fn next_issue_number(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<u64> {
+    let collection = issues_collection(uid);
+    for attempt in 1..=COUNTER_MAX_RETRIES {
+        let (counter, etag) = collection.get::<IssueCounter>(backend, cipher, COUNTER_KEY).await?;
+        let number = counter.map_or(1, |c| c.next.max(1));
+        let updated = IssueCounter { next: number + 1 };
+        match collection
+            .put(backend, cipher, COUNTER_KEY, &updated, etag.as_deref())
+            .await?
+        {
+            Cas::Ok => return Ok(number),
+            Cas::Conflict if attempt < COUNTER_MAX_RETRIES => {
+                crate::storage::cas_retry_backoff(attempt).await;
+                continue;
+            }
+            Cas::Conflict => break,
+        }
+    }
+    bail!("too many CAS conflicts minting an issue number (giving up after {COUNTER_MAX_RETRIES} attempts)")
+}
+
+/// Current metadata for `number` and its etag; `None` if no such issue exists.
+pub async fn get_issue(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    number: u64,
+) -> Result<(Option<IssueMeta>, Option<String>)> {
+    issues_collection(uid).get(backend, cipher, &number.to_string()).await
+}
+
+/// Compare-and-swap write, keyed by `issue.number` — same
+/// create-or-edit dual role as `pull_requests::put_pull_request`.
+pub async fn put_issue(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    issue: &IssueMeta,
+    expected_etag: Option<&str>,
+) -> Result<Cas> {
+    issues_collection(uid)
+        .put(backend, cipher, &issue.number.to_string(), issue, expected_etag)
+        .await
+}
+
+/// Every issue currently stored for this repo, newest-number-first. Skips
+/// [`COUNTER_KEY`] and every name with a `/`: `list_names` scans the whole
+/// prefix, so each issue's comment thread (`<number>/comments/...`) comes
+/// back too, and an `IssueComment` deserializes as an all-default
+/// `IssueMeta` (a phantom issue #0). Same filter as
+/// `gitquarry_core::storage::merge_requests::list_merge_requests`.
+pub async fn list_issues(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: &Uid) -> Result<Vec<IssueMeta>> {
+    let collection = issues_collection(uid);
+    let mut names = collection.list_names(backend.as_ref()).await?;
+    names.retain(|name| name != COUNTER_KEY && !name.contains('/'));
+    let collection = &collection;
+    let mut issues: Vec<IssueMeta> = stream::iter(names)
+        .map(|name| async move { collection.get::<IssueMeta>(backend.as_ref(), cipher, &name).await })
+        .buffer_unordered(READ_CONCURRENCY)
+        .filter_map(|result| async move { result.ok().and_then(|(issue, _etag)| issue) })
+        .collect()
+        .await;
+    issues.sort_unstable_by_key(|issue| std::cmp::Reverse(issue.number));
+    Ok(issues)
+}
+
+/// The issues among `numbers` that exist, in the order asked for; a number
+/// with no issue is left out. Costs one get per number rather than a scan
+/// of the repo, for a caller that already knows which issues it needs.
+///
+/// # Errors
+///
+/// The first read that fails, since a caller can't tell a missing issue from
+/// an unreadable one otherwise.
+pub async fn get_issues(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, numbers: &[u64]) -> Result<Vec<IssueMeta>> {
+    let collection = issues_collection(uid);
+    let collection = &collection;
+    let found: Vec<Option<IssueMeta>> = stream::iter(numbers.iter().copied())
+        .map(|number| async move {
+            let (issue, _etag) = collection
+                .get::<IssueMeta>(backend, cipher, &number.to_string())
+                .await?;
+            anyhow::Ok(issue)
+        })
+        .buffered(READ_CONCURRENCY)
+        .try_collect()
+        .await?;
+    Ok(found.into_iter().flatten().collect())
+}
+
+fn issue_comments_collection(uid: &Uid, number: u64) -> Collection {
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issues/{number}/comments"))
+}
+
+/// Appends one comment to `number`'s thread — built on the shared
+/// append-only thread helper `pull_requests` also uses.
+pub async fn add_issue_comment(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    number: u64,
+    comment: &IssueComment,
+) -> Result<()> {
+    let collection = issue_comments_collection(uid, number);
+    append_to_thread(&collection, backend, cipher, comment, "issue comment").await
+}
+
+/// Every comment on `number`, oldest first (chronological), paired with its
+/// storage key — needed to later target one specific comment for
+/// [`get_issue_comment`]/[`put_issue_comment`]/[`delete_issue_comment`],
+/// same "the thread key is the comment's only id" convention
+/// `crate::storage::thread::list_thread`'s own doc comment describes.
+pub async fn list_issue_comments(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    uid: &Uid,
+    number: u64,
+) -> Result<Vec<(String, IssueComment)>> {
+    list_thread(issue_comments_collection(uid, number), backend, cipher).await
+}
+
+pub async fn get_issue_comment(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    number: u64,
+    comment_id: &str,
+) -> Result<(Option<IssueComment>, Option<String>)> {
+    issue_comments_collection(uid, number)
+        .get(backend, cipher, comment_id)
+        .await
+}
+
+pub async fn put_issue_comment(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    number: u64,
+    comment_id: &str,
+    comment: &IssueComment,
+    expected_etag: Option<&str>,
+) -> Result<Cas> {
+    issue_comments_collection(uid, number)
+        .put(backend, cipher, comment_id, comment, expected_etag)
+        .await
+}
+
+/// Soft-delete (see `s3db::Collection::delete`'s own doc comment) — same
+/// best-effort, tombstoned-not-gone convention every other delete in this
+/// codebase (a label, a release asset, an ssh key) already uses.
+pub async fn delete_issue_comment(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, number: u64, comment_id: &str) {
+    let _ = issue_comments_collection(uid, number)
+        .delete(backend, cipher, comment_id)
+        .await;
+}

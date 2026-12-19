@@ -3,6 +3,7 @@
 //! commit/compare. Anything used by exactly one view lives in that view's
 //! own file instead.
 
+use crate::webui::markdown::MentionKind;
 use crate::webui::{csrf_field, esc, repo_link, url_encode};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -559,7 +560,7 @@ pub(super) fn side_by_side_diff(diff: &str) -> Markup {
 
     html! {
         table class="diff-split" {
-            // `table-layout: fixed` (base.css) makes these authoritative
+            // `table-layout: fixed` (style/*.css) makes these authoritative
             // instead of a mere hint: without it, an unwrapped long line
             // (`white-space: pre`, no wrap) grows its own column past its
             // share at the other columns' expense, since auto layout sizes
@@ -610,8 +611,19 @@ pub(super) fn side_by_side_diff(diff: &str) -> Markup {
     }
 }
 
-/// Every `#123` in `text` that names a real merge request on `target`,
-/// mapped to its link. What isn't in the map isn't linked, which is how a
+/// Each distinct mention costs one lookup (tracker or core) on every render
+/// of every body on the page, so past this many the rest of a body's
+/// mentions stay plain text. Counted in order of appearance, so the ones a
+/// reader sees first are the ones linked.
+const MAX_RESOLVED_MENTIONS: usize = 50;
+
+/// Every `#123` in `text` that names a real issue and every `!123` that
+/// names a real merge request on `target`, mapped to its link. The sigil
+/// alone decides which is looked up: issue and MR numbers are independent
+/// sequences, so a number can exist as both and only the author's sigil says
+/// which one was meant. Without the `tracker` feature
+/// (`docs/tracker-binary-split-concept.md`) there are no issues, so `#N`
+/// stays plain text. What isn't in the map isn't linked, which is how a
 /// mention of a number that doesn't exist stays plain text instead of
 /// becoming a dead link.
 ///
@@ -625,21 +637,46 @@ pub(crate) async fn resolve_number_mentions(
     target: &ResolvedRepo,
     repo_name: &str,
     text: &str,
-) -> std::collections::HashMap<u64, String> {
+) -> std::collections::HashMap<(MentionKind, u64), String> {
     let spans = crate::webui::markdown::scan_number_mentions(text);
-    let mut numbers: Vec<u64> = spans.iter().map(|(_, n)| *n).collect();
-    numbers.sort_unstable();
-    numbers.dedup();
+    let mut seen = std::collections::HashSet::new();
+    let keys = spans
+        .iter()
+        .map(|(_, key)| *key)
+        .filter(|key| seen.insert(*key))
+        .take(MAX_RESOLVED_MENTIONS);
 
     let mut resolved = std::collections::HashMap::new();
-    for number in numbers {
-        if domain::merge_request::get(ctx, target, number)
-            .await
-            .ok()
-            .flatten()
-            .is_some()
-        {
-            resolved.insert(number, repo_link(repo_name, "merge", "").number(number).to_string());
+    for (kind, number) in keys {
+        match kind {
+            MentionKind::Issue => {
+                #[cfg(feature = "tracker")]
+                if let Some(tracker) = &ctx.tracker
+                    && crate::webui::tracker_client::get_issue(tracker, &target.uid, number)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some()
+                {
+                    resolved.insert(
+                        (kind, number),
+                        repo_link(repo_name, "issue", "").number(number).to_string(),
+                    );
+                }
+            }
+            MentionKind::MergeRequest => {
+                if domain::merge_request::get(ctx, target, number)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    resolved.insert(
+                        (kind, number),
+                        repo_link(repo_name, "merge", "").number(number).to_string(),
+                    );
+                }
+            }
         }
     }
     resolved

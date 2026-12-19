@@ -36,6 +36,18 @@ pub(crate) fn csrf_field(headers: &HeaderMap) -> String {
     }
 }
 
+tokio::task_local! {
+    /// This request's [`csrf_field`], scoped by
+    /// `webui::request_cache_middleware` so `layout`'s topbar toggles can
+    /// carry it without every caller of `layout` threading headers through.
+    pub(crate) static CURRENT_CSRF_FIELD: String;
+}
+
+/// [`CURRENT_CSRF_FIELD`], or nothing outside a request that scoped it.
+pub(crate) fn current_csrf_field() -> String {
+    CURRENT_CSRF_FIELD.try_with(Clone::clone).unwrap_or_default()
+}
+
 /// The cookie [`csrf_field`] and [`require_csrf`] derive their token from:
 /// the session, else the bootstrap grant. During the bootstrap window the
 /// admin gates accept the grant in place of a session, so without this

@@ -1,0 +1,162 @@
+use super::Ctx;
+use crate::client::Client;
+use crate::config::{self, Token};
+use crate::error::{Error, Result};
+use crate::output;
+use clap::Subcommand;
+use serde_json::{Value, json};
+use std::io::{IsTerminal, Read};
+
+/// The longest stdin `login` reads; far above any token.
+const MAX_TOKEN_INPUT: u64 = 16 * 1024;
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Store an API token for a host; the token is read from stdin, never from an argument
+    #[command(after_help = "\
+Mint an API token on the server's /_account/pat page (kind \"API\"), then pipe it in.
+The token is checked against /_api/v1/whoami before it is stored.
+
+Examples:
+  gq auth login --host https://git.example.com --with-token < token.txt
+  printf '%s' \"$TOKEN\" | gq auth login --host git.example.com --with-token")]
+    Login {
+        /// Read the token from stdin (required: gq never takes a token as an argument)
+        #[arg(long)]
+        with_token: bool,
+    },
+    /// Show the host, the user and the token in use, and where the token came from
+    #[command(after_help = "Examples:\n  gq auth status\n  gq auth status --json")]
+    Status,
+    /// Forget the stored token for a host (the default host unless --host)
+    #[command(after_help = "Examples:\n  gq auth logout\n  gq auth logout --host https://git.example.com")]
+    Logout,
+}
+
+pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
+    match command {
+        Command::Login { with_token } => login(with_token, ctx).await,
+        Command::Status => status(ctx).await,
+        Command::Logout => logout(ctx),
+    }
+}
+
+async fn login(with_token: bool, ctx: &Ctx) -> Result<()> {
+    if !with_token {
+        return Err(Error::usage("gq auth login needs --with-token and the token on stdin")
+            .with_hint("gq auth login --host https://git.example.com --with-token < token.txt"));
+    }
+    if std::io::stdin().is_terminal() {
+        return Err(
+            Error::usage("--with-token reads the token from stdin, and stdin is a terminal")
+                .with_hint("pipe it in so it is never echoed: gq auth login --with-token < token.txt"),
+        );
+    }
+    let host = ctx
+        .global
+        .host
+        .as_deref()
+        .ok_or_else(|| Error::usage("no host to log in to").with_hint("pass --host https://… or set GQ_HOST"))?;
+    let host = config::normalize_host(host, ctx.global.allow_http)?;
+    let mut input = String::new();
+    std::io::stdin()
+        .take(MAX_TOKEN_INPUT)
+        .read_to_string(&mut input)
+        .map_err(|e| Error::io(format!("cannot read the token from stdin: {e}")))?;
+    let token = input
+        .lines()
+        .next()
+        .and_then(Token::new)
+        .ok_or_else(|| Error::usage("no token on stdin"))?;
+
+    let client = Client::with_token(host.clone(), &token, ctx.out)?;
+    let whoami = client.get(client.url(&["whoami"])?).await?;
+    let user = whoami
+        .pointer("/user/username")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let path = config::store(&host, token, user.clone())?;
+    let body = json!({
+        "host": config::host_key(&host),
+        "user": user,
+        "config_file": path.display().to_string(),
+    });
+    ctx.out.show(&body, |_| {
+        format!(
+            "Logged in to {} as {} (token stored in {})",
+            config::host_key(&host),
+            user.as_deref().unwrap_or("?"),
+            path.display()
+        )
+    });
+    if config::env_token_set() {
+        ctx.out
+            .note("note: GQ_TOKEN is set and takes precedence over the stored token");
+    }
+    Ok(())
+}
+
+async fn status(ctx: &Ctx) -> Result<()> {
+    let credentials = config::resolve(ctx.global.host.as_deref(), ctx.global.allow_http)?;
+    let client = Client::new(&credentials, ctx.out)?;
+    let whoami = client.get(client.url(&["whoami"])?).await?;
+    let body = json!({
+        "host": config::host_key(&credentials.host),
+        "token_source": credentials.source.as_str(),
+        "whoami": whoami,
+    });
+    ctx.out.show(&body, |body| {
+        let whoami = &body["whoami"];
+        let user = &whoami["user"];
+        let token = &whoami["token"];
+        let admin = if user["is_admin"].as_bool() == Some(true) {
+            " (instance admin)"
+        } else {
+            ""
+        };
+        let mut lines = vec![
+            format!("Host:    {}", output::field(body, "host")),
+            format!("User:    {}{admin}", output::field(user, "username")),
+            format!(
+                "Token:   {} (from {}), expires {}",
+                output::field(token, "label"),
+                output::field(body, "token_source"),
+                output::field(token, "expires_at")
+            ),
+            format!("Scopes:  {}", output::list(token, "scopes")),
+        ];
+        let repos: Vec<String> = output::items(&whoami["scopes"])
+            .iter()
+            .map(|scope| {
+                format!(
+                    "  {}  {}",
+                    output::field(scope, "repo"),
+                    output::field(scope, "permission")
+                )
+            })
+            .collect();
+        if !repos.is_empty() {
+            lines.push("Repos:".to_string());
+            lines.extend(repos);
+        }
+        lines.join("\n")
+    });
+    Ok(())
+}
+
+fn logout(ctx: &Ctx) -> Result<()> {
+    let host = config::logout_target(ctx.global.host.as_deref(), ctx.global.allow_http)?;
+    let removed = config::forget(&host)?;
+    let body = json!({ "host": config::host_key(&host), "logged_out": removed });
+    ctx.out.show(&body, |_| {
+        if removed {
+            format!("Logged out of {}", config::host_key(&host))
+        } else {
+            format!("No token stored for {}", config::host_key(&host))
+        }
+    });
+    if config::env_token_set() {
+        ctx.out.note("note: GQ_TOKEN is still set and still applies");
+    }
+    Ok(())
+}

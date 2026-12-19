@@ -296,3 +296,63 @@ async fn release_then_claim_succeeds_under_a_fresh_etag() {
         Some(new_uid)
     );
 }
+
+/// A config written before workflow states (no `workflow_states` key) reads
+/// back with the open/closed pair, and one that never edited them is
+/// written without the key, so an older release reads exactly what it
+/// always did.
+#[test]
+fn a_repo_config_that_never_edited_its_workflow_uses_and_writes_the_default_pair() {
+    use gitquarry_core::storage::entities::RepoConfig;
+    let old: RepoConfig = serde_json::from_str(r#"{"uid":"u1","full_name":"acme/proj","labels":[]}"#).unwrap();
+    assert!(old.workflow_states.is_empty());
+    let effective = old.effective_workflow_states();
+    assert_eq!(
+        effective
+            .iter()
+            .map(|s| (s.id.as_str(), s.terminal))
+            .collect::<Vec<_>>(),
+        vec![("open", false), ("closed", true)]
+    );
+    let written = serde_json::to_value(&old).unwrap();
+    assert!(written.get("workflow_states").is_none(), "{written}");
+}
+
+/// Same discipline as the workflow: a config with no `issue_priorities` or
+/// `issue_kinds` key offers the defaults and is written back without them.
+#[test]
+fn a_repo_config_that_never_edited_its_issue_fields_uses_and_writes_the_defaults() {
+    use gitquarry_core::storage::entities::RepoConfig;
+    let old: RepoConfig = serde_json::from_str(r#"{"uid":"u1","full_name":"acme/proj","labels":[]}"#).unwrap();
+    assert!(old.issue_priorities.is_empty());
+    assert!(old.issue_kinds.is_empty());
+    let ids = |choices: &[gitquarry_core::storage::entities::IssueChoice]| {
+        choices.iter().map(|c| c.id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(&old.effective_issue_priorities()),
+        ["urgent", "high", "medium", "low"]
+    );
+    assert_eq!(ids(&old.effective_issue_kinds()), ["bug", "feature", "task"]);
+    let written = serde_json::to_value(&old).unwrap();
+    assert!(written.get("issue_priorities").is_none(), "{written}");
+    assert!(written.get("issue_kinds").is_none(), "{written}");
+}
+
+/// kb #168: a config written before the setting existed gets the owner's
+/// chosen default (only merges into the default branch close issues), and
+/// only a repo that picked `any_branch` writes the key at all.
+#[test]
+fn a_repo_config_without_close_issues_on_closes_only_on_the_default_branch() {
+    use gitquarry_core::storage::entities::{CloseIssuesOn, RepoConfig};
+    let mut config: RepoConfig = serde_json::from_str(r#"{"uid":"u1","full_name":"acme/proj","labels":[]}"#).unwrap();
+    assert_eq!(config.close_issues_on, CloseIssuesOn::DefaultBranch);
+    let written = serde_json::to_value(&config).unwrap();
+    assert!(written.get("close_issues_on").is_none(), "{written}");
+
+    config.close_issues_on = CloseIssuesOn::AnyBranch;
+    let written = serde_json::to_value(&config).unwrap();
+    assert_eq!(written["close_issues_on"], "any_branch");
+    let read: RepoConfig = serde_json::from_value(written).unwrap();
+    assert_eq!(read.close_issues_on, CloseIssuesOn::AnyBranch);
+}

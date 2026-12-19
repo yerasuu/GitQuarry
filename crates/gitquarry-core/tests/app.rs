@@ -2,9 +2,12 @@ use gitquarry_core::app::*;
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::Cas;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// `app::LOGIN_MAX_ATTEMPTS`: failures a username gets before any delay.
 const LOGIN_MAX_ATTEMPTS: usize = 5;
+/// `app::LOGIN_MAX_FAILURES_PER_CLIENT`: failed attempts per address and minute.
+const LOGIN_MAX_FAILURES_PER_CLIENT: usize = 30;
 /// `app::GIT_RATE_LIMIT_{ANONYMOUS,AUTHENTICATED}_MAX`: git requests per
 /// window for an IP, and for a signed-in username.
 const GIT_RATE_LIMIT_ANONYMOUS_MAX: usize = 30;
@@ -12,31 +15,84 @@ const GIT_RATE_LIMIT_AUTHENTICATED_MAX: usize = 120;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
-fn penalises_after_max_attempts_and_clear_resets_it() {
+fn penalises_after_max_attempts_and_success_resets_it() {
     let attempts = LoginAttempts::default();
     for _ in 0..LOGIN_MAX_ATTEMPTS {
         assert!(attempts.penalty("alice").is_zero());
-        attempts.record_failure("alice");
+        assert_eq!(attempts.begin(None, "alice"), Attempt::After(Duration::ZERO));
     }
     assert!(!attempts.penalty("alice").is_zero());
     // A different username is unaffected — the penalty is never a lockout
     // one account can inflict on another.
     assert!(attempts.penalty("bob").is_zero());
 
-    attempts.clear("alice");
+    attempts.succeeded(None, "alice");
     assert!(attempts.penalty("alice").is_zero());
 }
 
 #[test]
-fn the_penalty_doubles_per_failure_past_the_cap_and_stops_at_ten_seconds() {
+fn the_penalty_doubles_per_failure_past_the_cap() {
     let attempts = LoginAttempts::default();
     let mut penalties = Vec::with_capacity(9);
     for _ in 0..9 {
-        attempts.record_failure("alice");
+        let _ = attempts.begin(None, "alice");
         penalties.push(attempts.penalty("alice").as_secs());
     }
-    // Free up to the cap, 1s at it, then doubling until the 10s ceiling.
-    assert_eq!(penalties, [0, 0, 0, 0, 1, 2, 4, 8, 10]);
+    // Free up to the cap, 1s at it, then doubling. The ninth attempt would
+    // start past the 10s ceiling, so it is refused and not counted.
+    assert_eq!(penalties, [0, 0, 0, 0, 1, 2, 4, 8, 8]);
+}
+
+/// Regression for #384: attempts admitted at the same moment, before any of
+/// them has been checked, each see the ones before and queue behind them,
+/// so a burst can't get every guess checked at the price of one penalty.
+#[test]
+fn simultaneous_attempts_queue_behind_each_other_and_the_overflow_is_refused() {
+    let attempts = LoginAttempts::default();
+    let waits: Vec<_> = (0..9)
+        .map(|_| match attempts.begin(None, "alice") {
+            Attempt::After(wait) => Some(wait.as_secs_f64().round() as u64),
+            Attempt::Refused => None,
+        })
+        .collect();
+    // Five free, then 1s, 1+2, 1+2+4 after the previous start; the next
+    // would start 15s out, past the 10s ceiling.
+    assert_eq!(
+        waits,
+        [
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(1),
+            Some(3),
+            Some(7),
+            None
+        ]
+    );
+}
+
+#[test]
+fn one_client_is_capped_across_usernames_and_a_success_gives_its_attempt_back() {
+    let attempts = LoginAttempts::default();
+    for i in 0..LOGIN_MAX_FAILURES_PER_CLIENT {
+        assert_eq!(
+            attempts.begin(Some("10.0.0.1"), &format!("user{i}")),
+            Attempt::After(Duration::ZERO)
+        );
+    }
+    assert_eq!(attempts.begin(Some("10.0.0.1"), "someone-new"), Attempt::Refused);
+    assert_eq!(
+        attempts.begin(Some("10.0.0.2"), "someone-new"),
+        Attempt::After(Duration::ZERO)
+    );
+
+    attempts.succeeded(Some("10.0.0.1"), "user0");
+    assert_eq!(
+        attempts.begin(Some("10.0.0.1"), "someone-new"),
+        Attempt::After(Duration::ZERO)
+    );
 }
 
 #[test]
@@ -46,19 +102,19 @@ fn locked_count_reflects_only_usernames_actually_over_the_cap() {
 
     // One failure short of the cap: not locked yet, doesn't count.
     for _ in 0..LOGIN_MAX_ATTEMPTS - 1 {
-        attempts.record_failure("alice");
+        let _ = attempts.begin(None, "alice");
     }
     assert_eq!(attempts.locked_count(), 0);
 
-    attempts.record_failure("alice");
+    let _ = attempts.begin(None, "alice");
     assert_eq!(attempts.locked_count(), 1);
 
     for _ in 0..LOGIN_MAX_ATTEMPTS {
-        attempts.record_failure("bob");
+        let _ = attempts.begin(None, "bob");
     }
     assert_eq!(attempts.locked_count(), 2);
 
-    attempts.clear("alice");
+    attempts.succeeded(None, "alice");
     assert_eq!(attempts.locked_count(), 1);
 }
 

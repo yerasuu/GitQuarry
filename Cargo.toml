@@ -3,15 +3,19 @@ members = [
     "crates/gitquarry-wire",
     "crates/gitquarry-gpg",
     "crates/gitquarry-i18n",
+    "crates/gitquarry-config",
     "crates/gitquarry-auth-crypto",
     "crates/gitquarry-core",
     "crates/gitquarry-domain",
     "crates/gitquarry-webui",
     "crates/gitquarry-server",
     "crates/gitquarry-federation",
+    "crates/gitquarry-tracker",
+    "crates/gitquarry-artifacts",
     "crates/gitquarry-forge-clients",
     "crates/gitquarry-mirror-external",
     "crates/gitquarry-test-support",
+    "crates/gitquarry-cli",
 ]
 # No root [package]: this manifest is workspace-only. `cargo build` from
 # here builds every member; `cargo build -p gitquarry` builds just the
@@ -28,7 +32,7 @@ resolver = "2"
 # creates that many chances to disagree. `description` stays per-crate, being
 # the one field that genuinely differs.
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 # Raising this is a breaking change for anyone building from source, so it
 # moves deliberately and all at once -- never one crate at a time.
@@ -41,6 +45,7 @@ license = "AGPL-3.0-or-later"
 # A member adds only the features it needs on top (`{ workspace = true,
 # features = [..] }`). A dependency one member uses stays in that member.
 gitquarry-auth-crypto = { path = "crates/gitquarry-auth-crypto" }
+gitquarry-config = { path = "crates/gitquarry-config" }
 gitquarry-core = { path = "crates/gitquarry-core" }
 gitquarry-domain = { path = "crates/gitquarry-domain" }
 gitquarry-forge-clients = { path = "crates/gitquarry-forge-clients" }
@@ -63,6 +68,7 @@ ed25519-dalek = { version = "3.0.0", default-features = false, features = ["allo
 form_urlencoded = "1.2.2"
 futures = "0.3.34"
 hmac = "0.13.0"
+icu_normalizer = { version = "2.3.0", default-features = false, features = ["compiled_data"] }
 openidconnect = { version = "4.0.1", features = ["reqwest"] }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "std"] }
 rand = "0.10.3"
@@ -70,6 +76,11 @@ rand = "0.10.3"
 # `json` (`query`, `form`) are its own to add: nothing else in the graph
 # enables them for us since s3db dropped its Azure/GCS drivers.
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+# Only for `gitquarry_wire::tls`, which installs aws-lc-rs as the process
+# default provider. aws-lc-rs is already the SDK's and reqwest 0.13's backend,
+# so this adds no second TLS stack; `prefer-post-quantum` is named here so
+# X25519MLKEM768 stays first even if the SDK stops enabling it for us.
+rustls = { version = "0.23.46", default-features = false, features = ["std", "aws-lc-rs", "prefer-post-quantum"] }
 # Its own project: pinned by tag, never a floating branch, so a rebuild
 # always resolves the exact same engine. Public repo over plain https.
 s3db = { git = "https://git.yerasuu.com/yerasuu/s3db", tag = "v0.6.1" }
@@ -81,9 +92,22 @@ sha2 = "0.11.0"
 subtle = "2.6.1"
 tempfile = "3.27.0"
 tokio = "1.53.2"
-toml = "1.1.8+spec-1.1.0"
+toml = "1.1.8"
 tracing = "0.1.44"
 
 [profile.release]
 debug = false
 incremental = false
+# A network server: an integer overflow panics (the request fails, unwinding
+# as any panic does) instead of wrapping into a bad length or index.
+overflow-checks = true
+# Whole-program optimisation for the shipped binaries. Thin, not fat: fat LTO
+# with one codegen unit pushes the four-binary image build on the arm64
+# runner towards its time limit for little gain.
+lto = "thin"
+codegen-units = 1
+# Drops the debug info the dependencies' rlibs still carry but keeps the
+# symbol table, so a panic backtrace still names its functions.
+strip = "debuginfo"
+# `panic` stays `unwind`: `abort` would turn a panicking request task into a
+# dead server.

@@ -70,7 +70,7 @@ async fn seed_from_remote_copies_a_real_repo_from_a_real_remote() {
     }
 
     let dir_a = tempfile::tempdir().unwrap();
-    let ctx_a = gitquarry_test_support::ctx(dir_a.path());
+    let ctx_a = gitquarry_test_support::lab_peers(dir_a.path());
 
     let dest_owner = gitquarry_core::storage::entities::OwnerRef::User(Uid::from("alice-uid".to_string()));
     let dest = seed_from_remote(
@@ -105,6 +105,7 @@ async fn seed_from_remote_copies_a_real_repo_from_a_real_remote() {
         })
     );
     assert_eq!(new_config.forked_from, None);
+    assert!(new_config.created_at.is_some(), "a seeded repo is stamped as created");
 
     let (manifest, _etag) = dest.remote.get_manifest().await.unwrap();
     assert_eq!(manifest.refs.get("refs/heads/main"), Some(&sha));
@@ -115,4 +116,18 @@ async fn seed_from_remote_copies_a_real_repo_from_a_real_remote() {
         .unwrap();
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].sha, sha);
+}
+
+/// A peer labelled `..` must not turn `_remote/<peer>/<repo>` into a path
+/// outside `_remote/`; the mirror is refused before anything is created.
+#[tokio::test]
+async fn remote_mirror_rejects_a_dot_dot_peer_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::lab_peers(dir.path());
+
+    let Err(err) = ctx.open_remote_mirror_at("..", "http://127.0.0.1:9", "escaped").await else {
+        panic!("a `..` peer label must be refused");
+    };
+    assert!(err.to_string().contains("invalid mirror path"), "{err:#}");
+    assert!(!ctx.mirrors_root.join("escaped").exists());
 }

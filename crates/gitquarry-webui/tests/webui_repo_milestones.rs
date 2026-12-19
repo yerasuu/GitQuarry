@@ -1,0 +1,367 @@
+#![cfg(feature = "tracker")]
+//! The milestones view and the milestone picker on an issue, driven through
+//! `webui::router` against a real tracker.
+
+use axum::http::StatusCode;
+use gitquarry_core::auth::domain::user;
+use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
+use std::sync::Arc;
+
+async fn view(f: &TrackerFixture, query: &str, cookie: Option<&str>) -> String {
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let page = Session::get_as(&app, &format!("/team/proj?{query}"), cookie).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    page.body
+}
+
+#[tokio::test]
+async fn milestones_list_shows_hint_when_empty() {
+    let f = tracker_fixture(&[]).await;
+    let html = view(&f, "view=milestones", None).await;
+    assert!(html.contains("no open milestones"), "{html}");
+    assert!(html.contains("no closed milestones"), "{html}");
+}
+
+#[tokio::test]
+async fn milestones_list_shows_each_milestone_split_by_status() {
+    let f = tracker_fixture(&[]).await;
+    gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "first stable", "2026-12-01")
+        .await
+        .unwrap();
+    let closed = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v0.9", "beta", "")
+        .await
+        .unwrap();
+    gitquarry_tracker::domain::milestone::close(&f.tracker, &f.target, closed.number, Locale::En)
+        .await
+        .unwrap();
+
+    let html = view(&f, "view=milestones", None).await;
+    assert!(html.contains("v1.0"), "{html}");
+    assert!(html.contains("v0.9"), "{html}");
+    assert!(html.contains("2026-12-01"), "{html}");
+    // Anonymous viewer: no manage forms (create/close/reopen).
+    assert!(!html.contains(r#"action="/_milestones""#));
+    assert!(!html.contains(r#"action="/_milestones/close""#));
+}
+
+#[tokio::test]
+async fn issue_edit_form_marks_the_current_milestone_selected() {
+    let f = tracker_fixture(&[]).await;
+    gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "", "")
+        .await
+        .unwrap();
+    let current = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v2.0", "", "")
+        .await
+        .unwrap();
+    let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
+        .await
+        .unwrap();
+    gitquarry_tracker::domain::issue::edit(
+        &f.tracker,
+        &f.target,
+        issue.number,
+        gitquarry_tracker::domain::issue::IssueEdit {
+            title: "Bug",
+            body: "b",
+            labels_csv: "",
+            assignees_csv: "",
+            milestone: Some(current.number),
+            fields: Default::default(),
+        },
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    gitquarry_test_support::user(&f.ctx, "carol", false).await;
+    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let session = Session::login(&app, "carol").await;
+
+    let html = view(
+        &f,
+        &format!("view=issue&number={}", issue.number),
+        Some(&session.cookie),
+    )
+    .await;
+    assert!(
+        html.contains(&format!(r#"value="{}" selected"#, current.number)),
+        "{html}"
+    );
+    assert!(!html.contains(r#"value="1" selected"#), "{html}");
+}
+
+/// `fields` POSTed to `route` by a logged-in user with no grant on
+/// `team/proj` after it was made private: refused as 404, the same answer a
+/// repo that doesn't exist gets, not as a 403 that confirms it does.
+async fn assert_hidden_from_an_outsider(route: &str, fields: &[(&str, &str)]) {
+    let f = tracker_fixture(&[]).await;
+    let (mut config, etag) = f.repo.remote.get_repo_config().await.unwrap();
+    config.visibility = Visibility::Private;
+    gitquarry_core::storage::settings::put_repo_config(
+        f.ctx.backend().as_ref(),
+        f.repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &f.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    gitquarry_test_support::user(&f.ctx, "mallory", false).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let session = Session::login(&app, "mallory").await;
+
+    let mut all = vec![("repo", "team/proj")];
+    all.extend_from_slice(fields);
+    let page = session.post(&app, route, &all).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{route}: {}", page.body);
+    let refusal = gitquarry_i18n::shared::repo::write_permission_required(Locale::En);
+    assert!(!page.body.contains(&refusal), "{route}: {}", page.body);
+}
+
+#[tokio::test]
+async fn milestones_create_404s_for_an_outsider_on_a_private_repo() {
+    assert_hidden_from_an_outsider("/_milestones", &[("title", "v1")]).await;
+}
+
+#[tokio::test]
+async fn milestones_edit_404s_for_an_outsider_on_a_private_repo() {
+    assert_hidden_from_an_outsider("/_milestones/edit", &[("number", "1"), ("title", "v1")]).await;
+}
+
+#[tokio::test]
+async fn milestones_close_404s_for_an_outsider_on_a_private_repo() {
+    assert_hidden_from_an_outsider("/_milestones/close", &[("number", "1")]).await;
+}
+
+#[tokio::test]
+async fn milestones_reopen_404s_for_an_outsider_on_a_private_repo() {
+    assert_hidden_from_an_outsider("/_milestones/reopen", &[("number", "1")]).await;
+}
+
+#[tokio::test]
+async fn milestones_bulk_404s_for_an_outsider_on_a_private_repo() {
+    assert_hidden_from_an_outsider("/_milestones/bulk", &[("action", "close")]).await;
+}
+
+async fn developer_session(f: &TrackerFixture) -> (axum::Router, Session) {
+    gitquarry_test_support::user(&f.ctx, "carol", false).await;
+    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let session = Session::login(&app, "carol").await;
+    (app, session)
+}
+
+#[tokio::test]
+async fn milestones_bulk_close_and_reopen_apply_to_every_repeated_number() {
+    use gitquarry_tracker::storage::milestones::MilestoneStatus;
+    let f = tracker_fixture(&[]).await;
+    for title in ["v1", "v2", "v3"] {
+        gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, title, "", "")
+            .await
+            .unwrap();
+    }
+    let (app, carol) = developer_session(&f).await;
+
+    for (action, expected) in [("close", MilestoneStatus::Closed), ("reopen", MilestoneStatus::Open)] {
+        let fields = [
+            ("repo", "team/proj"),
+            ("numbers", "1"),
+            ("numbers", "2"),
+            ("numbers", "3"),
+            ("action", action),
+        ];
+        let page = carol.post(&app, "/_milestones/bulk", &fields).await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+        for number in [1, 2, 3] {
+            let milestone = gitquarry_tracker::domain::milestone::get(&f.tracker, &f.target, number)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(milestone.status, expected, "{action} #{number}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn milestones_bulk_refuses_a_selection_over_the_cap() {
+    let f = tracker_fixture(&[]).await;
+    let (app, carol) = developer_session(&f).await;
+    let numbers: Vec<String> = (1..=101).map(|n| n.to_string()).collect();
+    let mut fields = vec![("repo", "team/proj"), ("action", "close")];
+    fields.extend(numbers.iter().map(|n| ("numbers", n.as_str())));
+    let page = carol.post(&app, "/_milestones/bulk", &fields).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+}
+
+#[tokio::test]
+async fn an_open_milestone_past_its_due_date_is_marked_overdue() {
+    let f = tracker_fixture(&[]).await;
+    let create = |title: &'static str, due: &'static str| {
+        gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, title, "", due)
+    };
+    create("stale", "2020-01-01").await.unwrap();
+    create("distant", "2999-01-01").await.unwrap();
+    let closed = create("shipped", "2020-02-02").await.unwrap();
+    gitquarry_tracker::domain::milestone::close(&f.tracker, &f.target, closed.number, Locale::En)
+        .await
+        .unwrap();
+
+    let html = view(&f, "view=milestones", None).await;
+    assert_eq!(html.matches("(overdue)").count(), 1, "{html}");
+    let marker = html.find("(overdue)").unwrap();
+    assert!(
+        html[..marker].rfind("stale").is_some_and(|at| marker - at < 400),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn milestones_are_listed_soonest_due_first() {
+    let f = tracker_fixture(&[]).await;
+    for (title, due) in [("later", "2998-06-01"), ("nodate", ""), ("sooner", "2997-01-01")] {
+        gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, title, "", due)
+            .await
+            .unwrap();
+    }
+    let html = view(&f, "view=milestones", None).await;
+    let at = |title: &str| html.find(&format!("#{title}")).or_else(|| html.find(title)).unwrap();
+    assert!(at("sooner") < at("later") && at("later") < at("nodate"), "{html}");
+}
+
+#[tokio::test]
+async fn a_milestone_description_renders_as_sanitised_markdown_with_mentions() {
+    let f = tracker_fixture(&[]).await;
+    gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Tracked", "b", "alice")
+        .await
+        .unwrap();
+    gitquarry_tracker::domain::milestone::create(
+        &f.tracker,
+        &f.target,
+        "v1.0",
+        "**ship it** see #1 and #77\n\n<script>alert(1)</script>\n\n[bad](javascript:alert(1))",
+        "",
+    )
+    .await
+    .unwrap();
+
+    let html = view(&f, "view=milestones", None).await;
+    assert!(html.contains("<strong>ship it</strong>"), "{html}");
+    assert!(html.contains(r#"<a href="#), "{html}");
+    assert!(html.contains("#77"), "{html}");
+    assert!(!html.contains("<script>alert(1)"), "{html}");
+    assert!(!html.contains("javascript:"), "{html}");
+}
+
+#[tokio::test]
+async fn the_milestones_page_shows_counts_derived_from_the_issues() {
+    let f = tracker_fixture(&[]).await;
+    let milestone = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "", "")
+        .await
+        .unwrap();
+    let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
+        .await
+        .unwrap();
+    gitquarry_tracker::domain::issue::edit(
+        &f.tracker,
+        &f.target,
+        issue.number,
+        gitquarry_tracker::domain::issue::IssueEdit {
+            title: "Bug",
+            body: "b",
+            labels_csv: "",
+            assignees_csv: "",
+            milestone: Some(milestone.number),
+            fields: Default::default(),
+        },
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    let (stored, etag) = gitquarry_tracker::storage::milestones::get_milestone(
+        f.tracker.backend.as_ref(),
+        &f.tracker.cipher,
+        &f.target.uid,
+        milestone.number,
+    )
+    .await
+    .unwrap();
+    let mut stored = stored.unwrap();
+    stored.open_issues = 9;
+    gitquarry_tracker::storage::milestones::put_milestone(
+        f.tracker.backend.as_ref(),
+        &f.tracker.cipher,
+        &f.target.uid,
+        &stored,
+        etag.as_deref(),
+    )
+    .await
+    .unwrap();
+
+    let html = view(&f, "view=milestones", None).await;
+    assert!(html.contains("1 open issue(s) · 0 closed"), "{html}");
+    let healed = gitquarry_tracker::domain::milestone::get(&f.tracker, &f.target, milestone.number)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(healed.open_issues, 1);
+}
+
+#[tokio::test]
+async fn issue_edit_form_still_offers_the_closed_milestone_the_issue_holds() {
+    let f = tracker_fixture(&[]).await;
+    let held = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "", "")
+        .await
+        .unwrap();
+    let other = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v0.9", "", "")
+        .await
+        .unwrap();
+    let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
+        .await
+        .unwrap();
+    gitquarry_tracker::domain::issue::edit(
+        &f.tracker,
+        &f.target,
+        issue.number,
+        gitquarry_tracker::domain::issue::IssueEdit {
+            title: "Bug",
+            body: "b",
+            labels_csv: "",
+            assignees_csv: "",
+            milestone: Some(held.number),
+            fields: Default::default(),
+        },
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    for number in [held.number, other.number] {
+        gitquarry_tracker::domain::milestone::close(&f.tracker, &f.target, number, Locale::En)
+            .await
+            .unwrap();
+    }
+    gitquarry_test_support::user(&f.ctx, "carol", false).await;
+    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let session = Session::login(&app, "carol").await;
+
+    let html = view(
+        &f,
+        &format!("view=issue&number={}", issue.number),
+        Some(&session.cookie),
+    )
+    .await;
+    assert!(html.contains(&format!(r#"value="{}" selected"#, held.number)), "{html}");
+    assert!(
+        !html.contains(&format!(r#"<option value="{}""#, other.number)),
+        "{html}"
+    );
+}

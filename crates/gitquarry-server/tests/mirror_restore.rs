@@ -1,0 +1,346 @@
+//! The real binary against a repo one of whose tags an external mirror
+//! deleted (#286): `gitquarry repack --apply` keeps the tag's objects while
+//! the deletion record is within the mirror's retention and drops them
+//! after it, and `gitquarry mirror` lists the record and restores the tag
+//! from it.
+//!
+//! The tag's commit `c` is reachable from the tag alone, and the repo has
+//! two packs, so a repack that keeps only what the manifest reaches leaves
+//! `c` out.
+
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::crypto::bootstrap;
+use gitquarry_mirror_external::access::{self, ExternalMirror, RefDeletionMode};
+use gitquarry_mirror_external::deletion::{PendingDeletion, PendingStatus, list_pending};
+use gitquarry_mirror_external::domain;
+use gitquarry_mirror_external::engine::{SyncTrigger, sync_mirror_once};
+use gitquarry_test_support::{Work, ctx, git};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::Arc;
+
+const PASSPHRASE: &str = "hunter2";
+const REPO: &str = "alice/keep";
+const MAIN: &str = "refs/heads/main";
+const TAG: &str = "refs/tags/v1";
+
+/// A bucket under `dir` the binary opens with [`PASSPHRASE`], holding
+/// [`REPO`] after its tag [`TAG`] was deleted here by an `Auto` mirror
+/// because the forge (a local bare repo) no longer had it.
+struct Fixture {
+    dir: tempfile::TempDir,
+    config: PathBuf,
+    /// Only reachable from the deleted tag.
+    c: String,
+    mirror_id: String,
+    _work: Work,
+    _target_dir: tempfile::TempDir,
+}
+
+/// An instance over the fixture's bucket. Every one must be dropped before
+/// the binary runs: redb holds an exclusive lock. `mirrors` names a fresh
+/// cache directory, so what it reads comes from the bucket, not from packs
+/// an earlier instance left on disk.
+async fn instance(dir: &Path, mirrors: &str) -> AppContext {
+    let base = ctx(dir);
+    let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)
+        .await
+        .unwrap();
+    AppContext {
+        cipher: Arc::new(cipher),
+        mirrors_root: dir.join(mirrors),
+        ..base
+    }
+}
+
+async fn resolve(ctx: &AppContext) -> ResolvedRepo {
+    ctx.resolve_repo(REPO).await.unwrap().unwrap()
+}
+
+impl Fixture {
+    async fn new() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("gitquarry.toml");
+        gitquarry_test_support::private_file::write_private(
+            &config,
+            format!(
+                "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
+                dir.path().join("bucket").to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let work = Work::new().await;
+        let a = work.commit(&[("f.txt", "a\n")], "a").await;
+        git(work.path(), &["checkout", "-q", "--detach", &a]).await;
+        let c = work.commit(&[("tagged.txt", "only the tag reaches this\n")], "c").await;
+        git(work.path(), &["tag", "v1", &c]).await;
+        git(work.path(), &["checkout", "-q", "main"]).await;
+
+        let ctx = instance(dir.path(), "mirrors").await;
+        let repo = ctx.create_repo(REPO).await.unwrap().unwrap();
+        work.push(&repo, MAIN).await;
+        // A second push, so there are two packs to consolidate.
+        let d = work.commit(&[("f.txt", "d\n")], "d").await;
+        work.push(&repo, MAIN).await;
+
+        let target_dir = tempfile::tempdir().unwrap();
+        let target = target_dir.path().join("target.git");
+        git(
+            target_dir.path(),
+            &["clone", "-q", "--bare", &work.path().to_string_lossy(), "target.git"],
+        )
+        .await;
+        git(&target, &["tag", "-d", "v1"]).await;
+
+        let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
+            .await
+            .unwrap();
+        settings.mirror_extra_hosts.push("example.invalid".to_string());
+        gitquarry_core::storage::settings::put_settings(
+            ctx.backend().as_ref(),
+            &settings,
+            etag.as_deref(),
+            &ctx.cipher,
+        )
+        .await
+        .unwrap();
+        let mirror = domain::create(
+            &ctx,
+            &repo.uid,
+            ExternalMirror {
+                remote_url: "https://example.invalid/acme/target.git".to_string(),
+                token: "test-token-286".to_string(),
+                enabled: true,
+                label: "target".to_string(),
+                deletions: RefDeletionMode::Auto,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        for (name, sha) in [(MAIN, &d), (TAG, &c)] {
+            access::update_last_synced(ctx.backend().as_ref(), &ctx.cipher, &repo.uid, &mirror.id, name, sha)
+                .await
+                .unwrap();
+        }
+        let (mut stored, _etag) = domain::get(&ctx, &repo.uid, &mirror.id).await.unwrap().unwrap();
+        stored.remote_url = target.to_string_lossy().to_string();
+        let report = sync_mirror_once(&ctx, &repo, &stored, SyncTrigger::Sweep)
+            .await
+            .unwrap();
+        assert_eq!(report.deletions_applied, [TAG], "{report:?}");
+        assert_eq!(repo.remote.list_pack_names().await.unwrap().len(), 2);
+
+        Fixture {
+            dir,
+            config,
+            c,
+            mirror_id: mirror.id,
+            _work: work,
+            _target_dir: target_dir,
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let out = self.run_any(args);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        out
+    }
+
+    fn run_any(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+            .args(args)
+            .env("GITQUARRY_CONFIG", &self.config)
+            .output()
+            .unwrap()
+    }
+
+    fn restore(&self, side: &str, apply: bool) -> Output {
+        let mut args = vec![
+            "mirror",
+            "restore",
+            "--repo",
+            REPO,
+            "--mirror",
+            &self.mirror_id,
+            "--ref",
+            TAG,
+            "--side",
+            side,
+        ];
+        if apply {
+            args.push("--apply");
+        }
+        self.run_any(&args)
+    }
+
+    async fn local_tag(&self) -> Option<String> {
+        let ctx = instance(self.dir.path(), "mirrors-tag").await;
+        let (manifest, _etag) = resolve(&ctx).await.remote.get_manifest().await.unwrap();
+        manifest.refs.get(TAG).cloned()
+    }
+
+    /// Whether `sha` and its history can be read from the repo's packs as
+    /// they are in the bucket now.
+    async fn readable(&self, sha: &str, mirrors: &str) -> bool {
+        let ctx = instance(self.dir.path(), mirrors).await;
+        let repo = resolve(&ctx).await;
+        let mirror = ctx.open_mirror(&repo).await.unwrap();
+        gitquarry_core::git::objects_complete(&mirror.path, sha).await.unwrap()
+    }
+
+    async fn pack_count(&self) -> usize {
+        let ctx = instance(self.dir.path(), "mirrors-count").await;
+        resolve(&ctx).await.remote.list_pack_names().await.unwrap().len()
+    }
+
+    fn records(&self, repo: &ResolvedRepo) -> s3db::Collection {
+        s3db::Collection::new_owned(format!(
+            "{}/{}/mirrors/{}/pending-deletions",
+            gitquarry_core::storage::REPOS_PREFIX,
+            repo.uid,
+            self.mirror_id
+        ))
+    }
+
+    /// Adds a record of a deletion at `sha`, applied just now.
+    async fn add_record(&self, sha: &str) {
+        let mut record = self.applied().await.remove(0);
+        let ctx = instance(self.dir.path(), "mirrors-add").await;
+        let repo = resolve(&ctx).await;
+        record.ref_name = "refs/tags/gone".to_string();
+        record.expected_sha = sha.to_string();
+        self.records(&repo)
+            .put(ctx.backend().as_ref(), &ctx.cipher, "applied-by-hand", &record, None)
+            .await
+            .unwrap();
+    }
+
+    /// Moves the one deletion record `days` into the past.
+    async fn age_record(&self, days: u64) {
+        let ctx = instance(self.dir.path(), "mirrors-age").await;
+        let repo = resolve(&ctx).await;
+        let collection = self.records(&repo);
+        let names = collection.list_names(ctx.backend().as_ref()).await.unwrap();
+        assert_eq!(names.len(), 1, "{names:?}");
+        let (record, etag) = collection
+            .get::<PendingDeletion>(ctx.backend().as_ref(), &ctx.cipher, &names[0])
+            .await
+            .unwrap();
+        let mut record = record.unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        record.created_at = gitquarry_core::storage::audit::format_unix_secs(now - days * 24 * 60 * 60);
+        collection
+            .put(ctx.backend().as_ref(), &ctx.cipher, &names[0], &record, etag.as_deref())
+            .await
+            .unwrap();
+    }
+
+    async fn applied(&self) -> Vec<PendingDeletion> {
+        let ctx = instance(self.dir.path(), "mirrors-records").await;
+        let repo = resolve(&ctx).await;
+        let mut records = list_pending(&ctx, &repo.uid, &self.mirror_id).await.unwrap();
+        records.retain(|r| r.status == PendingStatus::Applied);
+        records
+    }
+}
+
+#[tokio::test]
+async fn repack_keeps_the_objects_of_a_deleted_tag_that_can_be_restored() {
+    let f = Fixture::new().await;
+    assert_eq!(f.applied().await.len(), 1);
+
+    let out = f.run(&["repack", REPO, "--apply"]);
+
+    assert_eq!(f.pack_count().await, 1);
+    assert!(f.readable(&f.c, "mirrors-after").await);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("keeping the objects of 1 deleted or overwritten ref(s)"));
+}
+
+#[tokio::test]
+async fn repack_drops_the_objects_of_a_deleted_tag_once_its_record_expired() {
+    let f = Fixture::new().await;
+    f.age_record(31).await;
+    assert!(f.readable(&f.c, "mirrors-before").await);
+
+    f.run(&["repack", REPO, "--apply"]);
+
+    assert_eq!(f.pack_count().await, 1);
+    assert!(!f.readable(&f.c, "mirrors-after").await);
+}
+
+/// A record whose objects are already gone can't be restored either way; it
+/// is reported, and the others are still kept.
+#[tokio::test]
+async fn repack_skips_a_record_whose_objects_are_already_gone() {
+    let f = Fixture::new().await;
+    f.add_record(&"1".repeat(40)).await;
+
+    let out = f.run(&["repack", REPO, "--apply"]);
+
+    assert_eq!(f.pack_count().await, 1);
+    assert!(f.readable(&f.c, "mirrors-after").await);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("objects to keep are already missing"), "{stderr}");
+    assert!(
+        stderr.contains("keeping the objects of 1 deleted or overwritten ref(s)"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
+async fn mirror_deletions_lists_the_record_as_restorable() {
+    let f = Fixture::new().await;
+
+    let out = f.run(&["mirror", "deletions", "--repo", REPO]);
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains(&format!("mirror {} (target)", f.mirror_id)), "{stdout}");
+    assert!(stdout.contains("records kept 30 days"), "{stdout}");
+    assert!(stdout.contains(&format!("restorable local  {TAG} {}", f.c)), "{stdout}");
+}
+
+/// The whole story: the tag deleted here survives a repack and is restored
+/// from its record, first as a dry run that writes nothing.
+#[tokio::test]
+async fn mirror_restore_brings_a_deleted_tag_back_after_a_repack() {
+    let f = Fixture::new().await;
+    f.run(&["repack", REPO, "--apply"]);
+
+    let dry = f.restore("local", false);
+    assert!(dry.status.success(), "{}", String::from_utf8_lossy(&dry.stderr));
+    let stdout = String::from_utf8_lossy(&dry.stdout);
+    assert!(
+        stdout.contains(&format!("would restore: local {TAG} at {}", f.c)),
+        "{stdout}"
+    );
+    assert_eq!(f.local_tag().await, None);
+
+    let applied = f.restore("local", true);
+    assert!(applied.status.success(), "{}", String::from_utf8_lossy(&applied.stderr));
+    assert!(String::from_utf8_lossy(&applied.stdout).contains("restored: local"));
+    assert_eq!(f.local_tag().await, Some(f.c.clone()));
+    assert!(f.readable(&f.c, "mirrors-restored").await);
+    assert!(f.applied().await.is_empty(), "the record is marked restored");
+
+    let listing = f.run(&["mirror", "deletions", "--repo", REPO, "--mirror", &f.mirror_id]);
+    assert!(String::from_utf8_lossy(&listing.stdout).contains("restored   local"));
+    let again = f.restore("local", true);
+    assert!(!again.status.success());
+}
+
+/// A record of the other side doesn't exist: nothing to restore.
+#[tokio::test]
+async fn mirror_restore_refuses_a_side_with_no_record() {
+    let f = Fixture::new().await;
+
+    let out = f.restore("remote", true);
+
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("can be restored"));
+    assert_eq!(f.local_tag().await, None);
+}

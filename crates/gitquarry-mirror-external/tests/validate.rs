@@ -67,6 +67,26 @@ fn validate_mirror_url_still_allows_internal_forges() {
 }
 
 #[test]
+fn a_host_the_url_parsers_disagree_on_is_refused() {
+    // WHATWG (the forge clients) ends the authority at `\\` and connects to
+    // 169.254.169.254; a textual split took the whole thing for a host under
+    // `*.example.com`.
+    // The sync-time check covers a URL stored before the save edge refused it.
+    let zone = ["*.example.com".to_string()];
+    for bad in [
+        "http://169.254.169.254\\.example.com/a/b",
+        "http://169.254.169.254%2f.example.com/a/b",
+        "https://g\u{ed}t.example.com/a/b",
+    ] {
+        assert!(validate_mirror_url(bad).is_err(), "{bad:?} accepted");
+        assert!(check_host_allowed(bad, &zone).is_err(), "{bad:?} allowed");
+    }
+    assert!(validate_mirror_url("http://git.example.com/a\\b").is_err());
+    assert!(validate_mirror_url("https://git_lab.example.com:8443/a/b").is_ok());
+    assert!(validate_mirror_url("http://[::1]:3000/o/r.git").is_ok());
+}
+
+#[test]
 fn a_url_with_no_host_is_refused() {
     // Would otherwise slip past the host allowlist by having no host to
     // match against.
@@ -131,8 +151,134 @@ fn a_wildcard_covers_subdomains_but_not_the_zone_itself() {
 }
 
 #[test]
+fn plain_http_needs_an_entry_that_says_so() {
+    // The token goes out with the first request, so plain http is refused
+    // even to the built-in forges unless an entry names the host with
+    // `http://`.
+    let stock = effective_allowed_hosts(&gitquarry_core::storage::entities::ServerSettings::default());
+    for host in BUILTIN_HOSTS {
+        let err = check_host_allowed(&format!("http://{host}/a/b.git"), &stock).unwrap_err();
+        assert!(format!("{err:#}").contains(&format!("http://{host}")), "{err:#}");
+    }
+    let allowed = vec!["gitea.lan".to_string(), "http://*.internal.test".to_string()];
+    assert!(check_host_allowed("http://gitea.lan/a/b.git", &allowed).is_err());
+    assert!(check_host_allowed("https://gitea.lan/a/b.git", &allowed).is_ok());
+    assert!(check_host_allowed("http://git.internal.test/a/b.git", &allowed).is_ok());
+    assert!(check_host_allowed("HTTP://git.internal.test/a/b.git", &allowed).is_ok());
+    assert!(check_host_allowed("https://git.internal.test/a/b.git", &allowed).is_ok());
+    assert!(check_host_allowed("http://internal.test/a/b.git", &allowed).is_err());
+}
+
+#[test]
 fn a_plain_local_path_isnt_subject_to_the_allowlist() {
     // No `scheme://` at all: `validate_mirror_url` already refuses to store
     // one, and it names a path rather than any egress.
     assert!(check_host_allowed("/srv/git/repo.git", &[]).is_ok());
+}
+
+#[test]
+fn a_mirror_id_is_exactly_what_generate_mirror_id_mints() {
+    assert!(validate_mirror_id(&gitquarry_mirror_external::access::generate_mirror_id()).is_ok());
+    for bad in [
+        "",
+        "0123456789abcde",
+        "0123456789ABCDEF",
+        "0123456789abcdef0",
+        "../../0123456789",
+        "0123456789abcde/",
+    ] {
+        assert!(validate_mirror_id(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn an_inbound_path_is_refused_when_some_filesystem_would_misread_it() {
+    for ok in ["src/main.rs", "docs/a b.md", ".github-like/x", "a/.gitkeep"] {
+        assert!(validate_inbound_path(ok).is_ok(), "{ok} refused");
+    }
+    for bad in [
+        "",
+        ".git/config",
+        "src/.GIT/hooks/x",
+        "a/.g\u{200c}it/config",
+        "GIT~1/config",
+        "a\\b",
+        "c:/x",
+        "file.txt:stream",
+        "trailing.",
+        "trailing ",
+        "a/../b",
+        "a//b",
+        "/abs",
+        "bell\u{7}",
+    ] {
+        assert!(validate_inbound_path(bad).is_err(), "{bad:?} accepted");
+    }
+    assert!(validate_inbound_path(&vec!["d"; MAX_INBOUND_PATH_DEPTH + 1].join("/")).is_err());
+}
+
+#[test]
+fn a_pr_number_and_a_branch_name_carry_no_refspec_or_option_syntax() {
+    assert_eq!(validate_pr_number("42").unwrap(), 42);
+    for bad in ["", "0", "042", "-1", "+1", "1e3", "99999999999", "4294967296"] {
+        assert!(validate_pr_number(bad).is_err(), "{bad:?} accepted");
+    }
+    for ok in ["main", "release/1.2", "feature_x-y"] {
+        assert!(validate_branch_name(ok).is_ok(), "{ok} refused");
+    }
+    for bad in [
+        "", "-main", "a..b", "a:b", "+main", "a*", "a^", "x.lock", ".hidden", "a/", "a//b", "a b",
+    ] {
+        assert!(validate_branch_name(bad).is_err(), "{bad:?} accepted");
+    }
+}
+
+#[test]
+fn a_mirror_ref_name_is_a_branch_or_tag_without_refspec_syntax() {
+    for ok in [
+        "refs/heads/main",
+        "refs/heads/feature/x-1",
+        "refs/tags/v1.2.3",
+        "refs/heads/a@b",
+    ] {
+        assert!(validate_mirror_ref_name(ok).is_ok(), "{ok}");
+    }
+    for bad in [
+        "main",
+        "refs/heads/",
+        "refs/remotes/origin/main",
+        "refs/gitquarry-mirror/x/refs/heads/main",
+        "refs/heads/a:refs/heads/b",
+        "refs/heads/-dash",
+        "refs/heads/+force",
+        "refs/heads/a..b",
+        "refs/heads/a//b",
+        "refs/heads/.hidden",
+        "refs/heads/x.lock",
+        "refs/heads/a b",
+        "refs/heads/a\nb",
+        "refs/heads/a*",
+        "refs/heads/x@{1}",
+        "refs/heads/trailing/",
+    ] {
+        assert!(validate_mirror_ref_name(bad).is_err(), "{bad:?}");
+    }
+    assert!(validate_mirror_ref_name(&format!("refs/heads/{}", "a".repeat(1100))).is_err());
+}
+
+#[test]
+fn a_diff_path_takes_odd_names_but_nothing_a_tree_cannot_hold() {
+    for ok in [
+        "f.txt",
+        "dir/new\nline.txt",
+        "with space.txt",
+        "-leading-dash",
+        "*.txt",
+        "dir/.hidden",
+    ] {
+        assert!(validate_diff_path(ok).is_ok(), "{ok:?}");
+    }
+    for bad in ["", "/abs", "dir/", "a//b", "../x", "a/./b", "nul\0byte"] {
+        assert!(validate_diff_path(bad).is_err(), "{bad:?}");
+    }
 }

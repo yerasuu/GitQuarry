@@ -9,6 +9,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{Permission, User};
 use crate::storage::Cas;
+use crate::storage::history::forget_deleted_history;
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result, bail};
 use gitquarry_auth_crypto::{password, totp};
@@ -128,15 +129,34 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
     Ok(Some(cas))
 }
 
-/// Best-effort: deletes the user object (the one authoritative, fail-closed
-/// step — every lookup path stops finding them the instant it happens) then
-/// releases every index entry that pointed at them. A no-op if `username`
-/// doesn't exist.
+/// Revokes the user's federation tokens, deletes the user object (the one
+/// authoritative, fail-closed step — every lookup path stops finding them
+/// the instant it happens), then releases, best-effort, every index entry
+/// that pointed at them. Last, it forgets the copies s3db archived of
+/// deleted user records: this one's and those any earlier deletion left
+/// behind. A no-op if `username` doesn't exist.
+///
+/// # Errors
+///
+/// Federation configured but unable to revoke the tokens, with the user
+/// left in place so the delete can be retried. A failed delete of the user
+/// object, with nothing else touched. A failed
+/// purge of the archived copies, with the user already deleted: each copy
+/// holds the password hash, TOTP seed and recovery-code hashes, so the
+/// admin has to learn the deletion didn't finish.
 pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
     let Some(user) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?.0 else {
         return Ok(());
     };
-    access::delete_user_object(ctx.backend().as_ref(), &ctx.cipher, username).await;
+    // A federation token names its owner by username, so it would pass to the
+    // next account created under this name. Revoked first: once the user is
+    // gone a retry is a no-op and nothing would ever revoke them.
+    if let Some(federation) = &ctx.federation {
+        crate::auth::federation_token::revoke_tokens_of(federation, username)
+            .await
+            .context("user not deleted: couldn't revoke their federation tokens")?;
+    }
+    access::delete_user_object(ctx.backend().as_ref(), &ctx.cipher, username).await?;
     let _ = user.release_uid(ctx.backend().as_ref()).await;
     for pubkey in &user.pubkeys {
         if let Ok(fp) = access::key_fingerprint(pubkey) {
@@ -153,7 +173,9 @@ pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
     // that no longer exists, and its emails are free for someone else to
     // claim — both change what a cached verdict should say.
     invalidate_cached_signatures(ctx).await;
-    Ok(())
+    forget_deleted_history(ctx.backend().as_ref(), &User::COLLECTION)
+        .await
+        .context("user deleted, but a sealed copy of their credentials is still in the bucket")
 }
 
 /// Marks every cached commit-signature verdict stale, so the next render
@@ -336,6 +358,38 @@ pub async fn toggle_admin(ctx: &AppContext, username: &str, locale: gitquarry_i1
     let (mut user, etag) = require_user(ctx, username, locale).await?;
     user.is_admin = !user.is_admin;
     access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await
+}
+
+/// One account-level display default, as `/_account/appearance` sets it.
+/// Each value is one the web UI renders; an empty theme, density or locale
+/// means no personal pick, while a text size is always one of the three.
+#[derive(Debug, Clone, Copy)]
+pub enum Preference<'a> {
+    TextSize(&'a str),
+    Theme(&'a str),
+    Density(&'a str),
+    Locale(&'a str),
+}
+
+/// Sets `preference` on `user`, in memory: the caller writes the record.
+///
+/// # Errors
+///
+/// A value the web UI doesn't render, with `user` left as it was.
+pub fn set_preference(user: &mut User, preference: Preference<'_>, locale: gitquarry_i18n::Locale) -> Result<()> {
+    use gitquarry_i18n::shared::auth as t;
+    let (field, value) = match preference {
+        Preference::TextSize(value) if matches!(value, "sm" | "md" | "lg") => (&mut user.text_size_default, value),
+        Preference::TextSize(value) => bail!("{}", t::invalid_size(locale, value)),
+        Preference::Theme(value) if matches!(value, "" | "dark" | "light") => (&mut user.theme_default, value),
+        Preference::Theme(value) => bail!("{}", t::invalid_theme(locale, value)),
+        Preference::Density(value) if matches!(value, "" | "dense" | "airy") => (&mut user.density_default, value),
+        Preference::Density(value) => bail!("{}", t::invalid_density(locale, value)),
+        Preference::Locale(value) if matches!(value, "" | "es" | "en") => (&mut user.locale_default, value),
+        Preference::Locale(value) => bail!("{}", t::invalid_locale(locale, value)),
+    };
+    *field = value.to_string();
+    Ok(())
 }
 
 /// Same shape as [`toggle_admin`] — a separate, narrower delegation (peer
@@ -534,9 +588,9 @@ pub async fn confirm_totp(
     let (mut user, etag) = require_user(ctx, username, locale).await?;
     let secret = user
         .totp_secret
-        .clone()
+        .as_deref()
         .with_context(|| gitquarry_i18n::shared::auth::no_pending_totp_enrollment(locale))?;
-    if !totp::verify_code(&secret, code) {
+    if !totp::verify_code(secret, code) {
         bail!("{}", gitquarry_i18n::shared::auth::incorrect_code(locale));
     }
     let (plaintext, hashed) = fresh_recovery_codes()?;
@@ -587,11 +641,14 @@ pub async fn consume_recovery_code(ctx: &AppContext, username: &str, code: &str)
     if !user.totp_enabled {
         return Ok(false);
     }
-    let Some(matched_at) = user
-        .totp_recovery_codes
-        .iter()
-        .position(|hash| password::verify_password(code, hash))
-    else {
+    let mut matched = None;
+    for (at, hash) in user.totp_recovery_codes.iter().enumerate() {
+        if crate::auth::password::verify_password(code, hash).await {
+            matched = Some(at);
+            break;
+        }
+    }
+    let Some(matched_at) = matched else {
         return Ok(false);
     };
     user.totp_recovery_codes.remove(matched_at);

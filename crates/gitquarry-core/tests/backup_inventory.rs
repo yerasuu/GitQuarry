@@ -12,7 +12,7 @@
 //! carries — a failure nothing else in the suite can see, because the new
 //! collection works perfectly well on its own.
 
-use gitquarry_core::backup::inventory::{Class, Selection, classify};
+use gitquarry_core::backup::inventory::{Class, Selection, classify, is_immutable};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -46,6 +46,53 @@ fn per_repo_entities_classify_as_entities() {
     assert_eq!(classify("repos/abc123/.conf/config.json"), Class::Entities);
     assert_eq!(classify("repos/abc123/merges/1/comments/x.json"), Class::Entities);
     assert_eq!(classify("repos/abc123/mirrors/m1/mr-links/x.json"), Class::Entities);
+    assert_eq!(
+        classify("repos/abc123/mirrors/m1/pending-deletions/local-726566.json"),
+        Class::Entities
+    );
+    assert_eq!(classify("repos/abc123/publish-mirrors/m1.json"), Class::Entities);
+    assert_eq!(classify("repos/abc123/publish-log/m1.json"), Class::Entities);
+    assert_eq!(classify("repos/abc123/publish/m1/3/map/a7"), Class::Entities);
+    assert_eq!(classify("repos/abc123/publish/m1/3/excluded/a7"), Class::Entities);
+    assert_eq!(classify("repos/abc123/publish/m1/3/inverse/a7"), Class::Entities);
+}
+
+/// A webhook holds its signing secret: carried with every backup, like the
+/// mirror tokens, never skippable as derived.
+#[test]
+fn webhooks_classify_as_entities() {
+    for key in [
+        "repos/abc123/webhooks/0123456789abcdef.json",
+        "repos/abc123/webhooks/.history/0123456789abcdef/etag.json",
+        "repos/abc123/webhooks/.deleted/0123456789abcdef.json",
+    ] {
+        assert_eq!(classify(key), Class::Entities, "{key}");
+    }
+}
+
+/// Webhook deliveries are operational state: a restore that brought them
+/// back would resend old events.
+#[test]
+fn webhook_deliveries_and_their_queues_are_never_copied() {
+    for key in [
+        "repos/abc123/webhook-deliveries/0123456789abcdef/0190d6a0-0000-7000-8000-000000000000.json",
+        "repos/abc123/webhook-queue/0123456789abcdef/0190d6a0-0000-7000-8000-000000000000.json",
+        ".conf/index/webhook-queues/abc123.json",
+    ] {
+        assert_eq!(classify(key), Class::Never, "{key}");
+    }
+}
+
+#[test]
+fn a_publish_mirrors_own_packs_classify_as_git() {
+    assert_eq!(
+        classify("repos/abc123/publish/m1/3/objects/pack/pack-deadbeef.pack"),
+        Class::Git
+    );
+    assert_eq!(
+        classify("repos/abc123/publish/m1/3/objects/pack/pack-deadbeef.idx"),
+        Class::Git
+    );
 }
 
 #[test]
@@ -56,6 +103,28 @@ fn search_index_classifies_as_derived() {
 #[test]
 fn avatars_are_their_own_class() {
     assert_eq!(classify("avatars/alice"), Class::Avatars);
+}
+
+#[test]
+fn artifact_blobs_ride_with_lfs_and_package_records_are_entities() {
+    let blob = format!("artifacts/blobs/{}", "ab".repeat(32));
+    assert_eq!(classify(&blob), Class::Lfs);
+    assert!(is_immutable(&blob));
+    for key in [
+        "artifacts/pkg/npm/meta/left-pad",
+        "artifacts/pkg/npm/tags/left-pad",
+        "artifacts/pkg/npm/left-pad/versions/1.0.0",
+        "artifacts/pkg/npm/@scope/name/versions/1.0.0",
+        "artifacts/pkg/raw/meta.index/name/x.json",
+        "artifacts/quota/usage/user-1.json",
+        "artifacts/quota/usage/group-2.json",
+        "artifacts/quota/usage.index/x.json",
+        "artifacts/quota/charges/abcd/user-1.json",
+    ] {
+        assert_eq!(classify(key), Class::Entities, "{key}");
+        assert!(!is_immutable(key), "{key} is rewritten in place");
+    }
+    assert_eq!(classify("artifacts/brand-new/x"), Class::Unknown);
 }
 
 #[test]
@@ -76,6 +145,9 @@ fn instance_secrets_and_settings_classify_as_entities() {
 #[test]
 fn audit_is_its_own_class() {
     assert_eq!(classify(".conf/audit/2026-08/x.json"), Class::Audit);
+    // Each API token's own copy of its events (`storage::token_audit`).
+    assert_eq!(classify(".conf/index/pat-audit/uid/x.json"), Class::Audit);
+    assert!(is_immutable(".conf/index/pat-audit/uid/x.json"));
 }
 
 #[test]
@@ -175,10 +247,15 @@ fn placeholder_samples() -> BTreeMap<&'static str, &'static str> {
         ("owner", "sampleowner"),
         ("parent_uid", "sampleuid"),
         ("user_uid", "sampleuid"),
+        ("token_uid", "sampleuid"),
         ("mirror_id", "samplemirror"),
+        ("webhook_id", "0123456789abcdef"),
         ("number", "1"),
         ("month", "2026-08"),
         ("kind", "user"),
+        ("format", "npm"),
+        ("name", "samplepkg"),
+        ("sha256_hex", "abcd"),
     ])
 }
 

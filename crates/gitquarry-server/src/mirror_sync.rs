@@ -6,6 +6,7 @@
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::mirror::MirrorSyncHook;
+use gitquarry_mirror_external::engine::SyncTrigger;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -66,7 +67,7 @@ impl MirrorSyncHook for MirrorExternalHook {
         }
         match tokio::time::timeout(
             SYNC_BEFORE_SERVE_TIMEOUT,
-            gitquarry_mirror_external::engine::sync_repo_mirrors(ctx, resolved),
+            gitquarry_mirror_external::engine::sync_repo_mirrors(ctx, resolved, SyncTrigger::PreServe),
         )
         .await
         {

@@ -1,0 +1,1208 @@
+# External mirror — push/pull against GitHub, GitLab, Gitea/Forgejo and any git host
+
+Scope: the `gitquarry-mirror-external` crate (`ExternalMirror`, the ref sync
+engine, Track B merge-request sync) and `gitquarry-forge-clients` (the REST
+adapters). The publish mirror (`docs/publish-mirror-concept.md`,
+`docs/publish-mirror-inbound-concept.md`) lives in the same crate but is a
+different feature and is not covered here.
+
+This is the document the crate's source comments cite
+(`access.rs`, `engine.rs`, `lib.rs`, `mr_sync/mod.rs`, `forge-clients/lib.rs`,
+`webui/.../mirrors.rs`, `wire/merge_request.rs`). Those comments also name two
+sections that this document does not contain: "Comentarios hacia adentro"
+(inbound MR comments; the anti-loop rules are in §2.7 and in the module doc of
+`mr_sync/mod.rs`) and `docs/mirror-external-extraction-concept.md`, which does
+not exist in the tree either (see §12).
+
+**Status.** §1-§2 describe what is built and was read from the code in this
+tree (branch `next/post-0-7-0`, workspace 0.7.0). Everything from §3 on is the
+design accepted by the owner in kb #278 (from the report in kb #251, extended
+by #295-#298) and is **not built**. Each planned section says `planned: task
+#N`. Board tasks of the plan: #254-#277, #286, #295-#298. Where the board and
+the code disagree, §12 says so.
+
+**Notation.** `[V]` is a statement verified in the code (file and symbol
+cited; line numbers are of this tree and drift). `[P]` is the accepted design,
+not built. `[?]` is something nobody has verified; §14 collects them.
+
+## 1. What an external mirror is
+
+One `ExternalMirror` entity ties one gitquarry repo to one repository on a
+forge that is not a gitquarry instance. A repo can have several, even against
+the same forge (`generate_mirror_id`, random 64-bit hex). Each is stored as an
+`s3db` object under `repos/<uid>/mirrors/<id>` (`access.rs`,
+`mirrors_collection`); the repos that have at least one enabled mirror are
+indexed in `.conf/index/mirrors-enabled/<uid>` (`domain::refresh_mirrors_enabled_index`)
+so the sweep finds them without listing every repo. `[V]`
+
+Two independent tracks run per mirror:
+
+- **Track A, refs.** Branches and tags move between the repo and the remote
+  with plain git (`ls-remote`, `fetch`, `push`). Always on while the mirror is
+  `enabled`.
+- **Track B, merge requests.** Opt-in per mirror (`sync_merge_requests`):
+  merge requests and their comments are synced through the forge's REST API
+  (§2.7).
+
+Releases (`domain/release.rs`, `releases/<tag>/` in the bucket) have **no
+remote counterpart today**. Syncing them, and propagating deletions, is the
+subject of §3-§11.
+
+### 1.1 Record `[V]`
+
+`ExternalMirror` (`access.rs`), every field `#[serde(default)]`:
+
+| Field | Meaning |
+|---|---|
+| `id`, `label`, `created_at`, `updated_at` | identity and display |
+| `remote_url`, `token`, `provider` | endpoint and credential; `provider` is `GitHub`, `GitLab`, `Codeberg` or `Other` |
+| `direction` | `PushOnly`, `PullOnly`, `Bidirectional` (default); `allows_push`/`allows_pull` |
+| `enabled` | the sweep skips a disabled mirror |
+| `branch_patterns` | globs (`git::codeowners::segments_match`); empty means every branch |
+| `tag_patterns` | the same globs for tags (short names); empty means every tag (#257) |
+| `move_tags` | lets the sync move a tag that moved on one side since `last_synced` (§2.5, #257) |
+| `last_synced` | ref name to the last sha this mirror synced: the three-way comparison's memory (§2.3) |
+| `ref_status` | ref name to `InSync` / `Diverged` / `Error(text)`, UI-facing, kept apart from `last_synced` so a failing ref never loses its last good sha |
+| `ref_status_reasons` | ref name to why its status is what it is (`TagMoved`, `NotACommit`, ...), written in the same write as the status (`set_ref_status_with_reason`) |
+| `last_error` | why the last sync failed as a whole (credential rejected, host unreachable); `None` when it recovered |
+| `sync_merge_requests`, `mr_export_failures`, `mr_discovery_cursor` | Track B state (§2.7) |
+
+Per-MR links live in a second collection, `repos/<uid>/mirrors/<id>/mr-links`
+(`ExternalPrLink`, keyed by the local MR number, `mr_links_collection`).
+
+Writes to the record go through a get/modify/put loop with CAS
+(`update_mirror`, `UPDATE_MAX_RETRIES = 8`). Error texts stored on the record
+are capped at 500 characters (`cap_error`) because they are whatever the forge
+said and are re-rendered on every settings load.
+
+### 1.2 Directions `[V]`
+
+`PushOnly`: nothing is ever written locally from the remote; the pull gate is
+not even loaded. `PullOnly`: nothing is pushed. `Bidirectional`: both. The
+direction also governs Track B: a `PullOnly` mirror never creates, patches,
+merges or comments on the external side; a `PushOnly` one imports nothing.
+
+### 1.3 When it runs `[V]`
+
+| Trigger | Where | Notes |
+|---|---|---|
+| Periodic sweep | `engine::run_periodic_sync`, `SYNC_INTERVAL` = 15 min; up to `REPO_SYNC_CONCURRENCY` = 4 repos at once | also runs the publish sweep after each repo |
+| Pre-serve | `gitquarry-server/src/mirror_sync.rs`, `MirrorExternalHook::sync_before_serving`, before every upload-pack/receive-pack | 5 s timeout (`SYNC_BEFORE_SERVE_TIMEOUT`), at most one per repo per 60 s (`MIN_INTERVAL_BETWEEN_SERVES`), in-process clock |
+| "Sync now" | `engine::sync_one_mirror_now` | surfaces the error to the click instead of only logging |
+
+A push to the repo does not trigger a sync by itself: the pre-receive hook is
+a short-lived process, so the next read or write, or the periodic tick, picks
+it up (comment in `mirror/hook.rs`). `[V]`
+
+Locks: a whole sweep of one repo takes `mirror-sweep/<uid>` first
+(`sweep_lock_key`), then each mirror's ref sync takes the repo's own lock
+(`AppContext::open_mirror`) while it runs, always in that order. Mirrors of one
+repo are synced sequentially, highest `sync_priority` first and equal
+priorities by id (`engine::sort_by_sync_priority`, #298). A soft-deleted repo is skipped (its refs must not
+be pushed to a third party after the owner deleted it). `[V]`
+
+Both the pre-serve hook and the periodic sweep call the same
+`sync_repo_mirrors`, and each passes a `SyncTrigger` saying which of them
+called (#328): `PreServe` from `mirror_sync.rs`, `Sweep` from the periodic
+tick, `Manual` from `sync_one_mirror_now`. `SyncTrigger::may_change_history_or_delete`
+is `false` only for `PreServe`; a step that moves a ref other than by
+fast-forward, deletes one or syncs releases checks it and skips itself. Today
+those steps are moving a tag (§2.5), propagating a deletion (§7.2) and
+resolving a divergence by conflict level (§6.2). The sweep and "sync now"
+take all three; the pre-serve sync none.
+
+## 2. Today: ref sync
+
+### 2.1 One sweep of one mirror `[V]` (`engine::sync_mirror_once`)
+
+1. Check the mirror's host against the instance allowlist
+   (`validate::check_host_allowed`; defaults to `github.com`, `gitlab.com`,
+   `codeberg.org` plus whatever the admin adds). This is on the sync edge too,
+   so narrowing the list stops mirrors stored before.
+2. `git ls-remote --refs --end-of-options <url>` with the token passed out of
+   band (§2.5). `--refs` drops the peeled `^{}` lines of annotated tags, which
+   are not ref names.
+3. Open the local bare mirror, compare object formats (§2.6), list local refs.
+4. If the direction allows pulling, load the pull gate
+   (`gitquarry_core::mirror::policy::InboundGate`): the repo's own push policy
+   (protected refs, required signatures, blob ceiling, owner quota) has to
+   apply to a pulled ref because it reaches S3 without passing through
+   `receive-pack`. A gate that fails to load refuses pulls only, never pushes.
+5. Build the set of refs: every `refs/heads/*` and `refs/tags/*` known to the
+   local repo, the remote or `last_synced`; branches outside `branch_patterns`
+   and tags outside `tag_patterns` are dropped (`deletion::in_scope`, the same
+   test the deletion planner uses), and their entries are left as they are.
+6. Per ref: skip the fetch when the ref is on one side only or both sides
+   agree; otherwise `git fetch <url> <ref>` to bring the remote objects
+   (needed even for a push-only mirror, because telling "local is ahead" from
+   "diverged" needs both histories). Then plan, then act.
+7. One ref failing records `RefSyncStatus::Error` and the sweep goes on. The
+   outcome is returned as a `SyncReport` (`pushed`, `pulled`, `diverged`,
+   `deleted`, `errors`), because `Err` cannot say "ran, but nothing moved".
+
+### 2.2 Per-ref states
+
+`ref_status` has three values and no more: `InSync`, `Diverged`, `Error`.
+`DeletedOneSide` is an engine-internal action that is stored as `Diverged` (an
+enum variant "for no behavioural difference" was rejected in the code); only
+the `SyncReport` tells them apart, and only a divergence counts as a failure in
+`failure_summary`, so somebody deleting a branch does not leave the mirror red.
+
+### 2.3 The three-way comparison `[V]` (`plan_ref_sync`)
+
+Inputs per ref: `local` sha, `remote` sha (each `None` if absent) and
+`last_synced`.
+
+| local | remote | last_synced | Action |
+|---|---|---|---|
+| present | absent | set | `DeletedOneSide`: left alone by the ref loop; the deletion phase that runs before it (§7.2) may propagate it |
+| absent | present | set | `DeletedOneSide`: the same |
+| present | absent | none | `Push` if the direction allows it |
+| absent | present | none | `Pull` if the direction allows it |
+| absent | absent | any | forget the entry in `last_synced` |
+| equal | equal | differs or none | `Record` (store the sha) |
+| differ | differ | any | a branch: ancestry decides: local is an ancestor of remote means `Pull` (if allowed), remote is an ancestor of local means `Push` (if allowed), neither means `Diverged`. A tag: §2.5 |
+
+Two properties of the last row matter for branches:
+
+- Ancestry decides, not "which side moved since `last_synced`". A side that went
+  backwards (a force-push on the forge, a history rewrite here) is never
+  replayed onto the other. Only a fast-forward syncs.
+- `last_synced` is a tombstone in the table's first two rows: a ref missing on
+  one side with a recorded sha once existed on both, so it was deleted.
+  Re-creating it from the surviving side would undo the deletion on the next
+  tick, forever, so the ref loop never does. Propagating the deletion is the
+  deletion phase's (§7.2, #258), and only under `deletions` `Confirm` or
+  `Auto`.
+
+After a successful `Push` or `Pull` the engine records the sha with
+`update_last_synced` (CAS retry). A failure to record is only logged: it costs a
+redundant `Record` next tick.
+
+### 2.4 Pull and push mechanics `[V]`
+
+- **Pull.** `gate.check(...)`, then `git::update_ref` on the local bare repo,
+  then `persist_pulled_ref_to_s3`: pack the new objects against the manifest's
+  tips, upload the pack, CAS the manifest (8 retries), and only on success bump
+  the owner's pack-bytes quota and, for a branch, the repo's last-push stamp.
+  Without the S3 step the next `open_mirror` would re-sync the bare repo from
+  the stale manifest and silently discard the pull.
+- **Push.** `git push --end-of-options <url> <ref>:<ref>` with no force. The
+  crate also has `push_atomic_to_remote_url` and `push_atomic_with_leases`
+  (`--atomic` plus `--force-with-lease=<ref>:<expected>`, an empty expected
+  meaning "must not exist"); the publish mirror uses them, and Track A uses the
+  second to move a tag (§2.5).
+  See [git-push](https://git-scm.com/docs/git-push).
+- Every git call is bounded by `GIT_OP_TIMEOUT` (300 s) because it runs while the
+  repo lock is held, and runs with a stripped environment (`isolate`: only
+  `PATH` and the proxy/TLS variables, no user or system git config).
+- External arguments go after `--end-of-options`.
+
+### 2.5 Tags `[V]` (task #257, `plan_moved_tag`)
+
+Tags have their own planning once both sides hold the tag at different
+objects. A new tag (one side only, no `last_synced` entry) is pushed or pulled
+as before, and one with a `last_synced` entry missing on one side is a
+deletion, propagated or not by §7.2. Tags are compared by the
+sha each side advertises (`for-each-ref` locally, `ls-remote --refs` on the
+forge), so an annotated tag is compared by its tag object, never by the commit
+it peels to. They are never ordered by ancestry.
+
+| Objects on the two sides | `last_synced` (`S`) | Settings and trigger | Result |
+|---|---|---|---|
+| a tree or a blob on either side (`git cat-file -t <sha>^{}` is not `commit`) | any | any | `Diverged`, reason `NotACommit`; nothing moves |
+| local moved, remote `== S` | set | `move_tags`, tag not protected, trigger not `PreServe`, direction pushes | remote moved with `push --atomic --force-with-lease=<ref>:<S>`; recorded `InSync` at the new sha |
+| remote moved, local `== S` | set | the same, direction pulls | local moved: pull gate (`InboundGate`), then the manifest CAS refusing unless it still holds `S` (`persist_pulled_ref_to_s3` with a lease), then the bare repo; recorded `InSync` |
+| one side moved | set | `move_tags` off, protected tag, `PreServe`, or a direction that can't write the side still at `S` | `Diverged`, reason `TagMoved`; nothing moves, no push is attempted |
+| both moved (neither `== S`) | set | any | `Diverged`, reason `TagMoved`; the `tags` conflict level may settle it after the ref loop (§6.2) |
+| both present, different | none | any | `Diverged`, reason `TagMoved`: nothing tells which side moved; the `tags` conflict level may settle it (§6.2) |
+
+- A tag moved forward used to plan a plain `Push`, which git refuses for an
+  existing tag without force ([git-push](https://git-scm.com/docs/git-push)),
+  so it was an `Error` on every tick. It is now a move or a `TagMoved`.
+- A commit tagged again with another tag object (lightweight to annotated, or
+  a new message) is a move like any other: ancestry used to call it a
+  fast-forward, so `PushOnly` never synced it and left no state, and a
+  direction that pulls replaced the local tag object silently.
+- A tag on a tree or a blob used to make `merge-base` fail on every tick.
+- The lease is the sha the run planned against: a forge whose tag moved after
+  `ls-remote` refuses the push, and a manifest that changed refuses the local
+  move. Either is an `Error` for that ref this run; the next run sees both
+  sides moved.
+- Protected tags are `RepoConfig::protected_tags`, read once per run and only
+  when a move could happen; a read that fails moves no tag.
+- Annotated and signed tags are transferred as objects, so a sha-preserving
+  copy keeps the signature. A signature is never verified by the mirror.
+
+### 2.6 Object format (sha1 / sha256, #252) `[V]`
+
+`check_object_formats` runs before any fetch or push. A repo in sha256 against
+a sha1 remote (or the reverse) is refused with a message that names both sides;
+`last_error` says what to fix. The remote's format is read off the ids it
+advertises; a remote with no refs shows none and is taken as sha1, since no
+provider in `ExternalMirrorProvider` creates sha256 repositories by default.
+
+### 2.7 Track B: merge requests `[V]` (`mr_sync/mod.rs`)
+
+Runs right after Track A for the same mirror in `sync_repo_mirrors` and in
+`sync_one_mirror_now`, never in parallel with it, because MR discovery assumes
+the head and base branches are already pulled. Per pass:
+
+- Build the `ForgeApi` for the provider (`build_forge`); `Other` has none and
+  fails loudly on every tick.
+- List remote MRs updated since the cursor (`mr_discovery_cursor`, held at the
+  oldest MR whose import failed so a retry still sees it). A remote MR whose
+  head or base branch is not in the local manifest (an MR from a fork) is
+  skipped and counted.
+- Discover in both directions and link them (`ExternalPrLink`); then per linked
+  MR sync title, description and open/closed state (last-write-wins against
+  `remote_updated_cursor`), propagate a merge, and sync comments.
+- Anti-loop: remote comments are deduplicated by `synced_remote_comment_ids`;
+  local comments are exported only when `origin.is_none()` and not already in
+  `synced_local_comment_keys`. A line comment goes out with `path:line`
+  prepended, since the API has nowhere to put a diff position. Imported
+  authors are stored as `host/login`, which a local username can never equal
+  (usernames cannot contain `/`).
+- A local MR the forge keeps rejecting stops being retried after
+  `MAX_MR_EXPORT_ATTEMPTS` = 5.
+
+`ForgeApi` (`forge-clients/src/lib.rs`) is deliberately small: list, get,
+create, update and accept a merge request, list and add comments.
+
+### 2.8 Provider clients `[V]` (`gitquarry-forge-clients`)
+
+| Provider tag | Client | API base | Auth header |
+|---|---|---|---|
+| `GitHub` | `GitHubForge` | `https://api.github.com`; `<scheme>://<host>/api/v3` for any other host (GitHub Enterprise Server) | `Authorization: Bearer`, `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: gitquarry` |
+| `GitLab` | `GitLabForge` | `<scheme>://<host>/api/v4`, project path percent-encoded (subgroups) | `PRIVATE-TOKEN` |
+| `Codeberg` | `CodebergForge` | `<scheme>://<host>/api/v1` built from the mirror URL, so it already serves any Gitea or Forgejo host | `Authorization: token` |
+| `Other` | none | none | none |
+
+Common to all: 15 s total timeout, `redirect::Policy::none()` (an allowed host
+must not be able to pick another destination with a 302), owner and repo
+validated as a path segment (`check_path_segment`: ASCII alphanumerics, `.`,
+`_`, `-`, never `.` or `..`) before they are spliced into a URL, listings
+paginated at 100 per page with a 20-page cap. No retries, no rate-limit
+handling, no conditional requests: a 403 or 429 is an error repeated on the
+next tick. The clients only do merge requests today.
+
+### 2.9 Token handling and redaction (#250) `[V]`
+
+- The token is stored in the mirror object as a plain string (the sync loop
+  needs it back on every tick, so it cannot be a hash). `s3db` seals every
+  object at rest, which is the only protection the field has beyond that.
+- `validate_mirror_token`: non-empty after trimming, at most 512 bytes, no
+  control characters, none of `@ : /`, so it stays a bare secret that needs no
+  escaping anywhere it is used.
+- It reaches `git` through the environment variable `GITQUARRY_MIRROR_TOKEN`
+  and a credential helper that echoes it, never through argv (readable by every
+  local account through `/proc/<pid>/cmdline`) or through the URL.
+  `remote_url` never carries a token.
+- Redaction: `redact_url` strips `user:pass@` from every URL-shaped substring of
+  a git error (it can appear twice, argv echo and stderr); `redact_secrets`
+  additionally replaces every literal occurrence of the token with
+  `<redacted>`, which catches a `remote:` line or an API error body quoting the
+  `Authorization` header. It runs before any length cap so a cut cannot leave
+  half a secret. The sweep applies it to everything it logs or stores
+  (`engine::redacted`).
+- The web UI never renders the token back: the field is a password input with a
+  placeholder; an edit with an empty field keeps the stored token.
+
+### 2.10 Host-change rule (#289) `[V]`
+
+An edit that moves the mirror to another scheme, host or port while keeping the
+stored token is refused (`domain::refuse_stored_token_on_new_host`, typed error
+`HostChangedTokenRequired`, checked in `domain::update` against the stored
+record, not trusted from the caller). The comparison is by value, so retyping
+the same token is refused too; the user must give a new one. Path, query,
+fragment and userinfo do not count; an absent port is read as the scheme's
+default; anything unparseable counts as changed (`validate::credential_target_changed`).
+Purpose: a credential issued for one forge never reaches another.
+
+## 3. What is missing
+
+| Object | Today | Gap |
+|---|---|---|
+| Tags | own planning (§2.5, #257): patterns, moves with a lease, re-tags, tree/blob tags; deletions as for branches (§7.2); conflict levels (§6.2, #298) | none |
+| Deletions | refs: propagated in both directions under `Confirm`/`Auto`, recorded, kept by `repack` and restorable by command (§7.2, §8.1, #258, #286) | releases (#268); settings UI, preview and a restore button in the tab (#261) |
+| Divergence | the difference view (#295), a forced sync of one ref from the tab, recorded and restorable (§8.3, #296), and automatic conflict levels for branches and tags through the same path (§6.2, #298) | CLI (#297); conflict levels for releases and assets (they don't sync yet) |
+| Releases | local only (`ReleaseMeta`, assets, `releases/<tag>/`) | no remote counterpart, no link, no API client |
+| Rate limits | none | a throttled forge fails every tick |
+| Audit | `mirror.add/edit/delete` from the settings UI (`delete` with the number of records purged, §8.1); `mirror.deletion.*` for ref deletions (§7.2); `mirror.ref.force` and `mirror.ref.force.restored` (§8.3) | tag moves leave no trace (#260) |
+| Orphan releases | deleting a tag leaves `releases/<tag>/` | the release stays listed without a tag; a new tag with that name inherits it (#275) |
+
+## 4. Accepted design: data model (planned: task #256)
+
+New fields on `ExternalMirror`, all `#[serde(default)]` and all off by default,
+so an unchanged mirror behaves exactly as before.
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `tag_patterns` | set of globs | empty = every tag | same syntax as `branch_patterns` |
+| `deletions` | enum `Off` / `Confirm` / `Auto` | `Off` | whether and how deletions are propagated (§7) |
+| `move_tags` | bool | false | allow moving an existing, unprotected tag with a lease (§6) |
+| `max_deletions_per_run` | number | 5 | per-run cap (§7); the effective cap is the smaller of this and 10 % of `last_synced` |
+| `applied_retention_days` | number, 1-365 | 30 | days the record of an applied deletion is kept, restorable, with its objects kept by `repack` (§8.1, #286) `[V]` |
+| `sync_releases` | bool | false | enables the release phase (§9; planned: task #266) |
+| conflict policy per class | `ConflictPolicy` for branches, tags, releases, assets | `Manual` | level of automatic resolution (§6.2; model in #256, behaviour for branches and tags built in #298, releases and assets stored with no effect) |
+| `sync_priority` | number | 0 | orders mirrors of one repo and breaks ties (§6.2) |
+
+`ConflictPolicy` levels: `Manual` (default), `LocalWins`, `RemoteWins`,
+`NewestWins`.
+
+**States use a reason map, not new enum variants** (owner's answer 4, #278).
+`RefSyncStatus` and `ExternalMirrorProvider` gain no variants. Extra detail
+(why a ref is `Diverged`: deleted on one side and modified on the other,
+protected, over the cap, awaiting confirmation) goes in a separate
+reason map next to `ref_status` (the name `ref_reason` is a placeholder;
+#256 picks it). The reason is that an old binary reading a stored mirror with an unknown variant fails to deserialize it, loudly; with
+fields it ignores them and keeps reading the mirror.
+
+**Compatibility with older binaries.** An old binary ignores the unknown
+fields and then drops them the next time it rewrites the mirror (it does so on
+every tick: `update_mirror`). After rolling back, every new setting reads as
+off: the safe direction, but silent. The CHANGELOG records it. The change is an
+additive `feat`, so it needs no breaking-version bump.
+
+New entities, outside `ExternalMirror` (which already grows by per-ref maps):
+
+- `repos/<uid>/mirrors/<id>/release-links` (`ExternalReleaseLink`, §9.1;
+  planned: task #265).
+- `repos/<uid>/mirrors/<id>/pending-deletions` (§7.3; planned: task #259).
+- A trash for releases and assets (§8.2; planned: task #286) and
+  `repos/<uid>/mirrors/<id>/forced-overwrites`, the log of forced overwrites
+  (§8.3, built in #296).
+
+All fall under `mirrors/` and so are classed as Entities by the backup
+inventory (`backup/inventory.rs`); the test
+`every_declared_storage_prefix_is_classified` must stay green and explicit cases
+are added (planned: task #276). They use `Collection::new_owned(prefix)`, the
+same way `mr_links_collection` does, because a per-repo collection cannot use
+the literal that `#[entity(collection = "...")]` needs.
+
+## 5. Accepted design: the three-way algorithm with tombstones (built: tasks #257, #258)
+
+`last_synced` already is a tombstone: a ref with an entry that is missing on one
+side was deleted there (§2.3). The change is to read it instead of only
+refusing to act on it, and to give tags their own planning. Cases, with
+`L`, `R` the current local and remote shas and `S` the `last_synced` sha:
+
+| Situation | Result |
+|---|---|
+| `L` = `R` | record |
+| only one side moved (`L != S`, `R == S` or the reverse) and it is a fast-forward | copy it over, as today |
+| only one side moved and it is a branch rewrite | `Diverged`, as today (ancestry decides) |
+| tag, only one side moved | built (§2.5): with `move_tags` and the tag unprotected: move the other side with `--force-with-lease=<ref>:<S>` remote, or by CAS of the manifest local; otherwise `Diverged` with a reason |
+| tag, both moved, or the surviving side differs from `S` | built for "both moved" (§2.5): `Diverged` with a reason; never forced by the sweep |
+| deleted on one side, surviving side `== S` | built (§7.2): deletion, if the mode allows and the direction allows that side |
+| deleted on one side, surviving side `!= S` | built (§7.2): conflict (deleted versus modified), reason `DeleteConflict`; nothing is deleted |
+| tag pointing at a non-commit | built (§2.5): compare by object id only, no `merge-base` |
+| never in `last_synced` | new: create on the other side |
+
+The lease is what makes a deletion or move safe under a race: the remote
+refuses it if somebody moved the ref between `ls-remote` and the push
+([git-push: --force-with-lease](https://git-scm.com/docs/git-push#Documentation/git-push.txt---force-with-leaseltrefnamegtltexpectgt)).
+The helper `push_atomic_with_leases` already exists. Locally the equivalent is a
+CAS of the manifest (the shape of `persist_pulled_ref_to_s3`) that removes or
+moves the ref only if it is still at `S`. Never `git push --mirror`.
+
+Deletions and moves run only in the periodic sweep and in "sync now", never in
+the 5-second pre-serve path. Tags are filtered by `tag_patterns` where
+`ref_names` is built (built, #257).
+
+After a propagation `forget_ref` drops the entry. If the ref later reappears it
+is "never synced" and is created again.
+
+## 6. Accepted design: conflicts and their resolution
+
+### 6.1 Rules (planned: tasks #257, #258)
+
+A conflict is any case the table in §5 marks `Diverged` with a reason. It is
+never resolved by the sweep unless the mirror's `ConflictPolicy` for that class
+says so (§6.2). Branch protection is unconditional: a protected branch or tag
+(`RepoConfig::protected_branches`/`protected_tags`), the branch `HEAD` points
+at, and any ref outside `branch_patterns`/`tag_patterns` are never deleted,
+moved or overwritten by a mirror. The pull direction already goes through the
+repo's push policy (`InboundGate`), which refuses protected tags.
+
+### 6.2 Resolution by priority level (#298) `[V]` (`conflict.rs`, `engine::sync_mirror_once`)
+
+Levels per class (`ExternalMirror::on_diverge`, `access::OnDiverge`):
+`Manual` (default), `LocalWins`, `RemoteWins`, `NewestWins`. Validation
+(`validate_external_mirror`) refuses a level the direction can't write:
+`LocalWins` needs push, `RemoteWins` pull, `NewestWins` bidirectional.
+
+**`Manual`** changes nothing: no extra read, the ref is `Diverged` with the
+reason the planner gave it (none for a branch, `TagMoved` for a tag), exactly
+as before #298.
+
+**Which refs a level settles.** Only under `SyncTrigger::Sweep` and
+`SyncTrigger::Manual` ("sync now"), never `PreServe`: its 5 s bound could cut
+a force half way, and a clone would be served while history is rewritten.
+Of the refs the ref loop found diverged:
+
+- a branch whose two tips are both present and neither is an ancestor of
+  the other;
+- a tag whose two sides are different objects that both peel to a commit,
+  where neither side still holds `last_synced` (both moved, or no
+  `last_synced`). A tag that moved on one side only is `move_tags`'s (§2.5)
+  and stays `TagMoved`; a tag on a tree or a blob stays `NotACommit`.
+
+`conflict::candidate` decides, while the ref loop still holds the repo's
+lock and has both sides' objects (the loop's own prefetch). The winner:
+
+- `LocalWins`: this repo's sha; `RemoteWins`: the forge's.
+- `NewestWins` (`conflict::winner`, `git_remote::object_date`): the committer
+  date of a commit, the tagger date of an annotated tag (the outermost tag
+  object; a lightweight tag is its commit), read from the object header
+  (`cat-file -p`, `committer`/`tagger` line, seconds). Equal seconds, a
+  missing date (a tag object without a `tagger` line) or a date more than
+  `conflict::MAX_FUTURE_SKEW` (10 min) ahead of the server's clock leave the
+  ref `Diverged` as under `Manual`. The future bound is because both dates
+  are the author's own clock: without it a commit dated next year wins every
+  conflict until then.
+
+**How it is applied.** After the ref loop, with the repo's lock released
+(the force opens a `divergence::Workspace`, which takes it shared) and the
+sweep lock still held by the caller, `conflict::resolve` reads once the
+repo's protected refs, the manifest's `HEAD` and the mirror's
+forced-overwrite records, then calls `force::apply_policy` per candidate in
+ref order. That is `apply_force`'s body (§8.3) with:
+
+- pins = the two shas the loop saw, so a side that moved since makes the
+  workspace or the lease refuse, and the ref waits for the next run;
+- actor `mirror:<id>`; `ForcedOverwrite::policy` = the level; audit
+  `mirror.ref.force`, detail `<mirror id>: <side> <ref> <old> -> <new>
+  (automatic: on divergence <level>)`;
+- no `HEAD` confirmation, so the branch `HEAD` points at is refused.
+
+The record, the pack of the remote's overwritten history (`LocalWins`), the
+lease, the retention, `gitquarry repack` keeping the objects and the
+restore button are those of §8.3. After a force the ref is `InSync` at the
+winner's sha and listed in `SyncReport::resolved`.
+
+**Never:**
+
+- a protected branch or tag, or the branch `HEAD` points at: `Diverged`,
+  reason `Protected`, checked before any fetch and again by the force;
+- a divergence a user undid: a candidate whose loser and winner shas are
+  exactly a `Restored` record's `overwritten_sha` and `written_sha` (same
+  ref and side) is left `Diverged`, so the next run does not redo what the
+  restore put back. This holds while the record is kept (the mirror's
+  `applied_retention`);
+- more than `force::MAX_FORCES_PER_WINDOW` (10) forces of the mirror in
+  `FORCE_CAP_WINDOW` (24 h), user and automatic forces counted together.
+  Once reached, the rest stay `Diverged` with their planner reason (no new
+  `RefStatusReason`) and are listed in `SyncReport::resolutions_capped`;
+  `failure_summary`, and so `last_error`, says the resolution was held back
+  and names them.
+
+A force that fails otherwise (the forge refuses the push, the repo's policy
+refuses the sha here) is a per-ref `Error`. A failure to read the guards
+resolves nothing that run.
+
+**Releases and assets.** Their levels are stored and validated but have no
+effect: neither syncs yet (#266, #271). The settings form says so next to
+both selects. The date fields `NewestWins` would compare for them are §14's.
+
+**`sync_priority`** (0 to 100, default 50) orders the mirrors of one repo in
+`sync_repo_mirrors`: highest first, equal priorities by id
+(`engine::sort_by_sync_priority`). Each mirror sees what the ones before it
+pulled, so when two mirrors disagree about a ref the higher one's view lands
+here first and the lower one is compared against the result. It never
+overwrites anything by itself.
+
+**Visible state.** The mirror tab's list of forced overwrites shows each
+automatic one with `mirror:<id>` and its level; the audit log has the entry
+above.
+
+## 7. Accepted design: deletion safety (built: tasks #258, #259; audit of moves: #260)
+
+Deletion mode per mirror (`deletions`): `Off` (default, today's behaviour),
+`Confirm`, `Auto`. Nothing is deleted unless the owner turned it on.
+
+1. **Opt-in.** `Off` by default; the UI marks `Auto` with a clear warning.
+2. **Direction.** A deletion on the remote needs `allows_push`; on our side
+   needs `allows_pull`.
+3. **`Confirm`.** The computed deletions are stored (`pending-deletions`, §4)
+   with ref, side, expected sha and date; a repo Owner approves or discards them
+   from the mirror tab (POST with CSRF); the next run applies each with a lease
+   against the stored sha. An entry whose sha changed is dropped as stale.
+4. **`Auto`.** Applies the deletion in the same run. Per the owner's answer 2
+   (#278) it may delete our local tags and releases when the remote deleted
+   them, **provided every such deletion is recoverable** (§8). The rule in
+   `CLAUDE.md` that nothing real is deleted without asking is satisfied by the
+   owner's explicit choice of `Auto` plus that recoverability, not by a prompt
+   per deletion.
+5. **Preview.** A public function returns what would be deleted without writing
+   anything; the UI uses it.
+6. **Per-run cap.** At most `max_deletions_per_run` (default 5) or 10 % of the
+   entries in `last_synced`, the smaller. If more are due, none is applied and
+   the mirror goes to an error state listing them.
+7. **Circuit breaker.** A remote that advertises zero refs while `last_synced`
+   is not empty (wrong URL, a just-created empty repo, a token that sees
+   nothing) deletes nothing that run.
+8. **Never**: protected refs, `HEAD`, refs outside the patterns, anything
+   when the surviving side changed since `last_synced` (conflict).
+9. **Audit.** Every deletion or move, in either direction, and every approval
+   of the queue, calls `storage::audit::record` with actor `mirror:<id>` (or
+   the approving user), actions `mirror.ref.delete`, `mirror.ref.move`,
+   `mirror.release.delete`, target the repo, detail `ref, side, old sha to new
+   sha`. The detail never carries the token or a credentialed URL.
+10. **Release rule: the orphan rule (#275).** A tag cannot be deleted while its
+    release exists; the release has to be deleted first. Applies to the web UI
+    (`domain::repo::delete_tag`), the git push hook (`mirror/hook.rs`, which
+    does not touch `releases/` today) and the mirror path alike. A remote tag
+    deletion that would orphan a release is therefore a conflict, not a delete.
+
+### 7.1 The library (#259) `[V]` (`deletion/`)
+
+Points 3 (the queue), 5, 6, 7 and 8 as a library, which the sync calls since
+#258 (§7.2).
+
+- `deletion::plan_deletions` is pure: from the mirror, each side's refs,
+  `RepoConfig` protection and the manifest's `HEAD` it returns the candidates
+  (ref, side, sha in `last_synced`, class) and a decision: `Nothing`, `Queue`
+  (`Confirm`), `Apply` (`Auto`) or `Blocked` (`RemoteEmpty` when the remote
+  lists no branch or tag; `Capped` when the candidates exceed
+  `ExternalMirror::deletion_cap`). The breakers come before the mode and apply
+  to `Confirm` too. Refs that are not candidates carry a `RefStatusReason`
+  (`Protected`, `DeleteConflict`, `DeletedOneSide`); refs outside the patterns
+  are ignored.
+- `deletion::record_pending` keeps `repos/<uid>/mirrors/<id>/pending-deletions`
+  equal to the plan's candidates: one entry per side and ref (key `<side>-<hex
+  of the ref>`), kept with its status while the sha is unchanged, re-queued as
+  pending when it changes, removed when it is no longer a candidate; a
+  blocked plan changes nothing.
+- `deletion::approve` / `cancel` name the sha the user saw and refuse a
+  re-planned entry; they audit `mirror.deletion.approved` /
+  `mirror.deletion.cancelled` with the user as actor. `mirror.deletion.pending`
+  is defined for the run that queues (#258, #260).
+- `deletion::preview_deletions` reads the manifest, one `ls-remote` and the
+  queue, and writes nothing.
+
+### 7.2 Propagation in the sync (#258) `[V]` (`deletion/apply.rs`, `engine::sync_mirror_once`)
+
+`deletion::run_deletions` runs once per run, before the ref loop, and only
+when the trigger may delete (`SyncTrigger::Sweep` and `Manual`; never
+`PreServe`) and `deletions` is not `Off`. With `Off` the phase doesn't run:
+no extra read, no reason, the behaviour from before. Manual and Sweep do the
+same.
+
+1. Read the repo config (protected refs) and the manifest (`HEAD`), and plan
+   with the refs the run already listed (`plan_deletions`).
+2. `Blocked(RemoteEmpty | Capped)`: nothing is applied or queued. The run's
+   `SyncReport::deletions_blocked` names the breaker, what to do and every
+   candidate (`<side> <ref>`); `failure_summary` returns it after any per-ref
+   error, so it becomes `last_error`. One audit entry
+   `mirror.deletion.blocked` per such run, actor `mirror:<id>`.
+3. Otherwise `record_pending` reconciles the queue; each newly queued entry is
+   audited `mirror.deletion.pending`, actor `mirror:<id>`.
+4. Which candidates are applied:
+   - a candidate whose queue entry a user cancelled: none, in any mode
+     (reason `DeletedOneSide`) until it is planned at another sha;
+   - `Auto` (`Apply`): every other candidate, decided by `mirror:<id>`;
+   - `Confirm` (`Queue`): only those whose entry is `Approved` at the same
+     side, ref and sha, decided by the approving user; the rest stay pending
+     (reason `DeletionPending`, `SyncReport::deletions_pending`). An approval
+     for another sha never applies: `record_pending` re-queues that entry as
+     pending first.
+5. Each, in ref order, one at a time:
+   1. Write the applied record (§8.1). If that fails, the ref is not deleted.
+   2. Remote side (needs `allows_push`): `git push --atomic
+      --force-with-lease=<ref>:<last_synced> <url> :<ref>`
+      ([git-push](https://git-scm.com/docs/git-push#Documentation/git-push.txt---force-with-leaseltrefnamegtltexpectgt)).
+      Local side (needs `allows_pull`): `InboundGate::check_delete` (repo
+      deleted or archived, protected branch or tag, `HEAD`), a tag with a
+      release is refused (decision #278, #275), then the manifest CAS removes
+      the ref only while it is still at `last_synced` and is not `HEAD` (8
+      retries), then `update-ref -d` in the bare repo (best effort: the next
+      `open_mirror` drops any ref the manifest lacks).
+   3. Landed: `forget_ref`, the queue entry is removed, and an audit entry
+      `mirror.deletion.applied` with actor `mirror:<id>` (`Auto`) or the
+      approving user (`Confirm`), target the repo's `full_name`, detail
+      `<mirror id>: <side> <ref> at <sha>`.
+   4. Not landed: the applied record is taken back. A lost lease (git's
+      `stale info`, or the forge's ref transaction failing because the ref
+      moved during the push) or a manifest no longer at the sha leaves the ref
+      `Diverged` with reason `DeleteConflict`; the next run sees the conflict.
+      A refusal or other failure is a per-ref `Error`; the other deletions go
+      on. A failure with no per-ref answer from git (the forge unreachable)
+      also stops every later remote deletion of the run.
+6. The ref loop skips the refs the phase deleted or failed, and writes the
+   phase's reason for every other ref deleted on one side. A pre-serve run
+   keeps the reason the last planning run stored.
+
+At most `deletion_cap()` deletions per run: the planner blocks above it, in
+both modes. A ref deleted on both sides is forgotten, so a second run does
+nothing. Every run that may delete also purges the applied and restored
+records older than the mirror's retention (`purge_expired_applied`), whatever
+the mode.
+
+## 8. Accepted design: recoverability (refs built: tasks #286, #296; planned: #268)
+
+Owner's answer 2: every deletion or overwrite made by a mirror can be undone.
+
+### 8.1 Refs (record built in #258; repack, restore and retention in #286) `[V]`
+
+Restoring a deleted tag or branch is recreating the ref at the sha it had when
+it was deleted, on the side it was deleted from.
+
+**The record.** Before any deletion the sync writes a `PendingDeletion` with
+status `Applied` in the mirror's `pending-deletions` collection, under its
+own name `applied-<side>-<hex of the ref>-<unix secs>` (so a ref deleted twice
+keeps both records and the queue's one entry per side and ref is never
+overwritten): `ref_name`, `side`, `class`, `expected_sha` (the `last_synced`
+sha the ref still had), `created_at` (when it was applied), `decided_by`
+(`mirror:<id>` for `Auto`, the approving user for `Confirm`) and
+`decided_at`. `record_pending` never touches an applied or restored record.
+
+**Retention.** `ExternalMirror::applied_retention_days` (1 to 365,
+`#[serde(default)]`, `None` = `DEFAULT_APPLIED_RETENTION_DAYS` = 30, checked
+by `validate_external_mirror`), read through
+`ExternalMirror::applied_retention`. Every run that may delete purges the
+`Applied` and `Restored` records whose `created_at` is older
+(`purge_expired_applied`); a record without a readable date is kept. A record
+is restorable (`deletion::restorable`) while it is `Applied` and within that
+retention. An older binary ignores the field and drops it on its next rewrite
+of the mirror, falling back to 30 days. There is no form field for it yet
+(#261).
+
+**What holds the objects.** The repo's packs in the bucket
+(`repos/<uid>/objects/pack/`). The sync never deletes or rewrites one, so a
+deleted ref's commit stays readable there whether or not another ref still
+reaches it. The bare repo under `mirrors_root` is a cache and holds nothing:
+`mirror::sync_bare_repo_from_s3` deletes every local ref the manifest lacks,
+including any hidden one, on the first `open_mirror` after the manifest
+changes, and `mirror::gc` evicts the whole directory. A keep-ref in the bare
+repo would therefore protect nothing, and one in the manifest would be served
+to clients. For a deletion on the forge the objects are in this repo's packs
+too, since the ref existed here at that sha.
+
+**`gitquarry repack` keeps them.** `repack --apply` rebuilds a throwaway
+mirror from the manifest's refs, runs `git repack -a -d`, which leaves out
+every unreachable object ([git-repack](https://git-scm.com/docs/git-repack):
+`-a` with `-d` drops what `git prune` would), and deletes the old packs. It
+now takes a callback for the objects it must keep (`repack::KeptObject`); the
+server wires it to `deletion::restore_points`, every `Applied` record within
+its mirror's retention, of every mirror of the repo. Read after the throwaway
+mirror holds the manifest's refs: a deletion is recorded before the ref leaves
+the manifest, so a ref deleted in between is in one of the two reads. Each
+kept sha gets a ref `refs/gitquarry-keep/<n>` in the throwaway mirror only,
+before `git repack`. Not `--keep-unreachable`: that keeps every unreachable
+object of the repo (force-pushed-away history included) and packs it into the
+new pack for good, so repacking would stop shrinking anything; a ref keeps
+exactly the history a restore needs, for as long as its record. A record
+whose sha or history is already missing (`git::objects_complete`) is logged
+and skipped, never fatal; a record that can't be read fails the repack before
+anything is deleted. Once the record expires (or is restored) the next repack
+drops what only it reached.
+
+Other paths that delete pack objects, checked for #286: `fsck --apply`
+deletes only zero-byte folder placeholders; `publish-gc` deletes packs of a
+publish mirror's own rewritten repo under `repos/<uid>/publish/`, never the
+repo's; `mirror::gc` evicts the local cache only; `domain::repo::purge`
+(`Remote::delete_all`) removes the whole repo, records included, after its
+soft-delete grace; a repo copy strips `mirrors/` from the copy only
+(`strip_uninheritable`); backup pruning deletes in the backup destination,
+never in the live bucket. None drops a restorable ref's objects.
+
+**Deleting a mirror** (#333, `domain::delete`). A mirror's records live
+under its own prefix, `repos/<uid>/mirrors/<id>/` (`pending-deletions`,
+`forced-overwrites`, `mr-links`), apart from the mirror object
+`repos/<uid>/mirrors/<id>.json`, so removing only the object used to leave
+them in the bucket with nothing listing, purging or restoring them. Now the
+deletion purges every object under that prefix (`s3db::payload::delete_prefix`,
+s3db's archived copies and tombstones included), whatever collection it
+belongs to, so a collection added there later goes too
+(`tests/mirror_delete.rs`). The records go first and the mirror object after,
+then the prefix is purged once more for a record a sync running meanwhile
+wrote; a purge the bucket doesn't finish fails the deletion with the mirror
+still listed, so it can be retried. While an `Applied` deletion record or an
+`Applied` forced overwrite is within the retention (`deletion::restorable`,
+`force::restorable`) the deletion needs `DeleteConfirmation::PurgeRestorable`;
+without it, it fails with `RestorableRecords` carrying the counts
+(`MirrorRecords`: `pending` queue entries, `restorable_deletions`,
+`restorable_forces`, `total` entries) and deletes nothing. Queue entries,
+restored or expired records and MR links restore nothing and are purged
+without asking. The mirrors tab shows that refusal as a warning with the
+counts and a confirmation button (`confirm_purge`), Owner tier and CSRF like
+every action there, and audits `mirror.delete` with detail `<mirror id>:
+purged N record(s) (D restorable deletion(s), F restorable forced
+overwrite(s), P pending deletion(s))`. `gitquarry repack` reads restore
+points only from the records of existing mirrors, so after the deletion it no
+longer keeps their objects (`gitquarry-server/tests/mirror_force_repack.rs`).
+A repo's soft deletion leaves its mirrors and records untouched, since
+restoring the repo undoes it; its purge (`domain::repo::purge`, after the
+grace or by an admin, both confirmed by typing the repo's name) removes the
+whole `repos/<uid>/` prefix, records included, so it needs no confirmation of
+its own per mirror.
+
+**The token's archived copies** (#336). `Collection::delete` archives the
+removed mirror object, forge token included, under
+`repos/<uid>/mirrors/.history/<id>/`, outside the prefix above. Last in
+`domain::delete`, `gitquarry_core::storage::history::forget_deleted_history`
+(shared with user deletion and token revocation, #338) forgets the history of
+every name there that is no longer a live mirror
+(`Collection::forget_history_version`), so a copy an earlier deletion left,
+before #336 or by a purge that failed, goes with the next deletion in the
+repo. `publish::delete` does the same under `repos/<uid>/publish-mirrors/`
+for both of a publish mirror's tokens. The history is listed again
+afterwards, since s3db's forget doesn't report a refused delete, and a copy
+still there fails the deletion with the mirror already gone. The tombstone
+under `.deleted/` keeps only dates and an etag, no token. Editing a mirror,
+its token included, writes with plain `put`, which archives nothing, so a
+replaced token leaves no copy (`tests/mirror_token_history.rs`).
+
+**Restore** (`deletion::restore_deleted_ref`, `preview_restore`; module
+`deletion/restore.rs`). The request names side and exact ref, and optionally
+the sha; without it the newest restorable record of that side and ref is
+used. Checks, all before writing, the same in the preview:
+
+1. A restorable record exists, else `RestoreRefused::NoRecord`.
+2. The side's current ref: the manifest here, one `ls-remote` on the forge
+   (under the instance's host allowlist). At the record's sha already: only
+   the record is marked. At another sha: `RefExists`, nothing overwritten.
+3. The sha and all it reaches are in the repo's packs (read through
+   `open_mirror`, whose lock is held until the restore is written), else
+   `ObjectsMissing`.
+4. Here only: the repo's push policy as for a creation
+   (`InboundGate::check` with no old sha: repo deleted or archived, owner
+   over quota, required signatures, blob ceiling; protection allows a
+   creation), else `Policy`.
+
+Then here: the manifest CAS adds the ref only while the name is still free
+(if `HEAD` is unset it points it at the ref, as a pull does), then
+`update-ref` in the bare repo, best effort. On the forge: `git push --atomic
+--force-with-lease=<ref>: <url> <sha>:<ref>`, whose empty lease means the
+forge must have no such ref
+([git-push](https://git-scm.com/docs/git-push#Documentation/git-push.txt---force-with-leaseltrefnamegtltexpectgt)),
+with the token through the environment as for every push and every error
+redacted; a ref created meanwhile makes the push fail and nothing is
+overwritten. Afterwards the record becomes `Restored` (CAS, with
+`restored_by`, `restored_at`), stays as history until its retention ends and
+no longer keeps objects in `repack`; an audit entry
+`mirror.deletion.restored` names the acting user, target the repo, detail
+`<mirror id>: <side> <ref> at <sha>`.
+
+**The tombstone after a restore.** The deletion already dropped the ref from
+`last_synced`. The restore records the restored sha there only when both
+sides then agree (checked for a remote-side restore against the manifest);
+otherwise it forgets the ref (`forget_ref`). Writing the sha with the other
+side still lacking the ref would make the next run plan the very deletion
+again. Forgotten, the next run sees a ref on one side with no `last_synced`
+entry: not a deletion but a ref new to the other side, which goes the way
+the direction allows. A tag deleted here because the forge deleted it and
+then restored here is pushed back to the forge by a bidirectional mirror and
+stays here only with a pull-only one; a branch restored on the forge is
+pulled back here by a bidirectional mirror and stays on the forge only with a
+push-only one. Either way no later run deletes it again
+(`tests/deletion_restore.rs`).
+
+**Commands.** `gitquarry mirror deletions --repo OWNER/NAME [--mirror ID]`
+lists each mirror's queue and records with their state (`pending`,
+`approved`, `cancelled`, `restorable`, `restored`, `expired`).
+`gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side
+local|remote [--apply]` restores; without `--apply` it runs the preview. Both
+open a throwaway local mirror, never the server's cache directory, refuse a
+bucket above their reader floor (`migrations::ensure_readable`) and audit as
+`operator`. The button in the mirrors tab is #261's.
+
+The record of who and why is the applied record plus the audit entries
+(§7.2).
+
+### 8.2 Releases and assets
+
+A deletion by a mirror does not delete `releases/<tag>/`. It moves or marks the
+metadata and the assets in a trash (`deleted_at`, `deleted_by = mirror:<id>`,
+reason), purged after a configurable retention (default 30 days, like soft
+repo deletion, `deleted_at` / `restore` in `domain::repo`). Large assets stay
+sealed and are not copied: a key change or a mark, no content rewrite. A button
+and a command restore it. The trash enters the backup inventory; whether it
+counts against the owner's quota during retention is **undecided** `[?]`. A
+manual delete by a user stays as today, with confirmation.
+
+### 8.3 Forced sync and overwrite record (#296) `[V]` (`force/`)
+
+A user overwrites one side of a diverged ref from the mirrors tab (§10); the
+module is `gitquarry_mirror_external::force`. A sync calls it only for a
+conflict level other than `Manual` (§6.2, `force::apply_policy`), never under
+the pre-serve trigger and never on the branch `HEAD` points at
+(`tests/force.rs`, `no_sync_trigger_forces_the_head_branch`;
+`tests/conflict_policy.rs`).
+
+**Public API** (for the web, the CLI #297 and the conflict levels #298):
+`preview_force(ctx, repo, mirror, &ForceRequest)` returns a `ForcePreview`
+(the direction, the `divergence::Divergence` of both sides with each side's
+first page of own commits, `is_head`; `overwritten_sha`, `written_sha`,
+`lost_commits`); `apply_force(…, &ForceRequest, ForceConfirmation, actor)`
+returns the `ForcedOverwrite` it recorded; `restore_overwritten(…,
+ForceRestoreRequest, actor)` returns a `ForceRestorePlan`; `list_forced`,
+`restorable`, `restore_points` and `remote_recovery_command` read the log.
+`ForceRequest` is the ref (`divergence::MirrorRefName`), a `ForceDirection`
+(`LocalWins` overwrites the remote, `RemoteWins` this repo), the `Pins` a
+preview showed and the `DiffLimits`. Refusals are typed: `ForceRefused`
+(`NotPreviewed`, `InSync`, `DirectionForbids`, `Protected`,
+`HeadNeedsConfirmation`, `ConfirmationMismatch`, `Capped`, `Policy`),
+`divergence::DivergenceRefused` (out of scope, a side missing, a side `Moved`
+since the preview, fetch limits) and `ForceRestoreRefused` (`NoRecord`,
+`Moved`, `ObjectsMissing`, `Policy`).
+
+**Checks**, the same in the preview and the apply, before anything is
+written: the ref in `branch_patterns`/`tag_patterns`; the mirror's direction
+writes the overwritten side; not a protected branch or tag
+(`RepoConfig::protected_branches`/`protected_tags`), in either direction; at
+most `MAX_FORCES_PER_WINDOW` (10) forces of the mirror in `FORCE_CAP_WINDOW`
+(24 h), counted from the log; both sides present and different; with pins,
+neither side moved from them; for `RemoteWins`, the repo's push policy
+(`InboundGate::check`: deleted or archived repo, quota, signatures, blob
+ceiling). The apply also needs the pins, the full ref name typed exactly, and
+for the branch `HEAD` points at a separate confirmation. It holds the repo's
+sweep lock (`engine::sweep_lock_key`) throughout.
+
+**Apply.** The remote ref is fetched into a `divergence::Workspace` (§10) and
+everything happens from there; the served mirror is never written.
+
+- `LocalWins`: a pack of what the remote sha reaches and no manifest ref does
+  is uploaded to the repo's packs (counted in `pack_bytes`), so the
+  overwritten remote history is in the bucket; then the record; then `git
+  push --atomic --force-with-lease=<ref>:<remote pin> <url> <local
+  pin>:<ref>`
+  ([git-push](https://git-scm.com/docs/git-push#Documentation/git-push.txt---force-with-leaseltrefnamegtltexpectgt)).
+  A lost lease (the forge moved after the fetch) removes the
+  record and reports `Moved(Remote)`; the uploaded pack is then unreferenced
+  until the next `repack` drops it.
+- `RemoteWins`: the record, then `engine::persist_pulled_ref_to_s3` from the
+  workspace with the local pin as lease (pack upload, manifest CAS, quota,
+  last push); a lost lease removes the record and reports `Moved(Local)`.
+
+Afterwards `last_synced` holds the written sha and the ref is `InSync`;
+audited as `mirror.ref.force`, actor the user, target the repo, detail
+`<mirror id>: <side> <ref> <old> -> <new>` (no URL, no token).
+
+**The record.** `ForcedOverwrite` in
+`repos/<uid>/mirrors/<id>/forced-overwrites`, named
+`<side>-<hex of the ref>-<unix secs>`: `ref_name`, `side` (the overwritten
+one), `overwritten_sha`, `written_sha`, `created_at`, `forced_by`, `status`
+(`applied`, `restored`), `restored_by`, `restored_at`. Kept for the mirror's
+`applied_retention` (§8.1); the runs that purge expired deletion records
+purge these too (`force::purge_expired`). `gitquarry repack` keeps the
+`overwritten_sha` of every restorable record through the same
+`refs/gitquarry-keep/<n>` callback as deletions (the server chains
+`force::restore_points` after `deletion::restore_points`).
+
+**Restore** (the tab's button, `restore_overwritten`). Only while the
+overwritten side still holds exactly `written_sha` (else `Moved`; at
+`overwritten_sha` already, only the record is marked). The objects are read
+from the served mirror after downloading any bucket pack it lacks (the
+`LocalWins` backup pack changes no ref, so a mirror in line with the
+manifest never fetched it). Here: `InboundGate::check`, then the manifest CAS
+against `written_sha`; on the forge: `push --atomic
+--force-with-lease=<ref>:<written sha>`. The record becomes `restored`, the
+mirror forgets the ref (`forget_ref`), so the next sync compares the two
+sides without a remembered sha, and it is audited as
+`mirror.ref.force.restored`. For a remote-side record the tab also shows the
+same push as a command to run by hand from a clone that has the sha.
+
+## 9. Accepted design: releases (planned: tasks #263-#266, #268, #271, #272-#274)
+
+A new phase after the ref phase, active only with `sync_releases`, **only in the
+periodic sweep and "sync now"**, never in the 5-second pre-serve path (the
+release API calls are far too slow for it).
+
+### 9.1 The link entity (planned: task #265)
+
+`ExternalReleaseLink` per mirror, at
+`repos/<uid>/mirrors/<id>/release-links/<key>`. The key is the tag hex-encoded
+(decision 6, #278) so a tag containing `/` does not create sub-prefixes (the
+same hazard #254 fixed for deletion: `releases/v1/` also holds `v1/rc1`). Fields:
+tag, remote id (u64 on GitHub and Gitea, the tag itself on GitLab),
+`local_digest` and `remote_digest` as of the last sync (title, notes, draft,
+prerelease, set of assets), asset map `filename -> {remote_id, sha256, size}`,
+the list's `etag`, last error and attempts. Written by CAS with retry, like
+`merge_mr_link`. **The link is the tombstone**: a release missing on one side
+with a link was deleted there; without a link it is new.
+
+### 9.2 Algorithm (planned: task #266)
+
+Per tag, with local release (`Remote::get_release` / `list_release_tags`), remote
+release (the list of §9.4) and link:
+
+- Only releases whose tag exists on both sides after the ref phase. Otherwise
+  status "tag not synced".
+- In one side only, no link: create on the other (push by API; pull with
+  `domain::release::create`).
+- Both, digests: only one changed since the link: copy it over; both changed:
+  conflict, nothing written (resolved by §6.2 if the level is set).
+- Direction as for `mr_sync`.
+- Drafts: a local draft goes up as a draft; a remote draft is imported only if
+  the token can see it. Prerelease is copied. The notes are copied verbatim;
+  `generate_release_notes` is never sent. `ReleaseMeta` has no "latest" flag
+  and one is not invented; on GitHub, create with `make_latest: "legacy"` so
+  back-filling old releases does not mark the oldest one as latest.
+- Never send `target_commitish` (GitHub would create the tag from the default
+  branch) or GitLab's `ref`: **create only if the tag already exists on the
+  remote**.
+- Deletions follow §7 and the rules of §9.5.
+
+### 9.3 Assets (planned: tasks #270, #271)
+
+- Upload, download, list, delete without loading the file in memory
+  ([GitHub REST: release assets](https://docs.github.com/en/rest/releases/assets)).
+  Upload is a streaming body from a temp file with `Content-Length`, to the
+  uploads host, **at a URL we build from our own API base** (`uploads.github.com`
+  or the GHES equivalent), never from the `upload_url` the server returns, so a
+  server cannot pick the destination.
+- Download with `Accept: application/octet-stream`; the answer can be 200 or
+  302. Redirects are followed **by hand**, only to https and only to a fixed list
+  of GitHub asset hosts; the client never follows redirects by itself (§2.8). A
+  separate client without the 15 s total timeout, with connect and read
+  timeouts.
+- sha256 is computed while transferring. To the remote: download the sealed
+  object to a temp file (`Remote::download_asset`; a decrypt failure is a hard
+  error, nothing is uploaded), recompute, compare with `AssetMeta::sha256`
+  *before* uploading. To local: compare with the remote `digest` when present,
+  then `domain::release::add_asset`, which seals it and applies the local
+  2 GiB cap (`MAX_ASSET_UPLOAD_BYTES`) and the owner's quota.
+- Replacing an asset is delete then upload (both forges reject a duplicate name
+  with 422). A 502 can leave an asset in `starter` state; it is deleted.
+- Over 2 GiB or over 1000 assets per release
+  ([about releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)):
+  status "not syncable", no retry.
+- Signatures (`AssetMeta::signature`): uploaded as `<file>.asc` and imported
+  without verifying (decision 7). Source archives the forge generates are not
+  uploaded (decision 8), and the ones `generate_source_archives` makes locally
+  are not either.
+- Immutable releases on GitHub
+  ([immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases)):
+  a 422 on deleting an asset or the tag is a **permanent state**, not a retry.
+
+### 9.4 HTTP layer: rate limits and ETags (planned: task #263)
+
+A common layer in `gitquarry-forge-clients`, per the
+[GitHub rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
+and [best practices](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api):
+honour `retry-after`; if `x-ratelimit-remaining` is 0 wait for
+`x-ratelimit-reset`, otherwise at least a minute; exponential backoff with an
+attempt cap; requests in series and at least 1 s between ones that modify;
+conditional GETs with `if-none-match` (an authenticated 304 does not count
+against the primary limit). A wait never holds up other repos' sweeps beyond a
+bound: if it would be longer, the work is postponed to the next tick with a
+stored status. `redirect::Policy::none()` stays. A `ReleaseApi` trait (planned:
+task #264), separate from `ForgeApi`, carries list (paginated, with ETag), get
+by tag, create, update, delete, per
+[GitHub REST: releases](https://docs.github.com/en/rest/releases/releases); a
+`RemoteRelease` type with id, tag, name, body, draft, prerelease, assets (id,
+name, size, `digest`) and a stable digest for the three-way algorithm. Token
+permissions: fine-grained token with "Contents: write" and "Metadata: read"
+([permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)).
+
+### 9.5 Release deletions (planned: task #268)
+
+With release deletion enabled: link present and release missing on one side
+means delete on the other **if it has not changed since the last sync** (digest
+equals the link's); if it changed, conflict, nothing is deleted. To the remote:
+`DELETE /releases/{id}` (this does not delete the tag; the tag follows its own
+rule of §7). To local: through the trash of §8.2, never by
+`domain::release::delete`. It counts against the per-run cap, leaves an audit
+entry (`mirror.release.delete`), and obeys the orphan rule of §7.10. In `Confirm`
+mode the local deletion goes to the same queue and preview as refs.
+
+## 10. Accepted design: seeing and forcing a divergence (built: tasks #295, #296; planned: #297)
+
+- **Diff view (#295), built `[V]`** (`divergence::Workspace`, web
+  `repo_settings/mirror_diff.rs`). The remote ref is fetched to
+  `refs/gitquarry-mirror/<id>/<ref>` (`divergence::private_ref`) in a bare repo
+  of its own in a temporary directory, which borrows the served mirror's
+  objects through `objects/info/alternates`; not in the served mirror, where
+  `upload-pack` would advertise the ref (no `uploadpack.hideRefs` is set) and
+  `sync_bare_repo_from_s3` would delete it on its next slow path. The served
+  mirror's lock is held shared for the workspace's life; dropping the workspace
+  deletes it, so retention is one request (or one CLI run) and nothing reaches
+  the manifest, a push, a backup, the publish mirror or a repack (which builds
+  its own throwaway mirror from the bucket). The fetch is
+  `git_remote::fetch_untrusted` (no hooks, no tags, no submodules, fsck, no
+  user or system config, only the transport the URL names, token in the
+  environment) under `DiffLimits` (defaults: 256 MiB fetched, 120 s for
+  `ls-remote` plus fetch, 50 commits per page and side, 300 files per side,
+  512 KiB of one file's patch, no patch for a file over 5 MiB or binary).
+  Computed: merge base (or the empty tree for unrelated histories),
+  `rev-list --left-right --count` and each side's commits by
+  `--left-only`/`--right-only` with `--skip`, `diff-tree -z --name-status` per
+  side, one file's `diff-tree -p` with `--literal-pathspecs`; for tags, each
+  side's kind (lightweight, annotated, signed by the presence of an armour
+  block, not verified), target and message. The web action `view_mirror_diff`
+  is a POST, Owner tier, CSRF; follow-ups carry the two shas shown and refuse
+  if either side moved. Remote subjects, names, paths and tag text are
+  escaped and never linked.
+- **Forced sync (#296), built `[V]`** (`force/`, web
+  `repo_settings/mirror_force.rs`). Under a difference panel, one button per
+  side the mirror's direction can write (`preview_mirror_force`); the preview
+  shows both shas, the direction, the commits the overwritten side loses and,
+  for the default branch, a warning with its own checkbox; `apply_mirror_force`
+  needs the ref's full name typed and carries the two shas shown, so a side
+  that moved refuses; each mirror lists its forced overwrites with a
+  `restore_mirror_force` button. All three are POST, Owner tier, CSRF. One ref
+  per action, no "force all"; protected refs never; cap of 10 per mirror and
+  24 h; audit and recovery per §8.3. Automatic resolution (§6.2, #298) goes
+  through the same module and is listed with the same buttons. Adds no enum
+  variants.
+- **CLI (#297).** `gitquarry mirror diff --repo R --mirror M --ref REF` and
+  `gitquarry mirror force --repo R --mirror M --ref REF --direction local|remote
+  --apply`; without `--apply` it is a preview; the same confirmation, audit and
+  recovery record; the same domain layer as the web.
+
+## 11. Providers
+
+| Provider | Refs (git) | Releases | Assets | Notes |
+|---|---|---|---|---|
+| GitHub (and GHES) | yes, today | planned: #264, #266 | planned: #270, #271 | first target; draft, prerelease, `make_latest`, immutable releases; limits 2 GiB and 1000 assets |
+| Gitea / Forgejo | yes, today | planned: #272 | planned: #272 (multipart `/releases/{id}/assets`; depends on #271) | the `Codeberg` provider already serves any Gitea or Forgejo host; it is **relabelled in the UI** "Gitea/Forgejo (Codeberg)", no new variant (decision 10). Draft and prerelease exist. [Gitea API 1.22](https://docs.gitea.com/api/1.22/); Forgejo's API at the version Codeberg runs. Token scope `write:repository` |
+| GitLab | yes, today | planned: #273 | links only | no draft, no prerelease: a local draft is not published ("not supported by the provider"), prerelease is ignored and said so. `GET/POST /projects/:id/releases`, `GET/PUT/DELETE .../releases/:tag_name`; deleting the release does not delete the tag; never send `ref`. Binaries need the generic package registry and are a separate task if the owner wants it (decision 9). Role Developer, scope `api`. [GitLab releases API](https://docs.gitlab.com/api/releases/) |
+| Other, Bitbucket | yes, today | none | none | tags only. `sync_releases` is refused when saving, and a stored mirror that has it on reports "releases not supported by this provider" without failing the rest, unlike `mr_sync::build_forge`, which fails every tick (planned: task #274). Bitbucket has only a flat "Downloads" list without tags ([Bitbucket Cloud downloads](https://developer.atlassian.com/cloud/bitbucket/rest/api-group-downloads/)); it is not added as a provider (decision 11) |
+
+## 12. Phases, tasks and dependencies
+
+| Phase | Task | What | Depends on |
+|---|---|---|---|
+| 0 | #254 | release delete is exact (`v1` no longer deletes `v1/rc1`) | none; **already in this tree** (`Remote::delete_release` lists direct children of `assets/` only) |
+| 0 | #255 | this document | #278 |
+| 1 | #256 | new `ExternalMirror` fields (§4) | #278 |
+| 1 | #257 | tag planning: move, re-tag, non-commit tags (§5); **built** (§2.5) | #256 |
+| 1 | #259 | circuit breaker, pending queue, preview (§7) | #256 |
+| 1 | #258 | propagate ref deletions, tombstone and lease (§5, §7) | #256, #257, #259 |
+| 1 | #260 | audit for every deletion and move | #257, #258 |
+| 1 | #261 | settings UI for tags and deletions | #256, #258, #259 |
+| 1 | #262 | tag tests against bare repos | #257, #258, #259 |
+| 1 | #275 | orphan rule: reject deleting a tag with a release (§7.10) | #254 |
+| 1 | #286 | recoverable deletions: refs built (repack keeps, restore, retention, CLI); release trash with #268 | #254, #256, #259 |
+| 1 | #295 | diff view of a diverged ref | #256, #257 |
+| 1 | #296 | forced sync with preview, confirmation, recovery | #256, #257, #259, #295 |
+| 1 | #297 | CLI `mirror diff` and `mirror force` | #295, #296 |
+| 1 | #298 | conflict levels and `sync_priority` behaviour; **built** for branches and tags (§6.2) | #256, #296, #259 |
+| 2 | #263 | HTTP layer: retries, rate limits, ETag | none |
+| 2 | #264 | `ReleaseApi` and GitHub releases (no assets) | #263 |
+| 2 | #267 | fake GitHub forge for tests | #264 |
+| 2 | #265 | `ExternalReleaseLink` | #256 |
+| 2 | #266 | release metadata sync engine | #264, #265, #257 (tests use #267) |
+| 2 | #268 | propagate release deletions | #266, #259, #254, #260 |
+| 2 | #269 | releases UI | #266, #261 |
+| 3 | #270 | streaming asset transfer for GitHub | #264 |
+| 3 | #271 | asset sync, sha256 both ways | #270, #266, #268 |
+| 4 | #272 | Gitea/Forgejo | #266, #268, #271 for assets |
+| 4 | #273 | GitLab, links only | #266, #268 |
+| 4 | #274 | Other and Bitbucket: tags only | #266, #256 |
+| all | #276 | backup inventory for the new prefixes | #259, #265 |
+| all | #277 | user documentation and CHANGELOG | #255, #268, #271 |
+
+Order of work: phase 1 refs (#256, then #257 and #259, then #258), the recovery
+and force tasks alongside them, then releases (#263 first, it has no
+dependency), then assets, then the other providers.
+
+### Where the board and the code differ
+
+- `sync_repo_mirrors` used to take no parameter telling the pre-serve hook from
+  the periodic sweep. #328 added `SyncTrigger` (§1.3), which every entry point
+  passes down to `sync_mirror_once`; tag moves (#257) already check it. `[V]`
+- Line references in the board (`engine.rs:274-326`, `497-520`, `64-85`,
+  `178-214`) are from an earlier tree; in this one `RefAction` is at l.279,
+  `plan_ref_sync` at l.309, the ref-set construction at l.513-535 and
+  `sync_one_mirror_now` at l.188.
+- #257 described the re-tag failure only for `PushOnly`; in a direction that
+  allowed pulling the same case became a `Pull`. Both now follow the moved-side
+  rule (§2.5).
+- #255's own title names `docs/external-mirror-tags-releases-concept.md`; the
+  file the code cites is `docs/external-mirror-concept.md`, which is what was
+  written.
+- Source comments cite `docs/mirror-external-extraction-concept.md` in a dozen
+  places; that file does not exist in the tree either. Not fixed here.
+- The comments cite a section "Comentarios hacia adentro" of this document.
+  This document covers the anti-loop rules in §2.7 but has no section by that
+  name.
+
+## 13. Testing
+
+- Refs and tags: local bare repos with `remote_url` rewritten to a path
+  (`tests/engine.rs`, helper `tick`), as today; tags lightweight, annotated and
+  signed, created, moved, deleted on each side, in the three directions, with
+  patterns, protected tags and the breaker (#262). The annotated tag object
+  must arrive with the same sha, so a signature is preserved.
+- REST: a stateful axum fake forge in the style of `FakeGitLab`
+  (`tests/mr_sync.rs`): releases (paginated with `Link`, ETag and 304, by tag,
+  create, PATCH, DELETE), assets (upload route, 422 on duplicate name, download
+  with a 302 to another host, `digest`), 403/429 with `retry-after` and
+  `x-ratelimit-*`, and an "immutable release" mode that returns 422 (#267). Git
+  stays a local bare repo. If the client needs a configurable API URL it comes
+  from the mirror's URL (as `api_base_for` does), never by widening visibility
+  for tests (`CLAUDE.md`, Tests).
+- Per `CLAUDE.md`, every test lives in the crate's `tests/` and uses only the
+  public API; no real forge in CI.
+- Backup: explicit cases for the new prefixes in
+  `crates/gitquarry-core/tests/backup_inventory.rs` (#276). If the release links
+  are lost in a restore, the next run sees every release as new, which is the
+  safe side and is documented.
+
+## 14. Not decided, not verified
+
+Not decided:
+
+- Whether the trash counts against the owner's quota during retention (#286).
+- What becomes of the records of a removed mirror: `domain::delete` removes
+  the mirror object only, so its `pending-deletions` (and `mr-links`) stay in
+  the bucket, listed by no command, purged by no run and no longer kept by
+  `repack` (§8.1).
+- The exact "newest" date fields for releases and assets (#298).
+- Whether release deletion has its own switch separate from `sync_releases`
+  (#269 says "if the owner separates it").
+- Whether GitLab binaries go through the generic package registry (a separate
+  task, only if the owner asks for it).
+- Whether `Auto` may later be restricted to refs only; today it covers refs and
+  releases on both sides.
+
+Not verified (nobody has run these against a real forge or at scale; the
+kb #251 report's own "not verified" list is not stored on the board, so this is
+rebuilt from the tasks and the code):
+
+- How GitHub, GitLab and Gitea answer a tag moved with
+  `--force-with-lease` (§2.5): the engine's tests run against a local bare
+  repo only.
+- That `--force-with-lease` and `--atomic` work as expected against each
+  provider, including their tag refs, and that protected-tag settings on a
+  forge produce a clear error.
+- Whether a remote that rejects deleting its default branch, or a tag under a
+  tag-protection rule, can be told from a lost lease.
+- The GitHub release behaviours the design relies on: `make_latest: "legacy"`,
+  no `target_commitish`, `GET .../releases/tags/{tag}` hiding drafts, an asset
+  left in `starter` state after a 502, the digest field on assets, the 2 GiB and
+  1000-asset limits. They are taken from the official pages linked above and
+  not tested.
+- That Gitea and Forgejo (the version Codeberg runs) expose an asset checksum;
+  if not, verification is against the sha256 computed on download.
+- GitLab: the permission level for creating a release, and that deleting a
+  release leaves the tag.
+- Rate-limit headers on GitHub Enterprise Server and on self-hosted Gitea.
+- That the 5-second pre-serve path and the 15-minute sweep are enough for the
+  release phase on a repo with many releases; no measurement exists.
+- That a token stored by an old binary survives the rollback behaviour of §4 in
+  a mixed-version deployment.
+- That the private-namespace fetch of §10 cannot be abused to import an
+  unbounded history (limits are specified, not measured).
+
+## 15. Official documentation relied on
+
+- [GitHub REST: releases](https://docs.github.com/en/rest/releases/releases)
+- [GitHub REST: release assets](https://docs.github.com/en/rest/releases/assets)
+- [GitHub REST: rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
+- [GitHub REST: best practices](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api)
+- [GitHub: fine-grained token permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)
+- [GitHub: about releases (limits)](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
+- [GitHub: immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases)
+- [git-push](https://git-scm.com/docs/git-push)
+- [git-repack](https://git-scm.com/docs/git-repack)
+- [GitLab releases API](https://docs.gitlab.com/api/releases/)
+- [Gitea API 1.22](https://docs.gitea.com/api/1.22/)
+- [Bitbucket Cloud downloads](https://developer.atlassian.com/cloud/bitbucket/rest/api-group-downloads/)
+
+No official documentation was consulted again while writing this file: the
+links come from the design report and the board tasks, and the statements
+about the forges' behaviour are those of the report.

@@ -46,6 +46,8 @@ pub struct ThemeForm {
     /// `"dark"`/`"light"` — always an explicit pick, same shape as
     /// [`super::text_size::TextSizeForm::size`].
     pub theme: String,
+    #[serde(default)]
+    pub csrf: String,
 }
 
 /// Same-origin path+query out of the request's own `Referer` header, so the
@@ -87,7 +89,8 @@ pub fn referer_path(headers: &HeaderMap) -> String {
 /// [`super::text_size::handler_toggle_text_size`]: a light/dark pick is a
 /// display preference, not a credential. Logged in, it also becomes this
 /// account's own default ([`sync_account_pref`]) — the same pick then
-/// follows to every other device, not just this browser's cookie.
+/// follows to every other device, not just this browser's cookie — and so
+/// needs the CSRF token, see [`require_csrf_if_signed_in`].
 /// Async (`data-async`, see `ASYNC_HEADER`'s own doc comment): the browser
 /// applies a fetch() response's `Set-Cookie` exactly like a normal one, so
 /// the cookie still gets set here — the only difference is the body is
@@ -98,17 +101,34 @@ pub async fn handler_toggle_theme(
     headers: HeaderMap,
     Form(form): Form<ThemeForm>,
 ) -> Response {
+    if let Err(e) = require_csrf_if_signed_in(&ctx, &headers, &form.csrf).await {
+        return e.into_response();
+    }
     let new_value = if form.theme == "dark" { "dark" } else { "light" };
     sync_account_pref(&ctx, &headers, new_value, |u| &mut u.theme_default).await;
     let (header, value) = set_cookie(&headers, THEME_COOKIE, new_value, 365 * 24 * 60 * 60);
     let mut resp = if headers.contains_key(super::ASYNC_HEADER) {
-        axum::response::Html(render_theme_toggle(new_value).into_string()).into_response()
+        axum::response::Html(render_theme_toggle(new_value, &super::csrf_field(&headers)).into_string()).into_response()
     } else {
         Redirect::to(&referer_path(&headers)).into_response()
     };
     resp.headers_mut()
         .insert(header, value.parse().expect("theme cookie always valid"));
     resp
+}
+
+/// The CSRF check every other mutation makes, for a preference toggle that
+/// writes to the account when a session is present. Anonymous, the toggle
+/// only sets this browser's own cookie and there is nothing to forge.
+pub(crate) async fn require_csrf_if_signed_in(
+    ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
+    submitted: &str,
+) -> Result<(), super::AppError> {
+    if crate::auth::web::login::current_user(ctx, headers).await.is_some() {
+        super::require_csrf(headers, submitted)?;
+    }
+    Ok(())
 }
 
 /// Best-effort: if `headers` carries a logged-in session, updates that
@@ -151,7 +171,7 @@ pub(crate) async fn sync_account_pref(
 /// active state has to live in that one replaced element, not a sibling
 /// left untouched. [`super::page_chrome::layout`] renders this directly in
 /// the topbar.
-pub fn render_theme_toggle(theme: &str) -> maud::Markup {
+pub fn render_theme_toggle(theme: &str, csrf_field: &str) -> maud::Markup {
     maud::html! {
         // `data-html-attr="data-theme"`: `style/app.js`'s submit handler
         // applies the clicked button's own value to `<html data-theme>`
@@ -160,6 +180,7 @@ pub fn render_theme_toggle(theme: &str) -> maud::Markup {
         // never touched `<html>` itself, so the toggle *looked* like it did
         // nothing until a reload happened to pick the new cookie back up.
         form method="post" action="/_prefs/theme" class="inline-form" data-async data-html-attr="data-theme" {
+            (maud::PreEscaped(csrf_field))
             button type="submit" name="theme" value="light"
                 class={"theme-btn" @if theme == "light" { " active" }} title="light mode" aria-label="light mode" aria-pressed=(if theme == "light" { "true" } else { "false" }) { "☀" }
             button type="submit" name="theme" value="dark"

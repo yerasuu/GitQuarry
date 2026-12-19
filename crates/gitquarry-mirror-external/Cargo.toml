@@ -7,6 +7,7 @@ description = "External-forge ref/MR mirror sync (GitHub/GitLab/Codeberg) -- a l
 license.workspace = true
 
 [dependencies]
+gitquarry-config = { workspace = true }
 gitquarry-core = { workspace = true }
 gitquarry-forge-clients = { workspace = true }
 gitquarry-i18n = { workspace = true }
@@ -14,7 +15,17 @@ s3db = { workspace = true }
 anyhow = { workspace = true }
 futures = { workspace = true }
 rand = { workspace = true }
+# Unicode normalisation of tree entry names, `inbound::translate::distinct_without_case`.
+icu_normalizer = { workspace = true }
+# The secret scan's detectors. Already in the lock through the AWS SDK.
+regex-lite = "0.1.9"
 serde = { workspace = true }
+# The empty HOME of an isolated git, `git_remote::isolate`.
+tempfile = { workspace = true }
+# Publish-mirror object ids are computed in memory, never written.
+sha1 = { workspace = true }
+# `.gitquarry/publish.toml`.
+toml = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "process"] }
 tracing = { workspace = true }
 
@@ -22,7 +33,6 @@ tracing = { workspace = true }
 gitquarry-test-support = { workspace = true }
 axum = { workspace = true }
 serde_json = { workspace = true }
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
 
 [lints.rust]

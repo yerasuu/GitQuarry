@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 /// Three tiers, not a plain large/small flag: `Sm` is the original
 /// pre-ergonomics-pass size, `Md` is what `body`'s own (larger) font-size
 /// already gives everything else on the page, `Lg` is bigger still.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum TextSize {
     Sm,
     Md,
@@ -78,6 +78,8 @@ pub(crate) struct TextSizeForm {
     /// `return_to` convention the star-toggle button already uses.
     #[serde(default)]
     return_to: String,
+    #[serde(default)]
+    csrf: String,
 }
 
 /// Sets an explicit `text-size` override to whichever of the three buttons
@@ -86,7 +88,8 @@ pub(crate) struct TextSizeForm {
 /// [`super::theme_pref::handler_toggle_theme`] — logged in, it also becomes
 /// this account's own default ([`super::theme_pref::sync_account_pref`]),
 /// the same self-service field `crate::auth::web::appearance`'s
-/// `set_text_size_pref` action sets from the account-settings page.
+/// `set_text_size_pref` action sets from the account-settings page, and
+/// behind the same CSRF check.
 ///
 /// Async (`data-async`, see `ASYNC_HEADER`'s own doc comment): same shape
 /// [`super::theme_pref::handler_toggle_theme`] uses — the fetch()-driven
@@ -98,6 +101,9 @@ pub(crate) async fn handler_toggle_text_size(
     headers: HeaderMap,
     Form(form): Form<TextSizeForm>,
 ) -> Response {
+    if let Err(e) = super::theme_pref::require_csrf_if_signed_in(&ctx, &headers, &form.csrf).await {
+        return e.into_response();
+    }
     let new_size = TextSize::parse(&form.size).unwrap_or(TextSize::Sm);
     super::theme_pref::sync_account_pref(&ctx, &headers, new_size.as_cookie(), |u| &mut u.text_size_default).await;
     let (header, value) = set_cookie(&headers, TEXT_SIZE_COOKIE, new_size.as_cookie(), 365 * 24 * 60 * 60);
@@ -107,7 +113,7 @@ pub(crate) async fn handler_toggle_text_size(
         "/"
     };
     let mut resp = if headers.contains_key(super::ASYNC_HEADER) {
-        axum::response::Html(render_text_size_buttons(target, new_size)).into_response()
+        axum::response::Html(render_text_size_buttons(target, new_size, &super::csrf_field(&headers))).into_response()
     } else {
         Redirect::to(target).into_response()
     };
@@ -134,13 +140,14 @@ pub(crate) async fn handler_toggle_text_size(
 /// aimed at `#about-body`'s own class instead of `<html>`'s attribute —
 /// this preference scopes to the about tab's body, not the whole page,
 /// so there's no single global attribute for it to piggyback on.
-pub(crate) fn render_text_size_buttons(return_to: &str, current: TextSize) -> String {
+pub(crate) fn render_text_size_buttons(return_to: &str, current: TextSize, csrf_field: &str) -> String {
     maud::html! {
         span id="text-size-buttons" {
             @for (size, glyph, title) in [(TextSize::Sm, "A\u{2212}", "small"), (TextSize::Md, "A", "medium"), (TextSize::Lg, "A+", "large")] {
                 form method="post" action="/_prefs/text_size" class="inline-form" data-async
                     data-async-target="#text-size-buttons"
                     data-class-target="#about-body" data-class-value=(size.div_class()) {
+                    (maud::PreEscaped(csrf_field))
                     input type="hidden" name="size" value=(size.as_cookie());
                     input type="hidden" name="return_to" value=(return_to);
                     button type="submit" class={"size-btn" @if size == current { " active" }} title=(title) aria-label=(title) { (glyph) }

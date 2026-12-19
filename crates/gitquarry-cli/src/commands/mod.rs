@@ -1,0 +1,79 @@
+//! One module per command family, each with its clap subcommands and the
+//! code that runs them.
+
+pub mod api;
+pub mod auth;
+pub mod code;
+pub mod group;
+pub mod mr;
+pub mod release;
+pub mod repo;
+pub mod search;
+pub mod token;
+pub mod user;
+
+use crate::cli::{BodyArgs, Cli, Command, Global};
+use crate::client::Client;
+use crate::config;
+use crate::error::{Error, Result};
+use crate::output::{self, Output};
+use clap::CommandFactory;
+use std::io::Read;
+
+/// What every command runs with.
+pub struct Ctx {
+    pub global: Global,
+    pub out: Output,
+}
+
+impl Ctx {
+    /// A client for the configured host and token.
+    pub fn client(&self) -> Result<Client> {
+        let credentials = config::resolve(self.global.host.as_deref(), self.global.allow_http)?;
+        Client::new(&credentials, self.out)
+    }
+}
+
+pub async fn run(cli: Cli, out: Output) -> Result<()> {
+    let ctx = Ctx {
+        global: cli.global,
+        out,
+    };
+    match cli.command {
+        Command::Auth(command) => auth::run(command, &ctx).await,
+        Command::Repo(command) => repo::run(command, &ctx).await,
+        Command::Code(command) => code::run(command, &ctx).await,
+        Command::Mr(command) => mr::run(command, &ctx).await,
+        Command::Release(command) => release::run(command, &ctx).await,
+        Command::Search(args) => search::run(args, &ctx).await,
+        Command::Token(command) => token::run(command, &ctx).await,
+        Command::User(command) => user::run(command, &ctx).await,
+        Command::Group(command) => group::run(command, &ctx).await,
+        Command::Api(args) => api::run(args, &ctx).await,
+        Command::Completion { shell } => {
+            output::completion(shell, &mut Cli::command());
+            Ok(())
+        }
+    }
+}
+
+/// The text `--body` gave, or `--body-file` holds (`-` reads stdin);
+/// `None` when neither was given.
+pub fn read_body(args: &BodyArgs) -> Result<Option<String>> {
+    if let Some(body) = &args.body {
+        return Ok(Some(body.clone()));
+    }
+    args.body_file.as_deref().map(read_text).transpose()
+}
+
+/// The text in `path`, or on stdin for `-`.
+pub fn read_text(path: &str) -> Result<String> {
+    if path == "-" {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|e| Error::io(format!("cannot read stdin: {e}")))?;
+        return Ok(text);
+    }
+    std::fs::read_to_string(path).map_err(|e| Error::io(format!("cannot read {path}: {e}")))
+}

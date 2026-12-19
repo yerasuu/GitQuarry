@@ -57,6 +57,18 @@ async fn tick(
     last_synced: Option<&str>,
     direction: access::SyncDirection,
 ) -> Tick {
+    tick_as(h, local, remote, last_synced, direction, SyncTrigger::Sweep).await
+}
+
+/// [`tick`] run as `trigger` instead of the periodic sweep.
+async fn tick_as(
+    h: &History,
+    local: Option<&str>,
+    remote: Option<&str>,
+    last_synced: Option<&str>,
+    direction: access::SyncDirection,
+    trigger: SyncTrigger,
+) -> Tick {
     use gitquarry_core::storage::remote::Manifest;
     use std::collections::BTreeMap;
 
@@ -144,7 +156,7 @@ async fn tick(
         .unwrap();
     }
 
-    let report = sync_mirror_once(&ctx, &repo, &mirror).await.unwrap();
+    let report = sync_mirror_once(&ctx, &repo, &mirror, trigger).await.unwrap();
     let (manifest, _) = repo.remote.get_manifest().await.unwrap();
     let remote_refs = gitquarry_mirror_external::git_remote::list_refs_with_sha(&target)
         .await
@@ -253,6 +265,40 @@ async fn a_one_way_mirror_never_moves_refs_the_other_way() {
     assert_eq!((t.report.pushed, t.remote.as_deref()), (0, None));
 }
 
+#[test]
+fn only_the_pre_serve_trigger_is_barred_from_history_changes_and_deletions() {
+    assert!(!SyncTrigger::PreServe.may_change_history_or_delete());
+    assert!(SyncTrigger::Sweep.may_change_history_or_delete());
+    assert!(SyncTrigger::Manual.may_change_history_or_delete());
+}
+
+/// The pre-serve path keeps every fast-forward the sweep does, and leaves a
+/// deletion or a divergence exactly as the sweep does today.
+#[tokio::test]
+async fn a_pre_serve_tick_fast_forwards_and_never_deletes_or_forces() {
+    let h = history().await;
+    let pre = SyncTrigger::PreServe;
+    let pushed = tick_as(&h, Some(&h.b), Some(&h.a), Some(&h.a), Bidirectional, pre).await;
+    assert_eq!(
+        (pushed.report.pushed, pushed.remote.as_deref()),
+        (1, Some(h.b.as_str()))
+    );
+    let pulled = tick_as(&h, Some(&h.a), Some(&h.b), Some(&h.a), Bidirectional, pre).await;
+    assert_eq!((pulled.report.pulled, pulled.local.as_deref()), (1, Some(h.b.as_str())));
+    let deleted = tick_as(&h, Some(&h.b), None, Some(&h.b), Bidirectional, pre).await;
+    assert_eq!(deleted.report.deleted, ["refs/heads/main"]);
+    assert_eq!(
+        (deleted.local.as_deref(), deleted.remote.as_deref()),
+        (Some(h.b.as_str()), None)
+    );
+    let diverged = tick_as(&h, Some(&h.b), Some(&h.c), Some(&h.b), Bidirectional, pre).await;
+    assert_eq!(diverged.report.diverged, ["refs/heads/main"]);
+    assert_eq!(
+        (diverged.local.as_deref(), diverged.remote.as_deref()),
+        (Some(h.b.as_str()), Some(h.c.as_str()))
+    );
+}
+
 /// A plain (non-`gitquarry`) bare repo with one commit already on
 /// `refs/heads/main` — the "external forge already has something"
 /// half of a pull/divergence fixture.
@@ -339,7 +385,9 @@ async fn sync_mirror_once_pushes_a_changed_local_ref_to_the_external_target() {
     .unwrap();
     mirror.remote_url = target_path.to_string_lossy().to_string();
 
-    let report = sync_mirror_once(&ctx, &source, &mirror).await.unwrap();
+    let report = sync_mirror_once(&ctx, &source, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
     assert_eq!(report.pushed, 1);
     assert_eq!(report.failure_summary(), None);
 
@@ -398,7 +446,9 @@ async fn sync_mirror_once_only_pushes_branches_matching_the_configured_pattern()
     .unwrap();
     mirror.remote_url = target_path.to_string_lossy().to_string();
 
-    let report = sync_mirror_once(&ctx, &source, &mirror).await.unwrap();
+    let report = sync_mirror_once(&ctx, &source, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
     assert_eq!(
         report.pushed, 2,
         "release/1.0 and the v1 tag, main excluded by the pattern"
@@ -458,7 +508,9 @@ async fn sync_mirror_once_pulls_a_new_ref_from_the_external_target() {
     .unwrap();
     mirror.remote_url = target_path.to_string_lossy().to_string();
 
-    let report = sync_mirror_once(&ctx, &source, &mirror).await.unwrap();
+    let report = sync_mirror_once(&ctx, &source, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
     assert_eq!(report.pulled, 1);
     assert_eq!(report.failure_summary(), None);
 
@@ -536,7 +588,9 @@ async fn sync_mirror_once_marks_a_genuine_divergence_without_forcing_either_side
     .unwrap();
     mirror.remote_url = target_path.to_string_lossy().to_string();
 
-    let report = sync_mirror_once(&ctx, &source, &mirror).await.unwrap();
+    let report = sync_mirror_once(&ctx, &source, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
     // A divergence is not an `Err`, but it is a failure to sync.
     assert_eq!(report.diverged, vec!["refs/heads/main".to_string()]);
     assert!(report.failure_summary().is_some());
@@ -602,6 +656,72 @@ async fn sync_one_mirror_now_surfaces_a_real_failure_instead_of_swallowing_it() 
         .to_string();
 
     assert!(sync_one_mirror_now(&ctx, &source, &broken).await.is_err());
+}
+
+/// A far side whose refusal quotes the credential back, once inside a
+/// credentialed URL and once bare: neither the error the "sync now" click
+/// gets nor what the mirror stores may carry it.
+#[tokio::test]
+async fn a_refusal_quoting_the_token_comes_back_and_is_stored_without_it() {
+    use std::os::unix::fs::PermissionsExt;
+    const SENTINEL: &str = "ghp_SENTINEL_TOKEN_12345";
+
+    let root = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(root.path()));
+    let source = ctx.create_repo("alice/source-echo").await.unwrap().unwrap();
+    let work = Work::new().await;
+    work.commit(&[("README.md", "hello\n")], "init").await;
+    work.push(&source, "refs/heads/main").await;
+    {
+        ctx.open_mirror(&source).await.unwrap();
+    }
+
+    let target_dir = tempfile::tempdir().unwrap();
+    let target_path = target_dir.path().join("target.git");
+    std::fs::create_dir_all(&target_path).unwrap();
+    git(&target_path, &["init", "--quiet", "--bare"]).await;
+    // Its stderr reaches the pusher as `remote:` lines, the same channel a
+    // forge's own refusal text arrives on.
+    let hook = target_path.join("hooks").join("pre-receive");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho \"ECHO-MARKER denied https://x-access-token:{SENTINEL}@example.invalid/acme.git token={SENTINEL}\" >&2\nexit 1\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    allow_mirror_host(&ctx, "example.invalid").await;
+    let mut mirror = domain::create(
+        &ctx,
+        &source.uid,
+        access::ExternalMirror {
+            remote_url: "https://example.invalid/acme/target.git".to_string(),
+            token: SENTINEL.to_string(),
+            enabled: true,
+            label: "echoing target".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    mirror.remote_url = target_path.to_string_lossy().to_string();
+
+    let error = sync_one_mirror_now(&ctx, &source, &mirror).await.unwrap_err();
+    let error = format!("{error:#}");
+    assert!(error.contains("ECHO-MARKER"), "the refusal never came back: {error}");
+    assert!(!error.contains(SENTINEL), "{error}");
+
+    let (persisted, _) = domain::get(&ctx, &source.uid, &mirror.id).await.unwrap().unwrap();
+    let last_error = persisted.last_error.unwrap();
+    assert!(last_error.contains("ECHO-MARKER"), "{last_error}");
+    assert!(!last_error.contains(SENTINEL), "{last_error}");
+    let Some(access::RefSyncStatus::Error(ref_error)) = persisted.ref_status.get("refs/heads/main") else {
+        panic!("refs/heads/main should be in error: {:?}", persisted.ref_status);
+    };
+    assert!(ref_error.contains("ECHO-MARKER"), "{ref_error}");
+    assert!(!ref_error.contains(SENTINEL), "{ref_error}");
 }
 
 #[test]
@@ -698,7 +818,9 @@ async fn sync_mirror_once_refuses_a_pull_that_violates_the_repos_own_policy() {
     .unwrap();
     mirror.remote_url = target_path.to_string_lossy().to_string();
 
-    let report = sync_mirror_once(&ctx, &source, &mirror).await.unwrap();
+    let report = sync_mirror_once(&ctx, &source, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
     assert_eq!(report.pulled, 0);
     assert!(
         report
@@ -776,9 +898,33 @@ async fn a_deleted_repo_stops_being_mirrored_outward() {
     .await
     .unwrap();
 
-    sync_repo_mirrors(&ctx, &source).await.unwrap();
+    sync_repo_mirrors(&ctx, &source, SyncTrigger::Sweep).await.unwrap();
 
     let (persisted, _) = domain::get(&ctx, &source.uid, &mirror.id).await.unwrap().unwrap();
     assert!(persisted.last_synced.is_empty());
     assert!(persisted.ref_status.is_empty());
+}
+
+/// Highest `sync_priority` first, equal priorities by id whatever their
+/// labels or listing order, and a mirror stored without one counts as 50.
+#[test]
+fn mirrors_sync_by_descending_priority_then_id() {
+    let mirror = |id: &str, label: &str, priority: Option<u8>| access::ExternalMirror {
+        id: id.to_string(),
+        label: label.to_string(),
+        sync_priority: priority.map_or_else(access::SyncPriority::default, access::SyncPriority),
+        ..Default::default()
+    };
+    let mut mirrors = vec![
+        mirror("c", "a", Some(10)),
+        mirror("b", "z", None),
+        mirror("d", "y", Some(90)),
+        mirror("a", "x", Some(50)),
+        mirror("e", "w", Some(90)),
+    ];
+
+    sort_by_sync_priority(&mut mirrors);
+
+    let order: Vec<&str> = mirrors.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(order, ["d", "e", "a", "b", "c"]);
 }

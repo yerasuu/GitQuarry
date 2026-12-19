@@ -7,7 +7,11 @@ description = "Read-only web UI (plus settings/search/auth pages) for gitquarry-
 license.workspace = true
 
 [dependencies]
-gitquarry-core = { workspace = true }
+# Path, not `workspace = true`: edition 2024 rejects `default-features =
+# false` on an inherited dependency whose workspace entry keeps defaults, and
+# this crate's own `tracker` feature is what turns `gitquarry-core/tracker`
+# back on (see [features] below).
+gitquarry-core = { path = "../gitquarry-core", default-features = false }
 gitquarry-i18n = { workspace = true }
 gitquarry-auth-crypto = { workspace = true }
 gitquarry-domain = { workspace = true }
@@ -30,8 +34,9 @@ maud = { version = "0.27.0", features = ["axum"] }
 openidconnect = { workspace = true }
 pulldown-cmark = "0.13.4"
 # Outbound HTTP to gitquarry-federation's loopback API (peer browse
-# lookups, MR-proxy).
-reqwest = { workspace = true, features = ["query"] }
+# lookups, MR-proxy); `stream` for `/_packages/*`, whose bodies the artifacts
+# proxy streams both ways instead of buffering.
+reqwest = { workspace = true, features = ["query", "stream"] }
 
 # Serialization
 serde = { workspace = true }
@@ -40,6 +45,10 @@ serde_json = { workspace = true }
 # through to federation byte-for-byte -- see
 # `webui::federation_proxy::proxied_csrf`. Already in the tree via `url`.
 form_urlencoded = { workspace = true }
+# Decodes the `<namespace>` segment of `/_packages/<namespace>/...` alone,
+# leaving the rest of the path encoded as artifacts needs it -- see
+# `webui::artifacts_proxy`. Already in the tree via `url`.
+percent-encoding = "2.3.2"
 
 # General utilities
 anyhow = { workspace = true }
@@ -50,11 +59,28 @@ sha2 = { workspace = true }
 tempfile = { workspace = true }
 tracing = { workspace = true }
 
+[features]
+default = ["tracker"]
+# Issue tracker/board/milestones views — see
+# docs/tracker-binary-split-concept.md. `gitquarry-tracker` is its own
+# binary, never a dependency of this one — every read/write here goes
+# through `ctx.tracker` (`webui::tracker_client`). Off in a minimal build
+# that never wants these tabs even if `[tracker]` were configured.
+tracker = ["gitquarry-core/tracker"]
+
 [dev-dependencies]
 gitquarry-test-support = { workspace = true }
 # Captures `webui::bootstrap::print_hint`'s log line, the only public way to
 # learn the bootstrap token -- same version `gitquarry-server` installs.
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
+# Seeds tracker data straight through `gitquarry_tracker::domain::*` in the
+# issues/board/milestones tests; never a production dependency (see
+# [dependencies] above).
+gitquarry-tracker = { path = "../gitquarry-tracker" }
+# Decode the gzip/br bodies `CompressionLayer` sends back through the
+# `/_packages/*` proxy; both are already in the tree via tower-http.
+flate2 = "1.1.10"
+brotli = "9.0.0"
 
 [lints.rust]
 unsafe_code = "forbid"

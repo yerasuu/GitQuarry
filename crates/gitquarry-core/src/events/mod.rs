@@ -2,11 +2,12 @@
 //! fanned out to whatever's registered as a consumer. Exists so every
 //! would-be consumer shares one definition of "what counts as a push"
 //! instead of each reimplementing it (`docs/webhooks-concept.md`'s Phase
-//! 1). No consumers are registered yet — `emit` fans out to an empty list
-//! until webhooks' delivery engine (`docs/webhooks-concept.md` Phase 3)
-//! registers itself.
+//! 1). `gitquarry-server` registers the push audit entry and webhook
+//! delivery (`crate::webhooks::delivery::Engine::consumer`); a consumer runs
+//! on the emitter's thread, so it must hand its work off and never wait.
 
 use crate::app::AppContext;
+use crate::storage::merge_requests::ReviewVerdict;
 use crate::storage::uid::Uid;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -68,18 +69,26 @@ pub(crate) async fn mirror_refs(mirror: &std::path::Path) -> Option<BTreeMap<Str
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum MergeRequestAction {
     Opened,
+    /// Its title, description, labels, assignees, reviewers or milestone
+    /// were edited.
     Updated,
+    /// Commits reached its source branch: a push, an API commit, or a merge
+    /// whose target is that branch. Delivered as its own webhook type
+    /// (`merge_request_updated`), apart from `Updated`.
+    SourceMoved,
     Merged,
     Closed,
+    Reopened,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum IssueAction {
     Opened,
     Closed,
+    Reopened,
 }
 
 /// Carries just the ids/shas needed to identify what changed, not full
@@ -97,6 +106,29 @@ pub enum RepoEvent {
         repo_uid: Uid,
         number: u64,
         action: MergeRequestAction,
+        /// The user who acted: the author for `Opened` (`host/login` for one
+        /// imported by an external mirror), the merger, the user who closed,
+        /// reopened or edited it, or the pusher (the merger, for a merge) for
+        /// `SourceMoved`. `None` when no local user acted (an
+        /// external mirror recording an upstream close or merge).
+        actor: Option<String>,
+        /// The source branch's head when the event was raised; `None` when
+        /// the branch, or the fork holding it, is gone or couldn't be read.
+        head_sha: Option<String>,
+        /// The commit the merge landed as; set only on `Merged`.
+        merge_commit_sha: Option<String>,
+    },
+    /// A comment left on a merge request, on its thread or on a diff line.
+    MergeRequestComment {
+        repo_uid: Uid,
+        number: u64,
+        author: String,
+    },
+    MergeRequestReview {
+        repo_uid: Uid,
+        number: u64,
+        author: String,
+        verdict: ReviewVerdict,
     },
     Issue {
         repo_uid: Uid,

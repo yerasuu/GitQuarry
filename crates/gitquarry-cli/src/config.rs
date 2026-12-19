@@ -1,0 +1,319 @@
+//! Which server `gq` talks to and with which token.
+//!
+//! Host: `--host` > `GQ_HOST` > the file's `default`. Token: `GQ_TOKEN` >
+//! the file's entry for that host. There is deliberately no `--token` flag:
+//! a secret on the command line ends up in shell history and in every
+//! process listing. The file is `$XDG_CONFIG_HOME/gq/hosts.toml` (or
+//! `~/.config/gq/hosts.toml`); it holds tokens, so it is written 0600 in a
+//! 0700 directory and refused when group or others can read it.
+
+use crate::error::{Error, Result};
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// A bearer token. Never printed: `Debug` is redacted, and the only way to
+/// the secret is [`Token::expose`], for the `Authorization` header.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Token(String);
+
+impl Token {
+    /// `None` for an empty or blank value, which counts as unset.
+    pub fn new(raw: &str) -> Option<Token> {
+        let raw = raw.trim();
+        (!raw.is_empty()).then(|| Token(raw.to_string()))
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token(<redacted>)")
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostsFile {
+    /// The host commands use when neither `--host` nor `GQ_HOST` names one:
+    /// the last one logged in to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default: Option<String>,
+    #[serde(default)]
+    hosts: BTreeMap<String, HostEntry>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostEntry {
+    token: Token,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
+}
+
+/// Where the token in use came from, for `gq auth status`.
+#[derive(Debug, Clone, Copy)]
+pub enum TokenSource {
+    Env,
+    File,
+}
+
+impl TokenSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TokenSource::Env => "env",
+            TokenSource::File => "file",
+        }
+    }
+}
+
+/// A server base URL as `gq` keys it: `http` or `https`, no credentials,
+/// query or fragment, no trailing slash. `git.example.com` means
+/// `https://git.example.com`.
+///
+/// # Errors
+///
+/// `usage` for anything that doesn't parse as such a URL, and for plain
+/// `http://` to anything but loopback unless `allow_http`.
+pub fn normalize_host(raw: &str, allow_http: bool) -> Result<Url> {
+    let raw = raw.trim();
+    let with_scheme = if raw.contains("://") {
+        raw.to_string()
+    } else {
+        format!("https://{raw}")
+    };
+    let bad = || Error::usage(format!("`{raw}` is not a server URL")).with_hint("pass it as https://host[:port]");
+    let mut url = Url::parse(&with_scheme).map_err(|_| bad())?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err(bad());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(Error::usage("the server URL must not hold credentials")
+            .with_hint("log in with `gq auth login --with-token` instead"));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(bad());
+    }
+    if url.scheme() == "http" && !allow_http && !is_loopback(&url) {
+        return Err(Error::usage(format!(
+            "refusing to send a token over plain http to {}",
+            url.host_str().unwrap_or_default()
+        ))
+        .with_hint("use https://, or pass --allow-http if this network is trusted"));
+    }
+    let trimmed = url.path().trim_end_matches('/').to_string();
+    url.set_path(&trimmed);
+    Ok(url)
+}
+
+fn is_loopback(url: &Url) -> bool {
+    matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+}
+
+/// The key a host is stored under in the file.
+pub fn host_key(host: &Url) -> String {
+    host.as_str().trim_end_matches('/').to_string()
+}
+
+pub fn file_path() -> Result<PathBuf> {
+    let base = match std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
+        Some(dir) if dir.is_absolute() => dir,
+        _ => std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join(".config"))
+            .ok_or_else(|| Error::config("neither XDG_CONFIG_HOME nor HOME is set"))?,
+    };
+    Ok(base.join("gq").join("hosts.toml"))
+}
+
+fn token_from_env() -> Option<Token> {
+    std::env::var("GQ_TOKEN").ok().as_deref().and_then(Token::new)
+}
+
+fn read_file(path: &Path) -> Result<HostsFile> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HostsFile::default()),
+        Err(e) => return Err(Error::config(format!("cannot read {}: {e}", path.display()))),
+    };
+    check_private(path)?;
+    toml::from_str(&raw).map_err(|e| {
+        Error::config(format!("{} is not a valid gq hosts file: {e}", path.display()))
+            .with_hint("fix it, or delete it and log in again")
+    })
+}
+
+#[cfg(unix)]
+fn check_private(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path)
+        .map_err(|e| Error::config(format!("cannot stat {}: {e}", path.display())))?
+        .permissions()
+        .mode();
+    if mode & 0o077 != 0 {
+        return Err(Error::config(format!(
+            "{} holds tokens but has mode {:o}, open to group or others",
+            path.display(),
+            mode & 0o777
+        ))
+        .with_hint(format!("run `chmod 600 {}`", path.display())));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_private(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Replaces the file whole: written to a 0600 sibling first, then renamed
+/// over it, so a crash never leaves half a file or a moment where it is
+/// readable by others.
+fn write_file(path: &Path, file: &HostsFile) -> Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| Error::config(format!("{} has no parent directory", path.display())))?;
+    create_private_dir(dir)?;
+    let body = toml::to_string(file).map_err(|e| Error::config(format!("cannot encode the hosts file: {e}")))?;
+    let tmp = dir.join(format!(".hosts.toml.{}.tmp", std::process::id()));
+    let written = (|| {
+        let mut out = open_private(&tmp)?;
+        out.write_all(b"# Written by gq. Holds API tokens: keep it mode 0600.\n")?;
+        out.write_all(body.as_bytes())?;
+        out.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    written.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        Error::config(format!("cannot write {}: {e}", path.display()))
+    })
+}
+
+#[cfg(unix)]
+fn create_private_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| Error::config(format!("cannot create {}: {e}", dir.display())))
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|e| Error::config(format!("cannot create {}: {e}", dir.display())))
+}
+
+#[cfg(unix)]
+fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// A host and the token to use on it.
+#[derive(Debug)]
+pub struct Credentials {
+    pub host: Url,
+    pub token: Token,
+    pub source: TokenSource,
+}
+
+/// The host `--host`/`GQ_HOST` named (`flag`), or the file's default.
+/// The file is not read at all when both `GQ_HOST`/`--host` and
+/// `GQ_TOKEN` are set.
+///
+/// # Errors
+///
+/// `not_logged_in` when no host or no token for it is configured; `config`
+/// for an unreadable or too open file; `usage` for a bad host URL.
+pub fn resolve(flag: Option<&str>, allow_http: bool) -> Result<Credentials> {
+    let env_token = token_from_env();
+    if let (Some(host), Some(token)) = (flag, env_token.clone()) {
+        return Ok(Credentials {
+            host: normalize_host(host, allow_http)?,
+            token,
+            source: TokenSource::Env,
+        });
+    }
+    let file = read_file(&file_path()?)?;
+    let host = match flag.or(file.default.as_deref()) {
+        Some(host) => normalize_host(host, allow_http)?,
+        None => {
+            return Err(Error::not_logged_in("no GitQuarry server configured")
+                .with_hint("pass --host or set GQ_HOST, and run `gq auth login --with-token` or set GQ_TOKEN"));
+        }
+    };
+    if let Some(token) = env_token {
+        return Ok(Credentials {
+            host,
+            token,
+            source: TokenSource::Env,
+        });
+    }
+    let entry = file.hosts.get(&host_key(&host)).ok_or_else(|| {
+        Error::not_logged_in(format!("not logged in to {}", host_key(&host)))
+            .with_hint("run `gq auth login --with-token < token-file`, or set GQ_TOKEN")
+    })?;
+    Ok(Credentials {
+        token: entry.token.clone(),
+        host,
+        source: TokenSource::File,
+    })
+}
+
+/// Stores `token` for `host` and makes it the default host.
+pub fn store(host: &Url, token: Token, user: Option<String>) -> Result<PathBuf> {
+    let path = file_path()?;
+    let mut file = read_file(&path)?;
+    let key = host_key(host);
+    file.hosts.insert(key.clone(), HostEntry { token, user });
+    file.default = Some(key);
+    write_file(&path, &file)?;
+    Ok(path)
+}
+
+/// The host `--host`/`GQ_HOST` named, or the file's default, for logout.
+pub fn logout_target(flag: Option<&str>, allow_http: bool) -> Result<Url> {
+    if let Some(host) = flag {
+        return normalize_host(host, allow_http);
+    }
+    let file = read_file(&file_path()?)?;
+    let host = file
+        .default
+        .ok_or_else(|| Error::not_logged_in("not logged in to any host"))?;
+    normalize_host(&host, true)
+}
+
+/// Removes `host`'s token. Whether there was one to remove.
+pub fn forget(host: &Url) -> Result<bool> {
+    let path = file_path()?;
+    let mut file = read_file(&path)?;
+    let key = host_key(host);
+    if file.hosts.remove(&key).is_none() {
+        return Ok(false);
+    }
+    if file.default.as_deref() == Some(key.as_str()) {
+        file.default = file.hosts.keys().next().cloned();
+    }
+    write_file(&path, &file)?;
+    Ok(true)
+}
+
+pub fn env_token_set() -> bool {
+    token_from_env().is_some()
+}

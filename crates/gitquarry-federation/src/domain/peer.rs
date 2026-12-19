@@ -6,9 +6,10 @@ use crate::access;
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::instance_client::verify_instance;
 use crate::sister::{self, BanAction, BanEventWire};
-use crate::time::{format_unix_secs, now_secs};
-use crate::validate::{validate_git_base_url, validate_web_base_url};
+use crate::time::now_secs;
+use crate::validate::{PeerTransport, validate_git_base_url, validate_web_base_url};
 use anyhow::{Result, bail};
+use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cas, Cipher};
 
 /// Create-only: `Ok(None)` if a peer with this `name` already exists.
@@ -28,6 +29,10 @@ use s3db::{Backend, Cas, Cipher};
 /// needs an explicit [`unban`] first, never an instant silent re-add, so
 /// the caller gets a specific, actionable message instead of a generic
 /// conflict.
+///
+/// `transport` decides whether `http://` URLs are accepted; a gossip
+/// auto-link and a manual add are held to the same rule.
+#[allow(clippy::too_many_arguments)]
 pub async fn add(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -36,10 +41,11 @@ pub async fn add(
     git_base_url: &str,
     access_level: PeerAccessLevel,
     auto_linked: bool,
+    transport: PeerTransport,
 ) -> Result<Option<Cas>> {
     access::validate_peer_name(name)?;
-    validate_web_base_url(web_base_url)?;
-    validate_git_base_url(git_base_url)?;
+    validate_web_base_url(web_base_url, transport)?;
+    validate_git_base_url(git_base_url, transport)?;
     if let Some(existing) = access::get_peer(backend, cipher, name).await?
         && existing.banned
     {
@@ -48,7 +54,7 @@ pub async fn add(
             existing.ban_reason.as_deref().unwrap_or("no reason recorded")
         );
     }
-    verify_instance(web_base_url).await?;
+    verify_instance(web_base_url, transport).await?;
     let peer = Peer {
         name: name.to_string(),
         web_base_url: web_base_url.to_string(),
@@ -99,7 +105,14 @@ pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) {
 /// all — nothing to ban. Revokes browse/fork/PR-proxy immediately: every
 /// enforcement site checks `banned` before `access_level`, never a second
 /// code path that could forget to.
-pub async fn ban(backend: &dyn Backend, cipher: &Cipher, name: &str, reason: &str, banned_by: &str) -> Result<bool> {
+pub async fn ban(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    name: &str,
+    reason: &str,
+    banned_by: &str,
+    transport: PeerTransport,
+) -> Result<bool> {
     let reason = reason.trim();
     if reason.is_empty() {
         bail!("a ban needs a reason");
@@ -128,6 +141,7 @@ pub async fn ban(backend: &dyn Backend, cipher: &Cipher, name: &str, reason: &st
                 banned_by: peer.banned_by.clone(),
                 banned_at: peer.banned_at.clone(),
             },
+            transport,
         )
         .await;
     }
@@ -140,7 +154,7 @@ pub async fn ban(backend: &dyn Backend, cipher: &Cipher, name: &str, reason: &st
 /// consciously raise it again. Without this, unbanning would silently
 /// hand back `Full`/`BrowseAndFork` with a single click, undermining the
 /// ban. `Ok(false)` if `name` isn't linked or isn't currently banned.
-pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<bool> {
+pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport: PeerTransport) -> Result<bool> {
     let (peer, etag) = Peer::get(backend, cipher, name).await?;
     let Some(mut peer) = peer else {
         return Ok(false);
@@ -170,6 +184,7 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result
                 banned_by: String::new(),
                 banned_at: None,
             },
+            transport,
         )
         .await;
     }

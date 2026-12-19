@@ -1,5 +1,6 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::merge_request::*;
+use gitquarry_core::events::{MergeRequestAction, RepoEvent};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::merge_requests::{
     CommentAnchor, DiffSide, MergeRequestMeta, MergeStrategy, MrReview, MrStatus, ReviewVerdict,
@@ -8,6 +9,9 @@ use gitquarry_core::storage::remote::{Manifest, Remote};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{ctx, git};
 use std::path::{Path, PathBuf};
+
+/// What a caller with no page to protect passes as `diff`'s `max_bytes`.
+const NO_CAP: u64 = u64::MAX;
 
 fn test_target(ctx: &AppContext) -> ResolvedRepo {
     let remote = Remote::new(ctx.backend(), "repos/team/proj".to_string(), ctx.cipher.clone());
@@ -45,10 +49,11 @@ async fn put_branch(target: &ResolvedRepo, branch: &str, sha: &str) {
 }
 
 #[tokio::test]
-async fn create_rejects_a_nonexistent_branch() {
+async fn create_rejects_a_nonexistent_branch_and_says_a_fresh_push_may_need_a_retry() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
     let target = test_target(&ctx);
+    put_branch(&target, "main", &"a".repeat(40)).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
         source_branch: "feature",
@@ -57,7 +62,12 @@ async fn create_rejects_a_nonexistent_branch() {
         description: "d",
         author: "alice",
     };
-    assert!(create(&ctx, &target, new, gitquarry_i18n::Locale::Es).await.is_err());
+    let err = create(&ctx, &target, new, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.starts_with("'feature' isn't a branch of this repo"), "{err}");
+    assert!(err.contains("just pushed") && err.contains("retry"), "{err}");
 }
 
 #[tokio::test]
@@ -112,7 +122,7 @@ async fn list_returns_newest_first_and_filters_by_status() {
     create(&ctx, &target, new("Second"), gitquarry_i18n::Locale::Es)
         .await
         .unwrap();
-    close(&ctx, &target, 1, gitquarry_i18n::Locale::Es).await.unwrap();
+    close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap();
 
     let all = list(&ctx, &target, None).await.unwrap();
     assert_eq!(all.iter().map(|mr| mr.number).collect::<Vec<_>>(), vec![2, 1]);
@@ -139,19 +149,25 @@ async fn close_then_reopen_roundtrips_and_rejects_wrong_transitions() {
     create(&ctx, &target, new, gitquarry_i18n::Locale::Es).await.unwrap();
 
     // Can't reopen an already-open MR.
-    assert!(reopen(&ctx, &target, 1, gitquarry_i18n::Locale::Es).await.is_err());
+    assert!(
+        reopen(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es)
+            .await
+            .is_err()
+    );
 
     assert_eq!(
-        close(&ctx, &target, 1, gitquarry_i18n::Locale::Es).await.unwrap(),
+        close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap(),
         Cas::Ok
     );
     assert_eq!(get(&ctx, &target, 1).await.unwrap().unwrap().status, MrStatus::Closed);
 
     // Can't close an already-closed MR.
-    assert!(close(&ctx, &target, 1, gitquarry_i18n::Locale::Es).await.is_err());
+    assert!(close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.is_err());
 
     assert_eq!(
-        reopen(&ctx, &target, 1, gitquarry_i18n::Locale::Es).await.unwrap(),
+        reopen(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es)
+            .await
+            .unwrap(),
         Cas::Ok
     );
     assert_eq!(get(&ctx, &target, 1).await.unwrap().unwrap().status, MrStatus::Open);
@@ -162,7 +178,11 @@ async fn transition_on_a_nonexistent_number_errs() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
     let target = test_target(&ctx);
-    assert!(close(&ctx, &target, 999, gitquarry_i18n::Locale::Es).await.is_err());
+    assert!(
+        close(&ctx, &target, 999, None, gitquarry_i18n::Locale::Es)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -224,6 +244,27 @@ async fn create_mr_authored_by_alice(ctx: &AppContext, target: &ResolvedRepo) {
         author: "alice",
     };
     create(ctx, target, new, gitquarry_i18n::Locale::Es).await.unwrap();
+}
+
+/// Submits a review the way the merge-request page does: against the source
+/// head as it stands right now.
+async fn review_current_head(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    number: u64,
+    author: &str,
+    verdict: ReviewVerdict,
+    body: &str,
+) -> anyhow::Result<()> {
+    let mr = get(ctx, target, number).await.unwrap().unwrap();
+    let head = source_head(ctx, target, &mr).await.unwrap();
+    let new = NewReview {
+        author,
+        verdict,
+        body,
+        seen_head: head.as_deref(),
+    };
+    add_review(ctx, target, number, new, gitquarry_i18n::Locale::En).await
 }
 
 #[tokio::test]
@@ -297,18 +338,16 @@ async fn add_review_rejects_a_nonexistent_number() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
     let target = test_target(&ctx);
+    let new = NewReview {
+        author: "bob",
+        verdict: ReviewVerdict::Approved,
+        body: "",
+        seen_head: None,
+    };
     assert!(
-        add_review(
-            &ctx,
-            &target,
-            999,
-            "bob",
-            ReviewVerdict::Approved,
-            "",
-            gitquarry_i18n::Locale::Es
-        )
-        .await
-        .is_err()
+        add_review(&ctx, &target, 999, new, gitquarry_i18n::Locale::Es)
+            .await
+            .is_err()
     );
 }
 
@@ -321,24 +360,48 @@ async fn an_author_may_comment_on_but_never_approve_their_own_mr() {
 
     for verdict in [ReviewVerdict::Approved, ReviewVerdict::ChangesRequested] {
         assert!(
-            add_review(&ctx, &target, 1, "alice", verdict, "", gitquarry_i18n::Locale::Es)
+            review_current_head(&ctx, &target, 1, "alice", verdict, "")
                 .await
                 .is_err()
         );
     }
     assert!(
-        add_review(
-            &ctx,
-            &target,
-            1,
-            "alice",
-            ReviewVerdict::Commented,
-            "ping",
-            gitquarry_i18n::Locale::Es
-        )
-        .await
-        .is_ok()
+        review_current_head(&ctx, &target, 1, "alice", ReviewVerdict::Commented, "ping")
+            .await
+            .is_ok()
     );
+}
+
+/// The page a reviewer submits from names the head it showed them; once the
+/// branch has moved on from it, what they reviewed is no longer what would
+/// merge, so the review is refused instead of being stored against either
+/// head.
+#[tokio::test]
+async fn a_review_of_a_head_the_branch_has_moved_on_from_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    create_mr_authored_by_alice(&ctx, &target).await;
+    let seen = "b".repeat(40);
+    put_branch(&target, "feature", &"c".repeat(40)).await;
+
+    let stale = NewReview {
+        author: "bob",
+        verdict: ReviewVerdict::Approved,
+        body: "",
+        seen_head: Some(&seen),
+    };
+    let err = add_review(&ctx, &target, 1, stale, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("changed since you loaded"), "{err}");
+    assert!(list_reviews(&ctx, &target, 1).await.unwrap().is_empty());
+
+    review_current_head(&ctx, &target, 1, "bob", ReviewVerdict::Approved, "")
+        .await
+        .unwrap();
+    let reviews = list_reviews(&ctx, &target, 1).await.unwrap();
+    assert_eq!(reviews[0].head_sha, Some("c".repeat(40)));
 }
 
 #[tokio::test]
@@ -349,28 +412,12 @@ async fn add_review_then_list_reviews_roundtrips_chronologically() {
     create_mr_authored_by_alice(&ctx, &target).await;
 
     assert!(list_reviews(&ctx, &target, 1).await.unwrap().is_empty());
-    add_review(
-        &ctx,
-        &target,
-        1,
-        "bob",
-        ReviewVerdict::ChangesRequested,
-        "needs work",
-        gitquarry_i18n::Locale::Es,
-    )
-    .await
-    .unwrap();
-    add_review(
-        &ctx,
-        &target,
-        1,
-        "carol",
-        ReviewVerdict::Approved,
-        "",
-        gitquarry_i18n::Locale::Es,
-    )
-    .await
-    .unwrap();
+    review_current_head(&ctx, &target, 1, "bob", ReviewVerdict::ChangesRequested, "needs work")
+        .await
+        .unwrap();
+    review_current_head(&ctx, &target, 1, "carol", ReviewVerdict::Approved, "")
+        .await
+        .unwrap();
 
     let reviews = list_reviews(&ctx, &target, 1).await.unwrap();
     assert_eq!(
@@ -380,36 +427,68 @@ async fn add_review_then_list_reviews_roundtrips_chronologically() {
     assert_eq!(reviews[0].body, "needs work");
 }
 
-#[test]
-fn review_summary_keeps_only_each_reviewers_latest_verdict() {
-    let review = |author: &str, verdict| MrReview {
+const HEAD: &str = "1111111111111111111111111111111111111111";
+const OLD_HEAD: &str = "2222222222222222222222222222222222222222";
+
+fn review_on(author: &str, verdict: ReviewVerdict, head_sha: Option<&str>) -> MrReview {
+    MrReview {
         author: author.to_string(),
         verdict,
+        head_sha: head_sha.map(str::to_string),
         ..Default::default()
-    };
-    let summary = review_summary(&[
-        review("bob", ReviewVerdict::ChangesRequested),
-        review("carol", ReviewVerdict::Approved),
-        // Bob changed his mind — only this later verdict counts.
-        review("bob", ReviewVerdict::Approved),
-        review("dave", ReviewVerdict::ChangesRequested),
-    ]);
+    }
+}
+
+#[test]
+fn review_summary_keeps_only_each_reviewers_latest_verdict() {
+    let review = |author, verdict| review_on(author, verdict, Some(HEAD));
+    let summary = review_summary(
+        &[
+            review("bob", ReviewVerdict::ChangesRequested),
+            review("carol", ReviewVerdict::Approved),
+            // Bob changed his mind — only this later verdict counts.
+            review("bob", ReviewVerdict::Approved),
+            review("dave", ReviewVerdict::ChangesRequested),
+        ],
+        Some(HEAD),
+    );
     assert_eq!(summary.approved_by, vec!["bob".to_string(), "carol".to_string()]);
     assert_eq!(summary.changes_requested_by, vec!["dave".to_string()]);
 }
 
 #[test]
 fn a_later_neutral_review_drops_that_reviewer_from_both_sides() {
-    let review = |author: &str, verdict| MrReview {
-        author: author.to_string(),
-        verdict,
-        ..Default::default()
-    };
-    let summary = review_summary(&[
-        review("bob", ReviewVerdict::Approved),
-        review("bob", ReviewVerdict::Commented),
-    ]);
+    let review = |author, verdict| review_on(author, verdict, Some(HEAD));
+    let summary = review_summary(
+        &[
+            review("bob", ReviewVerdict::Approved),
+            review("bob", ReviewVerdict::Commented),
+        ],
+        Some(HEAD),
+    );
     assert_eq!(summary, ReviewSummary::default());
+}
+
+/// An approval is of the code at one head. One given on another head, one
+/// stored before reviews recorded a head, and any approval when the head is
+/// unknown all count for nothing; a change request still blocks whatever
+/// head it was made on.
+#[test]
+fn review_summary_counts_approvals_of_the_current_head_only() {
+    let summary = review_summary(
+        &[
+            review_on("bob", ReviewVerdict::Approved, Some(OLD_HEAD)),
+            review_on("carol", ReviewVerdict::Approved, None),
+            review_on("dave", ReviewVerdict::Approved, Some(HEAD)),
+            review_on("erin", ReviewVerdict::ChangesRequested, Some(OLD_HEAD)),
+        ],
+        Some(HEAD),
+    );
+    assert_eq!(summary.approved_by, vec!["dave".to_string()]);
+    assert_eq!(summary.changes_requested_by, vec!["erin".to_string()]);
+
+    let unknown_head = review_summary(&[review_on("dave", ReviewVerdict::Approved, Some(HEAD))], None);
+    assert!(unknown_head.approved_by.is_empty());
 }
 
 const TEST: (&str, &str) = ("Test", "test@example.com");
@@ -560,10 +639,34 @@ async fn diff_returns_the_commits_and_the_diff_between_branches() {
         ..Default::default()
     };
 
-    let d = diff(&ctx, &target, &git_dir, &mr).await.unwrap();
+    let d = diff(&ctx, &target, &git_dir, &mr, NO_CAP).await.unwrap();
     assert_eq!(d.commits.len(), 1);
     assert_eq!(d.commits[0].subject, "add world");
     assert!(d.diff.contains("world"), "{}", d.diff);
+}
+
+/// The merge request page renders `diff` for anyone who can read the repo:
+/// past `max_bytes` it gets a prefix and the flag, not the whole patch.
+#[tokio::test]
+async fn diff_stops_at_max_bytes_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    let git_dir = init_repo_with_branches(dir.path()).await;
+    let mr = MergeRequestMeta {
+        number: 1,
+        source_repo: target.uid.clone(),
+        source_branch: "feature".to_string(),
+        target_branch: "main".to_string(),
+        ..Default::default()
+    };
+
+    let whole = diff(&ctx, &target, &git_dir, &mr, NO_CAP).await.unwrap();
+    assert!(!whole.truncated);
+    let capped = diff(&ctx, &target, &git_dir, &mr, 16).await.unwrap();
+    assert!(capped.truncated);
+    assert!(capped.diff.len() <= 16, "{}", capped.diff);
+    assert!(whole.diff.starts_with(&capped.diff));
 }
 
 /// A cross-fork merge request whose fork has no such branch — the fork was
@@ -587,7 +690,7 @@ async fn diff_is_empty_when_the_forks_branch_doesnt_exist() {
         target_branch: "main".to_string(),
         ..Default::default()
     };
-    let d = diff(&ctx, &target, &git_dir, &mr).await.unwrap();
+    let d = diff(&ctx, &target, &git_dir, &mr, NO_CAP).await.unwrap();
     assert!(d.diff.is_empty());
     assert!(d.commits.is_empty());
 }
@@ -649,7 +752,7 @@ async fn diff_supports_a_cross_fork_mr() {
         ..Default::default()
     };
 
-    let d = diff(&ctx, &target, &target_git_dir, &mr).await.unwrap();
+    let d = diff(&ctx, &target, &target_git_dir, &mr, NO_CAP).await.unwrap();
     assert_eq!(d.commits.len(), 1);
     assert_eq!(d.commits[0].subject, "fork commit");
     assert!(d.diff.contains("from the fork"), "{}", d.diff);
@@ -753,7 +856,7 @@ async fn diff_survives_a_source_branch_deleted_after_the_merge() {
     target.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
 
     let mr = get(&ctx, &target, 1).await.unwrap().unwrap();
-    let d = diff(&ctx, &target, &git_dir, &mr)
+    let d = diff(&ctx, &target, &git_dir, &mr, NO_CAP)
         .await
         .expect("a merged merge request must still render after its branch is deleted");
     // The merge commit preserves what the merge request landed, so the diff
@@ -802,7 +905,7 @@ async fn diff_shows_what_a_merge_landed_when_the_branch_outlives_it() {
     // fine -- which is exactly why this went unnoticed.
     let merge_sha = mr.merge_commit_sha.clone().expect("merged");
     git(&git_dir, &["update-ref", "refs/heads/main", &merge_sha]).await;
-    let d = diff(&ctx, &target, &git_dir, &mr).await.unwrap();
+    let d = diff(&ctx, &target, &git_dir, &mr, NO_CAP).await.unwrap();
     assert!(
         d.diff.contains("f.txt"),
         "a merged merge request showed no changes at all: {:?}",
@@ -830,13 +933,13 @@ async fn diff_is_empty_rather_than_an_error_when_nothing_survives() {
         author: "alice",
     };
     create(&ctx, &target, new, gitquarry_i18n::Locale::Es).await.unwrap();
-    close(&ctx, &target, 1, gitquarry_i18n::Locale::Es).await.unwrap();
+    close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap();
 
     let git_dir = ctx.mirrors_root.join(target.uid.as_str());
     git(&git_dir, &["branch", "-D", "feature"]).await;
 
     let mr = get(&ctx, &target, 1).await.unwrap().unwrap();
-    let d = diff(&ctx, &target, &git_dir, &mr).await.unwrap();
+    let d = diff(&ctx, &target, &git_dir, &mr, NO_CAP).await.unwrap();
     assert!(d.diff.is_empty());
     assert!(d.commits.is_empty());
 }
@@ -1088,7 +1191,7 @@ async fn merge_rejects_a_mr_thats_not_open() {
         author: "alice",
     };
     create(&ctx, &target, new, gitquarry_i18n::Locale::Es).await.unwrap();
-    close(&ctx, &target, 1, gitquarry_i18n::Locale::Es).await.unwrap();
+    close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap();
 
     assert!(
         merge(
@@ -1158,6 +1261,132 @@ async fn merge_succeeds_cleanly_and_updates_the_manifest_and_mr_status() {
         )
         .await
         .is_err()
+    );
+}
+
+/// Merges `feature` into `main` with a stand-in tracker configured and
+/// returns the merged notification it received, if any. `default_branch` is
+/// the manifest's `head`; the push is fire-and-forget (`tokio::spawn`), so
+/// this polls for it instead of asserting right after `merge` returns.
+async fn merged_notification(
+    default_branch: &str,
+    close_issues_on: gitquarry_core::storage::entities::CloseIssuesOn,
+) -> (Uid, Option<gitquarry_wire::tracker::MergeRequestMergedNotification>) {
+    use axum::Json;
+    use axum::extract::State;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Option<gitquarry_wire::tracker::MergeRequestMergedNotification>>>);
+
+    async fn handler(
+        State(captured): State<Captured>,
+        Json(notification): Json<gitquarry_wire::tracker::MergeRequestMergedNotification>,
+    ) -> axum::http::StatusCode {
+        *captured.0.lock().unwrap() = Some(notification);
+        axum::http::StatusCode::OK
+    }
+
+    let captured = Captured::default();
+    let app = axum::Router::new()
+        .route("/_internal/tracker/merge-request-merged", axum::routing::post(handler))
+        .with_state(captured.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = AppContext {
+        tracker: Some(gitquarry_core::app::TrackerLink {
+            base_url: format!("http://{addr}"),
+            internal_token: "unused".to_string(),
+            http: reqwest::Client::new(),
+        }),
+        ..ctx(dir.path())
+    };
+    let target = test_target(&ctx);
+    let (main_sha, _) = init_target_mirror(&ctx, &target, false).await;
+    put_branch(&target, default_branch, &main_sha).await;
+    let (mut manifest, etag) = target.remote.get_manifest().await.unwrap();
+    manifest.head = Some(format!("refs/heads/{default_branch}"));
+    target.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    gitquarry_core::domain::repo::set_close_issues_on(&ctx, &target, close_issues_on)
+        .await
+        .unwrap();
+    let new = NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Add widget",
+        description: "Closes: #7",
+        author: "alice",
+    };
+    create(&ctx, &target, new, gitquarry_i18n::Locale::En).await.unwrap();
+
+    merge(
+        &ctx,
+        &target,
+        1,
+        "bob",
+        MergeStrategy::Merge,
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        if let Some(notification) = captured.0.lock().unwrap().clone() {
+            return (target.uid, Some(notification));
+        }
+        if std::time::Instant::now() >= deadline {
+            return (target.uid, None);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// `merge`'s own half of the tracker binary split
+/// (`docs/tracker-binary-split-concept.md`): with `ctx.tracker` configured,
+/// a merge into the default branch pushes `POST
+/// /_internal/tracker/merge-request-merged` carrying the MR's own
+/// title/description — `gitquarry-tracker`'s own
+/// `close_referenced_by_merge_request` (tested against that payload shape
+/// directly in its own crate) is what actually parses the "closes #N"
+/// keyword on the receiving end.
+#[tokio::test]
+async fn merge_into_the_default_branch_pushes_a_notification_to_a_configured_tracker() {
+    let (uid, notification) =
+        merged_notification("main", gitquarry_core::storage::entities::CloseIssuesOn::DefaultBranch).await;
+    let notification = notification.expect("merge never pushed a notification to the configured tracker");
+    assert_eq!(notification.repo_uid, uid);
+    assert_eq!(notification.mr_number, 1);
+    assert_eq!(notification.title, "Add widget");
+    assert_eq!(notification.description, "Closes: #7");
+}
+
+/// kb #168: by default only a merge into the default branch closes the
+/// issues an MR names, so a merge into any other branch tells tracker
+/// nothing.
+#[tokio::test]
+async fn merge_into_another_branch_closes_nothing_by_default() {
+    let (_, notification) = merged_notification(
+        "release",
+        gitquarry_core::storage::entities::CloseIssuesOn::DefaultBranch,
+    )
+    .await;
+    assert!(notification.is_none());
+}
+
+#[tokio::test]
+async fn merge_into_another_branch_closes_issues_with_any_branch() {
+    let (_, notification) =
+        merged_notification("release", gitquarry_core::storage::entities::CloseIssuesOn::AnyBranch).await;
+    assert_eq!(
+        notification.expect("any_branch must still notify").description,
+        "Closes: #7"
     );
 }
 
@@ -1301,17 +1530,9 @@ async fn merge_rejects_until_a_required_reviewer_approves() {
         .is_err()
     );
 
-    add_review(
-        &ctx,
-        &target,
-        1,
-        "carol",
-        ReviewVerdict::Approved,
-        "",
-        gitquarry_i18n::Locale::En,
-    )
-    .await
-    .unwrap();
+    review_current_head(&ctx, &target, 1, "carol", ReviewVerdict::Approved, "")
+        .await
+        .unwrap();
 
     assert!(matches!(
         merge(
@@ -1326,6 +1547,94 @@ async fn merge_rejects_until_a_required_reviewer_approves() {
         .unwrap(),
         MergeOutcome::Merged(_)
     ));
+}
+
+/// The attack an unbound approval allowed: get the required approval on
+/// harmless code, force-push something else over the branch, merge. The
+/// approval is of the old head, so it must stop counting; a new approval of
+/// the new head counts again.
+#[tokio::test]
+async fn an_approval_stops_counting_once_the_source_is_force_pushed() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    let (main_sha, _feature_sha) = init_target_mirror(&ctx, &target, false).await;
+
+    let (mut config, etag) = target.remote.get_repo_config().await.unwrap();
+    config.required_reviewers.insert("carol".to_string());
+    gitquarry_core::storage::settings::put_repo_config(
+        ctx.backend().as_ref(),
+        target.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let new = NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Add widget",
+        description: "d",
+        author: "alice",
+    };
+    create(&ctx, &target, new, gitquarry_i18n::Locale::En).await.unwrap();
+    review_current_head(&ctx, &target, 1, "carol", ReviewVerdict::Approved, "")
+        .await
+        .unwrap();
+
+    // Not a descendant of the approved commit: a rewrite, not a follow-up.
+    let git_dir = ctx.mirrors_root.join(target.uid.as_str());
+    let rewritten = commit_file(
+        &git_dir,
+        "hello\nsomething else\n",
+        "",
+        Some(&main_sha),
+        "rewrite",
+        TEST,
+    )
+    .await;
+    git(&git_dir, &["update-ref", "refs/heads/feature", &rewritten]).await;
+    put_branch(&target, "feature", &rewritten).await;
+
+    match merge(
+        &ctx,
+        &target,
+        1,
+        "bob",
+        MergeStrategy::Merge,
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    {
+        Err(e) => assert!(e.to_string().contains("carol"), "{e}"),
+        Ok(_) => panic!("an approval of the old head let the rewritten branch merge"),
+    }
+
+    review_current_head(&ctx, &target, 1, "carol", ReviewVerdict::Approved, "")
+        .await
+        .unwrap();
+    match merge(
+        &ctx,
+        &target,
+        1,
+        "bob",
+        MergeStrategy::Merge,
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap()
+    {
+        MergeOutcome::Merged(sha) => {
+            assert!(
+                gitquarry_core::git::is_ancestor(&git_dir, &rewritten, &sha)
+                    .await
+                    .unwrap()
+            );
+        }
+        MergeOutcome::Conflict(paths) => panic!("unexpected conflict: {paths:?}"),
+    }
 }
 
 #[tokio::test]
@@ -1413,17 +1722,9 @@ async fn merge_rejects_until_the_codeowner_of_a_touched_path_approves() {
         Ok(_) => panic!("expected the merge to be rejected for missing dave's approval"),
     }
 
-    add_review(
-        &ctx,
-        &target,
-        1,
-        "dave",
-        ReviewVerdict::Approved,
-        "",
-        gitquarry_i18n::Locale::En,
-    )
-    .await
-    .unwrap();
+    review_current_head(&ctx, &target, 1, "dave", ReviewVerdict::Approved, "")
+        .await
+        .unwrap();
 
     assert!(matches!(
         merge(
@@ -1733,7 +2034,9 @@ async fn edit_metadata_rejects_an_unknown_label() {
             labels_csv: "nonexistent",
             assignees_csv: "",
             reviewers_csv: "",
+            milestone: None,
         },
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await;
@@ -1759,7 +2062,9 @@ async fn edit_metadata_rejects_an_unknown_assignee() {
             labels_csv: "",
             assignees_csv: "nobody",
             reviewers_csv: "",
+            milestone: None,
         },
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await;
@@ -1785,7 +2090,9 @@ async fn edit_metadata_rejects_an_unknown_reviewer() {
             labels_csv: "",
             assignees_csv: "",
             reviewers_csv: "nobody",
+            milestone: None,
         },
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await;
@@ -1814,7 +2121,9 @@ async fn edit_metadata_updates_labels_assignees_and_reviewers() {
             labels_csv: "bug",
             assignees_csv: "bob",
             reviewers_csv: "carol",
+            milestone: None,
         },
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await
@@ -1900,14 +2209,13 @@ async fn merge_rejects_a_mr_with_pending_changes_requested() {
     let target = test_target(&ctx);
     init_target_mirror(&ctx, &target, false).await;
     let mr = create_test_mr(&ctx, &target).await;
-    add_review(
+    review_current_head(
         &ctx,
         &target,
         mr.number,
         "bob",
         ReviewVerdict::ChangesRequested,
         "please fix this",
-        gitquarry_i18n::Locale::En,
     )
     .await
     .unwrap();
@@ -1928,14 +2236,13 @@ async fn merge_rejects_a_mr_with_pending_changes_requested() {
     // A later approval from the same reviewer supersedes their own
     // rejection (only the latest verdict per reviewer counts), unblocking
     // the merge.
-    add_review(
+    review_current_head(
         &ctx,
         &target,
         mr.number,
         "bob",
         ReviewVerdict::Approved,
         "actually fine",
-        gitquarry_i18n::Locale::En,
     )
     .await
     .unwrap();
@@ -2176,4 +2483,261 @@ async fn create_leaves_the_description_empty_when_the_commit_has_no_body() {
     .unwrap();
     assert_eq!(mr.title, "just a subject");
     assert_eq!(mr.description, "");
+}
+
+/// Every bus event `ctx` emits from now on, in order.
+fn record_events(ctx: &AppContext) -> std::sync::Arc<std::sync::Mutex<Vec<RepoEvent>>> {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&seen);
+    ctx.events
+        .register(std::sync::Arc::new(move |event| sink.lock().unwrap().push(event)));
+    seen
+}
+
+#[tokio::test]
+async fn closing_and_reopening_emit_their_events_and_draft_toggles_emit_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    create_mr_authored_by_alice(&ctx, &target).await;
+    let seen = record_events(&ctx);
+
+    close(&ctx, &target, 1, None, gitquarry_i18n::Locale::En).await.unwrap();
+    reopen(&ctx, &target, 1, None, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    mark_draft(&ctx, &target, 1, gitquarry_i18n::Locale::En).await.unwrap();
+    mark_ready(&ctx, &target, 1, gitquarry_i18n::Locale::En).await.unwrap();
+
+    let actions: Vec<MergeRequestAction> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|event| match event {
+            RepoEvent::MergeRequest { number: 1, action, .. } => action.clone(),
+            other => panic!("unexpected event {other:?}"),
+        })
+        .collect();
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [MergeRequestAction::Closed, MergeRequestAction::Reopened]
+        ),
+        "{actions:?}"
+    );
+}
+
+#[tokio::test]
+async fn opening_a_merge_request_names_its_author_as_the_actor() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    let seen = record_events(&ctx);
+    create_mr_authored_by_alice(&ctx, &target).await;
+
+    let seen = seen.lock().unwrap();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [RepoEvent::MergeRequest { number: 1, action: MergeRequestAction::Opened, actor: Some(actor), .. }]
+                if actor == "alice"
+        ),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn comments_and_reviews_emit_events_naming_their_author() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    create_mr_authored_by_alice(&ctx, &target).await;
+    let seen = record_events(&ctx);
+
+    add_comment(&ctx, &target, 1, "bob", "hi", gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    let anchor = CommentAnchor {
+        path: "src/lib.rs".to_string(),
+        line: 3,
+        side: DiffSide::New,
+    };
+    add_line_comment(&ctx, &target, 1, "carol", "here", anchor, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    review_current_head(&ctx, &target, 1, "bob", ReviewVerdict::ChangesRequested, "no")
+        .await
+        .unwrap();
+    assert!(
+        add_comment(&ctx, &target, 9, "bob", "lost", gitquarry_i18n::Locale::En)
+            .await
+            .is_err()
+    );
+
+    let seen = seen.lock().unwrap();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                RepoEvent::MergeRequestComment { number: 1, author: a, .. },
+                RepoEvent::MergeRequestComment { number: 1, author: b, .. },
+                RepoEvent::MergeRequestReview { number: 1, author: c, verdict: ReviewVerdict::ChangesRequested, .. },
+            ] if a == "bob" && b == "carol" && c == "bob"
+        ),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_merge_recorded_from_upstream_emits_merged_once_without_an_actor() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    create_mr_authored_by_alice(&ctx, &target).await;
+    let seen = record_events(&ctx);
+
+    let sha = "c".repeat(40);
+    mark_merged_externally(&ctx, &target, 1, &sha, Some("octocat"))
+        .await
+        .unwrap();
+    mark_merged_externally(&ctx, &target, 1, &sha, Some("octocat"))
+        .await
+        .unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [RepoEvent::MergeRequest {
+                number: 1,
+                action: MergeRequestAction::Merged,
+                actor: None,
+                ..
+            }]
+        ),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn closing_reopening_and_editing_name_who_acted_not_the_author() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    create_mr_authored_by_alice(&ctx, &target).await;
+    let seen = record_events(&ctx);
+
+    close(&ctx, &target, 1, Some("bob"), gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    reopen(&ctx, &target, 1, Some("carol"), gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    let edit = MrMetadataEdit {
+        title: "t2",
+        description: "d",
+        labels_csv: "",
+        assignees_csv: "",
+        reviewers_csv: "",
+        milestone: None,
+    };
+    edit_metadata(&ctx, &target, 1, edit, "dave", gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+
+    let head = "b".repeat(40);
+    let seen = seen.lock().unwrap();
+    let actors: Vec<(&MergeRequestAction, Option<&str>)> = seen
+        .iter()
+        .map(|event| match event {
+            RepoEvent::MergeRequest {
+                number: 1,
+                action,
+                actor,
+                head_sha,
+                merge_commit_sha: None,
+                ..
+            } if head_sha.as_deref() == Some(head.as_str()) => (action, actor.as_deref()),
+            other => panic!("unexpected event {other:?}"),
+        })
+        .collect();
+    assert!(
+        matches!(
+            actors.as_slice(),
+            [
+                (MergeRequestAction::Closed, Some("bob")),
+                (MergeRequestAction::Reopened, Some("carol")),
+                (MergeRequestAction::Updated, Some("dave")),
+            ]
+        ),
+        "{actors:?}"
+    );
+}
+
+#[tokio::test]
+async fn opening_carries_the_source_head_and_merging_the_merge_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    let (main_sha, feature_sha) = init_target_mirror(&ctx, &target, false).await;
+    let seen = record_events(&ctx);
+    let new = NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "t",
+        description: "d",
+        author: "alice",
+    };
+    create(&ctx, &target, new, gitquarry_i18n::Locale::En).await.unwrap();
+    let merge_sha = match merge(
+        &ctx,
+        &target,
+        1,
+        "bob",
+        MergeStrategy::Merge,
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap()
+    {
+        MergeOutcome::Merged(sha) => sha,
+        MergeOutcome::Conflict(paths) => panic!("expected a clean merge, got {paths:?}"),
+    };
+
+    let seen = seen.lock().unwrap();
+    let [
+        RepoEvent::MergeRequest {
+            action: MergeRequestAction::Opened,
+            head_sha: opened_head,
+            merge_commit_sha: None,
+            ..
+        },
+        RepoEvent::Push {
+            refs: pushed,
+            pusher: Some(pusher),
+            ..
+        },
+        RepoEvent::MergeRequest {
+            action: MergeRequestAction::Merged,
+            actor: Some(merger),
+            head_sha: merged_head,
+            merge_commit_sha: Some(merged_as),
+            ..
+        },
+    ] = seen.as_slice()
+    else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(opened_head.as_deref(), Some(feature_sha.as_str()));
+    assert_eq!(merged_head.as_deref(), Some(feature_sha.as_str()));
+    assert_eq!(merger, "bob");
+    assert_eq!(merged_as, &merge_sha);
+    assert_eq!(pusher, "bob");
+    assert!(
+        matches!(pushed.as_slice(), [update] if update.refname == "refs/heads/main"
+            && update.old.as_deref() == Some(main_sha.as_str())
+            && update.new.as_deref() == Some(merge_sha.as_str())),
+        "{pushed:?}"
+    );
 }

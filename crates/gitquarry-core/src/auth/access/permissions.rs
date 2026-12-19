@@ -2,11 +2,12 @@
 //! has on a repo, and the coarser "can manage this at all" checks built on
 //! top of it.
 
-use super::groups::ancestor_group_chain;
+use super::groups::{ancestor_group_chain, resolve_group_uid};
 use super::users::get_user;
 use crate::auth::entities::{Group, Permission, User};
 use crate::crypto::Cipher;
 use crate::storage::Backend;
+use crate::storage::entities::OwnerRef;
 use crate::storage::uid::Uid;
 use anyhow::Result;
 
@@ -72,10 +73,14 @@ fn effective_permission(user: &User, chain: &[Group], repo: &str, repo_uid: &Uid
 /// page from, so going through the async wrapper there would re-fetch every
 /// group in it just to answer a question the caller can already answer.
 pub fn can_manage_group(user: Option<&User>, chain: &[Group]) -> bool {
-    if user.is_some_and(|u| u.is_admin) {
-        return true;
-    }
-    user.is_some_and(|u| chain.iter().any(|g| g.role_of(&u.uid) >= Some(Permission::Owner)))
+    user.is_some_and(|u| u.is_admin || owns_group(&u.uid, chain))
+}
+
+/// The half of [`can_manage_group`] that membership grants, without the
+/// global-admin bypass: for `/_api/v1`, where an admin's token gets that
+/// bypass only through the `admin:write` scope.
+pub fn owns_group(user_uid: &Uid, chain: &[Group]) -> bool {
+    chain.iter().any(|g| g.role_of(user_uid) >= Some(Permission::Owner))
 }
 
 /// `true` if `perm` (the caller's [`effective_permission`] on some repo)
@@ -137,6 +142,41 @@ pub async fn effective_permission_for(
         return Ok(None);
     };
     effective_permission_for_user(backend, cipher, &user, repo).await
+}
+
+/// `user`'s tier over a whole namespace rather than one repo — what a package
+/// publish is authorized against, since a package belongs to its owner, not
+/// to any repo (`docs/artifacts-concept.md`). `Owner` over their own user
+/// namespace; over a group, the highest [`Group::role_of`] anywhere in its
+/// chain, so membership inherits downward exactly as it does for the group's
+/// repos in [`effective_permission`]. A group uid that resolves to nothing
+/// holds no tier.
+///
+/// Deliberately no `user.default_permission` fallback, unlike
+/// [`effective_permission`]: that default is a per-repo grant, and applying
+/// it here would let every user publish under every namespace. Neither does
+/// `is_admin` raise anything, matching the repo resolution.
+///
+/// # Errors
+///
+/// When the group or one of its ancestors can't be read (decrypt failure,
+/// corruption, the backend): never folded into `None`, which is a denial.
+pub async fn effective_namespace_permission_for_user(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    user: &User,
+    owner: &OwnerRef,
+) -> Result<Option<Permission>> {
+    match owner {
+        OwnerRef::User(uid) => Ok((*uid == user.uid).then_some(Permission::Owner)),
+        OwnerRef::Group(uid) => {
+            let Some(group) = resolve_group_uid(backend, cipher, uid).await? else {
+                return Ok(None);
+            };
+            let chain = ancestor_group_chain(backend, cipher, &group.name).await?;
+            Ok(chain.iter().filter_map(|g| g.role_of(&user.uid)).max())
+        }
+    }
 }
 
 /// Whether `username` can manage `group_name` itself — fetches just the

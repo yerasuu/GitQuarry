@@ -1,0 +1,183 @@
+//! The real binary against a bucket whose reader floor is above or at its
+//! own data revision: the server and `gitquarry migrate` refuse the first
+//! without writing, and start on the second as they always did.
+
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::entities::User;
+use gitquarry_core::crypto::bootstrap;
+use gitquarry_core::migrations::{CURRENT_DATA_VERSION, DataVersion};
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Backend, list_all_keys};
+use gitquarry_test_support::backend;
+use s3db::Singleton;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const PASSPHRASE: &str = "hunter2";
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+async fn contents(backend: &Arc<dyn Backend>) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for key in list_all_keys(backend.as_ref(), "").await.unwrap() {
+        let bytes = backend.get(&key).await.unwrap().0;
+        out.push((key, bytes));
+    }
+    out
+}
+
+/// A bucket with an admin (so the server skips the first-run wizard) and
+/// the given floor. Returns the config path and the bucket's contents.
+async fn bucket_with_floor(dir: &Path, min_reader: u32) -> (PathBuf, Vec<(String, Vec<u8>)>) {
+    let bucket = dir.join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let config = dir.join("gitquarry.toml");
+    gitquarry_test_support::private_file::write_private(
+        &config,
+        format!(
+            "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
+            bucket.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    // Dropped before the binary runs: redb holds an exclusive lock.
+    let backend = backend(&bucket);
+    let cipher = bootstrap::get_or_create_cipher(backend.as_ref(), PASSPHRASE)
+        .await
+        .unwrap();
+    let root = User {
+        uid: Uid::new(),
+        username: "root".to_string(),
+        is_admin: true,
+        ..Default::default()
+    };
+    access::put_user(backend.as_ref(), &cipher, &root, None).await.unwrap();
+    let state = DataVersion {
+        version: CURRENT_DATA_VERSION,
+        min_reader,
+        ..Default::default()
+    };
+    Singleton::new(".conf/data-version.json")
+        .put(backend.as_ref(), &cipher, &state, None)
+        .await
+        .unwrap();
+    let before = contents(&backend).await;
+    (config, before)
+}
+
+async fn contents_of(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    contents(&backend(&dir.join("bucket"))).await
+}
+
+fn serve(dir: &Path, config: &Path, web_port: u16, stderr: Stdio) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+        .arg("--web-bind")
+        .arg(format!("127.0.0.1:{web_port}"))
+        .arg("--ssh-bind")
+        .arg(format!("127.0.0.1:{}", free_port()))
+        .arg("--mirrors-dir")
+        .arg(dir.join("mirrors"))
+        .env("GITQUARRY_CONFIG", config)
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .unwrap()
+}
+
+/// `None` if it was still running at the deadline (and has been killed).
+async fn exit_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn assert_names_the_floor(log: &str, wanted: u32) {
+    for part in [
+        format!("data revision {wanted} or later"),
+        format!("reads up to data revision {CURRENT_DATA_VERSION}"),
+        "nothing was written".to_string(),
+    ] {
+        assert!(log.contains(&part), "missing {part:?} in:\n{log}");
+    }
+}
+
+#[tokio::test]
+async fn a_floor_above_the_binary_stops_startup_and_migrate_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let wanted = CURRENT_DATA_VERSION + 1;
+    let (config, before) = bucket_with_floor(dir.path(), wanted).await;
+
+    for args in [&["migrate"][..], &["migrate", "--apply"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+            .args(args)
+            .env("GITQUARRY_CONFIG", &config)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?} accepted the bucket");
+        assert_names_the_floor(&String::from_utf8_lossy(&out.stderr), wanted);
+    }
+
+    let mut server = serve(dir.path(), &config, free_port(), Stdio::piped());
+    let status = exit_within(&mut server, Duration::from_secs(30))
+        .await
+        .expect("the server kept running over a bucket it can't read");
+    assert!(!status.success());
+    let mut log = String::new();
+    std::io::Read::read_to_string(&mut server.stderr.take().unwrap(), &mut log).unwrap();
+    assert_names_the_floor(&log, wanted);
+
+    assert_eq!(contents_of(dir.path()).await, before);
+}
+
+#[tokio::test]
+async fn a_floor_the_binary_meets_starts_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, _) = bucket_with_floor(dir.path(), CURRENT_DATA_VERSION).await;
+
+    let out = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+        .arg("migrate")
+        .env("GITQUARRY_CONFIG", &config)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let log = String::from_utf8_lossy(&out.stderr);
+    let line = format!("reader floor {CURRENT_DATA_VERSION}");
+    assert!(log.contains(&line), "missing {line:?} in:\n{log}");
+
+    let web_port = free_port();
+    let mut server = serve(dir.path(), &config, web_port, Stdio::null());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let listening = loop {
+        if std::net::TcpStream::connect(("127.0.0.1", web_port)).is_ok() {
+            break true;
+        }
+        if server.try_wait().unwrap().is_some() || Instant::now() > deadline {
+            break false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    // Killed here rather than asserted first, so a failure doesn't leave it running.
+    let _ = server.kill();
+    server.wait().unwrap();
+    assert!(listening, "the server didn't start over a bucket whose floor it meets");
+}

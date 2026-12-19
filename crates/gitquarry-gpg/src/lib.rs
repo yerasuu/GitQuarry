@@ -105,7 +105,7 @@ async fn import(homedir: &Path, armored_key: &str) -> Result<()> {
     tokio::fs::write(&key_path, armored_key)
         .await
         .context("writing a scratch gpg key file")?;
-    let out = Command::new("gpg")
+    let out = Command::from(gitquarry_config::child_command("gpg"))
         .arg("--homedir")
         .arg(homedir)
         .args(["--batch", "--yes", "--no-tty", "--import"])
@@ -133,7 +133,7 @@ async fn import(homedir: &Path, armored_key: &str) -> Result<()> {
 pub async fn fingerprint(armored_key: &str) -> Result<String> {
     let dir = ScratchHome::new().await?;
     import(dir.path(), armored_key).await?;
-    let out = Command::new("gpg")
+    let out = Command::from(gitquarry_config::child_command("gpg"))
         .arg("--homedir")
         .arg(dir.path())
         .args(["--batch", "--no-tty", "--with-colons", "--list-keys"])
@@ -188,7 +188,7 @@ pub async fn verify_detached_signature(data: &[u8], signature: &str, armored_key
     tokio::fs::write(&sig_path, signature)
         .await
         .context("writing scratch signature file")?;
-    let out = Command::new("gpg")
+    let out = Command::from(gitquarry_config::child_command("gpg"))
         .arg("--homedir")
         .arg(dir.path())
         .args(["--batch", "--no-tty", "--status-fd=1", "--verify"])

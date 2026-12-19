@@ -3,6 +3,7 @@
 //! Reached from a small form on the `refs` tab, not a top-level nav tab:
 //! there's no single "current" comparison the way there's a current branch.
 
+use super::MAX_DIFF_BYTES;
 use super::components::{color_diff, commit_avatars, commit_table, side_by_side_diff};
 use crate::webui::{DiffView, effective_diff_view, render_diff_view_buttons, url_encode};
 use anyhow::Result;
@@ -11,6 +12,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::git;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::compare as t;
+use gitquarry_i18n::web::repo::components as components_t;
 use maud::{Markup, PreEscaped, html};
 use std::path::Path as FsPath;
 
@@ -24,8 +26,8 @@ pub(super) async fn render_compare(
     headers: &HeaderMap,
     locale: Locale,
 ) -> Result<String> {
-    let stat = git::browse::diffstat_range(bare_repo, base, head).await?;
-    let diff = git::browse::diff_range(bare_repo, base, head).await?;
+    let (stat, stat_truncated) = git::browse::diffstat_range(bare_repo, base, head, MAX_DIFF_BYTES).await?;
+    let (diff, diff_truncated) = git::browse::diff_range(bare_repo, base, head, MAX_DIFF_BYTES).await?;
     // Two-dot: commits reachable from `head` but not `base` — "what `head`
     // adds", matching the three-dot diff above (changes since divergence).
     let range = format!("{base}..{head}");
@@ -49,6 +51,9 @@ pub(super) async fn render_compare(
         }
         @if !stat.trim().is_empty() {
             div class="scroll-x" { pre class="diff" { (stat) } }
+        }
+        @if stat_truncated || diff_truncated {
+            p class="muted" { (components_t::diff_truncated(locale, MAX_DIFF_BYTES >> 10)) }
         }
         p { (PreEscaped(render_diff_view_buttons(&return_to, diff_view, locale))) }
         @match diff_view {

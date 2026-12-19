@@ -32,7 +32,7 @@
 //! the cost of history, and it's why this is pointed at the small mutable set
 //! rather than at everything.
 
-use crate::backup::inventory::{self, Class};
+use crate::backup::inventory::{self, Class, Selection};
 use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
 use crate::crypto::{Cipher, CompressionStrategy};
@@ -40,8 +40,10 @@ use crate::storage::{Backend, Cas, get_json, put_json};
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tempfile::TempPath;
 
 /// Root of every snapshot. Classified [`Class::Never`] by
 /// [`inventory::classify`], so a snapshot never captures a previous one.
@@ -53,25 +55,67 @@ pub const SNAPSHOT_ROOT: &str = ".conf/backups";
 /// a snapshot id (`validate::validate_backup_id` rejects a leading `.`).
 pub const MANIFEST_PREFIX: &str = ".conf/backups/.manifests/";
 
-/// Objects at or under this size are re-sealed in memory; bigger ones go
-/// through the streaming envelope. Same threshold, and same reasoning, as
-/// the replica's own inline cut-off.
+/// Objects at or under this size are read into memory; bigger ones go
+/// through scratch files. It picks where the bytes live, not which envelope
+/// they're sealed in (see `reseal_body`). Same threshold, and same
+/// reasoning, as the replica's own inline cut-off.
 const INLINE_MAX_BYTES: u64 = 1 << 20;
 
 /// Which classes a snapshot captures unless a caller says otherwise: the
 /// small, mutable, overwrite-in-place data whose previous value the replica
 /// can't preserve. Packs, LFS objects and release assets are deliberately
 /// absent — they're immutable, so the replica already keeps every version
-/// there has ever been, and re-sealing them here would double the cost of a
-/// backup for no added recoverability.
+/// there has ever been, and re-sealing them here multiplies the cost of a
+/// backup; [`Blobs::Capture`] is the opt-in for a self-contained snapshot.
 pub const DEFAULT_CLASSES: [Class; 1] = [Class::Entities];
+
+/// Whether a snapshot also carries the blob classes (git data, LFS objects,
+/// release files) — `ServerSettings::backup_snapshot_blobs`, or the CLI's
+/// `--snapshot-blobs` for one run.
+///
+/// Opting in costs a full re-sealed copy of every selected blob in every
+/// snapshot: each object is sealed with its snapshot key as AAD, and that key
+/// carries the snapshot id, so no copy can be shared with another snapshot
+/// or skipped because an earlier snapshot already holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blobs {
+    Skip,
+    Capture,
+}
+
+impl Blobs {
+    /// What `settings` asks for; unset is [`Blobs::Skip`].
+    pub fn from_settings(settings: &crate::storage::entities::ServerSettings) -> Self {
+        if settings.backup_snapshot_blobs.unwrap_or(false) {
+            Blobs::Capture
+        } else {
+            Blobs::Skip
+        }
+    }
+}
+
+/// The classes a scheduled or CLI snapshot captures: [`DEFAULT_CLASSES`],
+/// plus git, LFS and releases under [`Blobs::Capture`], each only if
+/// `selection` includes it. Empty when nothing is left to capture.
+pub fn classes(selection: &Selection, blobs: Blobs) -> Vec<Class> {
+    let blob_classes: &[Class] = match blobs {
+        Blobs::Skip => &[],
+        Blobs::Capture => &[Class::Git, Class::Lfs, Class::Releases],
+    };
+    DEFAULT_CLASSES
+        .iter()
+        .chain(blob_classes)
+        .copied()
+        .filter(|&class| selection.includes(class))
+        .collect()
+}
 
 /// What one snapshot captured. Stored under [`MANIFEST_PREFIX`], a sibling
 /// of every snapshot's own directory rather than inside one: listing the
 /// snapshots then reads one small directory instead of every object of every
 /// snapshot, and a snapshot's own key listing can't mistake a manifest for
 /// one of its objects.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct SnapshotManifest {
     pub id: String,
     pub started_at: u64,
@@ -95,7 +139,7 @@ fn now_secs() -> u64 {
 }
 
 /// `.conf/backups/<id>` — the directory every captured key hangs under.
-fn snapshot_prefix(id: &str) -> Result<String> {
+pub(crate) fn snapshot_prefix(id: &str) -> Result<String> {
     // `id` lands straight in an object key, so it goes through the same
     // check every caller-supplied name does: an id like `../repos` wouldn't
     // make an odd-looking snapshot, it would write into live data.
@@ -230,95 +274,183 @@ async fn reseal(
     dest_key: &str,
     size: u64,
 ) -> Result<Option<u64>> {
-    if size > INLINE_MAX_BYTES {
-        return reseal_streaming(src, src_cipher, dest, dest_cipher, src_key, dest_key).await;
-    }
-    let (sealed, etag) = src.get(src_key).await.context("reading the source object")?;
-    if etag.is_none() {
+    let Some(sealed) = fetch(src, src_key, size).await.context("reading the source object")? else {
         // Deleted between the listing and now. The live bucket no longer has
         // it, so neither should the snapshot.
         return Ok(None);
-    }
-    let plain = src_cipher
-        .open(src_key, &sealed)
-        .context("decrypting the source object")?;
-    let resealed = dest_cipher
-        .seal(dest_key, &plain, CompressionStrategy::None)
-        .context("re-encrypting for the snapshot")?;
-    let written = resealed.len() as u64;
-    // Create-only: a snapshot id is written once. A conflict means this id
-    // already holds this key (a re-run after a partial failure), which is
-    // not an error -- the object is already captured.
-    match dest
-        .put_cas(dest_key, resealed, None)
+    };
+    let resealed = reseal_body(sealed, src_cipher, src_key, dest_cipher, dest_key)
         .await
-        .context("writing the snapshot object")?
-    {
-        Cas::Ok => Ok(Some(written)),
-        Cas::Conflict => Ok(None),
+        .context("re-sealing the source object for the snapshot")?;
+    match resealed {
+        Body::Memory(resealed) => {
+            let written = resealed.len() as u64;
+            // Create-only: a snapshot id is written once. A conflict means
+            // this id already holds this key (a re-run after a partial
+            // failure), which is not an error -- the object is already
+            // captured.
+            match dest
+                .put_cas(dest_key, resealed, None)
+                .await
+                .context("writing the snapshot object")?
+            {
+                Cas::Ok => Ok(Some(written)),
+                Cas::Conflict => Ok(None),
+            }
+        }
+        Body::File(path) => {
+            dest.put_stream(dest_key, &path)
+                .await
+                .context("writing the snapshot object")?;
+            Ok(Some(tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0)))
+        }
     }
 }
 
-/// The same re-seal for an object too big to hold in memory. Which envelope
-/// it's in isn't knowable from the key — small JSON uses `Cipher::seal`,
-/// packs and LFS objects use `Cipher::seal_stream`, and opening one with the
-/// other's routine fails outright rather than producing garbage — so it's
-/// detected from the object's own first bytes, the same way
-/// `storage::remote::Remote::reencrypt_object` does it.
-async fn reseal_streaming(
-    src: &dyn Backend,
-    src_cipher: &Cipher,
-    dest: &dyn Backend,
-    dest_cipher: &Cipher,
-    src_key: &str,
-    dest_key: &str,
-) -> Result<Option<u64>> {
-    let sealed_tmp = tempfile::Builder::new()
+/// One object's ciphertext: in memory at or under [`INLINE_MAX_BYTES`], in a
+/// scratch file above it, so a multi-gigabyte pack is never buffered whole.
+enum Body {
+    Memory(Vec<u8>),
+    File(TempPath),
+}
+
+fn scratch_file() -> Result<TempPath> {
+    Ok(tempfile::Builder::new()
         .prefix(".gitquarry-snapshot-")
         .tempfile()
         .context("creating a scratch file")?
-        .into_temp_path();
-    src.get_stream(src_key, &sealed_tmp)
-        .await
-        .context("reading the source object")?;
+        .into_temp_path())
+}
 
-    let mut header = [0u8; 8];
-    let header_len = {
-        use tokio::io::AsyncReadExt;
-        let mut f = tokio::fs::File::open(&sealed_tmp)
-            .await
-            .context("reopening the downloaded object")?;
-        f.read(&mut header).await.context("peeking the downloaded object")?
+/// `Ok(None)` when `key` isn't there (only knowable on the in-memory path;
+/// `get_stream` of a missing key is the backend's own error).
+async fn fetch(backend: &dyn Backend, key: &str, size: u64) -> Result<Option<Body>> {
+    if size > INLINE_MAX_BYTES {
+        let path = scratch_file()?;
+        backend.get_stream(key, &path).await?;
+        return Ok(Some(Body::File(path)));
+    }
+    let (bytes, etag) = backend.get(key).await?;
+    Ok(etag.map(|_| Body::Memory(bytes)))
+}
+
+/// Reads the envelope from the object's first bytes (see [`reseal_body`]).
+async fn is_stream_sealed(sealed: &Body) -> Result<bool> {
+    Ok(match sealed {
+        Body::Memory(bytes) => Cipher::is_stream_sealed(bytes),
+        Body::File(path) => {
+            use tokio::io::AsyncReadExt;
+            let mut header = Vec::with_capacity(8);
+            tokio::fs::File::open(path)
+                .await
+                .context("reopening the downloaded object")?
+                .take(8)
+                .read_to_end(&mut header)
+                .await
+                .context("peeking the downloaded object")?;
+            Cipher::is_stream_sealed(&header)
+        }
+    })
+}
+
+/// Opens the downloaded `sealed` under `key` in its own envelope and throws
+/// the plaintext away. A streaming envelope is checked through scratch files,
+/// so memory stays at one chunk whatever the size.
+async fn authenticate_body(sealed: Body, cipher: &Cipher, key: &str) -> Result<()> {
+    if !is_stream_sealed(&sealed).await? {
+        let sealed = match sealed {
+            Body::Memory(bytes) => bytes,
+            Body::File(path) => tokio::fs::read(&path).await.context("reading the downloaded object")?,
+        };
+        cipher
+            .open(key, &sealed)
+            .context("decrypting the object (single-shot envelope)")?;
+        return Ok(());
+    }
+    let sealed_path = match sealed {
+        Body::File(path) => path,
+        Body::Memory(bytes) => {
+            let path = scratch_file()?;
+            tokio::fs::write(&path, bytes)
+                .await
+                .context("writing the downloaded object")?;
+            path
+        }
     };
+    let plain_path = scratch_file()?;
+    cipher
+        .open_stream(key, &sealed_path, &plain_path)
+        .await
+        .context("decrypting the object (streaming envelope)")
+}
 
-    let plain_tmp = tempfile::Builder::new()
-        .prefix(".gitquarry-snapshot-")
-        .tempfile()
-        .context("creating a scratch file")?
-        .into_temp_path();
-    if Cipher::is_stream_sealed(&header[..header_len]) {
-        src_cipher.open_stream(src_key, &sealed_tmp, &plain_tmp).await?;
-    } else {
-        let sealed = tokio::fs::read(&sealed_tmp)
-            .await
-            .context("reading the downloaded object")?;
-        let plain = src_cipher.open(src_key, &sealed)?;
-        tokio::fs::write(&plain_tmp, plain)
-            .await
-            .context("writing the decrypted object")?;
+/// Opens `sealed` under `src_key` and seals its plaintext under `dest_key`,
+/// in the same envelope it came in.
+///
+/// Which envelope an object is in isn't knowable from its key or its size:
+/// small JSON uses `Cipher::seal`, while `storage::remote::seal_and_upload`
+/// writes every pack, LFS object and release file with `Cipher::seal_stream`,
+/// however small. The live readers of those keys only open the envelope
+/// they wrote, so a copy that changed envelope would restore to an object
+/// nothing can read. The envelope is read from the object's own first bytes
+/// (`Cipher::is_stream_sealed`), the same way
+/// `storage::remote::Remote::reencrypt_object` does it; an object that fails
+/// the open of its own envelope is an error, never retried as the other one.
+///
+/// A [`Body::File`] stays on disk end to end when stream-sealed. A
+/// single-shot envelope can only be opened whole, so it comes back as
+/// [`Body::Memory`] whatever its size.
+async fn reseal_body(
+    sealed: Body,
+    src_cipher: &Cipher,
+    src_key: &str,
+    dest_cipher: &Cipher,
+    dest_key: &str,
+) -> Result<Body> {
+    let stream_sealed = is_stream_sealed(&sealed).await?;
+
+    if !stream_sealed {
+        let sealed = match sealed {
+            Body::Memory(bytes) => bytes,
+            Body::File(path) => tokio::fs::read(&path).await.context("reading the downloaded object")?,
+        };
+        let plain = src_cipher
+            .open(src_key, &sealed)
+            .context("decrypting the object (single-shot envelope)")?;
+        let resealed = dest_cipher
+            .seal(dest_key, &plain, CompressionStrategy::None)
+            .context("re-encrypting the object")?;
+        return Ok(Body::Memory(resealed));
     }
 
-    let resealed_tmp = tempfile::Builder::new()
-        .prefix(".gitquarry-snapshot-")
-        .tempfile()
-        .context("creating a scratch file")?
-        .into_temp_path();
-    dest_cipher.seal_stream(dest_key, &plain_tmp, &resealed_tmp).await?;
-    dest.put_stream(dest_key, &resealed_tmp)
+    let in_memory = matches!(sealed, Body::Memory(_));
+    let sealed_path = match sealed {
+        Body::File(path) => path,
+        Body::Memory(bytes) => {
+            let path = scratch_file()?;
+            tokio::fs::write(&path, bytes)
+                .await
+                .context("writing the downloaded object")?;
+            path
+        }
+    };
+    let plain_path = scratch_file()?;
+    src_cipher
+        .open_stream(src_key, &sealed_path, &plain_path)
         .await
-        .context("writing the snapshot object")?;
-    let written = tokio::fs::metadata(&resealed_tmp).await.map(|m| m.len()).unwrap_or(0);
-    Ok(Some(written))
+        .context("decrypting the object (streaming envelope)")?;
+    let resealed_path = scratch_file()?;
+    dest_cipher
+        .seal_stream(dest_key, &plain_path, &resealed_path)
+        .await
+        .context("re-encrypting the object")?;
+    if in_memory {
+        let resealed = tokio::fs::read(&resealed_path)
+            .await
+            .context("reading the re-encrypted object")?;
+        return Ok(Body::Memory(resealed));
+    }
+    Ok(Body::File(resealed_path))
 }
 
 /// Every snapshot manifest at `backend`, newest first.
@@ -343,7 +475,7 @@ pub async fn list(backend: &Arc<dyn Backend>, cipher: &Cipher) -> Result<Vec<Sna
 }
 
 /// What a [`restore`] did, or (with `dry_run`) would do.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct RestoreReport {
     pub manifest: SnapshotManifest,
     /// Keys written back (or that would be, under `dry_run`).
@@ -357,8 +489,13 @@ pub struct RestoreReport {
 /// `dest_cipher` at each object's original key.
 ///
 /// Destructive by nature — it overwrites whatever is live now. `dry_run`
-/// counts what it would touch and writes nothing; the caller
+/// opens every snapshot object the way the real run would, reports the ones
+/// that don't open in [`RestoreReport::failures`] and writes nothing; the caller
 /// (`gitquarry restore`) is what makes the operator confirm.
+///
+/// A snapshot holding git data restores each repo's `refs.json` only if
+/// every pack of that repo opened; otherwise the live `refs.json` is left as
+/// it is and the withheld one is listed in the failures.
 #[allow(clippy::too_many_arguments)] // Same as `capture`: two (backend, cipher) pairs are the real shape of this operation.
 pub async fn restore(
     snapshot: &Arc<dyn Backend>,
@@ -381,57 +518,111 @@ pub async fn restore(
         ..Default::default()
     };
 
+    // Repos (`repos/<uid>/`) one of whose packs failed. Listings are in key
+    // order, so a repo's `objects/pack/*` come before its `refs.json`, and
+    // that refs.json is withheld: refs naming a pack that isn't there break
+    // every clone, while the live refs still point at packs that exist (kb
+    // note #30, same rule as `restore_repo`).
+    let mut broken_repos: HashSet<String> = HashSet::new();
     let mut keys = KeyPages::new(Arc::clone(snapshot), &prefix);
     while let Some((snapshot_key, size)) = keys.next().await? {
         let Some(live_key) = snapshot_key.strip_prefix(&prefix) else {
             continue;
         };
-        if dry_run {
-            report.restored += 1;
-            report.bytes += size;
+        let repo = live_key.strip_prefix("repos/").and_then(|rest| rest.split_once('/'));
+        if let Some((uid, tail)) = repo
+            && tail == crate::storage::remote::MANIFEST_SUFFIX
+            && broken_repos.contains(uid)
+        {
+            report
+                .failures
+                .push(format!("{live_key}: withheld, a pack of this repo failed to restore"));
             continue;
         }
-        match restore_one(
-            snapshot.as_ref(),
-            snapshot_cipher,
-            dest,
-            dest_cipher,
-            &snapshot_key,
-            live_key,
-        )
-        .await
-        {
+        let outcome = if dry_run {
+            verify_one(snapshot.as_ref(), snapshot_cipher, &snapshot_key, size).await
+        } else {
+            restore_one(
+                snapshot.as_ref(),
+                snapshot_cipher,
+                dest,
+                dest_cipher,
+                &snapshot_key,
+                live_key,
+                size,
+            )
+            .await
+        };
+        match outcome {
             Ok(bytes) => {
                 report.restored += 1;
                 report.bytes += bytes;
             }
-            Err(e) => report.failures.push(format!("{live_key}: {e:#}")),
+            Err(e) => {
+                if let Some((uid, tail)) = repo
+                    && tail.starts_with("objects/pack/")
+                {
+                    broken_repos.insert(uid.to_string());
+                }
+                report.failures.push(format!("{live_key}: {e:#}"));
+            }
         }
     }
     Ok(report)
 }
 
-async fn restore_one(
+/// What [`restore_one`] would find, without writing: opens the snapshot copy
+/// of `size` bytes under its own key, in the envelope it is in. Returns `size`.
+pub(crate) async fn verify_one(
+    snapshot: &dyn Backend,
+    snapshot_cipher: &Cipher,
+    snapshot_key: &str,
+    size: u64,
+) -> Result<u64> {
+    let Some(sealed) = fetch(snapshot, snapshot_key, size)
+        .await
+        .context("reading the snapshot object")?
+    else {
+        bail!("vanished from the snapshot mid-restore");
+    };
+    authenticate_body(sealed, snapshot_cipher, snapshot_key)
+        .await
+        .context("opening the snapshot object")?;
+    Ok(size)
+}
+
+/// Re-seals one snapshot copy of `size` bytes back under `live_key`, in the
+/// envelope the copy is in (see [`reseal_body`]). A copy that doesn't open is
+/// a failure for this key; nothing is written for it.
+pub(crate) async fn restore_one(
     snapshot: &dyn Backend,
     snapshot_cipher: &Cipher,
     dest: &dyn Backend,
     dest_cipher: &Cipher,
     snapshot_key: &str,
     live_key: &str,
+    size: u64,
 ) -> Result<u64> {
-    let (sealed, etag) = snapshot
-        .get(snapshot_key)
+    let Some(sealed) = fetch(snapshot, snapshot_key, size)
         .await
-        .context("reading the snapshot object")?;
-    if etag.is_none() {
+        .context("reading the snapshot object")?
+    else {
         bail!("vanished from the snapshot mid-restore");
-    }
-    let plain = snapshot_cipher
-        .open(snapshot_key, &sealed)
-        .context("decrypting the snapshot object")?;
-    let resealed = dest_cipher
-        .seal(live_key, &plain, CompressionStrategy::None)
-        .context("re-encrypting for the live key")?;
+    };
+    let resealed = reseal_body(sealed, snapshot_cipher, snapshot_key, dest_cipher, live_key)
+        .await
+        .context("re-sealing the snapshot object for the live key")?;
+    let resealed = match resealed {
+        Body::Memory(resealed) => resealed,
+        Body::File(path) => {
+            // `put_stream` has no CAS: the same unconditional overwrite
+            // `restore_repo::copy_raw` does for a large object.
+            dest.put_stream(live_key, &path)
+                .await
+                .context("writing the live object")?;
+            return Ok(tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(size));
+        }
+    };
     let written = resealed.len() as u64;
 
     // Read the live etag immediately before writing, and re-read on
@@ -484,4 +675,21 @@ pub async fn delete(backend: &Arc<dyn Backend>, id: &str) -> Result<usize> {
         .await
         .context("deleting the snapshot manifest")?;
     Ok(deleted + 1)
+}
+
+/// Opens the live bucket's cipher for a restore, never creating one.
+///
+/// A bucket with no `.conf/encryption.json` can't take a snapshot back: a
+/// fresh data key would not open the snapshot's objects, and even a dry run
+/// would have written the key. Bringing back a whole dead instance is
+/// starting gitquarry on the replica bucket, not a restore.
+///
+/// # Errors
+///
+/// The bucket has no encryption config, or `passphrase` doesn't open it.
+pub async fn open_live_cipher(live: &dyn Backend, passphrase: &str) -> Result<Cipher> {
+    crate::crypto::bootstrap::open_cipher(live, passphrase).await.context(
+        "restoring into a bucket that has no data key is not supported (nothing was written): start gitquarry \
+         on the replica bucket to recover a whole instance, or restore into a bucket that was already in use",
+    )
 }

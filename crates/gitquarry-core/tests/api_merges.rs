@@ -1,0 +1,938 @@
+//! `/_api/v1/repos/{uid}/merges…` as a client sees them, through `api::router`, over a
+//! real history pushed into a repo: listing, viewing, opening, commenting,
+//! reviewing, editing, state changes and merging, with the token's scopes,
+//! its ceiling and its owner's permission applied.
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use gitquarry_core::api;
+use gitquarry_core::api::idempotency;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::{Page, Work, account, git, send};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
+
+const READ: &[ApiScope] = &[ApiScope::RepoRead];
+const WRITE: &[ApiScope] = &[ApiScope::RepoWrite];
+
+/// Branches cut from `main`'s first commit, each touching its own file, so
+/// any of them merges cleanly on its own.
+const TOPICS: &[&str] = &["topic-ff", "topic-merge", "topic-squash", "topic-rebase"];
+
+struct Fixture {
+    ctx: Arc<AppContext>,
+    repo: Uid,
+    resolved: ResolvedRepo,
+    /// The tip of each branch as pushed.
+    tips: BTreeMap<String, String>,
+    work: Work,
+}
+
+/// `alice/proj` with `main`, the [`TOPICS`], and `clash`, which conflicts
+/// with `main`'s second commit. `bob` is a developer on it, `carol` a
+/// reporter.
+async fn fixture(dir: &Path) -> Fixture {
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir));
+    account(&ctx, "alice", None).await;
+    account(&ctx, "bob", None).await;
+    account(&ctx, "carol", None).await;
+    let resolved = gitquarry_core::domain::repo::create(&ctx, "alice/proj", None, None, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+    for (user, permission) in [("bob", Permission::Developer), ("carol", Permission::Reporter)] {
+        gitquarry_core::domain::repo::set_permission(&ctx, &resolved.uid, user, Some(permission), Locale::En)
+            .await
+            .unwrap();
+    }
+    let work = Work::new().await;
+    let base = work.commit(&[("shared.txt", "one\n")], "base").await;
+    for topic in TOPICS {
+        git(work.path(), &["checkout", "-q", "-b", topic, &base]).await;
+        work.commit(&[(&format!("{topic}.txt"), "new\n")], &format!("add {topic}"))
+            .await;
+    }
+    git(work.path(), &["checkout", "-q", "-b", "clash", &base]).await;
+    work.commit(&[("shared.txt", "theirs\n")], "change shared on clash")
+        .await;
+    git(work.path(), &["checkout", "-q", "main"]).await;
+    work.commit(&[("shared.txt", "ours\n")], "change shared on main").await;
+    work.push(&resolved, "refs/heads/main").await;
+    let tips = git(
+        work.path(),
+        &["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"],
+    )
+    .await
+    .lines()
+    .filter_map(|line| line.split_once(' '))
+    .map(|(name, sha)| (name.to_string(), sha.to_string()))
+    .collect();
+    Fixture {
+        repo: resolved.uid.clone(),
+        ctx,
+        resolved,
+        tips,
+        work,
+    }
+}
+
+impl Fixture {
+    async fn token_for(&self, username: &str, scopes: &[ApiScope], grant_paths: &[&str]) -> String {
+        let (user, _) = gitquarry_core::auth::access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, username)
+            .await
+            .unwrap();
+        let mut grant = ApiGrant {
+            scopes: scopes.iter().copied().collect(),
+            paths: BTreeMap::new(),
+        };
+        if !grant_paths.is_empty() {
+            let paths = grant_paths.iter().map(|p| p.to_string()).collect::<BTreeSet<_>>();
+            grant.paths.insert(self.repo.clone(), paths);
+        }
+        let repos = BTreeMap::from([(self.repo.clone(), Permission::Owner)]);
+        let secret = domain::pat::create_api(&self.ctx, &user.unwrap().uid, "agent", repos, grant, Lifetime::Default)
+            .await
+            .unwrap()
+            .unwrap()
+            .1;
+        format!("Bearer {secret}")
+    }
+
+    async fn token(&self, username: &str, scopes: &[ApiScope]) -> String {
+        self.token_for(username, scopes, &[]).await
+    }
+
+    async fn call(&self, method: Method, uri: &str, bearer: &str, body: Option<Value>, key: Option<&str>) -> Page {
+        self.request(method, uri, bearer, body, key, None).await
+    }
+
+    /// `uri` with `/repos/:uid/` standing for the fixture's repo.
+    async fn request(
+        &self,
+        method: Method,
+        uri: &str,
+        bearer: &str,
+        body: Option<Value>,
+        key: Option<&str>,
+        if_match: Option<&str>,
+    ) -> Page {
+        let app = axum::Router::new()
+            .merge(api::router(&self.ctx))
+            .with_state(Arc::clone(&self.ctx));
+        let uri = uri.replace("/repos/:uid/", &format!("/repos/{}/", self.repo));
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "gq.example:8080")
+            .header(header::AUTHORIZATION, bearer);
+        if let Some(key) = key {
+            request = request.header(idempotency::HEADER, key);
+        }
+        if let Some(tag) = if_match {
+            request = request.header(header::IF_MATCH, tag);
+        }
+        let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+        send(&app, request.body(body).unwrap()).await
+    }
+
+    async fn get(&self, uri: &str, bearer: &str) -> Page {
+        self.call(Method::GET, uri, bearer, None, None).await
+    }
+
+    async fn post(&self, uri: &str, bearer: &str, body: Value) -> Page {
+        self.call(Method::POST, uri, bearer, Some(body), None).await
+    }
+
+    /// Opens a merge request from `branch` into `main` as `bearer`'s owner,
+    /// returning its number.
+    async fn open(&self, bearer: &str, branch: &str) -> u64 {
+        let page = self
+            .post(
+                "/_api/v1/repos/:uid/merges",
+                bearer,
+                json!({"source_branch": branch, "target_branch": "main", "title": format!("Land {branch}")}),
+            )
+            .await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+        body(&page)["number"].as_u64().unwrap()
+    }
+
+    async fn view(&self, number: u64, bearer: &str) -> Value {
+        let page = self.get(&format!("/_api/v1/repos/:uid/merges/{number}"), bearer).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        body(&page)
+    }
+
+    async fn branch(&self, name: &str) -> Option<String> {
+        let (manifest, _) = self.resolved.remote.get_manifest().await.unwrap();
+        manifest.refs.get(&format!("refs/heads/{name}")).cloned()
+    }
+}
+
+fn body(page: &Page) -> Value {
+    assert_eq!(page.headers[header::CONTENT_TYPE], "application/json", "{}", page.body);
+    serde_json::from_str(&page.body).unwrap()
+}
+
+fn code(page: &Page) -> String {
+    body(page)["code"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn open_list_and_view_a_merge_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let alice_read = fx.token("alice", READ).await;
+
+    let page = fx
+        .post(
+            "/_api/v1/repos/:uid/merges",
+            &bob,
+            json!({"source_branch": "topic-merge", "target_branch": "main"}),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(
+        page.headers[header::LOCATION],
+        format!("/_api/v1/repos/{}/merges/1", fx.repo).as_str()
+    );
+    let created = body(&page);
+    assert_eq!(created["number"], 1);
+    assert_eq!(created["uid"], 1);
+    assert_eq!(
+        created["url"],
+        format!("http://gq.example:8080/_api/v1/repos/{}/merges/1", fx.repo)
+    );
+    // No title given: the source tip's subject.
+    assert_eq!(created["title"], "add topic-merge");
+    assert_eq!(created["status"], "open");
+    assert_eq!(created["author"], "bob");
+    fx.open(&bob, "topic-squash").await;
+
+    let view = fx.view(1, &alice_read).await;
+    assert_eq!(view["source_repo"], "alice/proj");
+    assert_eq!(view["head_sha"], fx.tips["topic-merge"].as_str());
+    assert_eq!(view["mergeability"]["conflicts"], json!([]));
+    assert_eq!(view["mergeability"]["fast_forwardable"], false);
+    assert_eq!(view["reviews"]["items"], json!([]));
+    // alice owns the repo, but a read token manages nothing.
+    assert_eq!(view["can_manage"], false);
+    assert_eq!(view["can_merge"], false);
+
+    let mut seen = Vec::new();
+    let mut uri = "/_api/v1/repos/:uid/merges?limit=1".to_string();
+    loop {
+        let page = body(&fx.get(&uri, &alice_read).await);
+        seen.extend(
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|mr| mr["number"].as_u64().unwrap()),
+        );
+        match page["next_cursor"].as_str() {
+            Some(cursor) => uri = format!("/_api/v1/repos/:uid/merges?limit=1&cursor={cursor}"),
+            None => break,
+        }
+    }
+    assert_eq!(seen, [2, 1]);
+
+    let page = body(&fx.get("/_api/v1/repos/:uid/merges?q=SQUASH", &alice_read).await);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["number"], 2);
+    let page = body(&fx.get("/_api/v1/repos/:uid/merges?status=closed", &alice_read).await);
+    assert_eq!(page["items"], json!([]));
+    let page = fx.get("/_api/v1/repos/:uid/merges?status=nope", &alice_read).await;
+    assert_eq!(code(&page), "invalid_parameter");
+    let page = fx.get("/_api/v1/repos/:uid/merges/99", &alice_read).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_token_that_does_not_name_the_repo_gets_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.open(&bob, "topic-merge").await;
+    let other = gitquarry_core::domain::repo::create(&fx.ctx, "alice/other", None, None, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap()
+        .uid;
+    let (alice, _) = gitquarry_core::auth::access::get_user(fx.ctx.backend().as_ref(), &fx.ctx.cipher, "alice")
+        .await
+        .unwrap();
+    let grant = ApiGrant {
+        scopes: WRITE.iter().copied().collect(),
+        paths: BTreeMap::new(),
+    };
+    let secret = domain::pat::create_api(
+        &fx.ctx,
+        &alice.unwrap().uid,
+        "agent",
+        BTreeMap::from([(other, Permission::Owner)]),
+        grant,
+        Lifetime::Default,
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .1;
+    let elsewhere = format!("Bearer {secret}");
+
+    for page in [
+        fx.get("/_api/v1/repos/:uid/merges", &elsewhere).await,
+        fx.get("/_api/v1/repos/:uid/merges/1", &elsewhere).await,
+        fx.post("/_api/v1/repos/:uid/merges/1/merge", &elsewhere, json!({}))
+            .await,
+    ] {
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+        assert_eq!(code(&page), "not_found");
+    }
+    assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
+}
+
+#[tokio::test]
+async fn a_reporter_level_token_cannot_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    let uri = format!("/_api/v1/repos/:uid/merges/{number}/merge");
+
+    // carol is a reporter on the repo, whatever her token allows; alice
+    // owns it, but her token only reads.
+    for bearer in [fx.token("carol", WRITE).await, fx.token("alice", READ).await] {
+        let page = fx.post(&uri, &bearer, json!({})).await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+        assert_eq!(code(&page), "forbidden");
+    }
+    assert_eq!(fx.view(number, &bob).await["status"], "open");
+    assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
+}
+
+#[tokio::test]
+async fn a_path_confined_token_reaches_no_merge_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let number = fx.open(&fx.token("bob", WRITE).await, "topic-merge").await;
+    let confined = fx.token_for("alice", WRITE, &["docs"]).await;
+    let mr = format!("/_api/v1/repos/:uid/merges/{number}");
+    let open = json!({"source_branch": "topic-squash", "target_branch": "main"});
+    for page in [
+        fx.get("/_api/v1/repos/:uid/merges", &confined).await,
+        fx.get(&mr, &confined).await,
+        fx.post("/_api/v1/repos/:uid/merges", &confined, open).await,
+        fx.post(&format!("{mr}/comments"), &confined, json!({"body": "hi"}))
+            .await,
+        fx.post(&format!("{mr}/close"), &confined, json!({})).await,
+        fx.post(&format!("{mr}/merge"), &confined, json!({})).await,
+        fx.call(Method::PATCH, &mr, &confined, Some(json!({"title": "x"})), None)
+            .await,
+    ] {
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    }
+    assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
+}
+
+#[tokio::test]
+async fn the_same_idempotency_key_opens_one_merge_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let request = json!({"source_branch": "topic-merge", "target_branch": "main", "title": "Once"});
+
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        let page = fx
+            .call(
+                Method::POST,
+                "/_api/v1/repos/:uid/merges",
+                &bob,
+                Some(request.clone()),
+                Some("open-topic-merge"),
+            )
+            .await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+        answers.push(body(&page)["number"].as_u64().unwrap());
+    }
+    assert_eq!(answers, [1, 1]);
+    let page = body(&fx.get("/_api/v1/repos/:uid/merges?status=all", &bob).await);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_dry_run_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+
+    let page = fx
+        .post(
+            "/_api/v1/repos/:uid/merges?dry_run=true",
+            &bob,
+            json!({"source_branch": "topic-merge", "target_branch": "main", "title": "Try"}),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(body(&page)["number"], Value::Null);
+    assert_eq!(body(&page)["title"], "Try");
+    let page = body(&fx.get("/_api/v1/repos/:uid/merges?status=all", &bob).await);
+    assert_eq!(page["items"], json!([]));
+    let page = fx
+        .post(
+            "/_api/v1/repos/:uid/merges?dry_run=true",
+            &bob,
+            json!({"source_branch": "nope", "target_branch": "main"}),
+        )
+        .await;
+    assert_eq!(code(&page), "invalid_parameter", "{}", page.body);
+
+    let number = fx.open(&bob, "topic-merge").await;
+    let page = fx
+        .post(
+            &format!("/_api/v1/repos/:uid/merges/{number}/merge?dry_run=true"),
+            &bob,
+            json!({"strategy": "squash", "delete_source_branch": true}),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(body(&page)["merge_commit_sha"], Value::Null);
+    assert_eq!(body(&page)["head_sha"], fx.tips["topic-merge"].as_str());
+    let page = fx
+        .post(
+            &format!("/_api/v1/repos/:uid/merges/{number}/close?dry_run=true"),
+            &bob,
+            json!({}),
+        )
+        .await;
+    assert_eq!(body(&page)["status"], "closed", "{}", page.body);
+    let page = fx
+        .post(
+            &format!("/_api/v1/repos/:uid/merges/{number}/comments?dry_run=true"),
+            &bob,
+            json!({"body": "looks fine"}),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let page = fx
+        .call(
+            Method::PATCH,
+            &format!("/_api/v1/repos/:uid/merges/{number}?dry_run=true"),
+            &bob,
+            Some(json!({"title": "Renamed"})),
+            None,
+        )
+        .await;
+    assert_eq!(body(&page)["title"], "Renamed", "{}", page.body);
+
+    let view = fx.view(number, &bob).await;
+    assert_eq!(view["status"], "open");
+    assert_eq!(view["title"], "Land topic-merge");
+    assert_eq!(view["comments"], json!([]));
+    assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
+    assert_eq!(fx.branch("topic-merge").await.unwrap(), fx.tips["topic-merge"]);
+}
+
+#[tokio::test]
+async fn a_review_is_bound_to_the_head_its_reviewer_saw() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let alice = fx.token("alice", WRITE).await;
+    let bob = fx.token("bob", WRITE).await;
+    let number = fx.open(&alice, "topic-merge").await;
+    let uri = format!("/_api/v1/repos/:uid/merges/{number}/reviews");
+    let head = fx.tips["topic-merge"].as_str();
+
+    let page = fx
+        .post(&uri, &bob, json!({"verdict": "approved", "head_sha": fx.tips["main"]}))
+        .await;
+    assert_eq!(page.status, StatusCode::CONFLICT, "{}", page.body);
+    assert_eq!(code(&page), "stale_head");
+    let page = fx
+        .post(&uri, &alice, json!({"verdict": "approved", "head_sha": head}))
+        .await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+
+    let page = fx
+        .post(
+            &uri,
+            &bob,
+            json!({"verdict": "approved", "body": "ship it", "head_sha": head}),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(body(&page)["verdict"], "approved");
+    let view = fx.view(number, &bob).await;
+    assert_eq!(view["reviews"]["approved_by"], json!(["bob"]));
+    assert_eq!(view["reviews"]["items"][0]["current"], true);
+}
+
+#[tokio::test]
+async fn comment_edit_and_state_changes_follow_the_web_ui_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let carol = fx.token("carol", WRITE).await;
+    let bob = fx.token("bob", WRITE).await;
+    let mine = fx.open(&carol, "topic-merge").await;
+    let bobs = fx.open(&bob, "topic-squash").await;
+    let mr = |number: u64| format!("/_api/v1/repos/:uid/merges/{number}");
+    let at = |op: &str, number: u64| format!("{}/{op}", mr(number));
+
+    let page = fx.post(&at("comments", bobs), &carol, json!({"body": "  "})).await;
+    assert_eq!(code(&page), "invalid_parameter", "{}", page.body);
+    let page = fx
+        .post(
+            &at("comments", bobs),
+            &carol,
+            json!({"body": "why?", "anchor": {"path": "topic-squash.txt", "line": 1}}),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let comments = fx.view(bobs, &carol).await["comments"].clone();
+    assert_eq!(comments[0]["body"], "why?");
+    assert_eq!(comments[0]["anchor"]["side"], "new");
+
+    // carol, a reporter, manages her own merge request but not bob's.
+    let page = fx.post(&at("close", bobs), &carol, json!({})).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    let page = fx
+        .call(
+            Method::PATCH,
+            &mr(bobs),
+            &carol,
+            Some(json!({"title": "mine now"})),
+            None,
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    let page = fx.post(&at("close", mine), &carol, json!({})).await;
+    assert_eq!(body(&page)["status"], "closed", "{}", page.body);
+    let page = fx.post(&at("close", mine), &carol, json!({})).await;
+    assert_eq!(page.status, StatusCode::CONFLICT);
+    assert_eq!(code(&page), "invalid_state");
+    let page = fx.post(&at("reopen", mine), &carol, json!({})).await;
+    assert_eq!(body(&page)["status"], "open", "{}", page.body);
+
+    let page = fx
+        .call(
+            Method::PATCH,
+            &mr(bobs),
+            &bob,
+            Some(json!({"title": "Squash it", "assignees": ["carol"], "labels": ["nope"]})),
+            None,
+        )
+        .await;
+    assert_eq!(code(&page), "invalid_parameter", "{}", page.body);
+    let page = fx
+        .call(
+            Method::PATCH,
+            &mr(bobs),
+            &bob,
+            Some(json!({"title": "Squash it", "assignees": ["carol"], "reviewers": ["alice"]})),
+            None,
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let view = fx.view(bobs, &bob).await;
+    assert_eq!(view["title"], "Squash it");
+    assert_eq!(view["assignees"], json!(["carol"]));
+    assert_eq!(view["requested_reviewers"], json!(["alice"]));
+
+    let page = fx.post(&at("draft", bobs), &bob, json!({})).await;
+    assert_eq!(body(&page)["draft"], true, "{}", page.body);
+    let page = fx.post(&at("merge", bobs), &bob, json!({})).await;
+    assert_eq!(code(&page), "invalid_state", "{}", page.body);
+    let page = fx.post(&at("ready", bobs), &bob, json!({})).await;
+    assert_eq!(body(&page)["draft"], false, "{}", page.body);
+}
+
+#[tokio::test]
+async fn merge_lands_with_each_strategy() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let at = |number: u64| format!("/_api/v1/repos/:uid/merges/{number}/merge");
+
+    // Only cut from main's tip can fast-forward; the topics fork earlier.
+    let page = fx
+        .post(
+            &at(fx.open(&bob, "topic-ff").await),
+            &bob,
+            json!({"strategy": "fast_forward"}),
+        )
+        .await;
+    assert_eq!(code(&page), "merge_blocked", "{}", page.body);
+
+    for (topic, strategy, parents) in [
+        ("topic-merge", "merge", 2),
+        ("topic-squash", "squash", 1),
+        ("topic-rebase", "rebase", 1),
+    ] {
+        let number = fx.open(&bob, topic).await;
+        let page = fx
+            .post(
+                &at(number),
+                &bob,
+                json!({"strategy": strategy, "delete_source_branch": topic == "topic-squash"}),
+            )
+            .await;
+        assert_eq!(page.status, StatusCode::OK, "{strategy}: {}", page.body);
+        let merged = body(&page);
+        let sha = merged["merge_commit_sha"].as_str().unwrap().to_string();
+        assert_eq!(merged["merge_request"]["status"], "merged");
+        assert_eq!(merged["merge_request"]["merged_by"], "bob");
+        assert_eq!(merged["source_branch_deleted"], topic == "topic-squash");
+        assert_eq!(fx.branch("main").await.unwrap(), sha, "{strategy}");
+        let mirror = fx.ctx.open_mirror(&fx.resolved).await.unwrap();
+        let line = git(&mirror.path, &["rev-list", "--parents", "-n", "1", &sha]).await;
+        assert_eq!(line.split(' ').count() - 1, parents, "{strategy}");
+    }
+    assert_eq!(fx.branch("topic-squash").await, None);
+    assert!(fx.branch("topic-merge").await.is_some());
+
+    let page = fx.post(&at(2), &bob, json!({"strategy": "merge"})).await;
+    assert_eq!(code(&page), "invalid_state", "{}", page.body);
+}
+
+#[tokio::test]
+async fn fast_forward_moves_main_to_the_source_tip() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    git(fx.work.path(), &["checkout", "-q", "-b", "ahead", "main"]).await;
+    let tip = fx.work.commit(&[("ahead.txt", "next\n")], "ahead of main").await;
+    fx.work.push(&fx.resolved, "refs/heads/main").await;
+
+    let number = fx.open(&bob, "ahead").await;
+    assert_eq!(fx.view(number, &bob).await["mergeability"]["fast_forwardable"], true);
+    let page = fx
+        .post(
+            &format!("/_api/v1/repos/:uid/merges/{number}/merge"),
+            &bob,
+            json!({"strategy": "fast_forward"}),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(body(&page)["merge_commit_sha"], tip.as_str());
+    assert_eq!(fx.branch("main").await.unwrap(), tip);
+}
+
+#[tokio::test]
+async fn a_conflicting_merge_is_refused_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let number = fx.open(&bob, "clash").await;
+    assert_eq!(
+        fx.view(number, &bob).await["mergeability"]["conflicts"],
+        json!(["shared.txt"])
+    );
+
+    let page = fx
+        .post(&format!("/_api/v1/repos/:uid/merges/{number}/merge"), &bob, json!({}))
+        .await;
+    assert_eq!(page.status, StatusCode::CONFLICT, "{}", page.body);
+    assert_eq!(code(&page), "merge_conflict");
+    assert!(body(&page)["message"].as_str().unwrap().contains("shared.txt"));
+    assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
+    assert_eq!(fx.view(number, &bob).await["status"], "open");
+}
+
+fn etag(page: &Page) -> String {
+    page.headers[header::ETAG].to_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_merge_request_answers_in_the_resource_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+
+    let view = fx.view(number, &bob).await;
+    assert_eq!(view["uid"], number);
+    assert_eq!(view["number"], number);
+    assert_eq!(
+        view["url"],
+        format!("http://gq.example:8080/_api/v1/repos/{}/merges/{number}", fx.repo)
+    );
+    let created = view["created_at"].as_str().unwrap();
+    assert!(created.len() == 20 && created.ends_with('Z'), "{created}");
+    assert!(view["updated_at"].is_string());
+    assert_eq!(view["permission"], "developer");
+    assert_eq!(view["can"], json!(["read", "write"]));
+
+    let reader = fx.view(number, &fx.token("carol", READ).await).await;
+    assert_eq!(reader["permission"], "reporter");
+    assert_eq!(reader["can"], json!(["read"]));
+    let listed = body(&fx.get("/_api/v1/repos/:uid/merges", &bob).await);
+    assert_eq!(listed["items"][0]["uid"], number);
+    assert_eq!(listed["items"][0]["can"], json!(["read", "write"]));
+    assert_eq!(listed["items"][0]["created_at"], view["created_at"]);
+}
+
+#[tokio::test]
+async fn if_match_applies_a_write_only_to_the_version_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    let mr = format!("/_api/v1/repos/:uid/merges/{number}");
+
+    let first = fx.get(&mr, &bob).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    let read = etag(&first);
+    assert_eq!(etag(&fx.get(&mr, &bob).await), read, "the same version, the same tag");
+    fx.post(&format!("{mr}/comments"), &bob, json!({"body": "first"})).await;
+    assert_ne!(etag(&fx.get(&mr, &bob).await), read);
+
+    let rename = json!({"title": "Renamed"});
+    for (method, uri, payload) in [
+        (Method::PATCH, mr.clone(), rename.clone()),
+        (Method::POST, format!("{mr}/close"), json!({})),
+        (Method::POST, format!("{mr}/merge"), json!({})),
+    ] {
+        let page = fx.request(method, &uri, &bob, Some(payload), None, Some(&read)).await;
+        assert_eq!(page.status, StatusCode::PRECONDITION_FAILED, "{uri}: {}", page.body);
+        assert_eq!(code(&page), "precondition_failed");
+    }
+    let view = fx.view(number, &bob).await;
+    assert_eq!(view["title"], "Land topic-merge");
+    assert_eq!(view["status"], "open");
+    assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
+
+    let current = etag(&fx.get(&mr, &bob).await);
+    let page = fx
+        .request(Method::PATCH, &mr, &bob, Some(rename), None, Some(&current))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(body(&page)["title"], "Renamed");
+    let page = fx
+        .request(
+            Method::POST,
+            &format!("{mr}/merge"),
+            &bob,
+            Some(json!({})),
+            None,
+            Some("*"),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(body(&page)["merge_request"]["status"], "merged");
+}
+
+#[tokio::test]
+async fn a_malformed_or_missing_number_answers_as_one_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.open(&bob, "topic-merge").await;
+    let reference = fx.get("/_api/v1/repos/:uid/merges/99", &bob).await;
+    assert_eq!(reference.status, StatusCode::NOT_FOUND);
+    assert_eq!(code(&reference), "not_found");
+
+    for number in ["0", "01", "+1", "-1", "abc", "1.0", "18446744073709551616", "99"] {
+        let mr = format!("/_api/v1/repos/:uid/merges/{number}");
+        for page in [
+            fx.get(&mr, &bob).await,
+            fx.call(Method::PATCH, &mr, &bob, Some(json!({"title": "x"})), None)
+                .await,
+            fx.post(&format!("{mr}/comments"), &bob, json!({"body": "hi"})).await,
+            fx.post(&format!("{mr}/reviews"), &bob, json!({"verdict": "commented"}))
+                .await,
+            fx.post(&format!("{mr}/close"), &bob, json!({})).await,
+            fx.post(&format!("{mr}/merge"), &bob, json!({})).await,
+        ] {
+            assert_eq!(page.status, StatusCode::NOT_FOUND, "{number}: {}", page.body);
+            assert_eq!(page.body, reference.body, "{number}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_or_malformed_uid_answers_as_a_repo_the_token_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.open(&bob, "topic-merge").await;
+    let reference = fx.get("/_api/v1/repos/not-a-uid/merges", &bob).await;
+    assert_eq!(reference.status, StatusCode::NOT_FOUND);
+    for repo in [Uid::new().to_string(), fx.repo.to_string().to_uppercase()] {
+        for page in [
+            fx.get(&format!("/_api/v1/repos/{repo}/merges"), &bob).await,
+            fx.get(&format!("/_api/v1/repos/{repo}/merges/1"), &bob).await,
+            fx.post(&format!("/_api/v1/repos/{repo}/merges/1/merge"), &bob, json!({}))
+                .await,
+        ] {
+            assert_eq!(page.status, StatusCode::NOT_FOUND, "{repo}: {}", page.body);
+            assert_eq!(page.body, reference.body, "{repo}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_name_addressed_merge_routes_are_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    for (method, op) in [
+        (Method::GET, "list"),
+        (Method::GET, "view"),
+        (Method::POST, "create"),
+        (Method::POST, "comment"),
+        (Method::POST, "review"),
+        (Method::PATCH, "edit"),
+        (Method::POST, "close"),
+        (Method::POST, "merge"),
+    ] {
+        let uri = format!("/_api/v1/merges/{op}/alice/proj?number={number}");
+        let page = fx.call(method, &uri, &bob, Some(json!({})), None).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{uri}: {}", page.body);
+        assert_eq!(code(&page), "not_found");
+    }
+    assert_eq!(fx.view(number, &bob).await["status"], "open");
+}
+
+#[tokio::test]
+async fn a_push_to_the_source_fails_a_merge_under_the_tag_read_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    let mr = format!("/_api/v1/repos/:uid/merges/{number}");
+    let read = etag(&fx.get(&mr, &bob).await);
+
+    git(fx.work.path(), &["checkout", "-q", "topic-merge"]).await;
+    fx.work.commit(&[("late.txt", "late\n")], "late change").await;
+    fx.work.push(&fx.resolved, "refs/heads/main").await;
+
+    let merge = format!("{mr}/merge");
+    let page = fx
+        .request(Method::POST, &merge, &bob, Some(json!({})), None, Some(&read))
+        .await;
+    assert_eq!(page.status, StatusCode::PRECONDITION_FAILED, "{}", page.body);
+    assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
+}
+
+#[tokio::test]
+async fn the_source_repo_of_a_new_merge_request_is_a_uid() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let open = |source: Value| json!({"source_repo": source, "source_branch": "topic-merge", "target_branch": "main"});
+
+    let reference = fx.get(&format!("/_api/v1/repos/{}/merges", Uid::new()), &bob).await;
+    assert_eq!(reference.status, StatusCode::NOT_FOUND);
+    for source in [json!("alice/proj"), json!(Uid::new().to_string()), json!("not-a-uid")] {
+        let page = fx.post("/_api/v1/repos/:uid/merges", &bob, open(source.clone())).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{source}: {}", page.body);
+        assert_eq!(page.body, reference.body, "{source}");
+    }
+    let page = fx
+        .post("/_api/v1/repos/:uid/merges", &bob, open(json!(fx.repo.to_string())))
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(body(&page)["source_repo_uid"], fx.repo.to_string());
+}
+
+#[tokio::test]
+async fn closing_reopening_and_editing_over_the_api_name_the_tokens_owner() {
+    use gitquarry_core::events::{MergeRequestAction, RepoEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let alice = fx.token("alice", WRITE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    fx.ctx.events.register(Arc::new(move |event| {
+        if let RepoEvent::MergeRequest { action, actor, .. } = event {
+            sink.lock().unwrap().push((action, actor));
+        }
+    }));
+    let mr = format!("/_api/v1/repos/:uid/merges/{number}");
+
+    for op in ["close", "reopen"] {
+        let page = fx.post(&format!("{mr}/{op}"), &alice, json!({})).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    }
+    let page = fx
+        .call(Method::PATCH, &mr, &alice, Some(json!({"title": "renamed"})), None)
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+
+    let seen = seen.lock().unwrap();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                (MergeRequestAction::Closed, Some(a)),
+                (MergeRequestAction::Reopened, Some(b)),
+                (MergeRequestAction::Updated, Some(c)),
+            ] if a == "alice" && b == "alice" && c == "alice"
+        ),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_token_confined_on_the_source_fork_cannot_open_a_merge_request_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let (bob, _) = gitquarry_core::auth::access::get_user(fx.ctx.backend().as_ref(), &fx.ctx.cipher, "bob")
+        .await
+        .unwrap();
+    let bob = bob.unwrap().uid;
+    let fork = gitquarry_core::domain::repo::fork(
+        &fx.ctx,
+        &fx.resolved,
+        "bob/proj",
+        None,
+        gitquarry_core::storage::entities::OwnerRef::User(bob.clone()),
+        Locale::En,
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .uid;
+    let bearer = |paths: BTreeMap<Uid, BTreeSet<String>>| {
+        let (ctx, bob) = (&fx.ctx, &bob);
+        let repos = BTreeMap::from([(fx.repo.clone(), Permission::Owner), (fork.clone(), Permission::Owner)]);
+        async move {
+            let grant = ApiGrant {
+                scopes: WRITE.iter().copied().collect(),
+                paths,
+            };
+            let secret = domain::pat::create_api(ctx, bob, "agent", repos, grant, Lifetime::Default)
+                .await
+                .unwrap()
+                .unwrap()
+                .1;
+            format!("Bearer {secret}")
+        }
+    };
+    let open = json!({"source_repo": fork.to_string(), "source_branch": "topic-merge", "target_branch": "main"});
+
+    let confined = bearer(BTreeMap::from([(fork.clone(), BTreeSet::from(["docs".to_string()]))])).await;
+    let page = fx.post("/_api/v1/repos/:uid/merges", &confined, open.clone()).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert!(page.body.contains("spans all of it"), "{}", page.body);
+
+    let page = fx
+        .post("/_api/v1/repos/:uid/merges", &bearer(BTreeMap::new()).await, open)
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(body(&page)["source_repo_uid"], fork.to_string());
+}

@@ -12,7 +12,7 @@
 //! silently no extra repos.
 
 use crate::access;
-use crate::state::{FederationState, State_, bucket_label};
+use crate::state::{FederationState, State_};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -63,9 +63,21 @@ async fn count_bans_issued(state: &FederationState) -> u64 {
         .count() as u64
 }
 
+/// The anonymous `name` of `/_api/instance`: the host this instance announces itself under, or a fixed
+/// label when it announces nothing. Never derived from the storage config — for a local bucket that is the
+/// server's absolute path, for S3 the bucket name. Peers only require the key to be present.
+fn public_instance_name(state: &FederationState) -> String {
+    state
+        .self_announce
+        .as_ref()
+        .and_then(|me| reqwest::Url::parse(&me.web_base_url).ok())
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| "gitquarry".to_string())
+}
+
 pub(crate) async fn handler_instance_get(State(state): State_) -> Response {
     let body = InstanceInfo {
-        name: bucket_label(&state.backend_config).to_string(),
+        name: public_instance_name(&state),
         version: env!("CARGO_PKG_VERSION").to_string(),
         total_bans_issued: count_bans_issued(&state).await,
     };

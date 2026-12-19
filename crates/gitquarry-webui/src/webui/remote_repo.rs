@@ -22,7 +22,9 @@ use crate::webui::repo::blob::render_blob;
 use crate::webui::repo::commit::render_commit;
 use crate::webui::repo::log::render_log;
 use crate::webui::repo::tree::render_tree;
-use crate::webui::repo::{RECENT_LOG_LIMIT, SUMMARY_REFS_LIMIT, components, require_number, require_sha};
+use crate::webui::repo::{
+    MAX_DIFF_BYTES, RECENT_LOG_LIMIT, SUMMARY_REFS_LIMIT, components, require_number, require_sha,
+};
 use crate::webui::{AppError, State_, effective_density, effective_locale, effective_theme, layout, repo_link};
 use anyhow::Result;
 use axum::extract::{Path, Query, State};
@@ -146,8 +148,8 @@ pub(crate) async fn handler_remote_repo(
         // unmodified, don't 400 with "unknown view".
         "commit" => {
             let sha = require_sha(&params, locale)?;
-            let (info, diff) = git::browse::show_commit(&mirror.path, sha).await?;
-            render_commit(&ctx, &mirror.path, &link_name, &info, &diff, false, &headers).await?
+            let (info, diff, truncated) = git::browse::show_commit_capped(&mirror.path, sha, MAX_DIFF_BYTES).await?;
+            render_commit(&ctx, &mirror.path, &link_name, &info, &diff, truncated, &headers).await?
         }
         // Federation layer 4's live PR-proxy tab — always a fresh call to
         // the peer's own API, never cached like the rest of this view
@@ -155,24 +157,20 @@ pub(crate) async fn handler_remote_repo(
         // (not inside the render fns) so they take an explicit
         // `viewer`/`credential` like `render_remote_summary` already does.
         "merges" | "merge" => {
+            let peer_api = gitquarry_core::peer_guard::check(&peer.web_base_url, federation.peer_transport)
+                .await
+                .map_err(AppError::bad_request)?;
             let viewer = login::current_user(&ctx, &headers).await;
             let credential = match &viewer {
                 Some(u) => federation_client::lookup_credential(federation, &peer_name, &u.uid).await,
                 None => None,
             };
             if view == "merges" {
-                render_remote_pulls_list(
-                    &peer.web_base_url,
-                    &repo_name,
-                    &link_name,
-                    credential.as_deref(),
-                    locale,
-                )
-                .await?
+                render_remote_pulls_list(&peer_api, &repo_name, &link_name, credential.as_deref(), locale).await?
             } else {
                 let number = require_number(&params, locale)?;
                 render_remote_pull_detail(
-                    &peer.web_base_url,
+                    &peer_api,
                     &peer_name,
                     &repo_name,
                     number,

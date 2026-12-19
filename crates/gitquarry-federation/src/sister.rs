@@ -20,10 +20,11 @@
 
 use crate::access;
 use crate::entities::{Peer, PeerAccessLevel};
-use crate::time::{format_unix_secs, now_secs};
-use crate::validate::validate_git_base_url;
+use crate::time::now_secs;
+use crate::validate::{PeerTransport, validate_git_base_url};
 use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
+use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cas, Cipher};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -35,7 +36,7 @@ fn instance_uid() -> Uid {
     Uid::default()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BanAction {
     Ban,
@@ -137,6 +138,7 @@ pub async fn receive_handshake(
     own_name: &str,
     announcer_name: &str,
     secret: &str,
+    transport: PeerTransport,
 ) -> Result<bool> {
     access::validate_peer_name(announcer_name)?;
     access::validate_peer_credential(secret, "")?;
@@ -158,7 +160,7 @@ pub async fn receive_handshake(
     if !peer.sister_requested {
         return Ok(false);
     }
-    if !crate::instance_client::verify_sister_secret(&peer.web_base_url, own_name, secret).await? {
+    if !crate::instance_client::verify_sister_secret(&peer.web_base_url, own_name, secret, transport).await? {
         return Ok(false);
     }
     // Re-read after the round trip so the CAS below can't clobber an admin
@@ -263,7 +265,10 @@ pub async fn apply_ban_event(
             return Ok(());
         }
         (BanAction::Ban, existing) => {
-            validate_git_base_url(&event.git_base_url)?;
+            // A ban stub is never dialed, so its URL's scheme is not this
+            // instance's concern: refusing an `http://` one would only drop
+            // the ban.
+            validate_git_base_url(&event.git_base_url, PeerTransport::AllowInsecure)?;
             let mut peer = existing.unwrap_or_else(|| Peer {
                 name: event.peer_name.clone(),
                 git_base_url: event.git_base_url.clone(),
@@ -302,16 +307,25 @@ pub async fn apply_ban_event(
 /// called right after `domain::peer::ban`/`unban` succeeds. Best-effort
 /// per sister: one unreachable sister must never block the others or the
 /// action that triggered this.
-pub async fn push_ban_event(backend: &dyn Backend, cipher: &Cipher, event: &BanEventWire) {
+pub async fn push_ban_event(backend: &dyn Backend, cipher: &Cipher, event: &BanEventWire, transport: PeerTransport) {
     let sisters = match access::list_all_peers(backend, cipher).await {
         Ok(peers) => peers.into_iter().filter(|p| p.sister_confirmed).collect::<Vec<_>>(),
-        Err(_) => return,
+        Err(e) => {
+            tracing::warn!(
+                target: "gitquarry_federation::sister",
+                error = %format!("{e:#}"),
+                "sister ban-event push skipped: couldn't list peers"
+            );
+            return;
+        }
     };
     for sister in sisters {
         let Ok(Some(secret)) = credential_for(backend, cipher, &sister.name).await else {
             continue;
         };
-        if let Err(e) = crate::instance_client::send_sister_ban_event(&sister.web_base_url, &secret, event).await {
+        if let Err(e) =
+            crate::instance_client::send_sister_ban_event(&sister.web_base_url, &secret, event, transport).await
+        {
             tracing::warn!(
                 target: "gitquarry_federation::sister",
                 sister = %sister.name,
@@ -329,8 +343,14 @@ pub async fn push_ban_event(backend: &dyn Backend, cipher: &Cipher, event: &BanE
 /// origin bans outward — [`push_ban_event`] already does that at the
 /// moment of the action; this only needs to catch what a lost push missed
 /// on the *pull* side, converging both directions over enough ticks.
-pub async fn reconcile_with_sister(backend: &dyn Backend, cipher: &Cipher, sister: &Peer, secret: &str) -> Result<()> {
-    let remote_bans = crate::instance_client::fetch_sister_bans(&sister.web_base_url, secret).await?;
+pub async fn reconcile_with_sister(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    sister: &Peer,
+    secret: &str,
+    transport: PeerTransport,
+) -> Result<()> {
+    let remote_bans = crate::instance_client::fetch_sister_bans(&sister.web_base_url, secret, transport).await?;
     let remote_names: std::collections::HashSet<&str> = remote_bans.iter().map(|b| b.peer_name.as_str()).collect();
 
     for entry in &remote_bans {
@@ -380,19 +400,20 @@ pub async fn reconcile_with_sister(backend: &dyn Backend, cipher: &Cipher, siste
     Ok(())
 }
 
-/// Spawned once from `main.rs`, runs forever: every `interval_secs`,
+/// Spawned once from `main.rs`, runs until the drain starts: every `interval_secs`,
 /// reconciles against each currently `sister_confirmed` peer. One
 /// unreachable/failed sister is logged and skipped, never aborts the tick
 /// or blocks the others — same tolerance `gossip::run_periodic_tick`
 /// already has for one dead seed peer.
 pub async fn run_periodic_reconcile_tick(
+    shutdown: gitquarry_wire::shutdown::ModuleShutdown,
     backend: std::sync::Arc<dyn Backend>,
     cipher: std::sync::Arc<Cipher>,
     interval_secs: u64,
+    transport: PeerTransport,
 ) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(1)));
-    loop {
-        interval.tick().await;
+    while shutdown.next_tick(&mut interval).await {
         let sisters = match access::list_all_peers(backend.as_ref(), &cipher).await {
             Ok(peers) => peers.into_iter().filter(|p| p.sister_confirmed).collect::<Vec<_>>(),
             Err(e) => {
@@ -405,7 +426,7 @@ pub async fn run_periodic_reconcile_tick(
                 Ok(Some(secret)) => secret,
                 _ => continue,
             };
-            if let Err(e) = reconcile_with_sister(backend.as_ref(), &cipher, &sister, &secret).await {
+            if let Err(e) = reconcile_with_sister(backend.as_ref(), &cipher, &sister, &secret, transport).await {
                 tracing::warn!(
                     target: "gitquarry_federation::sister",
                     sister = %sister.name,

@@ -48,15 +48,22 @@ pub fn parse_log_line(line: &str) -> Option<CommitInfo> {
     })
 }
 
+/// `YYYY/MM/DD`, not the full `iso-strict` timestamp -- every table that
+/// renders `CommitInfo::date` shows it as a plain date column, the
+/// time-of-day/offset never mattered to any of them.
+const DATE_DAY: &str = "--date=format:%Y/%m/%d";
+
 fn log_args<'a>(limit_flag: Option<&'a str>, rev: &'a str, path: Option<&'a str>) -> Vec<&'a OsStr> {
-    let mut args: Vec<&OsStr> = vec![
-        OsStr::new("log"),
-        OsStr::new(LOG_FORMAT),
-        // `YYYY/MM/DD`, not the full `iso-strict` timestamp -- every table
-        // that renders `CommitInfo::date` shows it as a plain date column,
-        // the time-of-day/offset never mattered to any of them.
-        OsStr::new("--date=format:%Y/%m/%d"),
-    ];
+    log_args_dated(DATE_DAY, limit_flag, rev, path)
+}
+
+fn log_args_dated<'a>(
+    date: &'a str,
+    limit_flag: Option<&'a str>,
+    rev: &'a str,
+    path: Option<&'a str>,
+) -> Vec<&'a OsStr> {
+    let mut args: Vec<&OsStr> = vec![OsStr::new("log"), OsStr::new(LOG_FORMAT), OsStr::new(date)];
     if let Some(flag) = limit_flag {
         args.push(OsStr::new(flag));
     }
@@ -110,7 +117,7 @@ pub async fn commit_message(git_dir: &Path, rev: &str) -> Result<(String, String
 
 /// Per-commit change totals from `git log --shortstat` — cgit-style summary
 /// tables show these next to each recent commit.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CommitStats {
     pub files_changed: usize,
     pub insertions: usize,
@@ -237,6 +244,25 @@ pub async fn log_page(
     // Insert right after the other flags, before `--end-of-options` / the
     // positional rev — same slot log_args leaves the format/date/limit in.
     let mut args = log_args(Some(&limit_flag), rev, path);
+    args.insert(3, OsStr::new(&skip_flag));
+    let out = run_text(Some(git_dir), &args).await?;
+    Ok(out.lines().filter_map(parse_log_line).collect())
+}
+
+/// [`log_page`] with each [`CommitInfo::date`] as a full RFC 3339 author
+/// timestamp, for a caller that hands the date to a program rather than a
+/// table. `revs` may be a range (`base..head`), which the caller has
+/// already resolved to shas.
+pub async fn log_page_timestamped(
+    git_dir: &Path,
+    revs: &str,
+    limit: usize,
+    skip: usize,
+    path: Option<&str>,
+) -> Result<Vec<CommitInfo>> {
+    let limit_flag = format!("-n{limit}");
+    let skip_flag = format!("--skip={skip}");
+    let mut args = log_args_dated("--date=iso-strict", Some(&limit_flag), revs, path);
     args.insert(3, OsStr::new(&skip_flag));
     let out = run_text(Some(git_dir), &args).await?;
     Ok(out.lines().filter_map(parse_log_line).collect())

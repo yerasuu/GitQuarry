@@ -10,6 +10,9 @@ license.workspace = true
 # Async runtime
 futures = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "io-util", "process", "fs", "net", "signal", "sync", "time"] }
+# CancellationToken and TaskTracker for the graceful shutdown (src/shutdown.rs);
+# already in the graph through aws-smithy-types and gitquarry-artifacts.
+tokio-util = { version = "0.7.20", features = ["rt"] }
 
 # Database over S3-compatible storage (backends, encryption at rest, CAS).
 s3db = { workspace = true, features = ["streaming"] }
@@ -17,6 +20,7 @@ s3db-crypto = { workspace = true }
 
 # Plain DTOs shared with the gitquarry-federation binary
 gitquarry-wire = { workspace = true }
+gitquarry-config = { workspace = true }
 
 # git-smart-HTTP
 axum = { workspace = true, features = ["multipart"] }
@@ -24,12 +28,15 @@ axum = { workspace = true, features = ["multipart"] }
 reqwest = { workspace = true }
 
 # git/ssh
-russh = "0.63.3"
+russh = "0.65.4"
 
 # Crypto (encryption-at-rest lives in s3db; password/TOTP/OIDC live in
 # gitquarry-auth-crypto)
 rand = { workspace = true }
 sha2 = { workspace = true }
+subtle = { workspace = true }
+# Webhook delivery signatures (src/webhooks/delivery/sign.rs).
+hmac = { workspace = true }
 
 # dyn-dispatch for MirrorSyncHook (mirror/mod.rs) -- gitquarry-server wires
 # gitquarry-mirror-external's real implementation in at startup, since core
@@ -60,16 +67,36 @@ gitquarry-auth-crypto = { workspace = true }
 # instead of decoding the tree from git twice.
 flate2 = "1.1.10"
 tar = { version = "0.4.46", default-features = false }
-zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 tracing = { workspace = true }
+
+[features]
+default = ["tracker"]
+# Dependency-free behavior flag (docs/tracker-binary-split-concept.md) — this
+# crate never links `gitquarry-tracker` (tracker depends on core, not the
+# reverse, so core can't call into it even behind a cfg without a cycle).
+# Gates only core's own code that would otherwise assume issues/milestones
+# are always present, e.g. whether a PR's `milestone` field gets validated
+# and written through on edit. Off in a minimal build that compiles out
+# gitquarry-tracker entirely.
+tracker = []
 
 [dev-dependencies]
 gitquarry-test-support = { workspace = true }
+# tests/readiness.rs probes a real federation router's `/_internal/health`.
+gitquarry-federation = { path = "../gitquarry-federation" }
 # tests/auth_domain_user_totp.rs derives TOTP codes on its own, independent
 # of gitquarry-auth-crypto (a real dependency that owns this in production).
 data-encoding = { workspace = true }
-hmac = { workspace = true }
 sha1 = { workspace = true }
+# tests/webhooks_delivery.rs captures every log line to check none carries a
+# webhook secret; same version and features gitquarry-webui's tests use.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
+# tests/webhooks_https.rs issues its own CA and leaves and serves them over
+# rustls on 127.0.0.1. aws-lc-rs is the backend the graph already builds.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { workspace = true }
+tokio-rustls = { version = "0.26.6", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

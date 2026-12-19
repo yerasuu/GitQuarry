@@ -1,0 +1,116 @@
+/* Comfort pass over the base pieces (page-shell.css to footer.css): bigger hit areas, a topbar and tab row whose
+   items are separated by spacing instead of punctuation, and the
+   pages that had no layout of their own (login, error). Rules here only
+   restyle; every colour is a token from light.css/dark.css, so both themes
+   and both densities follow. Loaded after them and before mobile.css, so
+   the narrow-viewport rules still win. */
+
+/* The nav items were plain text joined by " · ": nothing said where one
+   ended, and the touch target was the glyph height. */
+#topbar nav { gap: 0.1em; font-size: 0.95em; }
+/* Compact keeps the tighter row it always had; airy gets room. Both come
+   from the density tokens above, never a fixed size here. */
+#topbar nav > a, #topbar details.dropdown > summary {
+  display: inline-flex; align-items: center; gap: 0.45em; padding: var(--pad-y) var(--pad-x);
+  border-radius: var(--radius); color: var(--fg2); transition: background-color .15s ease, color .15s ease;
+}
+#topbar nav > a:hover, #topbar details.dropdown > summary:hover, #topbar details.dropdown[open] > summary {
+  background: var(--surface-3); color: var(--fg); text-decoration: none;
+}
+/* The theme and density toggles are preferences, not destinations: set apart
+   from the links by a rule instead of sitting among them. */
+#topbar .nav-prefs { display: inline-flex; align-items: center; margin-left: 0.6em; padding-left: 0.6em; border-left: 1px solid var(--border-strong); }
+
+/* `|` between tabs read as clutter; the underline on the active tab is the
+   signal, and the padding is the separator. */
+.tab-sep { display: none; }
+table.tabs a { padding: calc(var(--pad-y) + 0.1em) calc(var(--pad-x) + 0.1em); font-size: var(--fs-sm); }
+table.tabs td.tabs-right { padding-right: 0.6em; }
+
+/* One width for every page that is only a form or a message, centred, so a
+   login is not a label stuck to the top-left corner of an empty screen. */
+.auth-card, .error-page { max-width: 26rem; margin: 3.5rem auto 2rem; }
+.auth-card h1, .error-page h1 { font-size: 1.5em; margin: 0 0 1rem; border: 0; }
+.auth-card .field { max-width: none; }
+.auth-card input[type="text"], .auth-card input[type="password"] { width: 100%; }
+.auth-card button[type="submit"] { width: 100%; }
+.error-page { text-align: left; }
+.error-page .flash { margin: 0 0 1.2rem; font-weight: normal; }
+.error-actions { margin: 0; }
+
+/* Settings and other long forms: every field the same width and rhythm. */
+.field > input, .field > select, .field > textarea { width: 100%; }
+.field > label { font-weight: 600; }
+
+/* Sidebar fork box: a titled group instead of two bare controls and a
+   shouting primary button. */
+.fork-title { margin: 0.6em 0 0.4em; color: var(--fg2); font-weight: 600; }
+.fork-form .btn.secondary { width: 100%; }
+/* A−/A/A+ is a reading preference, not an action on the repo: quieter than
+   star/watch so those two read first. */
+table.tabs td.tabs-right .size-btn { opacity: 0.7; }
+table.tabs td.tabs-right .size-btn:hover, table.tabs td.tabs-right .size-btn.active { opacity: 1; }
+
+.error-code { margin: 0 0 0.2rem; font-size: 0.85em; letter-spacing: 0.08em; color: var(--accent); font-weight: 700; }
+.error-hint { margin: 0 0 1.1rem; color: var(--fg2); }
+.error-actions { display: flex; flex-wrap: wrap; gap: var(--gap); }
+/* The message on an error page is the page itself, not a notice to close. */
+.error-page .alert-dismiss { display: none; }
+
+/* Theme polish shared by light and dark. Native controls (select menus,
+   scrollbars, the file picker) follow the chosen theme instead of the OS one,
+   so a dark page does not open a white dropdown. */
+:root { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) { color-scheme: dark; } }
+::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+a { text-underline-offset: 0.18em; }
+
+/* Inputs sit on their own surface, so the light theme can use a soft page
+   background (less glare) while a field still reads as a field. */
+form input, form select, form textarea, .field > input, .field > select, .field > textarea { background-color: var(--input-bg, var(--bg)); }
+
+/* One scale for shapes and sizes, taken from the density tokens, so no piece
+   is a different height or roundness from its neighbour:
+   - controls (buttons, inputs, selects, nav items, the ref switcher) share
+     `--ctl-h` and `--radius`;
+   - containers (cards, menus) are exactly twice that radius;
+   - control text uses the page size, not a fixed 16px (that stays only on
+     phones, where a smaller field makes the browser zoom on focus). */
+.theme-btn, .density-btn, .size-btn, .action-btn, form button, .btn,
+form input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]), form select,
+#topbar nav > a, #topbar details.dropdown > summary, .ref-switch-cell summary {
+  height: var(--ctl-h); min-height: 0; border-radius: var(--radius);
+}
+.theme-btn, .density-btn, .size-btn, .action-btn, .ref-switch-cell summary, #topbar nav > a, #topbar details.dropdown > summary {
+  display: inline-flex; align-items: center; justify-content: center;
+}
+form input, form select, form textarea, form button { font-size: var(--fs); }
+form textarea { border-radius: var(--radius); }
+table.tabs a { display: inline-flex; align-items: center; min-height: calc(var(--ctl-h) + 2px); }
+.card, .sidebar-box, .dropdown-menu, details.dropdown .dropdown-menu { border-radius: calc(var(--radius) * 2); }
+.lang-bar { border-radius: var(--radius); }
+.ref-switch-cell summary, .theme-btn, .density-btn, .size-btn, .action-btn { font-size: var(--fs-sm); line-height: 1; }
+@media (max-width: 640px) { form input, form select, form textarea, form button { font-size: 16px; } }
+
+/* Pages that are not a repo or admin shell (repos, profile, search ...) used
+   the same tab links with no bar around them: plain links with the separators
+   gone would run together. Give them the strip the other pages already have. */
+#content > .tabs-list { display: flex; flex-wrap: wrap; gap: 0.1em; margin: 0.2em 0 1em; border-bottom: 1px solid var(--border-strong); }
+#content > .tabs-list a { display: inline-flex; align-items: center; min-height: calc(var(--ctl-h) + 2px); padding: 0 var(--pad-x);
+  color: var(--fg2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+#content > .tabs-list a:hover { background: var(--surface-3); color: var(--fg); text-decoration: none; }
+#content > .tabs-list a.active { color: var(--accent); font-weight: 600; border-bottom-color: var(--accent); }
+/* The first heading of a plain page is its title: one size, one rhythm. */
+#content > h3:first-child { font-size: 1.3em; margin: 1.1rem 0 0.7rem; }
+#content > h3 .avatar { vertical-align: middle; margin-right: 0.4em; }
+
+/* Fields in a page body share one maximum width, whatever markup built them
+   (some forms used `.field`, others bare controls: a name box 470px wide
+   above a branch selector 900px wide read as two different forms). Search
+   rows keep stretching to their row. */
+#content form select,
+#content form input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="file"]),
+#content form textarea { max-width: 34rem; }
+.controls-row input, .controls-row select, table form input, table form select { max-width: none; }
+#content label > input[type="checkbox"], #content label > input[type="radio"] { margin-right: 0.45em; vertical-align: middle; }

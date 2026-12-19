@@ -1,0 +1,135 @@
+//! `webui::repo::issues`'s page copy.
+
+use super::super::super::{Locale, msg};
+
+msg!(number_column() { Locale::Es => "#", Locale::En => "#" });
+msg!(title_column() { Locale::Es => "titulo", Locale::En => "title" });
+msg!(status_column() { Locale::Es => "estado", Locale::En => "status" });
+msg!(author_column() { Locale::Es => "autor", Locale::En => "author" });
+msg!(no_issues_yet_hint() { Locale::Es => "(sin issues aun)", Locale::En => "(no issues yet)" });
+msg!(no_matches_hint() { Locale::Es => "(sin resultados)", Locale::En => "(no matches)" });
+msg!(search_issues_placeholder() { Locale::Es => "buscar en titulo y descripcion", Locale::En => "search title and body" });
+msg!(search_button() { Locale::Es => "buscar", Locale::En => "search" });
+msg!(bulk_close_option() { Locale::Es => "cerrar", Locale::En => "close" });
+msg!(bulk_reopen_option() { Locale::Es => "reabrir", Locale::En => "reopen" });
+msg!(bulk_apply_button() { Locale::Es => "aplicar a los seleccionados", Locale::En => "apply to selected" });
+msg!(bulk_add_label_option() { Locale::Es => "poner la etiqueta", Locale::En => "add label" });
+msg!(bulk_remove_label_option() { Locale::Es => "quitar la etiqueta", Locale::En => "remove label" });
+msg!(bulk_set_assignee_option() { Locale::Es => "asignar a", Locale::En => "set assignee" });
+msg!(bulk_set_milestone_option() { Locale::Es => "mover al milestone", Locale::En => "set milestone" });
+msg!(bulk_assignee_placeholder() {
+    Locale::Es => "usuario (vacio desasigna)",
+    Locale::En => "user (empty unassigns)",
+});
+msg!(bulk_applied(changed: usize, total: usize) {
+    Locale::Es => "aplicado a {changed} de {total} issues",
+    Locale::En => "applied to {changed} of {total} issues",
+});
+msg!(bulk_partly_applied(changed: usize, total: usize, failures: &str) {
+    Locale::Es => "aplicado a {changed} de {total} issues; sin aplicar: {failures}",
+    Locale::En => "applied to {changed} of {total} issues; not applied: {failures}",
+});
+msg!(bulk_label_required() {
+    Locale::Es => "elige la etiqueta que poner o quitar",
+    Locale::En => "pick the label to add or remove",
+});
+
+msg!(open_status() { Locale::Es => "abierto", Locale::En => "open" });
+msg!(closed_status() { Locale::Es => "cerrado", Locale::En => "closed" });
+msg!(all_status_filter() { Locale::Es => "todos", Locale::En => "all" });
+
+msg!(new_issue_heading() { Locale::Es => "nuevo issue", Locale::En => "new issue" });
+msg!(new_issue_button() { Locale::Es => "nuevo issue", Locale::En => "new issue" });
+msg!(title_label() { Locale::Es => "titulo", Locale::En => "title" });
+msg!(body_label() { Locale::Es => "descripcion", Locale::En => "description" });
+msg!(create_issue_button() { Locale::Es => "crear issue", Locale::En => "create issue" });
+
+msg!(opened_by_prefix() { Locale::Es => "abierto por ", Locale::En => "opened by " });
+msg!(opened_by_middle() { Locale::Es => " el ", Locale::En => " on " });
+msg!(close_button() { Locale::Es => "cerrar", Locale::En => "close" });
+msg!(reopen_button() { Locale::Es => "reabrir", Locale::En => "reopen" });
+msg!(state_label() { Locale::Es => "estado", Locale::En => "state" });
+msg!(move_to_state_button() { Locale::Es => "mover", Locale::En => "move" });
+
+msg!(edit_heading() { Locale::Es => "editar issue", Locale::En => "edit issue" });
+msg!(labels_label() { Locale::Es => "etiquetas", Locale::En => "labels" });
+msg!(labels_placeholder() { Locale::Es => "separadas por comas", Locale::En => "comma-separated" });
+msg!(assignees_label() { Locale::Es => "asignados", Locale::En => "assignees" });
+msg!(assignees_placeholder() { Locale::Es => "usuarios separados por comas", Locale::En => "comma-separated usernames" });
+msg!(milestone_label() { Locale::Es => "milestone", Locale::En => "milestone" });
+msg!(priority_label() { Locale::Es => "prioridad", Locale::En => "priority" });
+msg!(kind_label() { Locale::Es => "tipo", Locale::En => "kind" });
+msg!(no_choice_option() { Locale::Es => "(ninguno)", Locale::En => "(none)" });
+msg!(any_priority_option() { Locale::Es => "cualquier prioridad", Locale::En => "any priority" });
+msg!(any_kind_option() { Locale::Es => "cualquier tipo", Locale::En => "any kind" });
+msg!(sort_label() { Locale::Es => "ordenar", Locale::En => "sort" });
+msg!(sort_newest_option() { Locale::Es => "mas recientes", Locale::En => "newest" });
+msg!(sort_priority_option() { Locale::Es => "por prioridad", Locale::En => "by priority" });
+msg!(sort_oldest_option() { Locale::Es => "mas antiguos", Locale::En => "oldest" });
+msg!(sort_updated_option() { Locale::Es => "actualizados recientemente", Locale::En => "recently updated" });
+msg!(any_label_option() { Locale::Es => "cualquier etiqueta", Locale::En => "any label" });
+msg!(any_milestone_option() { Locale::Es => "cualquier milestone", Locale::En => "any milestone" });
+msg!(label_filter_label() { Locale::Es => "etiqueta", Locale::En => "label" });
+msg!(milestone_filter_label() { Locale::Es => "milestone", Locale::En => "milestone" });
+msg!(assignee_filter_placeholder() {
+    Locale::Es => "asignado (o none)",
+    Locale::En => "assignee (or none)",
+});
+msg!(author_filter_placeholder() { Locale::Es => "autor", Locale::En => "author" });
+msg!(issue_count(count: usize) {
+    Locale::Es => "{count} issues",
+    Locale::En => "{count} issues",
+});
+msg!(page_of(page: usize, last: usize) {
+    Locale::Es => "pagina {page} de {last}",
+    Locale::En => "page {page} of {last}",
+});
+msg!(previous_page_link() { Locale::Es => "« anterior", Locale::En => "« previous" });
+msg!(next_page_link() { Locale::Es => "siguiente »", Locale::En => "next »" });
+msg!(priority_urgent() { Locale::Es => "Urgente", Locale::En => "Urgent" });
+msg!(priority_high() { Locale::Es => "Alta", Locale::En => "High" });
+msg!(priority_medium() { Locale::Es => "Media", Locale::En => "Medium" });
+msg!(priority_low() { Locale::Es => "Baja", Locale::En => "Low" });
+msg!(kind_bug() { Locale::Es => "Error", Locale::En => "Bug" });
+msg!(kind_feature() { Locale::Es => "Funcionalidad", Locale::En => "Feature" });
+msg!(kind_task() { Locale::Es => "Tarea", Locale::En => "Task" });
+msg!(hierarchy_nav_label() { Locale::Es => "jerarquia del issue", Locale::En => "issue hierarchy" });
+msg!(blocked_banner() { Locale::Es => "bloqueado por", Locale::En => "blocked by" });
+msg!(blocked_by_label() { Locale::Es => "bloqueado por", Locale::En => "blocked by" });
+msg!(blocks_label() { Locale::Es => "bloquea a", Locale::En => "blocks" });
+msg!(children_label() { Locale::Es => "issues hijos", Locale::En => "child issues" });
+msg!(estimate_label() { Locale::Es => "estimacion", Locale::En => "estimate" });
+msg!(estimate_points(points: u32) { Locale::Es => "{points} puntos", Locale::En => "{points} points" });
+msg!(relations_heading() { Locale::Es => "jerarquia y dependencias", Locale::En => "hierarchy and dependencies" });
+msg!(parent_label() { Locale::Es => "issue padre", Locale::En => "parent issue" });
+msg!(parent_placeholder() { Locale::Es => "numero de issue, vacio para ninguno", Locale::En => "issue number, empty for none" });
+msg!(issue_numbers_placeholder() { Locale::Es => "numeros de issue separados por comas", Locale::En => "comma-separated issue numbers" });
+msg!(estimate_placeholder() { Locale::Es => "puntos de 0 a 1000, vacio para ninguno", Locale::En => "0 to 1000 points, empty for none" });
+msg!(not_an_issue_number(raw: &str) {
+    Locale::Es => "\"{raw}\" no es un numero de issue",
+    Locale::En => "\"{raw}\" is not an issue number",
+});
+msg!(estimate_not_a_number(raw: &str) {
+    Locale::Es => "\"{raw}\" no es una estimacion valida (un entero de puntos)",
+    Locale::En => "\"{raw}\" is not a valid estimate (a whole number of points)",
+});
+msg!(mentioned_in_label() { Locale::Es => "mencionado en", Locale::En => "mentioned in" });
+msg!(mentions_partial_hint(max: usize) {
+    Locale::Es => "(busqueda parcial: solo se revisan los {max} issues mas recientes)",
+    Locale::En => "(partial search: only the {max} newest issues are checked)",
+});
+msg!(list_partial_hint() {
+    Locale::Es => "(lista incompleta: solo se muestran los primeros)",
+    Locale::En => "(partial list: only the first ones are shown)",
+});
+msg!(save_button() { Locale::Es => "guardar", Locale::En => "save" });
+
+msg!(comments_heading() { Locale::Es => "comentarios", Locale::En => "comments" });
+msg!(no_comments_hint() { Locale::Es => "(sin comentarios aun)", Locale::En => "(no comments yet)" });
+msg!(comment_button() { Locale::Es => "comentar", Locale::En => "comment" });
+msg!(edit_comment_button() { Locale::Es => "editar", Locale::En => "edit" });
+msg!(delete_comment_button() { Locale::Es => "borrar", Locale::En => "delete" });
+msg!(delete_comment_confirm() {
+    Locale::Es => "borrar este comentario? esta accion no se puede deshacer.",
+    Locale::En => "delete this comment? this cannot be undone.",
+});

@@ -52,6 +52,7 @@ fn render_delete_form(
     use gitquarry_i18n::web::repo_settings as t;
     let confirm_name = retry.map_or("", |f| f.confirm_name.as_str());
     html! {
+        section class="card card-pad settings-section" {
         h3 { (t::delete_repo_label(locale)) }
         p class="muted" {
             (t::delete_repo_prose_intro(locale)) code { "refs.json" } ", " code { ".conf/config.json" }
@@ -78,6 +79,7 @@ fn render_delete_form(
                 }
             }
         }
+        }
     }
 }
 
@@ -103,6 +105,7 @@ fn render_restore_repo_form(
     let days_left = gitquarry_core::domain::repo::grace_seconds_remaining(deleted_at).div_ceil(86_400);
     let confirm_name = retry.map_or("", |f| f.confirm_name.as_str());
     html! {
+        section class="card card-pad settings-section" {
         h3 { (t::restore_repo_label(locale)) }
         p class="muted" { (t::deleted_repo_notice(locale, days_left)) }
         form method="post" action=(repo_link(repo_name, "settings", "").to_string()) {
@@ -132,6 +135,7 @@ fn render_restore_repo_form(
                     }
                 }
             }
+        }
         }
     }
 }

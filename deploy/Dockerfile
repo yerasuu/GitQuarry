@@ -3,6 +3,20 @@
 # docker build -f deploy/Dockerfile .
 FROM rust:1.98-bookworm AS builder
 
+# Linker hardening, checked on the result by scripts/check-hardening.sh in the
+# release workflow: full RELRO (`-z relro -z now`) and a non-executable stack,
+# spelled out although rustc defaults to both on linux-gnu, so a toolchain
+# change can't drop one silently. PIE is rustc's default here and is checked,
+# not forced: `-C relocation-model=pie` also reaches the cdylibs some
+# dependencies build (crc-fast) and fails their link (R_X86_64_TPOFF32 with
+# -shared). The remaps keep the builder's paths out of panic messages and the
+# same on every build. Builder stage only: none of it reaches the runtime
+# image.
+ENV RUSTFLAGS="-C link-arg=-Wl,-z,relro,-z,now -C link-arg=-Wl,-z,noexecstack --remap-path-prefix=/usr/src/gitquarry=/build --remap-path-prefix=/usr/local/cargo=/cargo"
+# The release workflow passes the tag commit's time; build scripts that stamp
+# a date read it instead of the clock.
+ARG SOURCE_DATE_EPOCH
+
 WORKDIR /usr/src/gitquarry
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -16,7 +30,17 @@ COPY tag-changelog ./tag-changelog
 # `crates/gitquarry-server` — `gitquarry-core` went lib-only when the webui
 # crate split out (docs/webui-crate-split-concept.md), so the bin crate is
 # the one place depending on both `gitquarry-core` and `gitquarry-webui`.
-RUN cargo install --path crates/gitquarry-server --locked --root /usr/local
+#
+# The optional modules ship in the same image: a release is one image holding
+# the core and the module binaries built from the same tree, so a colour never
+# mixes versions (the wire version is compared for equality). A module only
+# runs if its `[tracker]`/`[artifacts]`/`[federation]` section is configured
+# and a process for it is started. A shared --target-dir reuses the
+# dependency builds between the four installs.
+RUN cargo install --path crates/gitquarry-server --locked --root /usr/local --target-dir /usr/src/target && \
+    cargo install --path crates/gitquarry-tracker --locked --root /usr/local --target-dir /usr/src/target && \
+    cargo install --path crates/gitquarry-artifacts --locked --root /usr/local --target-dir /usr/src/target && \
+    cargo install --path crates/gitquarry-federation --locked --root /usr/local --target-dir /usr/src/target
 
 FROM debian:trixie-slim
 
@@ -38,10 +62,38 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /usr/local/bin/gitquarry /usr/local/bin/gitquarry
+COPY --from=builder /usr/local/bin/gitquarry-tracker /usr/local/bin/gitquarry-tracker
+COPY --from=builder /usr/local/bin/gitquarry-artifacts /usr/local/bin/gitquarry-artifacts
+COPY --from=builder /usr/local/bin/gitquarry-federation /usr/local/bin/gitquarry-federation
+
+# Unprivileged, with a fixed uid/gid so host-side ownership is predictable:
+# the mounted `gitquarry.toml` (and module tomls, `file:` secrets) must be
+# readable by 10001, and the spool/mirrors volumes writable by it. An empty
+# named volume mounted on these two directories takes their ownership the
+# first time; one an earlier image filled as root does not, and needs the
+# one-shot `chown -R 10001:10001` from the README. The server checks both at
+# startup and says so instead of failing the first push. The home directory
+# is the user's own so git and ssh-keygen find a writable $HOME there, not
+# on the spool volume that blue and green share.
+RUN groupadd --gid 10001 gitquarry && \
+    useradd --uid 10001 --gid 10001 --home-dir /home/gitquarry --create-home \
+        --shell /usr/sbin/nologin gitquarry && \
+    install -d -o 10001 -g 10001 -m 0750 /var/lib/gitquarry /var/cache/gitquarry
 
 WORKDIR /app
 
+USER 10001:10001
+
 EXPOSE 8080 2222
+
+# Readiness: `gitquarry healthcheck` GETs `/_readyz` on the image's web port
+# and exits 0 on a 200, 1 otherwise (no curl in the image, and it needs
+# neither the bucket nor the passphrase). Unhealthy while the setup wizard
+# runs (it has no `/_readyz`), while the bucket, the key, the data version,
+# ssh:// or a configured module fails, and from the first SIGTERM on (the
+# unready phase, then the drain). Change `--url` if CMD binds another port.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["gitquarry", "healthcheck", "--url", "http://127.0.0.1:8080/_readyz", "--timeout", "4"]
 
 ENTRYPOINT ["gitquarry"]
 # Defaults bind 127.0.0.1, unreachable from outside the container even with

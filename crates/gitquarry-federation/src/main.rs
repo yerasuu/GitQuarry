@@ -10,22 +10,45 @@ use gitquarry_federation::core_client::CoreClient;
 use gitquarry_federation::gossip::{self, GossipCandidateWire, GossipTable};
 use gitquarry_federation::rate_limit::PeerRateLimiter;
 use gitquarry_federation::state::FederationState;
+use gitquarry_federation::validate::{PeerTransport, require_secure_transport};
 use gitquarry_federation::web;
+use gitquarry_wire::shutdown::ModuleShutdown;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() {
+    let usage = "usage: gitquarry-federation [--config PATH] [--set KEY=VALUE]...\n\nLoopback module of gitquarry; reads gitquarry-federation.toml.";
+    match gitquarry_config::module_args(
+        "GITQUARRY_FEDERATION_CONFIG",
+        "gitquarry-federation",
+        env!("CARGO_PKG_VERSION"),
+        usage,
+    ) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            // stderr, not tracing: no subscriber yet, and this is the whole diagnostic of a usage error
+            eprintln!("{e:#}");
+            std::process::exit(2);
+        }
+    }
     // `RUST_LOG` overrides; otherwise `info`, same default `gitquarry`
     // itself uses, so both processes log at the same level out of the box.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
-    if let Err(e) = run().await {
-        tracing::error!(target: "gitquarry_federation", error = %format!("{e:#}"), "fatal");
-        std::process::exit(1);
+    gitquarry_wire::tls::install_crypto_provider();
+    match run().await {
+        // Past the grace the drain leaves work running; exiting here, not returning from
+        // `main`, keeps the runtime from waiting on it (blocking tasks are waited for on drop).
+        Ok(()) => std::process::exit(0),
+        Err(e) => {
+            tracing::error!(target: "gitquarry_federation", error = %format!("{e:#}"), "fatal");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -33,8 +56,19 @@ async fn run() -> Result<()> {
     let config_path = Config::resolve_path()?;
     let config = Config::load_from(&config_path).with_context(|| format!("loading {}", config_path.display()))?;
 
+    let shutdown = ModuleShutdown::install()?;
+
+    let peer_transport = config.peer_transport();
+    if peer_transport == PeerTransport::AllowInsecure {
+        tracing::warn!(
+            target: "gitquarry_federation",
+            "allow_insecure_peers = true: peers may use http://, which sends peer tokens and the sister secret \
+             in clear, and internal addresses; meant for a lab or test setup only"
+        );
+    }
+
     let backend = s3db::build_backend(&config.backend)?;
-    let cipher = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), &config.passphrase).await?;
+    let cipher = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), config.passphrase.expose()).await?;
 
     let self_announce = match (&config.own_web_base_url, &config.own_git_base_url) {
         (Some(web), Some(git)) => Some(GossipCandidateWire {
@@ -57,7 +91,10 @@ async fn run() -> Result<()> {
     let state = Arc::new(FederationState {
         backend,
         cipher: Arc::new(cipher),
-        core: CoreClient::new(config.core_internal_url.clone(), config.internal_token.clone()),
+        core: CoreClient::new(
+            config.core_internal_url.clone(),
+            config.internal_token.expose().to_owned(),
+        )?,
         backend_config: config.backend.clone(),
         gossip: Arc::new(GossipTable::default()),
         self_announce,
@@ -67,22 +104,56 @@ async fn run() -> Result<()> {
         rate_limit_token_max: config.rate_limit_token_max,
         rate_limit_token_window: Duration::from_secs(config.rate_limit_token_window_secs),
         rate_limit_peer_override_by_ip: config.rate_limit_peer_override_by_ip,
+        peer_transport,
+        peer_repos: Default::default(),
     });
+    warn_about_insecure_peers(&state).await;
 
     if let Some(self_info) = state.self_announce.clone() {
-        gossip::bootstrap_seeds(&state.gossip, &config.seed_peers, &self_info).await;
+        gossip::bootstrap_seeds(&state.gossip, &config.seed_peers, &self_info, peer_transport).await;
     }
-    tokio::spawn(gossip::run_periodic_tick(
+    shutdown.spawn(gossip::run_periodic_tick(
+        shutdown.clone(),
         Arc::clone(&state),
         config.gossip_interval_secs,
         config.auto_link_min_sources,
         config.auto_link_min_age_secs,
     ));
-    tokio::spawn(gitquarry_federation::sister::run_periodic_reconcile_tick(
+    shutdown.spawn(gitquarry_federation::sister::run_periodic_reconcile_tick(
+        shutdown.clone(),
         Arc::clone(&state.backend),
         Arc::clone(&state.cipher),
         config.sister_reconcile_interval_secs,
+        peer_transport,
     ));
 
-    web::run_server(&config.listen, state, config.internal_token).await
+    web::run_server(
+        &config.listen,
+        state,
+        config.accepted_tokens(),
+        &shutdown,
+        config.shutdown_grace,
+    )
+    .await
+}
+
+/// Peers stored before `http://` was refused (or while the opt-in was on) are
+/// kept as they are and refused at call time
+/// (`validate::require_secure_transport`); this names them once at startup so
+/// the operator sees what stopped working. Never fatal.
+async fn warn_about_insecure_peers(state: &FederationState) {
+    let peers = match gitquarry_federation::access::list_all_peers(state.backend.as_ref(), &state.cipher).await {
+        Ok(peers) => peers,
+        Err(e) => {
+            tracing::warn!(target: "gitquarry_federation", error = %format!("{e:#}"), "couldn't list peers to check their transport");
+            return;
+        }
+    };
+    for peer in peers.iter().filter(|p| !p.banned) {
+        if let Err(e) = require_secure_transport(&peer.web_base_url, state.peer_transport)
+            .and_then(|()| require_secure_transport(&peer.git_base_url, state.peer_transport))
+        {
+            tracing::warn!(target: "gitquarry_federation", peer = %peer.name, error = %format!("{e:#}"), "stored peer is refused: no federation call or credential goes to it");
+        }
+    }
 }

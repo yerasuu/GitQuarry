@@ -9,6 +9,7 @@ use crate::access;
 use crate::domain::fork::{self, DestOwnerKind, RequestFork};
 use crate::entities::PeerAccessLevel;
 use crate::state::State_;
+use crate::validate::require_secure_transport;
 use crate::web::session::forwarded_user_uid;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -86,21 +87,28 @@ struct PeerRepos {
 }
 
 /// Feeds the `/` index's/search's federated section on core — replaces
-/// the data `run_periodic_refresh` used to cache. Live fan-out fetch for
-/// now, one round-trip per linked peer per call: the gossip layer (section
-/// 5) replaces this with a cache refreshed on its own tick, same as the
-/// single-binary predecessor's periodic refresh did, but this endpoint's
-/// shape doesn't change either way — only what backs it does.
+/// the data `run_periodic_refresh` used to cache. Fetched per linked peer on
+/// demand and kept in [`crate::state::PeerReposCache`] for a minute, since
+/// core asks on every anonymous view.
 pub(crate) async fn handler_peer_repos(State(state): State_) -> Response {
     let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher)
         .await
         .unwrap_or_default();
     let mut set = tokio::task::JoinSet::new();
+    let transport = state.peer_transport;
     for peer in peers.into_iter().filter(|p| !p.banned) {
+        let cache = std::sync::Arc::clone(&state.peer_repos);
         set.spawn(async move {
-            let repos = crate::instance_client::fetch_repos(&peer.web_base_url)
-                .await
-                .unwrap_or_default();
+            let repos = match cache.get(&peer.name, &peer.web_base_url) {
+                Some(repos) => repos,
+                None => {
+                    let repos = crate::instance_client::fetch_repos(&peer.web_base_url, transport)
+                        .await
+                        .unwrap_or_default();
+                    cache.put(peer.name.clone(), peer.web_base_url, repos.clone());
+                    repos
+                }
+            };
             PeerRepos {
                 peer_name: peer.name,
                 repos,
@@ -185,6 +193,10 @@ pub(crate) async fn handler_fork_post(State(state): State_, body: Bytes) -> Resp
 /// federation). `X-Gitquarry-User-Uid` is core's own forwarded session
 /// header, same trust boundary every other `/_internal-out/*` call and
 /// every session-gated proxy route already relies on.
+///
+/// Core sends the secret to the peer's `web_base_url` itself, so a peer that
+/// fails [`crate::validate::require_secure_transport`] never gets it handed
+/// out: core then reads the tab without a credential.
 pub(crate) async fn handler_credential_lookup(
     State(state): State_,
     Path(peer_name): Path<String>,
@@ -193,6 +205,13 @@ pub(crate) async fn handler_credential_lookup(
     let Some(user_uid) = forwarded_user_uid(&headers) else {
         return (StatusCode::UNAUTHORIZED, "missing X-Gitquarry-User-Uid").into_response();
     };
+    let peer = match access::get_peer(state.backend.as_ref(), &state.cipher, &peer_name).await {
+        Ok(Some(peer)) => peer,
+        _ => return (StatusCode::NOT_FOUND, "no such peer").into_response(),
+    };
+    if let Err(e) = require_secure_transport(&peer.web_base_url, state.peer_transport) {
+        return (StatusCode::FORBIDDEN, e.to_string()).into_response();
+    }
     match access::get_peer_credential(state.backend.as_ref(), &state.cipher, &user_uid, &peer_name).await {
         Ok(Some(credential)) => json_response(
             StatusCode::OK,
@@ -258,4 +277,30 @@ pub(crate) async fn handler_tokens_resolve_post(State(state): State_, body: Byte
             write: Some(token.write),
         },
     )
+}
+
+#[derive(Deserialize)]
+struct RevokeOwnerRequest {
+    owner: String,
+}
+
+#[derive(Serialize)]
+struct RevokeOwnerResponse {
+    revoked: usize,
+}
+
+/// `POST /_internal-out/tokens/revoke-owner {owner}` — core's account
+/// deletion, which refuses to go ahead unless this answers 200
+/// ([`crate::domain::token::revoke_all_for_owner`]).
+pub(crate) async fn handler_tokens_revoke_owner_post(State(state): State_, body: Bytes) -> Response {
+    let Ok(req) = serde_json::from_slice::<RevokeOwnerRequest>(&body) else {
+        return (StatusCode::BAD_REQUEST, "invalid JSON body").into_response();
+    };
+    match crate::domain::token::revoke_all_for_owner(state.backend.as_ref(), &state.cipher, &req.owner).await {
+        Ok(revoked) => json_response(StatusCode::OK, &RevokeOwnerResponse { revoked }),
+        Err(e) => {
+            tracing::warn!(target: "gitquarry_federation::tokens", owner = %req.owner, error = %format!("{e:#}"), "couldn't revoke a deleted account's tokens");
+            (StatusCode::INTERNAL_SERVER_ERROR, "couldn't revoke the tokens").into_response()
+        }
+    }
 }

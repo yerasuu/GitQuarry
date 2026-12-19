@@ -14,8 +14,11 @@ use crate::storage::audit::format_unix_secs;
 use crate::storage::uid::Uid;
 use anyhow::{Result, bail};
 use s3db::{Backend, Cipher, Collection};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
+use subtle::ConstantTimeEq;
 
 const MAX_PAT_LABEL_LEN: usize = 128;
 
@@ -80,6 +83,75 @@ pub(crate) async fn remove_owner_index(backend: &dyn Backend, cipher: &Cipher, o
     let _ = owner_index(owner_uid).delete(backend, cipher, token_uid.as_str()).await;
 }
 
+/// One entry per repo an API token created or forked, keyed by the token's
+/// uid and named by the repo's: the only repos `domain::pat::add_created_repos`
+/// lets a token add to its own scope. A token uid is never reused, so an
+/// entry a failed cleanup leaves behind can never vouch for another token.
+fn created_index(token_uid: &Uid) -> Collection {
+    Collection::new_owned(format!("{INDEX_PREFIX}/pat-created/{token_uid}"))
+}
+
+/// What a token's provenance entry carries besides the fact itself.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct CreatedRepo {
+    /// A path list the repo inherits once added to the token's scope. The API
+    /// writes it empty, since a token confined to paths of a repo can't fork
+    /// it (`api::repos` refuses that, as the fork copies the whole tree); an
+    /// entry that does carry one still confines the fork it names, so a
+    /// fork taken by an earlier build stays confined.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) paths: BTreeSet<String>,
+}
+
+/// Records that `token_uid` created or forked `repo_uid`. Create-only: the
+/// repo uid was minted by the call that just made it, so an existing entry
+/// can't be there to overwrite.
+///
+/// # Errors
+///
+/// Storage failures; the repo then stays out of what the token may add.
+pub(crate) async fn record_created_repo(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    token_uid: &Uid,
+    repo_uid: &Uid,
+    entry: &CreatedRepo,
+) -> Result<()> {
+    created_index(token_uid)
+        .put(backend, cipher, repo_uid.as_str(), entry, None)
+        .await?;
+    Ok(())
+}
+
+/// The provenance entry for `repo_uid`, if `token_uid` created or forked it.
+///
+/// # Errors
+///
+/// Storage or decryption failures; never a missing entry.
+pub(crate) async fn created_repo(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    token_uid: &Uid,
+    repo_uid: &Uid,
+) -> Result<Option<CreatedRepo>> {
+    Ok(created_index(token_uid)
+        .get(backend, cipher, repo_uid.as_str())
+        .await?
+        .0)
+}
+
+/// Best-effort, as [`remove_owner_index`]: an entry left behind names a
+/// token that no longer resolves.
+pub(crate) async fn clear_created_repos(backend: &dyn Backend, cipher: &Cipher, token_uid: &Uid) {
+    let index = created_index(token_uid);
+    let Ok(names) = index.list_names(backend).await else {
+        return;
+    };
+    for name in names {
+        let _ = index.delete(backend, cipher, &name).await;
+    }
+}
+
 /// Every [`PersonalAccessToken`] `owner_uid` currently owns, via the owner
 /// index then a per-token GET. A token count per user is expected to stay
 /// small, so no separate cache on top of this.
@@ -117,7 +189,9 @@ pub async fn resolve_by_secret(
     let Some(token) = PersonalAccessToken::find_by_token_hash(backend, cipher, &hash).await? else {
         return Ok(None);
     };
-    if token.token_hash != hash {
+    // Constant time, like every other secret comparison here, so how long
+    // this takes says nothing about how close a presented digest came.
+    if !bool::from(token.token_hash.as_bytes().ct_eq(hash.as_bytes())) {
         return Ok(None);
     }
     if let Some(expires_at) = &token.expires_at

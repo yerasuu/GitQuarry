@@ -1,0 +1,224 @@
+//! `domain::issue::transition` and the open/closed every other consumer
+//! derives from a repo's workflow states.
+
+mod common;
+
+use common::{test_state, test_target};
+use gitquarry_i18n::Locale;
+use gitquarry_tracker::domain::DomainError;
+use gitquarry_tracker::domain::issue::*;
+use gitquarry_tracker::domain::milestone;
+use gitquarry_tracker::state::{TrackerState, TrackerTarget};
+use gitquarry_tracker::storage::issues::IssueStatus;
+use s3db::Cas;
+
+const WORKFLOW: &[(&str, bool)] = &[("todo", false), ("doing", false), ("done", true), ("wont-fix", true)];
+
+fn set_workflow(fake: &common::FakeCore, states: &[(&str, bool)]) {
+    *fake.workflow_states.lock().unwrap() = states
+        .iter()
+        .map(|(id, terminal)| gitquarry_wire::tracker::WorkflowState {
+            id: (*id).to_string(),
+            name: id.to_uppercase(),
+            terminal: *terminal,
+        })
+        .collect();
+}
+
+async fn counts(state: &TrackerState, target: &TrackerTarget, number: u64) -> (u32, u32) {
+    let m = milestone::get(state, target, number).await.unwrap().unwrap();
+    (m.open_issues, m.closed_issues)
+}
+
+async fn state_of(state: &TrackerState, target: &TrackerTarget, number: u64) -> String {
+    get(state, target, number)
+        .await
+        .unwrap()
+        .unwrap()
+        .state_id()
+        .to_string()
+}
+
+/// One issue on a milestone, in a repo using [`WORKFLOW`].
+async fn issue_on_a_milestone(state: &TrackerState, target: &TrackerTarget) -> (u64, u64) {
+    let m = milestone::create(state, target, "v1.0", "", "").await.unwrap();
+    let issue = create(state, target, "Bug", "b", "alice").await.unwrap();
+    let edit = IssueEdit {
+        title: "Bug",
+        body: "b",
+        labels_csv: "",
+        assignees_csv: "",
+        milestone: Some(m.number),
+        fields: Default::default(),
+    };
+    assert_eq!(
+        edit_issue(state, target, issue.number, edit).await,
+        Cas::Ok,
+        "assigning the milestone"
+    );
+    (issue.number, m.number)
+}
+
+async fn edit_issue(state: &TrackerState, target: &TrackerTarget, number: u64, e: IssueEdit<'_>) -> Cas {
+    edit(state, target, number, e, Locale::En).await.unwrap()
+}
+
+#[tokio::test]
+async fn the_default_workflow_keeps_open_and_closed_as_they_were() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    assert_eq!(issue.state_id(), "open");
+
+    close(&state, &target, issue.number, Locale::En).await.unwrap();
+    let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
+    assert_eq!(closed.state_id(), "closed");
+    assert_eq!(closed.status, IssueStatus::Closed);
+
+    reopen(&state, &target, issue.number, Locale::En).await.unwrap();
+    assert_eq!(state_of(&state, &target, issue.number).await, "open");
+}
+
+#[tokio::test]
+async fn a_new_issue_starts_in_the_first_non_terminal_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, &[("done", true), ("triage", false), ("todo", false)]);
+    let target = test_target();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    assert_eq!(issue.state_id(), "triage");
+}
+
+#[tokio::test]
+async fn a_transition_to_a_state_the_repo_does_not_have_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+
+    let err = transition(&state, &target, issue.number, "closed", Locale::En)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err.downcast_ref::<DomainError>(), Some(DomainError::Invalid(_))),
+        "{err:#}"
+    );
+    assert_eq!(state_of(&state, &target, issue.number).await, "todo");
+}
+
+#[tokio::test]
+async fn a_transition_to_the_state_the_issue_is_already_in_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    assert!(
+        transition(&state, &target, issue.number, "todo", Locale::En)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_transition_into_a_terminal_state_closes_the_issue_and_moves_its_milestone_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let (number, m) = issue_on_a_milestone(&state, &target).await;
+    assert_eq!(counts(&state, &target, m).await, (1, 0));
+
+    let cas = transition(&state, &target, number, "wont-fix", Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(cas, Cas::Ok);
+    let issue = get(&state, &target, number).await.unwrap().unwrap();
+    assert_eq!(issue.state_id(), "wont-fix");
+    assert_eq!(issue.status, IssueStatus::Closed);
+    assert_eq!(counts(&state, &target, m).await, (0, 1));
+    assert_eq!(list(&state, &target, Some(IssueStatus::Closed)).await.unwrap().len(), 1);
+
+    // Terminal to terminal: still closed, nothing to count.
+    transition(&state, &target, number, "done", Locale::En).await.unwrap();
+    assert_eq!(counts(&state, &target, m).await, (0, 1));
+
+    transition(&state, &target, number, "doing", Locale::En).await.unwrap();
+    assert_eq!(counts(&state, &target, m).await, (1, 0));
+    assert_eq!(list(&state, &target, Some(IssueStatus::Open)).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn moving_between_two_open_states_leaves_milestone_counts_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let (number, m) = issue_on_a_milestone(&state, &target).await;
+
+    transition(&state, &target, number, "doing", Locale::En).await.unwrap();
+    assert_eq!(counts(&state, &target, m).await, (1, 0));
+}
+
+#[tokio::test]
+async fn close_and_reopen_use_the_first_terminal_and_first_open_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    transition(&state, &target, issue.number, "doing", Locale::En)
+        .await
+        .unwrap();
+
+    close(&state, &target, issue.number, Locale::En).await.unwrap();
+    assert_eq!(state_of(&state, &target, issue.number).await, "done");
+    assert!(close(&state, &target, issue.number, Locale::En).await.is_err());
+
+    reopen(&state, &target, issue.number, Locale::En).await.unwrap();
+    assert_eq!(state_of(&state, &target, issue.number).await, "todo");
+}
+
+#[tokio::test]
+async fn a_closing_keyword_closes_an_issue_in_a_custom_open_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    transition(&state, &target, issue.number, "doing", Locale::En)
+        .await
+        .unwrap();
+
+    close_referenced_by_merge_request(&state, &target, "Fixes #1", "", Locale::En)
+        .await
+        .unwrap();
+    let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
+    assert_eq!(closed.state_id(), "done");
+    assert_eq!(closed.status, IssueStatus::Closed);
+}
+
+/// A state deleted while an issue still pointed at it (the settings page
+/// refuses that, but a transition can race the save) reads as open, never
+/// as an error.
+#[tokio::test]
+async fn an_issue_in_a_deleted_state_is_listed_as_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    transition(&state, &target, issue.number, "wont-fix", Locale::En)
+        .await
+        .unwrap();
+    set_workflow(&fake, &[("todo", false), ("done", true)]);
+
+    let open = list(&state, &target, Some(IssueStatus::Open)).await.unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].state_id(), "wont-fix");
+    transition(&state, &target, issue.number, "done", Locale::En)
+        .await
+        .unwrap();
+}

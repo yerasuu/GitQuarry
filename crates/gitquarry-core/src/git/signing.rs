@@ -171,7 +171,7 @@ pub async fn install_allowed_signers(bare_repo: &std::path::Path, key: &Instance
 }
 
 async fn config(bare_repo: &std::path::Path, name: &str, value: &str) -> Result<()> {
-    let out = tokio::process::Command::new("git")
+    let out = tokio::process::Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", bare_repo)
         .args(["config", "--local", "--end-of-options", name, value])
         .output()

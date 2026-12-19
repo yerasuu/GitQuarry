@@ -4,9 +4,10 @@
 
 use crate::access;
 use crate::entities::AccessToken;
-use crate::time::{format_unix_secs, now_secs};
+use crate::time::now_secs;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::Uid;
+use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cas, Cipher, txn};
 use std::collections::BTreeSet;
 
@@ -71,13 +72,16 @@ pub async fn list_for_owner(backend: &dyn Backend, cipher: &Cipher, owner: &str)
 /// lets one user revoke another's token by guessing a uid. Deletes the
 /// token object first (fail-closed: [`access::resolve_by_token`] stops
 /// finding it the instant that delete lands), then releases its
-/// `token_hash` index entry and owner-listing entry.
+/// `token_hash` index entry and owner-listing entry. Last, it forgets the
+/// copies s3db archived of deleted tokens: this one's and those any earlier
+/// revocation left behind.
 ///
 /// # Errors
 ///
 /// A failed delete means the token is still live, so the caller must not
 /// report it revoked. A failed index release after that is still an `Err`,
-/// worded so the owner knows the token itself is already dead.
+/// worded so the owner knows the token itself is already dead; so is a
+/// failed purge of the archived copies, each holding a token's hash.
 pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &str) -> Result<bool> {
     let Some(token) = access::get_token(backend, cipher, uid).await? else {
         return Ok(false);
@@ -93,5 +97,30 @@ pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &s
         .await
         .context("token revoked, but releasing its hash index failed")?;
     access::remove_owner_index(backend, cipher, owner, &token.uid).await;
+    access::history::forget_deleted_history(backend, &AccessToken::COLLECTION)
+        .await
+        .context("token revoked, but a sealed copy of its hash is still in the bucket")?;
     Ok(true)
+}
+
+/// Revokes every token `owner` holds, returning how many. Core calls this
+/// before deleting that account: a token names its owner by username, so
+/// the next account created under the name would otherwise inherit it.
+/// Scans the whole collection rather than the owner index, which is
+/// best-effort and may be missing an entry.
+///
+/// # Errors
+///
+/// Listing or revoking failed; some of `owner`'s tokens may still be live.
+pub async fn revoke_all_for_owner(backend: &dyn Backend, cipher: &Cipher, owner: &str) -> Result<usize> {
+    let mut revoked = 0;
+    for uid in AccessToken::list_keys(backend).await? {
+        let Some(token) = access::get_token(backend, cipher, &uid).await? else {
+            continue;
+        };
+        if token.owner == owner && revoke(backend, cipher, owner, &uid).await? {
+            revoked += 1;
+        }
+    }
+    Ok(revoked)
 }

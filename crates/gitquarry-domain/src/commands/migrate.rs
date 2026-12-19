@@ -2,12 +2,16 @@
 //! migrations this binary knows about — see
 //! [`gitquarry_core::migrations`] for the mechanism and the list.
 //!
-//! The server already applies pending migrations itself at startup, so this
+//! The server already applies the rolling step itself at startup, so this
 //! exists for the cases a startup doesn't cover: seeing what a version bump
-//! *would* do before deploying it, and re-running a pass that reported items
-//! it couldn't finish without having to restart the server to trigger it.
+//! *would* do before deploying it, re-running a pass that reported items it
+//! couldn't finish, and the contract step (`--contract`), which nothing runs
+//! on its own because only the operator knows the previous release is gone.
+//! No process registry exists to check that, so `--contract --apply` takes
+//! the operator's word as an explicit flag instead of guessing.
 
 use anyhow::{Context, Result, bail};
+use gitquarry_core::migrations::Step;
 use gitquarry_core::{config, migrations, storage};
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -15,28 +19,55 @@ use tracing::{info, warn};
 const USAGE: &str = "\
 usage:
   gitquarry migrate [--bucket NAME] [--apply]
+  gitquarry migrate [--bucket NAME] --contract [--apply --previous-release-retired]
 
 Reports which bucket data migrations are still pending and what each one
-would change. The server runs these itself on startup; this is for checking
-a bucket ahead of a deploy, or re-running a pass that left items behind.
+would change. Without --contract it covers the rolling step, the migrations
+a server runs itself on startup while the previous release may still be
+serving; this is for checking a bucket ahead of a deploy, or re-running a
+pass that left items behind. Contract migrations it leaves are listed.
 
-Without --apply nothing is written.";
+--contract covers every pending migration, contract ones included. With
+--apply it also needs --previous-release-retired: your statement that no
+process of the previous release is left on this bucket (server, hook,
+operator command), since one would keep writing what the contract
+migrations remove.
+
+Without --apply nothing is written. Refuses a bucket whose reader floor is
+above this binary's data revision, with or without --apply.";
 
 pub async fn run(rest: &[String]) -> Result<()> {
     let mut bucket_arg: Option<String> = None;
     let mut apply = false;
+    let mut contract = false;
+    let mut retired = false;
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--bucket" => bucket_arg = Some(it.next().cloned().context("--bucket needs a value")?),
             "--apply" => apply = true,
+            "--contract" => contract = true,
+            "--previous-release-retired" => retired = true,
             "--help" | "-h" => {
-                println!("{USAGE}");
+                println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
                 return Ok(());
             }
             other => bail!("unexpected argument: {other}\n\n{USAGE}"),
         }
     }
+
+    let step = match (contract, apply, retired) {
+        (true, true, true) => Step::Contract,
+        (true, true, false) => bail!(
+            "--contract --apply needs --previous-release-retired: contract migrations remove what the previous \
+             release still uses, so run them only once no process of it is left on this bucket"
+        ),
+        (true, false, false) => Step::Contract,
+        (false, _, false) => Step::Rolling,
+        (_, false, true) | (false, true, true) => {
+            bail!("--previous-release-retired only goes with --contract --apply\n\n{USAGE}")
+        }
+    };
 
     let config_path = config::Config::resolve_path()?;
     let conf =
@@ -51,20 +82,26 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let bucket_cfg = conf.bucket(&bucket)?.clone();
     let backend = storage::build_backend(&bucket_cfg)?.backend;
     let cipher = Arc::new(
-        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), &bucket_cfg.passphrase).await?,
+        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket_cfg.passphrase.expose())
+            .await?,
     );
 
-    let stored = migrations::stored_version(backend.as_ref(), &cipher).await?;
+    let stored = migrations::ensure_readable(backend.as_ref(), &cipher).await?;
     info!(
-        "gitquarry: bucket '{bucket}' is at data version {} of {}.",
+        "gitquarry: bucket '{bucket}' is at data version {} of {}, reader floor {}.",
         stored.version,
-        migrations::CURRENT_DATA_VERSION
+        migrations::CURRENT_DATA_VERSION,
+        stored.min_reader
     );
     let outcomes = if apply {
-        migrations::run_pending(&backend, &cipher).await?
+        migrations::run_pending(&backend, &cipher, step).await?
     } else {
-        migrations::plan(&backend, &cipher).await?
+        migrations::plan(&backend, &cipher, step).await?
     };
+    report_waiting(
+        migrations::awaiting_contract(backend.as_ref(), &cipher).await?.len(),
+        step,
+    );
     if outcomes.is_empty() {
         info!("gitquarry: nothing pending.");
         return Ok(());
@@ -82,8 +119,27 @@ pub async fn run(rest: &[String]) -> Result<()> {
             );
         }
     }
-    if !apply {
-        info!("(dry-run -- run again with --apply, or just restart the server, to write the changes)");
+    match (apply, step) {
+        (true, _) => {}
+        (false, Step::Rolling) => {
+            info!("(dry-run -- run again with --apply, or just restart the server, to write the changes)")
+        }
+        (false, Step::Contract) => info!(
+            "(dry-run -- once no process of the previous release is left, run `{}` to write the changes)",
+            migrations::CONTRACT_COMMAND
+        ),
     }
     Ok(())
+}
+
+/// Read after the run, so it names what the rolling step stopped at.
+/// `--contract` lists every pending migration itself, so it isn't repeated.
+fn report_waiting(waiting: usize, step: Step) {
+    if waiting > 0 && step == Step::Rolling {
+        warn!(
+            "gitquarry: {waiting} contract migration(s) pending: run `{}` once no process of the previous release \
+             remains",
+            migrations::CONTRACT_COMMAND
+        );
+    }
 }

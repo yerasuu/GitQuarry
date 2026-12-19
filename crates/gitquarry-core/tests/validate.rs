@@ -99,6 +99,43 @@ fn tree_path_rejects_traversal() {
 }
 
 #[test]
+fn write_path_refuses_what_a_checkout_would_read_as_git_metadata() {
+    for ok in ["src/main.rs", "docs/.github/x.yml", ".gitignore", "a/git~2/b", "a...b"] {
+        assert!(validate_write_path(ok).is_ok(), "{ok}");
+    }
+    for bad in [
+        "",
+        ".git",
+        ".git/config",
+        "a/.GIT/x",
+        ".git./x",
+        ".git /x",
+        "GIT~1/x",
+        "./a",
+        "a/./b",
+        "a\\b",
+        "../x",
+        "a/../b",
+        "/abs",
+        "-x",
+        "a//b",
+        "a/\0b",
+    ] {
+        assert!(validate_write_path(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn branch_name_follows_ref_format() {
+    assert!(validate_branch_name("feature/login-fix").is_ok());
+    for bad in [
+        "HEAD", "-x", "a..b", "a.lock", "x~1", "a^", "a/", ".a", "a//b", "a@{1}", "",
+    ] {
+        assert!(validate_branch_name(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
 fn query_rejects_empty_leading_dash_and_control_chars() {
     assert!(validate_query("fix bug").is_ok());
     assert!(validate_query("").is_err());
@@ -117,4 +154,14 @@ fn short_sha_never_panics_on_a_multibyte_string() {
     // the last one, which is the case that used to panic.
     let mixed = "a\u{1F600}\u{1F600}\u{1F600}";
     assert_eq!(short_sha(mixed), mixed);
+}
+
+#[test]
+fn repo_uid_accepts_only_the_minted_shape() {
+    let uid = gitquarry_core::storage::uid::Uid::new();
+    assert_eq!(validate_repo_uid(uid.as_str()).unwrap(), uid);
+    assert!(validate_repo_uid("").is_err());
+    assert!(validate_repo_uid("../0123456789abcdef0123456789abc").is_err());
+    assert!(validate_repo_uid("0123456789ABCDEF0123456789ABCDEF").is_err());
+    assert!(validate_repo_uid("0123456789abcdef0123456789abcde/").is_err());
 }

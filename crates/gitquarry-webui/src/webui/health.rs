@@ -1,5 +1,6 @@
-//! `/_healthz` (liveness: this process is up and answering HTTP) and
-//! `/_metrics` (Prometheus text exposition format, see
+//! `/_healthz` (liveness: this process is up and answering HTTP),
+//! `/_readyz` (readiness: this instance can serve, see
+//! [`gitquarry_core::readiness`]) and `/_metrics` (Prometheus text exposition format, see
 //! <https://prometheus.io/docs/instrumenting/exposition_formats/>) —
 //! deliberately under the app's own `/_` prefix rather than the bare
 //! `/healthz`/`/metrics` most tooling defaults to: every other reserved
@@ -15,7 +16,9 @@
 
 use super::State_;
 use axum::extract::State;
+use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
+use gitquarry_core::readiness::{self, Verdict};
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -32,6 +35,26 @@ pub(crate) async fn handler_healthz() -> impl IntoResponse {
 
 pub fn render_healthz() -> &'static str {
     "ok"
+}
+
+/// Unauthenticated like `/_metrics`, and for the same reason the body is a
+/// bare `ok` or `not ready: <reason code>`: what a load balancer needs to
+/// route, nothing an anonymous caller could use to fingerprint the instance.
+/// `no-store` so no cache between the prober and this process replays a
+/// stale verdict.
+pub(crate) async fn handler_readyz(State(ctx): State_) -> impl IntoResponse {
+    let (status, body) = match readiness::check(&ctx).await {
+        Verdict::Ready => (StatusCode::OK, "ok".to_string()),
+        Verdict::NotReady(reason) => (StatusCode::SERVICE_UNAVAILABLE, format!("not ready: {reason}")),
+    };
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
 }
 
 pub(crate) async fn handler_metrics(State(ctx): State_) -> impl IntoResponse {

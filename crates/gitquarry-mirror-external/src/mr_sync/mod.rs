@@ -80,11 +80,20 @@ fn build_forge(mirror: &ExternalMirror) -> Result<Box<dyn ForgeApi>> {
 /// abort the rest — same log-and-continue discipline
 /// [`crate::engine::sync_repo_mirrors`] already applies one level up for
 /// mirrors themselves.
+///
+/// # Errors
+///
+/// Before any request, when the instance's host allowlist no longer allows
+/// the mirror's host: the sweep runs this even after the ref sync failed on
+/// that same check, and the token would otherwise keep going out to it.
 pub async fn sync_merge_requests_once(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     mirror: &ExternalMirror,
 ) -> Result<()> {
+    let (settings, _etag) =
+        gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+    crate::validate::check_host_allowed(&mirror.remote_url, &crate::validate::effective_allowed_hosts(&settings))?;
     let forge = build_forge(mirror)?;
     sync_merge_requests_once_with(ctx, resolved, mirror, forge.as_ref()).await
 }
@@ -281,7 +290,7 @@ async fn create_local_mr_from_remote(
     )
     .await?;
     if remote_mr.state == RemoteMrState::Closed {
-        merge_request::close(ctx, resolved, mr.number, gitquarry_i18n::Locale::DEFAULT).await?;
+        merge_request::close(ctx, resolved, mr.number, None, gitquarry_i18n::Locale::DEFAULT).await?;
     }
     let link = ExternalPrLink {
         local_number: mr.number,
@@ -381,8 +390,12 @@ async fn sync_one_linked_mr(
     let allows_pull = mirror.direction.allows_pull();
     if allows_pull && remote_mr.state == RemoteMrState::Merged && local_mr.status != MrStatus::Merged {
         if let Some(sha) = remote_mr.merge_commit_sha.as_deref() {
-            merge_request::mark_merged_externally(ctx, resolved, local_number, sha, remote_mr.merged_by.as_deref())
-                .await?;
+            gitquarry_core::validate::validate_sha(sha)?;
+            let merged_by = remote_mr
+                .merged_by
+                .as_deref()
+                .map(|login| imported_author(mirror, login));
+            merge_request::mark_merged_externally(ctx, resolved, local_number, sha, merged_by.as_deref()).await?;
         }
     } else if allows_push && local_mr.status == MrStatus::Merged && remote_mr.state != RemoteMrState::Merged {
         // Best-effort: the local merge already succeeded and is the source

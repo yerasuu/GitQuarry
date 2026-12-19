@@ -1,7 +1,7 @@
 use crate::uid::Uid;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum MrStatus {
     #[default]
     Open,
@@ -17,7 +17,7 @@ pub enum MrStatus {
 ///
 /// [`Squash`]: MergeStrategy::Squash
 /// [`Rebase`]: MergeStrategy::Rebase
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum MergeStrategy {
     #[default]
     Merge,
@@ -34,7 +34,7 @@ pub enum MergeStrategy {
     FastForward,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct MergeRequestMeta {
     #[serde(default)]
     pub number: u64,
@@ -89,13 +89,20 @@ pub struct MergeRequestMeta {
     /// signal: nothing here gates who's *allowed* to submit a review.
     #[serde(default)]
     pub requested_reviewers: Vec<String>,
+    /// Milestone number, same repo-wide vocabulary an issue's own
+    /// `milestone` field already points into
+    /// (`crate::storage::milestones` in `gitquarry-core` — this crate has
+    /// no milestone type of its own, just the number). `None` back-compats
+    /// PRs created before this field existed.
+    #[serde(default)]
+    pub milestone: Option<u64>,
 }
 
 /// Which side of a diff a [`CommentAnchor`]'s line number counts on: a
 /// removed line only exists on the old side, an added one only on the new.
 /// A context line exists on both — those anchor to [`DiffSide::New`], so a
 /// comment stays put as long as the line survives.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum DiffSide {
     Old,
     #[default]
@@ -107,7 +114,7 @@ pub enum DiffSide {
 /// MR's *current* head, so a comment whose line no longer appears in that
 /// diff falls back to the flat thread rather than pretending to still mark
 /// a spot that moved.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct CommentAnchor {
     /// Repo-relative path as the diff names it, no `a/`/`b/` prefix.
     #[serde(default)]
@@ -119,7 +126,7 @@ pub struct CommentAnchor {
     pub line: u32,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct MrComment {
     #[serde(default)]
     pub author: String,
@@ -151,7 +158,7 @@ pub struct MrComment {
 /// body without a position either way, the same escape hatch GitHub's own
 /// review form offers when a reviewer wants to weigh in without blocking or
 /// blessing the change.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum ReviewVerdict {
     Approved,
     ChangesRequested,
@@ -163,7 +170,7 @@ pub enum ReviewVerdict {
 /// thread chatter, a review carries a [`ReviewVerdict`] that counts toward
 /// the MR's review state. A reviewer can submit several over an MR's life —
 /// only their latest one counts (see `domain::merge_request::review_summary`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct MrReview {
     #[serde(default)]
     pub author: String,
@@ -175,13 +182,24 @@ pub struct MrReview {
     pub body: String,
     #[serde(default)]
     pub created_at: String,
+    /// The source branch's head commit the reviewer was shown, so an
+    /// approval stops counting once the branch moves: otherwise a force-push
+    /// lands code nobody reviewed under an approval given to other code.
+    ///
+    /// `None` for a review stored before this field existed, sent by a peer
+    /// that predates it, or submitted while the source branch was gone.
+    /// Such a review stays in the thread as history but is never current:
+    /// nothing says which head it saw, so it approves nothing. A
+    /// `ChangesRequested` verdict blocks regardless of this field.
+    #[serde(default)]
+    pub head_sha: Option<String>,
 }
 
 /// One MR plus its comments, bundled — the wire shape both core's own
 /// `/_api/pulls/detail` and (after the binary split) federation's
 /// `/_internal/merge-requests` proxy serialize, since both sides of the
 /// same cross-instance call need the identical shape.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct MrDetail {
     #[serde(default)]
     pub mr: MergeRequestMeta,
@@ -191,4 +209,9 @@ pub struct MrDetail {
     /// existed still deserializes — it just reports none.
     #[serde(default)]
     pub reviews: Vec<MrReview>,
+    /// The source branch's current head, which [`MrReview::head_sha`] is
+    /// compared against. `None` from a peer that predates this field or
+    /// when the branch is gone; a reader then counts no approval as current.
+    #[serde(default)]
+    pub head_sha: Option<String>,
 }

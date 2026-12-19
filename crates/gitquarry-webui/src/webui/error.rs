@@ -4,6 +4,15 @@ use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use tracing::error;
 
+tokio::task_local! {
+    /// This request's theme and density, scoped by `request_cache_middleware`
+    /// for the same reason as `locale_pref::CURRENT_LOCALE`: the error page
+    /// is built where no `HeaderMap` exists, and without them it would fall
+    /// back to the OS theme and compact density, flipping a light-theme
+    /// reader to a dark page on every error.
+    pub(crate) static CURRENT_APPEARANCE: (&'static str, &'static str);
+}
+
 /// A handler error, with its matching status. Defaults to 500; anything
 /// coming from validating client input is marked 400 and anything missing
 /// 404, so client mistakes don't get reported as server failures.
@@ -61,9 +70,29 @@ impl AppError {
         }
     }
 
+    pub(crate) fn too_many_requests(error: anyhow::Error) -> Self {
+        AppError {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            error,
+            redirect: None,
+        }
+    }
+
     pub(crate) fn forbidden(error: anyhow::Error) -> Self {
         AppError {
             status: StatusCode::FORBIDDEN,
+            error,
+            redirect: None,
+        }
+    }
+
+    /// `[tracker]` compiled in (`feature = "tracker"`) but not configured for
+    /// this deploy — every issue/board/milestone route hits this before
+    /// forwarding anything to `ctx.tracker`.
+    #[cfg(feature = "tracker")]
+    pub(crate) fn service_unavailable(error: anyhow::Error) -> Self {
+        AppError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
             error,
             redirect: None,
         }
@@ -91,14 +120,15 @@ impl AppError {
     /// "federation isn't configured" — and goes out verbatim; that's the
     /// whole point of marking those statuses explicitly.
     ///
-    /// A 5xx is the opposite: the blanket `From<E> for AppError` below
-    /// means *any* stray error becomes one, so the chain is whatever
+    /// Any other 5xx is the opposite: the blanket `From<E> for AppError`
+    /// below means *any* stray error becomes a 500, so the chain is whatever
     /// happened to bubble up — git's stderr (which quotes `GIT_DIR` paths),
     /// an S3 key, a bucket name, a backend endpoint URL. The full chain
     /// still reaches the operator through the `error!` log next to every
-    /// call of this; the client gets a fixed sentence.
+    /// call of this; the client gets a fixed sentence. A 503 is only ever
+    /// built by [`Self::service_unavailable`], never by that conversion.
     fn client_message(&self, locale: gitquarry_i18n::Locale) -> String {
-        if self.status.is_server_error() {
+        if self.status.is_server_error() && self.status != StatusCode::SERVICE_UNAVAILABLE {
             gitquarry_i18n::shared::internal_error(locale)
         } else {
             format!("error: {:#}", self.error)
@@ -125,10 +155,10 @@ impl IntoResponse for AppError {
                 return response;
             }
         }
-        // No `HeaderMap` reaches this conversion, so the explicit theme/
-        // density cookies can't be read here — falls back to
-        // `prefers-color-scheme` and the dense default, same as a
-        // first-ever visit would. Locale doesn't have that problem:
+        // No `HeaderMap` reaches this conversion, so theme and density come
+        // from `CURRENT_APPEARANCE`, scoped by the middleware, and fall back
+        // to `prefers-color-scheme` and the dense default only outside it.
+        // Locale works the same way:
         // `super::locale_pref::CURRENT_LOCALE` was already resolved (cookie,
         // then account default) by `webui::request_cache_middleware` before
         // this handler ever ran — `try_with` rather than `with` since a
@@ -139,15 +169,41 @@ impl IntoResponse for AppError {
             .try_with(|locale| *locale)
             .unwrap_or(gitquarry_i18n::Locale::DEFAULT);
         let msg = self.client_message(locale);
-        let body = super::page_chrome::layout(
-            "error",
-            "",
-            &super::flash::render_flash(Some(super::flash::Flash::Err(&msg)), locale),
-            "",
-            "",
-            "",
-            locale,
-        );
+        use gitquarry_i18n::web::chrome as c;
+        let (title, hint) = match self.status {
+            StatusCode::NOT_FOUND => (c::error_title_not_found(locale), c::error_hint_not_found(locale)),
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+                (c::error_title_bad_request(locale), c::error_hint_bad_request(locale))
+            }
+            StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => {
+                (c::error_title_forbidden(locale), c::error_hint_forbidden(locale))
+            }
+            StatusCode::TOO_MANY_REQUESTS => (c::error_title_rate_limited(locale), c::error_hint_rate_limited(locale)),
+            StatusCode::SERVICE_UNAVAILABLE => (c::error_title_unavailable(locale), c::error_hint_unavailable(locale)),
+            _ => (c::error_title_problem(locale), c::error_hint_problem(locale)),
+        };
+        let offer_sign_in = matches!(self.status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED);
+        // The message stays in the flash box so its wording and escaping are
+        // the one every other error already gets; the heading, the hint and
+        // the way out are what a bare red bar never offered.
+        let page = maud::html! {
+            div class="error-page" {
+                p class="error-code" { (self.status.as_u16()) }
+                h1 { (title) }
+                p class="error-hint" { (hint) }
+                (maud::PreEscaped(super::flash::render_flash(Some(super::flash::Flash::Err(&msg)), locale)))
+                p class="error-actions" {
+                    a class="btn" href="/" { (c::error_go_home(locale)) }
+                    @if offer_sign_in {
+                        " "
+                        a class="btn secondary" href="/_login" { (c::error_sign_in(locale)) }
+                    }
+                }
+            }
+        }
+        .into_string();
+        let (theme, density) = CURRENT_APPEARANCE.try_with(|a| *a).unwrap_or(("", ""));
+        let body = super::page_chrome::layout("error", "", &page, "", theme, density, locale);
         (self.status, Html(body)).into_response()
     }
 }

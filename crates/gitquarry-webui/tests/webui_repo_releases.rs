@@ -338,3 +338,146 @@ async fn an_asset_larger_than_axums_default_body_limit_uploads() {
     let Page { body: html, .. } = get(&r.app, "/team/proj?view=release&tag=v1.0", "").await;
     assert!(html.contains("big.bin"), "{html}");
 }
+
+/// Decision #278: `/_tags/delete` refuses a tag while its release exists,
+/// with a flash on the refs tab (a toast on the async path), and deletes it
+/// once the release is gone.
+#[tokio::test]
+async fn a_tag_with_a_release_is_deleted_only_after_its_release() {
+    let r = repo(&["v1.0"]).await;
+    put_release(&r, "v1.0", "First release", false, Vec::new()).await;
+    gitquarry_test_support::user(&r.ctx, "alice", false).await;
+    user::set_repo_perm(&r.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+    let alice = Session::login(&r.app, "alice").await;
+    let refused = |html: &str| {
+        [Locale::Es, Locale::En]
+            .into_iter()
+            .any(|l| html.contains(&gitquarry_i18n::shared::repo::tag_has_release(l, "v1.0")))
+    };
+    let has_tag = || async {
+        let (manifest, _etag) = r.resolved.remote.get_manifest().await.unwrap();
+        manifest.refs.contains_key("refs/tags/v1.0")
+    };
+
+    let page = alice.post(&r.app, "/_tags/delete/team/proj", &[("tag", "v1.0")]).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert_eq!(page.location(), "/team/proj?view=refs");
+    let landed = get(
+        &r.app,
+        page.location(),
+        &format!("{}; {}", alice.cookie, page.cookie("gq_flash")),
+    )
+    .await;
+    assert!(refused(&landed.body), "{}", landed.body);
+    assert!(has_tag().await);
+
+    let request = axum::http::Request::post("/_tags/delete/team/proj")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::COOKIE, &alice.cookie)
+        .header("x-gq-async", "1")
+        .body(axum::body::Body::from(format!("csrf={}&tag=v1.0", alice.csrf)))
+        .unwrap();
+    let toast = gitquarry_test_support::send(&r.app, request).await;
+    assert_eq!(toast.status, StatusCode::BAD_REQUEST, "{}", toast.body);
+    assert!(refused(&toast.body), "{}", toast.body);
+    assert!(has_tag().await);
+
+    let page = alice
+        .post(&r.app, "/_releases/delete/team/proj", &[("tag", "v1.0")])
+        .await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let page = alice.post(&r.app, "/_tags/delete/team/proj", &[("tag", "v1.0")]).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert!(!refused(&page.body));
+    assert!(!has_tag().await);
+}
+
+/// Regression for #398: a refused write used to answer 403 on a private
+/// repo the caller can't see and 404 on one that doesn't exist, which told
+/// an outsider which private repos exist.
+#[tokio::test]
+async fn ref_and_release_writes_404_for_an_outsider_on_a_private_repo() {
+    let r = repo(&["v1.0"]).await;
+    let (mut config, etag) = r.resolved.remote.get_repo_config().await.unwrap();
+    config.visibility = Visibility::Private;
+    gitquarry_core::storage::settings::put_repo_config(
+        r.ctx.backend().as_ref(),
+        r.resolved.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &r.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    gitquarry_test_support::user(&r.ctx, "mallory", false).await;
+    let mallory = Session::login(&r.app, "mallory").await;
+    let refusal = gitquarry_i18n::shared::repo::write_permission_required(Locale::En);
+
+    for (route, fields) in [
+        ("/_releases/delete/team/proj", &[("tag", "v1.0")][..]),
+        ("/_tags/create/team/proj", &[("tag", "v2.0"), ("source", "main")][..]),
+        ("/_tags/delete/team/proj", &[("tag", "v1.0")][..]),
+        ("/_branches/delete/team/proj", &[("branch", "main")][..]),
+    ] {
+        let page = mallory.post(&r.app, route, fields).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{route}: {}", page.body);
+        assert!(!page.body.contains(&refusal), "{route}: {}", page.body);
+    }
+
+    // Anonymous, the settings view redirected to the login page only for a
+    // private repo that exists.
+    let page = get(&r.app, "/team/proj?view=settings", "").await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+
+    // A reader who can see the repo is still told why the write failed.
+    let bob = session_with(&r, "bob", Permission::Reporter).await;
+    let csrf = get(&r.app, "/team/proj?view=releases", &bob).await.csrf();
+    let page = post_form(
+        &r.app,
+        "/_releases/delete/team/proj",
+        Some(&bob),
+        &[("tag", "v1.0"), ("csrf", &csrf)],
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+}
+
+/// The release pages 404 a draft for whoever couldn't publish it; the raw
+/// asset route answers the same way for its files, so a guessed URL can't
+/// fetch what the pages hide.
+#[tokio::test]
+async fn a_draft_asset_downloads_only_for_a_writer() {
+    let r = repo(&["v1.0"]).await;
+    let scratch = tempfile::tempdir().unwrap();
+    let file = scratch.path().join("payload.bin");
+    std::fs::write(&file, b"unpublished bytes").unwrap();
+    r.resolved
+        .remote
+        .upload_asset("v1.0", "payload.bin", &file)
+        .await
+        .unwrap();
+    put_release(&r, "v1.0", "Unpublished", true, vec![asset("payload.bin", "a", None)]).await;
+    let uri = "/_raw/release_asset/team/proj?tag=v1.0&filename=payload.bin";
+
+    let anonymous = get(&r.app, uri, "").await;
+    assert_eq!(anonymous.status, StatusCode::NOT_FOUND);
+    assert!(!anonymous.body.contains("unpublished bytes"));
+    let bob = session_with(&r, "bob", Permission::Reporter).await;
+    let reader = get(&r.app, uri, &bob).await;
+    assert_eq!(reader.status, StatusCode::NOT_FOUND);
+    assert!(!reader.body.contains("unpublished bytes"));
+
+    let alice = session_with(&r, "alice", Permission::Developer).await;
+    let writer = get(&r.app, uri, &alice).await;
+    assert_eq!(writer.status, StatusCode::OK, "{}", writer.body);
+    assert_eq!(writer.body, "unpublished bytes");
+
+    let (mut release, etag) = r.resolved.remote.get_release("v1.0").await.unwrap();
+    release.is_draft = false;
+    r.resolved.remote.put_release(&release, etag.as_deref()).await.unwrap();
+    let published = get(&r.app, uri, "").await;
+    assert_eq!(published.status, StatusCode::OK);
+    assert_eq!(published.body, "unpublished bytes");
+}

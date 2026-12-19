@@ -1,0 +1,559 @@
+//! Forced sync of one diverged ref (#296, `docs/external-mirror-concept.md`
+//! §8.3 and §10): one side is made equal to the other, overwriting whatever
+//! that side had, on a user's explicit, confirmed request.
+//!
+//! [`preview_force`] and [`apply_force`] are separate on purpose: the preview
+//! shows both shas and the commits the overwritten side would lose, and the
+//! apply takes those two shas back as its pins, so it only ever overwrites
+//! exactly what the user looked at. Both run every check; the apply adds the
+//! typed confirmation and, for the branch `HEAD` points at, a second one.
+//!
+//! - [`ForceDirection::LocalWins`] overwrites the remote with
+//!   `git push --atomic --force-with-lease=<ref>:<remote pin>`, so a remote
+//!   that moved after the preview refuses the push.
+//! - [`ForceDirection::RemoteWins`] overwrites this repo's ref by
+//!   compare-and-swap on the manifest against the local pin, through the
+//!   repo's own push policy (`InboundGate`).
+//!
+//! Protected branches and tags are never forced, in either direction, and
+//! neither is a ref outside the mirror's patterns or a side the mirror's
+//! direction can't write. The only other caller is a sync whose mirror sets a
+//! conflict level other than `Manual` (#298, `engine::sync_mirror_once`): it
+//! goes through the same checks, record and lease, never under the
+//! pre-serve trigger and never on the branch `HEAD` points at.
+//!
+//! # Recovery
+//!
+//! Before anything is overwritten a [`ForcedOverwrite`] record is written
+//! with the overwritten sha, kept for the mirror's
+//! [`ExternalMirror::applied_retention`]; [`restore_overwritten`] puts that
+//! sha back while the record is restorable. The objects stay in the repo's
+//! packs in the bucket: the local side's already are, and for the remote side
+//! the force first uploads a pack of what only the remote had. `gitquarry
+//! repack` keeps both through [`restore_points`].
+
+pub(crate) mod command;
+mod record;
+mod restore;
+
+pub(crate) use record::purge_expired;
+pub use record::{ForcedOverwrite, ForcedRestorePoint, ForcedStatus, list_forced, restorable, restore_points};
+pub use restore::{
+    AUDIT_REF_FORCE_RESTORED, ForceRestorePlan, ForceRestoreRefused, ForceRestoreRequest, remote_recovery_command,
+    restore_overwritten,
+};
+
+use crate::access::{ExternalMirror, OnDiverge};
+use crate::divergence::{
+    CommitPage, DiffLimits, Divergence, DivergenceRefused, MirrorRefName, Offsets, Pins, Side, Workspace,
+};
+use anyhow::{Result, bail};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use std::fmt;
+use std::str::FromStr;
+use tracing::{info, warn};
+
+/// Audit action for a user forcing one side of a mirror's ref.
+pub const AUDIT_REF_FORCE: &str = "mirror.ref.force";
+
+/// Most forces one mirror may apply in [`FORCE_CAP_WINDOW`]. A user forces
+/// one ref per action, so this only bites on something scripted or a loop
+/// gone wrong, which is exactly when stopping matters more than finishing.
+pub const MAX_FORCES_PER_WINDOW: usize = 10;
+
+/// The window [`MAX_FORCES_PER_WINDOW`] counts over, in seconds.
+pub const FORCE_CAP_WINDOW: u64 = 24 * 60 * 60;
+
+/// Which side's version of the ref survives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForceDirection {
+    /// This repo's version replaces the remote's.
+    LocalWins,
+    /// The remote's version replaces this repo's.
+    RemoteWins,
+}
+
+impl ForceDirection {
+    /// The side whose sha is replaced.
+    pub fn overwritten(self) -> Side {
+        match self {
+            ForceDirection::LocalWins => Side::Remote,
+            ForceDirection::RemoteWins => Side::Local,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ForceDirection::LocalWins => "local_wins",
+            ForceDirection::RemoteWins => "remote_wins",
+        }
+    }
+}
+
+impl FromStr for ForceDirection {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "local_wins" => Ok(ForceDirection::LocalWins),
+            "remote_wins" => Ok(ForceDirection::RemoteWins),
+            _ => bail!("invalid force direction: {s:?}"),
+        }
+    }
+}
+
+/// One forced sync, as the user asked for it.
+#[derive(Debug, Clone)]
+pub struct ForceRequest<'a> {
+    pub ref_name: &'a MirrorRefName,
+    pub direction: ForceDirection,
+    /// The two shas a preview showed. Optional for [`preview_force`] (a
+    /// first look), required by [`apply_force`].
+    pub pins: Option<Pins<'a>>,
+    pub limits: DiffLimits,
+}
+
+/// What the user confirmed besides clicking.
+#[derive(Debug, Clone, Copy)]
+pub struct ForceConfirmation<'a> {
+    /// Must equal the full ref name exactly.
+    pub typed_ref_name: &'a str,
+    /// The separate confirmation the branch `HEAD` points at needs.
+    pub confirm_head: bool,
+}
+
+/// Why a force changed nothing. A side that moved since the preview is
+/// [`DivergenceRefused::Moved`] instead, the same as for the difference view,
+/// and so are the other refusals of opening the workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForceRefused {
+    /// An apply without the shas a preview showed.
+    NotPreviewed,
+    /// Both sides already hold the same sha.
+    InSync,
+    /// One side's commit is an ancestor of the other's: a fast-forward, not
+    /// a divergence, so forcing would only rewind the side that is ahead.
+    NotDiverged,
+    /// The mirror's direction can't write the side that would be overwritten.
+    DirectionForbids,
+    /// A protected branch or tag of this repo. Never forced.
+    Protected,
+    /// The branch `HEAD` points at, without its separate confirmation.
+    HeadNeedsConfirmation,
+    /// The typed name isn't the ref's full name.
+    ConfirmationMismatch,
+    /// [`MAX_FORCES_PER_WINDOW`] forces of this mirror in the last
+    /// [`FORCE_CAP_WINDOW`] seconds.
+    Capped { cap: usize },
+    /// This repo's own push policy refuses the remote's sha here.
+    Policy(String),
+}
+
+impl fmt::Display for ForceRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotPreviewed => f.write_str("a force needs the two shas its preview showed"),
+            Self::InSync => f.write_str("both sides already hold the same sha"),
+            Self::NotDiverged => f.write_str("one side is only ahead of the other, not diverged from it"),
+            Self::DirectionForbids => f.write_str("the mirror's direction can't write that side"),
+            Self::Protected => f.write_str("a protected branch or tag is never forced"),
+            Self::HeadNeedsConfirmation => f.write_str("the default branch needs its own confirmation"),
+            Self::ConfirmationMismatch => f.write_str("the typed name isn't the ref's full name"),
+            Self::Capped { cap } => write!(f, "this mirror already forced {cap} refs in the last 24 hours"),
+            Self::Policy(reason) => write!(f, "refused by this repo's own policy: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for ForceRefused {}
+
+/// What [`apply_force`] would do, with every check it makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForcePreview {
+    pub direction: ForceDirection,
+    /// Both sides and, when both lead to commits, the first page of each
+    /// side's own commits.
+    pub divergence: Divergence,
+    /// The ref is the branch `HEAD` points at: the apply needs
+    /// [`ForceConfirmation::confirm_head`].
+    pub is_head: bool,
+}
+
+impl ForcePreview {
+    pub fn overwritten_sha(&self) -> &str {
+        match self.direction.overwritten() {
+            Side::Local => &self.divergence.local.sha,
+            Side::Remote => &self.divergence.remote.sha,
+        }
+    }
+
+    pub fn written_sha(&self) -> &str {
+        match self.direction.overwritten() {
+            Side::Local => &self.divergence.remote.sha,
+            Side::Remote => &self.divergence.local.sha,
+        }
+    }
+
+    /// The commits only the overwritten side has, which it loses; `None`
+    /// when a side leads to a tree or a blob.
+    pub fn lost_commits(&self) -> Option<&CommitPage> {
+        let comparison = self.divergence.comparison.as_ref()?;
+        Some(match self.direction.overwritten() {
+            Side::Local => &comparison.local_commits,
+            Side::Remote => &comparison.remote_commits,
+        })
+    }
+}
+
+/// Every check of a force, without writing anything: the ref in the mirror's
+/// patterns, the direction, protection, the cap, both sides present and
+/// different (and, with pins, unmoved), a branch's two commits diverged
+/// (neither an ancestor of the other), and for
+/// [`ForceDirection::RemoteWins`] the repo's push policy. Fetches the remote
+/// ref into a private workspace (see [`Workspace`]) to describe both sides.
+///
+/// # Errors
+///
+/// [`ForceRefused`] or [`DivergenceRefused`] for the cases they name; an
+/// unreachable forge or a git failure, without the mirror's token.
+pub async fn preview_force(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+    request: &ForceRequest<'_>,
+) -> Result<ForcePreview> {
+    let prepared = prepare(ctx, resolved, mirror, request).await?;
+    Ok(ForcePreview {
+        direction: request.direction,
+        divergence: prepared.workspace.summary(Offsets::default()).await?,
+        is_head: prepared.is_head,
+    })
+}
+
+/// Overwrites the side `request.direction` names with the other side's sha,
+/// as `actor`, after every check of [`preview_force`] against the request's
+/// pins, and returns the record that can undo it.
+///
+/// Holds the repo's sweep lock throughout, so no sync of this repo's mirrors
+/// interleaves with it. The record is written before the overwrite and
+/// removed again if the overwrite doesn't happen; the mirror then remembers
+/// the ref as synced at the written sha. Audited as [`AUDIT_REF_FORCE`].
+///
+/// # Errors
+///
+/// [`ForceRefused`]; [`DivergenceRefused::Moved`] when a side moved since the
+/// preview, including a remote that moved between the fetch and the push
+/// (the lease); an unreachable forge or a git or bucket failure, without the
+/// mirror's token. Nothing is overwritten in any of these cases.
+pub async fn apply_force(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+    request: &ForceRequest<'_>,
+    confirmation: ForceConfirmation<'_>,
+    actor: &str,
+) -> Result<ForcedOverwrite> {
+    let Some(pins) = request.pins else {
+        return Err(ForceRefused::NotPreviewed.into());
+    };
+    if confirmation.typed_ref_name != request.ref_name.as_str() {
+        return Err(ForceRefused::ConfirmationMismatch.into());
+    }
+    let _sweep_guard = ctx.locks.lock(&crate::engine::sweep_lock_key(&resolved.uid)).await;
+    let by = ForcedBy::User {
+        actor,
+        confirm_head: confirmation.confirm_head,
+    };
+    force_pinned(ctx, resolved, mirror, request, pins, by).await
+}
+
+/// The force a conflict level other than `Manual` applies on its own during a
+/// sync (#298): every check, the record and the lease of [`apply_force`],
+/// with `mirror:<id>` as the actor and `level` kept on the record and in the
+/// audit detail. The branch `HEAD` points at is refused
+/// ([`ForceRefused::HeadNeedsConfirmation`]): nobody is there to give its
+/// confirmation.
+///
+/// The caller holds the repo's sweep lock (the sync does, through
+/// `engine::sync_repo_mirrors` or `engine::sync_one_mirror_now`) and must
+/// not hold the repo's own lock, which the workspace takes shared.
+pub(crate) async fn apply_policy(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+    request: &ForceRequest<'_>,
+    pins: Pins<'_>,
+    level: OnDiverge,
+) -> Result<ForcedOverwrite> {
+    force_pinned(ctx, resolved, mirror, request, pins, ForcedBy::Policy(level)).await
+}
+
+/// Who asked for a force, which decides the actor, the `HEAD` confirmation
+/// and what the record and the audit say about it.
+#[derive(Clone, Copy)]
+enum ForcedBy<'a> {
+    User { actor: &'a str, confirm_head: bool },
+    Policy(OnDiverge),
+}
+
+async fn force_pinned(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+    request: &ForceRequest<'_>,
+    pins: Pins<'_>,
+    by: ForcedBy<'_>,
+) -> Result<ForcedOverwrite> {
+    let prepared = prepare(ctx, resolved, mirror, request).await?;
+    let (actor, confirm_head, policy) = match by {
+        ForcedBy::User { actor, confirm_head } => (actor.to_string(), confirm_head, None),
+        ForcedBy::Policy(level) => (format!("mirror:{}", mirror.id), false, Some(level)),
+    };
+    if prepared.is_head && !confirm_head {
+        return Err(ForceRefused::HeadNeedsConfirmation.into());
+    }
+    let ref_name = request.ref_name.as_str();
+    let side = request.direction.overwritten();
+    let (overwritten, written) = match side {
+        Side::Local => (pins.local, pins.remote),
+        Side::Remote => (pins.remote, pins.local),
+    };
+    let wanted = ForcedOverwrite {
+        ref_name: ref_name.to_string(),
+        side,
+        overwritten_sha: overwritten.to_string(),
+        written_sha: written.to_string(),
+        created_at: String::new(),
+        forced_by: actor.clone(),
+        policy,
+        status: ForcedStatus::Applied,
+        restored_by: None,
+        restored_at: None,
+    };
+    let workspace = &prepared.workspace;
+    let forced = match side {
+        Side::Remote => force_remote(ctx, resolved, mirror, workspace, &wanted).await,
+        Side::Local => force_local(ctx, resolved, mirror, workspace, &wanted).await,
+    }
+    .map_err(|e| match e.downcast_ref::<DivergenceRefused>() {
+        Some(_) => e,
+        None => anyhow::anyhow!(crate::git_remote::redact_secrets(&format!("{e:#}"), &[&mirror.token])),
+    })?;
+    info!(repo = %resolved.uid, mirror = %mirror.id, ref_name, side = side.as_str(), actor, policy = policy.map(OnDiverge::as_str), "forced a mirror ref");
+    if let Err(e) = crate::access::update_last_synced(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &resolved.uid,
+        &mirror.id,
+        ref_name,
+        written,
+    )
+    .await
+    {
+        warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, error = %format!("{e:#}"), "forced, but couldn't record the ref as synced");
+    }
+    let mut detail = format!("{}: {} {ref_name} {overwritten} -> {written}", mirror.id, side.as_str());
+    if let Some(level) = policy {
+        detail.push_str(&format!(" (automatic: on divergence {})", level.as_str()));
+    }
+    audit(ctx, resolved, &actor, AUDIT_REF_FORCE, detail).await;
+    Ok(forced)
+}
+
+struct Prepared {
+    workspace: Workspace,
+    is_head: bool,
+}
+
+async fn prepare(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+    request: &ForceRequest<'_>,
+) -> Result<Prepared> {
+    let ref_name = request.ref_name.as_str();
+    let writable = match request.direction.overwritten() {
+        Side::Local => mirror.direction.allows_pull(),
+        Side::Remote => mirror.direction.allows_push(),
+    };
+    if !writable {
+        return Err(ForceRefused::DirectionForbids.into());
+    }
+    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    let protected = match (
+        ref_name.strip_prefix("refs/heads/"),
+        ref_name.strip_prefix("refs/tags/"),
+    ) {
+        (Some(branch), _) => config.protected_branches.contains(branch),
+        (_, Some(tag)) => config.protected_tags.contains(tag),
+        (None, None) => false,
+    };
+    if protected {
+        return Err(ForceRefused::Protected.into());
+    }
+    let is_head = resolved.remote.get_manifest().await?.0.head.as_deref() == Some(ref_name);
+    if record::applied_since(ctx, &resolved.uid, &mirror.id, FORCE_CAP_WINDOW).await? >= MAX_FORCES_PER_WINDOW {
+        return Err(ForceRefused::Capped {
+            cap: MAX_FORCES_PER_WINDOW,
+        }
+        .into());
+    }
+    if request.pins.is_some_and(|p| p.local == p.remote) {
+        return Err(ForceRefused::InSync.into());
+    }
+    let workspace = Workspace::open(
+        ctx,
+        resolved,
+        mirror,
+        request.ref_name,
+        request.pins,
+        request.limits.clone(),
+    )
+    .await?;
+    let (local, remote) = (workspace.sha(Side::Local), workspace.sha(Side::Remote));
+    if local == remote {
+        return Err(ForceRefused::InSync.into());
+    }
+    // Checked here rather than trusted from the sync's plan, so a caller that
+    // reached a force by another path can't rewind a side that was only
+    // ahead. Tags are left out: a tag on another object is a move even when
+    // one commit descends from the other (`engine::plan_moved_tag`).
+    let git_dir = workspace.git_dir();
+    if !ref_name.starts_with("refs/tags/")
+        && (gitquarry_core::git::is_ancestor(git_dir, local, remote).await?
+            || gitquarry_core::git::is_ancestor(git_dir, remote, local).await?)
+    {
+        return Err(ForceRefused::NotDiverged.into());
+    }
+    if request.direction == ForceDirection::RemoteWins {
+        let gate = gitquarry_core::mirror::policy::InboundGate::load(ctx, resolved).await?;
+        if let Some(reason) = gate.check(ctx, git_dir, ref_name, Some(local), remote).await? {
+            return Err(ForceRefused::Policy(reason).into());
+        }
+    }
+    Ok(Prepared { workspace, is_head })
+}
+
+/// [`ForceDirection::LocalWins`]: what only the remote has goes to the
+/// bucket first, so the overwritten sha stays restorable, then the push
+/// under a lease on the remote pin.
+async fn force_remote(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+    workspace: &Workspace,
+    wanted: &ForcedOverwrite,
+) -> Result<ForcedOverwrite> {
+    let ref_name = &wanted.ref_name;
+    // A pack nothing references if the push then fails: it costs storage
+    // until the next `gitquarry repack`, which drops it, and nothing else.
+    keep_remote_objects(ctx, resolved, workspace, &wanted.overwritten_sha).await?;
+    let (name, record) = record::record_forced(ctx, &resolved.uid, &mirror.id, wanted).await?;
+    let pushed = crate::git_remote::push_atomic_with_leases(
+        workspace.git_dir(),
+        &mirror.remote_url,
+        &mirror.token,
+        &[(ref_name.clone(), wanted.overwritten_sha.clone())],
+        &[format!("{}:{ref_name}", wanted.written_sha)],
+    )
+    .await;
+    let Err(e) = pushed else {
+        return Ok(record);
+    };
+    discard_record(ctx, resolved, mirror, &name).await;
+    // Asked again rather than read off git's text, whose wording for a lost
+    // lease differs between transports and versions.
+    let now = crate::git_remote::ls_remote_refs(&mirror.remote_url, &mirror.token)
+        .await
+        .ok()
+        .map(|mut refs| refs.remove(ref_name));
+    match now {
+        Some(now) if now.as_deref() != Some(wanted.overwritten_sha.as_str()) => {
+            Err(DivergenceRefused::Moved(Side::Remote).into())
+        }
+        _ => Err(e.context("the forge refused the forced push")),
+    }
+}
+
+/// Uploads a pack of what `sha` reaches that no ref of the manifest does, so
+/// the bucket holds the remote's overwritten history. Counted against the
+/// owner's quota like any pack.
+async fn keep_remote_objects(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    workspace: &Workspace,
+    sha: &str,
+) -> Result<()> {
+    let (manifest, _etag) = resolved.remote.get_manifest().await?;
+    let tips: Vec<String> = manifest.refs.into_values().collect();
+    let scratch = gitquarry_core::git::scratch_dir(workspace.git_dir())?;
+    let Some(pack) =
+        gitquarry_core::git::pack_objects_for_push(workspace.git_dir(), sha, &tips, scratch.path()).await?
+    else {
+        return Ok(());
+    };
+    let bytes = tokio::fs::metadata(&pack.pack_path).await.map_or(0, |m| m.len());
+    resolved
+        .remote
+        .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
+        .await?;
+    gitquarry_core::storage::settings::bump_pack_bytes(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, bytes).await;
+    Ok(())
+}
+
+/// [`ForceDirection::RemoteWins`]: the remote's objects are packed from the
+/// workspace and the manifest moved only while it still holds the local pin.
+/// The served mirror isn't touched (its lock is only shared here); its next
+/// open brings it in line with the manifest.
+async fn force_local(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+    workspace: &Workspace,
+    wanted: &ForcedOverwrite,
+) -> Result<ForcedOverwrite> {
+    let ref_name = &wanted.ref_name;
+    let (name, record) = record::record_forced(ctx, &resolved.uid, &mirror.id, wanted).await?;
+    let persisted = crate::engine::persist_pulled_ref_to_s3(
+        ctx,
+        resolved,
+        workspace.git_dir(),
+        ref_name,
+        &wanted.written_sha,
+        Some(&wanted.overwritten_sha),
+    )
+    .await;
+    let Err(e) = persisted else {
+        return Ok(record);
+    };
+    discard_record(ctx, resolved, mirror, &name).await;
+    let now = resolved
+        .remote
+        .get_manifest()
+        .await
+        .ok()
+        .map(|(m, _)| m.refs.get(ref_name).cloned());
+    match now {
+        Some(now) if now.as_deref() != Some(wanted.overwritten_sha.as_str()) => {
+            Err(DivergenceRefused::Moved(Side::Local).into())
+        }
+        _ => Err(e),
+    }
+}
+
+async fn discard_record(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &ExternalMirror, name: &str) {
+    if let Err(e) = record::discard(ctx, &resolved.uid, &mirror.id, name).await {
+        warn!(repo = %resolved.uid, mirror = %mirror.id, record = name, error = %format!("{e:#}"), "the force didn't happen, but its record couldn't be removed");
+    }
+}
+
+/// Best-effort like every audit write, against the repo's name. The detail
+/// carries the mirror id, the side, the ref and shas, never the URL or token.
+async fn audit(ctx: &AppContext, resolved: &ResolvedRepo, actor: &str, action: &str, detail: String) {
+    let repo = match resolved.remote.get_repo_config().await {
+        Ok((config, _etag)) if !config.full_name.is_empty() => config.full_name,
+        _ => resolved.uid.to_string(),
+    };
+    gitquarry_core::storage::audit::record(ctx.backend().as_ref(), &ctx.cipher, actor, action, &repo, Some(detail))
+        .await;
+}

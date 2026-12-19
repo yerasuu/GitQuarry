@@ -8,37 +8,213 @@
 
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::entities::{Permission, PersonalAccessToken};
+use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
+use crate::storage::history::forget_deleted_history;
+use crate::storage::token_audit;
 use crate::storage::uid::Uid;
-use anyhow::{Result, bail};
+use crate::validate;
+use anyhow::{Context, Result, bail};
 use s3db::txn;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
-/// Creates a token owned by `owner_uid`, scoped to `scopes` (repo uid →
-/// `Permission` ceiling, already resolved by the caller) with an optional
-/// expiry. Returns the stored record and the one-time plaintext secret —
-/// the only moment it's ever available; only `PersonalAccessToken::token_hash`
-/// survives past this call. `Ok(None)` only on a fresh-uid collision
-/// (`Cas::Conflict`, vanishingly rare with 160 bits of randomness). The
-/// entity write and its `token_hash` index claim land in one create-only
-/// [`txn::run`] batch.
+/// Keeps one token record small; a monorepo agent needing more subtrees
+/// than this on one repo is better served by the whole repo.
+const MAX_PATHS_PER_REPO: usize = 64;
+
+/// What [`Lifetime::Default`] gives a new or renewed token, unless the
+/// operator maximum is lower.
+pub const DEFAULT_LIFETIME_DAYS: u32 = 90;
+
+/// The operator maximum when `[api] max_token_lifetime_days` is absent; an
+/// explicit `0` lifts it. A token can only be minted without an expiry by
+/// an operator who opted out, so a leaked one isn't valid forever by
+/// default (CWE-613).
+pub const DEFAULT_MAX_LIFETIME_DAYS: u32 = 365;
+
+/// The longest lifetime anyone may ask for, and so the highest value
+/// `[api] max_token_lifetime_days` takes. It keeps `expires_at` a
+/// four-digit year, which the lexicographic expiry check relies on.
+pub const MAX_LIFETIME_DAYS: u32 = 3650;
+
+/// How long a token asked for at creation lives, checked against the
+/// operator maximum (`ApiLimits::max_token_lifetime_days`) by
+/// [`Lifetime::days`]. The maximum applies when a token is created or
+/// renewed, never when one authenticates: a token stored before it was set
+/// keeps the expiry it has, or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lifetime {
+    /// [`DEFAULT_LIFETIME_DAYS`], or the operator maximum when lower.
+    Default,
+    Days(u32),
+    /// Only while the operator sets no maximum.
+    NoExpiry,
+}
+
+/// Why a [`Lifetime`] is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifetimeError {
+    ZeroDays,
+    /// More days than `max`: the operator maximum, else [`MAX_LIFETIME_DAYS`].
+    AboveMax {
+        requested: u32,
+        max: u32,
+    },
+    /// No expiry, with an operator maximum of `max` days.
+    ExpiryRequired {
+        max: u32,
+    },
+}
+
+impl fmt::Display for LifetimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LifetimeError::ZeroDays => write!(f, "a token lives at least 1 day"),
+            LifetimeError::AboveMax { requested, max } => {
+                write!(f, "a token lives at most {max} days on this instance, not {requested}")
+            }
+            LifetimeError::ExpiryRequired { max } => {
+                write!(f, "a token must expire on this instance, within {max} days")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LifetimeError {}
+
+impl Lifetime {
+    /// The days this lifetime gives under the operator maximum `max`
+    /// (`None`: no maximum); `Ok(None)` is no expiry.
+    ///
+    /// # Errors
+    ///
+    /// [`LifetimeError`] for zero days, more than the maximum, or no expiry
+    /// under a maximum.
+    pub fn days(self, max: Option<u32>) -> Result<Option<u32>, LifetimeError> {
+        match self {
+            Lifetime::Default => bounded_days(None, max).map(Some),
+            Lifetime::Days(days) => bounded_days(Some(days), max).map(Some),
+            Lifetime::NoExpiry if max.is_some() => Err(LifetimeError::ExpiryRequired { max: ceiling(max) }),
+            Lifetime::NoExpiry => Ok(None),
+        }
+    }
+
+    /// The `expires_at` a token given this lifetime now gets on `ctx`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Lifetime::days`] under `ctx`'s operator maximum.
+    pub fn expires_at(self, ctx: &AppContext) -> Result<Option<String>, LifetimeError> {
+        Ok(self.days(ctx.api_limits.max_token_lifetime_days())?.map(expiry_after))
+    }
+}
+
+fn ceiling(max: Option<u32>) -> u32 {
+    max.map_or(MAX_LIFETIME_DAYS, |max| max.min(MAX_LIFETIME_DAYS))
+}
+
+/// `requested` days (`None`: the default) under the operator maximum `max`.
+fn bounded_days(requested: Option<u32>, max: Option<u32>) -> Result<u32, LifetimeError> {
+    let ceiling = ceiling(max);
+    match requested {
+        None => Ok(DEFAULT_LIFETIME_DAYS.min(ceiling)),
+        Some(0) => Err(LifetimeError::ZeroDays),
+        Some(requested) if requested > ceiling => Err(LifetimeError::AboveMax {
+            requested,
+            max: ceiling,
+        }),
+        Some(days) => Ok(days),
+    }
+}
+
+fn expiry_after(days: u32) -> String {
+    format_unix_secs(access::now_secs() + u64::from(days) * 86400)
+}
+
+/// Creates a git-smart-HTTP token owned by `owner_uid`, scoped to `scopes`
+/// (repo uid → `Permission` ceiling, already resolved by the caller) that
+/// lives `lifetime`. Returns the stored record and the one-time plaintext
+/// secret — the only moment it's ever available; only
+/// `PersonalAccessToken::token_hash` survives past this call. `Ok(None)`
+/// only on a fresh-uid collision (`Cas::Conflict`, vanishingly rare with 160
+/// bits of randomness). The entity write and its `token_hash` index claim
+/// land in one create-only [`txn::run`] batch. The token is refused by
+/// `/_api/v1`; see [`create_api`].
+///
+/// # Errors
+///
+/// No repo scope, an invalid label, a [`LifetimeError`] (downcast it to
+/// tell); storage failures.
 pub async fn create(
     ctx: &AppContext,
     owner_uid: &Uid,
     label: &str,
     scopes: BTreeMap<Uid, Permission>,
-    expires_in_days: Option<u32>,
+    lifetime: Lifetime,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
-    access::validate_pat_label(label)?;
     if scopes.is_empty() {
         bail!("a token needs at least one repo scope");
     }
+    insert(ctx, owner_uid, label, scopes, None, lifetime).await
+}
+
+/// [`create`] for a `/_api/v1` and `/_packages/*` token, which git-smart-HTTP
+/// refuses. `grant` needs at least one scope, `scopes` at least one repo
+/// unless no scope is repo-bound (`packages:*` caps a namespace,
+/// `account:*` and `admin:*` an account, not a repo), and each of its path lists has to name a repo in `scopes` and
+/// hold only non-root paths `validate::validate_tree_path` accepts: a path is matched against request paths by whole segments, so
+/// anything else would either never match or match more than it says.
+///
+/// # Errors
+///
+/// An invalid label, no scope, no repo for a repo-bound scope, a path
+/// list breaking the rules above, or a [`LifetimeError`]; storage failures.
+pub async fn create_api(
+    ctx: &AppContext,
+    owner_uid: &Uid,
+    label: &str,
+    scopes: BTreeMap<Uid, Permission>,
+    grant: ApiGrant,
+    lifetime: Lifetime,
+) -> Result<Option<(PersonalAccessToken, String)>> {
+    if grant.scopes.is_empty() {
+        bail!("an API token needs at least one scope");
+    }
+    if scopes.is_empty() && grant.scopes.iter().any(|scope| scope.is_repo_bound()) {
+        bail!("a token with repo or tracker scopes needs at least one repo");
+    }
+    for (repo_uid, paths) in &grant.paths {
+        if !scopes.contains_key(repo_uid) {
+            bail!("a path list names a repo the token does not");
+        }
+        if paths.is_empty() || paths.len() > MAX_PATHS_PER_REPO {
+            bail!("a repo's path list needs 1 to {MAX_PATHS_PER_REPO} paths");
+        }
+        for path in paths {
+            if path.is_empty() {
+                bail!("a path list can't hold the repo root; leave the repo out of it instead");
+            }
+            validate::validate_tree_path(path)?;
+        }
+    }
+    insert(ctx, owner_uid, label, scopes, Some(grant), lifetime).await
+}
+
+async fn insert(
+    ctx: &AppContext,
+    owner_uid: &Uid,
+    label: &str,
+    scopes: BTreeMap<Uid, Permission>,
+    api: Option<ApiGrant>,
+    lifetime: Lifetime,
+) -> Result<Option<(PersonalAccessToken, String)>> {
+    access::validate_pat_label(label)?;
+    let expires_at = lifetime.expires_at(ctx)?;
 
     let secret = access::generate_secret();
     let now = access::now_secs();
-    let expires_at = expires_in_days.map(|days| format_unix_secs(now + u64::from(days) * 86400));
     let token = PersonalAccessToken {
         uid: Uid::new(),
         owner_uid: owner_uid.clone(),
@@ -48,6 +224,7 @@ pub async fn create(
         created_at: format_unix_secs(now),
         expires_at,
         last_used_at: None,
+        api,
     };
 
     let ops = vec![
@@ -64,11 +241,234 @@ pub async fn create(
     Ok(Some((token, secret)))
 }
 
+/// The most repos [`add_created_repos`] lets one token name. Tokens made in
+/// the web UI aren't held to it; one already past it just can't add more.
+pub const MAX_REPOS_PER_TOKEN: usize = 256;
+
+/// How [`add_created_repos`] ended. Nothing is written unless it is
+/// [`ScopeAddition::Added`].
+#[derive(Debug)]
+pub enum ScopeAddition {
+    /// The token names every repo asked for; holds those this call added,
+    /// leaving out any it already named.
+    Added(BTreeSet<Uid>),
+    /// The token did not create or fork this repo.
+    NotCreated(Uid),
+    /// Adding them would take the token past [`MAX_REPOS_PER_TOKEN`].
+    Full,
+    /// The token was revoked, or isn't an API token.
+    Gone,
+    /// Every attempt lost its race with another write to the token.
+    Conflict,
+}
+
+/// The path list a repo inherits once added to `token_uid`'s scope (empty:
+/// the whole repo), or `None` if that token did not create or fork it.
+///
+/// # Errors
+///
+/// Storage or decryption failures.
+pub async fn created_paths(ctx: &AppContext, token_uid: &Uid, repo_uid: &Uid) -> Result<Option<BTreeSet<String>>> {
+    let entry = access::created_repo(ctx.backend().as_ref(), &ctx.cipher, token_uid, repo_uid).await?;
+    Ok(entry.map(|e| e.paths))
+}
+
+/// Adds `ceilings` (repo uid -> per-repo ceiling) to the API token
+/// `token_uid`'s own scope, refusing any repo that token did not create or
+/// fork, so a token can never widen itself over a repo it was not given.
+/// A repo the token already names keeps the ceiling and paths it has: this
+/// never raises nor lowers one. A fork takes the path list its provenance
+/// entry carries. The caller caps each ceiling at the owner's permission.
+///
+/// Read-modify-write under the token's etag, retried on a lost race (every
+/// authenticated request refreshes `last_used_at` on the same record); the
+/// repos still missing are recomputed on each attempt, so a repeat is a
+/// no-op.
+///
+/// # Errors
+///
+/// Storage or decryption failures; the outcomes a caller answers
+/// differently are [`ScopeAddition`] variants.
+pub async fn add_created_repos(
+    ctx: &AppContext,
+    token_uid: &Uid,
+    ceilings: &BTreeMap<Uid, Permission>,
+) -> Result<ScopeAddition> {
+    const MAX_ATTEMPTS: u32 = 5;
+    let backend = ctx.backend();
+    let mut inherited = BTreeMap::new();
+    for repo_uid in ceilings.keys() {
+        let Some(paths) = created_paths(ctx, token_uid, repo_uid).await? else {
+            return Ok(ScopeAddition::NotCreated(repo_uid.clone()));
+        };
+        inherited.insert(repo_uid, paths);
+    }
+    for attempt in 1..=MAX_ATTEMPTS {
+        let (Some(mut token), etag) =
+            PersonalAccessToken::get(backend.as_ref(), &ctx.cipher, token_uid.as_str()).await?
+        else {
+            return Ok(ScopeAddition::Gone);
+        };
+        let missing: BTreeSet<Uid> = ceilings
+            .keys()
+            .filter(|uid| !token.scopes.contains_key(uid))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return Ok(ScopeAddition::Added(missing));
+        }
+        if token.scopes.len() + missing.len() > MAX_REPOS_PER_TOKEN {
+            return Ok(ScopeAddition::Full);
+        }
+        let Some(grant) = token.api.as_mut() else {
+            return Ok(ScopeAddition::Gone);
+        };
+        for uid in &missing {
+            if let Some(paths) = inherited.get(uid).filter(|paths| !paths.is_empty()) {
+                grant.paths.insert(uid.clone(), paths.clone());
+            }
+            if let Some(&ceiling) = ceilings.get(uid) {
+                token.scopes.insert(uid.clone(), ceiling);
+            }
+        }
+        match token.put(backend.as_ref(), &ctx.cipher, etag.as_deref()).await? {
+            Cas::Ok => return Ok(ScopeAddition::Added(missing)),
+            Cas::Conflict => crate::storage::cas_retry_backoff(attempt).await,
+        }
+    }
+    Ok(ScopeAddition::Conflict)
+}
+
+/// Why [`renewal_expires_at`] refuses a renewal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenewalError {
+    Lifetime(LifetimeError),
+    /// The renewal would take the token past `cap`: its creation plus the
+    /// operator maximum, which no sum of renewals may pass.
+    PastCap {
+        cap: String,
+        max: u32,
+    },
+    /// Under an operator maximum, a token with no readable `created_at`
+    /// has no cap to measure from, so it is never renewed.
+    NoCreationTime,
+}
+
+impl fmt::Display for RenewalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RenewalError::Lifetime(refused) => refused.fmt(f),
+            RenewalError::PastCap { cap, max } => write!(
+                f,
+                "this token can't be renewed past {cap}, {max} days after it was created"
+            ),
+            RenewalError::NoCreationTime => write!(f, "this token has no creation time to renew it from"),
+        }
+    }
+}
+
+impl std::error::Error for RenewalError {}
+
+/// The `expires_at` [`renew`] would give `token` now: `days` from now
+/// (`None`: [`DEFAULT_LIFETIME_DAYS`]), within the operator maximum. Under a
+/// maximum, never later than `token.created_at` plus that maximum, so a
+/// leaked token can't keep itself alive by renewing: an explicit `days`
+/// past that cap is refused, the default is cut to it, and once it is
+/// reached nothing renews. Without a maximum there is no such cap.
+///
+/// # Errors
+///
+/// [`RenewalError`] as above.
+pub fn renewal_expires_at(
+    ctx: &AppContext,
+    token: &PersonalAccessToken,
+    days: Option<u32>,
+) -> Result<String, RenewalError> {
+    let max = ctx.api_limits.max_token_lifetime_days();
+    let now = access::now_secs();
+    let wanted = now + u64::from(bounded_days(days, max).map_err(RenewalError::Lifetime)?) * 86400;
+    let Some(max) = max else {
+        return Ok(format_unix_secs(wanted));
+    };
+    let created = gitquarry_forge_clients::stamp::to_unix(&token.created_at)
+        .and_then(|secs| u64::try_from(secs).ok())
+        .ok_or(RenewalError::NoCreationTime)?;
+    let cap = created + u64::from(max) * 86400;
+    let past_cap = || RenewalError::PastCap {
+        cap: format_unix_secs(cap),
+        max,
+    };
+    let expires = match days {
+        Some(_) if wanted > cap => return Err(past_cap()),
+        Some(_) => wanted,
+        None => wanted.min(cap),
+    };
+    if expires <= now {
+        return Err(past_cap());
+    }
+    Ok(format_unix_secs(expires))
+}
+
+/// How [`renew`] ended. Nothing is written unless it is
+/// [`Renewal::Renewed`].
+#[derive(Debug)]
+pub enum Renewal {
+    Renewed {
+        previous: Option<String>,
+        expires_at: String,
+    },
+    Refused(RenewalError),
+    /// The token was revoked.
+    Gone,
+    /// Every attempt lost its race with another write to the token.
+    Conflict,
+}
+
+/// Sets `token_uid`'s expiry to [`renewal_expires_at`]: `days` from now,
+/// which is shorter than what the token has left if it asks for fewer. Only
+/// `expires_at` changes, so a renewal can't raise the token's scopes, repos
+/// or paths. Read-modify-write under the token's etag, retried on a lost
+/// race as [`add_created_repos`] is.
+///
+/// # Errors
+///
+/// Storage or decryption failures; the outcomes a caller answers
+/// differently are [`Renewal`] variants.
+pub async fn renew(ctx: &AppContext, token_uid: &Uid, days: Option<u32>) -> Result<Renewal> {
+    const MAX_ATTEMPTS: u32 = 5;
+    let backend = ctx.backend();
+    for attempt in 1..=MAX_ATTEMPTS {
+        let (Some(mut token), etag) =
+            PersonalAccessToken::get(backend.as_ref(), &ctx.cipher, token_uid.as_str()).await?
+        else {
+            return Ok(Renewal::Gone);
+        };
+        let expires_at = match renewal_expires_at(ctx, &token, days) {
+            Ok(expires_at) => expires_at,
+            Err(refused) => return Ok(Renewal::Refused(refused)),
+        };
+        let previous = token.expires_at.replace(expires_at.clone());
+        match token.put(backend.as_ref(), &ctx.cipher, etag.as_deref()).await? {
+            Cas::Ok => return Ok(Renewal::Renewed { previous, expires_at }),
+            Cas::Conflict => crate::storage::cas_retry_backoff(attempt).await,
+        }
+    }
+    Ok(Renewal::Conflict)
+}
+
 /// Revokes `uid` — a no-op if it doesn't exist, isn't owned by `owner_uid`,
 /// and the caller isn't an admin (`caller_is_admin`, same "admin can manage
 /// anything" carve-out `access::can_manage_repo_settings` already applies
 /// elsewhere — otherwise there'd be no way to clean up an orphaned token
-/// after its owner account is deleted).
+/// after its owner account is deleted). Last, it forgets the copies s3db
+/// archived of revoked tokens: this one's and those any earlier revocation
+/// left behind.
+///
+/// # Errors
+///
+/// A failed delete, with the token still live. A failed purge of the
+/// archived copies, each holding a token's hash, with the token already
+/// revoked.
 pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admin: bool) -> Result<()> {
     let Some(token) = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, uid).await? else {
         return Ok(());
@@ -76,8 +476,14 @@ pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admi
     if &token.owner_uid != owner_uid && !caller_is_admin {
         return Ok(());
     }
-    let _ = PersonalAccessToken::delete(ctx.backend().as_ref(), &ctx.cipher, uid).await;
+    PersonalAccessToken::delete(ctx.backend().as_ref(), &ctx.cipher, uid)
+        .await
+        .context("couldn't delete the token, it is still active")?;
     let _ = token.release_token_hash(ctx.backend().as_ref()).await;
     access::remove_owner_index(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid, &token.uid).await;
-    Ok(())
+    access::clear_created_repos(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;
+    token_audit::clear(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;
+    forget_deleted_history(ctx.backend().as_ref(), &PersonalAccessToken::COLLECTION)
+        .await
+        .context("token revoked, but a sealed copy of its hash is still in the bucket")
 }

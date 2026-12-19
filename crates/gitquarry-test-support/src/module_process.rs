@@ -1,0 +1,256 @@
+//! A module binary (`gitquarry-tracker`, `-artifacts`, `-federation`) run as a
+//! real process on a local bucket, and a request held open on it, for tests of
+//! its SIGTERM drain. Plain std sockets and threads, so a test needs no runtime
+//! of its own for it.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+/// The `internal_token` of every config [`ModuleProcess::start`] writes.
+pub const TOKEN: &str = "shutdown-test-token";
+
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("binding a free port")
+        .local_addr()
+        .expect("reading the bound port")
+        .port()
+}
+
+/// The process, killed on drop if a failed assertion leaves it running.
+pub struct ModuleProcess {
+    child: Child,
+    pub port: u16,
+    log: PathBuf,
+}
+
+impl ModuleProcess {
+    /// Writes a config under `dir` (a local bucket in `dir/bucket`,
+    /// `core_internal_url` pointing at `core_url`, then `extra` lines
+    /// verbatim), points `config_env` at it, runs `exe` and waits until it
+    /// accepts connections.
+    pub fn start(exe: &str, config_env: &str, dir: &Path, core_url: &str, extra: &str) -> Self {
+        let port = free_port();
+        let bucket = dir.join("bucket");
+        std::fs::create_dir_all(&bucket).expect("creating the bucket dir");
+        let config = dir.join("module.toml");
+        crate::private_file::write_private(
+            &config,
+            format!(
+                "driver = \"local\"\nbucket = {:?}\npassphrase = \"secret\"\nlisten = \"127.0.0.1:{port}\"\n\
+                 core_internal_url = \"{core_url}\"\ninternal_token = \"{TOKEN}\"\n{extra}\n",
+                bucket.to_string_lossy()
+            ),
+        )
+        .expect("writing the config");
+        let log = dir.join("module.log");
+        let child = Command::new(exe)
+            .env(config_env, &config)
+            .env("NO_COLOR", "1")
+            .env("RUST_LOG", "info")
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).expect("creating the log"))
+            .spawn()
+            .expect("spawning the module");
+        let mut module = ModuleProcess { child, port, log };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(
+                module.child.try_wait().expect("polling the module").is_none(),
+                "the module exited at startup:\n{}",
+                module.log()
+            );
+            assert!(
+                Instant::now() < deadline,
+                "the module never listened:\n{}",
+                module.log()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        module
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub fn sigterm(&self) {
+        let status = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .expect("running kill");
+        assert!(status.success());
+    }
+
+    pub fn accepts(&self) -> bool {
+        TcpStream::connect_timeout(&([127, 0, 0, 1], self.port).into(), Duration::from_millis(300)).is_ok()
+    }
+
+    /// Waits until the port refuses connections, the first visible effect of a drain.
+    pub fn wait_refusing(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.accepts() {
+            assert!(
+                Instant::now() < deadline,
+                "still accepting after SIGTERM:\n{}",
+                self.log()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        self.child.try_wait().expect("polling the module").is_none()
+    }
+
+    pub fn wait_exit(&mut self, within: Duration) -> ExitStatus {
+        let deadline = Instant::now() + within;
+        loop {
+            if let Some(status) = self.child.try_wait().expect("polling the module") {
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "still running after {within:?}:\n{}",
+                self.log()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    /// No process other than a zombie of this one is left with `needle`
+    /// (the test's temp dir, on every command line the module started) in its command line.
+    pub fn assert_no_process_left(needle: &Path) {
+        if !Path::new("/proc").is_dir() {
+            return;
+        }
+        let needle = needle.to_string_lossy().into_owned();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        'retry: loop {
+            for entry in std::fs::read_dir("/proc").expect("listing /proc").flatten() {
+                let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+                    continue;
+                };
+                if String::from_utf8_lossy(&cmdline).replace('\0', " ").contains(&needle) {
+                    assert!(Instant::now() < deadline, "left running: {}", entry.path().display());
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue 'retry;
+                }
+            }
+            break;
+        }
+    }
+}
+
+impl Drop for ModuleProcess {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// An HTTP request whose body is still being sent: the server has the
+/// headers and part of the body, so the request is in flight until
+/// [`Self::finish`] sends the rest.
+pub struct HeldRequest {
+    stream: TcpStream,
+    rest: Vec<u8>,
+}
+
+impl HeldRequest {
+    /// Sends `method path` with the internal token and wire version, plus
+    /// `headers` (each ending in `\r\n`), a `Content-Length` for all of
+    /// `body`, and only its first `sent` bytes.
+    pub fn open(port: u16, method: &str, path: &str, headers: &str, body: &[u8], sent: usize) -> Self {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connecting");
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nx-internal-token: {TOKEN}\r\n{}: {}\r\n{headers}\
+             Content-Length: {}\r\n\r\n",
+            gitquarry_wire::WIRE_VERSION_HEADER,
+            gitquarry_wire::WIRE_PROTOCOL_VERSION,
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).expect("sending the head");
+        stream.write_all(&body[..sent]).expect("sending the body start");
+        HeldRequest {
+            stream,
+            rest: body[sent..].to_vec(),
+        }
+    }
+
+    /// Waits until the module process `pid` has accepted this connection and
+    /// read everything sent so far, the point from which a SIGTERM finds the
+    /// request in flight instead of a connection still in the accept queue.
+    /// Reads the kernel's socket tables, so it returns at once off Linux.
+    pub fn wait_served(&self, pid: u32) {
+        if !Path::new("/proc/net/tcp").is_file() {
+            return;
+        }
+        let client = self.stream.local_addr().expect("reading the client address").port();
+        let server = self.stream.peer_addr().expect("reading the server address").port();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !Self::is_served(pid, client, server) {
+            assert!(Instant::now() < deadline, "the module never read the request");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The client's bytes are all acknowledged (so they reached the server's
+    /// socket), and the server's socket for this connection belongs to `pid`
+    /// and has an empty receive queue (so its process read them).
+    fn is_served(pid: u32, client: u16, server: u16) -> bool {
+        let table = std::fs::read_to_string("/proc/net/tcp").unwrap_or_default();
+        let (mut sent_acked, mut inode) = (false, None);
+        for row in table.lines().skip(1).map(|l| l.split_whitespace().collect::<Vec<_>>()) {
+            let &[_, local, remote, _, queues, _, _, _, _, socket_inode, ..] = row.as_slice() else {
+                continue;
+            };
+            let port = |addr: &str| addr.rsplit(':').next().and_then(|p| u16::from_str_radix(p, 16).ok());
+            let (tx, rx) = queues.split_once(':').unwrap_or_default();
+            match (port(local), port(remote)) {
+                (Some(l), Some(r)) if l == client && r == server => sent_acked = tx.trim_start_matches('0').is_empty(),
+                (Some(l), Some(r)) if l == server && r == client && rx.trim_start_matches('0').is_empty() => {
+                    inode = Some(socket_inode.to_string());
+                }
+                _ => {}
+            }
+        }
+        let Some(inode) = inode else { return false };
+        let wanted = format!("socket:[{inode}]");
+        sent_acked
+            && std::fs::read_dir(format!("/proc/{pid}/fd"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|t| t.to_string_lossy() == wanted))
+    }
+
+    /// Sends the rest of the body and reads the response to the end; empty
+    /// when the server closed the connection without answering.
+    pub fn finish(mut self) -> String {
+        let _ = self.stream.write_all(&self.rest);
+        self.read_response()
+    }
+
+    /// Reads the response without sending the rest, waiting at most `within`;
+    /// empty when the connection is closed first.
+    pub fn response_without_finishing(mut self, within: Duration) -> String {
+        let _ = self.stream.set_read_timeout(Some(within));
+        self.read_response()
+    }
+
+    fn read_response(&mut self) -> String {
+        let mut out = Vec::new();
+        let _ = self.stream.read_to_end(&mut out);
+        String::from_utf8_lossy(&out).into_owned()
+    }
+}

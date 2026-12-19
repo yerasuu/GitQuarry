@@ -1,0 +1,97 @@
+//! `/_api/v1/users…`, `/_api/v1/groups…` and `/_api/v1/tokens…` (kb #439):
+//! the owner's own account through `account:*` scopes, and instance
+//! administration through `admin:*` scopes held by an instance admin
+//! (`ApiPrincipal::instance_admin`). Every rule about who may do what is the
+//! web UI's own (`auth::domain`, `auth::access`); this module only maps a
+//! token's scopes onto it.
+//!
+//! A user, group or token the request may not see answers the same
+//! `not_found` as one that doesn't exist, and a malformed uid the same as a
+//! missing one. Users are the exception for reading only: a username is
+//! public (`/_profile/<name>`), so any `account:read` token may look one up,
+//! and sees nothing else of it.
+
+mod groups;
+mod tokens;
+mod users;
+
+pub(super) use groups::{
+    add_member, create_group, delete_group, list_groups, remove_member, update_group, update_member, view_group,
+};
+pub(super) use tokens::{list_tokens, list_user_tokens, renew_token, revoke_token, view_token};
+pub(super) use users::{create_user, delete_user, list_users, update_user, view_user};
+
+use super::auth::{ApiPrincipal, Level};
+use super::error::{ApiError, ErrorCode};
+use super::repos::parse_uid;
+use crate::storage::uid::Uid;
+use axum::extract::{FromRequestParts, RawPathParams};
+use axum::http::request::Parts;
+use serde::{Deserialize, Deserializer};
+use std::convert::Infallible;
+
+/// The `*_uid` captures of the request path, each `None` when it isn't a
+/// uid as `Uid::new` writes one. Never a rejection, so a malformed uid is
+/// answered as a missing one, after the token is authenticated.
+pub(super) struct PathUids(Vec<(String, Option<Uid>)>);
+
+impl PathUids {
+    fn get(&self, name: &str) -> Option<Uid> {
+        self.0.iter().find(|(n, _)| n == name).and_then(|(_, uid)| uid.clone())
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for PathUids {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let uids = RawPathParams::from_request_parts(parts, state)
+            .await
+            .map(|params| {
+                params
+                    .iter()
+                    .map(|(name, raw)| (name.to_string(), parse_uid(raw)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(PathUids(uids))
+    }
+}
+
+/// A body field that tells `null` (`Some(None)`, clear it) from absent
+/// (`None`, leave it), with `#[serde(default, deserialize_with = "nullable")]`.
+fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// Refuses a request whose token holds neither `account:<level>` nor, for
+/// an instance admin, `admin:<level>`, before anything is looked up.
+fn require_any(principal: &ApiPrincipal, level: Level) -> Result<(), ApiError> {
+    if principal.account(level) || principal.instance_admin(level) {
+        return Ok(());
+    }
+    let scope = match level {
+        Level::Read => "account:read",
+        Level::Write => "account:write",
+    };
+    Err(
+        ApiError::new(ErrorCode::Forbidden, format!("this endpoint needs the `{scope}` scope"))
+            .with_hint(format!("use a token with `{scope}`, see `GET /_api/v1/whoami`")),
+    )
+}
+
+fn forbidden(message: &'static str, hint: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::Forbidden, message).with_hint(hint)
+}
+
+fn invalid(message: impl Into<std::borrow::Cow<'static, str>>) -> ApiError {
+    ApiError::new(ErrorCode::InvalidParameter, message)
+}
+
+fn edit_conflict(what: &'static str) -> ApiError {
+    ApiError::new(
+        ErrorCode::EditConflict,
+        format!("the {what} changed while this request ran"),
+    )
+    .with_hint("read it again and retry under a new Idempotency-Key")
+}

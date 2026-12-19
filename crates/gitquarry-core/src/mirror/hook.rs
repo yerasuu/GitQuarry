@@ -3,9 +3,11 @@
 //! see `main::run_hook`) inside the mirror's own process, not part of the
 //! `ssh://`/http network servers. Checks that the repo isn't archived, that
 //! no protected branch/tag is force-pushed, moved, or deleted by a
-//! non-owner, that no ref moved in S3 since the last sync (avoids stomping
-//! a concurrent push from another host), uploads new packs, and updates
-//! `refs.json` with CAS.
+//! non-owner, that no tag with a release is deleted, that no ref moved in S3
+//! since the last sync (avoids stomping a concurrent push from another
+//! host), uploads new packs, and updates `refs.json` with CAS. That part,
+//! [`receive`], also runs in the server's own process for a commit made
+//! through the API, so both land a ref the same way.
 
 use crate::auth::access;
 use crate::crypto::Cipher;
@@ -17,6 +19,16 @@ use std::path::Path;
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 use tracing::warn;
+
+/// Tracing target of the lines meant for the pushing client. git forwards a
+/// hook's stderr to the client as `remote:` lines, so the hook's subscriber
+/// prints only this target there and sends every other event, which may carry
+/// bucket paths or internal errors, to a file the client never sees.
+pub const HOOK_CLIENT_TARGET: &str = "gitquarry::hook::client";
+
+fn tell_client(message: std::fmt::Arguments<'_>) {
+    warn!(target: HOOK_CLIENT_TARGET, "{message}");
+}
 
 /// Zero sha: git uses it in the hook for "this ref didn't exist" (creation)
 /// or "doesn't exist anymore" (deletion).
@@ -30,11 +42,31 @@ fn zero_sha_like(sample: &str) -> String {
     "0".repeat(if sample.len() == 64 { 64 } else { 40 })
 }
 
-/// One line of the hook's stdin: `<old-sha> <new-sha> <refname>`.
-struct RefUpdate {
-    refname: String,
-    old: String,
-    new: String,
+/// One ref a push moves, as a line of the hook's stdin gives it:
+/// `<old-sha> <new-sha> <refname>`, the zero sha for a ref that is created
+/// or deleted.
+pub(crate) struct RefUpdate {
+    pub(crate) refname: String,
+    pub(crate) old: String,
+    pub(crate) new: String,
+}
+
+/// Why [`receive`] refused a push; nothing was written to the bucket's refs.
+pub(crate) enum Refusal {
+    /// A ref's `old` is no longer what `refs.json` holds.
+    Stale(String),
+    /// Another writer's `refs.json` update won the compare-and-swap.
+    Raced(String),
+    /// The repo's state or one of its rules refuses it.
+    Policy(String),
+}
+
+impl Refusal {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Refusal::Stale(message) | Refusal::Raced(message) | Refusal::Policy(message) => message,
+        }
+    }
 }
 
 fn parse_hook_input(input: &str) -> Vec<RefUpdate> {
@@ -51,24 +83,27 @@ fn parse_hook_input(input: &str) -> Vec<RefUpdate> {
         .collect()
 }
 
-/// `remote` alone (per-repo-prefixed keys) can't reach `access.json` — that
-/// lives at the bucket root, not under any repo's prefix — so the raw
-/// pieces are kept alongside it for the protected-branch check below, which
-/// needs both.
-struct HookCtx {
-    remote: Remote,
-    backend: Arc<dyn Backend>,
-    cipher: Arc<Cipher>,
+/// The repo a push lands in. `remote` alone (per-repo-prefixed keys) can't
+/// reach `access.json` — that lives at the bucket root, not under any
+/// repo's prefix — so the raw pieces are kept alongside it for the
+/// protected-branch check below, which needs both.
+pub(crate) struct PushTarget {
+    pub(crate) remote: Remote,
+    pub(crate) backend: Arc<dyn Backend>,
+    pub(crate) cipher: Arc<Cipher>,
 }
 
-async fn build_remote(bucket: &str, repo_prefix: String, config_path: &Path) -> Result<HookCtx> {
-    let cfg = config::Config::load_from(config_path)?;
+async fn build_remote(bucket: &str, repo_prefix: String, config_path: &Path) -> Result<PushTarget> {
+    // The server warned about a readable config at startup; this process runs
+    // once per push and would repeat it into gitquarry-hook.log every time.
+    let cfg = config::Config::load_from_quiet(config_path)?;
     let bucket_cfg = cfg.bucket(bucket)?;
     let backend = crate::storage::build_backend(bucket_cfg)?.backend;
-    let cipher =
-        Arc::new(crate::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), &bucket_cfg.passphrase).await?);
+    let cipher = Arc::new(
+        crate::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket_cfg.passphrase.expose()).await?,
+    );
     let remote = Remote::new(Arc::clone(&backend), repo_prefix, Arc::clone(&cipher));
-    Ok(HookCtx {
+    Ok(PushTarget {
         remote,
         backend,
         cipher,
@@ -208,9 +243,8 @@ async fn check_signed_commits(
     Ok(None)
 }
 
-/// `pre-receive` hook logic: checks that no ref moved in S3 since the last
-/// sync (avoids stomping a concurrent push from another host), uploads new
-/// packs, and updates refs.json with CAS. Returns true if the push is accepted.
+/// `pre-receive` hook logic: reads the ref updates git hands the hook and
+/// [`receive`]s them. Returns true if the push is accepted.
 pub async fn run_pre_receive_hook() -> Result<bool> {
     let bucket =
         std::env::var("GITQUARRY_BUCKET").context("GITQUARRY_BUCKET not set (this hook is invoked by gitquarry)")?;
@@ -227,107 +261,151 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
     // git always sets GIT_DIR for hooks (bare repo -> the local mirror).
     let git_dir = std::env::var("GIT_DIR").context("GIT_DIR not set (should come from git)")?;
     let repo_prefix = format!("{}/{repo_uid}", crate::storage::REPOS_PREFIX);
-    let hook_ctx = build_remote(&bucket, repo_prefix, Path::new(&config_path)).await?;
-    let remote = &hook_ctx.remote;
-
-    let (repo_config, _) = remote.get_repo_config().await?;
-    if repo_config.deleted_at.is_some() {
-        warn!("repo is deleted, rejecting pushes");
-        return Ok(false);
-    }
-    if repo_config.archived {
-        warn!("repo is archived, rejecting pushes");
-        return Ok(false);
-    }
-    if let Some((used, limit)) =
-        crate::auth::access::check_quota(hook_ctx.backend.as_ref(), &hook_ctx.cipher, repo_config.owner.as_ref())
-            .await?
-    {
-        warn!(
-            used_bytes = used,
-            limit_bytes = limit,
-            "push rejected: owner is over their storage quota (free up space or ask an admin to raise the limit)"
-        );
-        return Ok(false);
-    }
+    let target = build_remote(&bucket, repo_prefix, Path::new(&config_path)).await?;
 
     let mut input = String::new();
     tokio::io::stdin()
         .read_to_string(&mut input)
         .await
         .context("reading pre-receive hook stdin")?;
-
     let updates = parse_hook_input(&input);
+    let actor = std::env::var("GITQUARRY_ACTOR").ok();
+    match receive(&target, Path::new(&git_dir), &repo_uid, actor.as_deref(), &updates).await? {
+        Ok(()) => Ok(true),
+        Err(refusal) => {
+            for line in refusal.message().lines() {
+                tell_client(format_args!("{line}"));
+            }
+            Ok(false)
+        }
+    }
+}
+
+/// Lands `updates` in the bucket as a push does: checks that the repo
+/// isn't deleted, archived or over its owner's quota, that no protected
+/// branch/tag is force-pushed, moved, or deleted by a non-owner, that no
+/// tag with a release is deleted, that `require_signed_commits` holds and
+/// no blob is over `lfs_max_blob_size`, and that no ref moved in S3 since
+/// `old` was read (avoids stomping a concurrent push from another host);
+/// then uploads new packs, updates `refs.json` with CAS and does the size
+/// and "last push" accounting. The objects of every `new` must already be
+/// in `git_dir`. `actor` is who pushes, `None` for an anonymous caller.
+///
+/// The one way a ref of a repo moves on behalf of a client: the
+/// `pre-receive` hook calls it for every git push, and the API's commit
+/// endpoint for each commit it makes.
+///
+/// # Errors
+///
+/// Storage and git failures; a refusal is `Ok(Err(_))`.
+pub(crate) async fn receive(
+    target: &PushTarget,
+    git_dir: &Path,
+    repo_uid: &str,
+    actor: Option<&str>,
+    updates: &[RefUpdate],
+) -> Result<Result<(), Refusal>> {
+    let remote = &target.remote;
+    let refuse = |message: String| Ok(Err(Refusal::Policy(message)));
+
+    let (repo_config, _) = remote.get_repo_config().await?;
+    if repo_config.deleted_at.is_some() {
+        return refuse("repo is deleted, rejecting pushes".to_string());
+    }
+    if repo_config.archived {
+        return refuse("repo is archived, rejecting pushes".to_string());
+    }
+    if let Some((used, limit)) =
+        crate::auth::access::check_quota(target.backend.as_ref(), &target.cipher, repo_config.owner.as_ref()).await?
+    {
+        return refuse(format!(
+            "push rejected: owner is over their storage quota ({used} of {limit} bytes used), free up space or ask an admin to raise the limit"
+        ));
+    }
+
     if updates.is_empty() {
-        return Ok(true);
+        return Ok(Ok(()));
     }
 
     let (manifest, etag) = remote.get_manifest().await?;
 
-    let branches_touched = touched_refs(&updates, "refs/heads/", &repo_config.protected_branches);
-    let tags_touched = touched_refs(&updates, "refs/tags/", &repo_config.protected_tags);
+    let branches_touched = touched_refs(updates, "refs/heads/", &repo_config.protected_branches);
+    let tags_touched = touched_refs(updates, "refs/tags/", &repo_config.protected_tags);
     if !branches_touched.is_empty() || !tags_touched.is_empty() {
-        let actor = std::env::var("GITQUARRY_ACTOR").ok();
         let allowed = can_push_protected(
-            hook_ctx.backend.as_ref(),
-            &hook_ctx.cipher,
+            target.backend.as_ref(),
+            &target.cipher,
             repo_config.owner.as_ref(),
-            actor.as_deref(),
+            actor,
         )
         .await?;
         // Branches allow a fast-forward; tags never move once protected —
         // there's no such thing as a "fast-forward" re-tag, any change to
         // an existing one is a rewrite of what that tag meant.
-        if let Some(msg) = check_protected(
-            Path::new(&git_dir),
-            &branches_touched,
-            allowed,
-            true,
-            "protected branch",
-        )
-        .await?
-        {
-            warn!("{msg}");
-            return Ok(false);
+        if let Some(msg) = check_protected(git_dir, &branches_touched, allowed, true, "protected branch").await? {
+            return refuse(msg);
         }
-        if let Some(msg) = check_protected(Path::new(&git_dir), &tags_touched, allowed, false, "protected tag").await? {
-            warn!("{msg}");
-            return Ok(false);
+        if let Some(msg) = check_protected(git_dir, &tags_touched, allowed, false, "protected tag").await? {
+            return refuse(msg);
         }
     }
 
-    let signed_required_touched = touched_refs(&updates, "refs/heads/", &repo_config.require_signed_commits);
+    // After the protected-ref checks so their message, which names the cause, wins.
+    // Git's own refusal to delete the checked-out branch comes after this hook
+    // has run, so without this check the manifest would lose the branch (and
+    // HEAD) while the client sees the push fail.
+    if let Some(head) = manifest.head.as_deref()
+        && updates.iter().any(|u| u.refname == head && is_zero_sha(&u.new))
+    {
+        return refuse(format!(
+            "push rejected: it deletes the branch HEAD points to ({head}), make another branch the default first"
+        ));
+    }
+
+    // Decision #278, same rule `domain::repo::delete_tag` applies to the web UI.
+    for update in updates.iter().filter(|u| is_zero_sha(&u.new)) {
+        let Some(tag) = update.refname.strip_prefix("refs/tags/") else {
+            continue;
+        };
+        let (_release, release_etag) = remote
+            .get_release(tag)
+            .await
+            .with_context(|| format!("reading the release of tag {tag} before deleting the tag"))?;
+        if release_etag.is_some() {
+            return refuse(format!(
+                "push rejected: tag '{tag}' has a release, delete the release first"
+            ));
+        }
+    }
+
+    let signed_required_touched = touched_refs(updates, "refs/heads/", &repo_config.require_signed_commits);
     if !signed_required_touched.is_empty() {
         let have_tips: Vec<String> = manifest.refs.values().cloned().collect();
         if let Some(msg) = check_signed_commits(
-            &hook_ctx.backend,
-            &hook_ctx.cipher,
-            Path::new(&git_dir),
+            &target.backend,
+            &target.cipher,
+            git_dir,
             &repo_config.full_name,
             &signed_required_touched,
             &have_tips,
         )
         .await?
         {
-            warn!("{msg}");
-            return Ok(false);
+            return refuse(msg);
         }
     }
 
-    for update in &updates {
+    for update in updates {
         let manifest_sha = manifest
             .refs
             .get(&update.refname)
             .cloned()
             .unwrap_or_else(|| zero_sha_like(&update.new));
         if manifest_sha != update.old {
-            warn!(
-                refname = %update.refname,
-                expected = %update.old,
-                current = %manifest_sha,
-                "ref changed in S3 since the last fetch, fetch and retry"
-            );
-            return Ok(false);
+            return Ok(Err(Refusal::Stale(format!(
+                "{} changed on the server since the last fetch (expected {}, now {manifest_sha}), fetch and retry",
+                update.refname, update.old
+            ))));
         }
     }
 
@@ -337,18 +415,18 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
     if let Some(raw_limit) = &repo_config.lfs_max_blob_size {
         let max_size = crate::mirror::gc::parse_size(raw_limit).context("invalid lfs_max_blob_size in repo config")?;
         let mut check_tips: Vec<String> = manifest.refs.values().cloned().collect();
-        for update in &updates {
+        for update in updates {
             if is_zero_sha(&update.new) {
                 continue;
             }
-            let oversized = git::oversized_new_blobs(Path::new(&git_dir), &update.new, &check_tips, max_size).await?;
+            let oversized = git::oversized_new_blobs(git_dir, &update.new, &check_tips, max_size).await?;
             if !oversized.is_empty() {
-                warn!(limit = %raw_limit, "push rejected, blob(s) over the limit without LFS");
+                let mut message = format!("push rejected, blob(s) over the limit ({raw_limit}) without LFS");
                 for (path, size) in &oversized {
-                    warn!(%path, size, "oversized blob");
+                    message.push_str(&format!("\noversized blob: {path} ({size} bytes)"));
                 }
-                warn!("track these with `git lfs track` and re-commit before pushing");
-                return Ok(false);
+                message.push_str("\ntrack these with `git lfs track` and re-commit before pushing");
+                return refuse(message);
             }
             check_tips.push(update.new.clone());
         }
@@ -356,10 +434,10 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
 
     let mut new_manifest = manifest.clone();
     let mut have_tips: Vec<String> = manifest.refs.values().cloned().collect();
-    let tmp_dir = git::scratch_dir(Path::new(&git_dir))?;
-    let mut uploaded_bytes: u64 = 0;
+    let tmp_dir = git::scratch_dir(git_dir)?;
+    let mut uploaded_bytes = 0u64;
 
-    for update in &updates {
+    for update in updates {
         if is_zero_sha(&update.new) {
             new_manifest.refs.remove(&update.refname);
             if new_manifest.head.as_deref() == Some(update.refname.as_str()) {
@@ -367,9 +445,7 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
             }
             continue;
         }
-        if let Some(pack) =
-            git::pack_objects_for_push(Path::new(&git_dir), &update.new, &have_tips, tmp_dir.path()).await?
-        {
+        if let Some(pack) = git::pack_objects_for_push(git_dir, &update.new, &have_tips, tmp_dir.path()).await? {
             // Best-effort quota accounting: a metadata read failing here
             // shouldn't fail the push itself, same tolerance
             // `storage::settings::bump_pack_bytes` (called below) already
@@ -392,11 +468,19 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
 
     match remote.put_manifest(&new_manifest, etag.as_deref()).await? {
         Cas::Ok => {
-            let uid = crate::storage::uid::Uid::from(repo_uid.clone());
+            if new_manifest.head != manifest.head
+                && let Some(head) = &new_manifest.head
+                && let Err(e) = super::record_pushed_head(git_dir, head).await
+            {
+                // The push itself landed; the mirror's HEAD catches up on
+                // the first sync that sees the new manifest.
+                warn!(error = %e, "couldn't record the pushed HEAD for the server");
+            }
+            let uid = crate::storage::uid::Uid::from(repo_uid.to_string());
             if uploaded_bytes > 0 {
                 crate::storage::settings::bump_pack_bytes(
-                    hook_ctx.backend.as_ref(),
-                    &hook_ctx.cipher,
+                    target.backend.as_ref(),
+                    &target.cipher,
                     &uid,
                     uploaded_bytes,
                 )
@@ -421,14 +505,14 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
                 } else {
                     format!("{}..{}", stamped_update.old, stamped_update.new)
                 };
-                let commits = git::rev_list_count(Path::new(&git_dir), &range).await.unwrap_or(0);
+                let commits = git::rev_list_count(git_dir, &range).await.unwrap_or(0);
                 let branch = stamped_update
                     .refname
                     .strip_prefix("refs/heads/")
                     .unwrap_or(&stamped_update.refname);
                 crate::storage::settings::touch_last_push(
-                    hook_ctx.backend.as_ref(),
-                    &hook_ctx.cipher,
+                    target.backend.as_ref(),
+                    &target.cipher,
                     &uid,
                     commits.try_into().unwrap_or(u32::MAX),
                     branch,
@@ -446,11 +530,10 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
             // receive-pack) or on the periodic sweep `gitquarry-server`
             // spawns in-process at startup — see
             // `docs/mirror-external-extraction-concept.md`.
-            Ok(true)
+            Ok(Ok(()))
         }
-        Cas::Conflict => {
-            warn!("conflict updating refs.json in S3 (another push won the race), retry");
-            Ok(false)
-        }
+        Cas::Conflict => Ok(Err(Refusal::Raced(
+            "another push won the race updating the repo, retry".to_string(),
+        ))),
     }
 }

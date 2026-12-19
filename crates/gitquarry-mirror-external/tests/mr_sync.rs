@@ -20,6 +20,7 @@ use std::sync::{Arc, RwLock};
 
 const T0: &str = "2024-01-01T00:00:00Z";
 const T1: &str = "2024-01-01T00:00:01Z";
+const MERGE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
 #[derive(Clone)]
 struct FakeMr {
@@ -196,7 +197,7 @@ async fn handle(State(state): State<Shared>, req: Request) -> Response {
 
 fn merge(mr: &mut FakeMr) {
     mr.state = "merged";
-    mr.merge_commit_sha = Some("fakemergesha".to_string());
+    mr.merge_commit_sha = Some(MERGE_SHA.to_string());
     mr.merged_by = Some("faketester".to_string());
     mr.updated_at = T1.to_string();
 }
@@ -239,7 +240,7 @@ async fn world(direction: SyncDirection, gitlab: FakeGitLab) -> World {
     let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
         .await
         .unwrap();
-    settings.mirror_extra_hosts.push("127.0.0.1".to_string());
+    settings.mirror_extra_hosts.push("http://127.0.0.1".to_string());
     gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
         .await
         .unwrap();
@@ -272,7 +273,9 @@ async fn world(direction: SyncDirection, gitlab: FakeGitLab) -> World {
 
 impl World {
     async fn sweep(&self) {
-        engine::sync_repo_mirrors(&self.ctx, &self.repo).await.unwrap();
+        engine::sync_repo_mirrors(&self.ctx, &self.repo, engine::SyncTrigger::Sweep)
+            .await
+            .unwrap();
     }
 
     async fn local_mr(&self, title: &str, author: &str) -> u64 {
@@ -375,6 +378,34 @@ async fn discovers_a_new_remote_mr_and_links_it() {
     let links = w.links().await;
     assert_eq!(links.len(), 1);
     assert_eq!((links[0].external_number, links[0].local_number), (7, local[0].number));
+}
+
+#[tokio::test]
+async fn a_host_taken_off_the_allowlist_gets_no_mr_sync_either() {
+    let w = world(
+        SyncDirection::Bidirectional,
+        with_mr(FakeMr::open(7, "feature", "external title", "alice", T0)),
+    )
+    .await;
+    w.local_mr("local title", "bob").await;
+    let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(w.ctx.backend().as_ref(), &w.ctx.cipher)
+        .await
+        .unwrap();
+    settings.mirror_extra_hosts.clear();
+    gitquarry_core::storage::settings::put_settings(
+        w.ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &w.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    w.sweep().await;
+
+    // Nothing imported, nothing exported: the forge was never asked.
+    assert_eq!(w.local_mrs().await.len(), 1);
+    assert_eq!(w.gitlab.read().unwrap().mrs.len(), 1);
+    assert!(w.links().await.is_empty());
 }
 
 #[tokio::test]
@@ -499,7 +530,24 @@ async fn merge_on_the_external_side_marks_the_local_mr_merged() {
 
     let local = merge_request::get(&w.ctx, &w.repo, mr).await.unwrap().unwrap();
     assert_eq!(local.status, MrStatus::Merged);
-    assert_eq!(local.merge_commit_sha.as_deref(), Some("fakemergesha"));
+    assert_eq!(local.merge_commit_sha.as_deref(), Some(MERGE_SHA));
+    // Never a bare login: a local user of that name didn't merge it.
+    assert_eq!(local.merged_by.as_deref(), Some("127.0.0.1/faketester"));
+}
+
+#[tokio::test]
+async fn a_merge_whose_sha_isnt_an_object_id_is_not_recorded() {
+    let mut remote = FakeMr::open(7, "feature", "t", "bob", T0);
+    merge(&mut remote);
+    remote.merge_commit_sha = Some("<img src=x>".to_string());
+    let w = world(SyncDirection::Bidirectional, with_mr(remote)).await;
+    let mr = w.local_mr("t", "bob").await;
+    w.link(mr, 7).await;
+    w.sweep().await;
+
+    let local = merge_request::get(&w.ctx, &w.repo, mr).await.unwrap().unwrap();
+    assert_eq!(local.status, MrStatus::Open);
+    assert_eq!(local.merge_commit_sha, None);
 }
 
 #[tokio::test]
@@ -602,7 +650,7 @@ async fn a_concurrent_link_write_doesnt_cost_the_comment_dedup_state() {
 async fn only_open_same_repo_mrs_are_exported() {
     let w = world(SyncDirection::Bidirectional, FakeGitLab::default()).await;
     let closed = w.local_mr("closed one", "bob").await;
-    merge_request::close(&w.ctx, &w.repo, closed, gitquarry_i18n::Locale::En)
+    merge_request::close(&w.ctx, &w.repo, closed, None, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let fork = w.local_mr("from a fork", "bob").await;

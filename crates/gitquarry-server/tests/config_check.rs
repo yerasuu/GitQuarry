@@ -1,0 +1,348 @@
+//! `gitquarry config check` run as the real binary against local buckets.
+
+use gitquarry_test_support::private_file::write_private;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const PASSPHRASE: &str = "passphrase-marker-5b1e9c";
+const WRONG_PASSPHRASE: &str = "wrong-marker-77c2d4";
+const TOKEN: &str = "token-marker-a90f31";
+const MODULE_TOKEN: &str = "module-token-marker-3e6b08";
+const TOKEN_VAR: &str = "GQ_CONFIG_CHECK_TEST_TOKEN";
+
+/// A temp dir holding an empty `files` bucket (the engine whose layout shows
+/// whether `.conf/encryption.json` exists) and nothing else.
+struct Setup {
+    dir: tempfile::TempDir,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("bucket")).unwrap();
+        Setup { dir }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Writes `gitquarry.toml` with `passphrase` as written (a literal or a
+    /// source) and `extra` appended.
+    fn config(&self, passphrase: &str, extra: &str) -> PathBuf {
+        let path = self.path("gitquarry.toml");
+        let text = format!(
+            "[buckets.main]\ndriver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = {passphrase:?}\n{extra}",
+            self.path("bucket").to_string_lossy()
+        );
+        write_private(&path, text).unwrap();
+        path
+    }
+
+    fn command(&self, subcommand: &str) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_gitquarry"));
+        cmd.arg(subcommand)
+            .current_dir(self.dir.path())
+            .env_remove("GITQUARRY_CONFIG")
+            .env_remove("GITQUARRY_FEDERATION_CONFIG")
+            .env_remove("GITQUARRY_TRACKER_CONFIG")
+            .env_remove("GITQUARRY_ARTIFACTS_CONFIG")
+            .env("XDG_CONFIG_HOME", self.path("xdg-config"))
+            .env("XDG_DATA_HOME", self.path("xdg-data"))
+            .env("XDG_CACHE_HOME", self.path("xdg-cache"))
+            .env("NO_COLOR", "1");
+        cmd
+    }
+
+    /// Bootstraps the bucket the way a server's first start does.
+    fn initialise(&self, config: &Path) {
+        let out = self
+            .command("migrate")
+            .env("GITQUARRY_CONFIG", config)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    }
+
+    fn check(&self, config: &Path, configure: impl FnOnce(&mut Command)) -> Output {
+        let mut cmd = self.command("config");
+        cmd.arg("check").arg("--config").arg(config);
+        configure(&mut cmd);
+        cmd.output().unwrap()
+    }
+
+    fn encryption_meta(&self) -> PathBuf {
+        self.path("bucket/.conf/encryption.json")
+    }
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn stdout_lines(out: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Every output line is a check line, and no secret value appears anywhere.
+fn assert_clean(out: &Output) {
+    let all = text(out);
+    for marker in [PASSPHRASE, WRONG_PASSPHRASE, TOKEN, MODULE_TOKEN] {
+        assert!(!all.contains(marker), "{marker} leaked:\n{all}");
+    }
+    assert!(!all.contains('\u{1b}'), "ANSI escape in:\n{all}");
+    for line in stdout_lines(out) {
+        assert!(
+            ["ok ", "warn ", "fail "].iter().any(|p| line.starts_with(p)),
+            "not a check line: {line:?}"
+        );
+    }
+}
+
+fn assert_has(out: &Output, line: &str) {
+    assert!(
+        stdout_lines(out).iter().any(|l| l == line),
+        "missing {line:?} in:\n{}",
+        text(out)
+    );
+}
+
+fn fail_lines(out: &Output) -> Vec<String> {
+    stdout_lines(out)
+        .into_iter()
+        .filter(|l| l.starts_with("fail "))
+        .collect()
+}
+
+#[test]
+fn a_good_config_reports_every_check_ok() {
+    let s = Setup::new();
+    s.initialise(&s.config(PASSPHRASE, ""));
+    let secret = s.path("passphrase");
+    write_private(&secret, format!("{PASSPHRASE}\n")).unwrap();
+    let tracker = format!(
+        "\n[tracker]\ninternal_bind = \"127.0.0.1:1\"\ninternal_token = \"env:{TOKEN_VAR}\"\ntracker_url = \"http://127.0.0.1:2\"\n"
+    );
+    let config = s.config(&format!("file:{}", secret.display()), &tracker);
+    let module = s.path("gitquarry-tracker.toml");
+    write_private(&module, format!("internal_token = {MODULE_TOKEN:?}\n")).unwrap();
+
+    let out = s.check(&config, |cmd| {
+        cmd.env(TOKEN_VAR, TOKEN);
+    });
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_clean(&out);
+    assert_has(&out, &format!("ok config: {}", config.display()));
+    assert_has(
+        &out,
+        &format!("ok secret buckets.main.passphrase: file:{}", secret.display()),
+    );
+    assert_has(&out, &format!("ok secret tracker.internal_token: env:{TOKEN_VAR}"));
+    assert_has(&out, "ok bucket main: the passphrase opens the bucket");
+    assert_has(&out, "ok tracker: [tracker] valid");
+    assert_has(&out, "ok federation: [federation] absent");
+    assert_has(
+        &out,
+        "ok webhooks: [webhooks] absent: https only; allow_hosts: none; allow_cidrs: none",
+    );
+    // The module's own file is found in the cwd and only informs.
+    assert_has(
+        &out,
+        &format!(
+            "warn tracker-config: {}: internal_token differs from [tracker].internal_token in gitquarry.toml",
+            module.display()
+        ),
+    );
+    assert!(fail_lines(&out).is_empty(), "{}", text(&out));
+}
+
+#[test]
+fn a_previous_token_is_reported_and_one_equal_to_the_current_warns() {
+    let s = Setup::new();
+    s.initialise(&s.config(PASSPHRASE, ""));
+    let previous = s.path("previous-token");
+    write_private(&previous, format!("{TOKEN}\n")).unwrap();
+    let tracker = format!(
+        "\n[tracker]\ninternal_bind = \"127.0.0.1:1\"\ninternal_token = {TOKEN:?}\n\
+         internal_token_previous = \"file:{}\"\ntracker_url = \"http://127.0.0.1:2\"\n",
+        previous.display()
+    );
+    let config = s.config(PASSPHRASE, &tracker);
+    let module = s.path("gitquarry-tracker.toml");
+    write_private(
+        &module,
+        format!("internal_token = {TOKEN:?}\ninternal_token_previous = {TOKEN:?}\n"),
+    )
+    .unwrap();
+
+    let out = s.check(&config, |_| {});
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_clean(&out);
+    assert_has(
+        &out,
+        &format!("ok secret tracker.internal_token_previous: file:{}", previous.display()),
+    );
+    assert_has(
+        &out,
+        "warn tracker: [tracker]: internal_token_previous equals internal_token, so the token was not rotated",
+    );
+    assert_has(
+        &out,
+        &format!(
+            "warn tracker-config: {}: internal_token_previous equals internal_token, so the token was not rotated",
+            module.display()
+        ),
+    );
+    assert_has(
+        &out,
+        &format!(
+            "ok tracker-config: {}: internal_token matches [tracker]",
+            module.display()
+        ),
+    );
+}
+
+#[test]
+fn a_wrong_passphrase_fails_once_without_naming_either() {
+    let s = Setup::new();
+    s.initialise(&s.config(PASSPHRASE, ""));
+    let config = s.config(WRONG_PASSPHRASE, "");
+
+    let out = s.check(&config, |_| {});
+
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_clean(&out);
+    assert_has(&out, "ok secret buckets.main.passphrase: literal");
+    let fails = fail_lines(&out);
+    assert_eq!(fails.len(), 1, "{}", text(&out));
+    assert!(fails[0].starts_with("fail bucket main: "), "{}", fails[0]);
+    assert!(fails[0].contains("doesn't match the passphrase"), "{}", fails[0]);
+}
+
+#[test]
+fn a_missing_secret_file_fails() {
+    let s = Setup::new();
+    let missing = s.path("no-such-secret");
+    let config = s.config(&format!("file:{}", missing.display()), "");
+
+    let out = s.check(&config, |_| {});
+
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_clean(&out);
+    let fails = fail_lines(&out);
+    assert_eq!(fails.len(), 1, "{}", text(&out));
+    assert!(fails[0].starts_with("fail load: "), "{}", fails[0]);
+    assert!(
+        fails[0].contains(&format!("file:{}", missing.display())),
+        "{}",
+        fails[0]
+    );
+    assert!(
+        !text(&out).contains("bucket main"),
+        "went on to the bucket:\n{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn a_group_writable_secret_file_fails() {
+    let s = Setup::new();
+    let secret = s.path("passphrase");
+    write_private(&secret, PASSPHRASE).unwrap();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o620)).unwrap();
+    let config = s.config(&format!("file:{}", secret.display()), "");
+
+    let out = s.check(&config, |_| {});
+
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_clean(&out);
+    let fails = fail_lines(&out);
+    assert_eq!(fails.len(), 1, "{}", text(&out));
+    assert!(fails[0].contains("lets group or others write it"), "{}", fails[0]);
+}
+
+#[test]
+fn an_uninitialised_bucket_is_reported_and_left_alone() {
+    let s = Setup::new();
+    let config = s.config(PASSPHRASE, "");
+
+    for _ in 0..2 {
+        let out = s.check(&config, |_| {});
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        assert_clean(&out);
+        assert_has(
+            &out,
+            "ok bucket main: not initialised (no .conf/encryption.json; the server creates it on its first start)",
+        );
+        assert!(!s.encryption_meta().exists(), "the check initialised the bucket");
+    }
+}
+
+/// The TOML parser quotes the line it stops at; that line may be a literal
+/// secret, so only its number is reported.
+#[test]
+fn a_toml_error_does_not_echo_the_line() {
+    let s = Setup::new();
+    let config = s.path("gitquarry.toml");
+    write_private(&config, format!("[buckets.main]\npassphrase = \"{PASSPHRASE}\n")).unwrap();
+
+    let out = s.check(&config, |_| {});
+
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_clean(&out);
+    let fails = fail_lines(&out);
+    assert_eq!(fails.len(), 1, "{}", text(&out));
+    assert!(fails[0].contains("is not valid TOML at line 2"), "{}", fails[0]);
+}
+
+#[test]
+fn bad_arguments_exit_two() {
+    let s = Setup::new();
+    for args in [&[][..], &["bogus"], &["check", "--config"], &["check", "--nope"]] {
+        let out = s.command("config").args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", text(&out));
+        assert!(out.stdout.is_empty(), "{args:?}: {}", text(&out));
+    }
+}
+
+#[test]
+fn the_webhooks_policy_is_reported_and_a_bad_cidr_fails_the_load() {
+    let s = Setup::new();
+    s.initialise(&s.config(PASSPHRASE, ""));
+    let good = s.config(
+        PASSPHRASE,
+        "\n[webhooks]\nallow_hosts = [\"ci.internal\"]\nallow_cidrs = [\"10.20.0.0/16\"]\n",
+    );
+
+    let out = s.check(&good, |_| {});
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_clean(&out);
+    assert_has(
+        &out,
+        "ok webhooks: [webhooks] valid: https only; allow_hosts: ci.internal; allow_cidrs: 10.20.0.0/16",
+    );
+
+    let bad = s.config(PASSPHRASE, "\n[webhooks]\nallow_cidrs = [\"10.20.0.1/16\"]\n");
+
+    let out = s.check(&bad, |_| {});
+
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_clean(&out);
+    let fails = fail_lines(&out);
+    assert!(
+        fails.len() == 1 && fails[0].starts_with("fail load: ") && fails[0].contains("host bits"),
+        "{}",
+        text(&out)
+    );
+}

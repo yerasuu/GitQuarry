@@ -2,6 +2,7 @@ use super::super::super::{Locale, msg};
 
 msg!(username_label() { Locale::Es => "usuario", Locale::En => "username" });
 msg!(password_label() { Locale::Es => "password", Locale::En => "password" });
+msg!(login_title() { Locale::Es => "Iniciar sesion", Locale::En => "Sign in" });
 msg!(log_in_button() { Locale::Es => "iniciar sesion", Locale::En => "log in" });
 msg!(log_in_with_oidc_link() { Locale::Es => "iniciar sesion con OIDC", Locale::En => "log in with OIDC" });
 

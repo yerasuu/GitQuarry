@@ -12,18 +12,45 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
-use subtle::ConstantTimeEq;
+use std::time::Duration;
+use subtle::{Choice, ConstantTimeEq};
 
 /// Header carrying the shared secret every loopback call authenticates
 /// with — same value every existing copy already used.
 pub const INTERNAL_TOKEN_HEADER: &str = "x-internal-token";
 
-/// Constant-time over the token bytes, so a caller probing the loopback
-/// port can't recover the shared secret byte by byte from response timing.
-pub fn token_matches(headers: &HeaderMap, expected: &str) -> bool {
-    headers
-        .get(INTERNAL_TOKEN_HEADER)
-        .is_some_and(|got| bool::from(got.as_bytes().ct_eq(expected.as_bytes())))
+/// The `internal_token` values a loopback listener accepts: the current one,
+/// and during a rotation the one it replaces, so the processes of a pair can
+/// be restarted one at a time (`docs/secret-rotation.md`). What a process
+/// sends is always the current one, never this.
+///
+/// No `Debug`, so it can't end up in a log.
+#[derive(Clone)]
+pub struct AcceptedTokens {
+    current: String,
+    previous: Option<String>,
+}
+
+impl AcceptedTokens {
+    pub fn new(current: String, previous: Option<String>) -> Self {
+        AcceptedTokens { current, previous }
+    }
+
+    /// Constant-time over the token bytes, so a caller probing the loopback
+    /// port can't recover a secret byte by byte from response timing. Both
+    /// tokens are always compared, so the timing doesn't tell which matched.
+    pub fn matches(&self, headers: &HeaderMap) -> bool {
+        let Some(got) = headers.get(INTERNAL_TOKEN_HEADER) else {
+            return false;
+        };
+        let got = got.as_bytes();
+        let current = got.ct_eq(self.current.as_bytes());
+        let previous = self
+            .previous
+            .as_ref()
+            .map_or(Choice::from(0), |previous| got.ct_eq(previous.as_bytes()));
+        bool::from(current | previous)
+    }
 }
 
 /// `true` unless the caller's `gitquarry-wire` build doesn't match this
@@ -37,6 +64,46 @@ pub fn wire_version_matches(headers: &HeaderMap) -> bool {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u32>().ok())
         .is_some_and(|got| got == crate::WIRE_PROTOCOL_VERSION)
+}
+
+/// Loopback peers are on the same host, so a connect that takes longer than
+/// this means the peer is wedged or the address is wrong, not a slow network.
+pub const LOOPBACK_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Bounds a whole loopback call. A tracker request does a handful of S3
+/// round trips and may call back into core; past this the peer is hung, and
+/// without a bound one hung peer holds every webui request that reaches it.
+pub const LOOPBACK_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The HTTP client for a core<->module loopback leg, with
+/// [`LOOPBACK_CONNECT_TIMEOUT`] and [`LOOPBACK_REQUEST_TIMEOUT`] applied:
+/// a request that exceeds either fails with `reqwest::Error::is_timeout`.
+///
+/// # Errors
+///
+/// When reqwest can't build its client (its TLS backend failing to load).
+pub fn loopback_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(LOOPBACK_CONNECT_TIMEOUT)
+        .timeout(LOOPBACK_REQUEST_TIMEOUT)
+        .build()
+}
+
+/// The HTTP client for a loopback leg whose bodies run to gigabytes
+/// (`gitquarry-artifacts`' packages), with only [`LOOPBACK_CONNECT_TIMEOUT`].
+/// A total timeout would cut a large transfer that is still moving, and
+/// reqwest's `read_timeout` can't stand in for an inactivity timeout: until
+/// the response headers arrive it is one fixed deadline from the start of
+/// the request, so it would cut a slow upload too. The caller must bound
+/// inactivity itself.
+///
+/// # Errors
+///
+/// When reqwest can't build its client (its TLS backend failing to load).
+pub fn streaming_loopback_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(LOOPBACK_CONNECT_TIMEOUT)
+        .build()
 }
 
 #[derive(Serialize)]
@@ -54,10 +121,10 @@ pub fn json_error(status: StatusCode, message: &str) -> Response {
 }
 
 /// The middleware every loopback listener in this codebase layers onto its
-/// router: reject with 401 on a missing/wrong `X-Internal-Token`, 409 on a
-/// wire-version mismatch, otherwise pass through unchanged.
-pub async fn require_internal_token(expected: &str, req: Request, next: Next) -> Response {
-    if !token_matches(req.headers(), expected) {
+/// router: reject with 401 on an `X-Internal-Token` missing or not in
+/// `accepted`, 409 on a wire-version mismatch, otherwise pass through unchanged.
+pub async fn require_internal_token(accepted: &AcceptedTokens, req: Request, next: Next) -> Response {
+    if !accepted.matches(req.headers()) {
         return json_error(StatusCode::UNAUTHORIZED, "missing or invalid internal token");
     }
     if !wire_version_matches(req.headers()) {

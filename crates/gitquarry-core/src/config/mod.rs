@@ -5,10 +5,12 @@
 //! `docs/webui-crate-split-concept.md`).
 
 use anyhow::{Context, Result, bail};
+use gitquarry_config::{ConfigFile, Secret};
+use gitquarry_wire::ipc::AcceptedTokens;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use tracing::warn;
 
 // Which storage driver a bucket uses, and that driver's connection
 // parameters, now live in the `s3db` crate (it needs them to build a
@@ -21,10 +23,18 @@ pub use s3db::{BackendConfig, LocalEngine, LocalParams, R2Params, ResilienceConf
 /// root, NOT under `.conf/`: `.conf/` is for everything else (remote config
 /// on the bucket side in the storage backend, see
 /// `storage::settings`/`auth::access`/`crypto::bootstrap` — a different
-/// namespace, backend keys, not local filesystem).
-const LOCAL_CONFIG_NAME: &str = "gitquarry.toml";
+/// namespace, backend keys, not local filesystem). The user global one is
+/// `config.toml`, unlike the module binaries, whose global file keeps their
+/// local name.
+const CONFIG_FILE: ConfigFile = ConfigFile {
+    env_var: "GITQUARRY_CONFIG",
+    local_name: "gitquarry.toml",
+    global_name: "config.toml",
+};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+const READ_HINT: &str = "create the file with [buckets.<name>] sections";
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct BucketConfig {
     #[serde(flatten)]
     pub backend: BackendConfig,
@@ -34,7 +44,7 @@ pub struct BucketConfig {
     /// must never be able to read anything in the clear. Never stored on
     /// the backend; only the salt derived from it (see
     /// [`crate::crypto::bootstrap`]).
-    pub passphrase: String,
+    pub passphrase: Secret,
     /// Concurrency caps, retry/backoff, circuit breaker, and the
     /// cross-request raw-bytes LRU (`resilience.cache.*`) that
     /// [`crate::storage::build_backend`] wraps this bucket's driver in.
@@ -59,7 +69,11 @@ pub struct FederationSection {
     /// Shared secret gating every `/_internal/*` request, manually kept
     /// identical to `gitquarry-federation.toml`'s own `internal_token` — no
     /// auto-generation, no filesystem coupling between the two configs.
-    pub internal_token: String,
+    pub internal_token: Secret,
+    /// During a rotation, the token `internal_token` replaces: still accepted
+    /// on the loopback listener, never sent (`docs/secret-rotation.md`).
+    #[serde(default)]
+    pub internal_token_previous: Option<Secret>,
     /// `gitquarry-federation`'s own loopback address (its `listen`) —
     /// where core forwards the outbound proxy routes (`/_peers`,
     /// `/_profile/*/tokens`, `/_api/*`, ...) it registers on its public
@@ -68,6 +82,276 @@ pub struct FederationSection {
     /// own `/_internal-out/*` subset (see `gitquarry-federation`'s
     /// `web` module doc comment for why).
     pub federation_url: String,
+    /// Lets core's own calls to a peer (the layer-2 `git fetch`, the PR tab)
+    /// use `http://` and reach internal addresses, like the key of the same
+    /// name in `gitquarry-federation.toml` does for federation's: for a lab
+    /// whose peers live on loopback or a private network. Off by default.
+    #[serde(default)]
+    pub allow_insecure_peers: bool,
+}
+
+/// `[tracker]` in `gitquarry.toml` — optional, same "`None` = feature fully
+/// off, never a half-wired no-op" pattern `oidc: Option<OidcClient>`
+/// already establishes. Absent means core has no way to reach `gitquarry-tracker`'s
+/// loopback API and the issues/board/milestones tabs disappear entirely
+/// from the web UI. See `docs/tracker-binary-split-concept.md`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TrackerSection {
+    /// Loopback address the `/_internal/*` server binds to — see
+    /// `docs/tracker-binary-split-concept.md`.
+    pub internal_bind: String,
+    /// Shared secret gating that server, manually kept identical to
+    /// `gitquarry-tracker.toml`'s own `internal_token`.
+    pub internal_token: Secret,
+    /// During a rotation, the token `internal_token` replaces: still accepted
+    /// on the loopback listener, never sent (`docs/secret-rotation.md`).
+    #[serde(default)]
+    pub internal_token_previous: Option<Secret>,
+    /// `gitquarry-tracker`'s own loopback address (its `listen`) — where
+    /// `webui` forwards issue/board/milestone CRUD, and where core pushes a
+    /// PR-merge notification for issue auto-close.
+    pub tracker_url: String,
+}
+
+/// `[artifacts]` in `gitquarry.toml` — optional, same "`None` = feature
+/// fully off" pattern as [`TrackerSection`]. Absent means core never mounts
+/// `/_internal/artifacts/*`, so a `gitquarry-artifacts` process pointed at it
+/// gets no permission answer and refuses every publish. See
+/// `docs/artifacts-concept.md`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ArtifactsSection {
+    /// Loopback address core's artifacts-only `/_internal/*` server binds
+    /// to: what `gitquarry-artifacts.toml`'s `core_internal_url` points at.
+    pub internal_bind: String,
+    /// Shared secret gating that server, manually kept identical to
+    /// `gitquarry-artifacts.toml`'s own `internal_token`.
+    pub internal_token: Secret,
+    /// During a rotation, the token `internal_token` replaces: still accepted
+    /// on the loopback listener, never sent (`docs/secret-rotation.md`).
+    #[serde(default)]
+    pub internal_token_previous: Option<Secret>,
+    /// `gitquarry-artifacts`'s own loopback address (its `listen`), as a full
+    /// `http://host:port` base URL.
+    pub artifacts_url: String,
+}
+
+impl FederationSection {
+    /// What core's loopback listener for this module accepts.
+    pub fn accepted_tokens(&self) -> AcceptedTokens {
+        accepted_tokens(&self.internal_token, self.internal_token_previous.as_ref())
+    }
+}
+
+impl TrackerSection {
+    /// What core's loopback listener for this module accepts.
+    pub fn accepted_tokens(&self) -> AcceptedTokens {
+        accepted_tokens(&self.internal_token, self.internal_token_previous.as_ref())
+    }
+}
+
+impl ArtifactsSection {
+    /// What core's loopback listener for this module accepts.
+    pub fn accepted_tokens(&self) -> AcceptedTokens {
+        accepted_tokens(&self.internal_token, self.internal_token_previous.as_ref())
+    }
+}
+
+/// An IP literal in the loopback range, not a hostname that could resolve elsewhere.
+fn require_loopback(section: &str, bind: &str, path: &Path) -> Result<()> {
+    let addr: std::net::SocketAddr = bind.parse().with_context(|| {
+        format!(
+            "[{section}] `internal_bind` = {bind:?} in {} is not an ip:port",
+            path.display()
+        )
+    })?;
+    if !addr.ip().is_loopback() {
+        bail!(
+            "[{section}] `internal_bind` = {bind} in {} is not a loopback address (use 127.0.0.1 or [::1])",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn is_blank(current: &Secret, previous: Option<&Secret>) -> bool {
+    std::iter::once(current)
+        .chain(previous)
+        .any(|token| token.expose().trim().is_empty())
+}
+
+fn accepted_tokens(current: &Secret, previous: Option<&Secret>) -> AcceptedTokens {
+    AcceptedTokens::new(
+        current.expose().to_owned(),
+        previous.map(|previous| previous.expose().to_owned()),
+    )
+}
+
+/// `[api]` in `gitquarry.toml`: how much one client may ask of `/_api/v1`
+/// (see [`crate::api::limits`]). Optional, as is every key in it; a missing
+/// one keeps its default. Each value can be lowered, never raised past the
+/// ceiling the API module names for it: a value outside `1..=ceiling` stops
+/// startup, so an operator learns of it instead of getting a silent clamp.
+///
+/// ```toml
+/// [api]
+/// requests_per_minute = 120
+/// failed_auth_per_minute = 30
+/// max_page_size = 100
+/// max_response_bytes = 1048576
+/// path_required_above_mib = 256
+/// max_token_lifetime_days = 365
+/// ```
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApiSection {
+    /// Requests per minute one API token may make, counted per token.
+    /// Default 120, ceiling [`crate::api::limits::REQUESTS_PER_MINUTE_CEILING`].
+    pub requests_per_minute: u32,
+    /// Requests per minute without a token, or with one the API refuses,
+    /// counted per client address as [`Config::trust_forwarded_for`]
+    /// resolves it. Past it the address gets `429` before any token is
+    /// looked up, which is what bounds guessing secrets. Default 30, ceiling
+    /// [`crate::api::limits::FAILED_AUTH_PER_MINUTE_CEILING`].
+    pub failed_auth_per_minute: u32,
+    /// Most items one page of a listing holds; a `limit=` above it is
+    /// refused, and the default page is the smaller of 50 and this. Default
+    /// and ceiling [`crate::api::cursor::MAX_LIMIT`].
+    pub max_page_size: u32,
+    /// Most bytes one response body holds; a larger one is answered with
+    /// `response_too_large` instead. At least
+    /// [`crate::api::limits::MIN_RESPONSE_BYTES`], so an error body always
+    /// fits. Default 1 MiB, ceiling
+    /// [`crate::api::limits::MAX_RESPONSE_BYTES_CEILING`].
+    pub max_response_bytes: u32,
+    /// Size of a repo's object store, in MiB, above which a log or a text
+    /// search must name a `path`: unscoped, either walks the whole repo.
+    /// `0` asks for a path on every repo. Default 256, ceiling
+    /// [`crate::api::limits::PATH_REQUIRED_ABOVE_MIB_CEILING`].
+    pub path_required_above_mib: u32,
+    /// Most days a personal access token (git or API) may live when it is
+    /// created or renewed; asking for more is refused. Absent (`None`) is
+    /// [`crate::auth::domain::pat::DEFAULT_MAX_LIFETIME_DAYS`], applied by
+    /// [`crate::api::limits::ApiLimits::new`]; an explicit `0` sets no
+    /// maximum, and only then may a token be created without an expiry.
+    /// Tokens created before it was set keep the expiry they have. Ceiling
+    /// [`crate::auth::domain::pat::MAX_LIFETIME_DAYS`].
+    pub max_token_lifetime_days: Option<u32>,
+}
+
+impl Default for ApiSection {
+    fn default() -> Self {
+        ApiSection {
+            requests_per_minute: 120,
+            failed_auth_per_minute: 30,
+            max_page_size: crate::api::cursor::MAX_LIMIT,
+            max_response_bytes: 1024 * 1024,
+            path_required_above_mib: 256,
+            max_token_lifetime_days: None,
+        }
+    }
+}
+
+impl ApiSection {
+    fn check(&self, path: &Path) -> Result<()> {
+        use crate::api::limits;
+        let keys = [
+            (
+                "requests_per_minute",
+                self.requests_per_minute,
+                1,
+                limits::REQUESTS_PER_MINUTE_CEILING,
+            ),
+            (
+                "failed_auth_per_minute",
+                self.failed_auth_per_minute,
+                1,
+                limits::FAILED_AUTH_PER_MINUTE_CEILING,
+            ),
+            ("max_page_size", self.max_page_size, 1, crate::api::cursor::MAX_LIMIT),
+            (
+                "max_response_bytes",
+                self.max_response_bytes,
+                limits::MIN_RESPONSE_BYTES,
+                limits::MAX_RESPONSE_BYTES_CEILING,
+            ),
+            (
+                "path_required_above_mib",
+                self.path_required_above_mib,
+                0,
+                limits::PATH_REQUIRED_ABOVE_MIB_CEILING,
+            ),
+            (
+                "max_token_lifetime_days",
+                self.max_token_lifetime_days.unwrap_or(0),
+                0,
+                crate::auth::domain::pat::MAX_LIFETIME_DAYS,
+            ),
+        ];
+        for (key, value, floor, ceiling) in keys {
+            if !(floor..=ceiling).contains(&value) {
+                bail!(
+                    "[api] {key} = {value} in {} is out of range (use {floor} to {ceiling})",
+                    path.display()
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `[lfs]`: bounds on Git LFS object transfers over HTTP. Optional; a
+/// value outside its range stops startup.
+///
+/// ```toml
+/// [lfs]
+/// max_object_bytes = 2147483648
+/// max_concurrent_downloads = 16
+/// ```
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LfsSection {
+    /// Largest object `PUT .../info/lfs/objects/<oid>` accepts, answered
+    /// with 413 past it. The upload is spooled to `TMPDIR` while it is
+    /// hashed, so this is also what one upload can put on that disk.
+    /// Default 2 GiB, from 1 MiB to 64 GiB.
+    pub max_object_bytes: u64,
+    /// Object downloads served at once, anonymous ones on public repos
+    /// included. Each decrypts the whole object into `TMPDIR` before the
+    /// first byte goes out; one more is answered with 503 and
+    /// `Retry-After` instead of queueing. Default 16, from 1 to 1024.
+    pub max_concurrent_downloads: u32,
+}
+
+impl Default for LfsSection {
+    fn default() -> Self {
+        LfsSection {
+            max_object_bytes: 2 << 30,
+            max_concurrent_downloads: 16,
+        }
+    }
+}
+
+impl LfsSection {
+    fn check(&self, path: &Path) -> Result<()> {
+        let keys = [
+            ("max_object_bytes", self.max_object_bytes, 1 << 20, 64 << 30),
+            (
+                "max_concurrent_downloads",
+                u64::from(self.max_concurrent_downloads),
+                1,
+                1024,
+            ),
+        ];
+        for (key, value, floor, ceiling) in keys {
+            if !(floor..=ceiling).contains(&value) {
+                bail!(
+                    "[lfs] {key} = {value} in {} is out of range (use {floor} to {ceiling})",
+                    path.display()
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -76,6 +360,16 @@ struct RawConfig {
     buckets: BTreeMap<String, BucketConfig>,
     #[serde(default)]
     federation: Option<FederationSection>,
+    #[serde(default)]
+    tracker: Option<TrackerSection>,
+    #[serde(default)]
+    artifacts: Option<ArtifactsSection>,
+    #[serde(default)]
+    api: ApiSection,
+    #[serde(default)]
+    lfs: LfsSection,
+    #[serde(default)]
+    webhooks: crate::webhooks::DestinationPolicy,
     /// Which bucket this instance serves when no `--bucket` is passed. Only
     /// meaningful with several sections configured, which is the normal
     /// shape once a bucket exists purely as a backup destination
@@ -101,6 +395,17 @@ struct RawConfig {
     /// the proxy's single address and shares one bucket.
     #[serde(default)]
     trust_forwarded_for: bool,
+    /// Seconds a SIGTERM drain waits for running clones, pushes and their
+    /// bookkeeping before cutting them; `--shutdown-grace` overrides it.
+    /// Absent means [`crate::shutdown::Grace::DEFAULT`].
+    #[serde(default)]
+    shutdown_grace_secs: Option<u64>,
+    /// Seconds between the first SIGTERM and the start of the drain, during
+    /// which `/_readyz` answers 503 while both ports keep serving;
+    /// `--shutdown-unready` overrides it. Absent means
+    /// [`crate::shutdown::Unready::DEFAULT`].
+    #[serde(default)]
+    shutdown_unready_secs: Option<u64>,
 }
 
 /// Mirror of `RawConfig` for writing instead of reading — kept separate so
@@ -110,16 +415,34 @@ struct RawConfig {
 /// bound it doesn't need.
 #[derive(Serialize)]
 struct RawConfigOut<'a> {
-    buckets: BTreeMap<&'a str, &'a BucketConfig>,
+    buckets: BTreeMap<&'a str, BucketConfigOut<'a>>,
+}
+
+/// [`BucketConfig`] as written. [`Secret`] has no `Serialize`, so the one
+/// place that writes a passphrase to disk does it here, escaped so a value
+/// such as `env:x` reads back as itself rather than as a source.
+#[derive(Serialize)]
+struct BucketConfigOut<'a> {
+    #[serde(flatten)]
+    backend: &'a BackendConfig,
+    passphrase: Cow<'a, str>,
+    resilience: &'a ResilienceConfig,
 }
 
 #[derive(Debug)]
 pub struct Config {
     buckets: BTreeMap<String, BucketConfig>,
     federation: Option<FederationSection>,
+    tracker: Option<TrackerSection>,
+    artifacts: Option<ArtifactsSection>,
+    api: ApiSection,
+    lfs: LfsSection,
+    webhooks: crate::webhooks::DestinationPolicy,
     default_bucket: Option<String>,
     allow_push_create: bool,
     trust_forwarded_for: bool,
+    shutdown_grace: Option<crate::shutdown::Grace>,
+    shutdown_unready: Option<crate::shutdown::Unready>,
     /// Where it was loaded from. Goes into error messages so you can fix it
     /// without guessing which candidate won.
     path: PathBuf,
@@ -127,14 +450,23 @@ pub struct Config {
 
 impl Config {
     pub fn load_from(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| {
-            format!(
-                "couldn't read config {} (create the file with [buckets.<name>] sections)",
-                path.display()
-            )
-        })?;
-        let mut raw: RawConfig =
-            toml::from_str(&text).with_context(|| format!("invalid config in {}", path.display()))?;
+        Self::from_raw(CONFIG_FILE.load(path, READ_HINT)?, path)
+    }
+
+    /// [`Config::load_from`] without the warnings about a config or `file:`
+    /// secret group or others can read (see
+    /// [`gitquarry_config::load_toml_quiet`]); refusals and validation are the
+    /// same. Meant for the pre-receive hook, which would otherwise log them
+    /// once per push.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Config::load_from`].
+    pub fn load_from_quiet(path: &Path) -> Result<Self> {
+        Self::from_raw(CONFIG_FILE.load_quiet(path, READ_HINT)?, path)
+    }
+
+    fn from_raw(mut raw: RawConfig, path: &Path) -> Result<Self> {
         if raw.buckets.is_empty() {
             bail!(
                 "config {} has no buckets: add a [buckets.<name>] section",
@@ -143,12 +475,50 @@ impl Config {
         }
         for (name, bucket) in &mut raw.buckets {
             bucket.resilience.local_dir = resolve_local_dir(name, &bucket.resilience.local_dir, path);
-            if bucket.passphrase.trim().is_empty() {
+            resolve_cache_dir(name, &mut bucket.resilience.cache.backing);
+            if bucket.passphrase.expose().trim().is_empty() {
                 bail!(
                     "[buckets.{name}] in {} has no `passphrase` (mandatory: encrypts everything \
                      uploaded to this bucket)",
                     path.display()
                 );
+            }
+        }
+        // An empty secret would compare equal to an empty `X-Internal-Token`
+        // header, letting any loopback caller through.
+        if let Some(federation) = &raw.federation
+            && is_blank(&federation.internal_token, federation.internal_token_previous.as_ref())
+        {
+            bail!(
+                "[federation] in {} has an empty `internal_token` or `internal_token_previous` (mandatory: must match gitquarry-federation.toml's)",
+                path.display()
+            );
+        }
+        if let Some(tracker) = &raw.tracker
+            && is_blank(&tracker.internal_token, tracker.internal_token_previous.as_ref())
+        {
+            bail!(
+                "[tracker] in {} has an empty `internal_token` or `internal_token_previous` (mandatory: must match gitquarry-tracker.toml's)",
+                path.display()
+            );
+        }
+        if let Some(artifacts) = &raw.artifacts
+            && is_blank(&artifacts.internal_token, artifacts.internal_token_previous.as_ref())
+        {
+            bail!(
+                "[artifacts] in {} has an empty `internal_token` or `internal_token_previous` (mandatory: must match gitquarry-artifacts.toml's)",
+                path.display()
+            );
+        }
+        // The loopback API speaks plain HTTP with a bearer token and trusts the
+        // `username` in some bodies, so it must not be reachable from the network.
+        for (section, bind) in [
+            ("federation", raw.federation.as_ref().map(|s| &s.internal_bind)),
+            ("tracker", raw.tracker.as_ref().map(|s| &s.internal_bind)),
+            ("artifacts", raw.artifacts.as_ref().map(|s| &s.internal_bind)),
+        ] {
+            if let Some(bind) = bind {
+                require_loopback(section, bind, path)?;
             }
         }
         if let Some(name) = &raw.default_bucket
@@ -160,12 +530,31 @@ impl Config {
                 path.display()
             );
         }
+        raw.api.check(path)?;
+        raw.lfs.check(path)?;
+        let shutdown_grace = raw
+            .shutdown_grace_secs
+            .map(crate::shutdown::Grace::try_from)
+            .transpose()
+            .with_context(|| format!("shutdown_grace_secs in {}", path.display()))?;
+        let shutdown_unready = raw
+            .shutdown_unready_secs
+            .map(crate::shutdown::Unready::try_from)
+            .transpose()
+            .with_context(|| format!("shutdown_unready_secs in {}", path.display()))?;
         Ok(Config {
             buckets: raw.buckets,
             federation: raw.federation,
+            tracker: raw.tracker,
+            artifacts: raw.artifacts,
+            api: raw.api,
+            lfs: raw.lfs,
+            webhooks: raw.webhooks,
             default_bucket: raw.default_bucket,
             allow_push_create: raw.allow_push_create,
             trust_forwarded_for: raw.trust_forwarded_for,
+            shutdown_grace,
+            shutdown_unready,
             path: path.to_path_buf(),
         })
     }
@@ -174,6 +563,34 @@ impl Config {
     /// [`FederationSection`]'s own doc comment.
     pub fn federation(&self) -> Option<&FederationSection> {
         self.federation.as_ref()
+    }
+
+    /// `None` unless `[tracker]` is present in `gitquarry.toml` — see
+    /// [`TrackerSection`]'s own doc comment.
+    pub fn tracker(&self) -> Option<&TrackerSection> {
+        self.tracker.as_ref()
+    }
+
+    /// `None` unless `[artifacts]` is present in `gitquarry.toml` — see
+    /// [`ArtifactsSection`]'s own doc comment.
+    pub fn artifacts(&self) -> Option<&ArtifactsSection> {
+        self.artifacts.as_ref()
+    }
+
+    /// `[api]`, or its defaults when the section is absent.
+    pub fn api(&self) -> &ApiSection {
+        &self.api
+    }
+
+    /// `[lfs]`, or its defaults when the section is absent.
+    pub fn lfs(&self) -> &LfsSection {
+        &self.lfs
+    }
+
+    /// `[webhooks]`, or the default policy (https only, no private
+    /// destination) when the section is absent.
+    pub fn webhooks(&self) -> &crate::webhooks::DestinationPolicy {
+        &self.webhooks
     }
 
     /// See `RawConfig::allow_push_create`'s doc comment.
@@ -186,12 +603,24 @@ impl Config {
         self.trust_forwarded_for
     }
 
-    /// Config path that would be used per the usual resolution order. Useful
+    /// See `RawConfig::shutdown_grace_secs`'s doc comment.
+    pub fn shutdown_grace(&self) -> Option<crate::shutdown::Grace> {
+        self.shutdown_grace
+    }
+
+    /// See `RawConfig::shutdown_unready_secs`'s doc comment.
+    pub fn shutdown_unready(&self) -> Option<crate::shutdown::Unready> {
+        self.shutdown_unready
+    }
+
+    /// Config path that would be used per the usual resolution order
+    /// (`GITQUARRY_CONFIG` > `gitquarry.toml` in cwd > at the git root >
+    /// `<config dir>/gitquarry/config.toml`, see [`ConfigFile::resolve_path`]). Useful
     /// for propagating it explicitly via `GITQUARRY_CONFIG` to subprocesses
     /// (e.g. git hooks) that run with a different cwd and wouldn't resolve it
     /// the same way.
     pub fn resolve_path() -> Result<PathBuf> {
-        resolve_path()
+        CONFIG_FILE.resolve_path()
     }
 
     /// Which bucket to work on when no `--bucket` was given: whatever
@@ -228,18 +657,21 @@ impl Config {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).with_context(|| format!("creating directory {}", parent.display()))?;
         }
-        let mut buckets = BTreeMap::new();
-        buckets.insert(bucket_name, bucket_cfg);
+        let bucket = BucketConfigOut {
+            backend: &bucket_cfg.backend,
+            passphrase: gitquarry_config::literal_source(bucket_cfg.passphrase.expose()),
+            resilience: &bucket_cfg.resilience,
+        };
+        let buckets = BTreeMap::from([(bucket_name, bucket)]);
         let text = toml::to_string_pretty(&RawConfigOut { buckets }).context("serializing gitquarry.toml")?;
         write_new_private_file(path, &text)
     }
 }
 
 /// Creates `path` with permissions readable only by the owner from the
-/// start (unlike `warn_if_world_readable`, which just warns after the fact
-/// for a config an operator wrote by hand) — this file holds S3 credentials
-/// and the bucket passphrase. `create_new` doubles as a TOCTOU guard: fails
-/// instead of overwriting if something raced us and created `path` first.
+/// start, since this file holds S3 credentials and the bucket passphrase.
+/// `create_new` doubles as a TOCTOU guard: fails instead of overwriting if
+/// something raced us and created `path` first.
 fn write_new_private_file(path: &Path, contents: &str) -> Result<()> {
     use std::io::Write;
     let mut opts = std::fs::OpenOptions::new();
@@ -269,86 +701,36 @@ pub fn resolve_local_dir(name: &str, local_dir: &Path, config_path: &Path) -> Pa
     if *local_dir != ResilienceConfig::default().local_dir {
         return config_dir.join(local_dir);
     }
-    let sanitized: String = name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' })
-        .collect();
     dirs::data_local_dir()
         .map(|dir| dir.join("gitquarry"))
         .unwrap_or_else(|| config_dir.join("local"))
-        .join(sanitized)
+        .join(bucket_dir_name(name))
 }
 
-/// The config stores credentials in plain text. If anyone on the system can
-/// read it, we warn: we don't abort because it might be intentional (a
-/// single-user container), but total silence would be worse.
-///
-/// Only called by server startup, not `load_from`: the remote helper and the
-/// hook run one process per git command and would repeat the warning on
-/// every push.
-pub fn warn_if_world_readable(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(path) {
-            let mode = meta.permissions().mode();
-            if mode & 0o077 != 0 {
-                warn!(
-                    path = %path.display(),
-                    mode = %format_args!("{:o}", mode & 0o777),
-                    "config file holds credentials but is not private; consider `chmod 600`"
-                );
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-}
-
-/// Resolution order: explicit env var > `gitquarry.toml` in cwd >
-/// `gitquarry.toml` at the git repo root (`git rev-parse --show-toplevel`)
-/// > user global config (`~/.config/gitquarry/config.toml`).
-fn resolve_path() -> Result<PathBuf> {
-    // Always absolute: whoever resolves it (e.g. the server) usually passes
-    // it to subprocesses (git hooks) that run with a different cwd than the
-    // current one.
-    if let Some(from_env) = std::env::var_os("GITQUARRY_CONFIG") {
-        return Ok(absolutize(PathBuf::from(from_env)));
-    }
-    if let Some(local) = find_local_config() {
-        return Ok(local);
-    }
-    let base = dirs::config_dir().context("couldn't find the system config directory")?;
-    Ok(base.join("gitquarry").join("config.toml"))
-}
-
-fn absolutize(path: PathBuf) -> PathBuf {
-    if path.is_absolute() {
-        return path;
-    }
-    match std::env::current_dir() {
-        Ok(cwd) => cwd.join(path),
-        Err(_) => path,
+/// Puts a relative `resilience.cache.backing` dir under the user's cache dir
+/// (`$XDG_CACHE_HOME/gitquarry/s3db-cache/<bucket>/`) instead of the cwd. s3db
+/// wipes that directory whenever a backend is built over it, so it must
+/// belong to one server process: the cache dir is what a deployment already
+/// gives each instance (each blue/green colour has its own), the cwd is not
+/// (a git hook runs inside the mirror), and the server refuses to start on
+/// one another instance holds. An absolute dir is kept as written.
+fn resolve_cache_dir(name: &str, backing: &mut s3db::CacheBacking) {
+    let dir = match backing {
+        s3db::CacheBacking::Memory => return,
+        s3db::CacheBacking::Disk { dir } | s3db::CacheBacking::Redb { dir } => dir,
+    };
+    if dir.is_relative() {
+        *dir = dirs::cache_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("gitquarry")
+            .join("s3db-cache")
+            .join(bucket_dir_name(name))
+            .join(&*dir);
     }
 }
 
-fn find_local_config() -> Option<PathBuf> {
-    let cwd_candidate = PathBuf::from(LOCAL_CONFIG_NAME);
-    if cwd_candidate.is_file() {
-        return Some(absolutize(cwd_candidate));
-    }
-
-    let out = std::process::Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let root = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if root.is_empty() {
-        return None;
-    }
-    let candidate = PathBuf::from(root).join(LOCAL_CONFIG_NAME);
-    candidate.is_file().then_some(candidate)
+fn bucket_dir_name(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' })
+        .collect()
 }

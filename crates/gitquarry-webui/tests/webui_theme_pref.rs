@@ -97,3 +97,62 @@ async fn toggle_never_follows_a_foreign_or_missing_referer() {
         assert_eq!(response.headers[header::LOCATION], "/", "referer={referer:?}");
     }
 }
+
+/// Regression for #399: signed in, the topbar and text-size toggles write
+/// the account's own defaults, and a cross-site form could do it without
+/// the token every other account write needs.
+#[tokio::test]
+async fn signed_in_the_preference_toggles_need_the_csrf_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    ctx.create_repo("acme/proj").await.unwrap().unwrap();
+    gitquarry_test_support::user(&ctx, "alice", false).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let alice = Session::login(&app, "alice").await;
+    let stored = || async {
+        let user = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+            .await
+            .unwrap()
+            .0
+            .unwrap();
+        (user.theme_default, user.density_default, user.text_size_default)
+    };
+    let untouched = stored().await;
+
+    for (route, field) in [
+        ("/_prefs/theme", ("theme", "dark")),
+        ("/_prefs/density", ("density", "airy")),
+        ("/_prefs/text_size", ("size", "lg")),
+    ] {
+        let forged = gitquarry_test_support::post_form(&app, route, Some(&alice.cookie), &[field]).await;
+        assert_eq!(forged.status, StatusCode::BAD_REQUEST, "{route}: {}", forged.body);
+    }
+    assert_eq!(stored().await, untouched);
+
+    // The forms the pages render carry the token, so a real click passes.
+    let page = alice.get(&app, "/acme/proj?view=about").await;
+    for action in ["/_prefs/theme", "/_prefs/density", "/_prefs/text_size"] {
+        let form = page
+            .body
+            .split(&format!(r#"action="{action}""#))
+            .nth(1)
+            .and_then(|rest| rest.split("</form>").next())
+            .unwrap_or_else(|| panic!("no {action} form: {}", page.body));
+        assert!(
+            form.contains(&format!(r#"name="csrf" value="{}""#, alice.csrf)),
+            "{form}"
+        );
+    }
+    for (route, field) in [
+        ("/_prefs/theme", ("theme", "dark")),
+        ("/_prefs/density", ("density", "airy")),
+        ("/_prefs/text_size", ("size", "lg")),
+    ] {
+        let page = alice.post(&app, route, &[field]).await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{route}: {}", page.body);
+    }
+    assert_eq!(
+        stored().await,
+        ("dark".to_string(), "airy".to_string(), "lg".to_string())
+    );
+}

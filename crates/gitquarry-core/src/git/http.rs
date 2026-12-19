@@ -18,7 +18,7 @@
 //! literal suffix" as a router pattern; the suffix is stripped procedurally
 //! in [`classify`] instead.
 
-use crate::app::{AppContext, Mirror};
+use crate::app::{AppContext, Attempt, Mirror};
 use crate::auth::access;
 use crate::auth::entities::{Permission, User};
 use crate::mirror;
@@ -33,7 +33,6 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures::StreamExt;
-use gitquarry_auth_crypto::password;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout};
@@ -51,7 +50,20 @@ const MAX_LFS_BATCH_BYTES: usize = 8 * 1024 * 1024;
 /// disk [`spool_body`] writes it to before `git` ever sees a byte of it.
 const MAX_PACK_BODY_BYTES: usize = 16 * 1024 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An `upload-pack` request is only want/have/done pkt-lines: even a v0
+/// stateless negotiation that resends every have of a large history stays
+/// in the tens of MiB. Past this the body is refused, decoded or not, so a
+/// gzip bomb (deflate reaches ~1000:1) can't keep `git upload-pack` parsing
+/// for as long as the anonymous sender likes.
+const MAX_UPLOAD_PACK_BODY_BYTES: usize = 256 * 1024 * 1024;
+
+/// Compressed bytes fed to the gzip decoder per step. `GzDecoder` writes
+/// out everything one `write_all` decodes, so this times deflate's ~1000:1
+/// ceiling bounds the transient buffer: ~1 MiB, where a whole body chunk
+/// (hyper hands over up to ~400 KiB) would be hundreds of MiB.
+const GZIP_INPUT_STEP: usize = 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
     InfoRefs,
     UploadPack,
@@ -143,7 +155,7 @@ fn extract_variable_segment<'a>(path: &'a str, infix: &str, trailing: &str) -> O
 /// overwrites it is the opposite failure: each request picks its own
 /// bucket, and the limit stops existing. Neither is safe to guess, hence
 /// the setting.
-fn client_key(ctx: &AppContext, headers: &HeaderMap, socket_ip: std::net::IpAddr) -> String {
+pub(crate) fn client_key(ctx: &AppContext, headers: &HeaderMap, socket_ip: std::net::IpAddr) -> String {
     if !ctx.trust_forwarded_for {
         return socket_ip.to_string();
     }
@@ -288,7 +300,17 @@ async fn handle(
             } else {
                 Permission::Reporter
             };
-            let actor = match authorize(ctx, req.headers(), name, &resolved.uid, config.visibility, required).await? {
+            let actor = match authorize(
+                ctx,
+                req.headers(),
+                &client_key,
+                name,
+                &resolved.uid,
+                config.visibility,
+                required,
+            )
+            .await?
+            {
                 Authz::Allowed(actor) => actor,
                 Authz::Denied(reason) => return Ok(reason.into_git_response()),
             };
@@ -329,7 +351,7 @@ async fn handle(
                     info_refs_response(ctx, name, &resolved.uid, &mirror, git_subcmd, actor.as_deref()).await
                 }
                 Kind::UploadPack => {
-                    let body = PackBody::from_request(req)?;
+                    let body = PackBody::from_request(req, MAX_UPLOAD_PACK_BODY_BYTES)?;
                     let mirror = ctx.open_mirror_read(&resolved).await?;
                     upload_pack_response(ctx, name, &resolved.uid, mirror, body, actor.as_deref())
                 }
@@ -337,7 +359,7 @@ async fn handle(
                     // Spooled before the exclusive lock is taken, so a slow
                     // uploader holds up nobody else's push, fetch or page
                     // view of this repo while its pack trickles in.
-                    let pack = spool_body(ctx, PackBody::from_request(req)?).await?;
+                    let pack = spool_body(ctx, PackBody::from_request(req, MAX_PACK_BODY_BYTES)?).await?;
                     let mirror = ctx.open_mirror(&resolved).await?;
                     // Snapshot before the push so the post-push block can
                     // diff against it — see `events::diff_refs`'s own doc
@@ -351,7 +373,7 @@ async fn handle(
                     // The pre-receive hook already pushed to the bucket; this just
                     // refreshes the local mirror for the next reader, same as
                     // `ssh.rs` does after a push.
-                    if let Err(e) = mirror::sync_bare_repo_from_s3(&mirror.remote, &mirror.path).await {
+                    if let Err(e) = mirror::resync_after_push(&mirror.remote, &mirror.path).await {
                         warn!(error = %e, "http: couldn't re-sync after push");
                     }
                     // Detached, same reasoning as `ssh.rs`'s own call to
@@ -363,7 +385,9 @@ async fn handle(
                     let language_ctx = Arc::clone(ctx);
                     let language_uid = resolved.uid.clone();
                     let language_path = mirror.path.clone();
-                    tokio::spawn(async move {
+                    // Tracked, so a push that landed during a drain still
+                    // gets its language and index updated before exit.
+                    ctx.shutdown.spawn(async move {
                         crate::domain::repo::update_primary_language(&language_ctx, &language_uid, &language_path)
                             .await;
                         crate::domain::repo::update_search_index(&language_ctx, &language_uid, &language_path).await;
@@ -380,7 +404,8 @@ async fn handle(
                                 refs,
                                 pusher: actor.clone(),
                             };
-                            tokio::spawn(async move { crate::events::emit(&event_ctx, event) });
+                            ctx.shutdown
+                                .spawn(async move { crate::events::emit(&event_ctx, event) });
                         }
                     }
                     Ok(resp)
@@ -394,7 +419,17 @@ async fn handle(
             let headers = req.headers().clone();
             let body = read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS batch body").await?;
             let required = crate::git::lfs::required_permission(&crate::git::lfs::peek_operation(&body));
-            let actor = match authorize(ctx, &headers, name, &resolved.uid, config.visibility, required).await? {
+            let actor = match authorize(
+                ctx,
+                &headers,
+                &client_key,
+                name,
+                &resolved.uid,
+                config.visibility,
+                required,
+            )
+            .await?
+            {
                 Authz::Allowed(actor) => actor,
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
             };
@@ -410,7 +445,17 @@ async fn handle(
             } else {
                 Permission::Reporter
             };
-            let actor = match authorize(ctx, req.headers(), name, &resolved.uid, config.visibility, required).await? {
+            let actor = match authorize(
+                ctx,
+                req.headers(),
+                &client_key,
+                name,
+                &resolved.uid,
+                config.visibility,
+                required,
+            )
+            .await?
+            {
                 Authz::Allowed(actor) => actor,
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
             };
@@ -437,7 +482,8 @@ async fn handle(
                 // a client re-uploading a hash it (or someone else) already
                 // pushed elsewhere in this repo must never double-count.
                 let already_had_it = resolved.remote.lfs_object_exists(oid).await?;
-                let (resp, written) = crate::git::lfs::upload_object(&resolved.remote, oid, req).await?;
+                let (resp, written) =
+                    crate::git::lfs::upload_object(&resolved.remote, &ctx.lfs_limits, oid, req).await?;
                 if !already_had_it && written > 0 {
                     crate::storage::settings::bump_lfs_bytes(
                         ctx.backend().as_ref(),
@@ -449,7 +495,7 @@ async fn handle(
                 }
                 Ok(resp)
             } else {
-                crate::git::lfs::download_object(&resolved.remote, oid).await
+                crate::git::lfs::download_object(&resolved.remote, &ctx.lfs_limits, oid).await
             }
         }
         Kind::LfsLocks => {
@@ -460,7 +506,17 @@ async fn handle(
                 Permission::Reporter
             };
             let headers = req.headers().clone();
-            let actor = match authorize(ctx, &headers, name, &resolved.uid, config.visibility, required).await? {
+            let actor = match authorize(
+                ctx,
+                &headers,
+                &client_key,
+                name,
+                &resolved.uid,
+                config.visibility,
+                required,
+            )
+            .await?
+            {
                 Authz::Allowed(actor) => actor,
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
             };
@@ -484,6 +540,7 @@ async fn handle(
             let actor = match authorize(
                 ctx,
                 req.headers(),
+                &client_key,
                 name,
                 &resolved.uid,
                 config.visibility,
@@ -502,6 +559,7 @@ async fn handle(
             let actor = match authorize(
                 ctx,
                 req.headers(),
+                &client_key,
                 name,
                 &resolved.uid,
                 config.visibility,
@@ -529,7 +587,7 @@ enum Authz {
     Denied(Denial),
 }
 
-/// Which of the two ways `authorize()` can refuse a request — carried as a
+/// Why `authorize()` refused a request — carried as a
 /// plain reason, not a pre-built [`Response`], so each caller can render it
 /// in whatever shape its own protocol expects: plain-text + a bare status
 /// for git-smart-HTTP (git doesn't parse the body), a
@@ -537,10 +595,16 @@ enum Authz {
 /// endpoints (its spec expects exactly that shape on every error response,
 /// not just inside a 200 batch reply's per-object `error` fields — see
 /// [`super::lfs::denial_response`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) enum Denial {
     Unauthorized,
     Forbidden,
+    /// [`crate::app::LoginAttempts::begin`] refused the password attempt
+    /// before checking it.
+    TooManyAttempts,
+    /// The password matched, but the account has two-factor authentication
+    /// on, and Basic auth has no way to carry the second factor.
+    NeedsToken,
 }
 
 impl Denial {
@@ -551,16 +615,20 @@ impl Denial {
         match self {
             Denial::Unauthorized => unauthorized(),
             Denial::Forbidden => forbidden(),
+            Denial::TooManyAttempts => too_many_requests(),
+            Denial::NeedsToken => unauthorized_with(NEEDS_TOKEN),
         }
     }
 }
 
 /// Same gate `ssh.rs` applies, just over HTTP Basic instead of a pubkey: a
-/// `Public` repo's read side stays reachable with no credentials at all
-/// (matching the web UI's anonymous browsing); everything else — any write
-/// (a push, or an LFS upload), or reading a `Limited`/`Private` repo — needs
+/// `Public` or `Unlisted` repo's read side stays reachable with no
+/// credentials at all (matching the web UI's anonymous browsing); everything
+/// else — any write (a push, or an LFS upload), or reading a `Limited`/
+/// `Private` repo — needs
 /// either a valid `username`/`password_hash` pair (the same credential the
-/// web login form uses) or a fine-grained token (federation layer 4,
+/// web login form uses, refused for an account with two-factor
+/// authentication on — see [`Denial::NeedsToken`]) or a fine-grained token (federation layer 4,
 /// `docs/federation-concept.md`'s "Capa 4") naming this exact repo — and at
 /// least `required` either way.
 ///
@@ -572,16 +640,18 @@ impl Denial {
 async fn authorize(
     ctx: &AppContext,
     headers: &HeaderMap,
+    client: &str,
     name: &str,
     repo_uid: &crate::storage::uid::Uid,
     visibility: Visibility,
     required: Permission,
 ) -> Result<Authz> {
-    if required == Permission::Reporter && visibility == Visibility::Public {
+    if required == Permission::Reporter && visibility.is_readable_by_link() {
         return Ok(Authz::Allowed(None));
     }
-    let Some(credential) = authenticate(ctx, headers, repo_uid).await? else {
-        return Ok(Authz::Denied(Denial::Unauthorized));
+    let credential = match authenticate(ctx, headers, client, repo_uid).await? {
+        Ok(credential) => credential,
+        Err(denial) => return Ok(Authz::Denied(denial)),
     };
     let (username, perm) = match credential {
         Credential::Password(user) => {
@@ -652,66 +722,60 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
 /// via `POST /_internal-out/tokens/resolve` on `ctx.federation` if
 /// configured; falling through to the plain username/password path covers
 /// every existing local-password client unchanged. That fallback is
-/// rate-limited per submitted username via [`gitquarry_core::app::LoginAttempts`]
-/// — same gate `auth::web::login::handler_login_local` already applies to
-/// the web login form, just unapplied here until now: this endpoint let a
-/// `git clone`/`push` guess a password with no throttling at all. Checked
-/// before Argon2 even runs, same "a lockout costs nothing extra" reasoning.
+/// rate-limited per submitted username and per `client` via
+/// [`crate::app::LoginAttempts`], the same gate the web login form applies,
+/// decided before Argon2 even runs so a refused attempt costs nothing.
 /// Neither token path touches `login_attempts`: a wrong/expired/out-of-scope
 /// token is never a guessed password, so there's nothing to throttle.
 async fn authenticate(
     ctx: &AppContext,
     headers: &HeaderMap,
+    client: &str,
     repo_uid: &crate::storage::uid::Uid,
-) -> Result<Option<Credential>> {
+) -> Result<Result<Credential, Denial>> {
     let Some((username, password)) = basic_credentials(headers) else {
-        return Ok(None);
+        return Ok(Err(Denial::Unauthorized));
     };
     if let Some(cred) = resolve_local_pat(ctx, &username, repo_uid).await? {
-        return Ok(Some(cred));
+        return Ok(Ok(cred));
     }
     if let Some(federation) = &ctx.federation {
         let outcome = crate::auth::federation_token::resolve_token(federation, &username, repo_uid).await;
         if outcome.ok
             && let Some(resolved_username) = outcome.username
         {
-            return Ok(Some(Credential::Token {
+            return Ok(Ok(Credential::Token {
                 username: resolved_username,
                 write: outcome.write.unwrap_or(false),
             }));
         }
     }
-    // Repeated failures slow this name down instead of locking it — see
-    // `LoginAttempts::penalty`.
-    let penalty = ctx.login_attempts.penalty(&username);
-    if !penalty.is_zero() {
-        tokio::time::sleep(penalty).await;
+    match ctx.login_attempts.begin(Some(client), &username) {
+        Attempt::After(wait) => tokio::time::sleep(wait).await,
+        Attempt::Refused => return Ok(Err(Denial::TooManyAttempts)),
     }
     let user = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &username)
         .await?
         .0;
-    // Verified against a real-but-unmatchable hash when the username is
-    // unknown, so "no such user" and "wrong password" cost the same Argon2
-    // work — the same equalisation `auth::web::login` does on its own form.
-    let matched = password::verify_password(
-        &password,
-        user.as_ref()
-            .and_then(|u| u.password_hash.as_deref())
-            .unwrap_or(password::DUMMY_HASH.as_str()),
-    );
-    if let Some(user) = user.filter(|u| u.password_hash.is_some() && matched) {
-        ctx.login_attempts.clear(&username);
-        return Ok(Some(Credential::Password(Box::new(user))));
+    let hash = user.as_ref().and_then(|u| u.password_hash.as_deref());
+    if !crate::auth::password::verify_or_dummy(&password, hash).await {
+        return Ok(Err(Denial::Unauthorized));
     }
-    ctx.login_attempts.record_failure(&username);
-    Ok(None)
+    let user = user.context("a password matched for a user that wasn't loaded")?;
+    ctx.login_attempts.succeeded(Some(client), &username);
+    // Otherwise a leaked password alone would clone and push what the web
+    // login guards with the second factor.
+    if user.totp_enabled {
+        return Ok(Err(Denial::NeedsToken));
+    }
+    Ok(Ok(Credential::Password(Box::new(user))))
 }
 
 /// Tries the Basic-Auth username as a local personal access token secret —
 /// recognizable by its `gqpat_` prefix, so a real password or a real
 /// federation token never even reaches the hash lookup below. `None` on any
-/// mismatch (wrong prefix, unknown/expired secret, or `repo_uid` outside
-/// the token's `scopes`) — deliberately not distinguished from "not a PAT
+/// mismatch (wrong prefix, unknown/expired secret, an API token, or
+/// `repo_uid` outside the token's `scopes`) — deliberately not distinguished from "not a PAT
 /// at all", so a malformed token attempt just falls through to the next
 /// credential type instead of being treated as a login failure.
 async fn resolve_local_pat(
@@ -725,6 +789,11 @@ async fn resolve_local_pat(
     let Some(token) = access::resolve_by_secret(ctx.backend().as_ref(), &ctx.cipher, secret).await? else {
         return Ok(None);
     };
+    // An API token is never a git credential (decision #144), so it falls
+    // through like any other secret that isn't one.
+    if token.api.is_some() {
+        return Ok(None);
+    }
     let Some(&ceiling) = token.scopes.get(repo_uid) else {
         return Ok(None);
     };
@@ -738,11 +807,19 @@ async fn resolve_local_pat(
     }))
 }
 
+/// What git shows the user when [`Denial::NeedsToken`] refuses a password.
+pub(super) const NEEDS_TOKEN: &str =
+    "this account uses two-factor authentication: sign in with a personal access token instead of the password";
+
 fn unauthorized() -> Response {
+    unauthorized_with("credentials required")
+}
+
+fn unauthorized_with(message: &'static str) -> Response {
     (
         StatusCode::UNAUTHORIZED,
         [(header::WWW_AUTHENTICATE, "Basic realm=\"gitquarry\"")],
-        "credentials required",
+        message,
     )
         .into_response()
 }
@@ -892,14 +969,18 @@ async fn receive_pack_response(
 /// A pack request body with its `Content-Encoding` undone as it streams in:
 /// git's HTTP client gzips any upload-pack request over 1 KiB (a clone of a
 /// repo with many refs, a fetch with many haves), while `git upload-pack`
-/// itself only reads the raw protocol.
+/// itself only reads the raw protocol. The decoded total is capped
+/// ([`ClientError::TooLarge`] past it) whatever the encoding.
 struct PackBody {
     chunks: axum::body::BodyDataStream,
     gzip: Option<flate2::write::GzDecoder<Vec<u8>>>,
+    /// The part of the current body chunk not yet fed to `gzip`.
+    pending: Bytes,
+    remaining: usize,
 }
 
 impl PackBody {
-    fn from_request(req: Request) -> Result<Self, ClientError> {
+    fn from_request(req: Request, max_decoded: usize) -> Result<Self, ClientError> {
         let gzip = match req.headers().get(header::CONTENT_ENCODING).map(|v| v.as_bytes()) {
             None | Some(b"identity") => None,
             Some(b"gzip" | b"x-gzip") => Some(flate2::write::GzDecoder::new(Vec::new())),
@@ -908,25 +989,41 @@ impl PackBody {
         Ok(PackBody {
             chunks: req.into_body().into_data_stream(),
             gzip,
+            pending: Bytes::new(),
+            remaining: max_decoded,
         })
     }
 
     /// The next run of decoded bytes; `None` once the body and the decoder
     /// are both drained. Callers stop at the first `Err`.
     async fn next(&mut self) -> Option<Result<Bytes>> {
+        let decoded = self.next_decoded().await?;
+        Some(decoded.and_then(|bytes| {
+            self.remaining = self.remaining.checked_sub(bytes.len()).ok_or(ClientError::TooLarge)?;
+            Ok(bytes)
+        }))
+    }
+
+    async fn next_decoded(&mut self) -> Option<Result<Bytes>> {
         const MALFORMED: ClientError = ClientError::BadRequest("malformed gzip request body");
+        const ENDED_EARLY: ClientError = ClientError::BadRequest("request body ended early");
         loop {
-            let Some(chunk) = self.chunks.next().await else {
-                let tail = self.gzip.take()?.finish();
-                return Some(tail.map(Bytes::from).map_err(|_| MALFORMED.into()));
-            };
-            let Ok(chunk) = chunk else {
-                return Some(Err(ClientError::BadRequest("request body ended early").into()));
-            };
             let Some(gzip) = &mut self.gzip else {
-                return Some(Ok(chunk));
+                return Some(self.chunks.next().await?.map_err(|_| ENDED_EARLY.into()));
             };
-            if std::io::Write::write_all(gzip, &chunk).is_err() {
+            if self.pending.is_empty() {
+                match self.chunks.next().await {
+                    None => {
+                        let tail = self.gzip.take()?.finish();
+                        return Some(tail.map(Bytes::from).map_err(|_| MALFORMED.into()));
+                    }
+                    Some(Err(_)) => return Some(Err(ENDED_EARLY.into())),
+                    Some(Ok(chunk)) => self.pending = chunk,
+                }
+                continue;
+            }
+            let step = self.pending.split_to(self.pending.len().min(GZIP_INPUT_STEP));
+            if std::io::Write::write_all(gzip, &step).is_err() {
                 return Some(Err(MALFORMED.into()));
             }
             let decoded = std::mem::take(gzip.get_mut());
@@ -971,8 +1068,8 @@ fn stdout_chunks(stdout: ChildStdout) -> impl futures::Stream<Item = std::io::Re
 /// Writes a push's request body to an already-unlinked temp file under
 /// `mirrors_root` — on disk next to the mirrors, rather than a `/tmp` that
 /// may be a tmpfs and put the pack straight back in RAM — and rewinds it
-/// for reading. Capped at [`MAX_PACK_BODY_BYTES`] (413 past it) so a
-/// runaway client can't fill the disk either.
+/// for reading. `body` carries the [`MAX_PACK_BODY_BYTES`] cap (413 past
+/// it), so a runaway client can't fill the disk either.
 async fn spool_body(ctx: &AppContext, mut body: PackBody) -> Result<tokio::fs::File> {
     tokio::fs::create_dir_all(&ctx.mirrors_root)
         .await
@@ -983,13 +1080,8 @@ async fn spool_body(ctx: &AppContext, mut body: PackBody) -> Result<tokio::fs::F
         .context("joining the spool file creation")?
         .context("creating the push spool file")?;
     let mut file = tokio::fs::File::from_std(file);
-    let mut written = 0;
     while let Some(chunk) = body.next().await {
         let chunk = chunk?;
-        written += chunk.len();
-        if written > MAX_PACK_BODY_BYTES {
-            return Err(ClientError::TooLarge.into());
-        }
         file.write_all(&chunk).await.context("writing the push spool file")?;
     }
     file.flush().await.context("flushing the push spool file")?;

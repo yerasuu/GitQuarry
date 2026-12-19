@@ -1,0 +1,310 @@
+//! `gitquarry mirror deletions` and `gitquarry mirror restore`: the operator
+//! commands around [`super::list_pending`] and [`super::restore_deleted_ref`].
+//! Here rather than in `gitquarry-domain` for the same reason as
+//! `publish-gc`: only this crate reads external mirrors.
+//!
+//! The repo is read through a throwaway local mirror, never the server's own
+//! cache directory, which a running server may be writing at the same time;
+//! every write goes to the bucket by compare-and-swap, as the server's own.
+
+use super::{DeletionSide, PendingStatus, RestorePlan, RestoreRequest, list_pending, restorable};
+use crate::access::{self, ExternalMirror};
+use crate::validate::validate_mirror_id;
+use anyhow::{Context, Result, bail};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::{config, storage, validate};
+use std::fmt::Write as _;
+use std::sync::Arc;
+use tracing::info;
+
+const USAGE: &str = "\
+usage:
+  gitquarry mirror deletions --repo OWNER/NAME [--mirror ID] [--bucket NAME]
+  gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side local|remote
+                           [--apply] [--bucket NAME]
+  gitquarry mirror diff --repo OWNER/NAME --mirror ID --ref REF [--file PATH]
+                        [--local-offset N] [--remote-offset N] [--bucket NAME]
+  gitquarry mirror force --repo OWNER/NAME --mirror ID --ref REF --direction local|remote
+                         [--apply --confirm-ref REF [--confirm-head]] [--bucket NAME]
+
+'diff' and 'force' (see 'gitquarry mirror diff --help') look at, and overwrite
+one side of, a ref that diverged between the repo and the mirror's remote.
+
+deletions lists, per external mirror of the repo, the deletions waiting for
+approval (pending, approved, cancelled) and the records of the deletions it
+applied: 'restorable' while within the mirror's applied_retention_days (30
+by default), 'restored' once restored, 'expired' after that.
+
+restore recreates a branch or tag the mirror deleted, at the sha of the
+newest restorable record of that side and ref, on that same side: 'local'
+for one deleted in this repo, 'remote' for one deleted on the forge. It
+never overwrites a ref that exists again, and needs the objects still in
+the repo's packs, which 'gitquarry repack' keeps while the record is
+restorable. Without --apply it only says what it would do, after the same
+checks (a remote one asks the forge for its refs). Audited as
+mirror.deletion.restored with actor 'operator'.
+
+  --repo OWNER/NAME  the repo
+  --mirror ID        the external mirror (16 lowercase hex digits)
+  --ref REF          the full ref name, e.g. refs/tags/v1 or refs/heads/main
+  --side SIDE        local or remote: where the ref was deleted
+  --apply            restore";
+
+/// What the audit log names as the one who restored.
+pub(crate) const ACTOR: &str = "operator";
+
+#[derive(Debug)]
+enum Command {
+    Deletions {
+        mirror: Option<String>,
+    },
+    Restore {
+        mirror: String,
+        ref_name: String,
+        side: DeletionSide,
+        apply: bool,
+    },
+}
+
+#[derive(Debug)]
+struct Args {
+    bucket: Option<String>,
+    /// Already sanitized.
+    repo: String,
+    command: Command,
+}
+
+/// `Ok(None)` when `--help` was asked for and already printed.
+fn parse_args(rest: &[String]) -> Result<Option<Args>> {
+    let mut it = rest.iter();
+    let subcommand = match it.next().map(String::as_str) {
+        Some("--help" | "-h") | None => {
+            println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
+            return Ok(None);
+        }
+        Some(sub @ ("deletions" | "restore")) => sub,
+        Some(other) => bail!("unknown mirror command: {other}\n\n{USAGE}"),
+    };
+    let (mut bucket, mut repo, mut mirror, mut ref_name, mut side) = (None, None, None, None, None);
+    let mut apply = false;
+    while let Some(arg) = it.next() {
+        let mut value = || it.next().cloned().with_context(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--bucket" => bucket = Some(value()?),
+            "--repo" => repo = Some(validate::sanitize_path(&value()?)?),
+            "--mirror" => {
+                let id = value()?;
+                validate_mirror_id(&id)?;
+                mirror = Some(id);
+            }
+            "--ref" => {
+                let name = value()?;
+                if super::DeletionClass::of_ref(&name).is_none() {
+                    bail!("--ref takes the full name of a branch or tag, e.g. refs/tags/v1: {name:?}");
+                }
+                ref_name = Some(name);
+            }
+            "--side" => {
+                side = Some(match value()?.as_str() {
+                    "local" => DeletionSide::Local,
+                    "remote" => DeletionSide::Remote,
+                    other => bail!("--side is local or remote, not {other:?}"),
+                })
+            }
+            "--apply" if subcommand == "restore" => apply = true,
+            "--help" | "-h" => {
+                println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
+                return Ok(None);
+            }
+            other => bail!("unexpected argument: {other}\n\n{USAGE}"),
+        }
+    }
+    let repo = repo.with_context(|| format!("--repo is required\n\n{USAGE}"))?;
+    let command = match subcommand {
+        "deletions" if ref_name.is_some() || side.is_some() => bail!("deletions takes no --ref or --side\n\n{USAGE}"),
+        "deletions" => Command::Deletions { mirror },
+        _ => Command::Restore {
+            mirror: mirror.context("--mirror is required")?,
+            ref_name: ref_name.context("--ref is required")?,
+            side: side.context("--side is required")?,
+            apply,
+        },
+    };
+    Ok(Some(Args { bucket, repo, command }))
+}
+
+pub async fn run(rest: &[String]) -> Result<()> {
+    if matches!(rest.first().map(String::as_str), Some("diff" | "force")) {
+        return crate::force::command::run(rest).await;
+    }
+    let Some(args) = parse_args(rest)? else {
+        return Ok(());
+    };
+    let cache = tempfile::tempdir().context("creating a temporary mirror directory")?;
+    let ctx = open(args.bucket, cache.path()).await?;
+    let resolved = ctx
+        .resolve_repo(&args.repo)
+        .await?
+        .with_context(|| format!("repo '{}' doesn't exist in bucket '{}'", args.repo, ctx.bucket))?;
+    match args.command {
+        Command::Deletions { mirror } => {
+            let mirrors = match mirror {
+                Some(id) => vec![stored_mirror(&ctx, &resolved, &id).await?],
+                None => access::list_external_mirrors(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid).await?,
+            };
+            let mut out = String::new();
+            for mirror in &mirrors {
+                render_mirror(&mut out, &ctx, &resolved, mirror).await?;
+            }
+            print!("{out}"); // stdout, not tracing, because the listing is the CLI's answer
+        }
+        Command::Restore {
+            mirror,
+            ref_name,
+            side,
+            apply,
+        } => {
+            let mirror = stored_mirror(&ctx, &resolved, &mirror).await?;
+            let request = RestoreRequest {
+                side,
+                ref_name: &ref_name,
+                expected_sha: None,
+            };
+            let plan = match apply {
+                true => super::restore_deleted_ref(&ctx, &resolved, &mirror, request, ACTOR).await?,
+                false => super::preview_restore(&ctx, &resolved, &mirror, request).await?,
+            };
+            println!("{}", render_plan(&plan, apply)); // stdout, not tracing, because the outcome is the CLI's answer
+            if !apply {
+                info!("(dry-run -- run again with --apply to restore)");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An instance over the configured bucket whose local mirrors live under
+/// `mirrors_root`, with every optional module and the post-push mirror sync
+/// off: nothing here serves, and nothing should sync behind the command.
+pub(crate) async fn open(bucket: Option<String>, mirrors_root: &std::path::Path) -> Result<AppContext> {
+    let config_path = config::Config::resolve_path()?;
+    let conf =
+        config::Config::load_from(&config_path).with_context(|| format!("couldn't read {}", config_path.display()))?;
+    let bucket = match bucket {
+        Some(b) => b,
+        None => conf
+            .default_bucket_name()
+            .map(str::to_string)
+            .context("--bucket NAME required (config has more than one bucket and no default_bucket)")?,
+    };
+    let bucket_cfg = conf.bucket(&bucket)?.clone();
+    let backend = storage::build_backend(&bucket_cfg)?.backend;
+    let cipher =
+        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket_cfg.passphrase.expose())
+            .await?;
+    gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
+    Ok(AppContext {
+        bucket,
+        ssh_bind: String::new(),
+        mirrors_root: mirrors_root.to_path_buf(),
+        config_path,
+        exe_path: std::env::current_exe().context("locating the gitquarry binary")?,
+        backend,
+        locks: Default::default(),
+        cipher: Arc::new(cipher),
+        mirror_max_age: std::time::Duration::from_secs(60),
+        mirror_max_size_bytes: 0,
+        mirror_large_repo_threshold_bytes: u64::MAX,
+        oidc: None,
+        login_attempts: Default::default(),
+        git_rate_limiter: Default::default(),
+        api_limits: Default::default(),
+        lfs_limits: Default::default(),
+        federation: None,
+        tracker: None,
+        artifacts: None,
+        allow_push_create: false,
+        trust_forwarded_for: false,
+        webhooks: Default::default(),
+        events: Default::default(),
+        mirror_sync: None,
+        visible_repo_uids_cache: Default::default(),
+        shutdown: Default::default(),
+        readiness: Default::default(),
+    })
+}
+
+pub(crate) async fn stored_mirror(ctx: &AppContext, resolved: &ResolvedRepo, id: &str) -> Result<ExternalMirror> {
+    access::get_external_mirror(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, id)
+        .await?
+        .0
+        .with_context(|| format!("the repo has no external mirror {id}"))
+}
+
+/// One header line per mirror, then one line per record:
+/// `<state> <side> <ref> <sha> <created_at> by <who>`.
+async fn render_mirror(
+    out: &mut String,
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+) -> Result<()> {
+    let days = mirror.applied_retention().as_secs() / (24 * 60 * 60);
+    let _ = writeln!(
+        out,
+        "mirror {} ({}), deletions {:?}, records kept {days} days",
+        mirror.id, mirror.label, mirror.deletions
+    );
+    let records = list_pending(ctx, &resolved.uid, &mirror.id).await?;
+    if records.is_empty() {
+        let _ = writeln!(out, "  (none)");
+    }
+    for record in &records {
+        let state = match record.status {
+            PendingStatus::Applied if restorable(mirror, record) => "restorable",
+            PendingStatus::Applied => "expired",
+            PendingStatus::Restored => "restored",
+            PendingStatus::Pending => "pending",
+            PendingStatus::Approved => "approved",
+            PendingStatus::Cancelled => "cancelled",
+        };
+        let _ = write!(
+            out,
+            "  {state:<10} {:<6} {} {} {}",
+            record.side.as_str(),
+            record.ref_name,
+            record.expected_sha,
+            record.created_at
+        );
+        if let Some(who) = &record.decided_by {
+            let _ = write!(out, " by {who}");
+        }
+        if let (Some(who), Some(at)) = (&record.restored_by, &record.restored_at) {
+            let _ = write!(out, ", restored by {who} at {at}");
+        }
+        out.push('\n');
+    }
+    Ok(())
+}
+
+fn render_plan(plan: &RestorePlan, applied: bool) -> String {
+    let record = &plan.record;
+    let what = format!(
+        "{} {} at {} (deleted {}{})",
+        record.side.as_str(),
+        record.ref_name,
+        record.expected_sha,
+        record.created_at,
+        record
+            .decided_by
+            .as_deref()
+            .map(|who| format!(" by {who}"))
+            .unwrap_or_default()
+    );
+    match (plan.already_there, applied) {
+        (true, true) => format!("already there, record marked restored: {what}"),
+        (true, false) => format!("already there, would mark the record restored: {what}"),
+        (false, true) => format!("restored: {what}"),
+        (false, false) => format!("would restore: {what}"),
+    }
+}

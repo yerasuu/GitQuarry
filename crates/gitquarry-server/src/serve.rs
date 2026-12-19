@@ -5,6 +5,8 @@
 //! stays just that — routing argv to the right entry point — instead of
 //! also carrying ~150 lines of startup wiring.
 
+use crate::instance_lock::InstanceLock;
+use crate::local_dirs::require_writable;
 use crate::setup;
 use anyhow::{Context, Result, bail};
 use gitquarry_auth_crypto::oidc;
@@ -13,12 +15,14 @@ use gitquarry_core::auth::access;
 use gitquarry_core::backup;
 use gitquarry_core::events::RepoEvent;
 use gitquarry_core::git::ssh;
+use gitquarry_core::migrations::{CONTRACT_COMMAND, Step, awaiting_contract, run_pending};
 use gitquarry_core::mirror::{deleted_repo_sweep, gc};
+use gitquarry_core::shutdown::{Grace, Unready};
 use gitquarry_core::{config, storage};
 use gitquarry_webui::webui;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 const DEFAULT_WEB_BIND: &str = "0.0.0.0:8080";
 const DEFAULT_SSH_BIND: &str = "0.0.0.0:2222";
@@ -33,9 +37,10 @@ const DEFAULT_MIRRORS_LARGE_REPO_THRESHOLD: &str = "1G";
 
 const USAGE: &str = "\
 usage:
-  gitquarry [--bucket NAME] [--web-bind 0.0.0.0:8080] [--ssh-bind 0.0.0.0:2222]
+  gitquarry [--config PATH] [--set KEY=VALUE]... [--bucket NAME] [--web-bind 0.0.0.0:8080] [--ssh-bind 0.0.0.0:2222]
               [--mirrors-dir PATH] [--mirrors-max-age 3d] [--mirrors-max-size 5G]
-              [--mirrors-large-repo-threshold 1G]
+              [--mirrors-large-repo-threshold 1G] [--shutdown-grace 120]
+              [--shutdown-unready 5]
 
 Starts, in the same process, the ssh:// server (push/clone/fetch with
 pubkey auth and per-repo permissions), git smart-HTTP over the same web
@@ -44,6 +49,15 @@ read-only web UI -- the only two publicly supported transports are ssh://
 and http. --bucket is optional when the config has only one bucket or
 names a `default_bucket`.
 
+Every flag above also reads a variable, used when the flag is absent:
+GITQUARRY_BUCKET, GITQUARRY_WEB_BIND, GITQUARRY_SSH_BIND,
+GITQUARRY_MIRRORS_DIR, GITQUARRY_MIRRORS_MAX_AGE, GITQUARRY_MIRRORS_MAX_SIZE,
+GITQUARRY_MIRRORS_LARGE_REPO_THRESHOLD, GITQUARRY_SHUTDOWN_GRACE and
+GITQUARRY_SHUTDOWN_UNREADY. Any key of gitquarry.toml can be overridden with
+`--set section.key=value` or GITQUARRY__SECTION__KEY=value (the flag wins);
+the modules do the same with GITQUARRY_TRACKER__, GITQUARRY_ARTIFACTS__ and
+GITQUARRY_FEDERATION__.
+
 Local mirrors (`--mirrors-dir`) are a cache: a periodic sweep deletes the
 ones not queried within `--mirrors-max-age` (default 3d) and, if the
 directory is still above `--mirrors-max-size` (default 5G), the
@@ -51,6 +65,27 @@ least-used ones until back under the limit. They get recreated from S3
 on the next query. A mirror at or above `--mirrors-large-repo-threshold`
 (default 1G) is exempt from the age check -- it still counts toward
 `--mirrors-max-size`, so it's reclaimed once that's actually needed.
+
+One running server per mirrors dir: a second one started on the same
+directory refuses to start while the first holds the lock on
+`<mirrors-dir>/.instance.lock`, so two instances on one host (blue and
+green) each need their own `--mirrors-dir`.
+
+On SIGTERM or SIGINT /_readyz answers 503 at once while both ports keep
+serving for `--shutdown-unready` seconds (default 5, 0 to 300;
+`shutdown_unready_secs` in gitquarry.toml), so a load balancer takes the
+instance out first. Then both ports stop accepting, clones, pushes and
+their bookkeeping already running get `--shutdown-grace` seconds (default
+120, 1 to 3600; `shutdown_grace_secs` in gitquarry.toml) to finish, and
+whatever is left is then cut, ssh clients with a \"server restarting,
+retry the operation\" message. A second signal exits at once.
+
+'gitquarry healthcheck [--url URL] [--timeout SECS]' GETs /_readyz and
+exits 0 when it answers 200, 1 otherwise -- for a container HEALTHCHECK.
+
+'gitquarry config check [--config PATH]' validates the config, its secret
+sources and each bucket's passphrase without starting or writing anything
+-- see that command with --help.
 
 'gitquarry fsck [--bucket NAME] [--apply]' looks for objects that gitquarry
 doesn't write inside a repo's prefix -- see that command with --help.
@@ -62,7 +97,20 @@ accumulated packs into one -- see that command with --help.
 same one /_settings/backup schedules -- see that command with --help.
 
 'gitquarry restore <snapshot-id> [--apply]' writes a snapshot back over the
-live data -- see that command with --help.";
+live data, and 'gitquarry restore --repo <uid> [--apply]' brings back one
+repo from the backup -- see that command with --help.
+
+'gitquarry mirror deletions --repo OWNER/NAME' lists what external mirrors
+queued or deleted, and 'gitquarry mirror restore --repo OWNER/NAME --mirror
+ID --ref REF --side local|remote [--apply]' recreates a ref one deleted --
+see 'gitquarry mirror --help'.
+
+'gitquarry publish-gc [--grace-days N] [--apply]' deletes publish-mirror
+epochs abandoned longer than the grace period, 'gitquarry
+publish-inverse-backfill [--apply]' rebuilds the inverse index of epochs
+published before it existed, and 'gitquarry publish-inbound-dry-run --repo
+OWNER/NAME --mirror ID --pr N --base BRANCH' says whether a public pull
+request translates into private commits -- see each command with --help.";
 
 #[derive(Debug, Default)]
 struct Args {
@@ -72,7 +120,47 @@ struct Args {
     mirrors_max_age: Option<String>,
     mirrors_max_size: Option<String>,
     mirrors_large_repo_threshold: Option<String>,
+    shutdown_grace: Option<Grace>,
+    shutdown_unready: Option<Unready>,
     bucket: Option<String>,
+}
+
+impl Args {
+    /// Each flag also has a `GITQUARRY_<FLAG>` variable (`GITQUARRY_WEB_BIND`,
+    /// `GITQUARRY_SHUTDOWN_GRACE`, ...), used when the flag is absent.
+    fn fill_from_env(&mut self) -> Result<()> {
+        fn var(name: &str) -> Option<String> {
+            std::env::var(name).ok().filter(|v| !v.is_empty())
+        }
+        fn parsed<T: std::str::FromStr>(name: &str) -> Result<Option<T>> {
+            var(name)
+                .map(|v| v.parse().map_err(|_| anyhow::anyhow!("invalid {name}")))
+                .transpose()
+        }
+        self.web_bind = self.web_bind.take().or_else(|| var("GITQUARRY_WEB_BIND"));
+        self.ssh_bind = self.ssh_bind.take().or_else(|| var("GITQUARRY_SSH_BIND"));
+        self.mirrors_dir = self
+            .mirrors_dir
+            .take()
+            .or_else(|| var("GITQUARRY_MIRRORS_DIR").map(PathBuf::from));
+        self.mirrors_max_age = self.mirrors_max_age.take().or_else(|| var("GITQUARRY_MIRRORS_MAX_AGE"));
+        self.mirrors_max_size = self
+            .mirrors_max_size
+            .take()
+            .or_else(|| var("GITQUARRY_MIRRORS_MAX_SIZE"));
+        self.mirrors_large_repo_threshold = self
+            .mirrors_large_repo_threshold
+            .take()
+            .or_else(|| var("GITQUARRY_MIRRORS_LARGE_REPO_THRESHOLD"));
+        self.bucket = self.bucket.take().or_else(|| var("GITQUARRY_BUCKET"));
+        if self.shutdown_grace.is_none() {
+            self.shutdown_grace = parsed("GITQUARRY_SHUTDOWN_GRACE")?;
+        }
+        if self.shutdown_unready.is_none() {
+            self.shutdown_unready = parsed("GITQUARRY_SHUTDOWN_UNREADY")?;
+        }
+        Ok(())
+    }
 }
 
 fn parse_args(rest: &[String]) -> Result<Option<Args>> {
@@ -90,13 +178,23 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
             "--mirrors-large-repo-threshold" => {
                 args.mirrors_large_repo_threshold = Some(value("--mirrors-large-repo-threshold")?)
             }
+            "--shutdown-grace" => {
+                args.shutdown_grace = Some(value("--shutdown-grace")?.parse().context("invalid --shutdown-grace")?)
+            }
+            "--shutdown-unready" => {
+                args.shutdown_unready = Some(
+                    value("--shutdown-unready")?
+                        .parse()
+                        .context("invalid --shutdown-unready")?,
+                )
+            }
             "--bucket" => args.bucket = Some(value("--bucket")?),
             "--help" | "-h" => {
-                println!("{USAGE}");
+                println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
                 return Ok(None);
             }
             "--version" | "-V" => {
-                println!("gitquarry {}", env!("CARGO_PKG_VERSION"));
+                println!("gitquarry {}", env!("CARGO_PKG_VERSION")); // stdout because --version is the CLI's answer
                 return Ok(None);
             }
             other => bail!("unexpected argument: {other}\n\n{USAGE}"),
@@ -109,11 +207,19 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
 /// together, in the same process: a single command manages everything it
 /// needs, no invoking two separate binaries/subcommands by hand.
 pub async fn run(rest: &[String]) -> Result<()> {
-    let Some(args) = parse_args(rest)? else {
-        return Ok(()); // --help / --version
+    let shared = gitquarry_config::parse_args(rest, "gitquarry", env!("CARGO_PKG_VERSION"), USAGE)?;
+    if let Some(text) = shared.print {
+        println!("{text}"); // stdout, because --help and --version are the CLI's answer
+        return Ok(());
+    }
+    gitquarry_config::set_cli("GITQUARRY_CONFIG", shared.config, shared.sets)?;
+    let Some(mut args) = parse_args(&shared.rest)? else {
+        return Ok(());
     };
+    args.fill_from_env()?;
 
     let config_path = config::Config::resolve_path()?;
+    let _cache_lock;
     // No `gitquarry.toml` anywhere in the resolution order at all (as
     // opposed to one that exists but is broken/misconfigured, which still
     // hard-fails below exactly as before): first run, hand off to the setup
@@ -121,101 +227,157 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // verifies everything against S3 for real, writes the config, and
     // returns exactly what the branch below would've loaded from it — same
     // process, no restart needed to pick up what it just wrote.
-    let (bucket, _bucket_cfg, backend, spool, cipher, federation_cfg, allow_push_create, trust_forwarded_for) =
-        if config_path.is_file() {
-            let conf = config::Config::load_from(&config_path)?;
-            let federation_cfg = conf.federation().cloned();
-            let allow_push_create = conf.allow_push_create();
-            let trust_forwarded_for = conf.trust_forwarded_for();
-            config::warn_if_world_readable(&config_path);
-            // Without --bucket: whatever `default_bucket` names, or the single
-            // configured bucket. Buckets that exist only as a backup destination
-            // or a mirror target are never served, so a config with several is
-            // ordinary and the default has to be written down.
-            let bucket = match args.bucket {
-                Some(b) => b,
-                None => conf
-                    .default_bucket_name()
-                    .map(str::to_string)
-                    .context("--bucket NAME required (config has more than one bucket and no default_bucket)")?,
-            };
-            // Validates early, with a good error message, before binding ports.
-            let bucket_cfg = conf.bucket(&bucket)?.clone();
-            let s3db::ResilientBackend { backend, spool } = storage::build_backend(&bucket_cfg)?;
-            // Derives (or creates, if the bucket is new) this bucket's cipher.
-            // Fails hard if the passphrase doesn't match: starting with the
-            // wrong key would leave every operation failing to decrypt, better
-            // to cut it off here with a clear message than after binding any
-            // port.
-            let cipher =
-                gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), &bucket_cfg.passphrase)
-                    .await
-                    .context(
-                        "couldn't reach the storage backend to read/create the bucket's encryption config \
+    let (
+        bucket,
+        _bucket_cfg,
+        backend,
+        spool,
+        cipher,
+        federation_cfg,
+        tracker_cfg,
+        artifacts_cfg,
+        allow_push_create,
+        trust_forwarded_for,
+        webhooks_cfg,
+        api_cfg,
+        lfs_cfg,
+        config_shutdown,
+    ) = if config_path.is_file() {
+        let conf = config::Config::load_from(&config_path)?;
+        let config_shutdown = (conf.shutdown_grace(), conf.shutdown_unready());
+        let federation_cfg = conf.federation().cloned();
+        let tracker_cfg = conf.tracker().cloned();
+        let artifacts_cfg = conf.artifacts().cloned();
+        let allow_push_create = conf.allow_push_create();
+        let trust_forwarded_for = conf.trust_forwarded_for();
+        let webhooks_cfg = conf.webhooks().clone();
+        let api_cfg = conf.api().clone();
+        let lfs_cfg = conf.lfs().clone();
+        // Without --bucket: whatever `default_bucket` names, or the single
+        // configured bucket. Buckets that exist only as a backup destination
+        // or a mirror target are never served, so a config with several is
+        // ordinary and the default has to be written down.
+        let bucket = match args.bucket {
+            Some(b) => b,
+            None => conf
+                .default_bucket_name()
+                .map(str::to_string)
+                .context("--bucket NAME required (config has more than one bucket and no default_bucket)")?,
+        };
+        // Validates early, with a good error message, before binding ports.
+        let bucket_cfg = conf.bucket(&bucket)?.clone();
+        // Before the backend: building it empties an on-disk cache dir.
+        _cache_lock = match &bucket_cfg.resilience.cache.backing {
+            s3db::CacheBacking::Memory => None,
+            s3db::CacheBacking::Disk { dir } | s3db::CacheBacking::Redb { dir } => Some(InstanceLock::cache(dir)?),
+        };
+        let s3db::ResilientBackend { backend, spool } = storage::build_server_backend(&bucket_cfg)?;
+        // `local_dir/spool` is the root s3db's `build_resilient_backend` gives
+        // the spool. Checked before the cipher bootstrap, whose first write
+        // to a new bucket already goes through it.
+        if spool.is_some() {
+            require_writable(&bucket_cfg.resilience.local_dir.join("spool"), "spool")?;
+        }
+        // Derives (or creates, if the bucket is new) this bucket's cipher.
+        // Fails hard if the passphrase doesn't match: starting with the
+        // wrong key would leave every operation failing to decrypt, better
+        // to cut it off here with a clear message than after binding any
+        // port.
+        let cipher =
+            gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket_cfg.passphrase.expose())
+                .await
+                .context(
+                    "couldn't reach the storage backend to read/create the bucket's encryption config \
                  (retries already exhausted -- check the endpoint is up and reachable, not just this process)",
-                    )?;
-            // Config exists and connects fine, but the bucket itself has never
-            // had an admin user created (infra-as-code wrote `gitquarry.toml`
-            // ahead of the first real deploy, or it points at a brand-new
-            // bucket) — same first-run wizard as a missing config, just
-            // pre-filled with what's already known instead of starting blank.
-            if access::list_usernames(backend.as_ref()).await?.is_empty() {
-                // The wizard opens the bucket itself for its round trip, and a
-                // local redb bucket admits one open handle per process.
-                drop(backend);
-                drop(spool);
-                let web_bind = args.web_bind.clone().unwrap_or_else(|| DEFAULT_WEB_BIND.to_string());
-                let outcome = setup::run(
-                    &config_path,
-                    &web_bind,
-                    Some(setup::Prefill {
-                        name: bucket,
-                        bucket_cfg,
-                    }),
-                    gitquarry_auth_crypto::random_token(),
-                )
-                .await?;
-                (
-                    outcome.bucket,
-                    outcome.bucket_cfg,
-                    outcome.backend,
-                    outcome.spool,
-                    outcome.cipher,
-                    federation_cfg,
-                    allow_push_create,
-                    trust_forwarded_for,
-                )
-            } else {
-                (
-                    bucket,
-                    bucket_cfg,
-                    backend,
-                    spool,
-                    cipher,
-                    federation_cfg,
-                    allow_push_create,
-                    trust_forwarded_for,
-                )
-            }
-        } else {
-            // First run, no `gitquarry.toml` at all yet — `[federation]` can't
-            // exist either, and the setup wizard writes a bucket-only config, so
-            // `allow_push_create`/`trust_forwarded_for` are both off too until an
-            // operator opts in by hand.
+                )?;
+        // Config exists and connects fine, but the bucket itself has never
+        // had an admin user created (infra-as-code wrote `gitquarry.toml`
+        // ahead of the first real deploy, or it points at a brand-new
+        // bucket) — same first-run wizard as a missing config, just
+        // pre-filled with what's already known instead of starting blank.
+        if access::list_usernames(backend.as_ref()).await?.is_empty() {
+            // The wizard opens the bucket itself for its round trip, and a
+            // local redb bucket admits one open handle per process.
+            drop(backend);
+            drop(spool);
             let web_bind = args.web_bind.clone().unwrap_or_else(|| DEFAULT_WEB_BIND.to_string());
-            let outcome = setup::run(&config_path, &web_bind, None, gitquarry_auth_crypto::random_token()).await?;
+            let outcome = setup::run(
+                &config_path,
+                &web_bind,
+                Some(setup::Prefill {
+                    name: bucket,
+                    bucket_cfg,
+                }),
+                gitquarry_auth_crypto::random_token(),
+            )
+            .await?;
             (
                 outcome.bucket,
                 outcome.bucket_cfg,
                 outcome.backend,
                 outcome.spool,
                 outcome.cipher,
-                None,
-                false,
-                false,
+                federation_cfg,
+                tracker_cfg,
+                artifacts_cfg,
+                allow_push_create,
+                trust_forwarded_for,
+                webhooks_cfg,
+                api_cfg,
+                lfs_cfg,
+                config_shutdown,
             )
-        };
+        } else {
+            (
+                bucket,
+                bucket_cfg,
+                backend,
+                spool,
+                cipher,
+                federation_cfg,
+                tracker_cfg,
+                artifacts_cfg,
+                allow_push_create,
+                trust_forwarded_for,
+                webhooks_cfg,
+                api_cfg,
+                lfs_cfg,
+                config_shutdown,
+            )
+        }
+    } else {
+        // First run, no `gitquarry.toml` at all yet — `[federation]`/`[tracker]`/`[artifacts]` can't
+        // exist either, and the setup wizard writes a bucket-only config, so
+        // `allow_push_create`/`trust_forwarded_for` are both off too until an
+        // operator opts in by hand, and `[api]`, `[lfs]`, `[webhooks]` and the shutdown
+        // grace keep their defaults.
+        let web_bind = args.web_bind.clone().unwrap_or_else(|| DEFAULT_WEB_BIND.to_string());
+        let outcome = setup::run(&config_path, &web_bind, None, gitquarry_auth_crypto::random_token()).await?;
+        (
+            outcome.bucket,
+            outcome.bucket_cfg,
+            outcome.backend,
+            outcome.spool,
+            outcome.cipher,
+            None,
+            None,
+            None,
+            false,
+            false,
+            Default::default(),
+            config::ApiSection::default(),
+            config::LfsSection::default(),
+            (None, None),
+        )
+    };
     let cipher = Arc::new(cipher);
+    let shutdown_grace = args.shutdown_grace.or(config_shutdown.0).unwrap_or(Grace::DEFAULT);
+    let shutdown_unready = args.shutdown_unready.or(config_shutdown.1).unwrap_or(Unready::DEFAULT);
+
+    // First read after the cipher: everything below (the settings object,
+    // the transaction sweep, the spool replay, the migrations) may decode or
+    // write shapes a binary under the bucket's reader floor doesn't know.
+    gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
 
     // Remote config (.conf/global.json in the bucket itself, editable from
     // the UI). Order: explicit CLI flag > config in S3 > default.
@@ -289,9 +451,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
         .canonicalize()
         .context("couldn't canonicalize the current binary's path")?;
 
-    tokio::fs::create_dir_all(&mirrors_root)
-        .await
-        .with_context(|| format!("creating mirrors dir {}", mirrors_root.display()))?;
+    require_writable(&mirrors_root, "mirrors")?;
+    // Before anything else reads or writes under it; held until `run` returns.
+    let _instance_lock = InstanceLock::mirrors(&mirrors_root)?;
     // Absolute so it can be compared against mirror path prefixes and so
     // subprocesses with a different cwd resolve it the same way.
     let mirrors_root = mirrors_root
@@ -329,7 +491,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // edit won a CAS) is not fatal: the pre-migration data still grants
     // exactly what it did before, so the server starts and the next
     // startup, or `gitquarry migrate --apply`, picks up the rest.
-    for (migration, outcome) in gitquarry_core::migrations::run_pending(&backend, &cipher).await? {
+    //
+    // Only the rolling step: the previous release may still be serving this
+    // bucket, and a contract migration applied under it would be undone
+    // behind its stamp. Those wait for the operator and don't stop the start.
+    for (migration, outcome) in run_pending(&backend, &cipher, Step::Rolling).await? {
         let summary = match outcome.summary.as_str() {
             "" => "nothing to change",
             summary => summary,
@@ -346,17 +512,63 @@ pub async fn run(rest: &[String]) -> Result<()> {
             );
         }
     }
+    let waiting = awaiting_contract(backend.as_ref(), &cipher).await?;
+    if !waiting.is_empty() {
+        let names: Vec<_> = waiting.iter().map(|m| format!("{} ({})", m.version, m.name)).collect();
+        warn!(
+            migrations = names.join(", "),
+            "{} contract migration(s) pending: run `{CONTRACT_COMMAND}` once no process of the previous release \
+             remains",
+            waiting.len()
+        );
+    }
 
     // Built before `ctx` (its `federation` field isn't behind interior
     // mutability) but from the same
     // `federation_cfg` the internal API server
     // spawns below also consume — `.as_ref()` here so those moves stay
     // available.
-    let federation_link = federation_cfg.as_ref().map(|f| gitquarry_core::app::FederationLink {
-        base_url: f.federation_url.clone(),
-        internal_token: f.internal_token.clone(),
-        http: reqwest::Client::new(),
-    });
+    let federation_link = federation_cfg
+        .as_ref()
+        .map(|f| -> Result<_> {
+            Ok(gitquarry_core::app::FederationLink {
+                base_url: f.federation_url.clone(),
+                internal_token: f.internal_token.expose().to_owned(),
+                http: gitquarry_wire::ipc::loopback_client().context("building the HTTP client for federation")?,
+                peer_transport: if f.allow_insecure_peers {
+                    warn!(
+                        "[federation] allow_insecure_peers = true: core fetches from peers over http:// and at \
+                         internal addresses; meant for a lab or test setup only"
+                    );
+                    gitquarry_core::peer_guard::PeerTransport::AllowInsecure
+                } else {
+                    gitquarry_core::peer_guard::PeerTransport::SecureOnly
+                },
+            })
+        })
+        .transpose()?;
+    let tracker_link = tracker_cfg
+        .as_ref()
+        .map(|t| -> Result<_> {
+            Ok(gitquarry_core::app::TrackerLink {
+                base_url: t.tracker_url.clone(),
+                internal_token: t.internal_token.expose().to_owned(),
+                http: gitquarry_wire::ipc::loopback_client().context("building the HTTP client for the tracker")?,
+            })
+        })
+        .transpose()?;
+    let artifacts_link = artifacts_cfg
+        .as_ref()
+        .map(|a| -> Result<_> {
+            Ok(gitquarry_core::app::ArtifactsLink {
+                base_url: a.artifacts_url.clone(),
+                internal_token: a.internal_token.expose().to_owned(),
+                http: gitquarry_wire::ipc::streaming_loopback_client()
+                    .context("building the HTTP client for artifacts")?,
+                max_request_bytes: gitquarry_core::app::ARTIFACTS_MAX_REQUEST_BYTES,
+            })
+        })
+        .transpose()?;
 
     let ctx = Arc::new(AppContext {
         bucket,
@@ -373,12 +585,19 @@ pub async fn run(rest: &[String]) -> Result<()> {
         oidc,
         login_attempts: Default::default(),
         git_rate_limiter: Default::default(),
+        api_limits: gitquarry_core::api::limits::ApiLimits::new(&api_cfg),
+        lfs_limits: gitquarry_core::git::LfsLimits::new(&lfs_cfg),
         federation: federation_link,
+        tracker: tracker_link,
+        artifacts: artifacts_link,
         allow_push_create,
         trust_forwarded_for,
+        webhooks: webhooks_cfg,
         events: Default::default(),
         mirror_sync: Some(Arc::new(crate::mirror_sync::MirrorExternalHook::default())),
         visible_repo_uids_cache: Default::default(),
+        shutdown: Default::default(),
+        readiness: Default::default(),
     });
 
     // Turns a real push into a `repo.push` audit entry — the audit log
@@ -390,15 +609,17 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // webhooks Phase 1 scaffolding). The closure itself must stay
     // synchronous (`events::Consumer`'s signature), so the actual write is
     // a detached task, same "must never make the pusher wait" reasoning
-    // `git::http`/`git::ssh` already apply to the emit call itself.
+    // `git::http`/`git::ssh` already apply to the emit call itself. Tracked,
+    // so a push that lands during a drain still gets its entry.
     ctx.events.register(Arc::new({
         let ctx = Arc::clone(&ctx);
         move |event| {
             let RepoEvent::Push { repo_uid, refs, pusher } = event else {
                 return;
             };
-            let ctx = Arc::clone(&ctx);
-            tokio::spawn(async move {
+            let task_ctx = Arc::clone(&ctx);
+            ctx.shutdown.spawn(async move {
+                let ctx = task_ctx;
                 let Ok((config, _etag)) =
                     storage::settings::get_repo_config(ctx.backend().as_ref(), repo_uid.as_str(), &ctx.cipher).await
                 else {
@@ -418,6 +639,17 @@ pub async fn run(rest: &[String]) -> Result<()> {
         }
     }));
 
+    let webhook_engine = gitquarry_core::webhooks::delivery::Engine::new(
+        Arc::clone(&ctx),
+        Arc::new(gitquarry_core::webhooks::SystemResolver),
+        Arc::new(gitquarry_core::webhooks::delivery::SystemClock),
+    );
+    ctx.events.register(webhook_engine.consumer());
+    ctx.events
+        .register(gitquarry_core::domain::merge_request::source_push_consumer(Arc::clone(
+            &ctx,
+        )));
+
     // Warms `ctx.visible_repo_uids_cache` before either server accepts a
     // connection, so the very first hit on the home page (this deployment's
     // highest-traffic view) doesn't pay for a cold `list_prefix` — it reads
@@ -432,24 +664,34 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // the token that opens them is ever shown.
     gitquarry_webui::webui::bootstrap::print_hint(&ctx, &web_bind).await;
 
+    // From here on a signal drains instead of killing the process; before
+    // this point there's nothing to drain, so the default exit is right.
+    let mut signals = crate::shutdown::Signals::register()?;
+
     // Detached, same reasoning as the periodic sweep just below: a repo
     // that was actively in use before a restart shouldn't make its next
     // request pay for a cold sync, but with many mirrors this can mean
     // real pack downloads, and startup accepting connections must never
     // wait on that.
-    tokio::spawn(gc::prewarm_recent_mirrors(Arc::clone(&ctx)));
+    ctx.shutdown.spawn(gc::prewarm_recent_mirrors(Arc::clone(&ctx)));
 
     // Detached, not part of the `select!` below: a sweep failure logs and
-    // retries next tick, it must never take ssh:///web down with it.
-    tokio::spawn(gc::run_periodic_sweep(Arc::clone(&ctx)));
+    // retries next tick, it must never take ssh:///web down with it. Every
+    // sweep is tracked and stops at its next tick once a drain starts.
+    ctx.shutdown.spawn(gc::run_periodic_sweep(Arc::clone(&ctx)));
     // The one-shot sweep above only catches a transaction crashed before
     // *this* startup — one abandoned mid-run, hours into a long-lived
     // process, would otherwise sit there until the next restart. Same
     // detached, log-and-retry treatment as every sweep around it.
-    tokio::spawn(run_periodic_stale_transaction_sweep(Arc::clone(&ctx)));
-    tokio::spawn(deleted_repo_sweep::run_periodic_sweep(Arc::clone(&ctx)));
+    ctx.shutdown
+        .spawn(run_periodic_stale_transaction_sweep(Arc::clone(&ctx)));
+    ctx.shutdown
+        .spawn(deleted_repo_sweep::run_periodic_sweep(Arc::clone(&ctx)));
+    ctx.shutdown
+        .spawn(gitquarry_core::api::idempotency::run_periodic_sweep(Arc::clone(&ctx)));
+    ctx.shutdown.spawn(webhook_engine.run());
     if let Some(spool) = spool {
-        tokio::spawn(run_periodic_spool_recovery(spool));
+        ctx.shutdown.spawn(run_periodic_spool_recovery(Arc::clone(&ctx), spool));
     }
     // `[federation]` absent (the common case today) means no
     // `gitquarry-federation` process will ever call in — don't bind a
@@ -462,34 +704,76 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let internal_bind = federation.internal_bind.clone();
         tokio::spawn(async move {
             if let Err(e) =
-                gitquarry_core::internal_api::run_server(&internal_bind, internal_ctx, federation.internal_token).await
+                gitquarry_core::internal_api::run_server(&internal_bind, internal_ctx, federation.accepted_tokens())
+                    .await
             {
-                eprintln!("gitquarry: fatal: internal API server failed: {e:#}");
+                error!(error = %format!("{e:#}"), "fatal: internal API server failed");
+                std::process::exit(1);
+            }
+        });
+    }
+    // Same fatal-on-bind-failure treatment as federation's listener, on its
+    // own `[tracker]` bind/token.
+    if let Some(tracker) = tracker_cfg {
+        let internal_ctx = Arc::clone(&ctx);
+        let internal_bind = tracker.internal_bind.clone();
+        tokio::spawn(async move {
+            if let Err(e) =
+                gitquarry_core::tracker_api::run_server(&internal_bind, internal_ctx, tracker.accepted_tokens()).await
+            {
+                tracing::error!(error = %format!("{e:#}"), "fatal: internal API server (tracker) failed");
+                std::process::exit(1);
+            }
+        });
+    }
+    if let Some(artifacts) = artifacts_cfg {
+        let internal_ctx = Arc::clone(&ctx);
+        let internal_bind = artifacts.internal_bind.clone();
+        tokio::spawn(async move {
+            if let Err(e) =
+                gitquarry_core::artifacts_api::run_server(&internal_bind, internal_ctx, artifacts.accepted_tokens())
+                    .await
+            {
+                tracing::error!(error = %format!("{e:#}"), "fatal: internal API server (artifacts) failed");
                 std::process::exit(1);
             }
         });
     }
 
-    tokio::spawn(gitquarry_mirror_external::engine::run_periodic_sync(Arc::clone(&ctx)));
+    ctx.shutdown
+        .spawn(gitquarry_mirror_external::engine::run_periodic_sync(Arc::clone(&ctx)));
     // Same detached treatment, and it stays a no-op on every tick until an
     // admin configures a destination and turns it on (`backup_enabled`).
-    tokio::spawn(backup::schedule::run_periodic(Arc::clone(&ctx)));
-    // The two servers are infinite loops: if either returns, it's an error
-    // and there's no point serving just the other. `shutdown_signal`
-    // resolving is not an error: it's how `docker stop`/`podman stop` (SIGTERM)
-    // and Ctrl-C (SIGINT) ask for a clean exit instead of the 10s SIGKILL
-    // timeout container runtimes fall back to.
+    ctx.shutdown.spawn(backup::schedule::run_periodic(Arc::clone(&ctx)));
+
+    let mut ssh_server = tokio::spawn({
+        let ctx = Arc::clone(&ctx);
+        async move { ssh::run_server(&ssh_bind, ctx).await }
+    });
+    let mut web_server = tokio::spawn({
+        let ctx = Arc::clone(&ctx);
+        async move { webui::run_server(&web_bind, ctx).await }
+    });
+    // Until a signal both servers only return on failure, and there's no
+    // point serving just the other. The signal is how `docker stop`/`podman
+    // stop` (SIGTERM) and Ctrl-C (SIGINT) ask for a clean exit; the drain
+    // must fit inside the runtime's stop timeout, or it SIGKILLs first.
     tokio::select! {
-        r = ssh::run_server(&ssh_bind, Arc::clone(&ctx)) => {
-            r.context("the ssh:// server failed")
-        }
-        r = webui::run_server(&web_bind, ctx) => {
-            r.context("the web UI failed")
-        }
-        () = shutdown_signal() => {
-            info!("shutdown signal received, closing");
-            Ok(())
-        }
+        ended = &mut ssh_server => return server_ended("the ssh:// server", ended),
+        ended = &mut web_server => return server_ended("the web UI", ended),
+        () = signals.recv() => {}
+    }
+    crate::shutdown::withdraw(&ctx.shutdown, shutdown_unready, &mut signals).await?;
+    crate::shutdown::drain(&ctx.shutdown, shutdown_grace, &mut signals).await
+}
+
+/// A server that stopped before any shutdown signal: always an error, its
+/// own when it has one.
+fn server_ended(what: &str, ended: Result<Result<()>, tokio::task::JoinError>) -> Result<()> {
+    match ended {
+        Ok(Ok(())) => bail!("{what} stopped on its own"),
+        Ok(Err(e)) => Err(e.context(format!("{what} failed"))),
+        Err(e) => Err(anyhow::Error::new(e).context(format!("{what} crashed"))),
     }
 }
 
@@ -509,8 +793,7 @@ const STALE_TRANSACTION_SWEEP_INTERVAL: std::time::Duration = std::time::Duratio
 /// harmless, `recover_stale` is cheap when there's nothing to recover.
 async fn run_periodic_stale_transaction_sweep(ctx: Arc<AppContext>) {
     let mut ticker = tokio::time::interval(STALE_TRANSACTION_SWEEP_INTERVAL);
-    loop {
-        ticker.tick().await;
+    while ctx.shutdown.next_tick(&mut ticker).await {
         match s3db::txn::recover_stale(ctx.backend.as_ref(), &ctx.cipher, STALE_TRANSACTION_SWEEP_INTERVAL).await {
             Ok(0) => {}
             Ok(n) => info!("recovered {n} stale transaction(s)"),
@@ -539,29 +822,11 @@ async fn recover_spool(spool: &s3db::SpooledBackend) {
 /// The periodic half of the startup [`recover_spool`] call: retries this
 /// process's own writes whose remote attempt failed, and adopts the spool
 /// files git hooks and CLI commands leave behind when they exit or crash.
-async fn run_periodic_spool_recovery(spool: Arc<s3db::SpooledBackend>) {
+/// Stops with a drain: what is still pending stays in the spool for the
+/// next process to replay at startup.
+async fn run_periodic_spool_recovery(ctx: Arc<AppContext>, spool: Arc<s3db::SpooledBackend>) {
     let mut ticker = tokio::time::interval(SPOOL_RECOVERY_INTERVAL);
-    loop {
-        ticker.tick().await;
+    while ctx.shutdown.next_tick(&mut ticker).await {
         recover_spool(&spool).await;
-    }
-}
-
-/// Resolves on SIGINT (Ctrl-C) or, on unix, SIGTERM — the signal container
-/// runtimes send on `stop`/`down`. Without this the process ignores SIGTERM
-/// entirely and the runtime waits out its grace period before SIGKILL-ing it.
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut sigterm = signal(SignalKind::terminate()).expect("couldn't register the SIGTERM handler");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = sigterm.recv() => {}
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
     }
 }

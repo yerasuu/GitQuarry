@@ -1,0 +1,243 @@
+//! Loopback-only `/_internal/*` API — what a `gitquarry-tracker` process
+//! calls into core for (`docs/tracker-binary-split-concept.md`). Its own
+//! listener, apart from federation's [`crate::internal_api`]: each optional
+//! module has its own `internal_bind`/`internal_token` pair, so either can be
+//! configured without the other and neither ever gets the other's routes.
+//! Registered only when `[tracker]` is present in `gitquarry.toml`
+//! (`config::TrackerSection`); bound to `internal_bind` (an operator's
+//! responsibility to keep that loopback-only) and, defense in depth, every
+//! request must also carry the shared secret in the `X-Internal-Token`
+//! header matching `internal_token` — the same secret
+//! `gitquarry-tracker.toml` is manually configured with.
+//!
+//! Tracker never receives a [`crate::auth::entities::Permission`] or
+//! [`crate::auth::entities::User`] over this API: every access decision is
+//! made here, in core, the source of truth, never cached or re-derived on
+//! tracker's side.
+
+use crate::app::AppContext;
+use crate::auth::access;
+use crate::domain;
+use crate::storage;
+use crate::storage::uid::Uid;
+use anyhow::{Context, Result};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use gitquarry_wire::ipc::AcceptedTokens;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub async fn run_server(bind: &str, ctx: Arc<AppContext>, accepted: AcceptedTokens) -> Result<()> {
+    let listener = tokio::net::TcpListener::bind(bind)
+        .await
+        .with_context(|| format!("binding the internal API to {bind}"))?;
+    serve(listener, ctx, accepted).await
+}
+
+/// [`run_server`] on a listener the caller already bound, so a caller that
+/// needs the port first (an ephemeral one) never releases it before serving.
+pub async fn serve(listener: tokio::net::TcpListener, ctx: Arc<AppContext>, accepted: AcceptedTokens) -> Result<()> {
+    let accepted = Arc::new(accepted);
+    let app = router(ctx).layer(axum::middleware::from_fn(move |req, next| {
+        let accepted = Arc::clone(&accepted);
+        async move { gitquarry_wire::ipc::require_internal_token(&accepted, req, next).await }
+    }));
+    axum::serve(listener, app)
+        .await
+        .context("the internal API server failed")
+}
+
+fn router(ctx: Arc<AppContext>) -> Router {
+    Router::new()
+        .route("/_internal/repos/labels", get(handler_repo_labels))
+        .route("/_internal/repos/workflow-states", get(handler_repo_workflow_states))
+        .route("/_internal/repos/issue-fields", get(handler_repo_issue_fields))
+        .route("/_internal/users/exists", get(handler_user_exists))
+        .route("/_internal/tracker/merge-request", get(handler_tracker_merge_request))
+        .route("/_internal/tracker/event", post(handler_tracker_event))
+        .with_state(ctx)
+}
+
+fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
+    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
+    (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response()
+}
+
+fn json_error(status: StatusCode, message: &str) -> Response {
+    gitquarry_wire::ipc::json_error(status, message)
+}
+
+/// A read that failed (decrypt, corruption, the backend) is a 500, never the
+/// 404/`false` of an object that isn't there: tracker would otherwise reject
+/// a real label or assignee as unknown and hide the fault. The cause stays
+/// in core's log, not in the response.
+fn storage_failure(what: &str, error: &anyhow::Error) -> Response {
+    tracing::error!(target: "gitquarry_core::tracker_api", error = %format!("{error:#}"), "{what} failed");
+    json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{what} failed"))
+}
+
+#[derive(Serialize)]
+struct RepoLabelsResponse {
+    labels: Vec<String>,
+}
+
+/// `GET /_internal/repos/labels?uid=` — `gitquarry-tracker`'s label-name
+/// vocabulary check at issue-edit time (`domain::issue::edit` used to read
+/// `target.remote.get_repo_config().await?.labels` directly when tracker was
+/// still in-process; this is that same read, now over the loopback).
+async fn handler_repo_labels(
+    State(ctx): State<Arc<AppContext>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(uid) = params.get("uid") else {
+        return json_error(StatusCode::BAD_REQUEST, "missing ?uid=");
+    };
+    match storage::settings::get_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
+        Ok((config, Some(_))) => json_response(
+            StatusCode::OK,
+            &RepoLabelsResponse {
+                labels: config.labels.into_iter().map(|l| l.name).collect(),
+            },
+        ),
+        Ok((_, None)) => json_error(StatusCode::NOT_FOUND, "no such repo"),
+        Err(e) => storage_failure("reading the repo config", &e),
+    }
+}
+
+#[derive(Serialize)]
+struct RepoWorkflowStatesResponse<'a> {
+    states: &'a [storage::entities::WorkflowState],
+}
+
+/// `GET /_internal/repos/workflow-states?uid=` — the states tracker
+/// validates a transition against and derives open/closed from. Always the
+/// effective list: a repo that never edited its workflow answers the
+/// default pair, so tracker never needs to know an empty list's meaning.
+async fn handler_repo_workflow_states(
+    State(ctx): State<Arc<AppContext>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(uid) = params.get("uid") else {
+        return json_error(StatusCode::BAD_REQUEST, "missing ?uid=");
+    };
+    match storage::settings::get_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
+        Ok((config, Some(_))) => json_response(
+            StatusCode::OK,
+            &RepoWorkflowStatesResponse {
+                states: &config.effective_workflow_states(),
+            },
+        ),
+        Ok((_, None)) => json_error(StatusCode::NOT_FOUND, "no such repo"),
+        Err(e) => storage_failure("reading the repo config", &e),
+    }
+}
+
+/// `GET /_internal/repos/issue-fields?uid=` — the priorities and kinds
+/// tracker validates an issue's fields against and sorts priorities by.
+/// Effective lists, like the workflow states above.
+async fn handler_repo_issue_fields(
+    State(ctx): State<Arc<AppContext>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(uid) = params.get("uid") else {
+        return json_error(StatusCode::BAD_REQUEST, "missing ?uid=");
+    };
+    match storage::settings::get_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
+        Ok((config, Some(_))) => json_response(
+            StatusCode::OK,
+            &gitquarry_wire::tracker::IssueFieldChoices {
+                priorities: config.effective_issue_priorities().into_owned(),
+                kinds: config.effective_issue_kinds().into_owned(),
+            },
+        ),
+        Ok((_, None)) => json_error(StatusCode::NOT_FOUND, "no such repo"),
+        Err(e) => storage_failure("reading the repo config", &e),
+    }
+}
+
+#[derive(Serialize)]
+struct UserExistsResponse {
+    exists: bool,
+}
+
+/// `GET /_internal/users/exists?username=` — `gitquarry-tracker`'s
+/// assignee-exists check at issue-edit time (used to be a direct
+/// `access::get_user` call when tracker was still in-process). Narrower
+/// than every other user-facing internal endpoint: no `Permission` check
+/// needed, existence is all an assignee field validates against.
+async fn handler_user_exists(
+    State(ctx): State<Arc<AppContext>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(username) = params.get("username") else {
+        return json_error(StatusCode::BAD_REQUEST, "missing ?username=");
+    };
+    match access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await {
+        Ok((user, _)) => json_response(StatusCode::OK, &UserExistsResponse { exists: user.is_some() }),
+        Err(e) => storage_failure("reading the user", &e),
+    }
+}
+
+/// `GET /_internal/tracker/merge-request?uid=&number=` — `gitquarry-tracker`'s
+/// own MR lookup, uid-keyed (tracker only ever has a uid, never a repo
+/// name) and visibility-unfiltered, same posture
+/// [`crate::internal_api::handler_authorize`]'s own doc comment establishes: an internal trusted caller, not a public listing.
+/// Feeds both the "closes #N" auto-close text parse (title+description) and
+/// the board MR-card existence check.
+async fn handler_tracker_merge_request(
+    State(ctx): State<Arc<AppContext>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(uid) = params.get("uid") else {
+        return json_error(StatusCode::BAD_REQUEST, "missing ?uid=");
+    };
+    let Some(number) = params.get("number").and_then(|s| s.parse::<u64>().ok()) else {
+        return json_error(StatusCode::BAD_REQUEST, "missing or invalid ?number=");
+    };
+    let uid = Uid::from(uid.clone());
+    let target = crate::app::ResolvedRepo {
+        remote: ctx.remote_for_uid(&uid),
+        uid,
+    };
+    match domain::merge_request::get(&ctx, &target, number).await {
+        Ok(Some(mr)) => json_response(StatusCode::OK, &mr),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such merge request"),
+        Err(e) => json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+    }
+}
+
+/// `POST /_internal/tracker/event` — `gitquarry-tracker`'s own outbound
+/// domain events (issue opened/closed/reopened), re-emitted onto core's own
+/// [`crate::events::EventBus`] so it stays the single source of truth for
+/// "one event source, many consumers" (webhooks, future automation) —
+/// `docs/tracker-binary-split-concept.md`.
+async fn handler_tracker_event(State(ctx): State<Arc<AppContext>>, body: Bytes) -> Response {
+    let Ok(event) = serde_json::from_slice::<gitquarry_wire::tracker::TrackerEvent>(&body) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
+    };
+    let (action, number) = match event.kind {
+        gitquarry_wire::tracker::TrackerEventKind::IssueOpened { number } => {
+            (crate::events::IssueAction::Opened, number)
+        }
+        gitquarry_wire::tracker::TrackerEventKind::IssueClosed { number } => {
+            (crate::events::IssueAction::Closed, number)
+        }
+        gitquarry_wire::tracker::TrackerEventKind::IssueReopened { number } => {
+            (crate::events::IssueAction::Reopened, number)
+        }
+    };
+    crate::events::emit(
+        &ctx,
+        crate::events::RepoEvent::Issue {
+            repo_uid: event.repo_uid,
+            number,
+            action,
+        },
+    );
+    StatusCode::OK.into_response()
+}

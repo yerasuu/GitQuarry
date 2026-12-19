@@ -1,0 +1,568 @@
+//! `/_api/v1/groups…` as a client sees it, through `api::router`: a group
+//! is seen by the members of its chain and run by its owners, an unseen
+//! one is the same `not_found` as a missing one, a group never loses its
+//! last owner, and top-level groups, deletion and quotas stay admin-only.
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use gitquarry_core::api;
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Group, Permission, User};
+use gitquarry_core::storage::audit;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::{Page, account, send};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+const READ: &[ApiScope] = &[ApiScope::AccountRead];
+const WRITE: &[ApiScope] = &[ApiScope::AccountWrite];
+
+struct Env {
+    ctx: Arc<AppContext>,
+}
+
+impl Env {
+    fn new(dir: &Path) -> Env {
+        Env {
+            ctx: Arc::new(gitquarry_test_support::ctx(dir)),
+        }
+    }
+
+    async fn user(&self, username: &str, is_admin: bool) -> User {
+        let mut user = account(&self.ctx, username, None).await;
+        if is_admin {
+            user.is_admin = true;
+            let (_, etag) = access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, username)
+                .await
+                .unwrap();
+            access::put_user(self.ctx.backend().as_ref(), &self.ctx.cipher, &user, etag.as_deref())
+                .await
+                .unwrap();
+        }
+        user
+    }
+
+    async fn token(&self, owner: &User, scopes: &[ApiScope]) -> String {
+        let grant = ApiGrant {
+            scopes: scopes.iter().copied().collect(),
+            paths: BTreeMap::new(),
+        };
+        domain::pat::create_api(
+            &self.ctx,
+            &owner.uid,
+            "agent",
+            BTreeMap::new(),
+            grant,
+            Lifetime::Default,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .1
+    }
+
+    /// `segment` under `parent`, owned by `owner`.
+    async fn group(&self, segment: &str, owner: &User, parent: Option<&Group>) -> Group {
+        domain::group::create(&self.ctx, segment, None, owner.uid.clone(), parent, Locale::DEFAULT)
+            .await
+            .unwrap()
+            .unwrap();
+        let name = domain::group::full_name(segment, parent, Locale::DEFAULT).unwrap();
+        self.stored(&name).await.unwrap()
+    }
+
+    async fn stored(&self, name: &str) -> Option<Group> {
+        access::get_group(self.ctx.backend().as_ref(), &self.ctx.cipher, name)
+            .await
+            .unwrap()
+            .0
+    }
+
+    async fn add(&self, group: &Group, member: &User, role: &str) {
+        let (Some(mut group), etag) = access::get_group(self.ctx.backend().as_ref(), &self.ctx.cipher, &group.name)
+            .await
+            .unwrap()
+        else {
+            panic!("no group {}", group.name);
+        };
+        domain::group::set_member(&self.ctx, &mut group, &member.username, role, Locale::DEFAULT)
+            .await
+            .unwrap();
+        access::put_group(self.ctx.backend().as_ref(), &self.ctx.cipher, &group, etag.as_deref())
+            .await
+            .unwrap();
+    }
+
+    async fn call(&self, method: Method, uri: &str, secret: &str, body: Option<Value>) -> Page {
+        self.call_with(method, uri, secret, body, None).await
+    }
+
+    async fn call_with(
+        &self,
+        method: Method,
+        uri: &str,
+        secret: &str,
+        body: Option<Value>,
+        if_match: Option<&str>,
+    ) -> Page {
+        let app = axum::Router::new()
+            .merge(api::router(&self.ctx))
+            .with_state(Arc::clone(&self.ctx));
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "gq.example")
+            .header(header::AUTHORIZATION, format!("Bearer {secret}"));
+        if let Some(tag) = if_match {
+            request = request.header(header::IF_MATCH, tag);
+        }
+        let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+        send(&app, request.body(body).unwrap()).await
+    }
+}
+
+fn json(page: &Page) -> Value {
+    serde_json::from_str(&page.body).unwrap_or_else(|_| panic!("not JSON: {}", page.body))
+}
+
+#[track_caller]
+fn ok(page: &Page) -> Value {
+    assert!(page.status.is_success(), "{} {}", page.status, page.body);
+    json(page)
+}
+
+#[track_caller]
+fn refused(page: &Page, status: StatusCode, code: &str) {
+    assert_eq!(page.status, status, "{}", page.body);
+    assert_eq!(json(page)["code"], code, "{}", page.body);
+}
+
+fn uri(group: &Group) -> String {
+    format!("/_api/v1/groups/{}", group.uid)
+}
+
+fn member_uri(group: &Group, user: &User) -> String {
+    format!("/_api/v1/groups/{}/members/{}", group.uid, user.uid)
+}
+
+fn role(group: &Value, user: &User) -> Value {
+    group["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["user_uid"] == user.uid.as_str())
+        .map_or(Value::Null, |m| m["role"].clone())
+}
+
+#[tokio::test]
+async fn members_of_the_chain_see_a_group_and_nobody_else_learns_it_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let bob = env.user("bob", false).await;
+    let root = env.user("root", true).await;
+    let team = env.group("team", &alice, None).await;
+    let sub = env.group("sub", &alice, Some(&team)).await;
+    let other = env.group("other", &root, None).await;
+    env.add(&team, &bob, "developer").await;
+    env.add(&sub, &bob, "maintainer").await;
+    let bobs = env.token(&bob, READ).await;
+
+    let listed = ok(&env.call(Method::GET, "/_api/v1/groups", &bobs, None).await);
+    let names: Vec<&str> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["team", "team/sub"]);
+
+    let page = env.call(Method::GET, &uri(&sub), &bobs, None).await;
+    assert!(page.headers.contains_key(header::ETAG));
+    let seen = ok(&page);
+    assert_eq!(seen["parent_uid"], team.uid.as_str());
+    assert_eq!(seen["role"], "maintainer");
+    assert_eq!(role(&seen, &alice), "owner");
+    let usernames: Vec<&str> = seen["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["username"].as_str().unwrap())
+        .collect();
+    assert_eq!(usernames, ["alice", "bob"]);
+
+    let found = ok(&env
+        .call(Method::GET, "/_api/v1/groups?name=team/sub", &bobs, None)
+        .await);
+    assert_eq!(found["items"][0]["uid"], sub.uid.as_str());
+    let hidden = ok(&env.call(Method::GET, "/_api/v1/groups?name=other", &bobs, None).await);
+    assert_eq!(hidden["items"], json!([]));
+
+    let unseen = env.call(Method::GET, &uri(&other), &bobs, None).await;
+    refused(&unseen, StatusCode::NOT_FOUND, "not_found");
+    for missing in [Uid::new().to_string(), "not-a-uid".to_string()] {
+        let page = env
+            .call(Method::GET, &format!("/_api/v1/groups/{missing}"), &bobs, None)
+            .await;
+        assert_eq!(page.body, unseen.body);
+    }
+
+    let pretender = env.token(&bob, &[ApiScope::AccountRead, ApiScope::AdminRead]).await;
+    assert_eq!(
+        env.call(Method::GET, &uri(&other), &pretender, None).await.body,
+        unseen.body
+    );
+    let root_admin = env.token(&root, &[ApiScope::AdminRead]).await;
+    let all = ok(&env
+        .call(Method::GET, "/_api/v1/groups?limit=2", &root_admin, None)
+        .await);
+    assert_eq!(all["items"].as_array().unwrap().len(), 2);
+    let cursor = all["next_cursor"].as_str().unwrap();
+    let rest = ok(&env
+        .call(
+            Method::GET,
+            &format!("/_api/v1/groups?limit=2&cursor={cursor}"),
+            &root_admin,
+            None,
+        )
+        .await);
+    assert_eq!(rest["items"][0]["name"], "team/sub");
+    ok(&env.call(Method::GET, &uri(&sub), &root_admin, None).await);
+}
+
+#[tokio::test]
+async fn an_owner_runs_the_members_and_never_drops_the_last_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let bob = env.user("bob", false).await;
+    let carol = env.user("carol", false).await;
+    let team = env.group("team", &alice, None).await;
+    env.add(&team, &bob, "maintainer").await;
+    let owner = env.token(&alice, WRITE).await;
+    let owner_reader = env.token(&alice, READ).await;
+    let maintainer = env.token(&bob, WRITE).await;
+    let members = format!("{}/members", uri(&team));
+
+    let add_carol = json!({ "user": carol.uid.as_str(), "role": "reporter" });
+    refused(
+        &env.call(Method::POST, &members, &maintainer, Some(add_carol.clone()))
+            .await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    refused(
+        &env.call(Method::POST, &members, &owner_reader, Some(add_carol.clone()))
+            .await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    let dry = ok(&env
+        .call(
+            Method::POST,
+            &format!("{members}?dry_run=true"),
+            &owner,
+            Some(add_carol.clone()),
+        )
+        .await);
+    assert_eq!(role(&dry, &carol), "reporter");
+    assert!(!env.stored("team").await.unwrap().members.contains_key(&carol.uid));
+    let added = ok(&env.call(Method::POST, &members, &owner, Some(add_carol)).await);
+    assert_eq!(role(&added, &carol), "reporter");
+    assert_eq!(
+        env.stored("team").await.unwrap().members[&carol.uid],
+        Permission::Reporter
+    );
+
+    refused(
+        &env.call(
+            Method::POST,
+            &members,
+            &owner,
+            Some(json!({ "user": Uid::new().as_str(), "role": "guest" })),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    );
+    refused(
+        &env.call(
+            Method::POST,
+            &members,
+            &owner,
+            Some(json!({ "user": carol.uid.as_str(), "role": "boss" })),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "invalid_parameter",
+    );
+
+    let promoted = ok(&env
+        .call(
+            Method::PATCH,
+            &member_uri(&team, &bob),
+            &owner,
+            Some(json!({ "role": "owner" })),
+        )
+        .await);
+    assert_eq!(role(&promoted, &bob), "owner");
+    let stale = env
+        .call_with(
+            Method::PATCH,
+            &member_uri(&team, &carol),
+            &owner,
+            Some(json!({ "role": "guest" })),
+            Some("\"0123456789abcdef0123456789abcdef\""),
+        )
+        .await;
+    refused(&stale, StatusCode::PRECONDITION_FAILED, "precondition_failed");
+
+    ok(&env.call(Method::DELETE, &member_uri(&team, &alice), &owner, None).await);
+    let left = env.stored("team").await.unwrap();
+    assert!(!left.members.contains_key(&alice.uid));
+    let bobs = env.token(&bob, WRITE).await;
+    refused(
+        &env.call(Method::DELETE, &member_uri(&team, &bob), &bobs, None).await,
+        StatusCode::CONFLICT,
+        "last_owner",
+    );
+    refused(
+        &env.call(
+            Method::PATCH,
+            &member_uri(&team, &bob),
+            &bobs,
+            Some(json!({ "role": "developer" })),
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "last_owner",
+    );
+    assert_eq!(env.stored("team").await.unwrap().members[&bob.uid], Permission::Owner);
+    refused(
+        &env.call(Method::DELETE, &member_uri(&team, &alice), &bobs, None).await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    );
+
+    ok(&env
+        .call(
+            Method::DELETE,
+            &format!("{}?dry_run=true", member_uri(&team, &carol)),
+            &bobs,
+            None,
+        )
+        .await);
+    assert!(env.stored("team").await.unwrap().members.contains_key(&carol.uid));
+    ok(&env.call(Method::DELETE, &member_uri(&team, &carol), &bobs, None).await);
+    assert!(!env.stored("team").await.unwrap().members.contains_key(&carol.uid));
+
+    let trail = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+    let actions: Vec<(&str, &str)> = trail
+        .iter()
+        .filter(|e| e.action.starts_with("group."))
+        .map(|e| (e.action.as_str(), e.actor.as_str()))
+        .collect();
+    for expected in [
+        ("group.set_member", "alice"),
+        ("group.remove_member", "alice"),
+        ("group.remove_member", "bob"),
+    ] {
+        assert!(actions.contains(&expected), "{actions:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_owner_creates_subgroups_and_only_an_admin_creates_top_level_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let bob = env.user("bob", false).await;
+    let root = env.user("root", true).await;
+    let team = env.group("team", &alice, None).await;
+    let other = env.group("other", &root, None).await;
+    env.add(&team, &bob, "developer").await;
+    let owner = env.token(&alice, WRITE).await;
+    let developer = env.token(&bob, WRITE).await;
+    let pretender = env.token(&alice, &[ApiScope::AccountWrite, ApiScope::AdminWrite]).await;
+    let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
+    let sub = json!({ "name": "sub", "parent": team.uid.as_str(), "description": "docs" });
+
+    refused(
+        &env.call(Method::POST, "/_api/v1/groups", &developer, Some(sub.clone()))
+            .await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    refused(
+        &env.call(
+            Method::POST,
+            "/_api/v1/groups",
+            &owner,
+            Some(json!({ "name": "x", "parent": other.uid.as_str() })),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    );
+    let dry = ok(&env
+        .call(Method::POST, "/_api/v1/groups?dry_run=true", &owner, Some(sub.clone()))
+        .await);
+    assert_eq!(dry["name"], "team/sub");
+    assert_eq!(dry["uid"], Value::Null);
+    assert!(env.stored("team/sub").await.is_none());
+
+    let page = env
+        .call(Method::POST, "/_api/v1/groups", &owner, Some(sub.clone()))
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let created = json(&page);
+    assert_eq!(created["parent_uid"], team.uid.as_str());
+    assert_eq!(created["description"], "docs");
+    assert_eq!(
+        page.location(),
+        format!("/_api/v1/groups/{}", created["uid"].as_str().unwrap())
+    );
+    assert!(env.stored("team/sub").await.is_some());
+    refused(
+        &env.call(Method::POST, "/_api/v1/groups", &owner, Some(sub)).await,
+        StatusCode::CONFLICT,
+        "already_exists",
+    );
+    refused(
+        &env.call(
+            Method::POST,
+            "/_api/v1/groups",
+            &owner,
+            Some(json!({ "name": "a/b", "parent": team.uid.as_str() })),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "invalid_parameter",
+    );
+
+    for token in [&owner, &pretender] {
+        refused(
+            &env.call(Method::POST, "/_api/v1/groups", token, Some(json!({ "name": "top" })))
+                .await,
+            StatusCode::FORBIDDEN,
+            "forbidden",
+        );
+    }
+    let top = env
+        .call(Method::POST, "/_api/v1/groups", &admin, Some(json!({ "name": "top" })))
+        .await;
+    assert_eq!(top.status, StatusCode::CREATED, "{}", top.body);
+    assert_eq!(json(&top)["role"], "owner");
+    refused(
+        &env.call(
+            Method::POST,
+            "/_api/v1/groups?dry_run=true",
+            &admin,
+            Some(json!({ "name": "alice" })),
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "already_exists",
+    );
+}
+
+#[tokio::test]
+async fn quotas_and_deletion_are_for_an_admin_and_subgroups_go_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let root = env.user("root", true).await;
+    let team = env.group("team", &alice, None).await;
+    let sub = env.group("sub", &alice, Some(&team)).await;
+    let owner = env.token(&alice, WRITE).await;
+    let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
+    let admin_read = env.token(&root, &[ApiScope::AdminRead]).await;
+
+    let described = ok(&env
+        .call(
+            Method::PATCH,
+            &uri(&team),
+            &owner,
+            Some(json!({ "description": "the team" })),
+        )
+        .await);
+    assert_eq!(described["description"], "the team");
+    refused(
+        &env.call(
+            Method::PATCH,
+            &uri(&team),
+            &owner,
+            Some(json!({ "storage_quota_bytes": 10 })),
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    refused(
+        &env.call(
+            Method::PATCH,
+            &uri(&team),
+            &admin_read,
+            Some(json!({ "description": "x" })),
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    ok(&env
+        .call(
+            Method::PATCH,
+            &uri(&team),
+            &admin,
+            Some(json!({ "storage_quota_bytes": 10 })),
+        )
+        .await);
+    assert_eq!(env.stored("team").await.unwrap().storage_quota_bytes, Some(10));
+    ok(&env
+        .call(
+            Method::PATCH,
+            &uri(&team),
+            &admin,
+            Some(json!({ "storage_quota_bytes": null })),
+        )
+        .await);
+    let stored = env.stored("team").await.unwrap();
+    assert_eq!(stored.storage_quota_bytes, None);
+    assert_eq!(stored.description.as_deref(), Some("the team"));
+
+    refused(
+        &env.call(Method::DELETE, &uri(&sub), &owner, None).await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    refused(
+        &env.call(Method::DELETE, &uri(&team), &admin, None).await,
+        StatusCode::CONFLICT,
+        "invalid_state",
+    );
+    ok(&env
+        .call(Method::DELETE, &format!("{}?dry_run=true", uri(&sub)), &admin, None)
+        .await);
+    assert!(env.stored("team/sub").await.is_some());
+    let deleted = ok(&env.call(Method::DELETE, &uri(&sub), &admin, None).await);
+    assert_eq!(deleted["name"], "team/sub");
+    assert!(env.stored("team/sub").await.is_none());
+    ok(&env.call(Method::DELETE, &uri(&team), &admin, None).await);
+    assert!(env.stored("team").await.is_none());
+    refused(
+        &env.call(Method::GET, &uri(&team), &admin_read, None).await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    );
+
+    let trail = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+    for action in ["group.set_description", "group.set_storage_quota", "group.delete_group"] {
+        assert!(trail.iter().any(|e| e.action == action), "{action}: {trail:?}");
+    }
+}

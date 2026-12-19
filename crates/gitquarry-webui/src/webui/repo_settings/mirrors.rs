@@ -6,6 +6,7 @@
 //! checkbox on the mirror form, and — for a mirror with it on — a small
 //! table of its `ExternalPrLink`s.
 
+use super::mirror_deletions::{render_deletions, render_ref_status};
 use super::{FlashOutcome, RepoConfForm};
 use crate::webui::{AppError, non_empty, repo_link, settings_section};
 use anyhow::Result;
@@ -13,9 +14,12 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_mirror_external::access::{
-    self, ExternalMirror, ExternalMirrorProvider, ExternalPrLink, RefSyncStatus, SyncDirection,
+    self, ConflictPolicy, ExternalMirror, ExternalMirrorProvider, ExternalPrLink, OnDiverge, RefDeletionMode,
+    RefSyncStatus, SyncDirection, SyncPriority,
 };
-use gitquarry_mirror_external::domain;
+use gitquarry_mirror_external::deletion::PendingDeletion;
+use gitquarry_mirror_external::domain::{self, DeleteConfirmation, MirrorRecords, RestorableRecords};
+use gitquarry_mirror_external::force::ForcedOverwrite;
 use maud::{Markup, PreEscaped, html};
 use std::collections::HashMap;
 
@@ -67,6 +71,62 @@ fn parse_direction(s: &str) -> SyncDirection {
     }
 }
 
+fn parse_deletions(s: &str) -> RefDeletionMode {
+    match s {
+        "confirm" => RefDeletionMode::Confirm,
+        "auto" => RefDeletionMode::Auto,
+        _ => RefDeletionMode::Off,
+    }
+}
+
+fn parse_on_diverge(s: &str) -> OnDiverge {
+    match s {
+        "local_wins" => OnDiverge::LocalWins,
+        "remote_wins" => OnDiverge::RemoteWins,
+        "newest_wins" => OnDiverge::NewestWins,
+        _ => OnDiverge::Manual,
+    }
+}
+
+/// Reads the tag, deletion, conflict and priority fields of the add and edit
+/// forms into `mirror`. A value the select doesn't offer falls back to the
+/// setting that overwrites and deletes nothing; a number that doesn't parse
+/// is refused rather than read as the default, so a typo never widens the
+/// cap. Range checks are `access::validate_external_mirror`'s.
+///
+/// # Errors
+///
+/// The flash text for a number field that isn't one.
+fn apply_sync_settings(
+    mirror: &mut ExternalMirror,
+    form: &RepoConfForm,
+    locale: gitquarry_i18n::Locale,
+) -> Result<(), String> {
+    use gitquarry_i18n::web::repo_settings as t;
+    mirror.tag_patterns = gitquarry_core::domain::repo::parse_csv_field(&form.tag_patterns);
+    mirror.deletions = parse_deletions(&form.deletions);
+    mirror.move_tags = form.move_tags == "1";
+    mirror.max_deletions_per_run = match form.max_deletions_per_run.trim() {
+        "" => None,
+        cap => Some(cap.parse().map_err(|_| t::mirror_invalid_max_deletions(locale))?),
+    };
+    mirror.applied_retention_days = match form.applied_retention_days.trim() {
+        "" => None,
+        days => Some(days.parse().map_err(|_| t::mirror_invalid_retention_days(locale))?),
+    };
+    mirror.sync_priority = match form.sync_priority.trim() {
+        "" => SyncPriority::default(),
+        priority => SyncPriority(priority.parse().map_err(|_| t::mirror_invalid_sync_priority(locale))?),
+    };
+    mirror.on_diverge = ConflictPolicy {
+        branches: parse_on_diverge(&form.on_diverge_branches),
+        tags: parse_on_diverge(&form.on_diverge_tags),
+        releases: parse_on_diverge(&form.on_diverge_releases),
+        assets: parse_on_diverge(&form.on_diverge_assets),
+    };
+    Ok(())
+}
+
 fn direction_label(d: SyncDirection, locale: gitquarry_i18n::Locale) -> String {
     use gitquarry_i18n::web::repo_settings as t;
     match d {
@@ -76,12 +136,12 @@ fn direction_label(d: SyncDirection, locale: gitquarry_i18n::Locale) -> String {
     }
 }
 
-/// Dispatches `add_mirror`/`edit_mirror`/`delete_mirror`/`sync_mirror_now` —
-/// [`super::handler_repo_conf_post`]'s single entry point for this tab.
-/// Returns the just-set `(mirror_id, token)` alongside the flash outcome
-/// only for `add_mirror`/an `edit_mirror` that actually rotated the token —
-/// see [`super::PageChrome::pending_mirror_token`] for why that's never
-/// re-derived from storage on a later render.
+/// Dispatches `add_mirror`/`edit_mirror`/`sync_mirror_now` —
+/// [`super::handler_repo_conf_post`]'s entry point for this tab, beside
+/// [`delete_mirror`].
+///
+/// No response ever carries the mirror's token back: it is the user's own
+/// forge credential, already theirs, so a flash only says it was saved.
 pub(super) async fn save_mirror(
     ctx: &gitquarry_core::app::AppContext,
     resolved: &gitquarry_core::app::ResolvedRepo,
@@ -89,10 +149,11 @@ pub(super) async fn save_mirror(
     form: &RepoConfForm,
     actor: &str,
     locale: gitquarry_i18n::Locale,
-) -> Result<(FlashOutcome, Option<(String, String)>), AppError> {
+) -> Result<FlashOutcome, AppError> {
+    use gitquarry_i18n::web::repo_settings as t;
     match form.action.as_str() {
         "add_mirror" => {
-            let mirror = ExternalMirror {
+            let mut mirror = ExternalMirror {
                 remote_url: form.remote_url.trim().to_string(),
                 token: form.token.trim().to_string(),
                 provider: parse_provider(&form.provider),
@@ -103,9 +164,12 @@ pub(super) async fn save_mirror(
                 branch_patterns: gitquarry_core::domain::repo::parse_csv_field(&form.branch_patterns),
                 ..Default::default()
             };
+            if let Err(message) = apply_sync_settings(&mut mirror, form, locale) {
+                return Ok(FlashOutcome::Invalid(message));
+            }
             let created = match domain::create(ctx, &resolved.uid, mirror).await {
                 Ok(created) => created,
-                Err(e) => return Ok((FlashOutcome::Invalid(e.to_string()), None)),
+                Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
             };
             gitquarry_core::storage::audit::record(
                 ctx.backend().as_ref(),
@@ -116,8 +180,7 @@ pub(super) async fn save_mirror(
                 non_empty(created.label.clone()),
             )
             .await;
-            let pending = Some((created.id.clone(), created.token.clone()));
-            Ok((FlashOutcome::Ok("mirror added.".to_string()), pending))
+            Ok(FlashOutcome::Ok(t::mirror_added_token_saved(locale)))
         }
         "edit_mirror" => {
             // The CAS guard is `form.mirror_etag` — what the browser last
@@ -143,9 +206,17 @@ pub(super) async fn save_mirror(
             mirror.sync_merge_requests = form.sync_merge_requests == "1";
             mirror.label = form.label.trim().to_string();
             mirror.branch_patterns = gitquarry_core::domain::repo::parse_csv_field(&form.branch_patterns);
+            if let Err(message) = apply_sync_settings(&mut mirror, form, locale) {
+                return Ok(FlashOutcome::Invalid(message));
+            }
             let cas = match domain::update(ctx, &resolved.uid, &mirror, &form.mirror_etag).await {
                 Ok(cas) => cas,
-                Err(e) => return Ok((FlashOutcome::Invalid(e.to_string()), None)),
+                Err(e) if e.downcast_ref::<domain::HostChangedTokenRequired>().is_some() => {
+                    return Ok(FlashOutcome::Invalid(
+                        gitquarry_i18n::shared::settings::mirror_host_changed_token_required(locale),
+                    ));
+                }
+                Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
             };
             Ok(match cas {
                 Cas::Ok => {
@@ -158,36 +229,14 @@ pub(super) async fn save_mirror(
                         non_empty(mirror.label.clone()),
                     )
                     .await;
-                    let pending = rotated_token.then(|| (mirror.id.clone(), mirror.token.clone()));
-                    (FlashOutcome::Ok("mirror updated.".to_string()), pending)
+                    FlashOutcome::Ok(if rotated_token {
+                        t::mirror_updated_token_saved(locale)
+                    } else {
+                        "mirror updated.".to_string()
+                    })
                 }
-                Cas::Conflict => (FlashOutcome::Conflict, None),
+                Cas::Conflict => FlashOutcome::Conflict,
             })
-        }
-        "delete_mirror" => {
-            // Same 404 the edit and sync paths give for an unknown id: a
-            // plain `Ok` here reported "mirror removed." for a mirror that
-            // was never there (a double-submitted delete, a stale page).
-            if domain::get(ctx, &resolved.uid, &form.mirror_id)
-                .await
-                .map_err(AppError::from)?
-                .is_none()
-            {
-                return Err(AppError::not_found(anyhow::anyhow!("no such mirror")));
-            }
-            domain::delete(ctx, &resolved.uid, &form.mirror_id)
-                .await
-                .map_err(AppError::from)?;
-            gitquarry_core::storage::audit::record(
-                ctx.backend().as_ref(),
-                &ctx.cipher,
-                actor,
-                "mirror.delete",
-                name,
-                non_empty(form.mirror_id.clone()),
-            )
-            .await;
-            Ok((FlashOutcome::Ok("mirror removed.".to_string()), None))
         }
         _ => {
             // "sync_mirror_now" — the only other action this dispatcher is
@@ -213,7 +262,7 @@ pub(super) async fn save_mirror(
                 return Err(AppError::not_found(anyhow::anyhow!("no such mirror")));
             };
             if let Err(e) = gitquarry_mirror_external::engine::sync_one_mirror_now(ctx, resolved, &mirror).await {
-                return Ok((FlashOutcome::Invalid(e.to_string()), None));
+                return Ok(FlashOutcome::Invalid(e.to_string()));
             }
             // Recorded like every other mirror action on this tab: this one
             // pushes the repo's refs to a third party on demand, which is
@@ -227,13 +276,117 @@ pub(super) async fn save_mirror(
                 non_empty(mirror.label.clone()),
             )
             .await;
-            let _ = locale;
-            Ok((FlashOutcome::Ok("sync triggered.".to_string()), None))
+            Ok(FlashOutcome::Ok("sync triggered.".to_string()))
         }
     }
 }
 
-fn ref_status_pill(ref_name: &str, status: &RefSyncStatus, locale: gitquarry_i18n::Locale) -> Markup {
+/// A mirror whose deletion was refused because it still has restorable
+/// records, shown in the response to that click so the user can confirm.
+/// Never stored.
+pub(crate) struct ShownMirrorDelete {
+    mirror_id: String,
+    mirror_label: String,
+    records: MirrorRecords,
+}
+
+/// `delete_mirror`. Without `confirm_purge` a mirror whose records can still
+/// restore a ref is refused and comes back as a [`ShownMirrorDelete`]; the
+/// confirmation form that panel renders sends it. Audited with how many
+/// records went with the mirror.
+pub(super) async fn delete_mirror(
+    ctx: &AppContext,
+    resolved: &gitquarry_core::app::ResolvedRepo,
+    name: &str,
+    form: &RepoConfForm,
+    actor: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<(FlashOutcome, Option<ShownMirrorDelete>), AppError> {
+    use gitquarry_i18n::web::repo_settings as t;
+    // Same 404 the edit and sync paths give for an unknown id: a plain `Ok`
+    // here reported "mirror removed." for a mirror that was never there (a
+    // double-submitted delete, a stale page).
+    let Some((mirror, _etag)) = domain::get(ctx, &resolved.uid, &form.mirror_id)
+        .await
+        .map_err(AppError::from)?
+    else {
+        return Err(AppError::not_found(anyhow::anyhow!("no such mirror")));
+    };
+    let confirmation = if form.confirm_purge == "1" {
+        DeleteConfirmation::PurgeRestorable
+    } else {
+        DeleteConfirmation::Unconfirmed
+    };
+    let records = match domain::delete(ctx, &resolved.uid, &mirror.id, confirmation).await {
+        Ok(Some(records)) => records,
+        // Deleted by someone else between the read above and the delete.
+        Ok(None) => return Err(AppError::not_found(anyhow::anyhow!("no such mirror"))),
+        Err(e) => {
+            let Some(RestorableRecords(records)) = e.downcast_ref::<RestorableRecords>() else {
+                return Err(AppError::from(e));
+            };
+            let shown = ShownMirrorDelete {
+                mirror_id: mirror.id,
+                mirror_label: mirror.label,
+                records: *records,
+            };
+            return Ok((
+                FlashOutcome::Invalid(t::delete_mirror_needs_confirmation(locale)),
+                Some(shown),
+            ));
+        }
+    };
+    gitquarry_core::storage::audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        actor,
+        "mirror.delete",
+        name,
+        Some(format!(
+            "{}: purged {} record(s) ({} restorable deletion(s), {} restorable forced overwrite(s), {} pending deletion(s))",
+            mirror.id, records.total, records.restorable_deletions, records.restorable_forces, records.pending
+        )),
+    )
+    .await;
+    Ok((FlashOutcome::Ok(t::mirror_removed(locale, records.total)), None))
+}
+
+/// The confirmation a refused [`delete_mirror`] asks for: what would be lost,
+/// and a form that sends the same deletion again with `confirm_purge`.
+fn render_delete_confirmation(
+    repo_name: &str,
+    shown: &ShownMirrorDelete,
+    csrf: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Markup {
+    use gitquarry_i18n::web::repo_settings as t;
+    let records = &shown.records;
+    html! {
+        div class="flash flash-warn" role="alert" {
+            strong { (t::delete_mirror_purge_heading(locale, &shown.mirror_label)) }
+            p { (t::delete_mirror_purge_warning(locale, records.restorable_deletions, records.restorable_forces, records.pending)) }
+            form method="post" action=(repo_link(repo_name, "settings", "").to_string()) class="inline-form" data-async data-async-target="#mirrors-section" {
+                (PreEscaped(csrf))
+                input type="hidden" name="conf_action" value="delete_mirror";
+                input type="hidden" name="mirror_id" value=(shown.mirror_id);
+                input type="hidden" name="confirm_purge" value="1";
+                button type="submit" class="danger" { (t::delete_mirror_purge_button(locale)) }
+            }
+            " "
+            a href=(repo_link(repo_name, "settings_mirrors", "").to_string()) { (gitquarry_i18n::shared::cancel_button(locale)) }
+        }
+    }
+}
+
+/// What each mirror row lists beside the mirror itself, keyed by mirror id
+/// and fetched once per render.
+pub(crate) struct MirrorRows<'a> {
+    pub mr_links: &'a HashMap<String, Vec<ExternalPrLink>>,
+    pub deletion_records: &'a HashMap<String, Vec<PendingDeletion>>,
+    pub forced_records: &'a HashMap<String, Vec<ForcedOverwrite>>,
+}
+
+pub(super) fn ref_status_pill(ref_name: &str, status: &RefSyncStatus, locale: gitquarry_i18n::Locale) -> Markup {
     use gitquarry_i18n::web::repo_settings as t;
     let (text, title, class) = match status {
         RefSyncStatus::InSync => (t::ref_status_in_sync(locale), None, "badge ok"),
@@ -259,43 +412,48 @@ fn render_mirror_form(
 ) -> Markup {
     use gitquarry_i18n::web::repo_settings as t;
     let action_url = repo_link(repo_name, "settings", "").to_string();
-    let (
-        action,
-        mirror_id,
-        etag,
-        remote_url,
-        provider,
-        direction,
-        label,
-        enabled,
-        sync_merge_requests,
-        branch_patterns,
-    ) = match existing {
-        Some((m, etag)) => (
-            "edit_mirror",
-            m.id.as_str(),
-            etag,
-            m.remote_url.as_str(),
-            m.provider,
-            m.direction,
-            m.label.as_str(),
-            m.enabled,
-            m.sync_merge_requests,
-            m.branch_patterns.iter().cloned().collect::<Vec<_>>().join(", "),
-        ),
-        None => (
-            "add_mirror",
-            "",
-            "",
-            "",
-            ExternalMirrorProvider::GitHub,
-            SyncDirection::Bidirectional,
-            "",
-            true,
-            false,
-            String::new(),
-        ),
+    let blank = ExternalMirror {
+        enabled: true,
+        ..Default::default()
     };
+    let (action, etag, m) = match existing {
+        Some((m, etag)) => ("edit_mirror", etag, m),
+        None => ("add_mirror", "", &blank),
+    };
+    let mirror_id = m.id.as_str();
+    let (remote_url, provider, direction, label) = (m.remote_url.as_str(), m.provider, m.direction, m.label.as_str());
+    let csv = |patterns: &std::collections::BTreeSet<String>| {
+        patterns.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
+    };
+    // The last field: whether the class syncs at all yet, so a level for
+    // releases or assets is never shown as if it did something.
+    let on_diverge_classes = [
+        (
+            "on_diverge_branches",
+            t::on_diverge_class_branches(locale),
+            m.on_diverge.branches,
+            true,
+        ),
+        (
+            "on_diverge_tags",
+            t::on_diverge_class_tags(locale),
+            m.on_diverge.tags,
+            true,
+        ),
+        (
+            "on_diverge_releases",
+            t::on_diverge_class_releases(locale),
+            m.on_diverge.releases,
+            false,
+        ),
+        (
+            "on_diverge_assets",
+            t::on_diverge_class_assets(locale),
+            m.on_diverge.assets,
+            false,
+        ),
+    ];
+    let resolves_on_its_own = m.on_diverge.branches != OnDiverge::Manual || m.on_diverge.tags != OnDiverge::Manual;
     html! {
         form method="post" action=(&action_url) {
             (PreEscaped(csrf))
@@ -316,6 +474,9 @@ fn render_mirror_form(
                 (t::mirror_field_label_token(locale)) " "
                 input type="password" name="token" size="24"
                     placeholder=(if mirror_id.is_empty() { t::mirror_token_placeholder_new(locale) } else { t::mirror_token_placeholder_unchanged(locale) });
+                @if !mirror_id.is_empty() {
+                    " " span class="hint" { (gitquarry_i18n::shared::settings::mirror_token_host_change_hint(locale)) }
+                }
             }
             select name="provider" {
                 option value="github" selected[provider == ExternalMirrorProvider::GitHub] { "GitHub" }
@@ -329,18 +490,79 @@ fn render_mirror_form(
                 option value="pull_only" selected[direction == SyncDirection::PullOnly] { (t::direction_pull_only_option(locale)) }
             }
             label {
-                input type="checkbox" name="mirror_enabled" value="1" checked[enabled];
+                input type="checkbox" name="mirror_enabled" value="1" checked[m.enabled];
                 " " (t::mirror_field_label_enabled(locale))
             }
             label {
-                input type="checkbox" name="sync_merge_requests" value="1" checked[sync_merge_requests];
+                input type="checkbox" name="sync_merge_requests" value="1" checked[m.sync_merge_requests];
                 " " (t::mirror_field_label_sync_merge_requests(locale))
             }
             label {
                 (t::mirror_field_label_branch_patterns(locale)) " "
-                input name="branch_patterns" value=(branch_patterns) size="40"
+                input name="branch_patterns" value=(csv(&m.branch_patterns)) size="40"
                     placeholder=(t::mirror_branch_patterns_placeholder(locale));
             }
+            label {
+                (t::mirror_field_label_tag_patterns(locale)) " "
+                input name="tag_patterns" value=(csv(&m.tag_patterns)) size="40"
+                    placeholder=(t::mirror_tag_patterns_placeholder(locale));
+            }
+            label {
+                input type="checkbox" name="move_tags" value="1" checked[m.move_tags];
+                " " (t::mirror_field_label_move_tags(locale))
+            }
+            label {
+                (t::mirror_field_label_deletions(locale)) " "
+                select name="deletions" {
+                    option value="off" selected[m.deletions == RefDeletionMode::Off] { (t::deletions_off_option(locale)) }
+                    option value="confirm" selected[m.deletions == RefDeletionMode::Confirm] { (t::deletions_confirm_option(locale)) }
+                    option value="auto" selected[m.deletions == RefDeletionMode::Auto] { (t::deletions_auto_option(locale)) }
+                }
+            }
+            label {
+                (t::mirror_field_label_max_deletions(locale)) " "
+                input type="number" name="max_deletions_per_run" min="1" max=(access::MAX_DELETIONS_PER_RUN)
+                    value=[m.max_deletions_per_run] placeholder=(t::mirror_max_deletions_placeholder(locale));
+            }
+            label {
+                (t::mirror_field_label_retention_days(locale)) " "
+                input type="number" name="applied_retention_days" min="1" max=(access::MAX_APPLIED_RETENTION_DAYS)
+                    value=[m.applied_retention_days] placeholder=(t::mirror_retention_days_placeholder(locale));
+            }
+            p class="hint" { (t::mirror_deletions_hint(locale)) }
+            // Always there, so choosing "automatic" in the select is read
+            // against it before the save; it turns into an alert once stored.
+            p class=(if m.deletions == RefDeletionMode::Auto { "flash flash-warn" } else { "hint" }) role=[(m.deletions == RefDeletionMode::Auto).then_some("alert")] {
+                (t::deletions_auto_warning(locale))
+            }
+            fieldset {
+                legend { (t::mirror_on_diverge_heading(locale)) }
+                @for (name, class_label, level, syncs) in &on_diverge_classes {
+                    label {
+                        (class_label) " "
+                        select name=(name) {
+                            option value="manual" selected[*level == OnDiverge::Manual] { (t::on_diverge_manual_option(locale)) }
+                            option value="local_wins" selected[*level == OnDiverge::LocalWins] { (t::on_diverge_local_wins_option(locale)) }
+                            option value="remote_wins" selected[*level == OnDiverge::RemoteWins] { (t::on_diverge_remote_wins_option(locale)) }
+                            option value="newest_wins" selected[*level == OnDiverge::NewestWins] { (t::on_diverge_newest_wins_option(locale)) }
+                        }
+                        @if !syncs {
+                            " " span class="hint" { (t::on_diverge_no_effect_yet(locale)) }
+                        }
+                    }
+                    " "
+                }
+                p class="hint" { (t::mirror_on_diverge_hint(locale)) }
+                // Same shape as the automatic-deletion warning above.
+                p class=(if resolves_on_its_own { "flash flash-warn" } else { "hint" }) role=[resolves_on_its_own.then_some("alert")] {
+                    (t::on_diverge_auto_warning(locale))
+                }
+            }
+            label {
+                (t::mirror_field_label_sync_priority(locale)) " "
+                input type="number" name="sync_priority" min="0" max=(SyncPriority::MAX) value=(m.sync_priority.0);
+            }
+            p class="hint" { (t::mirror_sync_priority_hint(locale)) }
             button type="submit" {
                 (if mirror_id.is_empty() { t::add_mirror_button(locale) } else { t::save_mirror_button(locale) })
             }
@@ -379,29 +601,32 @@ fn render_mr_links_table(links: &[ExternalPrLink], locale: gitquarry_i18n::Local
     }
 }
 
-pub fn render_mirrors_section(
+/// `delete_confirm` is the panel of a deletion just refused, rendered inside
+/// `#mirrors-section` so the async swap of that click shows it.
+pub(crate) fn render_mirrors_section(
     repo_name: &str,
     mirrors: &[(ExternalMirror, String)],
-    mr_links: &HashMap<String, Vec<ExternalPrLink>>,
+    rows: MirrorRows<'_>,
+    delete_confirm: Option<&ShownMirrorDelete>,
     csrf: &str,
-    pending_token: Option<&(String, String)>,
     locale: gitquarry_i18n::Locale,
 ) -> Markup {
     use gitquarry_i18n::web::repo_settings as t;
+    let MirrorRows {
+        mr_links,
+        deletion_records,
+        forced_records,
+    } = rows;
     let action_url = repo_link(repo_name, "settings", "").to_string();
     // The `id` sits on a wrapper outside the card rather than on the card
     // itself: `settings_section` takes no `id`, and the async swap replaces
     // this whole element (see `data-async-target` below).
     html! {
         div id="mirrors-section" {
-        (settings_section(&t::mirrors_heading(locale), Some(&t::mirrors_prose(locale)), html! {
-        @if let Some((mirror_id, token)) = pending_token {
-            @let label = mirrors.iter().find(|(m, _)| &m.id == mirror_id).map_or("", |(m, _)| m.label.as_str());
-            p class="flash flash-ok" {
-                (t::mirror_token_shown_once_prefix(locale)) (label) (t::mirror_token_shown_once_suffix(locale))
-            }
-            p { code { (token) } }
+        @if let Some(shown) = delete_confirm {
+            (render_delete_confirmation(repo_name, shown, csrf, locale))
         }
+        (settings_section(&t::mirrors_heading(locale), Some(&t::mirrors_prose(locale)), html! {
         @if mirrors.is_empty() {
             p { em { (t::no_mirrors_hint(locale)) } }
         } @else {
@@ -426,14 +651,17 @@ pub fn render_mirrors_section(
                             // what this mirror looks like now.
                             @if let Some(error) = &mirror.last_error {
                                 span class="badge danger" title=(error) { (t::mirror_last_error(locale)) }
+                                // Spelled out too, not only in the tooltip: a
+                                // failure the sync can't get past on its own (a
+                                // sha256 repo against a sha1-only forge) needs
+                                // the operator to read what to fix.
+                                " " span class="muted" { (error) }
                                 " "
                             }
                             @if mirror.ref_status.is_empty() && mirror.last_error.is_none() {
                                 em { "—" }
                             }
-                            @for (ref_name, status) in &mirror.ref_status {
-                                (ref_status_pill(ref_name, status, locale))
-                            }
+                            (render_ref_status(repo_name, mirror, csrf, locale))
                         }
                         td {
                             form method="post" action=(&action_url) class="inline-form" data-async data-async-target="#mirrors-section" {
@@ -457,6 +685,12 @@ pub fn render_mirrors_section(
                                 strong { (t::linked_mrs_heading(locale)) }
                                 (render_mr_links_table(mr_links.get(&mirror.id).map_or(&[][..], Vec::as_slice), locale))
                             }
+                        }
+                    }
+                    tr {
+                        td colspan="5" {
+                            (render_deletions(repo_name, mirror, deletion_records.get(&mirror.id).map_or(&[][..], Vec::as_slice), csrf, locale))
+                            (super::mirror_force::render_records(repo_name, mirror, forced_records.get(&mirror.id).map_or(&[][..], Vec::as_slice), csrf, locale))
                         }
                     }
                     tr {

@@ -3,6 +3,7 @@
 //! [`super`]'s own doc comment on why.
 
 use crate::auth::web::login;
+use crate::webui::repo::bulk::BulkForm;
 use crate::webui::repo::can_view_repo;
 use crate::webui::{
     ASYNC_HEADER, AppError, State_, csrf_field, effective_density, effective_locale, effective_theme, layout,
@@ -107,7 +108,7 @@ async fn require_manage_permission(
     let perm =
         gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, repo_name)
             .await?;
-    if perm < Some(Permission::Developer) {
+    if !domain::merge_request::may_manage(&mr.author, &me.username, perm) {
         return Err(AppError::forbidden(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::write_permission_required(locale)
@@ -169,13 +170,13 @@ fn mr_error(headers: &HeaderMap, name: &str, number: u64) -> impl Fn(anyhow::Err
 /// being in the path — so it can land on that repo's merge requests
 /// instead of the router's generic "back to the index" fallback.
 pub(crate) async fn handler_mutation_get(Path(repo): Path<String>) -> Response {
-    Redirect::to(&format!("/{}?view=merges", url_encode(&repo))).into_response()
+    crate::webui::guards::repo_mutation_redirect(&repo, "?view=merges")
 }
 
 /// [`handler_mutation_get`] for the one target whose page isn't the list:
 /// a rejected create came from the new-merge-request form.
 pub(crate) async fn handler_create_get(Path(repo): Path<String>) -> Response {
-    Redirect::to(&format!("/{}?view=new_merge", url_encode(&repo))).into_response()
+    crate::webui::guards::repo_mutation_redirect(&repo, "?view=new_merge")
 }
 
 pub(crate) async fn handler_create_post(
@@ -203,6 +204,8 @@ pub(crate) async fn handler_create_post(
         ($msg:expr) => {{
             let refs = match ctx.open_mirror_read(&resolved).await {
                 Ok(mirror) => gitquarry_core::git::list_refs(&mirror.path).await.unwrap_or_default(),
+                // Empty because a mirror that won't open costs the datalist,
+                // not the retry (see above).
                 Err(_) => Vec::new(),
             };
             let ref_names: Vec<&str> = refs.iter().filter_map(|r| r.strip_prefix("refs/heads/")).collect();
@@ -359,7 +362,7 @@ pub(crate) async fn handler_close_post(
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
     require_manage_permission(&ctx, &me, &resolved, &name, form.number, locale).await?;
 
-    let cas = domain::merge_request::close(&ctx, &resolved, form.number, locale)
+    let cas = domain::merge_request::close(&ctx, &resolved, form.number, Some(&me.username), locale)
         .await
         .map_err(mr_error(&headers, &name, form.number))?;
     if cas == Cas::Conflict {
@@ -399,7 +402,7 @@ pub(crate) async fn handler_reopen_post(
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
     require_manage_permission(&ctx, &me, &resolved, &name, form.number, locale).await?;
 
-    let cas = domain::merge_request::reopen(&ctx, &resolved, form.number, locale)
+    let cas = domain::merge_request::reopen(&ctx, &resolved, form.number, Some(&me.username), locale)
         .await
         .map_err(mr_error(&headers, &name, form.number))?;
     if cas == Cas::Conflict {
@@ -623,6 +626,9 @@ pub(crate) struct ReviewForm {
     verdict: String,
     #[serde(default)]
     body: String,
+    /// The source head the page showed; empty when it showed none.
+    #[serde(default)]
+    head_sha: String,
     #[serde(default)]
     csrf: String,
 }
@@ -658,13 +664,23 @@ pub(crate) async fn handler_review_post(
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
 
     let verdict = parse_verdict(form.verdict.trim());
+    let seen_head = match form.head_sha.trim() {
+        "" => None,
+        sha => {
+            validate::validate_sha(sha).map_err(AppError::bad_request)?;
+            Some(sha)
+        }
+    };
     domain::merge_request::add_review(
         &ctx,
         &resolved,
         form.number,
-        &me.username,
-        verdict,
-        form.body.trim(),
+        domain::merge_request::NewReview {
+            author: &me.username,
+            verdict,
+            body: form.body.trim(),
+            seen_head,
+        },
         locale,
     )
     .await
@@ -696,7 +712,7 @@ async fn require_developer_permission(
     let perm =
         gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, repo_name)
             .await?;
-    if perm < Some(Permission::Developer) {
+    if !domain::merge_request::may_merge(perm) {
         return Err(AppError::forbidden(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::write_permission_required(locale)
@@ -735,22 +751,18 @@ pub(crate) async fn handler_merge_post(
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
     require_developer_permission(&ctx, &me, &name, locale).await?;
 
-    // Fetched before merging (not after — `merge` doesn't touch
-    // `source_repo`/`source_branch`, but reading it now means one fewer
-    // storage round-trip either way) so the branch-delete below has
-    // something to act on. Only a same-repo MR's source branch is ever
-    // eligible — a cross-fork MR's source branch lives on a different
-    // repo entirely, out of scope for this checkbox.
-    let source_branch = domain::merge_request::get(&ctx, &resolved, form.number)
-        .await
-        .map_err(mr_error(&headers, &name, form.number))?
-        .filter(|mr| mr.source_repo == resolved.uid)
-        .map(|mr| mr.source_branch);
-
-    match domain::merge_request::merge(&ctx, &resolved, form.number, &me.username, form.strategy, locale)
-        .await
-        .map_err(mr_error(&headers, &name, form.number))?
-    {
+    let (outcome, _deleted) = domain::merge_request::merge_and_delete_source(
+        &ctx,
+        &resolved,
+        form.number,
+        &me.username,
+        form.strategy,
+        form.delete_branch == "1",
+        locale,
+    )
+    .await
+    .map_err(mr_error(&headers, &name, form.number))?;
+    match outcome {
         domain::merge_request::MergeOutcome::Merged(sha) => {
             gitquarry_core::storage::audit::record(
                 ctx.backend().as_ref(),
@@ -761,15 +773,6 @@ pub(crate) async fn handler_merge_post(
                 Some(sha),
             )
             .await;
-            // Best-effort, same tolerance the merge's own closing-keyword
-            // auto-close has: a protected or already-gone branch just
-            // silently doesn't delete rather than failing the merge that
-            // already succeeded.
-            if form.delete_branch == "1"
-                && let Some(branch) = source_branch
-            {
-                let _ = domain::repo::delete_branch(&resolved, &branch, locale).await;
-            }
         }
         domain::merge_request::MergeOutcome::Conflict(paths) => {
             // An async submit swaps `#mr-actions` with whatever comes back,
@@ -797,7 +800,7 @@ pub(crate) async fn handler_merge_post(
 }
 
 #[derive(serde::Deserialize)]
-pub(crate) struct EditPrMetadataForm {
+pub(crate) struct EditMrMetadataForm {
     repo_uid: String,
     number: u64,
     #[serde(default)]
@@ -810,6 +813,12 @@ pub(crate) struct EditPrMetadataForm {
     assignees: String,
     #[serde(default)]
     reviewers: String,
+    /// Blank means "no milestone" — same "empty clears it" convention
+    /// `issues::handlers::EditIssueForm::milestone`'s own doc comment
+    /// describes, including tolerating an unparseable value as blank
+    /// rather than 400ing.
+    #[serde(default)]
+    milestone: String,
     #[serde(default)]
     csrf: String,
 }
@@ -824,7 +833,7 @@ pub(crate) async fn handler_edit_metadata_post(
     State(ctx): State_,
     Path(repo): Path<String>,
     headers: HeaderMap,
-    Form(form): Form<EditPrMetadataForm>,
+    Form(form): Form<EditMrMetadataForm>,
 ) -> Result<Response, AppError> {
     let me = match require_login(&ctx, &headers, &format!("/{}", url_encode(&repo))).await {
         Ok(u) => u,
@@ -835,6 +844,38 @@ pub(crate) async fn handler_edit_metadata_post(
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
     require_manage_permission(&ctx, &me, &resolved, &name, form.number, locale).await?;
 
+    // Existence validation lives here, not in `domain::merge_request::edit_metadata`
+    // itself — milestones are owned by the optional `gitquarry-tracker` crate
+    // (`docs/tracker-binary-split-concept.md`), and only this edge can reach it
+    // conditionally. A blank/unparseable field means "no milestone", same
+    // "empty clears it" tolerance `EditMrMetadataForm::milestone`'s own doc
+    // comment describes. Tracker off: `domain::merge_request::edit_metadata`
+    // discards this value regardless (its own cfg'd write-through), so no
+    // validation is needed here either.
+    #[cfg(feature = "tracker")]
+    let milestone = match form.milestone.trim().parse::<u64>() {
+        Ok(n) => {
+            let found = match &ctx.tracker {
+                Some(tracker) => crate::webui::tracker_client::get_milestone(tracker, &resolved.uid, n)
+                    .await
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
+            if found.is_none() {
+                return Err(AppError::bad_request(anyhow::anyhow!(
+                    "{}",
+                    gitquarry_i18n::shared::tracker::milestone_not_found(locale, n)
+                )));
+            }
+            Some(n)
+        }
+        // Not a number at all (blank included) means "no milestone"; only a
+        // number naming no milestone is the caller's mistake.
+        Err(_) => None,
+    };
+    #[cfg(not(feature = "tracker"))]
+    let milestone = form.milestone.trim().parse::<u64>().ok();
     let cas = domain::merge_request::edit_metadata(
         &ctx,
         &resolved,
@@ -845,7 +886,9 @@ pub(crate) async fn handler_edit_metadata_post(
             labels_csv: &form.labels,
             assignees_csv: &form.assignees,
             reviewers_csv: &form.reviewers,
+            milestone,
         },
+        &me.username,
         locale,
     )
     .await
@@ -949,38 +992,6 @@ pub(crate) async fn handler_mark_ready_post(
     Ok(Redirect::to(&repo_link(&name, "merge", "").number(form.number).to_string()).into_response())
 }
 
-/// Read by hand from the raw body rather than through axum's `Form`:
-/// `serde_urlencoded` can't collect a key repeated once per checked row into
-/// a `Vec`, so every submission with a selection was a 422.
-#[derive(Default)]
-struct BulkPrActionForm {
-    repo_uid: String,
-    /// Checkbox values (`<input type="checkbox" name="numbers" value=...>`),
-    /// one per selected row. A value that isn't a number names no MR, so it
-    /// is dropped rather than failing the whole batch.
-    numbers: Vec<u64>,
-    /// `"close"` or `"reopen"` — anything else is rejected up front, before
-    /// touching any MR.
-    action: String,
-    csrf: String,
-}
-
-impl BulkPrActionForm {
-    fn parse(body: &[u8]) -> Self {
-        let mut form = Self::default();
-        for (key, value) in form_urlencoded::parse(body) {
-            match key.as_ref() {
-                "repo_uid" => form.repo_uid = value.into_owned(),
-                "numbers" => form.numbers.extend(value.parse::<u64>().ok()),
-                "action" => form.action = value.into_owned(),
-                "csrf" => form.csrf = value.into_owned(),
-                _ => {}
-            }
-        }
-        form
-    }
-}
-
 /// Best-effort per MR, same tolerance `issues::handlers::handler_bulk_post`
 /// already accepts: one already-merged or already-in-that-state MR in the
 /// selection doesn't abort the rest of the batch (`domain::merge_request::close`/
@@ -991,7 +1002,7 @@ pub(crate) async fn handler_bulk_post(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Response, AppError> {
-    let form = BulkPrActionForm::parse(&body);
+    let form = BulkForm::parse(&body);
     let me = match require_login(&ctx, &headers, &format!("/{}", url_encode(&repo))).await {
         Ok(u) => u,
         Err(resp) => return Ok(*resp),
@@ -1000,6 +1011,7 @@ pub(crate) async fn handler_bulk_post(
     let locale = effective_locale(&ctx, &headers).await;
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
     require_developer_permission(&ctx, &me, &name, locale).await?;
+    form.require_within_cap()?;
 
     if !matches!(form.action.as_str(), "close" | "reopen") {
         // Back to the list this batch was selected on -- there's no single
@@ -1013,9 +1025,9 @@ pub(crate) async fn handler_bulk_post(
     let mut applied = 0usize;
     for number in &form.numbers {
         let result = if form.action == "close" {
-            domain::merge_request::close(&ctx, &resolved, *number, locale).await
+            domain::merge_request::close(&ctx, &resolved, *number, Some(&me.username), locale).await
         } else {
-            domain::merge_request::reopen(&ctx, &resolved, *number, locale).await
+            domain::merge_request::reopen(&ctx, &resolved, *number, Some(&me.username), locale).await
         };
         if result.is_ok() {
             applied += 1;

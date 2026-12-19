@@ -7,6 +7,8 @@ use axum::http::{StatusCode, header};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::config::LfsSection;
+use gitquarry_core::git::LfsLimits;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::settings;
 use gitquarry_test_support::PASSWORD;
@@ -61,8 +63,15 @@ async fn create_user(ctx: &AppContext, username: &str, perm: Permission) {
 
 /// alice and bob can push (`Developer`), carol can only read (`Reporter`).
 async fn start() -> Server {
+    start_with(LfsSection::default()).await
+}
+
+async fn start_with(lfs: LfsSection) -> Server {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let ctx = Arc::new(AppContext {
+        lfs_limits: LfsLimits::new(&lfs),
+        ..gitquarry_test_support::ctx(dir.path())
+    });
     create_repo(&ctx, PRIVATE, Visibility::Private).await;
     create_repo(&ctx, PUBLIC, Visibility::Public).await;
     create_user(&ctx, "alice", Permission::Developer).await;
@@ -515,6 +524,104 @@ async fn upload_rejects_content_not_matching_the_declared_oid() {
     )
     .await;
     assert_eq!(server.repo_config(PRIVATE).await.lfs_bytes, 0);
+}
+
+/// A Developer's upload is spooled to `TMPDIR` while it is hashed: past
+/// `max_object_bytes` it is refused, whether `Content-Length` says so up
+/// front or a chunked body only shows it as it streams.
+#[tokio::test]
+async fn an_upload_past_max_object_bytes_is_a_413_lfs_error() {
+    const MAX: u64 = 1 << 20;
+    let server = start_with(LfsSection {
+        max_object_bytes: MAX,
+        ..LfsSection::default()
+    })
+    .await;
+    let bytes = vec![7u8; MAX as usize + 1];
+    let oid = hex_sha256(&bytes);
+
+    assert_lfs_error(
+        server.put_object(PRIVATE, Some("alice"), &oid, bytes.clone()).await,
+        StatusCode::PAYLOAD_TOO_LARGE,
+    )
+    .await;
+
+    let auth = {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(format!("alice:{PASSWORD}"))
+    };
+    let mut stream = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let head = format!(
+        "PUT /{PRIVATE}/info/lfs/objects/{oid} HTTP/1.1\r\nHost: x\r\nAuthorization: Basic {auth}\r\n\
+         Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    for chunk in bytes.chunks(64 * 1024) {
+        let framed = [format!("{:x}\r\n", chunk.len()).as_bytes(), chunk, b"\r\n"].concat();
+        // The server may answer and close before the last chunk is sent.
+        if stream.write_all(&framed).await.is_err() {
+            break;
+        }
+    }
+    let _ = stream.write_all(b"0\r\n\r\n").await;
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response).await;
+    let response = String::from_utf8_lossy(&response);
+    let status_line = response.lines().next().unwrap_or_default();
+    assert!(status_line.contains(" 413 "), "{status_line}");
+
+    assert_lfs_error(
+        server.get_object(PRIVATE, Some("alice"), &oid).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_eq!(server.repo_config(PRIVATE).await.lfs_bytes, 0);
+
+    let fits = vec![7u8; MAX as usize];
+    let resp = server
+        .put_object(PRIVATE, Some("alice"), &hex_sha256(&fits), fits)
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+/// Each download decrypts the whole object to `TMPDIR` and is open to
+/// anonymous callers on a public repo: past `max_concurrent_downloads` in
+/// flight the next one is told to come back, and the slot frees once a
+/// body is dropped.
+#[tokio::test]
+async fn downloads_past_max_concurrent_downloads_get_a_503_with_retry_after() {
+    let server = start_with(LfsSection {
+        max_concurrent_downloads: 1,
+        ..LfsSection::default()
+    })
+    .await;
+    // Well past what the loopback socket buffers absorb, so the first
+    // response is still streaming when the second request arrives.
+    let bytes = vec![3u8; 16 << 20];
+    let oid = hex_sha256(&bytes);
+    let resp = server.put_object(PUBLIC, Some("alice"), &oid, bytes).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let held = server.get_object(PUBLIC, None, &oid).await;
+    assert_eq!(held.status(), StatusCode::OK);
+    let busy = server.get_object(PUBLIC, None, &oid).await;
+    assert!(busy.headers().contains_key(header::RETRY_AFTER));
+    assert_lfs_error(busy, StatusCode::SERVICE_UNAVAILABLE).await;
+
+    drop(held);
+    let mut freed = None;
+    for _ in 0..50 {
+        let resp = server.get_object(PUBLIC, None, &oid).await;
+        if resp.status() == StatusCode::OK {
+            freed = Some(resp);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        freed.expect("the slot never freed").bytes().await.unwrap().len(),
+        16 << 20
+    );
 }
 
 #[tokio::test]

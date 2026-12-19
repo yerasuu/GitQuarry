@@ -1,0 +1,15 @@
+//! `gq` run as a subprocess against a real in-process GitQuarry API: each
+//! test starts its own server over a fresh bucket and drives the shipped
+//! binary through its command line only.
+
+mod auth;
+mod code;
+mod errors;
+mod group;
+mod mr;
+mod release;
+mod repo;
+mod search;
+mod server;
+mod token;
+mod user;

@@ -155,3 +155,38 @@ async fn raw_exports_answer_with_their_own_content_types() {
     let Page { headers, .. } = Session::get_as(&s.app, "/_raw/atom/team/proj", None).await;
     assert_eq!(headers[header::CONTENT_TYPE], "application/atom+xml; charset=utf-8");
 }
+
+/// A range from an old commit to a tip that rewrote a large file is a diff
+/// anyone can ask a public repo for. The compare page renders a prefix of it
+/// and says so; blame refuses a blob past the inline-view ceiling before
+/// running git at all.
+#[tokio::test]
+async fn compare_and_blame_stop_at_their_ceilings() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(root.path()));
+    let resolved = gitquarry_core::domain::repo::create(&ctx, "team/big", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let work = Work::new().await;
+    work.commit(&[("small.txt", "x\n")], "initial commit").await;
+    git(work.path(), &["branch", "base"]).await;
+    let big: String = (0..150_000).map(|n| format!("line number {n}\n")).collect();
+    assert!(big.len() > 2 << 20);
+    work.commit(&[("big.txt", big.as_str())], "add a big file").await;
+    work.push(&resolved, "refs/heads/main").await;
+    let app = gitquarry_webui::webui::router(ctx);
+
+    let compare = page(&app, "/team/big?view=compare&base=base&head=main").await;
+    assert!(compare.contains("512 KiB"), "no truncation notice on the compare page");
+    assert!(
+        compare.len() < big.len(),
+        "compare page is {} bytes for a {}-byte diff",
+        compare.len(),
+        big.len()
+    );
+
+    let blame = page(&app, "/team/big?view=blame&path=big.txt").await;
+    assert!(blame.contains("too large to blame"), "blame rendered a large blob");
+    assert!(blame.len() < 64 << 10, "blame page is {} bytes", blame.len());
+}

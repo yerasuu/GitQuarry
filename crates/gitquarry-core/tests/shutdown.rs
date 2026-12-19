@@ -1,0 +1,105 @@
+//! `shutdown::Shutdown` as the sweeps and post-push tasks see it, and the
+//! grace an operator can configure. The signal-driven drain of the whole
+//! server is tested on the real binary in `gitquarry-server`.
+
+use gitquarry_core::shutdown::{Grace, Unready};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[test]
+fn the_grace_is_whole_seconds_from_one_to_an_hour() {
+    assert_eq!(Grace::DEFAULT.duration(), Duration::from_secs(120));
+    assert_eq!("1".parse::<Grace>().unwrap().duration(), Duration::from_secs(1));
+    assert_eq!(" 3600 ".parse::<Grace>().unwrap().duration(), Duration::from_secs(3600));
+    for bad in ["0", "3601", "2m", "-5", ""] {
+        assert!(bad.parse::<Grace>().is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn the_unready_phase_is_whole_seconds_up_to_five_minutes() {
+    assert_eq!(Unready::DEFAULT.duration(), Duration::from_secs(5));
+    assert_eq!("0".parse::<Unready>().unwrap().duration(), Duration::ZERO);
+    assert_eq!("300".parse::<Unready>().unwrap().duration(), Duration::from_secs(300));
+    for bad in ["301", "5s", "-1", ""] {
+        assert!(bad.parse::<Unready>().is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn withdrawing_fails_readiness_without_starting_the_drain() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    assert!(!ctx.shutdown.is_withdrawn());
+
+    ctx.shutdown.withdraw();
+    assert!(ctx.shutdown.is_withdrawn());
+    assert!(!ctx.shutdown.is_draining());
+
+    let other = tempfile::tempdir().unwrap();
+    let fresh = gitquarry_test_support::ctx(other.path());
+    fresh.shutdown.begin_drain();
+    assert!(fresh.shutdown.is_withdrawn());
+}
+
+#[tokio::test]
+async fn a_drain_waits_for_a_tracked_task_spawned_before_or_during_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let (before_tx, before_rx) = tokio::sync::oneshot::channel::<()>();
+    ctx.shutdown.spawn(async move {
+        let _ = before_rx.await;
+    });
+    assert!(!ctx.shutdown.is_draining());
+
+    ctx.shutdown.begin_drain();
+    let (during_tx, during_rx) = tokio::sync::oneshot::channel::<()>();
+    ctx.shutdown.spawn(async move {
+        let _ = during_rx.await;
+    });
+
+    assert!(ctx.shutdown.is_draining());
+    assert_eq!(ctx.shutdown.in_flight().tasks, 2);
+    let idle = ctx.shutdown.wait_idle();
+    tokio::pin!(idle);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut idle)
+            .await
+            .is_err()
+    );
+    before_tx.send(()).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut idle)
+            .await
+            .is_err()
+    );
+    during_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), idle).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_periodic_sweeps_return_once_a_drain_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let sweeps = tokio::spawn({
+        let ctx = Arc::clone(&ctx);
+        async move {
+            tokio::join!(
+                gitquarry_core::mirror::gc::run_periodic_sweep(Arc::clone(&ctx)),
+                gitquarry_core::mirror::deleted_repo_sweep::run_periodic_sweep(Arc::clone(&ctx)),
+                gitquarry_core::api::idempotency::run_periodic_sweep(Arc::clone(&ctx)),
+                gitquarry_core::backup::schedule::run_periodic(Arc::clone(&ctx)),
+            )
+        }
+    });
+    // Past the first tick, which every interval fires at once.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!sweeps.is_finished());
+
+    ctx.shutdown.begin_drain();
+
+    tokio::time::timeout(Duration::from_secs(10), sweeps)
+        .await
+        .unwrap()
+        .unwrap();
+}

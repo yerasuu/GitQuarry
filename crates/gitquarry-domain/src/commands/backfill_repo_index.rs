@@ -85,7 +85,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             "--bucket" => bucket_arg = Some(it.next().cloned().context("--bucket needs a value")?),
             "--apply" => apply = true,
             "--help" | "-h" => {
-                println!("{USAGE}");
+                println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
                 return Ok(());
             }
             other => bail!("unexpected argument: {other}\n\n{USAGE}"),
@@ -105,8 +105,10 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let bucket_cfg = conf.bucket(&bucket)?.clone();
     let backend = storage::build_backend(&bucket_cfg)?.backend;
     let cipher = Arc::new(
-        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), &bucket_cfg.passphrase).await?,
+        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket_cfg.passphrase.expose())
+            .await?,
     );
+    gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
 
     let repo_uids = storage::remote::list_repo_paths(backend.as_ref()).await?;
     let mut configs = Vec::with_capacity(repo_uids.len());
@@ -139,7 +141,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 needs_owner.push((uid.clone(), owner.clone()));
             }
         }
-        if config.visibility != gitquarry_core::storage::entities::Visibility::Private && !visible_now.contains(uid) {
+        if config.visibility.is_listed() && !visible_now.contains(uid) {
             needs_visible.push(uid.clone());
         }
     }

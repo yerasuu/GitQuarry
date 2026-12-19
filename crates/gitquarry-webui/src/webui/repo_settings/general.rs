@@ -30,11 +30,11 @@ pub(super) async fn save_conf(
     form: &RepoConfForm,
     actor: &str,
 ) -> Result<FlashOutcome, AppError> {
-    let namespace = name.rsplit_once('/').map(|(ns, _)| ns).unwrap_or(name);
-    let new_owner = domain::repo::resolve_owner_ref(ctx, namespace).await?;
+    let new_owner = domain::repo::namespace_owner(ctx, name).await?;
     let visibility = match form.visibility.as_str() {
         "limited" => Visibility::Limited,
         "private" => Visibility::Private,
+        "unlisted" => Visibility::Unlisted,
         _ => Visibility::Public,
     };
     let archived = form.archived == "1";
@@ -47,15 +47,15 @@ pub(super) async fn save_conf(
         is_template,
     };
     Ok(match domain::repo::set_conf(ctx, resolved, patch).await? {
-        (Cas::Ok, changed) => {
-            if changed {
+        (Cas::Ok, detail) => {
+            if let Some(detail) = detail {
                 gitquarry_core::storage::audit::record(
                     ctx.backend().as_ref(),
                     &ctx.cipher,
                     actor,
                     "repo.set_conf",
                     name,
-                    Some(format!("archived={archived} is_template={is_template}")),
+                    Some(detail),
                 )
                 .await;
             }
@@ -82,11 +82,13 @@ pub fn render_repo_conf_form(
     let visibility = retry.map_or(config.visibility, |f| match f.visibility.as_str() {
         "limited" => Visibility::Limited,
         "private" => Visibility::Private,
+        "unlisted" => Visibility::Unlisted,
         _ => Visibility::Public,
     });
     let archived = retry.map_or(config.archived, |f| f.archived == "1");
     let is_template = retry.map_or(config.is_template, |f| f.is_template == "1");
     html! {
+        section class="card card-pad settings-section" {
         h3 { (t::repo_conf_heading(locale)) }
         p class="muted" {
             (t::repo_conf_prose_prefix(locale)) code { (repo_name) "/.conf/config.json" } (t::repo_conf_prose_suffix(locale))
@@ -109,7 +111,9 @@ pub fn render_repo_conf_form(
                     option value="public" selected[visibility == Visibility::Public] { (t::visibility_public_option(locale)) }
                     option value="limited" selected[visibility == Visibility::Limited] { (t::visibility_limited_option(locale)) }
                     option value="private" selected[visibility == Visibility::Private] { (t::visibility_private_option(locale)) }
+                    option value="unlisted" selected[visibility == Visibility::Unlisted] { (t::visibility_unlisted_option(locale)) }
                 }
+                " " span class="hint" { (t::visibility_unlisted_hint(locale)) }
             }
             div class="field" {
                 label {
@@ -124,6 +128,7 @@ pub fn render_repo_conf_form(
                 }
             }
             p { button type="submit" { (t::save_button(locale)) } }
+        }
         }
     }
 }

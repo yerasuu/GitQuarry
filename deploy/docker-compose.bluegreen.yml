@@ -1,0 +1,206 @@
+## Blue/green variant of docker-compose.yml: one service per colour, so a new
+## release can start next to the running one and the old one be stopped after
+## it drains. Use it INSTEAD of docker-compose.yml, not merged with it:
+##   docker compose -f deploy/docker-compose.bluegreen.yml --profile blue up -d
+##   docker compose -f deploy/docker-compose.bluegreen.yml --profile green up -d
+## The profiles keep `up -d` from starting both colours by accident. Who flips
+## between them, and when, is the deploy script (#309); nothing here does it.
+##
+## The image is not built here; build it first from the repo root:
+##   docker build -f deploy/Dockerfile -t gitquarry:0.7.1 .
+##
+## Both colours run the same image shape (core + module binaries), but each
+## release is its own image tag: set GITQUARRY_IMAGE per colour, e.g.
+##   GITQUARRY_IMAGE=gitquarry:0.7.1 docker compose ... --profile green up -d
+##
+## Taking a colour out of rotation: on SIGTERM (`docker stop`) a colour
+## answers 503 on `/_readyz` at once and keeps both ports serving for
+## `shutdown_unready_secs` (5 s) before it closes them and drains. Traefik
+## only notices if it health-checks the service on `/_readyz` more often
+## than that; a probe after the ports close is a refused connection, not a
+## 503. Per colour, next to its loadbalancer.server.port label (see
+## https://doc.traefik.io/traefik/reference/routing-configuration/http/load-balancing/service/#health-check):
+##   - traefik.http.services.gitquarry-blue.loadbalancer.healthcheck.path=/_readyz
+##   - traefik.http.services.gitquarry-blue.loadbalancer.healthcheck.interval=2s
+##   - traefik.http.services.gitquarry-blue.loadbalancer.healthcheck.timeout=3s
+## (and the same with gitquarry-green). Traefik's default interval is 30 s,
+## far longer than the unready phase; with a longer interval raise
+## `shutdown_unready_secs` above it, and `stop_grace_period` with it.
+## `/_readyz` also fails while the bucket, the key, the data version, ssh://
+## or a configured module is down, and never passes on the setup wizard.
+##
+## What each colour owns and what both share (#304):
+##   - Per colour, under XDG_CACHE_HOME (its own volume): the mirrors dir
+##     ($XDG_CACHE_HOME/gitquarry/mirrors/<bucket>, or --mirrors-dir) and an
+##     on-disk s3db cache (`resilience.cache.backing` kind disk/redb with a
+##     relative `dir`, which lands in $XDG_CACHE_HOME/gitquarry/s3db-cache/
+##     <bucket>/). The server holds an flock on `<mirrors dir>/.instance.lock`
+##     and on `<cache dir>.lock` while it runs; a second server on either
+##     refuses to start, so a colour pointed at the other's directories fails
+##     loudly instead of corrupting them. The lock works across containers on
+##     one host (same kernel, same inode), not on NFS or across hosts. An
+##     absolute cache `dir` in the shared gitquarry.toml names one directory
+##     for both colours: the second one to start refuses.
+##   - Shared, under XDG_DATA_HOME: the s3db write spool. Each process writes
+##     its own redb file, locked while it lives; recovery only replays files
+##     nobody holds and that have sat for 60 s, so green never replays a write
+##     blue still has in flight, and picks up what blue left queued about a
+##     minute after blue exits.
+
+x-gitquarry: &gitquarry
+  image: ${GITQUARRY_IMAGE:-gitquarry:latest}
+  restart: unless-stopped
+  # See docker-compose.yml: unready phase (`shutdown_unready_secs`, 5 s)
+  # plus drain grace (`shutdown_grace_secs`, 120 s) plus 5 s of forced
+  # disconnects, with margin.
+  stop_grace_period: 150s
+  environment:
+    - GITQUARRY_CONFIG=/app/gitquarry.toml
+    - XDG_DATA_HOME=/var/lib/gitquarry
+    - XDG_CACHE_HOME=/var/cache/gitquarry
+  networks:
+    - expose-public
+
+services:
+  gitquarry-blue:
+    <<: *gitquarry
+    profiles: [blue]
+    ports:
+      - "127.0.0.1:8080:8080"
+      # ssh is NOT relayed yet (#314): a host port can only be published by
+      # one container, so each colour gets its own. Clients reach whichever
+      # one the operator points them at until Traefik fronts ssh.
+      - "${GITQUARRY_SSH_PORT_BLUE:-2222}:2222"
+    volumes:
+      # Readable by uid 10001, the image's user; volumes owned by it (see
+      # docker-compose.yml).
+      - ../gitquarry.toml:/app/gitquarry.toml:ro
+      # Shared by both colours: the spool must outlive and span releases.
+      - gitquarry-spool:/var/lib/gitquarry
+      # Per colour: mirrors and any on-disk s3db cache. Never mount one
+      # colour's volume into the other: the second server refuses to start.
+      - gitquarry-mirrors-blue:/var/cache/gitquarry
+    labels:
+      - traefik.enable=true
+      - traefik.constraint-label=expose-public
+      - traefik.http.routers.gitquarry-blue.rule=Host(`git.yerasuu.com`)
+      - traefik.http.routers.gitquarry-blue.entrypoints=websecure
+      - traefik.http.routers.gitquarry-blue.tls=true
+      - traefik.http.routers.gitquarry-blue.service=gitquarry-blue
+      - traefik.http.services.gitquarry-blue.loadbalancer.server.port=8080
+
+  gitquarry-green:
+    <<: *gitquarry
+    profiles: [green]
+    ports:
+      - "127.0.0.1:8081:8080"
+      - "${GITQUARRY_SSH_PORT_GREEN:-2223}:2222"
+    volumes:
+      - ../gitquarry.toml:/app/gitquarry.toml:ro
+      - gitquarry-spool:/var/lib/gitquarry
+      - gitquarry-mirrors-green:/var/cache/gitquarry
+    labels:
+      - traefik.enable=true
+      - traefik.constraint-label=expose-public
+      - traefik.http.routers.gitquarry-green.rule=Host(`git.yerasuu.com`)
+      - traefik.http.routers.gitquarry-green.entrypoints=websecure
+      - traefik.http.routers.gitquarry-green.tls=true
+      - traefik.http.routers.gitquarry-green.service=gitquarry-green
+      - traefik.http.services.gitquarry-green.loadbalancer.server.port=8080
+
+  # Optional modules per colour, the blue/green counterpart of
+  # docker-compose.yml's module services. Each colour's modules share
+  # that colour's network namespace, so `internal_bind`, `tracker_url` and
+  # `artifacts_url` name the same loopback ports in both colours without a
+  # clash, and run that colour's image (core and modules are one release).
+  # The profile is per colour (`modules-blue`, `modules-green`) because a
+  # plain `modules` profile would start both colours' modules, and two
+  # releases of a module must never write the bucket at once
+  # (docs/deploy-bluegreen.md, Modules): the deploy script stops the
+  # serving colour's modules before it starts the other colour. By hand:
+  #   docker compose -f deploy/docker-compose.bluegreen.yml \
+  #     --profile blue --profile modules-blue up -d gitquarry-blue gitquarry-tracker-blue
+  # The module files are shared by both colours, as gitquarry.toml is; see
+  # docker-compose.yml for the keys that must agree with it. Healthcheck
+  # off for the same reason as there.
+  gitquarry-tracker-blue:
+    profiles: [modules-blue]
+    image: ${GITQUARRY_IMAGE:-gitquarry:latest}
+    entrypoint: ["gitquarry-tracker"]
+    command: []
+    network_mode: "service:gitquarry-blue"
+    depends_on:
+      - gitquarry-blue
+    restart: unless-stopped
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_TRACKER_CONFIG=/app/gitquarry-tracker.toml
+    volumes:
+      - ../gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
+
+  gitquarry-artifacts-blue:
+    profiles: [modules-blue]
+    image: ${GITQUARRY_IMAGE:-gitquarry:latest}
+    entrypoint: ["gitquarry-artifacts"]
+    command: []
+    network_mode: "service:gitquarry-blue"
+    depends_on:
+      - gitquarry-blue
+    restart: unless-stopped
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_ARTIFACTS_CONFIG=/app/gitquarry-artifacts.toml
+    volumes:
+      - ../gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
+
+  gitquarry-tracker-green:
+    profiles: [modules-green]
+    image: ${GITQUARRY_IMAGE:-gitquarry:latest}
+    entrypoint: ["gitquarry-tracker"]
+    command: []
+    network_mode: "service:gitquarry-green"
+    depends_on:
+      - gitquarry-green
+    restart: unless-stopped
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_TRACKER_CONFIG=/app/gitquarry-tracker.toml
+    volumes:
+      - ../gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
+
+  gitquarry-artifacts-green:
+    profiles: [modules-green]
+    image: ${GITQUARRY_IMAGE:-gitquarry:latest}
+    entrypoint: ["gitquarry-artifacts"]
+    command: []
+    network_mode: "service:gitquarry-green"
+    depends_on:
+      - gitquarry-green
+    restart: unless-stopped
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_ARTIFACTS_CONFIG=/app/gitquarry-artifacts.toml
+    volumes:
+      - ../gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
+
+networks:
+  expose-public:
+    external: true
+
+volumes:
+  # Same name as in docker-compose.yml, so switching to blue/green keeps the
+  # queued writes.
+  gitquarry-spool:
+    name: gitquarry-spool
+  gitquarry-mirrors-blue:
+    name: gitquarry-mirrors-blue
+  gitquarry-mirrors-green:
+    name: gitquarry-mirrors-green

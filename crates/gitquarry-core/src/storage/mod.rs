@@ -1,12 +1,14 @@
 pub mod audit;
 pub mod commit_sig;
 pub mod entities;
+pub mod history;
 pub mod lfs_locks;
 pub mod merge_requests;
 pub mod remote;
 pub mod search_index;
 pub mod settings;
 pub mod thread;
+pub mod token_audit;
 pub mod uid;
 
 use crate::config::BucketConfig;
@@ -49,11 +51,33 @@ pub use s3db::{Backend, Cas, get_json, list_all_keys, put_json};
 /// server drives its `recover_pending`; a short-lived process (a git hook, a
 /// CLI command) just writes through it, and the server's sweep adopts
 /// whatever such a process left behind.
+///
+/// The cache is always in memory here, whatever `resilience.cache.backing`
+/// says: s3db wipes an on-disk cache dir when it builds over it and then
+/// writes its own entries there, so a hook or a CLI command run beside the
+/// server would empty the server's cache and leave it files it never wrote.
+/// The server alone uses the configured backing, through
+/// [`build_server_backend`].
 pub fn build_backend(cfg: &BucketConfig) -> anyhow::Result<s3db::ResilientBackend> {
+    let mut resilience = cfg.resilience.clone();
+    resilience.cache.backing = s3db::CacheBacking::Memory;
+    build_with(cfg, resilience)
+}
+
+/// [`build_backend`] with the configured cache backing, for the one
+/// long-running server process.
+///
+/// The caller must own an on-disk cache dir alone for as long as the
+/// backend lives (the server holds a lock on it): s3db empties it here.
+pub fn build_server_backend(cfg: &BucketConfig) -> anyhow::Result<s3db::ResilientBackend> {
+    build_with(cfg, cfg.resilience.clone())
+}
+
+fn build_with(cfg: &BucketConfig, resilience: s3db::ResilienceConfig) -> anyhow::Result<s3db::ResilientBackend> {
     let raw = s3db::build_backend(&cfg.backend)?;
     Ok(s3db::build_resilient_backend(
         raw,
-        cfg.resilience.clone(),
+        resilience,
         std::sync::Arc::new(s3db::NoopMetrics),
     ))
 }

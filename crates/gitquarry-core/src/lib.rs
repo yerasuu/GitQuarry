@@ -6,7 +6,9 @@
 //! `main.rs` is just the CLI dispatch shim; see its own doc comment for the
 //! full command list.
 
+pub mod api;
 pub mod app;
+pub mod artifacts_api;
 pub mod auth;
 pub mod backup;
 pub mod config;
@@ -17,5 +19,10 @@ pub mod git;
 pub mod internal_api;
 pub mod migrations;
 pub mod mirror;
+pub mod peer_guard;
+pub mod readiness;
+pub mod shutdown;
 pub mod storage;
+pub mod tracker_api;
 pub mod validate;
+pub mod webhooks;

@@ -15,7 +15,6 @@ use crate::webui::{
 };
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
-use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain;
 use gitquarry_core::storage::merge_requests::{MrReview, MrStatus, ReviewVerdict};
 use gitquarry_i18n::Locale;
@@ -231,11 +230,14 @@ async fn render_body(ctx: &AppContext, target: &ResolvedRepo, repo_name: &str, b
 
 /// `bodies` holds one pre-rendered body per entry of `reviews`, in the same
 /// order -- rendering one is async (it resolves `#123` mentions against
-/// storage) and this isn't.
+/// storage) and this isn't. `head_sha` is the source head the page's diff
+/// shows: approvals count against it, and the form sends it back as the
+/// head the reviewer saw.
 #[allow(clippy::too_many_arguments)]
 fn render_reviews(
     reviews: &[MrReview],
     bodies: &[String],
+    head_sha: Option<&str>,
     repo_name: &str,
     repo_uid: &gitquarry_core::storage::uid::Uid,
     number: u64,
@@ -244,7 +246,7 @@ fn render_reviews(
     headers: &HeaderMap,
     locale: Locale,
 ) -> Markup {
-    let summary = domain::merge_request::review_summary(reviews);
+    let summary = domain::merge_request::review_summary(reviews, head_sha);
     let is_own_mr = viewer == Some(mr_author);
 
     html! {
@@ -262,6 +264,15 @@ fn render_reviews(
             div class="commit-meta" {
                 p class="muted" {
                     strong { (review.author) } " " (verdict_label(review.verdict, locale)) " — " (review.created_at)
+                    // With no head to compare against (the branch is gone)
+                    // every review would read as outdated, which says
+                    // nothing; the marker is for a branch that moved on.
+                    @if head_sha.is_some() && !domain::merge_request::review_is_current(review, head_sha) {
+                        " — " em { (t::outdated_review_marker(locale)) }
+                        @if let Some(sha) = &review.head_sha {
+                            " " code { (gitquarry_core::validate::short_sha(sha)) }
+                        }
+                    }
                 }
                 @if !review.body.is_empty() {
                     div class="readme plain" { (PreEscaped(&bodies[i])) }
@@ -273,6 +284,7 @@ fn render_reviews(
                 (PreEscaped(csrf_field(headers)))
                 input type="hidden" name="repo_uid" value=(repo_uid);
                 input type="hidden" name="number" value=(number);
+                input type="hidden" name="head_sha" value=(head_sha.unwrap_or(""));
                 @if is_own_mr {
                     p class="muted" { (t::own_merge_request_review_hint(locale)) }
                     input type="hidden" name="verdict" value="commented";
@@ -315,7 +327,7 @@ fn status_tabs(repo_name: &str, status: &str, q: Option<&str>, locale: Locale) -
     .collect();
     html! {
         // `.subnav`: stacks directly under the main tabs bar's own row --
-        // see `base.css`'s own doc comment on `table.tabs.subnav`. No
+        // see `style/*.css`'s own doc comment on `table.tabs.subnav`. No
         // hamburger toggle (`tab_links`'s own `toggle: None`) -- only 3
         // entries, already reads fine as a short always-visible stack on
         // mobile.
@@ -341,18 +353,12 @@ pub(super) async fn render_merges_list(
     headers: &HeaderMap,
     locale: Locale,
 ) -> Result<String, AppError> {
-    let mut mrs = domain::merge_request::list(ctx, target, None).await?;
-    match status {
-        "open" => mrs.retain(|mr| mr.status == MrStatus::Open),
-        "closed" => mrs.retain(|mr| mr.status != MrStatus::Open),
-        _ => {}
-    }
-    if let Some(q) = q {
-        let q_lower = q.to_ascii_lowercase();
-        mrs.retain(|mr| {
-            mr.title.to_ascii_lowercase().contains(&q_lower) || mr.description.to_ascii_lowercase().contains(&q_lower)
-        });
-    }
+    let filter = match status {
+        "open" => domain::merge_request::StatusFilter::Open,
+        "closed" => domain::merge_request::StatusFilter::NotOpen,
+        _ => domain::merge_request::StatusFilter::All,
+    };
+    let mrs = domain::merge_request::search(ctx, target, filter, q).await?;
     let avatars = gitquarry_core::auth::access::avatar_content_types(
         &ctx.backend(),
         &ctx.cipher,
@@ -375,11 +381,16 @@ pub(super) async fn render_merges_list(
 
     Ok(html! {
         (status_tabs(repo_name, status, q, locale))
-        form method="get" action=(format!("/{}", url_encode(repo_name))) {
-            input type="hidden" name="view" value="merges";
-            input type="hidden" name="status" value=(status);
-            input name="q" value=(q.unwrap_or("")) placeholder=(t::search_merges_placeholder(locale));
-            button type="submit" { (t::search_button(locale)) }
+        div class="list-toolbar" {
+            form method="get" action=(format!("/{}", url_encode(repo_name))) {
+                input type="hidden" name="view" value="merges";
+                input type="hidden" name="status" value=(status);
+                input name="q" value=(q.unwrap_or("")) placeholder=(t::search_merges_placeholder(locale));
+                button type="submit" { (t::search_button(locale)) }
+            }
+            @if logged_in {
+                a class="btn" href=(format!("/{}?view=new_merge", url_encode(repo_name))) { (t::new_merge_button(locale)) }
+            }
         }
         @if can_bulk_manage {
             form method="post" action=(mutation_url("bulk", repo_name)) data-confirm=(t::bulk_apply_confirm(locale)) {
@@ -433,10 +444,10 @@ pub(super) async fn render_merges_list(
             }
             }
         }
-        // `.btn` on a plain `<a>`: a GET navigation, not a mutation.
-        @if logged_in {
-            p { a class="btn" href=(format!("/{}?view=new_merge", url_encode(repo_name))) { (t::new_merge_button(locale)) } }
-        }
+        // See `issues::render_issues_list`'s matching comment: `.btn` on a
+        // plain `<a>` (a GET navigation, not a mutation). No `milestones`
+        // cross-link here anymore -- `page_chrome::project_subnav` (this
+        // tab's own sub-nav, rendered above) already covers that.
     }
     .into_string())
 }
@@ -496,10 +507,11 @@ pub(super) fn render_new_merge_form(
         @if let Some(msg) = values.error {
             p class="alert alert-err" { (msg) }
         }
-        form method="post" action=(mutation_url("create", repo_name)) {
+        div class="card card-pad" {
+        form method="post" action=(mutation_url("create", repo_name)) class="form-grid" {
             (PreEscaped(csrf_field(headers)))
             input type="hidden" name="repo_uid" value=(repo_uid);
-            div class="field" {
+            div class="field wide" {
                 label { (t::source_repo_label(locale)) }
                 input name="source_repo" size="30" placeholder=(t::source_repo_placeholder(locale)) value=(values.source_repo);
             }
@@ -511,20 +523,21 @@ pub(super) fn render_new_merge_form(
                 label { (t::target_branch_label(locale)) }
                 input list="merge-refs" name="target_branch" size="30" value=(values.target_branch);
             }
-            div class="field" {
+            div class="field wide" {
                 label { (t::title_label(locale)) }
                 input name="title" size="40" value=(values.title);
             }
-            div class="field" {
+            div class="field wide" {
                 label { (t::description_label(locale)) }
-                textarea name="description" rows="4" cols="60" { (description) }
+                textarea name="description" rows="6" cols="60" { (description) }
             }
             datalist id="merge-refs" {
                 @for name in ref_names {
                     option value=(name) { (name) }
                 }
             }
-            p { button type="submit" { (t::create_merge_button(locale)) } }
+            p class="wide" { button type="submit" { (t::create_merge_button(locale)) } }
+        }
         }
     }
 }
@@ -547,7 +560,7 @@ async fn can_manage(ctx: &AppContext, headers: &HeaderMap, repo_name: &str, auth
         repo_name,
     )
     .await?;
-    Ok(perm >= Some(Permission::Developer))
+    Ok(domain::merge_request::may_manage(author, &user.username, perm))
 }
 
 /// `true` if the current session can merge this MR: `Developer`+ on the
@@ -565,7 +578,7 @@ async fn can_merge(ctx: &AppContext, headers: &HeaderMap, repo_name: &str) -> Re
         repo_name,
     )
     .await?;
-    Ok(perm >= Some(Permission::Developer))
+    Ok(domain::merge_request::may_merge(perm))
 }
 
 /// Same `#[allow]` every other multi-source webui view carries
@@ -598,7 +611,7 @@ pub(super) async fn render_merge_detail(
         .iter()
         .map(|l| (l.name.as_str(), l.color.as_str()))
         .collect();
-    let d = domain::merge_request::diff(ctx, target, git_dir, &mr).await?;
+    let d = domain::merge_request::diff(ctx, target, git_dir, &mr, super::MAX_DIFF_BYTES).await?;
     // Only for an open MR anyone may merge: on a closed one the whole merge
     // form is absent, so the probe would be a `git merge-base` spawn for an
     // answer nothing renders.
@@ -685,6 +698,52 @@ pub(super) async fn render_merge_detail(
         format!("{repo_label}:{}", mr.source_branch)
     };
     let description_html = render_body(ctx, target, repo_name, &mr.description).await;
+    // Milestones are owned by the optional `gitquarry-tracker` crate
+    // (`docs/tracker-binary-split-concept.md`) — computed as a cfg'd binding
+    // before the `html!` macro below (maud can't take `#[cfg]` inside a
+    // fragment), empty/no-op when tracker is off. This also means a
+    // tracker-off build skips an otherwise-unconditional `list` round-trip
+    // on every MR render.
+    #[cfg(feature = "tracker")]
+    let (milestone_title, milestone_field): (Option<String>, Markup) = match &ctx.tracker {
+        Some(tracker) => {
+            let milestones = crate::webui::tracker_client::list_milestones(tracker, &target.uid).await?;
+            let title = mr
+                .milestone
+                .and_then(|number| milestones.iter().find(|m| m.number == number))
+                .map(|m| format!("#{} {}", m.number, m.title));
+            let open_milestones: Vec<_> = milestones
+                .into_iter()
+                .filter(|m| m.status == gitquarry_wire::tracker::MilestoneStatus::Open)
+                .collect();
+            (
+                title,
+                html! {
+                    div class="field" {
+                        label { (t::milestone_label(locale)) }
+                        (super::milestones::render_milestone_select(&open_milestones, mr.milestone, locale))
+                    }
+                },
+            )
+        }
+        // `[tracker]` compiled in but not configured for this deploy —
+        // same "skip the cross-read entirely" tolerance the compiled-out
+        // branch below already has.
+        None => (None, html! {}),
+    };
+    #[cfg(not(feature = "tracker"))]
+    let (milestone_title, milestone_field): (Option<String>, Markup) = (None, html! {});
+    #[cfg(feature = "tracker")]
+    let mentioned_in = match &ctx.tracker {
+        Some(tracker) => super::issues::render_mentioned_in(
+            &crate::webui::tracker_client::merge_request_mentions(tracker, &target.uid, mr.number).await?,
+            repo_name,
+            locale,
+        ),
+        None => html! {},
+    };
+    #[cfg(not(feature = "tracker"))]
+    let mentioned_in = html! {};
     let thread_htmls: Vec<String> = thread_indexes
         .iter()
         .map(|&index| comment_bodies[index].clone())
@@ -694,72 +753,91 @@ pub(super) async fn render_merge_detail(
         review_htmls.push(render_body(ctx, target, repo_name, &review.body).await);
     }
 
+    let has_meta = !mr.labels.is_empty()
+        || !mr.assignees.is_empty()
+        || !mr.requested_reviewers.is_empty()
+        || milestone_title.is_some();
     Ok(html! {
         h3 { "#" (mr.number) " " (mr.title) }
         p class="muted" {
             code { (source_label) } " -> " code { (mr.target_branch) }
         }
         p class="muted" { (t::opened_by_prefix(locale)) (mr.author) (t::opened_by_middle(locale)) (mr.created_at) }
-        @if !mr.labels.is_empty() {
-            p {
-                @for name in &mr.labels {
-                    (super::components::label_pill(name, label_colors.get(name.as_str()).copied().unwrap_or("#999999")))
-                    " "
+        div class=(if has_meta { "mr-top" } else { "mr-top no-side" }) {
+            div class="mr-top-main" {
+            @if !mr.description.is_empty() {
+                div class="readme plain" { (PreEscaped(&description_html)) }
+            }
+            (mentioned_in)
+            @if let Some(paths) = &conflicts {
+                (render_conflict_notice(repo_name, &mr, paths, locale))
+            }
+            (render_mr_actions(
+                &mr,
+                can_manage,
+                can_merge,
+                mr.source_repo == target.uid,
+                mr.source_repo == target.uid && target_config.protected_branches.contains(mr.source_branch.as_str()),
+                fast_forwardable,
+                repo_name,
+                repo_uid,
+                &csrf_field(headers),
+                locale,
+            ))
+
+            @if can_manage && mr.status == MrStatus::Open {
+                details class="mr-edit" {
+                summary { (t::edit_metadata_heading(locale)) }
+                form method="post" action=(mutation_url("edit_metadata", repo_name)) class="form-grid" {
+                    (PreEscaped(csrf_field(headers)))
+                    input type="hidden" name="number" value=(mr.number);
+                                input type="hidden" name="repo_uid" value=(repo_uid);
+                    div class="field wide" {
+                        label { (t::title_label(locale)) }
+                        input name="title" size="40" value=(mr.title);
+                    }
+                    div class="field wide" {
+                        label { (t::description_label(locale)) }
+                        textarea name="description" rows="4" cols="60" { (mr.description) }
+                    }
+                    div class="field" {
+                        label { (t::labels_label(locale)) }
+                        input name="labels" size="40" value=(mr.labels.join(", ")) placeholder=(t::labels_placeholder(locale));
+                    }
+                    div class="field" {
+                        label { (t::assignees_label(locale)) }
+                        input name="assignees" size="40" value=(mr.assignees.join(", ")) placeholder=(t::assignees_placeholder(locale));
+                    }
+                    div class="field" {
+                        label { (t::reviewers_label(locale)) }
+                        input name="reviewers" size="40" value=(mr.requested_reviewers.join(", ")) placeholder=(t::reviewers_placeholder(locale));
+                    }
+                    (milestone_field)
+                    p class="wide" { button type="submit" { (t::save_button(locale)) } }
+                }
                 }
             }
-        }
-        @if !mr.assignees.is_empty() {
-            p class="muted" { (t::assignees_label(locale)) ": " (mr.assignees.join(", ")) }
-        }
-        @if !mr.requested_reviewers.is_empty() {
-            p class="muted" { (t::reviewers_label(locale)) ": " (mr.requested_reviewers.join(", ")) }
-        }
-        @if !mr.description.is_empty() {
-            div class="readme plain" { (PreEscaped(&description_html)) }
-        }
-        @if let Some(paths) = &conflicts {
-            (render_conflict_notice(repo_name, &mr, paths, locale))
-        }
-        (render_mr_actions(
-            &mr,
-            can_manage,
-            can_merge,
-            mr.source_repo == target.uid,
-            mr.source_repo == target.uid && target_config.protected_branches.contains(mr.source_branch.as_str()),
-            fast_forwardable,
-            repo_name,
-            repo_uid,
-            &csrf_field(headers),
-            locale,
-        ))
-
-        @if can_manage && mr.status == MrStatus::Open {
-            h4 { (t::edit_metadata_heading(locale)) }
-            form method="post" action=(mutation_url("edit_metadata", repo_name)) {
-                (PreEscaped(csrf_field(headers)))
-                input type="hidden" name="number" value=(mr.number);
-                            input type="hidden" name="repo_uid" value=(repo_uid);
-                div class="field" {
-                    label { (t::title_label(locale)) }
-                    input name="title" size="40" value=(mr.title);
+            }
+            @if has_meta {
+                aside class="mr-side" {
+            @if !mr.labels.is_empty() {
+                p {
+                    @for name in &mr.labels {
+                        (super::components::label_pill(name, label_colors.get(name.as_str()).copied().unwrap_or("#999999")))
+                        " "
+                    }
                 }
-                div class="field" {
-                    label { (t::description_label(locale)) }
-                    textarea name="description" rows="4" cols="60" { (mr.description) }
+            }
+            @if !mr.assignees.is_empty() {
+                p class="muted" { (t::assignees_label(locale)) ": " (mr.assignees.join(", ")) }
+            }
+            @if !mr.requested_reviewers.is_empty() {
+                p class="muted" { (t::reviewers_label(locale)) ": " (mr.requested_reviewers.join(", ")) }
+            }
+            @if let Some(title) = &milestone_title {
+                p class="muted" { (t::milestone_label(locale)) ": " (title) }
+            }
                 }
-                div class="field" {
-                    label { (t::labels_label(locale)) }
-                    input name="labels" size="40" value=(mr.labels.join(", ")) placeholder=(t::labels_placeholder(locale));
-                }
-                div class="field" {
-                    label { (t::assignees_label(locale)) }
-                    input name="assignees" size="40" value=(mr.assignees.join(", ")) placeholder=(t::assignees_placeholder(locale));
-                }
-                div class="field" {
-                    label { (t::reviewers_label(locale)) }
-                    input name="reviewers" size="40" value=(mr.requested_reviewers.join(", ")) placeholder=(t::reviewers_placeholder(locale));
-                }
-                p { button type="submit" { (t::save_button(locale)) } }
             }
         }
 
@@ -771,13 +849,18 @@ pub(super) async fn render_merge_detail(
         @if !d.stat.trim().is_empty() {
             div class="scroll-x" { pre class="diff" { (d.stat) } }
         }
+        @if d.truncated {
+            p class="muted" {
+                (gitquarry_i18n::web::repo::components::diff_truncated(locale, super::MAX_DIFF_BYTES >> 10))
+            }
+        }
         p { (PreEscaped(render_diff_view_buttons(&return_to, diff_view, locale))) }
         @match &annotated {
             Some(annotated) => div class="scroll-x" { (annotated.markup) },
             None => div class="scroll-x full-bleed" { (side_by_side_diff(&d.diff)) },
         }
 
-        (render_reviews(&reviews, &review_htmls, repo_name, repo_uid, mr.number, viewer.as_deref(), &mr.author, headers, locale))
+        (render_reviews(&reviews, &review_htmls, d.head_sha.as_deref(), repo_name, repo_uid, mr.number, viewer.as_deref(), &mr.author, headers, locale))
 
         h4 { (t::comments_heading(locale)) }
         @if thread.is_empty() {

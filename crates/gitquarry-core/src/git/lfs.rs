@@ -32,6 +32,37 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+/// `Retry-After` for an LFS download refused for want of a slot. Short: a
+/// slot frees the moment any transfer ends, and git-lfs retries on its own.
+const BUSY_RETRY_AFTER_SECS: &str = "2";
+
+/// `[lfs]` as the object handlers use it: the upload ceiling and the
+/// download slots, shared by every request of the process.
+#[derive(Debug)]
+pub struct LfsLimits {
+    max_object_bytes: u64,
+    downloads: Arc<tokio::sync::Semaphore>,
+}
+
+impl LfsLimits {
+    /// Expects a section `Config` already range-checked.
+    pub fn new(section: &crate::config::LfsSection) -> Self {
+        let permits = usize::try_from(section.max_concurrent_downloads)
+            .unwrap_or(usize::MAX)
+            .min(tokio::sync::Semaphore::MAX_PERMITS);
+        LfsLimits {
+            max_object_bytes: section.max_object_bytes,
+            downloads: Arc::new(tokio::sync::Semaphore::new(permits)),
+        }
+    }
+}
+
+impl Default for LfsLimits {
+    fn default() -> Self {
+        LfsLimits::new(&crate::config::LfsSection::default())
+    }
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -142,16 +173,22 @@ pub(super) fn error_response(status: StatusCode, message: impl Into<String>) -> 
 /// does.
 pub(super) fn denial_response(reason: super::http::Denial) -> Response {
     match reason {
-        super::http::Denial::Unauthorized => {
-            let mut resp = error_response(StatusCode::UNAUTHORIZED, "credentials required");
-            resp.headers_mut().insert(
-                header::WWW_AUTHENTICATE,
-                "Basic realm=\"gitquarry\"".parse().expect("valid header"),
-            );
-            resp
-        }
+        super::http::Denial::Unauthorized => unauthorized("credentials required"),
+        super::http::Denial::NeedsToken => unauthorized(super::http::NEEDS_TOKEN),
         super::http::Denial::Forbidden => error_response(StatusCode::FORBIDDEN, "no permission"),
+        super::http::Denial::TooManyAttempts => {
+            error_response(StatusCode::TOO_MANY_REQUESTS, "too many failed attempts, slow down")
+        }
     }
+}
+
+fn unauthorized(message: &str) -> Response {
+    let mut resp = error_response(StatusCode::UNAUTHORIZED, message);
+    resp.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        "Basic realm=\"gitquarry\"".parse().expect("valid header"),
+    );
+    resp
 }
 
 /// `"upload"` needs [`crate::auth::entities::Permission::Developer`],
@@ -168,8 +205,8 @@ pub(super) fn required_permission(operation: &str) -> crate::auth::entities::Per
     }
 }
 
-/// Base URL (scheme+host, no trailing slash) LFS action `href`s are built
-/// against — derived from the request's own `Host` + `X-Forwarded-Proto`
+/// Base URL (scheme+host, no trailing slash) LFS action `href`s and the
+/// `/_api/v1` repo `urls` are built against — derived from the request's own `Host` + `X-Forwarded-Proto`
 /// headers, not a config field: this server is always meant to run behind a
 /// reverse proxy (same assumption `oidc_redirect_base_url` makes explicit
 /// for a different flow), and forwarding those headers is the standard way
@@ -179,7 +216,7 @@ pub(super) fn required_permission(operation: &str) -> crate::auth::entities::Per
 /// through a proxy that terminates TLS without adding the header, at which
 /// point the mismatch is visible immediately (LFS actions simply fail),
 /// not a silent security issue.
-fn base_url(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn base_url(headers: &HeaderMap) -> Option<String> {
     let host = headers.get(header::HOST)?.to_str().ok()?;
     let scheme = headers
         .get("x-forwarded-proto")
@@ -271,14 +308,38 @@ fn encode_hex(bytes: &[u8]) -> String {
 
 /// `PUT .../info/lfs/objects/<oid>`: streams the request body into a scratch
 /// tempfile while hashing it, rejects on a sha256 mismatch against `oid`
-/// (the integrity guarantee — declared `size` is never checked against the
-/// actual byte count, same as a plain `git push` isn't capped either), then
+/// (the integrity guarantee — the batch's declared `size` is never checked
+/// against the actual byte count), then
 /// uploads via [`Remote::upload_lfs_object`]. The `u64` half of the return
 /// is how many bytes actually got written to storage — `0` on every
 /// early-return error path — so the caller (`git::http`, which already
 /// knows whether this `oid` was new) can bump `RepoConfig::lfs_bytes`
 /// without this module needing an `AppContext`/uid of its own.
-pub(super) async fn upload_object(remote: &Remote, oid: &str, req: Request) -> Result<(Response, u64)> {
+///
+/// Past [`LfsLimits`]' `max_object_bytes` the answer is 413: up front when
+/// `Content-Length` already says so, otherwise as soon as the streamed body
+/// crosses it, with the partial spool deleted.
+pub(super) async fn upload_object(
+    remote: &Remote,
+    limits: &LfsLimits,
+    oid: &str,
+    req: Request,
+) -> Result<(Response, u64)> {
+    let max = limits.max_object_bytes;
+    let too_large = || {
+        error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("object larger than this server's {max}-byte LFS limit"),
+        )
+    };
+    let declared = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|len| len > max) {
+        return Ok((too_large(), 0));
+    }
     let tmp = tempfile::Builder::new()
         .prefix(".gitquarry-lfs-")
         .tempfile()
@@ -287,12 +348,15 @@ pub(super) async fn upload_object(remote: &Remote, oid: &str, req: Request) -> R
 
     let mut file = tokio::fs::File::create(&tmp).await.context("opening LFS temp file")?;
     let mut hasher = Sha256::new();
-    let mut written: u64 = 0;
+    let mut written = 0;
     let mut stream = req.into_body().into_data_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.context("reading LFS upload body")?;
         hasher.update(&chunk);
         written += chunk.len() as u64;
+        if written > max {
+            return Ok((too_large(), 0));
+        }
         file.write_all(&chunk).await.context("writing LFS temp file")?;
     }
     file.flush().await.context("flushing LFS temp file")?;
@@ -319,7 +383,23 @@ pub(super) async fn upload_object(remote: &Remote, oid: &str, req: Request) -> R
 /// separate lookup (the backend only knows the ciphertext's length, which
 /// includes encryption overhead — see [`Remote::lfs_object_exists`]'s doc
 /// comment).
-pub(super) async fn download_object(remote: &Remote, oid: &str) -> Result<Response> {
+///
+/// Holds one of [`LfsLimits`]' download slots from before the object is
+/// fetched until the response body is fully read or dropped; with none free
+/// the answer is 503 with `Retry-After`, never a queue that would keep the
+/// connection open anyway.
+pub(super) async fn download_object(remote: &Remote, limits: &LfsLimits, oid: &str) -> Result<Response> {
+    let Ok(slot) = Arc::clone(&limits.downloads).try_acquire_owned() else {
+        let mut busy = error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too many LFS downloads in progress, retry shortly",
+        );
+        busy.headers_mut().insert(
+            header::RETRY_AFTER,
+            header::HeaderValue::from_static(BUSY_RETRY_AFTER_SECS),
+        );
+        return Ok(busy);
+    };
     if !remote.lfs_object_exists(oid).await? {
         return Ok(error_response(StatusCode::NOT_FOUND, "object doesn't exist"));
     }
@@ -337,11 +417,11 @@ pub(super) async fn download_object(remote: &Remote, oid: &str) -> Result<Respon
 
     const CHUNK_LEN: usize = 64 * 1024;
     let body_stream = stream::try_unfold(
-        (file, tmp_dir, vec![0u8; CHUNK_LEN]),
+        (file, (tmp_dir, slot), vec![0u8; CHUNK_LEN]),
         |(mut f, guard, mut buf)| async move {
             let n = f.read(&mut buf).await?;
             if n == 0 {
-                drop(guard); // deletes the scratch dir only once fully read
+                drop(guard); // deletes the scratch dir and frees the slot only once fully read
                 return Ok::<_, std::io::Error>(None);
             }
             Ok(Some((Bytes::copy_from_slice(&buf[..n]), (f, guard, buf))))
@@ -518,7 +598,7 @@ pub(super) async fn create_lock_response(
 
 /// `POST .../info/lfs/locks/verify`: every current lock split into `ours`
 /// (owned by `actor`) and `theirs` — `actor` is `None` only for an
-/// anonymous caller on a `Public` repo (this endpoint only needs
+/// anonymous caller on a `Public`/`Unlisted` repo (this endpoint only needs
 /// `Permission::Reporter`), in which case everything is `theirs`.
 pub(super) async fn verify_locks_response(
     backend: &Arc<dyn Backend>,

@@ -9,7 +9,7 @@ use std::sync::Arc;
 fn with_public_max(root: &std::path::Path, public_max: u32) -> Arc<FederationState> {
     Arc::new(FederationState {
         rate_limit_public_max: public_max,
-        ..(*federation_state(root, "http://127.0.0.1:1")).clone()
+        ..Arc::unwrap_or_clone(federation_state(root, "http://127.0.0.1:1"))
     })
 }
 
@@ -44,4 +44,13 @@ async fn other_routes_are_never_rate_limited() {
     // public-routes layer — it isn't, so the request reaches the
     // handler and gets a normal response instead.
     assert_eq!(send(&app, req).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn internal_health_answers_a_plain_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(with_public_max(dir.path(), 0));
+    let page = send(&app, Request::get("/_internal/health").body(Body::empty()).unwrap()).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.body, "ok");
 }

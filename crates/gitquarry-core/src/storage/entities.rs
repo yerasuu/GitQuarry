@@ -1,5 +1,5 @@
-//! Struct definitions only — [`ServerSettings`], [`Visibility`], [`OwnerRef`],
-//! [`RepoConfig`] — plus [`RepoConfig`]'s own `#[derive(Entity)]` storage
+//! Type definitions only — [`ServerSettings`], [`Visibility`] (with its two
+//! tier predicates), [`OwnerRef`], [`RepoConfig`] — plus [`RepoConfig`]'s own `#[derive(Entity)]` storage
 //! shape (collection prefix, key field). Business logic (CRUD wrappers,
 //! repo-name/owner/visible indexes) lives in [`super::settings`], which
 //! re-exports everything here so existing `crate::storage::settings::RepoConfig`-
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 /// Server config (binds, mirrors dir) editable from the web UI and persisted
 /// in the bucket itself. All fields are optional: if not set, the server
 /// uses its hardcoded defaults or whatever was passed via CLI.
-#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Serialize, Deserialize, Clone)]
 pub struct ServerSettings {
     #[serde(default)]
     pub web_bind: Option<String>,
@@ -123,6 +123,14 @@ pub struct ServerSettings {
     /// small.
     #[serde(default)]
     pub backup_snapshot: Option<bool>,
+    /// Whether that snapshot also carries git data, LFS objects and release
+    /// files (each still subject to its `backup_include_*` switch). `None`
+    /// means no: every snapshot re-seals a full copy of them under its own
+    /// id, so with this on a backup grows by the whole blob set per kept
+    /// snapshot, while the replica keeps each of these immutable objects
+    /// once.
+    #[serde(default)]
+    pub backup_snapshot_blobs: Option<bool>,
     /// How many snapshots to keep. `None` keeps every one — deleting a
     /// snapshot destroys the only copy of what the live data used to be, so
     /// it doesn't happen unless an operator asks for it.
@@ -166,24 +174,62 @@ pub struct ServerSettings {
 /// already gated in the sense that matters there, with one asymmetry:
 /// `ssh://` can't have a fully anonymous caller (opening a connection at
 /// all needs a pubkey that resolves to a user), while `crate::git::http`
-/// explicitly allows reading a `Public` repo (`info/refs`/upload-pack, never
-/// a push) with no credentials at all — the same "public repo clones with
-/// no login" behavior a browser gets on the web UI. What differs by tier is
-/// only the web browsing UI (which has a login, unlike a bare `ssh://`
-/// connection):
+/// explicitly allows reading a `Public` or `Unlisted` repo (`info/refs`/
+/// upload-pack, never a push) with no credentials at all — the same "public
+/// repo clones with no login" behavior a browser gets on the web UI. What
+/// differs by tier is only the web browsing UI (which has a login, unlike a
+/// bare `ssh://` connection) and what gets listed:
 /// - `Public`: no gate anywhere.
 /// - `Limited`: on the web, visible to any logged-in user regardless of
 ///   whether they have a specific grant on this repo, hidden from anonymous
 ///   requests and the anonymous index.
 /// - `Private`: on the web, visible only via `effective_permission`/
 ///   `is_admin`, same as before `Limited` existed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// - `Unlisted`: read like `Public` by anyone who has the URL, listed like
+///   `Private`: kept out of `.conf/index/repo-visible`, the index, search,
+///   other people's profiles and group pages, public favorites, and
+///   federation (which only ever exposes `Public`). Not a secret, since a
+///   repo path is guessable; it only keeps a repo from being advertised.
+///
+/// Stored lowercase in `RepoConfig`. A version that predates a variant
+/// fails to decode the whole config (`unknown variant`), which every caller
+/// treats as an error, never as the `Public` default.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Visibility {
     #[default]
     Public,
     Limited,
     Private,
+    Unlisted,
+}
+
+impl Visibility {
+    /// Whether the repo belongs in `.conf/index/repo-visible` and in a
+    /// listing shown to someone with no grant on it. Every write of that
+    /// index goes through this, so a tier change can't leave the index and
+    /// the listings disagreeing about which tiers are listed.
+    pub fn is_listed(self) -> bool {
+        matches!(self, Self::Public | Self::Limited)
+    }
+
+    /// Whether reading the repo (web browsing, smart-HTTP clone/fetch)
+    /// needs no credentials at all. Never covers a write.
+    pub fn is_readable_by_link(self) -> bool {
+        matches!(self, Self::Public | Self::Unlisted)
+    }
+}
+
+/// The name it is stored and answered under.
+impl std::fmt::Display for Visibility {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Public => "public",
+            Self::Limited => "limited",
+            Self::Private => "private",
+            Self::Unlisted => "unlisted",
+        })
+    }
 }
 
 /// Who a repo belongs to — a [`crate::auth::entities::User`] or
@@ -193,7 +239,7 @@ pub enum Visibility {
 /// without moving the repo). Internally tagged (`{"kind":"user","uid":"..."}`)
 /// rather than untagged/adjacently-tagged: matches this codebase's plain,
 /// explicit JSON style elsewhere (no serde trickery anywhere else in the tree).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "uid", rename_all = "lowercase")]
 pub enum OwnerRef {
     User(Uid),
@@ -203,7 +249,7 @@ pub enum OwnerRef {
 /// A repo's own config (unlike [`ServerSettings`], which is global to the
 /// whole bucket). Lives at `<repo>/.conf/config.json`, alongside the rest of
 /// that repo's objects.
-#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq, Entity)]
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Entity)]
 // Literal duplicates `super::REPOS_PREFIX` -- `#[entity(collection = ...)]`
 // needs a string literal, can't reference a const.
 #[entity(collection = "repos", suffix = "/.conf/config.json")]
@@ -257,6 +303,20 @@ pub struct RepoConfig {
     /// the actual irreversible wipe this field used to trigger directly.
     #[serde(default)]
     pub deleted_at: Option<u64>,
+    /// Unix seconds of when this repo was created, forked, made from a
+    /// template or seeded from a peer (`domain::repo::create`/`fork`/
+    /// `create_from_template`, `domain::remote_fork::seed_from_remote`);
+    /// nothing changes it afterwards, and a backup restore keeps the stored
+    /// value. `None` for a repo that predates this field: nothing backfills
+    /// it, since no stored fact says when that was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<u64>,
+    /// Unix seconds of the last write of this config, stamped by
+    /// `storage::settings::put_repo_config` on every write: settings edits
+    /// as well as the bookkeeping ones (push stamp, byte counters, fork and
+    /// star counts). `None` until the first write after this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
     /// Unix seconds of the last successful manifest write — set by
     /// `storage::settings::touch_last_push`, called from both
     /// `mirror::hook::run_pre_receive_hook` (a real push) and
@@ -429,13 +489,98 @@ pub struct RepoConfig {
     /// its own small struct rather than reusing that shape.
     #[serde(default)]
     pub labels: Vec<Label>,
+    /// The repo's issue workflow, in display order, edited via
+    /// `webui::repo_settings::workflow`. Empty means the repo never edited
+    /// it and uses [`gitquarry_wire::tracker::default_workflow_states`]; a
+    /// saved list always holds at least one terminal and one non-terminal
+    /// state, so it is never empty. Not written while empty, so a repo that
+    /// never customized it stays exactly what an older release wrote.
+    /// Read it through [`RepoConfig::effective_workflow_states`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflow_states: Vec<WorkflowState>,
+    /// The priorities an issue can carry, highest first, edited via
+    /// `webui::repo_settings::issue_fields`. Same empty-means-default and
+    /// not-written-while-empty discipline as [`Self::workflow_states`]
+    /// ([`gitquarry_wire::tracker::default_issue_priorities`]); read it
+    /// through [`RepoConfig::effective_issue_priorities`]. A release without
+    /// this field reads a config that has it fine, but drops it on its next
+    /// write of the config, which puts the repo back on the defaults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issue_priorities: Vec<IssueChoice>,
+    /// As [`Self::issue_priorities`], for issue kinds (order is display
+    /// order only); defaults are [`gitquarry_wire::tracker::default_issue_kinds`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issue_kinds: Vec<IssueChoice>,
+    /// Which merges close the issues a merged MR's text names (`closes #N`),
+    /// applied by `domain::merge_request::merge`. Not written while it is the
+    /// default, so a repo that never chose stays what an older release wrote;
+    /// a release without this field reads a config that has it fine, but
+    /// drops it on its next write of the config, which puts the repo back on
+    /// [`CloseIssuesOn::DefaultBranch`].
+    #[serde(default, skip_serializing_if = "CloseIssuesOn::is_default_branch")]
+    pub close_issues_on: CloseIssuesOn,
 }
+
+/// kb #168: the default follows GitHub, where a merge into a feature or
+/// release branch leaves the issue open until the work reaches the default
+/// branch.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseIssuesOn {
+    #[default]
+    DefaultBranch,
+    AnyBranch,
+}
+
+impl CloseIssuesOn {
+    pub fn is_default_branch(&self) -> bool {
+        *self == Self::DefaultBranch
+    }
+
+    /// `default_ref` is `Manifest::head` before the merge; a repo with none
+    /// has no default branch for a merge to reach, so nothing closes under
+    /// [`Self::DefaultBranch`].
+    pub fn closes_on(self, target_ref: &str, default_ref: Option<&str>) -> bool {
+        match self {
+            Self::AnyBranch => true,
+            Self::DefaultBranch => default_ref == Some(target_ref),
+        }
+    }
+}
+
+impl RepoConfig {
+    pub fn effective_workflow_states(&self) -> std::borrow::Cow<'_, [WorkflowState]> {
+        if self.workflow_states.is_empty() {
+            std::borrow::Cow::Owned(gitquarry_wire::tracker::default_workflow_states())
+        } else {
+            std::borrow::Cow::Borrowed(&self.workflow_states)
+        }
+    }
+
+    pub fn effective_issue_priorities(&self) -> std::borrow::Cow<'_, [IssueChoice]> {
+        if self.issue_priorities.is_empty() {
+            std::borrow::Cow::Owned(gitquarry_wire::tracker::default_issue_priorities())
+        } else {
+            std::borrow::Cow::Borrowed(&self.issue_priorities)
+        }
+    }
+
+    pub fn effective_issue_kinds(&self) -> std::borrow::Cow<'_, [IssueChoice]> {
+        if self.issue_kinds.is_empty() {
+            std::borrow::Cow::Owned(gitquarry_wire::tracker::default_issue_kinds())
+        } else {
+            std::borrow::Cow::Borrowed(&self.issue_kinds)
+        }
+    }
+}
+
+pub use gitquarry_wire::tracker::{IssueChoice, WorkflowState};
 
 /// One entry in a repo's issue-label vocabulary. `color` is always
 /// `#rrggbb` (validated by `validate::validate_hex_color` at the settings
 /// form) so it can be dropped straight into a label pill's
 /// `style="background:..."` without further checking there.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct Label {
     pub name: String,
     pub color: String,
@@ -446,7 +591,7 @@ pub struct Label {
 /// the name is the stable label) plus the repo's full name on that peer at
 /// fork time. Display-only, same as a plain `forked_from` link: never
 /// re-resolved live, never a basis for any permission decision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PeerOrigin {
     pub peer: String,
     pub repo: String,

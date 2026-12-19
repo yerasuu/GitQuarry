@@ -34,3 +34,23 @@ fn invalid_csrf_differs_by_locale() {
 fn only_your_own_account_differs_by_locale() {
     assert_ne!(only_your_own_account(Locale::Es), only_your_own_account(Locale::En));
 }
+
+#[test]
+fn a_workflow_refusal_differs_by_locale_and_names_the_state() {
+    use gitquarry_i18n::shared::workflow::state_in_use;
+    let es = state_in_use(Locale::Es, "doing");
+    let en = state_in_use(Locale::En, "doing");
+    assert_ne!(es, en);
+    assert!(es.contains("\"doing\"") && en.contains("\"doing\""));
+}
+
+#[test]
+fn an_issue_field_refusal_differs_by_locale_and_names_the_entry() {
+    use gitquarry_i18n::shared::issue_fields::{kind_in_use, priority_in_use};
+    for msg in [priority_in_use, kind_in_use] {
+        let es = msg(Locale::Es, "p4");
+        let en = msg(Locale::En, "p4");
+        assert_ne!(es, en);
+        assert!(es.contains("\"p4\"") && en.contains("\"p4\""));
+    }
+}

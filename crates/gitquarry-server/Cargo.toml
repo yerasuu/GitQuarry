@@ -7,12 +7,16 @@ description = "Git remote backed by S3: ssh:// and git-smart-HTTP servers plus a
 license.workspace = true
 
 [dependencies]
-gitquarry-core = { workspace = true }
+# Path, not `workspace = true`, on these two: edition 2024 rejects
+# `default-features = false` on an inherited dependency whose workspace entry
+# keeps defaults, and this crate's own `tracker` feature is what turns their
+# `tracker` features back on (see [features] below).
+gitquarry-core = { path = "../gitquarry-core", default-features = false }
 gitquarry-i18n = { workspace = true }
 gitquarry-auth-crypto = { workspace = true }
 gitquarry-domain = { workspace = true }
 gitquarry-mirror-external = { workspace = true }
-gitquarry-webui = { path = "../gitquarry-webui" }
+gitquarry-webui = { path = "../gitquarry-webui", default-features = false }
 
 # dyn-dispatch for gitquarry_core::mirror::MirrorSyncHook (mirror_sync.rs)
 async-trait = { workspace = true }
@@ -29,17 +33,38 @@ axum = { workspace = true, features = ["multipart"] }
 
 # Outbound HTTP for FederationLink's peer round-trip.
 reqwest = { workspace = true }
+# `ipc::loopback_client`, the bounded client for TrackerLink.
+gitquarry-wire = { workspace = true }
 
 serde = { workspace = true }
+# `config check` reads the file as plain TOML to name each secret's source
+# kind, and module config files through the shared loader.
+toml = { workspace = true }
+gitquarry-config = { workspace = true }
 # Compares the setup wizard's one-time token (setup.rs) in constant time.
 subtle = { workspace = true }
+# `rotate internal-token` (rotate.rs): the OS random source and the token's encoding.
+rand = { workspace = true }
+base64 = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
+[features]
+default = ["tracker"]
+# Issue tracker/board/milestones tabs — see
+# docs/tracker-binary-split-concept.md. `gitquarry-tracker` is its own
+# binary, never a dependency of this one; this only toggles whether
+# `webui`'s issues/board/milestones pages compile in at all. Off in a
+# minimal build that never wants those tabs even if `[tracker]` were
+# configured.
+tracker = ["gitquarry-webui/tracker", "gitquarry-core/tracker"]
+
 [dev-dependencies]
 gitquarry-test-support = { workspace = true }
 reqwest = { workspace = true, features = ["form"] }
+# A local TLS server that records the key-exchange group clients negotiate.
+rustls = { workspace = true }
 tempfile = { workspace = true }
 
 [lints.rust]

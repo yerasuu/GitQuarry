@@ -204,7 +204,7 @@ pub async fn resolve(dest: &Dest, source: &Source<'_>) -> Result<Resolved> {
                 // wrapped data key, copied verbatim, and opens with the
                 // source's passphrase. `build_backend` never looks at this
                 // field.
-                passphrase: String::new(),
+                passphrase: String::new().into(),
                 resilience: Default::default(),
             })
             .with_context(|| format!("opening {} as a backup destination", path.display()))?
@@ -227,7 +227,7 @@ pub async fn resolve(dest: &Dest, source: &Source<'_>) -> Result<Resolved> {
                 backend,
                 cipher: Arc::clone(source.cipher),
                 replica: true,
-                passphrase: Some(bucket.passphrase.clone()),
+                passphrase: Some(bucket.passphrase.expose().to_owned()),
             })
         }
     }

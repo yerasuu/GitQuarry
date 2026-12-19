@@ -14,7 +14,8 @@ mod hook;
 pub mod policy;
 pub mod recent;
 
-pub use hook::run_pre_receive_hook;
+pub use hook::{HOOK_CLIENT_TARGET, run_pre_receive_hook};
+pub(crate) use hook::{PushTarget, RefUpdate, Refusal, receive};
 
 use crate::app::{AppContext, Mirror, ResolvedRepo};
 use crate::git;
@@ -95,9 +96,18 @@ pub async fn sync_external_before_serving(ctx: &AppContext, resolved: &ResolvedR
 /// Creates the local bare mirror if missing and installs the `pre-receive`
 /// hook that syncs every push against S3 (with `exe_path` pointed to by
 /// absolute path, so the hook doesn't depend on the binary being in PATH).
-pub async fn ensure_bare_repo(bare_repo: &Path, exe_path: &Path) -> Result<()> {
+///
+/// `format` is awaited only when the mirror has to be created, so a caller
+/// can hand over a lookup that costs a bucket round trip
+/// ([`stored_object_format`]) without paying it on every open. A mirror
+/// already on disk keeps the format it was created in.
+pub async fn ensure_bare_repo(
+    bare_repo: &Path,
+    exe_path: &Path,
+    format: impl Future<Output = Result<git::ObjectFormat>>,
+) -> Result<()> {
     if !bare_repo.join("HEAD").is_file() {
-        git::init_bare(bare_repo).await?;
+        git::init_bare(bare_repo, format.await?).await?;
     }
 
     let hooks_dir = bare_repo.join("hooks");
@@ -110,27 +120,109 @@ pub async fn ensure_bare_repo(bare_repo: &Path, exe_path: &Path) -> Result<()> {
         "#!/bin/sh\nexec {} pre-receive-hook\n",
         shell_quote(&exe_path.to_string_lossy())
     );
-    tokio::fs::write(&hook_path, script)
-        .await
-        .with_context(|| format!("writing {}", hook_path.display()))?;
+    install_hook(&hook_path, script.into_bytes()).await
+}
 
+/// 0700: the hook runs our binary, we don't want another user on the system
+/// to be able to rewrite it.
+#[cfg(unix)]
+const HOOK_MODE: u32 = 0o700;
+
+/// Every open of a mirror lands here, from several tasks at once and, in a
+/// binary upgrade, from two binaries whose `exe_path` differs. Writing in
+/// place would let a `git receive-pack` run an empty or truncated script and
+/// reject the push, so the script goes to a temp file in the same directory,
+/// gets its mode, and is renamed over the hook: `rename(2)` swaps the name
+/// atomically, and a shell already reading the old script keeps the inode it
+/// opened. Skipped when the hook already says the same thing, so
+/// steady-state opens don't churn the file.
+async fn install_hook(hook_path: &Path, script: Vec<u8>) -> Result<()> {
+    if hook_is_current(hook_path, &script).await {
+        return Ok(());
+    }
+    let hook_path = hook_path.to_path_buf();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        use std::io::Write;
+        let dir = hook_path.parent().context("hook path has no parent directory")?;
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".pre-receive.")
+            .tempfile_in(dir)
+            .with_context(|| format!("creating a temp file in {}", dir.display()))?;
+        tmp.write_all(&script)
+            .with_context(|| format!("writing {}", tmp.path().display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tmp.as_file()
+                .set_permissions(std::fs::Permissions::from_mode(HOOK_MODE))
+                .with_context(|| format!("setting permissions on {}", tmp.path().display()))?;
+        }
+        tmp.persist(&hook_path)
+            .with_context(|| format!("replacing {}", hook_path.display()))?;
+        Ok(())
+    })
+    .await
+    .context("hook install task panicked")?
+}
+
+async fn hook_is_current(hook_path: &Path, script: &[u8]) -> bool {
+    let Ok(current) = tokio::fs::read(hook_path).await else {
+        return false;
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        // 0700: the hook runs our binary, we don't want another user on the
-        // system to be able to rewrite it.
-        tokio::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o700))
+        let mode_ok = tokio::fs::metadata(hook_path)
             .await
-            .with_context(|| format!("setting permissions on {}", hook_path.display()))?;
+            .is_ok_and(|m| m.permissions().mode() & 0o777 == HOOK_MODE);
+        if !mode_ok {
+            return false;
+        }
     }
-
-    Ok(())
+    current == script
 }
 
 /// POSIX sh-style single-quoting, to put an arbitrary path into the hook
 /// script without a `'` or a space breaking (or injecting into) the command.
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// The format the bucket's copy of a repo is in, read off its data: the
+/// ids `refs.json` points at, or failing those (every ref deleted) the name
+/// of a stored pack, which git derives from the pack's own hash. A repo with
+/// neither has nothing a format could conflict with and gets SHA-1.
+///
+/// Derived rather than stored next to the refs: every object id in the
+/// manifest already records it, and a separate field would be dropped by
+/// any older binary that rewrites `refs.json` on a push, leaving a SHA-256
+/// repo to be materialised as SHA-1 after its next eviction.
+///
+/// # Errors
+///
+/// The bucket can't be read, or holds ids of mixed or unknown length: a
+/// repository holds one format only, so that is damage, not a format to
+/// pick between.
+pub async fn stored_object_format(remote: &crate::storage::remote::Remote) -> Result<git::ObjectFormat> {
+    let (manifest, _etag) = remote.get_manifest().await?;
+    let mut formats = manifest.refs.values().map(|oid| {
+        git::ObjectFormat::of_oid(oid).with_context(|| format!("refs.json holds an object id of unknown length: {oid}"))
+    });
+    if let Some(first) = formats.next() {
+        let first = first?;
+        for format in formats {
+            if format? != first {
+                anyhow::bail!("refs.json mixes {first} and other object ids");
+            }
+        }
+        return Ok(first);
+    }
+    let Some(pack) = remote.list_pack_names().await?.into_iter().next() else {
+        return Ok(git::ObjectFormat::Sha1);
+    };
+    pack.strip_prefix("pack-")
+        .and_then(git::ObjectFormat::of_oid)
+        .with_context(|| format!("stored pack {pack} has a name of unknown length"))
 }
 
 /// Name of the marker file inside a mirror recording the manifest etag it
@@ -233,14 +325,71 @@ pub async fn sync_bare_repo_from_s3(remote: &crate::storage::remote::Remote, bar
     Ok(())
 }
 
+/// Name of the file the `pre-receive` hook leaves inside a mirror when its
+/// push gave the repo a new HEAD — see [`resync_after_push`].
+const PUSHED_HEAD: &str = ".gitquarry-pushed-head";
+
+/// Called by the hook once its `refs.json` CAS landed with a HEAD the
+/// manifest didn't have before. A plain file, not `git symbolic-ref`: the
+/// hook runs inside receive-pack's quarantine, where git refuses ref updates.
+pub(crate) async fn record_pushed_head(bare_repo: &Path, head: &str) -> Result<()> {
+    let path = bare_repo.join(PUSHED_HEAD);
+    tokio::fs::write(&path, head)
+        .await
+        .with_context(|| format!("writing {}", path.display()))
+}
+
+/// Hands `bare_repo` the HEAD [`receive`] recorded in `quarantine`, a
+/// [`git::tree_edit::quarantine`] of it that it ran in, for
+/// [`resync_after_push`] to apply.
+pub(crate) async fn take_pushed_head(quarantine: &Path, bare_repo: &Path) -> Result<()> {
+    match tokio::fs::rename(quarantine.join(PUSHED_HEAD), bare_repo.join(PUSHED_HEAD)).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("moving the pushed HEAD into {}", bare_repo.display())),
+    }
+}
+
+/// [`sync_bare_repo_from_s3`] for the server process right after a
+/// `receive-pack` it ran, plus the HEAD the hook recorded. The hook wrote
+/// `refs.json` from its own process, so this process's backend cache can
+/// still hand the sync the pre-push manifest (until `resilience.cache.ttl`
+/// runs out), and the sync then leaves HEAD where `git init --bare` put it:
+/// a repo whose only branch isn't that default rendered as empty (#151).
+pub(crate) async fn resync_after_push(remote: &crate::storage::remote::Remote, bare_repo: &Path) -> Result<()> {
+    // The recorded HEAD is applied even when the sync fails: it comes from
+    // the mirror, not the bucket, and the push it belongs to already landed.
+    let synced = sync_bare_repo_from_s3(remote, bare_repo).await;
+    apply_pushed_head(bare_repo).await?;
+    synced
+}
+
+async fn apply_pushed_head(bare_repo: &Path) -> Result<()> {
+    let path = bare_repo.join(PUSHED_HEAD);
+    let head = match tokio::fs::read_to_string(&path).await {
+        Ok(head) => head,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    tokio::fs::remove_file(&path)
+        .await
+        .with_context(|| format!("removing {}", path.display()))?;
+    // receive-pack can still fail to move the ref locally after the hook
+    // accepted it; HEAD must not end up naming a ref the mirror lacks.
+    if git::browse::resolve_commit(bare_repo, head.trim()).await?.is_some() {
+        git::set_head(bare_repo, head.trim()).await?;
+    }
+    Ok(())
+}
+
 /// Syncs a peer-repo mirror via a real `git fetch` against the peer's own
 /// URL, instead of S3 — federation layer 2 (`docs/federation-concept.md`),
 /// [`sync_bare_repo_from_s3`]'s counterpart for
 /// [`crate::app::AppContext::open_remote_mirror`]. Thin wrapper: all the
 /// actual git plumbing (`--prune`, HEAD-symref discovery) lives in
 /// [`git::fetch_remote_url`].
-pub async fn sync_bare_repo_from_remote_url(bare_repo: &Path, url: &str) -> Result<()> {
-    git::fetch_remote_url(bare_repo, url).await
+pub async fn sync_bare_repo_from_remote_url(bare_repo: &Path, peer: &crate::peer_guard::CheckedPeerUrl) -> Result<()> {
+    git::fetch_remote_url(bare_repo, peer).await
 }
 
 /// How a local bare mirror gets its refs/packs made current — the one seam
@@ -254,6 +403,10 @@ pub async fn sync_bare_repo_from_remote_url(bare_repo: &Path, url: &str) -> Resu
 /// runtime from `ExternalMirror.provider`).
 pub(crate) trait SyncStrategy {
     async fn sync(&self, bare_repo: &Path) -> Result<()>;
+
+    /// The format a mirror created for this source must have: `sync` can
+    /// only bring objects into a repository of the same one.
+    async fn object_format(&self) -> Result<git::ObjectFormat>;
 }
 
 /// [`AppContext::open_mirror`]'s strategy: this bucket's own S3 manifest.
@@ -265,17 +418,25 @@ impl SyncStrategy for FromBucket<'_> {
     async fn sync(&self, bare_repo: &Path) -> Result<()> {
         sync_bare_repo_from_s3(self.remote, bare_repo).await
     }
+
+    async fn object_format(&self) -> Result<git::ObjectFormat> {
+        stored_object_format(self.remote).await
+    }
 }
 
 /// [`AppContext::open_remote_mirror_at`]'s strategy: a real `git fetch`
 /// against a linked peer's own URL.
 pub(crate) struct FromRemoteUrl<'a> {
-    pub url: &'a str,
+    pub peer: &'a crate::peer_guard::CheckedPeerUrl,
 }
 
 impl SyncStrategy for FromRemoteUrl<'_> {
     async fn sync(&self, bare_repo: &Path) -> Result<()> {
-        sync_bare_repo_from_remote_url(bare_repo, self.url).await
+        sync_bare_repo_from_remote_url(bare_repo, self.peer).await
+    }
+
+    async fn object_format(&self) -> Result<git::ObjectFormat> {
+        git::remote_object_format(self.peer).await
     }
 }
 
@@ -287,6 +448,28 @@ impl SyncStrategy for FromRemoteUrl<'_> {
 pub(crate) struct RepoRef<'a> {
     pub name: &'a str,
     pub uid: &'a crate::storage::uid::Uid,
+}
+
+/// What the `pre-receive` hook reads from its environment besides the
+/// `GITQUARRY_*` variables set explicitly: the XDG dirs that
+/// `config::resolve_local_dir` and the cache dir resolution derive the bucket's
+/// spool and cache from, which must land where this process's did; `RUST_LOG`
+/// for its log file; [`gitquarry_config::NETWORK_ENV`] for its S3 client.
+const HOOK_ENV: [&str; 3] = ["XDG_DATA_HOME", "XDG_CACHE_HOME", "RUST_LOG"];
+
+/// The hook reloads the config (`GITQUARRY_CONFIG`) and has to resolve its
+/// `env:` secret sources the same way this process did, so it gets those
+/// variables too: a `file:` source it reads itself, but nothing else could
+/// hand it an `env:` one short of writing the secret somewhere. Only
+/// receive-pack runs the hook; upload-pack runs nothing that needs them.
+fn add_hook_env(cmd: &mut Command, git_subcmd: &str) {
+    if git_subcmd != "receive-pack" {
+        return;
+    }
+    let cmd = cmd.as_std_mut();
+    gitquarry_config::inherit(cmd, &HOOK_ENV);
+    gitquarry_config::inherit(cmd, &gitquarry_config::NETWORK_ENV);
+    gitquarry_config::inherit_env_sources(cmd);
 }
 
 /// Builds and starts `git upload-pack`/`git receive-pack` against an
@@ -322,7 +505,7 @@ pub(crate) fn spawn_git_subcommand(
     // No `--end-of-options`: upload-pack/receive-pack don't accept it. Not
     // needed anyway, `mirror.path` is absolute and we build it ourselves
     // from an already-sanitized name, it never starts with '-'.
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     cmd.arg(git_subcmd)
         .arg(&mirror.path)
         .env("GIT_DIR", &mirror.path)
@@ -339,6 +522,17 @@ pub(crate) fn spawn_git_subcommand(
     if let Some(actor) = actor {
         cmd.env("GITQUARRY_ACTOR", actor);
     }
+    add_hook_env(&mut cmd, git_subcmd);
+    // Killed when the server drops it — at the latest when the process
+    // exits after a drain — rather than left running orphaned against a
+    // mirror nobody holds the lock for any more. Safe for receive-pack too:
+    // the pre-receive hook is a process of its own that uploads every pack
+    // before one atomic manifest CAS, so whether it outlives receive-pack or
+    // dies with the container, a kill leaves either the whole push applied
+    // or only unreferenced packs (`gitquarry fsck` lists them), never part
+    // of a ref update. The local mirror lagging behind is repaired by the
+    // sync every open does.
+    cmd.kill_on_drop(true);
     cmd.spawn().with_context(|| format!("couldn't run git {git_subcmd}"))
 }
 
@@ -359,7 +553,7 @@ pub(crate) fn spawn_git_subcommand_http(
     advertise_refs: bool,
     actor: Option<&str>,
 ) -> Result<Child> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     cmd.arg(git_subcmd).arg("--stateless-rpc");
     if advertise_refs {
         cmd.arg("--advertise-refs");
@@ -378,6 +572,9 @@ pub(crate) fn spawn_git_subcommand_http(
     if let Some(actor) = actor {
         cmd.env("GITQUARRY_ACTOR", actor);
     }
+    add_hook_env(&mut cmd, git_subcmd);
+    // See `spawn_git_subcommand` for why receive-pack can be killed too.
+    cmd.kill_on_drop(true);
     cmd.spawn()
         .with_context(|| format!("couldn't run git {git_subcmd} --stateless-rpc"))
 }

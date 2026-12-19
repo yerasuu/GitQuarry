@@ -90,6 +90,40 @@ pub fn validate_rev(rev: &str) -> Result<()> {
     Ok(())
 }
 
+/// Validates a tag name a client sends: [`validate_rev`]'s charset minus
+/// the rev operators `^ ~ @{ }`, and the `git check-ref-format` rules that
+/// charset still lets through (an empty, dot-led or `.lock` component, a
+/// trailing `.` or `/`). A name that passes is a valid `refs/tags/<name>`
+/// and a valid segment of the `releases/<tag>/` storage prefix.
+pub fn validate_tag_name(tag: &str) -> Result<()> {
+    validate_ref_name(tag, "tag")
+}
+
+/// Validates a branch name a client sends, by [`validate_tag_name`]'s
+/// rules: a name that passes is a valid `refs/heads/<name>`. `HEAD` is
+/// refused too, since git reads it as the symbolic ref.
+pub fn validate_branch_name(branch: &str) -> Result<()> {
+    if branch == "HEAD" {
+        bail!("invalid branch name: {branch}");
+    }
+    validate_ref_name(branch, "branch")
+}
+
+fn validate_ref_name(name: &str, kind: &str) -> Result<()> {
+    validate_rev(name)?;
+    if name.contains(['^', '~', '@', '{', '}']) {
+        bail!("invalid {kind} name (disallowed characters): {name}");
+    }
+    if name.ends_with(['.', '/'])
+        || name
+            .split('/')
+            .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(".lock"))
+    {
+        bail!("invalid {kind} name: {name}");
+    }
+    Ok(())
+}
+
 pub fn validate_sha(sha: &str) -> Result<()> {
     if !matches!(sha.len(), 40 | 64) || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
         bail!("invalid sha: {sha}");
@@ -150,6 +184,22 @@ pub fn validate_issue_title(title: &str) -> Result<String> {
     Ok(title.to_string())
 }
 
+const MAX_TEXT_BODY_LEN: usize = 64 * 1024;
+
+/// Validates a Markdown body a client sends (a merge request's description,
+/// a comment, a review): at most 64 KiB and no NUL, which nothing renders
+/// and some stores truncate at. Emptiness is the caller's rule: an empty
+/// description is fine, an empty comment is not.
+pub fn validate_text_body(text: &str) -> Result<()> {
+    if text.len() > MAX_TEXT_BODY_LEN {
+        bail!("text too long (max {MAX_TEXT_BODY_LEN} bytes)");
+    }
+    if text.contains('\0') {
+        bail!("invalid text (NUL character)");
+    }
+    Ok(())
+}
+
 const MAX_REPO_DISPLAY_NAME_LEN: usize = 256;
 
 /// Validates a repo's free-text `display_name` before it's stored — unlike
@@ -169,6 +219,22 @@ pub fn validate_repo_display_name(name: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
+const MAX_REPO_DESCRIPTION_LEN: usize = 1024;
+
+/// Validates a repo's free-text description: trimmed, length-capped, control
+/// characters rejected, same reasoning as [`validate_repo_display_name`].
+/// `None` for an empty one, which is how a description is cleared.
+pub fn validate_repo_description(description: &str) -> Result<Option<String>> {
+    let description = description.trim();
+    if description.len() > MAX_REPO_DESCRIPTION_LEN {
+        bail!("description too long (max {MAX_REPO_DESCRIPTION_LEN} bytes)");
+    }
+    if description.contains(|c: char| c.is_control()) {
+        bail!("invalid description (control characters)");
+    }
+    Ok((!description.is_empty()).then(|| description.to_string()))
+}
+
 /// Validates an issue-label color: `#` followed by exactly 6 hex digits.
 /// Unlike `topics`' silent-normalize-or-drop leniency, this hard-rejects a
 /// malformed value instead — a broken color isn't cosmetic, it breaks the
@@ -177,6 +243,46 @@ pub fn validate_hex_color(color: &str) -> Result<()> {
     let ok = color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit());
     if !ok {
         bail!("invalid color (expected #rrggbb): {color}");
+    }
+    Ok(())
+}
+
+/// A workflow state id (`RepoConfig.workflow_states`): stored on every issue
+/// in that state and sent back from a `<select>`, so it is kept to a short
+/// lowercase slug. Never `Open`/`Closed`: those are the pre-workflow status
+/// names, and lowercase-only keeps the two from ever being confused.
+pub const MAX_WORKFLOW_STATE_ID_LEN: usize = 32;
+
+pub fn validate_workflow_state_id(id: &str) -> Result<()> {
+    let ok = !id.is_empty()
+        && id.len() <= MAX_WORKFLOW_STATE_ID_LEN
+        && id.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !ok {
+        bail!("invalid workflow state id (a-z, 0-9, '-', max {MAX_WORKFLOW_STATE_ID_LEN}): {id}");
+    }
+    Ok(())
+}
+
+/// An issue priority or kind id (`RepoConfig.issue_priorities`/
+/// `issue_kinds`): stored on every issue that has it and sent back from a
+/// `<select>` and a `?priority=`/`?kind=` filter, so the same short
+/// lowercase slug as a workflow state id. Never `none`: the list filter
+/// reserves it for "unset".
+pub const MAX_ISSUE_CHOICE_ID_LEN: usize = 32;
+
+pub fn validate_issue_choice_id(id: &str) -> Result<()> {
+    let ok = !id.is_empty()
+        && id != "none"
+        && id.len() <= MAX_ISSUE_CHOICE_ID_LEN
+        && id.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !ok {
+        bail!("invalid issue priority or kind id (a-z, 0-9, '-', max {MAX_ISSUE_CHOICE_ID_LEN}, not none): {id}");
     }
     Ok(())
 }
@@ -197,6 +303,28 @@ pub fn validate_tree_path(path: &str) -> Result<()> {
     }
     if path.contains(|c: char| c.is_control()) {
         bail!("invalid path (control characters)");
+    }
+    Ok(())
+}
+
+/// Validates a path a client writes a file at: a non-empty
+/// [`validate_tree_path`] with no `.` segment, no backslash, and no segment that
+/// a Windows or macOS checkout would read as `.git` (any case, trailing
+/// dots or spaces, the `git~1` short name), so a commit can't plant a
+/// repository's own metadata in a clone.
+pub fn validate_write_path(path: &str) -> Result<()> {
+    validate_tree_path(path)?;
+    if path.is_empty() {
+        bail!("empty path");
+    }
+    if path.contains('\\') {
+        bail!("invalid path (backslash): {path}");
+    }
+    for segment in path.split('/') {
+        let folded = segment.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+        if segment == "." || folded == ".git" || folded == "git~1" {
+            bail!("invalid path (reserved segment {segment:?}): {path}");
+        }
     }
     Ok(())
 }
@@ -249,6 +377,29 @@ pub fn sniff_avatar_content_type(bytes: &[u8]) -> Result<&'static str> {
         return Ok("image/webp");
     }
     bail!("unsupported image format (only PNG/JPEG/WebP avatars are accepted)");
+}
+
+/// The `Content-Type` a raw file or a release asset is served with, from
+/// its extension alone, never from bytes or a client's header. Source and
+/// markup, HTML included, come back as `text/plain`.
+pub fn guess_content_type(path: &str) -> &'static str {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "pdf" => "application/pdf",
+        "txt" | "md" | "markdown" | "rs" | "toml" | "yaml" | "yml" | "json" | "js" | "ts" | "css" | "html" | "htm"
+        | "sh" | "py" | "go" | "c" | "h" | "cpp" | "hpp" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
 }
 
 /// Short sha for display in the UI, without cutting a char in half.
@@ -304,4 +455,33 @@ pub fn validate_backup_id(id: &str) -> Result<String> {
         bail!("invalid backup id (allowed: letters, digits, '-', '_', '.'): {id}");
     }
     Ok(id.to_string())
+}
+
+/// Validates a repo uid typed by an operator (`gitquarry restore --repo
+/// <uid>`) before it becomes the `repos/<uid>/` key prefix every one of that
+/// repo's objects is read and written under. Only the shape
+/// [`Uid::new`](crate::storage::uid::Uid::new) mints is accepted: 32
+/// lowercase hex digits. Anything looser could name a prefix that isn't one
+/// repo — `""` is every repo, `a/b` reaches into another one's subtree.
+pub fn validate_repo_uid(uid: &str) -> Result<crate::storage::uid::Uid> {
+    let uid = uid.trim();
+    if !is_minted_uid(uid) {
+        bail!("invalid repo uid (expected 32 lowercase hex digits): {uid}");
+    }
+    Ok(crate::storage::uid::Uid::from(uid.to_string()))
+}
+
+/// Validates the user or group uid a `gitquarry-artifacts` request names as a
+/// package's owner, before it becomes an index key lookup. Same shape as
+/// [`validate_repo_uid`]; unlike it, nothing is trimmed, since the value
+/// comes from a program that read it back from core and must match exactly.
+pub fn validate_owner_uid(uid: &str) -> Result<()> {
+    if !is_minted_uid(uid) {
+        bail!("invalid owner uid (expected 32 lowercase hex digits)");
+    }
+    Ok(())
+}
+
+fn is_minted_uid(uid: &str) -> bool {
+    uid.len() == 32 && uid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }

@@ -23,10 +23,16 @@
 pub mod browse;
 pub mod codeowners;
 pub mod http;
-mod lfs;
+pub(crate) mod lfs;
+mod object_format;
 pub mod signing;
 pub mod ssh;
+pub(crate) mod tree_edit;
 
+pub use lfs::LfsLimits;
+pub use object_format::{ObjectFormat, object_format, remote_object_format};
+
+use crate::peer_guard::CheckedPeerUrl;
 use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -39,7 +45,7 @@ use tokio::process::Command;
 /// Takes an explicit `git_dir` instead of inheriting the environment because
 /// the server handles several repos at once in the same process.
 async fn run(git_dir: Option<&Path>, args: &[&OsStr]) -> Result<Vec<u8>> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     if let Some(dir) = git_dir {
         cmd.env("GIT_DIR", dir);
     }
@@ -84,16 +90,28 @@ pub(crate) async fn run_capped(git_dir: Option<&Path>, args: &[&OsStr], max_byte
 /// `(stdout, whether it was cut short)` — [`run_capped`]'s reader without
 /// its verdict, for a caller that has something better to show than an
 /// error when git's output runs long (a commit page that can offer the raw
-/// patch instead of rendering a 50MB diff into HTML).
+/// patch instead of rendering a 50MB diff into HTML). Cut short, stdout is
+/// exactly its first `max_bytes`, which can end mid-line or mid-character.
 ///
 /// Truncation isn't a failure here, so the killed child's exit status is
 /// deliberately not checked in that case: `SIGPIPE`/`SIGKILL` on a producer
 /// we stopped on purpose says nothing about whether the bytes already read
 /// are good, and they are — git writes a patch in order.
 pub(crate) async fn run_truncating(git_dir: Option<&Path>, args: &[&OsStr], max_bytes: u64) -> Result<(Vec<u8>, bool)> {
+    run_truncating_accepting(git_dir, args, max_bytes, &[0]).await
+}
+
+/// [`run_truncating`] for a command whose exit codes in `success` all mean
+/// it ran fine, such as `git grep`'s `1` for "no match".
+pub(crate) async fn run_truncating_accepting(
+    git_dir: Option<&Path>,
+    args: &[&OsStr],
+    max_bytes: u64,
+    success: &[i32],
+) -> Result<(Vec<u8>, bool)> {
     use tokio::io::AsyncReadExt;
 
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     if let Some(dir) = git_dir {
         cmd.env("GIT_DIR", dir);
     }
@@ -114,6 +132,7 @@ pub(crate) async fn run_truncating(git_dir: Option<&Path>, args: &[&OsStr], max_
             break;
         }
         if out.len() + n > cap {
+            out.extend_from_slice(buf.get(..cap - out.len()).unwrap_or_default());
             // Don't finish reading just to throw it away: stop the producer.
             let _ = child.kill().await;
             return Ok((out, true));
@@ -122,7 +141,7 @@ pub(crate) async fn run_truncating(git_dir: Option<&Path>, args: &[&OsStr], max_
     }
 
     let status = child.wait().await?;
-    if !status.success() {
+    if !status.code().is_some_and(|code| success.contains(&code)) {
         let mut stderr = String::new();
         if let Some(mut pipe) = child.stderr.take() {
             let _ = pipe.read_to_string(&mut stderr).await;
@@ -167,7 +186,7 @@ pub fn scratch_dir(git_dir: &Path) -> Result<tempfile::TempDir> {
 /// called — this only asks whether the connection between them exists, not
 /// how to make it exist.
 pub async fn is_ancestor(git_dir: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
-    let status = Command::new("git")
+    let status = Command::from(gitquarry_config::child_command("git"))
         .current_dir(git_dir)
         .args(["merge-base", "--is-ancestor", "--end-of-options"])
         .args([ancestor, descendant])
@@ -181,6 +200,36 @@ pub async fn is_ancestor(git_dir: &Path, ancestor: &str, descendant: &str) -> Re
         Some(1) => Ok(false),
         _ => bail!("git merge-base --is-ancestor exited with unexpected status: {status:?}"),
     }
+}
+
+/// Whether `sha` and every object it reaches are in `git_dir`, which is
+/// what a ref recreated at `sha` needs to be served at all. Only the part
+/// no ref of `git_dir` already reaches is walked (`--not --all`): that part
+/// exists whenever the repo is sound, and the walk stays as long as the
+/// history only `sha` reaches.
+///
+/// `Ok(false)` for any refusal by git (a missing object, a sha that names
+/// nothing); `Err` only when git can't be run.
+pub async fn objects_complete(git_dir: &Path, sha: &str) -> Result<bool> {
+    let status = Command::from(gitquarry_config::child_command("git"))
+        .env("GIT_DIR", git_dir)
+        .args([
+            "rev-list",
+            "--objects",
+            "--quiet",
+            "--missing=error",
+            "--not",
+            "--all",
+            "--not",
+            "--end-of-options",
+            sha,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .context("couldn't run git rev-list")?;
+    Ok(status.success())
 }
 
 /// Fetches `src_rev` from the local bare repo at `src_git_dir` into
@@ -224,26 +273,24 @@ pub async fn fetch_local(dest_git_dir: &Path, src_git_dir: &Path, src_rev: &str,
 /// `mirror::sync_bare_repo_from_s3` gets for free from its own
 /// manifest-diff loop.
 ///
-/// `url` is peer-controlled (an admin-entered `Peer::git_base_url` plus a
-/// repo name, reachability verified at add time — see
-/// `federation::verify_instance` — but still external input reaching a git
-/// subprocess), so it goes after `--end-of-options` like every other
-/// untrusted arg this module passes to git.
-pub async fn fetch_remote_url(bare_repo: &Path, url: &str) -> Result<()> {
-    run(
-        Some(bare_repo),
-        &[
+/// The URL is peer-controlled, so it goes after `--end-of-options` like
+/// every other untrusted arg this module passes to git, and every run against
+/// it carries [`CheckedPeerUrl::git_args`].
+pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl) -> Result<()> {
+    let args: Vec<&OsStr> = peer
+        .git_args()
+        .chain([
             OsStr::new("fetch"),
             OsStr::new("--prune"),
             OsStr::new("--prune-tags"),
             OsStr::new("--end-of-options"),
-            OsStr::new(url),
+            OsStr::new(peer.url()),
             OsStr::new("+refs/*:refs/*"),
-        ],
-    )
-    .await?;
+        ])
+        .collect();
+    run(Some(bare_repo), &args).await?;
 
-    if let Some(target) = remote_head_symref(url).await?
+    if let Some(target) = remote_head_symref(peer).await?
         && list_refs(bare_repo).await?.iter().any(|r| r == &target)
     {
         set_head(bare_repo, &target).await?;
@@ -256,18 +303,18 @@ pub async fn fetch_remote_url(bare_repo: &Path, url: &str) -> Result<()> {
 /// `bare_repo`'s existing HEAD, whatever it already was, untouched), never
 /// an error over this alone: a peer not advertising a symref is a shrug, not
 /// a failed sync.
-async fn remote_head_symref(url: &str) -> Result<Option<String>> {
-    let out = run_text(
-        None,
-        &[
+async fn remote_head_symref(peer: &CheckedPeerUrl) -> Result<Option<String>> {
+    let args: Vec<&OsStr> = peer
+        .git_args()
+        .chain([
             OsStr::new("ls-remote"),
             OsStr::new("--symref"),
             OsStr::new("--end-of-options"),
-            OsStr::new(url),
+            OsStr::new(peer.url()),
             OsStr::new("HEAD"),
-        ],
-    )
-    .await?;
+        ])
+        .collect();
+    let out = run_text(None, &args).await?;
     Ok(out.lines().find_map(|line| {
         line.strip_prefix("ref: ")
             .and_then(|rest| rest.split('\t').next())
@@ -321,7 +368,7 @@ pub async fn merge_tree(
     args.push("--end-of-options".to_string());
     args.push(ours.to_string());
     args.push(theirs.to_string());
-    let out = Command::new("git")
+    let out = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .args(&args)
         .output()
@@ -414,7 +461,7 @@ pub async fn commit_tree(
     }
     args.push(OsStr::new("-m"));
     args.push(OsStr::new(message));
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
     cmd.env("GIT_DIR", git_dir)
         .args(&args)
         .env("GIT_AUTHOR_NAME", author.0)
@@ -625,7 +672,7 @@ pub async fn oversized_new_blobs(
         shas.push('\n');
     }
 
-    let mut child = Command::new("git")
+    let mut child = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .arg("cat-file")
         .arg("--batch-check=%(objectname) %(objecttype) %(objectsize)")
@@ -701,7 +748,7 @@ async fn pack_objects_from_rev_list(
     }
 
     let prefix = out_dir.join("pack");
-    let mut child = Command::new("git")
+    let mut child = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .arg("pack-objects")
         .arg(&prefix)
@@ -840,7 +887,7 @@ pub(crate) async fn apply_ref_changes(git_dir: &Path, updates: &[(String, String
         script.push('\n');
     }
 
-    let mut child = Command::new("git")
+    let mut child = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .arg("update-ref")
         .arg("--stdin")
@@ -948,16 +995,20 @@ pub async fn repack(git_dir: &Path, max_pack_size_bytes: u64) -> Result<()> {
     Ok(())
 }
 
-pub async fn init_bare(path: &Path) -> Result<()> {
+/// `git init --bare` in `format`, never the server git's
+/// `init.defaultObjectFormat` (see [`ObjectFormat`]).
+pub async fn init_bare(path: &Path, format: ObjectFormat) -> Result<()> {
     tokio::fs::create_dir_all(path)
         .await
         .with_context(|| format!("creating {}", path.display()))?;
+    let format_arg = format!("--object-format={format}");
     run(
         None,
         &[
             OsStr::new("init"),
             OsStr::new("--bare"),
             OsStr::new("--quiet"),
+            OsStr::new(&format_arg),
             OsStr::new("--end-of-options"),
             path.as_os_str(),
         ],

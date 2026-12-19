@@ -1,11 +1,15 @@
-//! Append-only, chronologically-keyed thread storage, used by
-//! `merge_requests` for comments and reviews. Extracted from
-//! `merge_requests` once a second real consumer needed the exact same
-//! pattern; not a speculative abstraction, a hoist.
+//! Append-only, chronologically-keyed thread storage — shared by
+//! `merge_requests` (comments, reviews) and the `gitquarry-tracker` crate's
+//! own issue-comment storage. Extracted from `merge_requests` once a second
+//! real consumer (issues) needed the exact same pattern; not a speculative
+//! abstraction, a hoist. `pub`, not `pub(super)`: issues moved into
+//! `gitquarry-tracker` (`docs/tracker-binary-split-concept.md`), a separate
+//! crate, so `pub(super)` visibility (module-local to this crate) is no
+//! longer enough for that consumer to reach these.
 
 use super::{Backend, Cas};
 use crate::crypto::Cipher;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use s3db::Collection;
 use serde::Serialize;
 use std::sync::Arc;
@@ -74,7 +78,10 @@ pub async fn list_thread<T: serde::de::DeserializeOwned + Default + Send + 'stat
     }
     let mut found = Vec::new();
     while let Some(result) = set.join_next().await {
-        if let Ok((index, key, Ok((Some(value), _etag)))) = result {
+        let (index, key, read) = result.context("a thread read task failed")?;
+        // An entry deleted between the listing and the read is a legitimate
+        // race; one that fails to open is not, and must not shorten the thread.
+        if let (Some(value), _etag) = read.with_context(|| format!("reading thread entry {key}"))? {
             found.push((index, key, value));
         }
     }

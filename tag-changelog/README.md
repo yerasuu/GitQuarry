@@ -17,3 +17,11 @@ like an announcement is one nobody can act on.
 Facts are read from the tree *at that tag*, so a thing renamed later keeps
 the name it had then. A shipped file's facts don't change; its wording may
 be rewritten, and was once, when this style replaced the prose one.
+
+From v0.7.0 on, the first line under the title is the release's
+compatibility with the one before it, exactly `compat: rolling` or
+`compat: stop-the-world`, with the reason in the paragraph after it. No other
+line starts with `compat:`. The deploy script reads it through
+`gitquarry release-compat`, and `crates/gitquarry-webui/tests/webui_changelog.rs`
+fails the build of a release without a valid one. What makes a release
+stop-the-world is in `docs/release-compat.md`.

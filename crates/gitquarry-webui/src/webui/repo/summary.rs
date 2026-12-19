@@ -407,7 +407,7 @@ async fn render_sidebar(
     // enumerating every group in the bucket, which is what this had to do
     // before that index existed.
     let groups = match &viewer {
-        Some(me) => Some(crate::auth::web::groups::visible_groups(ctx, me).await?),
+        Some(me) => Some(gitquarry_core::auth::domain::group::visible_groups(ctx, me).await?),
         None => None,
     };
     let release_count = resolved.remote.list_release_tags().await?.len();
@@ -553,9 +553,9 @@ pub(super) fn language_class(name: &str) -> String {
 
 /// One stacked bar (segment width = byte share) plus a legend underneath —
 /// same "dynamic value inline, shape in CSS" split as `stats.rs`'s own
-/// commit-count bars (`.lang-bar`/`.lang-swatch`, `base.css`). Each legend
+/// commit-count bars (`.lang-bar`/`.lang-swatch`, `style/*.css`). Each legend
 /// entry's dot+name+percentage sits inside its own `.lang-key-item` (also
-/// `base.css`) so wrapping at a narrow width breaks between languages, not
+/// `style/*.css`) so wrapping at a narrow width breaks between languages, not
 /// between a dot and the label it belongs to.
 pub(super) fn render_language_bar(languages: &[(String, u64)], locale: gitquarry_i18n::Locale) -> Markup {
     let total: u64 = languages.iter().map(|(_, n)| n).sum();
@@ -590,7 +590,7 @@ pub(super) fn render_language_bar(languages: &[(String, u64)], locale: gitquarry
 /// `can_manage_group_for` applies, just evaluated directly against
 /// `viewer` since both are already in hand here). `groups` comes from the
 /// caller — see [`render_sidebar`], which already fetched every group for
-/// this. Stacked vertically (`class="fork-form"`, see `base.css`) rather
+/// this. Stacked vertically (`class="fork-form"`, see `style/*.css`) rather
 /// than the old single inline row: that fit fine in the full-width main
 /// column this used to live in, but overflows the sidebar's ~220px content
 /// width once a `<select>` + a 20-char `<input>` + a button all have to
@@ -620,14 +620,15 @@ fn render_fork_form(
         }
         form method="post" action=(format!("/_fork/{}", crate::webui::url_encode(repo_name))) class="fork-form" {
             (PreEscaped(crate::webui::csrf_field(headers)))
-            select name="namespace" {
+            p class="fork-title" { (t::fork_heading(locale)) }
+            select name="namespace" aria-label=(t::fork_namespace_label(locale)) {
                 option value=(viewer.username) { (viewer.username) " " (t::you_suffix(locale)) }
                 @for name in crate::auth::web::groups::manageable_group_names(groups, &viewer.uid, viewer.is_admin) {
                     option value=(name) { (name) }
                 }
             }
-            input name="name" size="20" value=(name_value) placeholder=(t::name_placeholder(locale));
-            button type="submit" class="btn" { (icons::fork()) " " (t::fork_button(locale)) }
+            input name="name" size="20" value=(name_value) placeholder=(t::name_placeholder(locale)) aria-label=(t::name_placeholder(locale));
+            button type="submit" class="btn secondary" { (icons::fork()) " " (t::fork_button(locale)) }
         }
     }
 }

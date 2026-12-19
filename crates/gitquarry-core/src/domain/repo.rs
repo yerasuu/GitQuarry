@@ -20,12 +20,13 @@
 
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
-use crate::auth::entities::Permission;
+use crate::auth::entities::{Permission, User};
 use crate::crypto::Cipher;
 use crate::storage::entities::{Label, OwnerRef, RepoConfig, Visibility};
 use crate::storage::remote::{Manifest, Remote};
 use crate::storage::uid::Uid;
 use crate::storage::{self, Backend, Cas};
+use crate::validate;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -37,7 +38,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// `gitquarry.toml`'s encryption section.
 pub const DELETE_GRACE_SECS: u64 = 30 * 24 * 60 * 60;
 
-fn now_secs() -> u64 {
+pub(super) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -56,9 +57,7 @@ pub fn grace_seconds_remaining(deleted_at: u64) -> u64 {
 /// [`access::reserve_namespace`]'s "never both" invariant. `None` if
 /// neither exists. The one existence-only lookup shared by `/_new`'s
 /// namespace field and the settings-tab owner-transfer/move forms — not by
-/// `/_fork`, whose namespace field is authorization-gated (own username or
-/// a group the caller manages), a different, session-dependent check that
-/// belongs in `webui::fork` itself, not here.
+/// a fork, whose namespace is authorization-gated: see [`fork_owner`].
 pub async fn resolve_owner_ref(ctx: &AppContext, namespace: &str) -> Result<Option<OwnerRef>> {
     if let Some(user) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, namespace)
         .await?
@@ -73,6 +72,56 @@ pub async fn resolve_owner_ref(ctx: &AppContext, namespace: &str) -> Result<Opti
         return Ok(Some(OwnerRef::Group(group.uid)));
     }
     Ok(None)
+}
+
+/// The owner a repo at `full_name` gets from its own namespace segment (the
+/// whole name for a repo with none), as [`resolve_owner_ref`] resolves it.
+/// A repo's `owner` always follows its namespace; moving it is how it
+/// changes hands.
+///
+/// # Errors
+///
+/// Storage failures reading the user or group.
+pub async fn namespace_owner(ctx: &AppContext, full_name: &str) -> Result<Option<OwnerRef>> {
+    let namespace = full_name.rsplit_once('/').map_or(full_name, |(ns, _)| ns);
+    resolve_owner_ref(ctx, namespace).await
+}
+
+/// The owner a fork by `me` into `namespace` gets: `me` for their own
+/// username, or a group `me` may manage. `None` for anything else, a
+/// namespace that doesn't exist included, so a fork can't land in someone
+/// else's namespace and the answer doesn't tell which groups exist.
+///
+/// # Errors
+///
+/// Storage failures reading the group or its ancestors.
+pub async fn fork_owner(ctx: &AppContext, me: &User, namespace: &str) -> Result<Option<OwnerRef>> {
+    if namespace == me.username {
+        return Ok(Some(OwnerRef::User(me.uid.clone())));
+    }
+    let backend = ctx.backend();
+    if !access::can_manage_group_for(backend.as_ref(), &ctx.cipher, &me.username, namespace).await? {
+        return Ok(None);
+    }
+    let group = access::get_group(backend.as_ref(), &ctx.cipher, namespace).await?.0;
+    Ok(group.map(|g| OwnerRef::Group(g.uid)))
+}
+
+/// The display name and full name of a new repo typed as `name` under
+/// `namespace`: `name` checked by `validate::validate_repo_display_name`,
+/// slugged by [`slugify_repo_name`], and the result checked by
+/// `validate::sanitize_path`. Pure: nothing is looked up or claimed.
+///
+/// # Errors
+///
+/// A user-facing message for a name any of those refuse.
+pub fn new_repo_name(namespace: &str, name: &str, locale: gitquarry_i18n::Locale) -> Result<(String, String)> {
+    let display = validate::validate_repo_display_name(name)?;
+    let Some(slug) = slugify_repo_name(&display) else {
+        bail!("{}", gitquarry_i18n::shared::repo::repo_name_needs_alnum(locale));
+    };
+    let full_name = validate::sanitize_path(&format!("{namespace}/{slug}"))?;
+    Ok((display, full_name))
 }
 
 /// Creates a brand-new repo: mints a uid, claims `full_name` in the
@@ -116,6 +165,7 @@ pub async fn create(
         description,
         owner,
         visibility,
+        created_at: Some(now_secs()),
         ..Default::default()
     };
     // Best-effort: the repo already exists (manifest just created) even if
@@ -137,7 +187,7 @@ pub async fn create(
         ctx.backend().as_ref(),
         &ctx.cipher,
         &resolved.uid,
-        config.visibility != Visibility::Private,
+        config.visibility.is_listed(),
     )
     .await;
     Ok(Some(resolved))
@@ -243,7 +293,7 @@ pub async fn restore(ctx: &AppContext, resolved: &ResolvedRepo) -> Result<()> {
         ctx.backend().as_ref(),
         &ctx.cipher,
         &resolved.uid,
-        config.visibility != Visibility::Private,
+        config.visibility.is_listed(),
     )
     .await;
     Ok(())
@@ -316,6 +366,11 @@ pub async fn purge(ctx: &AppContext, resolved: &ResolvedRepo, full_name: &str) -
     let _ =
         storage::settings::set_mirrors_enabled_index(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, false).await;
     access::clear_repo_permission_index(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid).await?;
+    // Outside the repo prefix too, like the mirrors index above.
+    if let Err(e) = crate::webhooks::delivery::unmark_repo(ctx, &resolved.uid).await {
+        tracing::warn!(target: "gitquarry::webhooks", repo = %resolved.uid, error = %format!("{e:#}"),
+            "couldn't remove a purged repo from the webhook queue index");
+    }
     Ok(())
 }
 
@@ -334,7 +389,28 @@ pub async fn purge(ctx: &AppContext, resolved: &ResolvedRepo, full_name: &str) -
 /// `merges/`, `lfs-locks/` and `lfs-lock-paths/` aren't credentials, just wrong: a fork
 /// starting life with the upstream's merge requests, review threads and
 /// held LFS locks isn't what a fork is, and no forge behaves that way.
-const NOT_INHERITED_BY_A_COPY: [&str; 4] = ["mirrors/", "merges/", "lfs-locks/", "lfs-lock-paths/"];
+///
+/// `publish/` is a publish mirror's rewritten repo and mapping: it belongs
+/// to a mirror of the source, and the copy has none. `publish-mirrors/` is
+/// the other credential holder (a forge token), and `publish-log/` its run
+/// record; neither is under `publish/`, so each needs its own entry.
+///
+/// `webhooks/` holds each webhook's signing secret, and a copy would also
+/// keep telling the source's receivers about another repo's pushes. Its
+/// `webhook-deliveries/` and `webhook-queue/` go with it: the copy has no
+/// webhook to send them to.
+const NOT_INHERITED_BY_A_COPY: [&str; 10] = [
+    "mirrors/",
+    "merges/",
+    "lfs-locks/",
+    "lfs-lock-paths/",
+    "publish/",
+    "publish-mirrors/",
+    "publish-log/",
+    "webhooks/",
+    "webhook-deliveries/",
+    "webhook-queue/",
+];
 
 /// Strips [`NOT_INHERITED_BY_A_COPY`] from a freshly copied repo. Runs
 /// *after* the copy rather than filtering inside `copy_all_to`: that
@@ -390,6 +466,8 @@ pub async fn fork(
         visibility: source_config.visibility,
         archived: false,
         deleted_at: None,
+        created_at: Some(now_secs()),
+        updated_at: None,
         // A byte-for-byte copy landing right now is itself a content change
         // for the new repo, same as a push or a mirror sync would be.
         last_push: Some(now_secs()),
@@ -402,6 +480,7 @@ pub async fn fork(
         pack_bytes: source_config.pack_bytes,
         lfs_bytes: source_config.lfs_bytes,
         required_reviewers: Default::default(),
+        close_issues_on: Default::default(),
         is_template: false,
         protected_branches: Default::default(),
         protected_tags: Default::default(),
@@ -424,6 +503,9 @@ pub async fn fork(
         // label vocabulary is safe (unlike `domain::remote_fork`, where the
         // peer's label names have no guaranteed local meaning).
         labels: source_config.labels.clone(),
+        workflow_states: source_config.workflow_states.clone(),
+        issue_priorities: source_config.issue_priorities.clone(),
+        issue_kinds: source_config.issue_kinds.clone(),
     };
     // `copy_all_to` just copied the source's own `config.json` to `dest`
     // too, so the CAS etag to write against is whatever that copy landed
@@ -446,7 +528,7 @@ pub async fn fork(
         ctx.backend().as_ref(),
         &ctx.cipher,
         &dest.uid,
-        new_config.visibility != Visibility::Private,
+        new_config.visibility.is_listed(),
     )
     .await;
 
@@ -517,6 +599,8 @@ pub async fn create_from_template(
         visibility: source_config.visibility,
         archived: false,
         deleted_at: None,
+        created_at: Some(now_secs()),
+        updated_at: None,
         // Same reasoning as `fork`'s own doc comment on this field: a
         // byte-for-byte copy landing right now is itself a content change.
         last_push: Some(now_secs()),
@@ -528,6 +612,7 @@ pub async fn create_from_template(
         pack_bytes: source_config.pack_bytes,
         lfs_bytes: source_config.lfs_bytes,
         required_reviewers: Default::default(),
+        close_issues_on: Default::default(),
         is_template: false,
         protected_branches: Default::default(),
         protected_tags: Default::default(),
@@ -541,6 +626,9 @@ pub async fn create_from_template(
         watcher_count: 0,
         primary_language: source_config.primary_language.clone(),
         labels: source_config.labels.clone(),
+        workflow_states: source_config.workflow_states.clone(),
+        issue_priorities: source_config.issue_priorities.clone(),
+        issue_kinds: source_config.issue_kinds.clone(),
     };
     let (_copied_config, copied_etag) = dest.remote.get_repo_config().await?;
     let _ = storage::settings::put_repo_config(
@@ -558,7 +646,7 @@ pub async fn create_from_template(
         ctx.backend().as_ref(),
         &ctx.cipher,
         &dest.uid,
-        new_config.visibility != Visibility::Private,
+        new_config.visibility.is_listed(),
     )
     .await;
 
@@ -577,21 +665,49 @@ pub struct ConfPatch {
 }
 
 /// Re-reads the etag right before writing so a concurrent edit CAS-fails
-/// instead of being silently overwritten. The `bool` half of the return is
-/// whether `patch` actually differs from what was already stored — a
-/// resubmit of an unchanged form still writes (same CAS-freshness reasoning
-/// as any other save) but isn't real activity, so `webui::repo_settings`
-/// skips the audit-log entry for it (`activity`'s own repo-activity feed
-/// would otherwise be mostly "saved general settings" noise from people just
-/// reopening and resaving the form).
-pub async fn set_conf(ctx: &AppContext, resolved: &ResolvedRepo, patch: ConfPatch) -> Result<(Cas, bool)> {
+/// instead of being silently overwritten. The second half of the return is
+/// the `repo.set_conf` audit detail when `patch` actually differs from what
+/// was already stored, `None` when it doesn't — a resubmit of an unchanged
+/// form still writes (same CAS-freshness reasoning as any other save) but
+/// isn't real activity, so its callers skip the audit-log entry for it
+/// (`activity`'s own repo-activity feed would otherwise be mostly "saved
+/// general settings" noise from people just reopening and resaving the
+/// form). The web UI and the API record the same detail, so a visibility
+/// flip reads the same whichever made it.
+pub async fn set_conf(ctx: &AppContext, resolved: &ResolvedRepo, patch: ConfPatch) -> Result<(Cas, Option<String>)> {
     let (current, etag) = resolved.remote.get_repo_config().await?;
+    set_conf_over(ctx, resolved, current, etag.as_deref(), patch).await
+}
+
+/// [`set_conf`] over a config the caller already read with its `etag`: a
+/// write since that read CAS-fails, so a caller that decided `patch` (or
+/// checked a client's `If-Match`) against `current` never lands it on a
+/// newer config.
+pub async fn set_conf_over(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    current: RepoConfig,
+    etag: Option<&str>,
+    patch: ConfPatch,
+) -> Result<(Cas, Option<String>)> {
     let old_owner = current.owner.clone();
-    let changed = patch.description != current.description
+    let description_changed = patch.description != current.description;
+    let changed = description_changed
         || patch.owner != current.owner
         || patch.visibility != current.visibility
         || patch.archived != current.archived
         || patch.is_template != current.is_template;
+    let visibility = if patch.visibility == current.visibility {
+        patch.visibility.to_string()
+    } else {
+        format!("{}->{}", current.visibility, patch.visibility)
+    };
+    let detail = changed.then(|| {
+        format!(
+            "visibility={visibility} archived={} is_template={} description_changed={description_changed}",
+            patch.archived, patch.is_template
+        )
+    });
     let config = RepoConfig {
         description: patch.description,
         owner: patch.owner,
@@ -604,7 +720,7 @@ pub async fn set_conf(ctx: &AppContext, resolved: &ResolvedRepo, patch: ConfPatc
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &config,
-        etag.as_deref(),
+        etag,
         &ctx.cipher,
     )
     .await?;
@@ -621,11 +737,11 @@ pub async fn set_conf(ctx: &AppContext, resolved: &ResolvedRepo, patch: ConfPatc
             ctx.backend().as_ref(),
             &ctx.cipher,
             &resolved.uid,
-            config.visibility != Visibility::Private,
+            config.visibility.is_listed(),
         )
         .await;
     }
-    Ok((cas, changed))
+    Ok((cas, detail))
 }
 
 /// The default branch isn't cosmetic metadata: it's `Manifest::head` (not
@@ -659,12 +775,36 @@ pub async fn create_tag(resolved: &ResolvedRepo, tag: &str, sha: &str, locale: g
     resolved.remote.put_manifest(&manifest, etag.as_deref()).await
 }
 
+/// [`delete_tag`] refused because `releases/<tag>/` exists (decision #278):
+/// deleting the tag would leave the release listed without one, and a later
+/// tag of the same name would inherit it. The release has to be deleted
+/// first. Displays in the locale of the request it refused.
+#[derive(Debug)]
+pub struct TagHasRelease {
+    pub tag: String,
+    locale: gitquarry_i18n::Locale,
+}
+
+impl std::fmt::Display for TagHasRelease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&gitquarry_i18n::shared::repo::tag_has_release(self.locale, &self.tag))
+    }
+}
+
+impl std::error::Error for TagHasRelease {}
+
 /// `Err` if `tag` is protected — same "never moved, never deleted" invariant
 /// `mirror::hook::check_protected` enforces on `git push tag :vX.Y` (a
 /// protected tag can't be deleted there even by the owner, see that
 /// function's doc comment), applied here too so the web UI can't do through
 /// this what a direct push already can't — or if `tag` doesn't currently
 /// exist.
+///
+/// # Errors
+///
+/// [`TagHasRelease`] while the tag has a release; the pre-receive hook
+/// refuses `git push :refs/tags/<tag>` for the same reason. A release
+/// created between that check and the manifest write isn't seen.
 pub async fn delete_tag(resolved: &ResolvedRepo, tag: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     let (config, _etag) = resolved.remote.get_repo_config().await?;
     if config.protected_tags.contains(tag) {
@@ -677,6 +817,18 @@ pub async fn delete_tag(resolved: &ResolvedRepo, tag: &str, locale: gitquarry_i1
     let target = format!("refs/tags/{tag}");
     if manifest.refs.remove(&target).is_none() {
         bail!("{}", gitquarry_i18n::shared::repo::not_a_tag(locale, tag));
+    }
+    let (_release, release_etag) = resolved
+        .remote
+        .get_release(tag)
+        .await
+        .with_context(|| format!("reading the release of tag {tag} before deleting the tag"))?;
+    if release_etag.is_some() {
+        return Err(TagHasRelease {
+            tag: tag.to_string(),
+            locale,
+        }
+        .into());
     }
     resolved.remote.put_manifest(&manifest, etag.as_deref()).await
 }
@@ -1084,6 +1236,23 @@ pub async fn set_lfs_max_blob_size(
     )
     .await?;
     Ok((cas, value))
+}
+
+pub async fn set_close_issues_on(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    value: storage::entities::CloseIssuesOn,
+) -> Result<Cas> {
+    let (mut config, etag) = resolved.remote.get_repo_config().await?;
+    config.close_issues_on = value;
+    storage::settings::put_repo_config(
+        ctx.backend().as_ref(),
+        resolved.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
 }
 
 /// Sets (or, `perm: None`, clears) one user's explicit `Permission` for

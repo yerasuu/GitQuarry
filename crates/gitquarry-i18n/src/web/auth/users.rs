@@ -53,6 +53,8 @@ msg!(email_label() { Locale::Es => "correo", Locale::En => "email" });
 msg!(password_label() { Locale::Es => "contraseña", Locale::En => "password" });
 msg!(admin_label() { Locale::Es => "admin", Locale::En => "admin" });
 msg!(pubkey_label() { Locale::Es => "clave publica", Locale::En => "pubkey" });
+msg!(user_access_heading() { Locale::Es => "Acceso", Locale::En => "Access" });
+msg!(user_account_heading() { Locale::Es => "Cuenta", Locale::En => "Account" });
 msg!(repos_label() { Locale::Es => "repos", Locale::En => "repos" });
 msg!(repo_label() { Locale::Es => "repo", Locale::En => "repo" });
 msg!(permission_label() { Locale::Es => "permiso", Locale::En => "permission" });

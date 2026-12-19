@@ -44,7 +44,7 @@ pub(crate) async fn handler_groups_get(
     let Some(me) = login::current_user(&ctx, &headers).await else {
         return Ok(login_redirect());
     };
-    let mut groups = visible_groups(&ctx, &me).await?;
+    let mut groups = domain::group::visible_groups(&ctx, &me).await?;
     let q = params.get("q").cloned().unwrap_or_default();
     let q_lower = q.to_ascii_lowercase();
     groups.retain(|g| q.is_empty() || g.name.to_ascii_lowercase().contains(&q_lower));
@@ -74,42 +74,6 @@ pub(crate) async fn handler_groups_get(
         locale,
     ))
     .into_response())
-}
-
-/// The groups this page may show `me`: every group in the bucket for a
-/// global admin, and only the ones they actually belong to otherwise —
-/// read from `access::list_groups_for_user`, not by fetching every group and
-/// testing its member map, which is the whole-bucket scan the index exists
-/// to avoid. Subgroups of a group `me` belongs to are included: membership
-/// is inherited downward (`access::effective_permission`), so a group whose
-/// repos `me` can reach has to be reachable from this page too.
-pub(crate) async fn visible_groups(
-    ctx: &gitquarry_core::app::AppContext,
-    me: &User,
-) -> anyhow::Result<Vec<gitquarry_core::auth::entities::Group>> {
-    if me.is_admin {
-        return access::list_all_groups(&ctx.backend(), &ctx.cipher).await;
-    }
-    let direct = access::list_groups_for_user(ctx.backend().as_ref(), &ctx.cipher, &me.uid).await?;
-    let mut groups = Vec::new();
-    let mut frontier = direct;
-    // Breadth-first over the child index, bounded by `MAX_GROUP_DEPTH`
-    // levels the same way `ancestor_group_names` bounds the other
-    // direction — a subtree can be wide, but never deeper than a group
-    // path is allowed to be.
-    for _ in 0..access::MAX_GROUP_DEPTH {
-        if frontier.is_empty() {
-            break;
-        }
-        let mut next = Vec::new();
-        for group in frontier {
-            next.extend(access::list_child_groups(ctx.backend().as_ref(), &ctx.cipher, &group.uid).await?);
-            groups.push(group);
-        }
-        frontier = next;
-    }
-    groups.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(groups)
 }
 
 /// Every user's `uid -> username`, for rendering [`Group::members`]
@@ -225,7 +189,7 @@ pub(crate) async fn handler_groups_post(
             Flash::Err(&invalid_msg)
         }
     };
-    let mut groups = visible_groups(&ctx, &me).await?;
+    let mut groups = domain::group::visible_groups(&ctx, &me).await?;
     // A group this same request just created may not show up in the LIST
     // above yet — `create`'s own transaction already returned `Cas::Ok`
     // (the object write landed), but the object-store backend's LIST
@@ -501,8 +465,9 @@ pub fn render_groups_page(
         // group to nest under — the `<select>` below is what decides whether
         // there's anywhere they may create.
         @if is_admin || !manageable.is_empty() {
+            div class="card card-pad add-user-card" {
             h4 { (gitquarry_i18n::web::auth::groups::groups_create_heading(locale)) }
-            form method="post" action="/_groups" data-async data-async-target="#groups-list" {
+            form method="post" action="/_groups" class="form-grid" data-async data-async-target="#groups-list" {
                 (PreEscaped(csrf))
                 input type="hidden" name="group_action" value="add_group";
                 select name="parent" {
@@ -514,8 +479,9 @@ pub fn render_groups_page(
                     }
                 }
                 input name="name" size="30" placeholder=(gitquarry_i18n::web::auth::groups::groups_name_placeholder(locale));
-                input name="description" size="40" placeholder=(gitquarry_i18n::web::auth::groups::groups_description_placeholder(locale));
-                button type="submit" { (gitquarry_i18n::web::auth::groups::groups_create_button(locale)) }
+                input class="wide" name="description" size="40" placeholder=(gitquarry_i18n::web::auth::groups::groups_description_placeholder(locale));
+                p class="wide" { button type="submit" { (gitquarry_i18n::web::auth::groups::groups_create_button(locale)) } }
+            }
             }
         }
     }
@@ -530,7 +496,7 @@ pub fn render_groups_page(
 /// Chain membership is read off the names rather than fetched: a group's
 /// name is its full path, so an ancestor of `acme/team` is exactly a group
 /// whose name is a `/`-boundary prefix of it. `groups` is what
-/// [`visible_groups`] returned, which already contains every ancestor the
+/// `domain::group::visible_groups` returned, which already contains every ancestor the
 /// viewer belongs to.
 pub(crate) fn manageable_group_names<'a>(groups: &'a [Group], viewer: &Uid, is_admin: bool) -> Vec<&'a str> {
     let owned: Vec<&str> = groups
@@ -591,7 +557,7 @@ fn render_groups_list(
     csrf: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Markup {
-    // No membership filter here: `visible_groups` already decided what this
+    // No membership filter here: `domain::group::visible_groups` already decided what this
     // viewer may see, and a subgroup they reach through a parent's
     // membership has no member entry of its own to test.
     let visible: Vec<&Group> = groups.iter().collect();

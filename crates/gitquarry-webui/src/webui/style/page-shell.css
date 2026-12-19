@@ -1,0 +1,43 @@
+* { box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; font-size: var(--fs);
+       line-height: var(--lh); margin: 0; padding: 0; color: var(--fg); background: var(--bg);
+       /* Column flexbox purely so the footer's `margin-top: auto` can push
+          it to the viewport bottom on pages too short to fill the screen.
+          Stacking is otherwise identical to the block layout it replaces. */
+       display: flex; flex-direction: column; min-height: 100vh; }
+#content { max-width: 70rem; margin: 0 auto; padding: 0 1rem 2rem; width: 100%; }
+.skip-link { position: absolute; left: -999px; top: 0; background: var(--bg); color: var(--fg);
+             padding: var(--pad-y) var(--pad-x); border: 1px solid var(--accent); border-radius: 0 0 var(--radius-sm) 0; z-index: 10; }
+.skip-link:focus { left: 0; }
+p { line-height: var(--lh); }
+/* Topbar shares the same palette/weight conventions as table.header/table.tabs
+   below instead of its own look, so the chrome reads as one page, not two. */
+#topbar { background: var(--bg); border-bottom: 1px solid var(--border); box-shadow: var(--shadow); position: sticky; top: 0; z-index: 5; }
+#topbar .inner { max-width: 70rem; margin: 0 auto; padding: var(--pad-y) var(--pad-x);
+                 display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+                 row-gap: var(--gap); column-gap: var(--gap); }
+#topbar .brand { font-weight: bold; letter-spacing: var(--letter); font-size: 1.05em; display: inline-flex; align-items: center; gap: var(--gap); }
+#topbar .brand a { color: var(--fg); display: inline-flex; align-items: center; gap: var(--gap); }
+#topbar .brand svg { width: 20px; height: 20px; flex-shrink: 0; fill: var(--accent); }
+#topbar a { color: var(--fg2); transition: color .15s ease; }
+#topbar a:hover { color: var(--accent); }
+#topbar nav { font-size: 0.9em; color: var(--muted); display: inline-flex; align-items: center; gap: 0; }
+/* Pure-CSS hamburger collapse (no JS anywhere in this codebase) — see
+   `layout()`'s own doc comment. Both stay invisible/inert above the 640px
+   breakpoint below, where `nav` is just always shown as it always has been. */
+.nav-toggle-input { display: none; }
+.nav-toggle-btn { display: none; cursor: pointer; padding: var(--pad-y-sm) var(--pad-x-sm); }
+/* Density-scaled, not fixed px: this is still chrome, but the density
+   toggle wouldn't be very convincing if it didn't apply to itself.
+   `.size-btn`/`.action-btn` (text-size and star/watch, both in the tabs-bar
+   right side) join this same family instead of styler's own `.btn` pill:
+   one consistent small-button look for every toggle/action crammed into
+   that one row, not two different button languages sitting side by side
+   (`.action-btn` used to be `.btn.secondary` — its own pill shape/size read
+   as a mismatch next to the compact theme/density/size buttons). */
+.theme-btn, .density-btn, .size-btn, .action-btn {
+  font-size: var(--fs-sm); line-height: 1; padding: var(--pad-y-sm) var(--pad-x-sm); margin-left: 0.2em;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface);
+  color: var(--fg2); cursor: pointer; transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+}
+.theme-btn:hover, .density-btn:hover, .size-btn:hover, .action-btn:hover { background: var(--surface-3); border-color: var(--border-strongest); }

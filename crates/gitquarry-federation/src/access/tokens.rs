@@ -15,9 +15,10 @@
 //! see `docs/federation-binary-split-concept.md` section 3B.
 
 use crate::entities::AccessToken;
-use crate::time::{format_unix_secs, now_secs};
+use crate::time::now_secs;
 use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
+use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cipher, Collection};
 use sha2::{Digest, Sha256};
 

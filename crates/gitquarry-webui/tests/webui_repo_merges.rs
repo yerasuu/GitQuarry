@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
-use gitquarry_core::domain::merge_request::{self, NewMergeRequest};
+use gitquarry_core::domain::merge_request::{self, NewMergeRequest, NewReview};
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::merge_requests::{CommentAnchor, DiffSide, MergeStrategy, ReviewVerdict};
@@ -29,9 +29,14 @@ struct Fixture {
 
 async fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    fixture_on(dir, ctx).await
+}
+
+async fn fixture_on(dir: tempfile::TempDir, ctx: AppContext) -> Fixture {
     let ctx = Arc::new(AppContext {
         mirror_max_age: Duration::from_secs(1),
-        ..gitquarry_test_support::ctx(dir.path())
+        ..ctx
     });
     let repo = repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
         .await
@@ -79,6 +84,10 @@ async fn login(app: &Router, username: &str) -> Session {
     Session::login(app, username).await
 }
 
+async fn feature_head(f: &Fixture) -> String {
+    git(f.work.path(), &["rev-parse", "refs/heads/feature"]).await
+}
+
 async fn detail(f: &Fixture, cookie: Option<&str>) -> String {
     let Page { status, body: html, .. } = Session::get_as(&f.app, "/team/proj?view=merge&number=1", cookie).await;
     assert_eq!(status, StatusCode::OK, "{html}");
@@ -109,6 +118,51 @@ async fn merge_detail_404s_for_a_nonexistent_number() {
         .await
         .status;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// Needs `gitquarry_tracker::domain::issue` to create the issue `#1` in the
+// MR description resolves to — only exercised when `tracker` is on, same as
+// `resolve_number_mentions`'s issue-lookup half itself.
+#[cfg(feature = "tracker")]
+#[tokio::test]
+async fn merge_detail_links_hash_to_the_issue_and_bang_to_the_merge_request_of_one_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = gitquarry_test_support::ctx(dir.path());
+    let (tracker_state, link, core_port) = gitquarry_test_support::spawn_tracker(&base).await;
+    let f = fixture_on(
+        dir,
+        AppContext {
+            tracker: Some(link),
+            ..base
+        },
+    )
+    .await;
+    gitquarry_test_support::serve_core_tracker_api(Arc::clone(&f.ctx), core_port).await;
+    let ttarget = gitquarry_tracker::state::TrackerTarget {
+        uid: f.repo.uid.clone(),
+    };
+    gitquarry_tracker::domain::issue::create(&tracker_state, &ttarget, "The bug", "b", "alice")
+        .await
+        .unwrap();
+    let new = NewMergeRequest {
+        source_repo: &f.repo.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Add widget",
+        description: "fixes #1, follows up !1",
+        author: "alice",
+    };
+    merge_request::create(&f.ctx, &f.repo, new, Locale::En).await.unwrap();
+
+    let html = detail(&f, None).await;
+    assert!(
+        html.contains(r#"<a href="/team/proj?view=issue&amp;number=1">#1</a>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<a href="/team/proj?view=merge&amp;number=1">!1</a>"#),
+        "{html}"
+    );
 }
 
 #[tokio::test]
@@ -218,13 +272,81 @@ async fn merge_detail_shows_reviews_and_their_collapsed_state() {
     // Anonymous viewer: no review form.
     assert!(!html.contains(r#"action="/_merges/review/team/proj""#), "{html}");
 
-    merge_request::add_review(&f.ctx, &f.repo, 1, "bob", ReviewVerdict::Approved, "lgtm", Locale::En)
+    let head = feature_head(&f).await;
+    let new = NewReview {
+        author: "bob",
+        verdict: ReviewVerdict::Approved,
+        body: "lgtm",
+        seen_head: Some(&head),
+    };
+    merge_request::add_review(&f.ctx, &f.repo, 1, new, Locale::En)
         .await
         .unwrap();
     let html = detail(&f, None).await;
     assert!(html.contains("approved by: bob"), "{html}");
     assert!(html.contains("lgtm"), "{html}");
     assert!(!html.contains("no reviews yet"), "{html}");
+}
+
+/// The review form sends back the head its page showed, so a review
+/// submitted after the branch moved is refused rather than approving code
+/// the reviewer never saw.
+#[tokio::test]
+async fn the_review_form_carries_the_head_it_showed_and_a_stale_one_is_refused() {
+    let f = fixture().await;
+    open_mr(&f).await;
+    add_user(&f.ctx, "bob", None).await;
+    let bob = login(&f.app, "bob").await;
+    let uid = f.repo.uid.to_string();
+    let head = feature_head(&f).await;
+
+    let html = detail(&f, Some(&bob.cookie)).await;
+    assert!(html.contains(&format!(r#"name="head_sha" value="{head}""#)), "{html}");
+
+    f.work.commit(&[("f.txt", "hello\nmoved\n")], "move on").await;
+    f.work.push(&f.repo, "refs/heads/main").await;
+    let page = bob
+        .post(
+            &f.app,
+            "/_merges/review/team/proj",
+            &[
+                ("repo_uid", &uid),
+                ("number", "1"),
+                ("verdict", "approved"),
+                ("head_sha", &head),
+            ],
+        )
+        .await;
+    let flash = page.cookie("gq_flash");
+    assert!(flash.contains("changed+since+you+loaded"), "{flash}");
+    assert!(detail(&f, None).await.contains("no reviews yet"));
+}
+
+/// An approval of a head the branch has since moved on from stays in the
+/// thread as history, marked outdated, and drops out of "approved by".
+#[tokio::test]
+async fn an_approval_of_an_earlier_head_is_shown_as_outdated() {
+    let f = fixture().await;
+    open_mr(&f).await;
+    let head = feature_head(&f).await;
+    let new = NewReview {
+        author: "bob",
+        verdict: ReviewVerdict::Approved,
+        body: "lgtm",
+        seen_head: Some(&head),
+    };
+    merge_request::add_review(&f.ctx, &f.repo, 1, new, Locale::En)
+        .await
+        .unwrap();
+    assert!(!detail(&f, None).await.contains("outdated"));
+
+    f.work.commit(&[("f.txt", "hello\nmoved\n")], "move on").await;
+    f.work.push(&f.repo, "refs/heads/main").await;
+    let html = detail(&f, None).await;
+    assert!(!html.contains("approved by: bob"), "{html}");
+    assert!(html.contains("<strong>bob</strong> approved"), "{html}");
+    assert!(html.contains("outdated: on an earlier commit of the branch"), "{html}");
+    assert!(html.contains(&head[..12]), "{html}");
 }
 
 /// A hand-rolled POST can put anything in `verdict`; the worst it may get
@@ -236,6 +358,7 @@ async fn an_unrecognized_verdict_falls_back_to_the_neutral_one() {
     add_user(&f.ctx, "bob", None).await;
     let bob = login(&f.app, "bob").await;
     let uid = f.repo.uid.to_string();
+    let head = feature_head(&f).await;
 
     let page = bob
         .post(
@@ -246,6 +369,7 @@ async fn an_unrecognized_verdict_falls_back_to_the_neutral_one() {
                 ("number", "1"),
                 ("verdict", "APPROVED"),
                 ("body", "shouting"),
+                ("head_sha", &head),
             ],
         )
         .await;
@@ -258,7 +382,12 @@ async fn an_unrecognized_verdict_falls_back_to_the_neutral_one() {
     bob.post(
         &f.app,
         "/_merges/review/team/proj",
-        &[("repo_uid", &uid), ("number", "1"), ("verdict", "approved")],
+        &[
+            ("repo_uid", &uid),
+            ("number", "1"),
+            ("verdict", "approved"),
+            ("head_sha", &head),
+        ],
     )
     .await;
     assert!(detail(&f, None).await.contains("approved by: bob"));
@@ -352,7 +481,9 @@ async fn merge_detail_shows_labels_assignees_and_requested_reviewers() {
             labels_csv: "bug",
             assignees_csv: "bob",
             reviewers_csv: "carol",
+            milestone: None,
         },
+        "alice",
         Locale::En,
     )
     .await

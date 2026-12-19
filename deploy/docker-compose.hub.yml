@@ -1,0 +1,154 @@
+# Pull-only compose file for the image the release workflow publishes on
+# Docker Hub. Self-contained: it is meant to be downloaded alone, next to your
+# own config files, from the GitHub release of a tag (or the repository at
+# that tag). Nothing is built here, and the image ships no configuration.
+#
+# Quick start, in an empty directory (docs/deploy-raspberry-pi.md has the rest):
+#   1. Download docker-compose.hub.yml and hub.env.example from the release;
+#      `cp hub.env.example .env` and set GITQUARRY_VERSION in it.
+#   2. Write gitquarry.toml (deploy/gitquarry.minio-test.toml.example is a
+#      minimal start), then `sudo chown 10001:10001 gitquarry.toml && chmod 0600 gitquarry.toml`.
+#   3. `docker compose -f docker-compose.hub.yml up -d gitquarry` (core only;
+#      plain `up -d` also starts the tracker and artifacts, see below).
+#   4. Upgrade: new GITQUARRY_VERSION in .env, then
+#      `docker compose -f docker-compose.hub.yml pull && docker compose -f docker-compose.hub.yml up -d --force-recreate`.
+#   5. Rollback: the same with the previous version, unless its notes say the
+#      bucket was migrated past it.
+#
+# GITQUARRY_VERSION is required, never an implicit `latest`: this server owns
+# data and a release can need a stop-the-world upgrade. `0.7.0@sha256:<digest>`
+# pins the exact image as well (the reference becomes
+# `yerasuu/gitquarry:0.7.0@sha256:...`, and the digest wins). GITQUARRY_IMAGE
+# defaults to the public `yerasuu/gitquarry`. No reverse proxy labels: put
+# your own in front of 127.0.0.1:8080.
+services:
+  gitquarry:
+    image: ${GITQUARRY_IMAGE:-yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION, e.g. 0.7.0}
+    container_name: gitquarry
+    restart: unless-stopped
+    # Docker sends SIGKILL 10 s after SIGTERM by default
+    # (https://docs.docker.com/reference/cli/docker/compose/stop/), which cuts
+    # live clones and pushes. After SIGTERM the server first stays up but
+    # unready (`/_readyz` 503, both ports still serving) for
+    # `shutdown_unready_secs` (5 s), then drains for up to
+    # `shutdown_grace_secs` (120 s), then gives forced ssh disconnects 5 s:
+    # 130 s at the defaults, so 150 s leaves 20 s of margin. Raising either
+    # setting means raising this too.
+    stop_grace_period: 150s
+    # Opt-in hardening; it changes nothing the server does. Uncomment, then
+    # `up -d --force-recreate`. The same block fits the module services.
+    # The server binds 8080 and 2222 as uid 10001 and needs no capability;
+    # git, ssh-keygen and gpg are plain children (count them in pids_limit).
+    # security_opt:
+    #   - no-new-privileges:true
+    # cap_drop:
+    #   - ALL
+    # pids_limit: 512
+    # Test before enabling: besides the two volumes, the server writes
+    # temporary files under /tmp (LFS objects, release assets and packages
+    # in transit, so size the tmpfs for your largest upload; it is RAM) and
+    # git, ssh-keygen and gpg write under $HOME. Not proven to be all.
+    # read_only: true
+    # tmpfs:
+    #   - /tmp
+    #   - /home/gitquarry:uid=10001,gid=10001,mode=0700
+    ports:
+      # The plain-HTTP port is for the reverse proxy on the docker network and
+      # for local tools (healthcheck, deploy scripts), never the internet:
+      # published ports bypass the host firewall, and a direct client could
+      # forge X-Forwarded-For under `trust_forwarded_for`.
+      - "127.0.0.1:8080:8080"
+      - "2222:2222"
+    environment:
+      - GITQUARRY_CONFIG=/app/gitquarry.toml
+      # Both defaults hang off the XDG dirs (`dirs` crate); pin them so the
+      # spool and the mirrors land on the volumes below, not in the
+      # container's writable layer.
+      #   spool   = $XDG_DATA_HOME/gitquarry/<bucket>        (resilience.local_dir default)
+      #   mirrors = $XDG_CACHE_HOME/gitquarry/mirrors/<bucket>  (--mirrors-dir default)
+      # An explicit `resilience.local_dir` or `--mirrors-dir` overrides these.
+      - XDG_DATA_HOME=/var/lib/gitquarry
+      - XDG_CACHE_HOME=/var/cache/gitquarry
+    volumes:
+      # Read-only: the file holds the passphrase, and only the first-run setup
+      # wizard (no file yet) writes one. The image runs as uid/gid 10001, so
+      # the host file must be readable by it: `chown 10001:10001` and mode
+      # 0600 (0640 with group 10001 works too, but logs a warning). The same
+      # holds for the module files below and any `file:` secret.
+      - ./gitquarry.toml:/app/gitquarry.toml:ro
+      # s3db write spool: writes accepted but not yet in S3. Recreating the
+      # container without this volume loses them. Persistent, and the one
+      # directory blue and green share (see docker-compose.bluegreen.yml).
+      # Both volumes must be owned by 10001; a new one is, one an image
+      # before 0.7.0 wrote as root needs the README's one-shot chown.
+      - gitquarry-spool:/var/lib/gitquarry
+      # Local mirror cache: rebuildable from S3 but slow to refill. One
+      # process per directory; two instances on the same one are unsafe (#304).
+      - gitquarry-mirrors:/var/cache/gitquarry
+
+  # The modules run with core: `docker compose -f docker-compose.hub.yml up -d`
+  # starts all three, so `gitquarry.toml` needs [tracker] and [artifacts] and
+  # `gitquarry-tracker.toml` / `gitquarry-artifacts.toml` must exist next to it
+  # (a missing bind-mount source would be created as a directory). Federation
+  # is a separate binary and is not in this file.
+  # Each one is its own process that binds loopback only and talks to core
+  # over loopback, so it must share core's network namespace
+  # (`network_mode: service:gitquarry`); that also means it cannot publish
+  # ports or join a network of its own. Core and module must run the same
+  # release, and recreating `gitquarry` leaves a module attached to the old
+  # namespace: recreate the module with it (`up -d --force-recreate`).
+  # gitquarry.toml needs the matching [tracker] / [artifacts] section with
+  # the same `internal_token` as the module's own file, and the module's
+  # `listen` / `core_internal_url` must agree with that section's
+  # `tracker_url` / `internal_bind` (`artifacts_url` for artifacts). Core's `/_readyz` stays 503 while a configured
+  # module is down. Federation is not run from here.
+  #
+  # The image HEALTHCHECK probes core's port 8080 and would only repeat
+  # core's own state in a shared namespace, so it is disabled. A module's
+  # only route is `/_internal/health`, which needs the internal token; the
+  # image has no curl, so there is no check to run here.
+  gitquarry-tracker:
+    image: ${GITQUARRY_IMAGE:-yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION, e.g. 0.7.0}
+    container_name: gitquarry-tracker
+    entrypoint: ["gitquarry-tracker"]
+    # Resets the image CMD, which holds core's `--web-bind` flags.
+    command: []
+    network_mode: "service:gitquarry"
+    depends_on:
+      - gitquarry
+    restart: unless-stopped
+    # `shutdown_grace_secs` defaults to 120 s; 150 s leaves margin. Raise it
+    # with that setting in gitquarry-tracker.toml.
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_TRACKER_CONFIG=/app/gitquarry-tracker.toml
+    volumes:
+      - ./gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
+
+  gitquarry-artifacts:
+    image: ${GITQUARRY_IMAGE:-yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION, e.g. 0.7.0}
+    container_name: gitquarry-artifacts
+    entrypoint: ["gitquarry-artifacts"]
+    command: []
+    network_mode: "service:gitquarry"
+    depends_on:
+      - gitquarry
+    restart: unless-stopped
+    # `shutdown_grace_secs` defaults to 120 s, as for the tracker.
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_ARTIFACTS_CONFIG=/app/gitquarry-artifacts.toml
+    volumes:
+      - ./gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
+
+# Fixed names so docker-compose.bluegreen.yml (another project) can attach
+# to the same spool instead of getting a prefixed copy.
+volumes:
+  gitquarry-spool:
+    name: gitquarry-spool
+  gitquarry-mirrors:
+    name: gitquarry-mirrors

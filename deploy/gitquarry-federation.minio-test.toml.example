@@ -15,6 +15,13 @@
 ## its own. `internal_token` must match core's own `[federation].internal_token`
 ## exactly -- the shared secret both sides use to authenticate loopback
 ## calls to each other.
+##
+## Secrets (passphrase, internal_token, access_key_id, secret_access_key)
+## can also come from "env:NAME" (an environment variable) or
+## "file:/abs/path" (a file, minus one trailing newline), e.g.
+## passphrase = "file:/run/secrets/gitquarry-passphrase". A missing or empty
+## source stops startup. A literal that starts with env:, file: or literal:
+## is written with a literal: prefix ("literal:env:x" is the value env:x).
 
 driver = "s3"
 bucket = "gitquarry-test"
@@ -35,13 +42,24 @@ listen = "127.0.0.1:8181"
 core_internal_url = "http://127.0.0.1:8091"
 
 internal_token = "local-test-internal-token-not-secret"
+## Optional, only while rotating internal_token: also accepted, never sent
+## (docs/secret-rotation.md).
+# internal_token_previous = "file:/run/secrets/internal-token-previous"
 
 ## Optional: only needed to let this instance initiate gossip (it always
 ## answers an incoming announce regardless). Set both to this instance's
 ## own real public address to identify itself to peers it gossips with.
 # own_web_base_url = "http://localhost:8080"
 # own_git_base_url = "http://localhost:8080"
-# seed_peers = ["http://some-other-instance.example"]
+# seed_peers = ["https://some-other-instance.example"]
+
+## Peers, gossip candidates and seed_peers must use https:// (ssh:// is also
+## accepted for a git URL): peer calls carry peer tokens and the sister
+## secret. true also accepts http://, loopback included -- for a lab or test
+## setup like this one only; it is logged as a warning at startup. While it
+## is false, a peer stored with http:// gets no federation request and no
+## credential, and is marked on /_peers.
+# allow_insecure_peers = false
 
 ## Rate limiting (inbound, public unauthenticated requests -- gossip,
 ## /_api/*). Defaults shown below; uncomment to change.
@@ -61,3 +79,8 @@ internal_token = "local-test-internal-token-not-secret"
 ## `rate_limit_override` and always use the plain ceiling above, with no
 ## per-peer exceptions at all.
 # rate_limit_peer_override_by_ip = true
+
+## SIGTERM/SIGINT: stop accepting, give requests already open this many
+## seconds to finish, stop gossip and sister-reconcile passes, then exit.
+## 1 to 3600; a second signal exits at once.
+# shutdown_grace_secs = 120

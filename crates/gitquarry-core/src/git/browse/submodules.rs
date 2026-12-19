@@ -10,7 +10,7 @@ use tokio::process::Command;
 /// Returns an empty map if the repo has no `.gitmodules` at that rev.
 pub async fn read_gitmodules(git_dir: &Path, rev: &str) -> Result<HashMap<String, String>> {
     let spec = format!("{rev}:.gitmodules");
-    let out = Command::new("git")
+    let out = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .args(["cat-file", "-p", "--end-of-options", &spec])
         .output()

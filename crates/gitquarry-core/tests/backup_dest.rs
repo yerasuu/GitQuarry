@@ -45,7 +45,7 @@ fn only_the_same_bucket_form_rules_out_a_replica() {
 
 fn write_config(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
     let path = dir.join("gitquarry.toml");
-    std::fs::write(&path, body).unwrap();
+    gitquarry_test_support::private_file::write_private(&path, body).unwrap();
     path
 }
 

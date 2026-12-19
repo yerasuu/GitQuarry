@@ -98,7 +98,7 @@ impl Fixture {
 
         let bucket = dir.path().join("bucket");
         std::fs::create_dir(&bucket).unwrap();
-        std::fs::write(
+        gitquarry_test_support::private_file::write_private(
             dir.path().join("gitquarry.toml"),
             format!(
                 "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
@@ -413,4 +413,38 @@ async fn deleting_an_unprotected_branch_removes_it_from_refs_json() {
     f.push(Some("bob"), &format!("{} {} refs/heads/dev\n", f.base, f.zero()))
         .unwrap();
     assert!(!f.refs().await.contains_key("refs/heads/dev"));
+}
+
+/// Decision #278: `git push :refs/tags/<tag>` is refused while the tag has a
+/// release, and goes through once the release is deleted.
+#[tokio::test]
+async fn a_tag_with_a_release_cant_be_deleted_until_its_release_is() {
+    let f = Fixture::new("sha1", Owner::Alice).await;
+    let remote = || async {
+        let backend = backend(&f.dir.path().join("bucket"));
+        let cipher = Arc::new(bootstrap::open_cipher(backend.as_ref(), PASSPHRASE).await.unwrap());
+        Remote::new(backend, format!("repos/{}", f.repo_uid), cipher)
+    };
+    f.push(Some("bob"), &format!("{} {} refs/tags/rel\n", f.zero(), f.base))
+        .unwrap();
+    {
+        let release = gitquarry_core::storage::remote::ReleaseMeta {
+            tag: "rel".to_string(),
+            title: "rel".to_string(),
+            ..Default::default()
+        };
+        remote().await.put_release(&release, None).await.unwrap();
+    }
+
+    let deletion = format!("{} {} refs/tags/rel\n", f.base, f.zero());
+    let stderr = f.push(Some("bob"), &deletion).expect_err("push should be rejected");
+    assert!(
+        stderr.contains("tag 'rel' has a release, delete the release first"),
+        "{stderr}"
+    );
+    assert_eq!(f.refs().await["refs/tags/rel"], f.base);
+
+    remote().await.delete_release("rel").await.unwrap();
+    f.push(Some("bob"), &deletion).unwrap();
+    assert!(!f.refs().await.contains_key("refs/tags/rel"));
 }

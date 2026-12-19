@@ -125,6 +125,7 @@ pub(crate) mod repos;
 pub(crate) mod watch;
 
 mod actions;
+mod artifacts_proxy;
 mod compound_path;
 mod cookies;
 mod csrf;
@@ -137,12 +138,16 @@ mod federation_proxy;
 mod flash;
 mod guards;
 mod locale_pref;
+mod loopback_url;
 mod page_chrome;
 pub(crate) mod raw;
 mod raw_link;
 mod repo_link;
+mod robots;
 mod text_size;
 mod theme_pref;
+#[cfg(feature = "tracker")]
+pub(crate) mod tracker_client;
 
 pub(crate) use actions::{render_repo_action_buttons, star_button_html, watch_button_html};
 pub(crate) use cookies::{get_cookie, set_cookie};
@@ -161,12 +166,14 @@ pub(crate) use locale_pref::effective_locale;
 // `esc`/`non_empty` above.
 pub(crate) use density_pref::{effective_density, handler_toggle_density};
 pub use page_chrome::layout;
+#[cfg(feature = "tracker")]
+pub(crate) use page_chrome::project_subnav;
 // `init_source_link`/`resolve_source_link_href` are `pub`, not `pub(crate)`,
 // same cross-crate reason as `layout` above: `gitquarry-server`'s `serve::run`
 // calls the former once at startup, right after resolving `ServerSettings`.
 pub(crate) use page_chrome::{
     HeaderExtras, account_settings_page, admin_header, breadcrumbs, copy_button, federation_ui_active, field,
-    header_bar, permission_badge_class, permission_label, settings_section, tab_links, topic_badges,
+    header_bar, permission_badge_class, permission_label, settings_section, tab_links, topic_badges, tracker_ui_active,
 };
 pub use page_chrome::{init_source_link, resolve_source_link_href};
 pub(crate) use raw_link::{github_raw_link, raw_link};
@@ -180,6 +187,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::response::Response;
 use axum::routing::{get, post};
+use axum::serve::ListenerExt;
 use gitquarry_core::app::AppContext;
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -352,6 +360,112 @@ pub(crate) fn styler_js_url() -> &'static str {
     &URL
 }
 
+/// The issues/milestones/board mutation routes, extracted so the whole
+/// group can become a no-op together once the `tracker` feature
+/// (`docs/tracker-binary-split-concept.md`) is off, instead of 20 individual
+/// `#[cfg]` attributes threaded through [`router`]'s route chain.
+#[cfg(not(feature = "tracker"))]
+fn tracker_routes(router: Router<Arc<AppContext>>) -> Router<Arc<AppContext>> {
+    router
+}
+
+#[cfg(feature = "tracker")]
+fn tracker_routes(router: Router<Arc<AppContext>>) -> Router<Arc<AppContext>> {
+    router
+        .route("/_issues", axum::routing::post(repo::issues::handler_create_post))
+        .route("/_issues/edit", axum::routing::post(repo::issues::handler_edit_post))
+        .route(
+            "/_issues/relations",
+            axum::routing::post(repo::issues::handler_relations_post),
+        )
+        .route("/_issues/close", axum::routing::post(repo::issues::handler_close_post))
+        .route(
+            "/_issues/transition",
+            axum::routing::post(repo::issues::handler_transition_post),
+        )
+        .route(
+            "/_issues/reopen",
+            axum::routing::post(repo::issues::handler_reopen_post),
+        )
+        .route("/_issues/bulk", axum::routing::post(repo::issues::handler_bulk_post))
+        .route(
+            "/_issues/comment",
+            axum::routing::post(repo::issues::handler_comment_post),
+        )
+        .route(
+            "/_issues/comment/edit",
+            axum::routing::post(repo::issues::handler_comment_edit_post),
+        )
+        .route(
+            "/_issues/comment/delete",
+            axum::routing::post(repo::issues::handler_comment_delete_post),
+        )
+        .route(
+            "/_milestones",
+            axum::routing::post(repo::milestones::handler_create_post),
+        )
+        .route(
+            "/_milestones/edit",
+            axum::routing::post(repo::milestones::handler_edit_post),
+        )
+        .route(
+            "/_milestones/close",
+            axum::routing::post(repo::milestones::handler_close_post),
+        )
+        .route(
+            "/_milestones/reopen",
+            axum::routing::post(repo::milestones::handler_reopen_post),
+        )
+        .route(
+            "/_milestones/bulk",
+            axum::routing::post(repo::milestones::handler_bulk_post),
+        )
+        .route(
+            "/_board/add_column",
+            axum::routing::post(repo::board::handler_add_column_post),
+        )
+        .route(
+            "/_board/rename_column",
+            axum::routing::post(repo::board::handler_rename_column_post),
+        )
+        .route(
+            "/_board/move_column_up",
+            axum::routing::post(repo::board::handler_move_column_up_post),
+        )
+        .route(
+            "/_board/move_column_down",
+            axum::routing::post(repo::board::handler_move_column_down_post),
+        )
+        .route(
+            "/_board/column_settings",
+            axum::routing::post(repo::board::handler_column_settings_post),
+        )
+        .route(
+            "/_board/remove_column",
+            axum::routing::post(repo::board::handler_remove_column_post),
+        )
+        .route(
+            "/_board/add_card",
+            axum::routing::post(repo::board::handler_add_card_post),
+        )
+        .route(
+            "/_board/remove_card",
+            axum::routing::post(repo::board::handler_remove_card_post),
+        )
+        .route(
+            "/_board/move_up",
+            axum::routing::post(repo::board::handler_move_card_up_post),
+        )
+        .route(
+            "/_board/move_down",
+            axum::routing::post(repo::board::handler_move_card_down_post),
+        )
+        .route(
+            "/_board/move_to_column",
+            axum::routing::post(repo::board::handler_move_card_to_column_post),
+        )
+}
+
 /// `GET /_assets/passkey.js` — the WebAuthn ceremonies (see that file's own
 /// comment). Its own file rather than part of `app.js` because only the
 /// pages with a passkey control load it.
@@ -438,8 +552,10 @@ pub fn asset_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
 pub fn router(ctx: Arc<AppContext>) -> Router {
     let app = Router::new()
         .merge(asset_routes())
+        .merge(gitquarry_core::api::router(&ctx))
         .route("/_bootstrap", get(bootstrap::handler_bootstrap_get))
         .route("/_healthz", get(health::handler_healthz))
+        .route("/_readyz", get(health::handler_readyz))
         .route("/_metrics", get(health::handler_metrics))
         .route("/", get(repo::handler_index))
         .route(
@@ -623,6 +739,7 @@ pub fn router(ctx: Arc<AppContext>) -> Router {
             "/_branches/delete/{*repo}",
             get(repo::branches::handler_mutation_get).post(repo::branches::handler_delete_post),
         );
+    let app = tracker_routes(app);
     let app = app
         .route(
             "/_merges/create/{*repo}",
@@ -684,6 +801,10 @@ pub fn router(ctx: Arc<AppContext>) -> Router {
         .route("/_raw/snapshot/{*repo}", get(raw::handler_raw_snapshot))
         .route("/_raw/atom/{*repo}", get(raw::handler_raw_atom))
         .route("/_raw/release_asset/{*repo}", get(raw::handler_raw_release_asset))
+        // Answers 503 itself without `[artifacts]`, as the federation routes
+        // below do without `[federation]`, and parses the path itself: the
+        // npm name in it must stay percent-encoded.
+        .route("/_packages/{*rest}", axum::routing::any(artifacts_proxy::proxy))
         .route(
             "/{*repo}",
             get(repo::handler_repo).post(repo_settings::handler_repo_conf_post),
@@ -765,6 +886,7 @@ pub fn router(ctx: Arc<AppContext>) -> Router {
             request_cache_middleware,
         ))
         .layer(axum::middleware::from_fn(flash_middleware))
+        .layer(axum::middleware::from_fn(robots::middleware))
         .layer(axum::middleware::from_fn(security_headers))
         // Every HTML/CSS/JS response this app sends is compressible text
         // (`page_chrome::STYLE` alone inlines ~5000 lines of CSS into every
@@ -775,6 +897,10 @@ pub fn router(ctx: Arc<AppContext>) -> Router {
         .with_state(Arc::clone(&ctx))
 }
 
+/// Serves the web UI and git smart-HTTP until
+/// [`gitquarry_core::shutdown::Shutdown::begin_drain`], then returns `Ok`
+/// once every connection has closed: no new ones are accepted from that
+/// moment.
 pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
     let app = router(Arc::clone(&ctx));
 
@@ -786,18 +912,31 @@ pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
         ctx.bucket,
         ctx.mirrors_root.display()
     );
+    // Counted per connection so a drain knows what it's waiting for. The
+    // no-op `tap_io` is what keeps `ConnectInfo<SocketAddr>` available:
+    // axum implements `Connected` for it only on a bare `TcpListener` or a
+    // `TapIo` around any listener.
+    let listener = ctx.shutdown.http_listener(listener).tap_io(|_| {});
     // `with_connect_info` so `federation_proxy`'s handlers can extract the
     // real client `SocketAddr` (via `ConnectInfo`) and forward it to
     // federation as `X-Forwarded-For` — federation's own loopback bind
     // otherwise only ever sees *this* process's address, never the actual
     // caller's, since it's never reachable except through this proxy (see
     // `federation_proxy`'s own module doc comment).
+    //
+    // On drain axum stops accepting, closes idle keep-alive connections and
+    // lets each one serving a request finish it, a streamed pack included,
+    // before closing it: see
+    // [`with_graceful_shutdown`](https://docs.rs/axum/0.8.9/axum/serve/struct.Serve.html#method.with_graceful_shutdown).
+    // It has no deadline of its own; the grace is the caller's.
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
+    .with_graceful_shutdown(ctx.shutdown.drain_started_owned())
     .await
     .context("error serving the web UI")?;
+    info!("web UI closed every connection");
     Ok(())
 }
 
@@ -825,15 +964,26 @@ async fn request_cache_middleware(
     // from later, so it has to already be sitting in scope by the time any
     // handler further down the stack can fail.
     let locale = locale_pref::effective_locale(&ctx, req.headers()).await;
+    let csrf = csrf::csrf_field(req.headers());
+    let appearance = (
+        theme_pref::effective_theme(&ctx, req.headers()).await,
+        density_pref::effective_density(&ctx, req.headers()).await,
+    );
     // Nested alongside `REQUEST_BACKEND`: `login::CURRENT_USER_MEMO` memoizes
     // `login::current_user`'s decoded result the same "one request, never
     // longer" way, see its own doc comment for why that's safe.
     locale_pref::CURRENT_LOCALE
         .scope(
             locale,
-            crate::auth::web::login::CURRENT_USER_MEMO.scope(
-                std::cell::RefCell::new(None),
-                gitquarry_core::app::REQUEST_BACKEND.scope(cached, next.run(req)),
+            csrf::CURRENT_CSRF_FIELD.scope(
+                csrf,
+                error::CURRENT_APPEARANCE.scope(
+                    appearance,
+                    crate::auth::web::login::CURRENT_USER_MEMO.scope(
+                        std::cell::RefCell::new(None),
+                        gitquarry_core::app::REQUEST_BACKEND.scope(cached, next.run(req)),
+                    ),
+                ),
             ),
         )
         .await

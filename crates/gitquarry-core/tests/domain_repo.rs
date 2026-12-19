@@ -95,6 +95,39 @@ async fn delete_tag_rejects_a_protected_tag_even_though_it_exists() {
     assert!(manifest.refs.contains_key("refs/tags/v1.0"));
 }
 
+/// Decision #278: the release goes first, then the tag.
+#[tokio::test]
+async fn delete_tag_refuses_a_tag_with_a_release_until_the_release_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let resolved = test_resolved(dir.path());
+    let mut manifest = Manifest::default();
+    manifest.refs.insert("refs/tags/v1.0".to_string(), "a".repeat(40));
+    resolved.remote.put_manifest(&manifest, None).await.unwrap();
+    let release = gitquarry_core::storage::remote::ReleaseMeta {
+        tag: "v1.0".to_string(),
+        title: "v1.0".to_string(),
+        ..Default::default()
+    };
+    resolved.remote.put_release(&release, None).await.unwrap();
+
+    let err = delete_tag(&resolved, "v1.0", gitquarry_i18n::Locale::En)
+        .await
+        .unwrap_err();
+    let refused = err.downcast_ref::<TagHasRelease>().expect("a typed refusal");
+    assert_eq!(refused.tag, "v1.0");
+    assert_eq!(err.to_string(), "tag 'v1.0' has a release; delete the release first");
+    let (manifest, _etag) = resolved.remote.get_manifest().await.unwrap();
+    assert!(manifest.refs.contains_key("refs/tags/v1.0"));
+
+    resolved.remote.delete_release("v1.0").await.unwrap();
+    assert_eq!(
+        delete_tag(&resolved, "v1.0", gitquarry_i18n::Locale::En).await.unwrap(),
+        Cas::Ok
+    );
+    let (manifest, _etag) = resolved.remote.get_manifest().await.unwrap();
+    assert!(!manifest.refs.contains_key("refs/tags/v1.0"));
+}
+
 #[tokio::test]
 async fn delete_branch_removes_the_ref_from_the_manifest() {
     let dir = tempfile::tempdir().unwrap();

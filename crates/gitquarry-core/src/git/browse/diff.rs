@@ -89,24 +89,33 @@ pub async fn diffstat(git_dir: &Path, sha: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// Full diff between two revs. Three-dot (`base...head`): changes on `head`
-/// since it diverged from `base`, not polluted by unrelated commits `base`
-/// gained meanwhile — the semantics a "compare" view wants, not a plain
-/// two-dot diff.
-pub async fn diff_range(git_dir: &Path, base: &str, head: &str) -> Result<String> {
+/// Diff between two revs, cut off after `max_bytes`. Three-dot
+/// (`base...head`): changes on `head` since it diverged from `base`, not
+/// polluted by unrelated commits `base` gained meanwhile — the semantics a
+/// "compare" view wants, not a plain two-dot diff.
+///
+/// The second field says the output was cut short. Both callers render it
+/// as HTML for whoever can read the repo, anonymous visitors of a public one
+/// included, and a range from a root commit to a branch tip is the whole
+/// history's worth of patch: the ceiling bounds memory and the page, the
+/// same way [`show_commit_capped`] does for one commit.
+pub async fn diff_range(git_dir: &Path, base: &str, head: &str, max_bytes: u64) -> Result<(String, bool)> {
     let range = format!("{base}...{head}");
-    let out = run(
+    let (out, truncated) = crate::git::run_truncating(
         Some(git_dir),
         &[OsStr::new("diff"), OsStr::new("--end-of-options"), OsStr::new(&range)],
+        max_bytes,
     )
     .await?;
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    Ok((String::from_utf8_lossy(&out).into_owned(), truncated))
 }
 
-/// Diffstat summary of [`diff_range`], without the patch body.
-pub async fn diffstat_range(git_dir: &Path, base: &str, head: &str) -> Result<String> {
+/// Diffstat summary of [`diff_range`], without the patch body, under the
+/// same kind of ceiling: one line per touched file is still unbounded
+/// across a large enough range.
+pub async fn diffstat_range(git_dir: &Path, base: &str, head: &str, max_bytes: u64) -> Result<(String, bool)> {
     let range = format!("{base}...{head}");
-    let out = run(
+    let (out, truncated) = crate::git::run_truncating(
         Some(git_dir),
         &[
             OsStr::new("diff"),
@@ -114,9 +123,10 @@ pub async fn diffstat_range(git_dir: &Path, base: &str, head: &str) -> Result<St
             OsStr::new("--end-of-options"),
             OsStr::new(&range),
         ],
+        max_bytes,
     )
     .await?;
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    Ok((String::from_utf8_lossy(&out).into_owned(), truncated))
 }
 
 /// Every path touched by [`diff_range`]'s same three-dot range, one per
@@ -156,4 +166,85 @@ pub async fn format_patch(git_dir: &Path, sha: &str) -> Result<String> {
     )
     .await?;
     Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// One file of [`diff_tree_files`]: the lines it gained and lost, `None`
+/// both for a binary file.
+#[derive(Debug)]
+pub struct FileChange {
+    pub path: String,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+}
+
+/// `git diff`'s options shared by [`diff_tree_files`] and
+/// [`diff_tree_patch`], so both describe the same set of files. Without
+/// rename detection a file moved into `pathspec` from outside it shows as
+/// an add, never with its old path beside it; no external diff or textconv
+/// driver runs on a mirror's content.
+fn tree_diff_args<'a>(format: &'a str, base: &'a str, head: &'a str, pathspec: Option<&'a str>) -> Vec<&'a OsStr> {
+    let mut args = vec![
+        OsStr::new("diff"),
+        OsStr::new(format),
+        OsStr::new("--no-renames"),
+        OsStr::new("--no-ext-diff"),
+        OsStr::new("--no-textconv"),
+        OsStr::new("--no-color"),
+        OsStr::new("--end-of-options"),
+        OsStr::new(base),
+        OsStr::new(head),
+    ];
+    if let Some(pathspec) = pathspec {
+        args.extend([OsStr::new("--"), OsStr::new(pathspec)]);
+    }
+    args
+}
+
+/// The files that differ between the trees of `base` and `head` (two-dot,
+/// as `git diff base head`), limited to `pathspec`, in git's path order.
+/// The second field says the listing was cut at `max_bytes`; the files
+/// returned are then whole, the rest missing.
+pub async fn diff_tree_files(
+    git_dir: &Path,
+    base: &str,
+    head: &str,
+    pathspec: Option<&str>,
+    max_bytes: u64,
+) -> Result<(Vec<FileChange>, bool)> {
+    let mut args = tree_diff_args("--numstat", base, head, pathspec);
+    args.insert(1, OsStr::new("-z"));
+    let (out, truncated) = crate::git::run_truncating(Some(git_dir), &args, max_bytes).await?;
+    // "<added>\t<deleted>\t<path>\0", `-` for both counts on a binary file.
+    let mut files = Vec::new();
+    for record in out.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+        let record = String::from_utf8_lossy(record);
+        let mut fields = record.splitn(3, '\t');
+        let (Some(added), Some(deleted), Some(path)) = (fields.next(), fields.next(), fields.next()) else {
+            continue;
+        };
+        files.push(FileChange {
+            path: path.to_string(),
+            additions: added.parse().ok(),
+            deletions: deleted.parse().ok(),
+        });
+    }
+    // A record cut at the cap may parse with a partial path.
+    if truncated {
+        files.pop();
+    }
+    Ok((files, truncated))
+}
+
+/// The unified patch of [`diff_tree_files`]' same comparison, cut off after
+/// `max_bytes`; the second field says it was.
+pub async fn diff_tree_patch(
+    git_dir: &Path,
+    base: &str,
+    head: &str,
+    pathspec: Option<&str>,
+    max_bytes: u64,
+) -> Result<(String, bool)> {
+    let args = tree_diff_args("--patch", base, head, pathspec);
+    let (out, truncated) = crate::git::run_truncating(Some(git_dir), &args, max_bytes).await?;
+    Ok((String::from_utf8_lossy(&out).into_owned(), truncated))
 }

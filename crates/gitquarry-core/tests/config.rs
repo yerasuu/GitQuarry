@@ -3,7 +3,7 @@ use gitquarry_core::config::*;
 fn load(toml: &str) -> anyhow::Result<Config> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry.toml");
-    std::fs::write(&path, toml).unwrap();
+    gitquarry_test_support::private_file::write_private(&path, toml).unwrap();
     Config::load_from(&path)
 }
 
@@ -20,7 +20,7 @@ fn parses_an_s3_bucket_with_driver_tag() {
     "#;
     let config = load(toml).unwrap();
     let cfg = config.bucket("main").unwrap();
-    assert_eq!(cfg.passphrase, "hunter2");
+    assert_eq!(cfg.passphrase.expose(), "hunter2");
     let BackendConfig::S3(params) = &cfg.backend else {
         panic!("expected driver s3");
     };
@@ -69,7 +69,7 @@ fn rejects_a_bucket_missing_the_driver_tag() {
 fn default_bucket_picks_the_served_one_among_several() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &path,
         r#"
         default_bucket = "main"
@@ -94,7 +94,7 @@ fn default_bucket_picks_the_served_one_among_several() {
 fn several_buckets_without_a_default_leave_the_choice_to_the_caller() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &path,
         r#"
         [buckets.main]
@@ -117,7 +117,7 @@ fn several_buckets_without_a_default_leave_the_choice_to_the_caller() {
 fn a_single_bucket_still_needs_no_default() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &path,
         r#"
         [buckets.main]
@@ -137,7 +137,7 @@ fn a_single_bucket_still_needs_no_default() {
 fn rejects_a_default_bucket_naming_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry.toml");
-    std::fs::write(
+    gitquarry_test_support::private_file::write_private(
         &path,
         r#"
         default_bucket = "mian"
@@ -186,5 +186,416 @@ fn a_relative_spool_dir_resolves_against_the_config_file() {
     assert_eq!(
         resolve_local_dir("main", std::path::Path::new("/var/lib/gq"), config_path),
         std::path::Path::new("/var/lib/gq")
+    );
+}
+
+/// s3db wipes an on-disk cache dir whenever a backend is built over it, so a
+/// relative one must not follow the cwd (a hook runs inside the mirror) or
+/// be shared by buckets: it goes under each bucket's own cache directory.
+#[test]
+fn a_relative_cache_dir_lands_under_the_buckets_own_cache_dir() {
+    let toml = r#"
+        [buckets.main]
+        driver = "local"
+        bucket = "/srv/main"
+        passphrase = "hunter2"
+        [buckets.main.resilience.cache.backing]
+        kind = "disk"
+        dir = "s3db"
+
+        [buckets.other]
+        driver = "local"
+        bucket = "/srv/other"
+        passphrase = "hunter2"
+        [buckets.other.resilience.cache.backing]
+        kind = "redb"
+        dir = "/var/cache/gq/other"
+    "#;
+    let config = load(toml).unwrap();
+    let s3db::CacheBacking::Disk { dir } = &config.bucket("main").unwrap().resilience.cache.backing else {
+        panic!("not a disk backing");
+    };
+    assert!(dir.is_absolute(), "{}", dir.display());
+    assert!(dir.ends_with("gitquarry/s3db-cache/main/s3db"), "{}", dir.display());
+    let s3db::CacheBacking::Redb { dir } = &config.bucket("other").unwrap().resilience.cache.backing else {
+        panic!("not a redb backing");
+    };
+    assert_eq!(dir, std::path::Path::new("/var/cache/gq/other"));
+}
+
+#[test]
+fn rejects_a_tracker_section_with_a_blank_internal_token() {
+    for token in ["", "   "] {
+        let toml = format!(
+            r#"
+            [buckets.main]
+            driver = "s3"
+            bucket = "my-bucket"
+            access_key_id = "AKIA"
+            secret_access_key = "secret"
+            passphrase = "hunter2"
+
+            [tracker]
+            internal_bind = "127.0.0.1:8091"
+            internal_token = "{token}"
+            tracker_url = "http://127.0.0.1:8092"
+            "#
+        );
+        let err = load(&toml).unwrap_err();
+        assert!(err.to_string().contains("internal_token"), "{err}");
+    }
+}
+
+#[test]
+fn rejects_an_artifacts_section_with_a_blank_internal_token() {
+    for token in ["", "   "] {
+        let toml = format!(
+            r#"
+            [buckets.main]
+            driver = "s3"
+            bucket = "my-bucket"
+            access_key_id = "AKIA"
+            secret_access_key = "secret"
+            passphrase = "hunter2"
+
+            [artifacts]
+            internal_bind = "127.0.0.1:8093"
+            internal_token = "{token}"
+            artifacts_url = "http://127.0.0.1:9092"
+            "#
+        );
+        let err = load(&toml).unwrap_err();
+        assert!(err.to_string().contains("[artifacts]"), "{err}");
+    }
+}
+
+#[test]
+fn reads_an_artifacts_section() {
+    let toml = r#"
+        [buckets.main]
+        driver = "s3"
+        bucket = "my-bucket"
+        access_key_id = "AKIA"
+        secret_access_key = "secret"
+        passphrase = "hunter2"
+
+        [artifacts]
+        internal_bind = "127.0.0.1:8093"
+        internal_token = "t"
+        artifacts_url = "http://127.0.0.1:9092"
+    "#;
+    let config = load(toml).unwrap();
+    let artifacts = config.artifacts().unwrap();
+    assert_eq!(artifacts.internal_bind, "127.0.0.1:8093");
+    assert_eq!(artifacts.artifacts_url, "http://127.0.0.1:9092");
+}
+
+#[test]
+fn rejects_a_blank_internal_token_previous_in_every_module_section() {
+    let sections = [
+        ("federation", "federation_url"),
+        ("tracker", "tracker_url"),
+        ("artifacts", "artifacts_url"),
+    ];
+    for (section, url_key) in sections {
+        let toml = format!(
+            r#"
+            [buckets.main]
+            driver = "local"
+            bucket = "/tmp/gq"
+            passphrase = "hunter2"
+
+            [{section}]
+            internal_bind = "127.0.0.1:8090"
+            internal_token = "t"
+            internal_token_previous = "  "
+            {url_key} = "http://127.0.0.1:8181"
+            "#
+        );
+        let err = load(&toml).unwrap_err();
+        assert!(err.to_string().contains("internal_token_previous"), "{err}");
+    }
+}
+
+#[test]
+fn rejects_a_federation_section_with_a_blank_internal_token() {
+    for token in ["", "   "] {
+        let toml = format!(
+            r#"
+            [buckets.main]
+            driver = "s3"
+            bucket = "my-bucket"
+            access_key_id = "AKIA"
+            secret_access_key = "secret"
+            passphrase = "hunter2"
+
+            [federation]
+            internal_bind = "127.0.0.1:8090"
+            internal_token = "{token}"
+            federation_url = "http://127.0.0.1:8181"
+            "#
+        );
+        let err = load(&toml).unwrap_err();
+        assert!(err.to_string().contains("internal_token"), "{err}");
+    }
+}
+
+const ONE_BUCKET: &str = r#"
+    [buckets.main]
+    driver = "local"
+    bucket = "/tmp/gq"
+    passphrase = "hunter2"
+"#;
+
+#[test]
+fn a_config_without_an_api_section_keeps_the_api_defaults() {
+    let config = load(ONE_BUCKET).unwrap();
+    assert_eq!(config.api().requests_per_minute, 120);
+    assert_eq!(config.api().failed_auth_per_minute, 30);
+    assert_eq!(config.api().max_page_size, 100);
+    assert_eq!(config.api().max_response_bytes, 1024 * 1024);
+}
+
+#[test]
+fn the_api_section_lowers_the_limits() {
+    let config = load(&format!(
+        "{ONE_BUCKET}\n[api]\nrequests_per_minute = 10\nmax_page_size = 20\nmax_response_bytes = 65536\n"
+    ))
+    .unwrap();
+    assert_eq!(config.api().requests_per_minute, 10);
+    assert_eq!(config.api().max_page_size, 20);
+    assert_eq!(config.api().max_response_bytes, 65536);
+    assert_eq!(config.api().failed_auth_per_minute, 30);
+}
+
+#[test]
+fn rejects_api_limits_outside_their_range_or_unknown_keys() {
+    for section in [
+        "requests_per_minute = 0",
+        "requests_per_minute = 1201",
+        "failed_auth_per_minute = 301",
+        "max_page_size = 0",
+        "max_page_size = 101",
+        "max_response_bytes = 4095",
+        "max_response_bytes = 8388609",
+        "request_per_minute = 10",
+    ] {
+        assert!(load(&format!("{ONE_BUCKET}\n[api]\n{section}\n")).is_err(), "{section}");
+    }
+}
+
+#[test]
+fn the_lfs_section_defaults_and_overrides() {
+    let config = load(ONE_BUCKET).unwrap();
+    assert_eq!(config.lfs().max_object_bytes, 2 << 30);
+    assert_eq!(config.lfs().max_concurrent_downloads, 16);
+    let config = load(&format!(
+        "{ONE_BUCKET}\n[lfs]\nmax_object_bytes = 1048576\nmax_concurrent_downloads = 2\n"
+    ))
+    .unwrap();
+    assert_eq!(config.lfs().max_object_bytes, 1 << 20);
+    assert_eq!(config.lfs().max_concurrent_downloads, 2);
+}
+
+#[test]
+fn rejects_lfs_limits_outside_their_range_or_unknown_keys() {
+    for section in [
+        "max_object_bytes = 1048575",
+        "max_object_bytes = 68719476737",
+        "max_concurrent_downloads = 0",
+        "max_concurrent_downloads = 1025",
+        "max_object_size = 1048576",
+    ] {
+        assert!(load(&format!("{ONE_BUCKET}\n[lfs]\n{section}\n")).is_err(), "{section}");
+    }
+}
+
+#[test]
+fn the_shutdown_grace_is_unset_by_default_and_read_in_seconds() {
+    assert_eq!(load(ONE_BUCKET).unwrap().shutdown_grace(), None);
+    let config = load(&format!("shutdown_grace_secs = 30\n{ONE_BUCKET}")).unwrap();
+    assert_eq!(
+        config.shutdown_grace().map(|g| g.duration()),
+        Some(std::time::Duration::from_secs(30))
+    );
+}
+
+#[test]
+fn rejects_a_shutdown_grace_outside_one_second_to_an_hour() {
+    for secs in [0, 3601] {
+        let err = load(&format!("shutdown_grace_secs = {secs}\n{ONE_BUCKET}")).unwrap_err();
+        assert!(format!("{err:#}").contains("out of range"), "{err:#}");
+    }
+    assert!(load(&format!("shutdown_grace_secs = 3600\n{ONE_BUCKET}")).is_ok());
+}
+
+#[test]
+fn the_shutdown_unready_phase_is_unset_by_default_and_admits_zero() {
+    assert_eq!(load(ONE_BUCKET).unwrap().shutdown_unready(), None);
+    let config = load(&format!("shutdown_unready_secs = 0\n{ONE_BUCKET}")).unwrap();
+    assert_eq!(
+        config.shutdown_unready().map(|u| u.duration()),
+        Some(std::time::Duration::ZERO)
+    );
+    let err = load(&format!("shutdown_unready_secs = 301\n{ONE_BUCKET}")).unwrap_err();
+    assert!(format!("{err:#}").contains("out of range"), "{err:#}");
+}
+
+#[test]
+fn the_readme_example_loads_with_allow_push_create_at_top_level() {
+    let readme = include_str!("../../../README.md");
+    let example = readme
+        .split("```toml\n")
+        .skip(1)
+        .filter_map(|block| block.split("```").next())
+        .find(|block| block.contains("[buckets.myrepo]"))
+        .unwrap();
+    let config = load(example).unwrap();
+    assert!(config.allow_push_create());
+    assert!(config.bucket("myrepo").is_ok());
+}
+
+/// Writes a one-bucket `gitquarry.toml` over the local bucket `data` in `dir`
+/// with `passphrase` as written, and loads it.
+fn local_bucket_config(dir: &std::path::Path, passphrase: &str) -> Config {
+    let path = dir.join("gitquarry.toml");
+    gitquarry_test_support::private_file::write_private(
+        &path,
+        format!(
+            "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = \"{}\"\npassphrase = \"{passphrase}\"\n\
+             [buckets.main.resilience]\nlocal_dir = \"spool\"\n",
+            dir.join("data").display()
+        ),
+    )
+    .unwrap();
+    Config::load_from(&path).unwrap()
+}
+
+/// Bootstraps (or reopens) the bucket's key under its configured passphrase
+/// and returns its cipher.
+async fn open_bucket(config: &Config) -> anyhow::Result<gitquarry_core::crypto::Cipher> {
+    let bucket = config.bucket("main").unwrap();
+    let backend = gitquarry_core::storage::build_backend(bucket).unwrap().backend;
+    gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket.passphrase.expose()).await
+}
+
+#[tokio::test]
+async fn a_passphrase_from_a_file_opens_the_bucket_sealed_with_the_literal() {
+    use gitquarry_core::crypto::CompressionStrategy;
+    let dir = tempfile::tempdir().unwrap();
+    let literal = open_bucket(&local_bucket_config(dir.path(), "correct horse"))
+        .await
+        .unwrap();
+    let sealed = literal.seal("probe", b"payload", CompressionStrategy::None).unwrap();
+    drop(literal);
+
+    let good = dir.path().join("passphrase");
+    gitquarry_test_support::private_file::write_private(&good, "correct horse\n").unwrap();
+    let config = local_bucket_config(dir.path(), &format!("file:{}", good.display()));
+    assert_eq!(config.bucket("main").unwrap().passphrase.expose(), "correct horse");
+    let from_file = open_bucket(&config).await.unwrap();
+    assert_eq!(from_file.open("probe", &sealed).unwrap(), b"payload");
+    drop(from_file);
+
+    let wrong = dir.path().join("wrong");
+    gitquarry_test_support::private_file::write_private(&wrong, "battery staple\n").unwrap();
+    let config = local_bucket_config(dir.path(), &format!("file:{}", wrong.display()));
+    assert!(open_bucket(&config).await.is_err());
+}
+
+#[test]
+fn a_missing_credential_source_fails_the_load_without_showing_other_secrets() {
+    let toml = r#"
+        [buckets.main]
+        driver = "s3"
+        bucket = "my-bucket"
+        access_key_id = "AKIA-LITERAL"
+        secret_access_key = "file:/gitquarry-test/absent"
+        passphrase = "hunter2"
+    "#;
+    let err = format!("{:#}", load(toml).unwrap_err());
+    assert!(err.contains("`file:/gitquarry-test/absent`"), "{err}");
+    assert!(err.contains("buckets.main.secret_access_key"), "{err}");
+    assert!(!err.contains("AKIA-LITERAL") && !err.contains("hunter2"), "{err}");
+}
+
+#[test]
+fn write_new_keeps_a_passphrase_that_looks_like_a_source_literal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gitquarry.toml");
+    let bucket = BucketConfig {
+        backend: BackendConfig::Local(LocalParams {
+            bucket: dir.path().join("data").display().to_string(),
+            engine: LocalEngine::Redb,
+        }),
+        passphrase: "env:NOT_A_VARIABLE".to_string().into(),
+        resilience: Default::default(),
+    };
+    Config::write_new(&path, "main", &bucket).unwrap();
+
+    let config = Config::load_from(&path).unwrap();
+    assert_eq!(config.bucket("main").unwrap().passphrase.expose(), "env:NOT_A_VARIABLE");
+}
+
+#[test]
+fn rejects_a_module_internal_bind_that_is_not_loopback() {
+    let sections = [
+        ("federation", "federation_url"),
+        ("tracker", "tracker_url"),
+        ("artifacts", "artifacts_url"),
+    ];
+    for (section, url_key) in sections {
+        for bind in ["0.0.0.0:8091", "192.168.1.5:8091", "localhost:8091"] {
+            let toml = format!(
+                r#"
+                [buckets.main]
+                driver = "s3"
+                bucket = "my-bucket"
+                access_key_id = "AKIA"
+                secret_access_key = "secret"
+                passphrase = "hunter2"
+
+                [{section}]
+                internal_bind = "{bind}"
+                internal_token = "t"
+                {url_key} = "http://127.0.0.1:9092"
+                "#
+            );
+            let err = load(&toml).unwrap_err();
+            assert!(err.to_string().contains("internal_bind"), "{section} {bind}: {err}");
+        }
+    }
+}
+
+#[test]
+fn the_token_lifetime_maximum_defaults_to_a_year_and_only_an_explicit_zero_lifts_it() {
+    use gitquarry_core::auth::domain::pat::DEFAULT_MAX_LIFETIME_DAYS;
+    let config = load(ONE_BUCKET).unwrap();
+    assert_eq!(config.api().max_token_lifetime_days, None);
+    let limits = gitquarry_core::api::limits::ApiLimits::new(config.api());
+    assert_eq!(limits.max_token_lifetime_days(), Some(DEFAULT_MAX_LIFETIME_DAYS));
+    assert_eq!(DEFAULT_MAX_LIFETIME_DAYS, 365);
+
+    let config = load(&format!("{ONE_BUCKET}\n[api]\nrequests_per_minute = 60\n")).unwrap();
+    let limits = gitquarry_core::api::limits::ApiLimits::new(config.api());
+    assert_eq!(limits.max_token_lifetime_days(), Some(DEFAULT_MAX_LIFETIME_DAYS));
+
+    let config = load(&format!("{ONE_BUCKET}\n[api]\nmax_token_lifetime_days = 0\n")).unwrap();
+    assert_eq!(config.api().max_token_lifetime_days, Some(0));
+    let limits = gitquarry_core::api::limits::ApiLimits::new(config.api());
+    assert_eq!(limits.max_token_lifetime_days(), None);
+
+    let config = load(&format!("{ONE_BUCKET}\n[api]\nmax_token_lifetime_days = 30\n")).unwrap();
+    let limits = gitquarry_core::api::limits::ApiLimits::new(config.api());
+    assert_eq!(limits.max_token_lifetime_days(), Some(30));
+
+    let ceiling = gitquarry_core::auth::domain::pat::MAX_LIFETIME_DAYS;
+    assert!(load(&format!("{ONE_BUCKET}\n[api]\nmax_token_lifetime_days = {ceiling}\n")).is_ok());
+    assert!(
+        load(&format!(
+            "{ONE_BUCKET}\n[api]\nmax_token_lifetime_days = {}\n",
+            ceiling + 1
+        ))
+        .is_err()
     );
 }

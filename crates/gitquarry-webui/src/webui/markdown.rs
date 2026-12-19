@@ -23,7 +23,7 @@
 //! feature — it parses the marker line itself (nothing to strip by hand
 //! here) and emits `<blockquote class="markdown-alert-note">` etc.; the
 //! bold label line (`::before`) and colors are pure CSS, see
-//! `.readme .markdown-alert-*` in `base.css`.
+//! `.readme .markdown-alert-*` in `style/*.css`.
 
 use super::esc;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html};
@@ -33,16 +33,25 @@ pub fn render(markdown: &str) -> String {
     render_with_mentions(markdown, &HashMap::new())
 }
 
-/// Same, plus `#123` mentions turned into links. `mentions` maps a number
-/// to its href; a number missing from it stays plain text rather than
-/// becoming a dead link, so the caller decides what exists by what it puts
-/// in the map.
+/// What a mention's sigil names: `#123` is an issue, `!123` a merge request
+/// (the GitLab convention, kb #169). The two number sequences are
+/// independent, so the sigil is the only thing that tells them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum MentionKind {
+    Issue,
+    MergeRequest,
+}
+
+/// Same, plus `#123` and `!123` mentions turned into links. `mentions` maps a
+/// kind and number to its href; a mention missing from it stays plain text
+/// rather than becoming a dead link, so the caller decides what exists by
+/// what it puts in the map.
 ///
 /// The substitution happens on the parsed event stream, not on the source
 /// text, because only the parser knows what is prose: a `#123` inside a
 /// fenced block or a backtick span is code and must survive verbatim, and
 /// one inside an existing link would nest an `<a>` in an `<a>`.
-pub fn render_with_mentions(markdown: &str, mentions: &HashMap<u64, String>) -> String {
+pub(crate) fn render_with_mentions(markdown: &str, mentions: &HashMap<(MentionKind, u64), String>) -> String {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_FOOTNOTES
@@ -56,11 +65,11 @@ pub fn render_with_mentions(markdown: &str, mentions: &HashMap<u64, String>) -> 
     out
 }
 
-/// Rewrites `#123` inside prose text events into link events. Inline code
+/// Rewrites `#123` and `!123` inside prose text events into link events. Inline code
 /// arrives as `Event::Code` and is never touched; a fenced or indented
 /// block's contents arrive as `Event::Text` *between* the code-block tags,
 /// which is what `depth` tracks.
-fn link_mentions<'a>(events: Vec<Event<'a>>, mentions: &HashMap<u64, String>) -> Vec<Event<'a>> {
+fn link_mentions<'a>(events: Vec<Event<'a>>, mentions: &HashMap<(MentionKind, u64), String>) -> Vec<Event<'a>> {
     if mentions.is_empty() {
         return events;
     }
@@ -85,15 +94,15 @@ fn link_mentions<'a>(events: Vec<Event<'a>>, mentions: &HashMap<u64, String>) ->
     out
 }
 
-fn push_linked_text<'a>(out: &mut Vec<Event<'a>>, text: &str, mentions: &HashMap<u64, String>) {
+fn push_linked_text<'a>(out: &mut Vec<Event<'a>>, text: &str, mentions: &HashMap<(MentionKind, u64), String>) {
     let spans = scan_number_mentions(text);
     if spans.is_empty() {
         out.push(Event::Text(CowStr::from(text.to_string())));
         return;
     }
     let mut last = 0;
-    for (span, number) in &spans {
-        let Some(href) = mentions.get(number) else {
+    for (span, key) in &spans {
+        let Some(href) = mentions.get(key) else {
             continue;
         };
         if span.start > last {
@@ -114,15 +123,22 @@ fn push_linked_text<'a>(out: &mut Vec<Event<'a>>, text: &str, mentions: &HashMap
     }
 }
 
-/// Byte spans of every `#<digits>` in `text`, with the number parsed. A `#`
-/// glued to the end of a word (`abc#1`) is not a mention -- it is far more
-/// often part of an identifier or a URL fragment than a reference.
-pub(crate) fn scan_number_mentions(text: &str) -> Vec<(std::ops::Range<usize>, u64)> {
+/// Byte spans of every `#<digits>` and `!<digits>` in `text`, with the kind
+/// and number parsed. A sigil glued to the end of a word (`abc#1`, `a!1`) is
+/// not a mention -- it is far more often part of an identifier or a URL
+/// fragment than a reference. Requiring digits right after `!` is what keeps
+/// an image (`![alt](x)`) or `!important` out.
+pub(crate) fn scan_number_mentions(text: &str) -> Vec<(std::ops::Range<usize>, (MentionKind, u64))> {
     let bytes = text.as_bytes();
     let mut spans = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'#'
+        let kind = match bytes[i] {
+            b'#' => Some(MentionKind::Issue),
+            b'!' => Some(MentionKind::MergeRequest),
+            _ => None,
+        };
+        if let Some(kind) = kind
             && i.checked_sub(1)
                 .map(|p| bytes[p])
                 .is_none_or(|b| !b.is_ascii_alphanumeric())
@@ -133,7 +149,7 @@ pub(crate) fn scan_number_mentions(text: &str) -> Vec<(std::ops::Range<usize>, u
             }
             if j > i + 1 {
                 if let Ok(number) = text[i + 1..j].parse::<u64>() {
-                    spans.push((i..j, number));
+                    spans.push((i..j, (kind, number)));
                 }
                 i = j;
                 continue;

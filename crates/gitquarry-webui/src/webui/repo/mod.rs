@@ -17,13 +17,20 @@
 mod activity;
 pub(crate) mod blame;
 pub(crate) mod blob;
+#[cfg(feature = "tracker")]
+pub(crate) mod board;
 pub(crate) mod branches;
+mod bulk;
 pub(crate) mod commit;
 mod compare;
 pub(crate) mod components;
 mod diff;
+#[cfg(feature = "tracker")]
+pub(crate) mod issues;
 pub(crate) mod log;
 pub(crate) mod merges;
+#[cfg(feature = "tracker")]
+pub(crate) mod milestones;
 mod refs;
 pub(crate) mod releases;
 mod stats;
@@ -35,20 +42,31 @@ pub(crate) mod tree;
 use activity::render_activity;
 use blame::render_blame;
 use blob::render_blob;
+#[cfg(feature = "tracker")]
+use board::render_board;
 use commit::render_commit;
 use compare::render_compare;
+#[cfg(feature = "tracker")]
+use issues::{
+    IssueListQuery, IssueSort, MilestoneFilter, NewIssueDraft, render_issue_detail, render_issues_list,
+    render_new_issue_form,
+};
 use log::render_log;
 use merges::{NewMergeFormValues, render_merge_detail, render_merges_list, render_new_merge_form};
+#[cfg(feature = "tracker")]
+use milestones::render_milestones_list;
 use refs::render_refs;
 use releases::{render_release_detail, render_releases_list};
 use stats::render_stats;
 use summary::{render_about, render_clone_urls, render_language_bar, render_summary};
 use tree::render_tree;
 
+#[cfg(feature = "tracker")]
+use super::project_subnav;
 use super::{
     AppError, HeaderExtras, Page, State_, compound_path, effective_density, effective_locale, effective_theme,
     header_bar, layout, render_repo_action_buttons, render_text_size_buttons, repo_label, repo_link, repo_settings,
-    url_encode,
+    tracker_ui_active, url_encode,
 };
 use crate::auth::web::login;
 use crate::settings::web::require_admin;
@@ -76,13 +94,14 @@ pub(crate) const SUMMARY_REFS_LIMIT: usize = 5;
 /// memory and highlighting/escaping it multiplies its size several times
 /// over. `export::plain` has its own, larger cap for raw downloads.
 const MAX_BLOB_BYTES: u64 = 1 << 20;
-/// How much of a commit's patch the commit page renders before handing the
-/// reader the raw patch instead. Same reasoning as [`MAX_BLOB_BYTES`] and
+/// How much of a patch the commit, compare and merge request pages render
+/// before saying the rest is cut off (the commit page also links the raw
+/// patch). Same reasoning as [`MAX_BLOB_BYTES`] and
 /// the same order of magnitude — escaping and colorizing a diff several
 /// times its own size, then asking a browser to lay it out, is the cost
 /// being bounded, not git's own work. `export::patch`/`export::rawdiff`
 /// stay uncapped.
-const MAX_DIFF_BYTES: u64 = 512 << 10;
+pub(crate) const MAX_DIFF_BYTES: u64 = 512 << 10;
 
 /// One index row's worth of `RepoConfig`, not the whole thing: the index
 /// only ever needs these three, and threading the full config through would
@@ -327,7 +346,7 @@ pub(crate) async fn handler_index(
             }
         }
         // Same rows, cgit-flavored dense table instead of cards — CSS-only
-        // swap (`base.css`'s `[data-density='airy']` rule), same pattern as
+        // swap (`style/*.css`'s `[data-density='airy']` rule), same pattern as
         // `.header-lang`/`.sidebar-lang` already use for this axis: both
         // markups always render, `data-density` on `<html>` picks which one
         // is visible, no JS needed to switch view when the toggle fires.
@@ -524,8 +543,9 @@ pub(crate) async fn handler_index(
 
 /// Repos visible to the anonymous-index-viewer or a logged-in-but-
 /// otherwise-unprivileged one: `Public` always, `Limited` too if
-/// `viewer_logged_in` — anyone with a *specific* grant on a `Private` repo
-/// still reaches it directly by URL, this is just what the index lists.
+/// `viewer_logged_in`, never `Private` or `Unlisted` — anyone with a
+/// *specific* grant on a `Private` repo, or anyone at all for an `Unlisted`
+/// one, still reaches it directly by URL; this is just what the index lists.
 /// `archived`/`topics`/`star_count` ride along so the index can badge/filter/
 /// sort without a second fetch — `star_count` in particular used to mean a
 /// whole extra `access.json` fetch shared across every row; now it's just
@@ -564,7 +584,7 @@ async fn list_visible_repos(ctx: &AppContext, viewer_logged_in: bool) -> Result<
         let show = match config.visibility {
             Visibility::Public => true,
             Visibility::Limited => viewer_logged_in,
-            Visibility::Private => false,
+            Visibility::Private | Visibility::Unlisted => false,
         };
         if show {
             visible.push(IndexRepo {
@@ -620,14 +640,36 @@ pub(crate) async fn visible_searchable_repos(
 }
 
 /// `true` if the current request can see a repo with this `visibility`:
-/// `Public` always; `Limited` needs *a* session, no specific grant on this
-/// repo; `Private` needs `is_admin` (sees everything regardless of
+/// `Public` and `Unlisted` always (anyone holding the URL reads an
+/// `Unlisted` repo, that tier only changes what gets listed — see
+/// [`can_list_repo`]); otherwise the same rule as [`can_list_repo`]. Shared
+/// with [`super::fork`], which needs the same check on the *source* repo
+/// before letting anyone copy it.
+///
+/// An `Unlisted` repo marks the response `noindex` here ([`super::robots`]),
+/// which is what covers its non-HTML responses (raw files, archives, atom).
+pub(crate) async fn can_view_repo(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    name: &str,
+    visibility: Visibility,
+) -> Result<bool, AppError> {
+    if visibility == Visibility::Unlisted {
+        super::robots::mark_unlisted();
+        return Ok(true);
+    }
+    can_list_repo(ctx, headers, name, visibility).await
+}
+
+/// `true` if the current request may see this repo *named in a listing*
+/// someone else put together (a public favorites list): `Public` always;
+/// `Limited` needs *a* session, no specific grant on this repo; `Private`
+/// and `Unlisted` need `is_admin` (sees everything regardless of
 /// `access.json`, same reasoning as the admin-page gate) or at least
 /// `Permission::Reporter` from `effective_permission` (not `User::repos`
 /// directly, so group/team-inherited access counts too) — a `Guest`-tier
-/// grant alone does not unlock browsing. Shared with [`super::fork`], which
-/// needs the same check on the *source* repo before letting anyone copy it.
-pub(crate) async fn can_view_repo(
+/// grant alone does not unlock browsing.
+pub(crate) async fn can_list_repo(
     ctx: &AppContext,
     headers: &HeaderMap,
     name: &str,
@@ -750,7 +792,22 @@ pub(crate) async fn handler_repo(
         // Private -> Public is reversible from, and (once logged in, if a
         // login method is configured — see the admin gate right below) this
         // is the trusted operator surface, not the anonymous-facing one.
-        if let Some(resp) = require_admin(&ctx, &headers, &format!("/{raw_repo}?view={view}")).await {
+        // Webhooks are the one section a repo's own `Maintainer` may open:
+        // every other section's GET stays admin-only. A repo the caller
+        // can't see answers a refusal as if it didn't exist, like any other
+        // view: the login redirect or 403 would confirm it does.
+        let refused = if view == "settings_webhooks" {
+            repo_settings::require_repo_authority(&ctx, &headers, &name, None).await?
+        } else {
+            require_admin(&ctx, &headers, &format!("/{raw_repo}?view={view}")).await
+        };
+        if let Some(resp) = refused {
+            if !can_view_repo(&ctx, &headers, &name, config.visibility).await? {
+                return Err(AppError::not_found(anyhow::anyhow!(
+                    "{}",
+                    gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
+                )));
+            }
             return Ok(resp);
         }
         let topnav = login::topnav(&ctx, &headers).await;
@@ -769,6 +826,7 @@ pub(crate) async fn handler_repo(
                 menu_extra: &actions,
                 below_header: "",
                 sub_tabs: "",
+                tracker_active: tracker_ui_active(&ctx),
                 locale,
             },
         );
@@ -779,6 +837,22 @@ pub(crate) async fn handler_repo(
         let (manifest, _etag) = resolved.remote.get_manifest().await?;
         let mirrors_list = gitquarry_mirror_external::domain::list_with_etags(&ctx, &resolved.uid).await?;
         let mr_links_by_mirror = repo_settings::fetch_mr_links_by_mirror(&ctx, &resolved.uid, &mirrors_list).await?;
+        let deletion_records = repo_settings::fetch_deletion_records(&ctx, &resolved.uid, &mirrors_list).await?;
+        let forced_records = repo_settings::fetch_forced_records(&ctx, &resolved.uid, &mirrors_list).await?;
+        let publish_mirrors_list = repo_settings::list_publish_mirrors(&ctx, &resolved.uid).await?;
+        let webhooks_list = gitquarry_core::domain::webhook::list(&ctx, &resolved.uid).await?;
+        let delivery_log = match params.get("deliveries").filter(|_| view == "settings_webhooks") {
+            Some(raw) => match repo_settings::fetch_delivery_log(&ctx, &resolved.uid, raw).await? {
+                Some(log) => Some(log),
+                None => {
+                    return Err(AppError::not_found(anyhow::anyhow!(
+                        "{}",
+                        gitquarry_i18n::web::webhooks::unknown_webhook(locale)
+                    )));
+                }
+            },
+            None => None,
+        };
         let body = repo_settings::render_settings_section(
             view,
             &name,
@@ -793,11 +867,20 @@ pub(crate) async fn handler_repo(
                 granted: &granted,
                 mirrors: &mirrors_list,
                 mr_links: &mr_links_by_mirror,
+                deletion_records: &deletion_records,
+                forced_records: &forced_records,
+                publish_mirrors: &publish_mirrors_list,
+                webhooks: &webhooks_list,
+                webhook_deliveries: delivery_log.as_ref(),
             },
             repo_settings::PageChrome {
                 csrf: &crate::webui::csrf_field(&headers),
                 message: None,
-                pending_mirror_token: None,
+                publish_preview: None,
+                mirror_diff: None,
+                mirror_force: None,
+                mirror_delete: None,
+                webhook_secret: None,
                 retry: None,
                 locale,
             },
@@ -832,7 +915,11 @@ pub(crate) async fn handler_repo(
         let menu_extra = format!(
             "{} {}",
             render_repo_action_buttons(&ctx, &name, &resolved.uid, &headers).await,
-            render_text_size_buttons(&repo_link(&name, "about", "").to_string(), size),
+            render_text_size_buttons(
+                &repo_link(&name, "about", "").to_string(),
+                size,
+                &crate::webui::csrf_field(&headers)
+            ),
         );
         let header = header_bar(
             &name,
@@ -847,6 +934,7 @@ pub(crate) async fn handler_repo(
                 menu_extra: &menu_extra,
                 below_header: "",
                 sub_tabs: "",
+                tracker_active: tracker_ui_active(&ctx),
                 locale,
             },
         );
@@ -904,6 +992,126 @@ async fn read_repo_template(
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Bundled args for [`render_tracker_view`] — one struct instead of the same
+/// seven positional args threaded through five near-identical arms. Fields
+/// only read by the `#[cfg(feature = "tracker")]` inner implementation —
+/// the tracker-off build's stub never touches them, hence the `allow`.
+#[cfg_attr(not(feature = "tracker"), allow(dead_code))]
+struct RepoViewArgs<'a> {
+    ctx: &'a AppContext,
+    resolved: &'a gitquarry_core::app::ResolvedRepo,
+    name: &'a str,
+    mirror_path: &'a std::path::Path,
+    params: &'a HashMap<String, String>,
+    headers: &'a HeaderMap,
+    locale: gitquarry_i18n::Locale,
+}
+
+#[cfg(feature = "tracker")]
+const TRACKER_VIEWS: &[&str] = &["issues", "issue", "new_issue", "milestones", "board"];
+
+/// The issues/board/milestones views, split out of `render_repo_view`'s
+/// `match view` so this whole group can become a no-op together once the
+/// `tracker` feature (`docs/tracker-binary-split-concept.md`) is off — `None`
+/// means `view` isn't one of these, and the caller falls through to the
+/// existing `unknown_view` error exactly as it did before this split.
+#[cfg(feature = "tracker")]
+async fn render_tracker_view(view: &str, args: RepoViewArgs<'_>) -> Option<Result<String, AppError>> {
+    if !TRACKER_VIEWS.contains(&view) {
+        return None;
+    }
+    Some(render_tracker_view_inner(view, args).await)
+}
+#[cfg(not(feature = "tracker"))]
+async fn render_tracker_view(_view: &str, _args: RepoViewArgs<'_>) -> Option<Result<String, AppError>> {
+    None
+}
+
+#[cfg(feature = "tracker")]
+async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<String, AppError> {
+    match view {
+        "issues" => {
+            let status = a.params.get("status").map(String::as_str).unwrap_or("open");
+            let q = a.params.get("q").filter(|q| !q.is_empty()).map(String::as_str);
+            if let Some(q) = q {
+                validate::validate_query(q).map_err(AppError::bad_request)?;
+            }
+            let choice = |key: &str| -> Result<Option<&str>, AppError> {
+                let value = a.params.get(key).filter(|v| !v.is_empty()).map(String::as_str);
+                if let Some(id) = value.filter(|v| *v != "none") {
+                    validate::validate_issue_choice_id(id).map_err(AppError::bad_request)?;
+                }
+                Ok(value)
+            };
+            let param = |key: &str| a.params.get(key).map(|v| v.trim()).filter(|v| !v.is_empty());
+            let label = param("label");
+            if let Some(name) = label {
+                crate::validate::validate_label_name(name).map_err(AppError::bad_request)?;
+            }
+            let assignee = param("assignee");
+            if let Some(name) = assignee.filter(|name| *name != "none") {
+                gitquarry_core::auth::access::validate_username(name).map_err(AppError::bad_request)?;
+            }
+            let author = param("author");
+            if let Some(name) = author {
+                gitquarry_core::auth::access::validate_username(name).map_err(AppError::bad_request)?;
+            }
+            let milestone = match param("milestone") {
+                None => None,
+                Some("none") => Some(MilestoneFilter::None),
+                Some(raw) => Some(MilestoneFilter::Number(raw.parse().map_err(|_| {
+                    AppError::bad_request(anyhow::anyhow!("invalid milestone filter {raw:?}"))
+                })?)),
+            };
+            let sort = param("sort").unwrap_or("");
+            let sort = IssueSort::parse(sort)
+                .ok_or_else(|| AppError::bad_request(anyhow::anyhow!("unknown issue sort {sort:?}")))?;
+            let page = match param("page") {
+                None => 1,
+                Some(raw) => raw
+                    .parse()
+                    .ok()
+                    .filter(|page| *page >= 1)
+                    .ok_or_else(|| AppError::bad_request(anyhow::anyhow!("invalid page {raw:?}")))?,
+            };
+            let query = IssueListQuery {
+                status,
+                q,
+                priority: choice("priority")?,
+                kind: choice("kind")?,
+                label,
+                assignee,
+                milestone,
+                author,
+                sort,
+                page,
+            };
+            render_issues_list(a.ctx, a.resolved, a.name, &query, a.headers, a.locale).await
+        }
+        "issue" => {
+            let number = require_number(a.params, a.locale)?;
+            render_issue_detail(a.ctx, a.resolved, a.name, number, a.headers, a.locale).await
+        }
+        "new_issue" => {
+            let template = read_repo_template(a.resolved, a.mirror_path, "ISSUE_TEMPLATE.md").await;
+            let (config, _etag) = a.resolved.remote.get_repo_config().await?;
+            Ok(render_new_issue_form(
+                a.name,
+                template.as_deref(),
+                &NewIssueDraft::default(),
+                &config,
+                None,
+                a.headers,
+                a.locale,
+            )
+            .into_string())
+        }
+        "milestones" => render_milestones_list(a.ctx, a.resolved, a.name, a.headers, a.locale).await,
+        "board" => render_board(a.ctx, a.resolved, a.name, a.headers, a.locale).await,
+        _ => unreachable!("checked by TRACKER_VIEWS above"),
+    }
+}
+
 /// The shared HTML-rendering tail once a repo, its config, an open mirror,
 /// and a view/rev/path are all known — reached either the normal way
 /// (`handler_repo`'s `?view=`/`?ref=`/`?path=` dispatch) or via a
@@ -925,6 +1133,10 @@ async fn render_repo_view(
     params: &HashMap<String, String>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Response, AppError> {
+    // See `page_chrome::tracker_ui_active`'s own doc comment: `true` only
+    // when both `feature = "tracker"` is compiled in *and* `[tracker]` is
+    // actually configured for this deploy — either alone isn't enough.
+    let tracker_active = tracker_ui_active(ctx);
     let active_tab = match view {
         "log" | "commit" => "log",
         "refs" | "compare" => "refs",
@@ -932,8 +1144,26 @@ async fn render_repo_view(
         "about" | "activity" => "about",
         "summary" => "summary",
         "releases" | "release" => "releases",
+        "issues" | "issue" | "new_issue" | "milestones" | "merges" | "merge" | "new_merge" | "board"
+            if tracker_active =>
+        {
+            "issues"
+        }
         "merges" | "merge" | "new_merge" => "merges",
         _ => "tree", // tree, blob, blame
+    };
+    // Which of the "issues" tab's own sub-nav entries to highlight — see
+    // `page_chrome::project_subnav`'s own doc comment on why issues/merges/
+    // board/milestones share one top-level tab now. Only meaningful when
+    // `active_tab == "issues"`, which — per the match above — only happens
+    // when `tracker_active`; the sole reader (`sub_tabs` below) is itself
+    // `#[cfg(feature = "tracker")]`-gated, same as `project_subnav` it calls.
+    #[cfg(feature = "tracker")]
+    let active_sub = match view {
+        "merges" | "merge" | "new_merge" => "merges",
+        "board" => "board",
+        "milestones" => "milestones",
+        _ => "issues",
     };
     let density = effective_density(ctx, headers).await;
     let menu_extra = if active_tab == "about" {
@@ -941,7 +1171,11 @@ async fn render_repo_view(
         format!(
             "{} {}",
             render_repo_action_buttons(ctx, &name, &resolved.uid, headers).await,
-            render_text_size_buttons(&repo_link(&name, "about", rev).to_string(), size),
+            render_text_size_buttons(
+                &repo_link(&name, "about", rev).to_string(),
+                size,
+                &crate::webui::csrf_field(headers)
+            ),
         )
     } else {
         render_repo_action_buttons(ctx, &name, &resolved.uid, headers).await
@@ -949,7 +1183,7 @@ async fn render_repo_view(
     // Fetched once, rendered twice (`below_header` here and `render_about`'s
     // own sidebar copy below) — not gated on density the way it used to be,
     // so a density flip can hide/show whichever copy applies with pure CSS
-    // (`.header-lang`/`.sidebar-lang` in base.css) instead of needing a
+    // (`.header-lang`/`.sidebar-lang` in style/*.css) instead of needing a
     // reload to pick the other one up. Still about-only: every other tab
     // never pays for this walk at all.
     let languages = if active_tab == "about" {
@@ -962,6 +1196,13 @@ async fn render_repo_view(
     } else {
         String::new()
     };
+    #[cfg(feature = "tracker")]
+    let sub_tabs = if active_tab == "issues" {
+        project_subnav(&name, active_sub, locale).into_string()
+    } else {
+        String::new()
+    };
+    #[cfg(not(feature = "tracker"))]
     let sub_tabs = String::new();
     // Cheap (`for-each-ref`, no history walk) compared to `language_stats`
     // above, so unlike that one this runs on every tab, not just summary —
@@ -981,6 +1222,7 @@ async fn render_repo_view(
             menu_extra: &menu_extra,
             below_header: &below_header,
             sub_tabs: &sub_tabs,
+            tracker_active,
             locale,
         },
     );
@@ -1090,12 +1332,28 @@ async fn render_repo_view(
             }
             render_blame(&mirror.path, &name, config.display_name.as_deref(), rev, path, locale).await?
         }
-        other => {
-            return Err(AppError::bad_request(anyhow::anyhow!(
-                "{}",
-                gitquarry_i18n::shared::repo::unknown_view(locale, other)
-            )));
-        }
+        other => match render_tracker_view(
+            other,
+            RepoViewArgs {
+                ctx,
+                resolved: &resolved,
+                name: &name,
+                mirror_path: &mirror.path,
+                params,
+                headers,
+                locale,
+            },
+        )
+        .await
+        {
+            Some(body) => body?,
+            None => {
+                return Err(AppError::bad_request(anyhow::anyhow!(
+                    "{}",
+                    gitquarry_i18n::shared::repo::unknown_view(locale, other)
+                )));
+            }
+        },
     };
     // The browser tab reads the repo's public name, same as the heading —
     // the slug is already in the url right next to it.

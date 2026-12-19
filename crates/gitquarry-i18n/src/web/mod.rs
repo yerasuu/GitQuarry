@@ -15,6 +15,9 @@
 pub mod audit;
 pub mod auth;
 pub mod chrome;
+pub mod mirror_diff;
+pub mod mirror_force;
+pub mod publish_mirrors;
 pub mod remote_pulls;
 pub mod repo;
 pub mod repo_new;
@@ -22,3 +25,4 @@ pub mod repo_settings;
 pub mod repos;
 pub mod search;
 pub mod settings;
+pub mod webhooks;

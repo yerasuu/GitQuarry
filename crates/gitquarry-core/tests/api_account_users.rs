@@ -1,0 +1,475 @@
+//! `/_api/v1/users…` as a client sees it, through `api::router`: a username
+//! is public, an account only to its owner and to an instance admin, the
+//! preferences only to their owner, and the admin fields, creating and
+//! deleting only to an instance admin holding `admin:write`.
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use gitquarry_core::api;
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, User};
+use gitquarry_core::storage::audit;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_test_support::{Page, account, send};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+struct Env {
+    ctx: Arc<AppContext>,
+}
+
+impl Env {
+    fn new(dir: &Path) -> Env {
+        Env {
+            ctx: Arc::new(gitquarry_test_support::ctx(dir)),
+        }
+    }
+
+    async fn user(&self, username: &str, is_admin: bool) -> User {
+        let email = format!("{username}@example.com");
+        let mut user = account(&self.ctx, username, Some(&email)).await;
+        if is_admin {
+            user.is_admin = true;
+            self.put(&user).await;
+        }
+        user
+    }
+
+    async fn put(&self, user: &User) {
+        let (_, etag) = access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, &user.username)
+            .await
+            .unwrap();
+        access::put_user(self.ctx.backend().as_ref(), &self.ctx.cipher, user, etag.as_deref())
+            .await
+            .unwrap();
+    }
+
+    async fn stored(&self, username: &str) -> Option<User> {
+        access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, username)
+            .await
+            .unwrap()
+            .0
+    }
+
+    async fn token(&self, owner: &User, scopes: &[ApiScope]) -> String {
+        let grant = ApiGrant {
+            scopes: scopes.iter().copied().collect(),
+            paths: BTreeMap::new(),
+        };
+        domain::pat::create_api(
+            &self.ctx,
+            &owner.uid,
+            "agent",
+            BTreeMap::new(),
+            grant,
+            Lifetime::Default,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .1
+    }
+
+    async fn call(&self, method: Method, uri: &str, secret: &str, body: Option<Value>) -> Page {
+        self.call_with(method, uri, secret, body, None).await
+    }
+
+    async fn call_with(
+        &self,
+        method: Method,
+        uri: &str,
+        secret: &str,
+        body: Option<Value>,
+        if_match: Option<&str>,
+    ) -> Page {
+        let app = axum::Router::new()
+            .merge(api::router(&self.ctx))
+            .with_state(Arc::clone(&self.ctx));
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "gq.example")
+            .header(header::AUTHORIZATION, format!("Bearer {secret}"));
+        if let Some(tag) = if_match {
+            request = request.header(header::IF_MATCH, tag);
+        }
+        let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+        send(&app, request.body(body).unwrap()).await
+    }
+}
+
+fn json(page: &Page) -> Value {
+    serde_json::from_str(&page.body).unwrap_or_else(|_| panic!("not JSON: {}", page.body))
+}
+
+#[track_caller]
+fn ok(page: &Page) -> Value {
+    assert!(page.status.is_success(), "{} {}", page.status, page.body);
+    json(page)
+}
+
+#[track_caller]
+fn refused(page: &Page, status: StatusCode, code: &str) {
+    assert_eq!(page.status, status, "{}", page.body);
+    assert_eq!(json(page)["code"], code, "{}", page.body);
+}
+
+fn user_uri(user: &User) -> String {
+    format!("/_api/v1/users/{}", user.uid)
+}
+
+#[tokio::test]
+async fn an_owner_sees_their_account_and_only_the_username_of_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let bob = env.user("bob", false).await;
+    let reader = env.token(&alice, &[ApiScope::AccountRead]).await;
+
+    let page = env.call(Method::GET, &user_uri(&alice), &reader, None).await;
+    assert!(page.headers.contains_key(header::ETAG));
+    let own = ok(&page);
+    assert_eq!(own["uid"], alice.uid.as_str());
+    assert_eq!(own["username"], "alice");
+    assert_eq!(own["account"]["email"], "alice@example.com");
+    assert_eq!(own["account"]["is_admin"], false);
+    assert_eq!(own["account"]["preferences"]["theme"], Value::Null);
+    for secret in ["password_hash", "totp_secret", "session_epoch", "recovery"] {
+        assert!(!page.body.contains(secret), "{}", page.body);
+    }
+
+    let other = ok(&env.call(Method::GET, &user_uri(&bob), &reader, None).await);
+    assert_eq!(other["username"], "bob");
+    assert_eq!(other["account"], Value::Null);
+
+    let found = ok(&env
+        .call(Method::GET, "/_api/v1/users?username=bob", &reader, None)
+        .await);
+    assert_eq!(found["items"][0]["uid"], bob.uid.as_str());
+    assert_eq!(found["items"][0]["account"], Value::Null);
+    let none = ok(&env
+        .call(Method::GET, "/_api/v1/users?username=nobody", &reader, None)
+        .await);
+    assert_eq!(none["items"], json!([]));
+    refused(
+        &env.call(Method::GET, "/_api/v1/users?username=a%2Fb", &reader, None)
+            .await,
+        StatusCode::BAD_REQUEST,
+        "invalid_parameter",
+    );
+    refused(
+        &env.call(Method::GET, "/_api/v1/users", &reader, None).await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+
+    let missing = env
+        .call(Method::GET, &format!("/_api/v1/users/{}", Uid::new()), &reader, None)
+        .await;
+    refused(&missing, StatusCode::NOT_FOUND, "not_found");
+    let malformed = env.call(Method::GET, "/_api/v1/users/not-a-uid", &reader, None).await;
+    assert_eq!(malformed.body, missing.body);
+}
+
+#[tokio::test]
+async fn only_an_admin_with_admin_read_lists_every_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let bob = env.user("bob", false).await;
+    let root = env.user("root", true).await;
+    let admin = env.token(&root, &[ApiScope::AdminRead]).await;
+    let root_account = env.token(&root, &[ApiScope::AccountRead]).await;
+    let pretender = env.token(&alice, &[ApiScope::AccountRead, ApiScope::AdminRead]).await;
+
+    let first = ok(&env.call(Method::GET, "/_api/v1/users?limit=2", &admin, None).await);
+    let names: Vec<&str> = first["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["username"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["alice", "bob"]);
+    assert_eq!(first["items"][1]["account"]["email"], "bob@example.com");
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let rest = ok(&env
+        .call(
+            Method::GET,
+            &format!("/_api/v1/users?limit=2&cursor={cursor}"),
+            &admin,
+            None,
+        )
+        .await);
+    assert_eq!(rest["items"][0]["username"], "root");
+    assert_eq!(rest["next_cursor"], Value::Null);
+
+    for token in [&root_account, &pretender] {
+        refused(
+            &env.call(Method::GET, "/_api/v1/users", token, None).await,
+            StatusCode::FORBIDDEN,
+            "forbidden",
+        );
+        let other = ok(&env.call(Method::GET, &user_uri(&bob), token, None).await);
+        assert_eq!(other["account"], Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn preferences_are_changed_only_by_their_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let bob = env.user("bob", false).await;
+    let root = env.user("root", true).await;
+    let writer = env.token(&alice, &[ApiScope::AccountWrite]).await;
+    let reader = env.token(&alice, &[ApiScope::AccountRead]).await;
+    let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
+    let prefs = json!({ "theme": "dark", "text_size": "lg", "favorites_public": true });
+
+    let dry = ok(&env
+        .call(
+            Method::PATCH,
+            &format!("{}?dry_run=true", user_uri(&alice)),
+            &writer,
+            Some(prefs.clone()),
+        )
+        .await);
+    assert_eq!(dry["account"]["preferences"]["theme"], "dark");
+    assert_eq!(env.stored("alice").await.unwrap().theme_default, "");
+
+    let changed = ok(&env
+        .call(Method::PATCH, &user_uri(&alice), &writer, Some(prefs.clone()))
+        .await);
+    assert_eq!(changed["account"]["preferences"]["text_size"], "lg");
+    let stored = env.stored("alice").await.unwrap();
+    assert_eq!(
+        (stored.theme_default.as_str(), stored.text_size_default.as_str()),
+        ("dark", "lg")
+    );
+    assert!(stored.favorites_public);
+
+    refused(
+        &env.call(
+            Method::PATCH,
+            &user_uri(&alice),
+            &writer,
+            Some(json!({ "theme": "neon" })),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "invalid_parameter",
+    );
+    refused(
+        &env.call(
+            Method::PATCH,
+            &user_uri(&alice),
+            &writer,
+            Some(json!({ "password": "x" })),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "invalid_parameter",
+    );
+    refused(
+        &env.call(Method::PATCH, &user_uri(&alice), &reader, Some(prefs.clone()))
+            .await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    refused(
+        &env.call(Method::PATCH, &user_uri(&bob), &writer, Some(prefs.clone()))
+            .await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    refused(
+        &env.call(Method::PATCH, &user_uri(&bob), &admin, Some(prefs)).await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    assert_eq!(env.stored("bob").await.unwrap().theme_default, "");
+}
+
+#[tokio::test]
+async fn admin_fields_need_an_instance_admin_holding_admin_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let bob = env.user("bob", false).await;
+    let root = env.user("root", true).await;
+    let escalate = env.token(&alice, &[ApiScope::AccountWrite, ApiScope::AdminWrite]).await;
+    let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
+    let admin_read = env.token(&root, &[ApiScope::AdminRead, ApiScope::AccountWrite]).await;
+
+    for body in [json!({ "is_admin": true }), json!({ "storage_quota_bytes": 1 })] {
+        refused(
+            &env.call(Method::PATCH, &user_uri(&alice), &escalate, Some(body.clone()))
+                .await,
+            StatusCode::FORBIDDEN,
+            "forbidden",
+        );
+        refused(
+            &env.call(Method::PATCH, &user_uri(&bob), &admin_read, Some(body)).await,
+            StatusCode::FORBIDDEN,
+            "forbidden",
+        );
+    }
+    assert!(!env.stored("alice").await.unwrap().is_admin);
+
+    let promoted = ok(&env
+        .call(
+            Method::PATCH,
+            &user_uri(&bob),
+            &admin,
+            Some(json!({ "is_admin": true, "storage_quota_bytes": 1000 })),
+        )
+        .await);
+    assert_eq!(promoted["account"]["is_admin"], true);
+    let stored = env.stored("bob").await.unwrap();
+    assert!(stored.is_admin);
+    assert_eq!(stored.storage_quota_bytes, Some(1000));
+    ok(&env
+        .call(
+            Method::PATCH,
+            &user_uri(&bob),
+            &admin,
+            Some(json!({ "storage_quota_bytes": null })),
+        )
+        .await);
+    assert_eq!(env.stored("bob").await.unwrap().storage_quota_bytes, None);
+
+    refused(
+        &env.call(
+            Method::PATCH,
+            &user_uri(&root),
+            &admin,
+            Some(json!({ "is_admin": false })),
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    assert!(env.stored("root").await.unwrap().is_admin);
+
+    let stale = env
+        .call_with(
+            Method::PATCH,
+            &user_uri(&bob),
+            &admin,
+            Some(json!({ "is_admin": false })),
+            Some("\"0123456789abcdef0123456789abcdef\""),
+        )
+        .await;
+    refused(&stale, StatusCode::PRECONDITION_FAILED, "precondition_failed");
+    assert!(env.stored("bob").await.unwrap().is_admin);
+
+    let trail = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+    assert!(
+        trail
+            .iter()
+            .any(|e| e.action == "user.set_admin" && e.actor == "root" && e.target == "bob"),
+        "{trail:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_admin_creates_and_deletes_users_but_never_themselves() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let root = env.user("root", true).await;
+    let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
+    let pretender = env.token(&alice, &[ApiScope::AccountWrite, ApiScope::AdminWrite]).await;
+    let carol = json!({ "username": "carol", "email": "carol@example.com" });
+
+    refused(
+        &env.call(Method::POST, "/_api/v1/users", &pretender, Some(carol.clone()))
+            .await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    let dry = ok(&env
+        .call(Method::POST, "/_api/v1/users?dry_run=true", &admin, Some(carol.clone()))
+        .await);
+    assert_eq!(dry["uid"], Value::Null);
+    assert_eq!(dry["account"]["email"], "carol@example.com");
+    assert!(env.stored("carol").await.is_none());
+
+    let page = env
+        .call(Method::POST, "/_api/v1/users", &admin, Some(carol.clone()))
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let created = json(&page);
+    let uid = created["uid"].as_str().unwrap().to_string();
+    assert_eq!(page.location(), format!("/_api/v1/users/{uid}"));
+    let stored = env.stored("carol").await.unwrap();
+    assert_eq!(stored.uid.as_str(), uid);
+    assert!(stored.password_hash.is_none() && !stored.is_admin);
+
+    refused(
+        &env.call(Method::POST, "/_api/v1/users", &admin, Some(carol)).await,
+        StatusCode::CONFLICT,
+        "already_exists",
+    );
+    refused(
+        &env.call(
+            Method::POST,
+            "/_api/v1/users?dry_run=true",
+            &admin,
+            Some(json!({ "username": "alice" })),
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "already_exists",
+    );
+    for bad in [
+        json!({ "username": "a/b" }),
+        json!({ "username": "dave", "email": "not an email" }),
+        json!({ "username": "dave", "pubkey": "ssh-ed25519 nope" }),
+    ] {
+        refused(
+            &env.call(Method::POST, "/_api/v1/users", &admin, Some(bad)).await,
+            StatusCode::BAD_REQUEST,
+            "invalid_parameter",
+        );
+    }
+
+    let carol_uri = format!("/_api/v1/users/{uid}");
+    refused(
+        &env.call(Method::DELETE, &carol_uri, &pretender, None).await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    ok(&env
+        .call(Method::DELETE, &format!("{carol_uri}?dry_run=true"), &admin, None)
+        .await);
+    assert!(env.stored("carol").await.is_some());
+    let deleted = ok(&env.call(Method::DELETE, &carol_uri, &admin, None).await);
+    assert_eq!(deleted["username"], "carol");
+    assert!(env.stored("carol").await.is_none());
+    refused(
+        &env.call(Method::DELETE, &carol_uri, &admin, None).await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    );
+    refused(
+        &env.call(Method::DELETE, &user_uri(&root), &admin, None).await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    assert!(env.stored("root").await.is_some());
+
+    let own_trail = ok(&env.call(Method::GET, "/_api/v1/tokens/self/audit", &admin, None).await);
+    let actions: Vec<&str> = own_trail["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(actions, ["user.delete_user", "user.add_user"]);
+}

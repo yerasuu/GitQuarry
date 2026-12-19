@@ -1,0 +1,39 @@
+/* 16px flat (not `--fs`/em-relative): under 16px, mobile Safari auto-zooms
+   the whole page on focus, which then doesn't zoom back out on blur — this
+   one has to stay put across every density pick too. */
+form input, form select, form textarea { font-family: inherit; font-size: 16px; padding: var(--pad-y-sm) var(--pad-x-sm);
+                                          border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+                                          background: var(--bg); color: var(--fg); transition: border-color .15s ease; }
+form input:focus, form select:focus, form textarea:focus { border-color: var(--accent); }
+/* Same vertical padding as inputs/selects/textareas above (`--pad-y-sm`),
+   only wider horizontally — so a button sitting inline next to an input
+   (the index search box, the fork form, ...) lines up edge-to-edge instead
+   of standing a few px taller. */
+form button { font-family: inherit; font-size: 16px; padding: var(--pad-y-sm) var(--pad-x-sm); border: 1px solid var(--border-strong);
+              border-radius: var(--radius-sm); background: var(--surface); color: var(--fg); cursor: pointer;
+              box-shadow: 0 1px 0 rgba(0, 0, 0, 0.05); transition: background-color .15s ease, border-color .15s ease; }
+form button:hover { background: var(--surface-3); border-color: var(--border-strongest); }
+form button:active { background: var(--surface-4); box-shadow: none; }
+/* `.btn` itself is no longer defined here — `vendor/styler.css`'s own
+   `button, .btn` rule (solid accent fill, shadow, `.secondary`/`.danger`
+   variants) applies directly now, already keyed to this project's own
+   density tokens (`--comp-pad-sm-*`, phase-1/2a). `.btn-group` stays
+   gitquarry's own: it connects adjacent `.btn`s each wrapped in their own
+   `<form>` (star+watch, in `header_bar`) — styler's own `.btn-group` uses
+   a direct-child combinator (`.btn-group > .btn`) that only matches a
+   button as an immediate child, not one nested inside a form, so it never
+   actually applies to this DOM shape; this hand-rolled version does. */
+.btn-group { display: inline-flex; }
+.btn-group form { margin-left: -1px; }
+.btn-group form:first-child { margin-left: 0; }
+.btn-group .btn { border-radius: 0; }
+.btn-group form:first-child .btn { border-radius: 4px 0 0 4px; }
+.btn-group form:last-child .btn { border-radius: 0 4px 4px 0; }
+/* Native checkbox/radio controls otherwise ignore the theme entirely (browser
+   default blue, or an unstyled gray outline that clashes with a dark
+   background) — this is the one cross-browser-safe way to tint them without
+   rebuilding the control from scratch. */
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+/* Narrow-viewport overrides live in their own `mobile.css` now — see that
+   file's own doc comment for why. */
+

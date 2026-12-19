@@ -73,3 +73,20 @@ pub async fn read_blob(git_dir: &Path, rev: &str, path: &str) -> Result<Vec<u8>>
     )
     .await
 }
+
+/// At most `max_bytes` of the blob `sha`, and whether it was cut short. By
+/// sha rather than `rev:path`, so the bytes are those of the object the
+/// caller already looked up and sized.
+pub async fn read_blob_capped(git_dir: &Path, sha: &str, max_bytes: u64) -> Result<(Vec<u8>, bool)> {
+    crate::git::run_truncating(
+        Some(git_dir),
+        &[
+            OsStr::new("cat-file"),
+            OsStr::new("blob"),
+            OsStr::new("--end-of-options"),
+            OsStr::new(sha),
+        ],
+        max_bytes,
+    )
+    .await
+}

@@ -92,6 +92,13 @@ fn a_project_path_that_cant_name_a_real_project_is_refused() {
     assert!(GitLabForge::new("https://gitlab.example.com/group/sub/proj.git", "tok").is_ok());
 }
 
+#[test]
+fn a_host_the_http_client_would_read_differently_is_refused() {
+    assert!(GitLabForge::new("http://169.254.169.254\\.example.com/a/b", "tok").is_err());
+    assert!(GitLabForge::new("http://169.254.169.254%2f.example.com/a/b", "tok").is_err());
+    assert!(GitLabForge::new("http://[::1]:8080/a/b", "tok").is_ok());
+}
+
 #[tokio::test]
 async fn a_merged_mr_falls_back_to_sha_when_merge_commit_sha_is_absent() {
     let (base, _seen) = fake_gitlab(|path| {

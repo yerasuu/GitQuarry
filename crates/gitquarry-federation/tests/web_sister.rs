@@ -2,6 +2,7 @@ use gitquarry_federation::entities::Peer;
 use gitquarry_federation::gossip::GossipCandidateWire;
 use gitquarry_federation::sister::SisterBanEntry;
 use gitquarry_federation::state::FederationState;
+use gitquarry_federation::validate::PeerTransport;
 use gitquarry_federation::web::router;
 use gitquarry_federation::{access, instance_client, sister};
 use gitquarry_test_support::{Page, federation_state, send};
@@ -85,7 +86,7 @@ async fn a_handshake_confirms_on_both_sides_once_each_side_requested() {
         .await
         .unwrap();
     assert!(
-        !instance_client::sister_handshake(&b_url, "instance-a", &secret_a)
+        !instance_client::sister_handshake(&b_url, "instance-a", &secret_a, PeerTransport::AllowInsecure)
             .await
             .unwrap()
     );
@@ -94,7 +95,7 @@ async fn a_handshake_confirms_on_both_sides_once_each_side_requested() {
         .await
         .unwrap();
     assert!(
-        instance_client::sister_handshake(&a_url, "instance-b", &secret_b)
+        instance_client::sister_handshake(&a_url, "instance-b", &secret_b, PeerTransport::AllowInsecure)
             .await
             .unwrap()
     );
@@ -122,7 +123,7 @@ async fn a_forged_handshake_is_refused_because_the_real_peer_wont_vouch_for_it()
     // Anyone can claim to be instance-b while a's request is pending; a
     // asks the real instance-b, which never staged this secret.
     assert!(
-        !instance_client::sister_handshake(&a_url, "instance-b", "attacker-secret")
+        !instance_client::sister_handshake(&a_url, "instance-b", "attacker-secret", PeerTransport::AllowInsecure)
             .await
             .unwrap()
     );
@@ -150,9 +151,16 @@ async fn receive_handshake_rejects_a_different_secret_once_already_confirmed() {
     // An unauthenticated caller who knows "acme" is a sister can't hijack
     // the relationship by re-POSTing a different secret once it's
     // confirmed.
-    let hijacked = sister::receive_handshake(state.backend.as_ref(), &state.cipher, "me", "acme", "attacker-secret")
-        .await
-        .unwrap();
+    let hijacked = sister::receive_handshake(
+        state.backend.as_ref(),
+        &state.cipher,
+        "me",
+        "acme",
+        "attacker-secret",
+        PeerTransport::SecureOnly,
+    )
+    .await
+    .unwrap();
     assert!(!hijacked);
     assert_eq!(
         sister::credential_for(state.backend.as_ref(), &state.cipher, "acme")
@@ -164,9 +172,16 @@ async fn receive_handshake_rejects_a_different_secret_once_already_confirmed() {
 
     // Retrying with the *same* secret stays idempotent (a lost response
     // shouldn't strand the initiator in a permanent "waiting" state).
-    let retried = sister::receive_handshake(state.backend.as_ref(), &state.cipher, "me", "acme", "real-secret")
-        .await
-        .unwrap();
+    let retried = sister::receive_handshake(
+        state.backend.as_ref(),
+        &state.cipher,
+        "me",
+        "acme",
+        "real-secret",
+        PeerTransport::SecureOnly,
+    )
+    .await
+    .unwrap();
     assert!(retried);
 }
 
@@ -248,9 +263,16 @@ async fn ban_event_applies_and_bans_get_reflects_it() {
     access::put_peer(state.backend.as_ref(), &state.cipher, &local, None)
         .await
         .unwrap();
-    gitquarry_federation::domain::peer::ban(state.backend.as_ref(), &state.cipher, "spammer", "spam", "admin")
-        .await
-        .unwrap();
+    gitquarry_federation::domain::peer::ban(
+        state.backend.as_ref(),
+        &state.cipher,
+        "spammer",
+        "spam",
+        "admin",
+        state.peer_transport,
+    )
+    .await
+    .unwrap();
 
     // "stranger" is acme's own ban, so acme never gets it handed back —
     // only what this instance decided itself.

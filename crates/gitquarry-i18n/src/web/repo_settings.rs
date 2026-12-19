@@ -93,12 +93,57 @@ msg!(required_reviewers_prose() {
 });
 msg!(required_reviewers_placeholder() { Locale::Es => "alice, bob", Locale::En => "alice, bob" });
 
+msg!(close_issues_heading() { Locale::Es => "cierre de issues al mergear", Locale::En => "closing issues on merge" });
+msg!(close_issues_prose() {
+    Locale::Es => "Un MR mergeado cierra los issues que su título o descripción nombran con closes #N (o fixes, resolves). Por defecto solo los cierra un merge a la rama por defecto, como en GitHub; un merge a otra rama los deja abiertos.",
+    Locale::En => "A merged MR closes the issues its title or description names with closes #N (or fixes, resolves). By default only a merge into the default branch closes them, as on GitHub; a merge into another branch leaves them open.",
+});
+msg!(close_issues_default_branch() {
+    Locale::Es => "solo merges a la rama por defecto",
+    Locale::En => "only merges into the default branch",
+});
+msg!(close_issues_any_branch() { Locale::Es => "merges a cualquier rama", Locale::En => "merges into any branch" });
+msg!(close_issues_saved() { Locale::Es => "cierre de issues actualizado.", Locale::En => "issue closing updated." });
+msg!(close_issues_unknown(value: &str) {
+    Locale::Es => "regla de cierre de issues desconocida: {value}",
+    Locale::En => "unknown issue-closing rule: {value}",
+});
+
 msg!(labels_heading() { Locale::Es => "etiquetas", Locale::En => "labels" });
 msg!(labels_prose() {
     Locale::Es => "Vocabulario de etiquetas asignables a issues y merge requests de este repo, formato nombre:#color separado por comas.",
     Locale::En => "This repo's label vocabulary, assignable to issues and merge requests, name:#color pairs, comma-separated.",
 });
 msg!(labels_placeholder() { Locale::Es => "bug:#d73a4a, mejora:#a2eeef", Locale::En => "bug:#d73a4a, enhancement:#a2eeef" });
+
+msg!(workflow_heading() { Locale::Es => "flujo de issues", Locale::En => "issue workflow" });
+msg!(workflow_prose() {
+    Locale::Es => "Estados por los que pasa un issue, uno por linea y en orden: id | nombre, o id | nombre | terminal para los que lo cierran. Un issue nuevo entra en el primer estado no terminal; cerrar lleva al primer terminal. Un estado que usa algun issue no se puede borrar ni cambiar entre abierto y terminal.",
+    Locale::En => "The states an issue moves through, one per line and in order: id | name, or id | name | terminal for those that close it. A new issue starts in the first non-terminal state; closing moves it to the first terminal one. A state any issue is in can't be deleted or switched between open and terminal.",
+});
+msg!(save_workflow_confirm() {
+    Locale::Es => "¿guardar el flujo de issues?",
+    Locale::En => "save the issue workflow?",
+});
+msg!(workflow_saved() { Locale::Es => "flujo de issues actualizado.", Locale::En => "issue workflow updated." });
+
+msg!(issue_fields_heading() { Locale::Es => "prioridades y tipos", Locale::En => "priorities and kinds" });
+msg!(issue_fields_prose() {
+    Locale::Es => "Prioridades y tipos que puede llevar un issue, uno por linea: id | nombre. Las prioridades van de mayor a menor; ordenar por prioridad sigue este orden. Vacio vuelve a los valores por defecto. Una entrada que usa algun issue no se puede borrar.",
+    Locale::En => "The priorities and kinds an issue can carry, one per line: id | name. Priorities go from highest to lowest; sorting by priority follows this order. Empty goes back to the defaults. An entry any issue uses can't be deleted.",
+});
+msg!(issue_priorities_label() { Locale::Es => "prioridades", Locale::En => "priorities" });
+msg!(issue_kinds_label() { Locale::Es => "tipos", Locale::En => "kinds" });
+msg!(save_issue_priorities_confirm() {
+    Locale::Es => "¿guardar las prioridades de issues?",
+    Locale::En => "save the issue priorities?",
+});
+msg!(save_issue_kinds_confirm() {
+    Locale::Es => "¿guardar los tipos de issues?",
+    Locale::En => "save the issue kinds?",
+});
+msg!(issue_priorities_saved() { Locale::Es => "prioridades de issues actualizadas.", Locale::En => "issue priorities updated." });
+msg!(issue_kinds_saved() { Locale::Es => "tipos de issues actualizados.", Locale::En => "issue kinds updated." });
 
 msg!(lfs_limit_heading() { Locale::Es => "limite de tamano (LFS)", Locale::En => "size limit (LFS)" });
 msg!(lfs_limit_prose() {
@@ -130,6 +175,14 @@ msg!(visibility_limited_option() {
     Locale::En => "limited (logged-in users only)",
 });
 msg!(visibility_private_option() { Locale::Es => "privado", Locale::En => "private" });
+msg!(visibility_unlisted_option() {
+    Locale::Es => "oculto (no se lista; lo abre cualquiera con el enlace)",
+    Locale::En => "unlisted (not listed; anyone with the link can open it)",
+});
+msg!(visibility_unlisted_hint() {
+    Locale::Es => "Oculto no es secreto: el nombre de un repo se puede adivinar, y quien lo conozca puede leerlo y clonarlo sin iniciar sesion. Solo evita que aparezca en el indice, la busqueda, los perfiles y la federacion. Para restringir la lectura, elige privado.",
+    Locale::En => "Unlisted is not secret: a repo's name can be guessed, and anyone who knows it can read and clone the repo without signing in. It only keeps the repo off the index, search, profiles and federation. To restrict reading, choose private.",
+});
 msg!(archived_checkbox_hint() {
     Locale::Es => "rechaza pushes, se mantiene visible/clonable",
     Locale::En => "rejects pushes, stays visible/clonable",
@@ -235,15 +288,35 @@ msg!(delete_mirror_confirm(label: &str) {
     Locale::Es => "¿eliminar el espejo '{label}'? no se puede deshacer.",
     Locale::En => "delete mirror '{label}'? this cannot be undone.",
 });
+msg!(delete_mirror_purge_heading(label: &str) {
+    Locale::Es => "Eliminar el espejo '{label}' y sus registros",
+    Locale::En => "Delete mirror '{label}' and its records",
+});
+msg!(delete_mirror_purge_warning(deletions: usize, forces: usize, pending: usize) {
+    Locale::Es => "Este espejo aún tiene {deletions} borrado(s) aplicado(s) y {forces} sobrescritura(s) forzada(s) que se pueden restaurar, y {pending} borrado(s) en cola. Al eliminarlo se purgan todos sus registros y sus merge requests vinculados: ya no se podrá restaurar ninguno de esos refs, y gitquarry repack --apply dejará de conservar sus objetos.",
+    Locale::En => "This mirror still has {deletions} applied deletion(s) and {forces} forced overwrite(s) that can be restored, and {pending} queued deletion(s). Deleting it purges all its records and linked merge requests: none of those refs can be restored any more, and gitquarry repack --apply stops keeping their objects.",
+});
+msg!(delete_mirror_purge_button() {
+    Locale::Es => "eliminar y purgar los registros",
+    Locale::En => "delete and purge the records",
+});
+msg!(delete_mirror_needs_confirmation() {
+    Locale::Es => "este espejo tiene registros que aún se pueden restaurar: confirma abajo para eliminarlo.",
+    Locale::En => "this mirror has records that can still be restored: confirm below to delete it.",
+});
+msg!(mirror_removed(purged: usize) {
+    Locale::Es => "espejo eliminado; {purged} registro(s) purgado(s).",
+    Locale::En => "mirror removed; {purged} record(s) purged.",
+});
 msg!(add_mirror_button() { Locale::Es => "agregar espejo", Locale::En => "add mirror" });
 msg!(save_mirror_button() { Locale::Es => "guardar espejo", Locale::En => "save mirror" });
-msg!(mirror_token_shown_once_prefix() {
-    Locale::Es => "Token guardado para \"",
-    Locale::En => "Token saved for \"",
+msg!(mirror_added_token_saved() {
+    Locale::Es => "espejo agregado; token guardado.",
+    Locale::En => "mirror added; token saved.",
 });
-msg!(mirror_token_shown_once_suffix() {
-    Locale::Es => "\" — se muestra una sola vez, guardalo ahora:",
-    Locale::En => "\" — shown only once, save it now:",
+msg!(mirror_updated_token_saved() {
+    Locale::Es => "espejo actualizado; token guardado.",
+    Locale::En => "mirror updated; token saved.",
 });
 msg!(mirror_field_label_sync_merge_requests() {
     Locale::Es => "sincronizar merge requests",
@@ -257,9 +330,217 @@ msg!(mirror_branch_patterns_placeholder() {
     Locale::Es => "release/*, main (vacio = todas las ramas)",
     Locale::En => "release/*, main (empty = every branch)",
 });
+msg!(mirror_field_label_tag_patterns() {
+    Locale::Es => "patrones de tag",
+    Locale::En => "tag patterns",
+});
+msg!(mirror_tag_patterns_placeholder() {
+    Locale::Es => "v*, release/** (vacío = todos los tags)",
+    Locale::En => "v*, release/** (empty = every tag)",
+});
+msg!(mirror_field_label_move_tags() {
+    Locale::Es => "mover tags que se movieron en un lado (nunca los protegidos)",
+    Locale::En => "move tags that moved on one side (never protected ones)",
+});
+msg!(mirror_field_label_deletions() { Locale::Es => "borrados", Locale::En => "deletions" });
+msg!(deletions_off_option() { Locale::Es => "desactivados", Locale::En => "off" });
+msg!(deletions_confirm_option() { Locale::Es => "con confirmación", Locale::En => "confirm each" });
+msg!(deletions_auto_option() { Locale::Es => "automáticos", Locale::En => "automatic" });
+msg!(mirror_deletions_hint() {
+    Locale::Es => "Desactivados por defecto: un ref borrado en un lado se deja en el otro. «Con confirmación» pone cada borrado en una cola para aprobarlo; «automáticos» lo aplica en la siguiente sincronización. Los borrados se muestran antes de aplicarse, tienen un tope por ejecución y nunca tocan refs protegidos ni la rama por defecto.",
+    Locale::En => "Off by default: a ref deleted on one side is left on the other. \"Confirm each\" queues every deletion for approval; \"automatic\" applies it on the next sync. Deletions are previewed before they apply, capped per run and never touch protected refs or the default branch.",
+});
+msg!(mirror_field_label_max_deletions() {
+    Locale::Es => "borrados máximos por ejecución",
+    Locale::En => "max deletions per run",
+});
+msg!(mirror_max_deletions_placeholder() {
+    Locale::Es => "vacío = 5 o el 10 % de los refs sincronizados, el menor",
+    Locale::En => "empty = 5 or 10% of synced refs, whichever is smaller",
+});
+msg!(mirror_invalid_max_deletions() {
+    Locale::Es => "los borrados máximos por ejecución deben ser un número entre 1 y 1000.",
+    Locale::En => "max deletions per run must be a number between 1 and 1000.",
+});
+msg!(mirror_on_diverge_heading() {
+    Locale::Es => "si los dos lados divergen",
+    Locale::En => "when both sides diverge",
+});
+msg!(on_diverge_class_branches() { Locale::Es => "ramas", Locale::En => "branches" });
+msg!(on_diverge_class_tags() { Locale::Es => "tags", Locale::En => "tags" });
+msg!(on_diverge_class_releases() { Locale::Es => "releases", Locale::En => "releases" });
+msg!(on_diverge_class_assets() { Locale::Es => "adjuntos de releases", Locale::En => "release assets" });
+msg!(on_diverge_manual_option() { Locale::Es => "manual", Locale::En => "manual" });
+msg!(on_diverge_local_wins_option() { Locale::Es => "gana el local", Locale::En => "local wins" });
+msg!(on_diverge_remote_wins_option() { Locale::Es => "gana el remoto", Locale::En => "remote wins" });
+msg!(on_diverge_newest_wins_option() { Locale::Es => "gana el más reciente", Locale::En => "newest wins" });
+msg!(mirror_on_diverge_hint() {
+    Locale::Es => "Manual por defecto: no se toca ningún lado, se marca como divergido y lo resuelves tú con el diff. Los demás niveles sobrescriben automáticamente el lado que pierde en el barrido periódico y en «sincronizar ahora», por la misma vía que el forzado a mano: dejan un registro recuperable, comparten su tope de 10 sobrescrituras por espejo cada 24 horas y nunca tocan refs protegidos ni la rama por defecto. «Gana el local» necesita push, «gana el remoto» necesita pull y «gana el más reciente», las dos direcciones; este último compara la fecha del committer (o del tagger en un tag anotado) y deja el ref divergido si empatan o si una fecha está en el futuro.",
+    Locale::En => "Manual by default: neither side is touched, the object is marked diverged and you resolve it with the diff. The other levels overwrite the losing side automatically in the periodic sweep and on \"sync now\", the same way a manual force does: they keep a recoverable record, share its cap of 10 overwrites per mirror every 24 hours and never touch protected refs or the default branch. \"Local wins\" needs push, \"remote wins\" needs pull and \"newest wins\" both directions; the latter compares the committer date (the tagger date for an annotated tag) and leaves the ref diverged on a tie or when a date is in the future.",
+});
+msg!(on_diverge_no_effect_yet() {
+    Locale::Es => "(se guarda, pero aún no tiene efecto: releases y adjuntos no se sincronizan todavía)",
+    Locale::En => "(stored, but no effect yet: releases and assets don't sync yet)",
+});
+msg!(on_diverge_auto_warning() {
+    Locale::Es => "Atención: con un nivel automático en ramas o tags, la siguiente sincronización puede sobrescribir historia de un lado sin pedir confirmación. Cada sobrescritura se puede restaurar desde la lista de sobrescrituras forzadas mientras dure la retención.",
+    Locale::En => "Warning: with an automatic level for branches or tags, the next sync may overwrite one side's history without asking. Each overwrite can be restored from the list of forced overwrites for as long as the retention lasts.",
+});
+msg!(mirror_field_label_sync_priority() {
+    Locale::Es => "prioridad (0-100)",
+    Locale::En => "priority (0-100)",
+});
+msg!(mirror_sync_priority_hint() {
+    Locale::Es => "Solo ordena los espejos de este repo en cada barrido (primero el más alto) y desempata cuando dos espejos discrepan; nunca sobrescribe nada por sí sola. Vacío = 50.",
+    Locale::En => "Only orders this repo's mirrors within a sweep (highest first) and breaks ties when two mirrors disagree; it never overwrites anything by itself. Empty = 50.",
+});
+msg!(mirror_invalid_sync_priority() {
+    Locale::Es => "la prioridad debe ser un número entre 0 y 100.",
+    Locale::En => "priority must be a number between 0 and 100.",
+});
 msg!(linked_mrs_heading() { Locale::Es => "merge requests vinculados", Locale::En => "linked merge requests" });
 msg!(no_linked_mrs_hint() { Locale::Es => "(sin merge requests vinculados todavia)", Locale::En => "(no linked merge requests yet)" });
 msg!(mr_link_table_header_local() { Locale::Es => "local", Locale::En => "local" });
 msg!(mr_link_table_header_external() { Locale::Es => "externa", Locale::En => "external" });
 msg!(mr_link_table_header_cursor() { Locale::Es => "ultimo sync", Locale::En => "last synced" });
 msg!(permission_saved() { Locale::Es => "permiso guardado.", Locale::En => "permission saved." });
+
+msg!(mirror_field_label_retention_days() {
+    Locale::Es => "días que se guarda un borrado aplicado (para restaurarlo)",
+    Locale::En => "days an applied deletion stays restorable",
+});
+msg!(mirror_retention_days_placeholder() { Locale::Es => "vacío = 30", Locale::En => "empty = 30" });
+msg!(mirror_invalid_retention_days() {
+    Locale::Es => "los días de retención deben ser un número entre 1 y 365.",
+    Locale::En => "retention days must be a number between 1 and 365.",
+});
+msg!(deletions_auto_warning() {
+    Locale::Es => "Atención: con borrados automáticos la siguiente sincronización puede borrar refs locales (ramas y tags) sin pedir confirmación. Cada borrado se puede restaurar mientras dure la retención.",
+    Locale::En => "Warning: with automatic deletions the next sync may delete local refs (branches and tags) without asking. Each deletion can be restored for as long as the retention lasts.",
+});
+msg!(mirror_branches_heading() { Locale::Es => "ramas", Locale::En => "branches" });
+msg!(mirror_tags_heading() { Locale::Es => "tags", Locale::En => "tags" });
+msg!(ref_reason_tag_moved() {
+    Locale::Es => "el tag apunta a otro sitio en un lado y no se movió",
+    Locale::En => "the tag points elsewhere on one side and was not moved",
+});
+msg!(ref_reason_protected() {
+    Locale::Es => "protegido: un mirror nunca lo mueve ni lo borra",
+    Locale::En => "protected: a mirror never moves or deletes it",
+});
+msg!(ref_reason_not_a_commit() {
+    Locale::Es => "el tag apunta a un árbol o un blob, no se puede ordenar",
+    Locale::En => "the tag names a tree or a blob, which can't be ordered",
+});
+msg!(ref_reason_deleted_one_side() {
+    Locale::Es => "borrado en un lado y dejado en el otro",
+    Locale::En => "deleted on one side and left on the other",
+});
+msg!(ref_reason_delete_conflict() {
+    Locale::Es => "borrado en un lado y cambiado en el otro",
+    Locale::En => "deleted on one side and changed on the other",
+});
+msg!(ref_reason_deletion_pending() {
+    Locale::Es => "borrado a la espera de aprobación",
+    Locale::En => "deletion waiting for approval",
+});
+msg!(ref_reason_deletion_capped() {
+    Locale::Es => "más borrados que el tope por ejecución: no se aplicó ninguno",
+    Locale::En => "more deletions than the per-run cap: none was applied",
+});
+msg!(ref_reason_remote_empty() {
+    Locale::Es => "el remoto no listó ningún ref: no se borró nada",
+    Locale::En => "the remote listed no refs: nothing was deleted",
+});
+msg!(ref_reason_unknown() { Locale::Es => "motivo desconocido", Locale::En => "unknown reason" });
+msg!(deletions_pending_heading() { Locale::Es => "borrados pendientes", Locale::En => "pending deletions" });
+msg!(deletions_pending_none() { Locale::Es => "ningún borrado en cola.", Locale::En => "no deletion queued." });
+msg!(deletions_header_ref() { Locale::Es => "ref", Locale::En => "ref" });
+msg!(deletions_header_side() { Locale::Es => "se borra en", Locale::En => "deleted on" });
+msg!(deletions_header_sha() { Locale::Es => "commit", Locale::En => "commit" });
+msg!(deletions_header_status() { Locale::Es => "estado", Locale::En => "status" });
+msg!(deletions_side_local() { Locale::Es => "este repo", Locale::En => "this repo" });
+msg!(deletions_side_remote() { Locale::Es => "el remoto", Locale::En => "the remote" });
+msg!(deletions_status_pending() { Locale::Es => "pendiente", Locale::En => "pending" });
+msg!(deletions_status_approved() { Locale::Es => "aprobado", Locale::En => "approved" });
+msg!(deletions_status_cancelled() { Locale::Es => "descartado", Locale::En => "discarded" });
+msg!(deletions_approve_button() { Locale::Es => "aprobar borrados", Locale::En => "approve deletions" });
+msg!(deletions_discard_button() { Locale::Es => "descartar", Locale::En => "discard" });
+msg!(deletions_preview_button() { Locale::Es => "vista previa de la próxima ejecución", Locale::En => "preview the next run" });
+msg!(deletions_applied_heading() { Locale::Es => "borrados aplicados", Locale::En => "applied deletions" });
+msg!(deletions_applied_none() { Locale::Es => "ningún borrado aplicado todavía.", Locale::En => "no deletion applied yet." });
+msg!(deletions_header_deleted_at() { Locale::Es => "borrado", Locale::En => "deleted" });
+msg!(deletions_header_by() { Locale::Es => "por", Locale::En => "by" });
+msg!(deletions_restore_button() { Locale::Es => "restaurar", Locale::En => "restore" });
+msg!(deletions_restored_label(by: &str) { Locale::Es => "restaurado por {by}", Locale::En => "restored by {by}" });
+msg!(deletions_expired_label() { Locale::Es => "retención vencida", Locale::En => "retention over" });
+msg!(deletions_approved_flash(count: usize) {
+    Locale::Es => "{count} borrado(s) aprobado(s): se aplican en la siguiente sincronización.",
+    Locale::En => "{count} deletion(s) approved: applied on the next sync.",
+});
+msg!(deletions_discarded_flash(count: usize) {
+    Locale::Es => "{count} borrado(s) descartado(s).",
+    Locale::En => "{count} deletion(s) discarded.",
+});
+msg!(deletions_nothing_selected() {
+    Locale::Es => "no hay borrados pendientes que decidir.",
+    Locale::En => "no pending deletion to decide on.",
+});
+msg!(deletions_invalid_entry() {
+    Locale::Es => "la lista de borrados enviada no es válida; recarga la página.",
+    Locale::En => "the submitted deletion list is not valid; reload the page.",
+});
+msg!(deletions_invalid_restore() {
+    Locale::Es => "el borrado a restaurar no es válido; recarga la página.",
+    Locale::En => "the deletion to restore is not valid; reload the page.",
+});
+msg!(deletions_refused_not_found() {
+    Locale::Es => "ese borrado ya no está en la cola.",
+    Locale::En => "that deletion is no longer queued.",
+});
+msg!(deletions_refused_sha_changed() {
+    Locale::Es => "el ref cambió desde que se planeó el borrado; revísalo otra vez.",
+    Locale::En => "the ref changed since the deletion was planned; review it again.",
+});
+msg!(deletions_refused_cancelled() {
+    Locale::Es => "ese borrado fue descartado.",
+    Locale::En => "that deletion was discarded.",
+});
+msg!(deletions_restored_flash(ref_name: &str) { Locale::Es => "ref {ref_name} restaurado.", Locale::En => "ref {ref_name} restored." });
+msg!(deletions_restored_already_flash(ref_name: &str) {
+    Locale::Es => "{ref_name} ya existe en ese commit: solo se marcó el registro como restaurado.",
+    Locale::En => "{ref_name} already exists at that commit: the record was only marked restored.",
+});
+msg!(restore_refused_no_record() {
+    Locale::Es => "ningún borrado de ese ref se puede restaurar (no hay, ya se restauró o venció).",
+    Locale::En => "no deletion of that ref can be restored (none, restored already or expired).",
+});
+msg!(restore_refused_ref_exists(sha: &str) {
+    Locale::Es => "el ref existe otra vez en {sha}; una restauración nunca lo sobrescribe.",
+    Locale::En => "the ref exists again at {sha}; a restore never overwrites it.",
+});
+msg!(restore_refused_objects_missing() {
+    Locale::Es => "los objetos del ref borrado ya no están en este repo.",
+    Locale::En => "the deleted ref's objects are no longer in this repo.",
+});
+msg!(restore_refused_policy(reason: &str) {
+    Locale::Es => "la política de este repo lo rechaza: {reason}",
+    Locale::En => "refused by this repo's policy: {reason}",
+});
+msg!(deletions_preview_nothing() { Locale::Es => "la próxima ejecución no borraría nada.", Locale::En => "the next run would delete nothing." });
+msg!(deletions_preview_queue(refs: &str) {
+    Locale::Es => "la próxima ejecución pondría en cola para aprobar: {refs}",
+    Locale::En => "the next run would queue for approval: {refs}",
+});
+msg!(deletions_preview_apply(refs: &str) {
+    Locale::Es => "la próxima ejecución borraría: {refs}",
+    Locale::En => "the next run would delete: {refs}",
+});
+msg!(deletions_preview_capped(cap: u32, refs: &str) {
+    Locale::Es => "son más que el tope de {cap} por ejecución, no se borraría ninguno: {refs}",
+    Locale::En => "more than the cap of {cap} per run, none would be deleted: {refs}",
+});
+msg!(deletions_preview_remote_empty(refs: &str) {
+    Locale::Es => "el remoto no listó ningún ref, no se borraría nada: {refs}",
+    Locale::En => "the remote listed no refs, nothing would be deleted: {refs}",
+});

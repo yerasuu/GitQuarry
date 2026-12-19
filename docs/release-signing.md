@@ -1,0 +1,177 @@
+# Release signing and provenance (kb #307)
+
+The self-deploy chain (kb #294) installs whatever release it is handed, so
+the deploy must be able to tell a release the owner approved from one a
+compromised CI, mirror or bucket produced. This document is the process,
+what each piece proves, and what it leaves open.
+
+Scripts: `scripts/deploy/make-provenance.sh`, `scripts/deploy/sign-release.sh`
+(owner's machine), `scripts/deploy/verify-release.sh` (deploy target).
+Signers: `deploy/release-signers`. Tested by
+`crates/gitquarry-server/tests/release_verify.rs`.
+
+Based on [git verify-tag](https://git-scm.com/docs/git-verify-tag),
+[git config: gpg.ssh.allowedSignersFile, gpg.minTrustLevel](https://git-scm.com/docs/git-config)
+and [ssh-keygen(1): -Y sign, -Y verify, -Y find-principals, ALLOWED SIGNERS](https://man.openbsd.org/ssh-keygen).
+
+## The release dir
+
+A release is one flat directory:
+
+| File | Made by | Content |
+| --- | --- | --- |
+| artifacts (`gitquarry`, an image archive, an SBOM, ...) | the build | anything; names limited to `[A-Za-z0-9._+-]`, not starting with `.` or `-` |
+| `provenance.txt` | `make-provenance.sh`, where the build ran | the record below |
+| `SHA256SUMS` | `sign-release.sh` | `<sha256>  <name>` for every file above, in `sha256sum` format |
+| `SHA256SUMS.sig` | `sign-release.sh` | the owner's `ssh-keygen -Y sign` of `SHA256SUMS`, namespace `gitquarry-release-vX.Y.Z` |
+
+### Provenance record
+
+`provenance.txt`, one `key: value` per line, each key exactly once:
+
+```
+format: gitquarry-provenance 1
+tag: v0.8.0
+commit: <40-hex sha the tag points at>
+base-image: rust@sha256:<64 hex>
+rustc: rustc 1.98.0 (... )
+cargo-lock-sha256: <sha256 of Cargo.lock at that commit>
+```
+
+- `commit` and `cargo-lock-sha256` are read from the tag
+  (`refs/tags/vX.Y.Z^{commit}`), never the working tree.
+- `base-image` must be pinned by digest: `rust:1.98-bookworm` names whatever
+  the registry serves today. Take it from the builder (`docker buildx` or
+  `docker inspect --format '{{index .RepoDigests 0}}' rust:1.98-bookworm`).
+- `rustc` defaults to the local `rustc --version`; pass the builder's with
+  `--rustc` when the build ran in a container.
+- `verify-release.sh` reads `format`, `tag` and `commit`; the other lines are
+  the record a human or a rebuild compares against. A new key needs no new
+  format; changing the meaning of one does (`format: gitquarry-provenance 2`).
+
+## Process
+
+1. **Tag.** The owner signs `vX.Y.Z` as today (CLAUDE.md, Versioning), with
+   an SSH key listed in `deploy/release-signers`:
+   `git -c gpg.format=ssh -c user.signingkey="$HOME/.ssh/release_key.pub" tag -s vX.Y.Z`.
+2. **Build.** CI (or the owner) builds from the tag, writes the artifacts to
+   a release dir and runs
+   `make-provenance.sh --repo . --tag vX.Y.Z --base-image IMAGE@sha256:HEX --out DIR/provenance.txt`.
+   CI may also publish a `SHA256SUMS`; it is not trusted, only compared.
+3. **Approve.** The owner downloads the release dir and runs, on his own
+   machine:
+   ```sh
+   scripts/deploy/sign-release.sh --release-dir DIR --tag vX.Y.Z --repo . \
+       --key ~/.ssh/release_key --signers deploy/release-signers
+   ```
+   It refuses a `provenance.txt` for another tag, and a CI `SHA256SUMS` that
+   doesn't match the files; it writes `SHA256SUMS` and `SHA256SUMS.sig`
+   and then runs `verify-release.sh` on the result, so a key missing from
+   the list or a tag at the wrong commit shows up here, not at deploy time.
+   Read `provenance.txt` before signing: the signature is the owner's word
+   that this build came from that tag.
+4. **Deploy.** The target runs `verify-release.sh` before it stops, pulls,
+   migrates or starts anything (contract below). Any failure aborts the
+   deploy with the old release untouched.
+
+## What `verify-release.sh` checks
+
+In this order, stopping at the first failure:
+
+1. **Tag.** `refs/tags/vX.Y.Z` exists in `--repo`, is an annotated tag whose
+   object names `vX.Y.Z`, carries an SSH signature (a GPG one is refused:
+   the deploy host's keyring is not the signers list), and `git verify-tag`
+   accepts it with `gpg.ssh.allowedSignersFile` = the signers list,
+   `gpg.minTrustLevel=fully` (a key outside the list is refused even on a
+   git that would print "Good signature" for it) and `gpg.ssh.program` forced
+   to `ssh-keygen`. The caller's and system git config are ignored.
+2. **Sums signature.** `ssh-keygen -Y find-principals` finds the signer of
+   `SHA256SUMS.sig` in the list, and `ssh-keygen -Y verify` accepts it in
+   the namespace `gitquarry-release-vX.Y.Z`. The version is in the
+   namespace, so the owner's signature of v0.7.0 never verifies as v0.8.0,
+   even over identical bytes.
+3. **Files.** `SHA256SUMS` is well formed (no duplicates, no paths), every
+   listed file is a regular file with that hash, and the dir holds no file
+   it doesn't list.
+4. **Provenance.** `provenance.txt` is listed (so step 3 covered it), has
+   exactly one `format`, `tag` and `commit`, its `tag` is `vX.Y.Z`, and the
+   tag points at its `commit`.
+
+The script only reads: no fetch, no write outside its own temp dir.
+
+## Contract for the deploy script (kb #309)
+
+```sh
+scripts/deploy/verify-release.sh --release-dir DIR --tag vX.Y.Z \
+    --repo GITDIR --signers FILE
+```
+
+| Exit | Meaning | Output |
+| --- | --- | --- |
+| 0 | every check passed | stdout: `verify-release: OK vX.Y.Z commit <sha>` |
+| 1 | a check failed; the deploy must abort | stderr: one line `verify-release: FAIL <reason>` |
+| 2 | usage error (missing or malformed argument, missing tool); nothing was checked | stderr: one line |
+
+- `--tag` must be `vMAJOR.MINOR.PATCH`.
+- `--repo` is a git dir that already has the tag (the deploy fetches it
+  first: `git fetch origin tag vX.Y.Z`); a relative `--signers` is resolved
+  against the current directory.
+- `--signers` must come from the **running** release's checkout or an
+  operator-managed path, never from the release being installed: otherwise
+  a release could add its own signer.
+- Verify a copy only the deploy user can write (download into a fresh
+  `mktemp -d`, verify, then install from that same dir): a file swapped
+  between the check and its use is not covered.
+- Needs a `git` that verifies SSH signatures (`gpg.format=ssh`), an
+  `ssh-keygen` with `-Y find-principals` and `-Y verify`, and `sha256sum`
+  or `shasum`. Tested with git 2.56 and OpenSSH 10.6.
+
+## Trust model
+
+- **Trusted:** the owner's release key, which lives on his machine (or a
+  hardware token) and is never given to CI; the signers list on the target;
+  `git`, `ssh-keygen` and the OS of the target.
+- **Not trusted:** CI, its runners and secrets; the registry and the
+  storage the release dir is downloaded from; the network; the git remote
+  the tag is fetched from.
+- **What follows:** a compromised CI can build anything and publish it, but
+  it cannot produce a `SHA256SUMS.sig` that verifies, so it cannot deploy.
+  It cannot move a release to another commit either: the tag is signed and
+  must point at the commit the signed provenance names. Replaying an old,
+  genuinely signed release under a new version fails the namespace. Serving
+  an old release under its own version is a rollback, which the deploy
+  decides with `gitquarry release-compat` (docs/release-compat.md), not this
+  script.
+
+## Key rotation
+
+- **Add a key:** append its line to `deploy/release-signers`
+  (`principal namespaces="git,gitquarry-release-v*" ssh-ed25519 AAAA...`),
+  release it under a tag signed by a key already in the list; targets
+  trust the new key once they run a release that carries the new list.
+  Releasing with the new key before that fails verification on the targets.
+- **Retire a key:** add the new key first (above), release, then remove the
+  old line in a later release. Releases signed only by the old key stop
+  verifying once the target runs that list.
+- **Compromised key:** remove its line on every target by hand (the
+  operator-managed copy), then release the updated list signed by the
+  remaining key. The `valid-after`/`valid-before` options of the
+  allowed-signers format can bound a key in time; for the sums signature
+  `ssh-keygen -Y verify` checks them against the current time.
+
+## Not covered
+
+- **Reproducible builds.** Nothing rebuilds the artifact to check it matches
+  the commit; the owner's signature vouches for the build, and the
+  provenance record is what a later rebuild would compare against.
+- **The owner's machine or key.** A stolen release key can sign anything.
+  Keep it with a passphrase or on a hardware token (`ed25519-sk`).
+- **Image digests at runtime.** An image archive is covered if it is a file
+  of the release dir; pulling `image:tag` from a registry at deploy time is
+  not. Load the verified archive, or pull by the digest it records.
+- **Freshness.** An old valid release under its own tag verifies; refusing a
+  downgrade is the deploy's rollback policy.
+- **SBOM content.** The SBOM is signed like any artifact, not analysed.
+- **Revocation lists.** No `gpg.ssh.revocationFile`; removing a key from the
+  list is the revocation.
+- **CI changes.** No workflow publishes a release dir yet; that is kb #309.

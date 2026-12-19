@@ -13,15 +13,20 @@
 //! admin-add uses) does that, called from the auto-link tick once a
 //! candidate qualifies.
 
+use crate::validate::{PeerTransport, validate_git_base_url, validate_web_base_url};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Oldest-by-`last_seen` entries get dropped first once over this —
 /// candidates are cheap, unverified-until-promoted data, a generous cap is
 /// just a memory bound, not a correctness concern.
 const MAX_CANDIDATES: usize = 500;
+
+/// Per linked peer and tick, the same bound `web::gossip` puts on an inbound
+/// announce's `known_peers`.
+const MAX_RELAYED_CANDIDATES: usize = 64;
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -71,8 +76,10 @@ pub struct GossipTable {
 
 impl GossipTable {
     /// Upserts one candidate. `reporter` is `None` for a self-announcement
-    /// (the candidate telling us about itself directly) and `Some(name)`
-    /// when relayed inside another instance's `known_peers` — either way
+    /// or an entry nobody can be held to, and `Some(name)` only when it came
+    /// from linked peer `name`'s own list, fetched by this instance from the
+    /// URL it stored for `name` — a name in a request body proves nothing,
+    /// and every `Some` counts towards an auto-link. Either way
     /// the caller must have already independently verified this candidate
     /// really answers at `web_base_url` before calling this (see
     /// `web::gossip`'s own doc comment): this table never trusts an
@@ -177,19 +184,84 @@ impl GossipTable {
     }
 }
 
+/// Re-verifies `candidate` for real before ever letting it into the table
+/// — a `None` verification (unreachable, or not a real gitquarry instance)
+/// means it's silently dropped, never stored as a hint to try again later
+/// (the announcer, or another peer, will just re-offer it on a future
+/// tick if it's real). Both URLs are validated first, exactly as an
+/// admin-supplied peer's are — a gossiped candidate is another instance's
+/// claim and must clear the same bar before this instance ever dials it.
+pub(crate) async fn verify_and_report(
+    table: &GossipTable,
+    candidate: &GossipCandidateWire,
+    reporter: Option<&str>,
+    transport: PeerTransport,
+) {
+    if validate_web_base_url(&candidate.web_base_url, transport).is_err()
+        || validate_git_base_url(&candidate.git_base_url, transport).is_err()
+    {
+        return;
+    }
+    if crate::instance_client::verify_instance(&candidate.web_base_url, transport)
+        .await
+        .is_ok()
+    {
+        table.report(
+            &candidate.name,
+            &candidate.web_base_url,
+            &candidate.git_base_url,
+            reporter,
+        );
+    }
+}
+
+/// Pulls `peer`'s own gossip list from the URL this instance stored when it
+/// linked it, and credits each verified entry to `peer` — the only way a
+/// candidate gains a reporter, since an inbound announce can't prove who
+/// sent it. Capped like an inbound announce: a linked peer is trusted to
+/// vouch, not to make this instance dial an unbounded list.
+async fn corroborate_from(gossip: Arc<GossipTable>, peer_name: String, web_base_url: String, transport: PeerTransport) {
+    let mut candidates = match crate::instance_client::fetch_gossip_peers(&web_base_url, transport).await {
+        Ok(candidates) => candidates,
+        Err(e) => {
+            tracing::warn!(target: "gitquarry_federation::gossip", peer = %peer_name, error = %format!("{e:#}"), "couldn't fetch a linked peer's gossip list");
+            return;
+        }
+    };
+    candidates.truncate(MAX_RELAYED_CANDIDATES);
+    let mut set = tokio::task::JoinSet::new();
+    for candidate in candidates {
+        let gossip = Arc::clone(&gossip);
+        let peer_name = peer_name.clone();
+        set.spawn(async move { verify_and_report(&gossip, &candidate, Some(&peer_name), transport).await });
+    }
+    while set.join_next().await.is_some() {}
+}
+
 /// One join/bootstrap round against `seed_url` (section 5 step 1) — POSTs
 /// `self_info` plus a sample of what's already known, merges back whatever
 /// the seed answers with (each entry independently re-verified first, same
-/// as `web::gossip::handler_announce` does for an inbound announce).
-async fn announce_once(gossip: &GossipTable, seed_url: &str, self_info: &GossipCandidateWire) {
+/// as `web::gossip::handler_announce` does for an inbound announce,
+/// including its URL validation: the seed's answer is another instance's
+/// claim, so an `http://` candidate is dropped here unless `transport` allows
+/// it).
+async fn announce_once(
+    gossip: &GossipTable,
+    seed_url: &str,
+    self_info: &GossipCandidateWire,
+    transport: PeerTransport,
+) {
     let sample = gossip.sample(32);
-    match crate::instance_client::announce(seed_url, self_info, &sample).await {
+    match crate::instance_client::announce(seed_url, self_info, &sample, transport).await {
         Ok(resp) => {
             for candidate in resp.known_peers {
-                if candidate.name == self_info.name {
+                if candidate.name == self_info.name
+                    || validate_web_base_url(&candidate.web_base_url, transport).is_err()
+                    || validate_git_base_url(&candidate.git_base_url, transport).is_err()
+                {
                     continue;
                 }
-                if crate::instance_client::verify_instance(&candidate.web_base_url)
+                if crate::instance_client::verify_instance(&candidate.web_base_url, transport)
                     .await
                     .is_ok()
                 {
@@ -206,32 +278,57 @@ async fn announce_once(gossip: &GossipTable, seed_url: &str, self_info: &GossipC
 /// Runs [`announce_once`] against every configured seed, once, at startup
 /// — section 5 step 1. Best-effort per seed: one unreachable seed must
 /// never stop the others, or stop federation from starting at all.
-pub async fn bootstrap_seeds(gossip: &GossipTable, seed_peers: &[String], self_info: &GossipCandidateWire) {
+pub async fn bootstrap_seeds(
+    gossip: &GossipTable,
+    seed_peers: &[String],
+    self_info: &GossipCandidateWire,
+    transport: PeerTransport,
+) {
     for seed in seed_peers {
-        announce_once(gossip, seed, self_info).await;
+        announce_once(gossip, seed, self_info, transport).await;
     }
 }
 
-/// Checks every not-yet-linked candidate against the auto-link threshold
-/// and promotes qualifying ones via the same [`crate::domain::peer::add`]
-/// path a manual admin-add uses — section 5 step 5. A promotion failure
-/// (the candidate went down between corroboration and promotion, a name
-/// collision, ...) is logged and skipped, never fatal to the tick.
+/// Collects corroboration by pulling every non-banned linked peer's own
+/// gossip list, then checks every not-yet-linked candidate against the
+/// auto-link threshold and promotes qualifying ones via the same
+/// [`crate::domain::peer::add`] path a manual admin-add uses — section 5
+/// step 5. A promotion failure (the candidate went down between
+/// corroboration and promotion, a name collision, ...) is logged and
+/// skipped, never fatal to the tick.
 pub async fn run_auto_link_tick(
     backend: &dyn s3db::Backend,
     cipher: &s3db::Cipher,
-    gossip: &GossipTable,
+    gossip: &Arc<GossipTable>,
     min_sources: u32,
     min_age_secs: u64,
+    transport: PeerTransport,
 ) {
-    let linked: HashSet<String> = match crate::access::list_all_peers(backend, cipher).await {
-        Ok(peers) => peers.into_iter().map(|p| p.name).collect(),
+    let peers = match crate::access::list_all_peers(backend, cipher).await {
+        Ok(peers) => peers,
         Err(e) => {
             tracing::warn!(target: "gitquarry_federation::gossip", error = %format!("{e:#}"), "auto-link tick couldn't list current peers");
             return;
         }
     };
+    let mut set = tokio::task::JoinSet::new();
+    for peer in peers.iter().filter(|p| !p.banned) {
+        set.spawn(corroborate_from(
+            Arc::clone(gossip),
+            peer.name.clone(),
+            peer.web_base_url.clone(),
+            transport,
+        ));
+    }
+    while set.join_next().await.is_some() {}
+    // A banned peer is no longer asked for its list, so it must not vouch for a candidate either.
+    let banned: HashSet<String> = peers.iter().filter(|p| p.banned).map(|p| p.name.clone()).collect();
+    let linked: HashSet<String> = peers.into_iter().filter(|p| !p.banned).map(|p| p.name).collect();
     for candidate in gossip.auto_link_candidates(min_sources, min_age_secs, &linked) {
+        // Dropped from `linked` above, a banned peer would otherwise be offered again on every tick.
+        if banned.contains(&candidate.name) {
+            continue;
+        }
         match crate::domain::peer::add(
             backend,
             cipher,
@@ -240,6 +337,7 @@ pub async fn run_auto_link_tick(
             &candidate.git_base_url,
             crate::entities::PeerAccessLevel::BrowseOnly,
             true,
+            transport,
         )
         .await
         {
@@ -269,18 +367,18 @@ pub async fn run_auto_link_tick(
 /// correr en el mismo tick de gossip" reasoning: one timer, not several
 /// independently-drifting ones).
 pub async fn run_periodic_tick(
+    shutdown: gitquarry_wire::shutdown::ModuleShutdown,
     state: std::sync::Arc<crate::state::FederationState>,
     interval_secs: u64,
     auto_link_min_sources: u32,
     auto_link_min_age_secs: u64,
 ) {
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(1)));
-    loop {
-        ticker.tick().await;
+    while shutdown.next_tick(&mut ticker).await {
         if let Some(self_info) = &state.self_announce {
             let sample = state.gossip.sample(8);
             for peer in sample {
-                announce_once(&state.gossip, &peer.web_base_url, self_info).await;
+                announce_once(&state.gossip, &peer.web_base_url, self_info, state.peer_transport).await;
             }
         }
         run_auto_link_tick(
@@ -289,6 +387,7 @@ pub async fn run_periodic_tick(
             &state.gossip,
             auto_link_min_sources,
             auto_link_min_age_secs,
+            state.peer_transport,
         )
         .await;
     }

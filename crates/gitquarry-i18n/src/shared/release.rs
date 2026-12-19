@@ -1,4 +1,4 @@
-//! Release/asset messages — `gitquarry_domain::release` and
+//! Release/asset messages — `gitquarry_core::domain::release` and
 //! `webui::repo::releases`'s upload/download paths.
 
 use super::super::{Locale, msg};
@@ -20,6 +20,24 @@ msg!(
     release_not_found(tag: &str) {
         Locale::Es => "no existe un release para el tag '{tag}'",
         Locale::En => "no release exists for tag '{tag}'",
+    }
+);
+
+msg!(
+    /// `domain::release::plan_tag`: the commit a new release's tag should
+    /// point at names no commit of the repo.
+    release_target_not_a_commit(target: &str) {
+        Locale::Es => "'{target}' no es un commit de este repo",
+        Locale::En => "'{target}' isn't a commit of this repo",
+    }
+);
+
+msg!(
+    /// `domain::release::plan_tag`: the tag exists, but at another commit
+    /// than the one the release was asked to wrap.
+    release_tag_points_elsewhere(tag: &str, target: &str) {
+        Locale::Es => "el tag '{tag}' ya existe y no apunta a '{target}'",
+        Locale::En => "tag '{tag}' already exists and doesn't point at '{target}'",
     }
 );
 

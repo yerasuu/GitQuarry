@@ -1,5 +1,5 @@
-  --bg: #15171a; --fg: #e8e8e8; --fg2: #ccc; --muted: #999;
-  --border: #2a2d31; --border-strong: #444; --border-strongest: #555;
+  --bg: #15171a; --input-bg: #15171a; --fg: #e6e8eb; --fg2: #c9ced4; --muted: #9aa1a9;
+  --border: #2a2d31; --border-strong: #3b4047; --border-strongest: #4c525a;
   --surface: #1e2124; --surface-2: #1c1f22; --surface-3: #23262a; --surface-4: #2c2f33;
   --code-bg: #1a1c1f; --code-border: #34373b;
   /* `#e0574f`, the mockup's brand red — see light.css's matching comment

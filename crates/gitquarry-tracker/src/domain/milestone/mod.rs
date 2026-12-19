@@ -1,0 +1,195 @@
+//! Every mutation of a [`crate::storage::milestones::MilestoneMeta`] goes
+//! through here — same `domain`/`web` boundary [`crate::domain::issue`]'s
+//! doc comment describes: transport-agnostic, `anyhow::Result`, no CSRF/
+//! session/audit concerns, those stay in `webui::repo::milestones`.
+//!
+//! A milestone has no comments/assignees of its own — just a title, an
+//! optional description and due date, and a status. An issue points at a
+//! milestone by number ([`crate::storage::issues::IssueMeta::milestone`]).
+//! Unlike a label or an assignee, a milestone *does* carry a back-reference:
+//! [`MilestoneMeta::open_issues`]/`closed_issues`, maintained incrementally
+//! by [`bump_counts`] from `domain::issue::edit` (milestone reassignment)
+//! and `domain::issue::transition` (status change), and recomputed from the
+//! issues by [`recount`]/[`list_reconciled`] when they have drifted.
+
+use crate::domain::{DomainError, validate_line, validate_text};
+use crate::i18n;
+use crate::state::{TrackerState, TrackerTarget};
+use crate::storage::milestones::{self, MilestoneMeta, MilestoneStatus};
+use anyhow::{Result, bail};
+use gitquarry_i18n::Locale;
+use gitquarry_wire::time::now_stamp;
+use s3db::Cas;
+
+mod counts;
+mod date;
+
+pub use counts::{bump_counts, list_reconciled, recount};
+pub use date::{is_iso_date, is_overdue, today};
+
+/// Same cap as an issue title: both are one heading-sized line.
+const MAX_TITLE_BYTES: usize = 256;
+
+/// The milestones page renders every milestone's description at once, so
+/// the cap is per milestone times however many a repo has; a quarter of an
+/// issue body still fits a long release plan.
+const MAX_DESCRIPTION_BYTES: usize = 16 * 1024;
+
+/// Returns the trimmed title and due date, the empty due date meaning none.
+/// A due date must be a real `YYYY-MM-DD` day, except `unchanged`: the value
+/// the milestone already stores, which an edit of another field resubmits
+/// as it was and which may be free text from before validation.
+fn validate_fields(
+    title: &str,
+    description: &str,
+    due_date: &str,
+    unchanged: Option<&str>,
+    locale: Locale,
+) -> Result<(String, String)> {
+    let title = validate_line("milestone title", title, MAX_TITLE_BYTES)?;
+    validate_text("milestone description", description, MAX_DESCRIPTION_BYTES)?;
+    let due_date = due_date.trim();
+    if !due_date.is_empty() && unchanged != Some(due_date) && !is_iso_date(due_date) {
+        bail!(DomainError::Invalid(i18n::invalid_due_date(locale)));
+    }
+    Ok((title, due_date.to_string()))
+}
+
+pub async fn create(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    title: &str,
+    description: &str,
+    due_date: &str,
+) -> Result<MilestoneMeta> {
+    let (title, due_date) = validate_fields(title, description, due_date, None, Locale::En)?;
+    let number = milestones::next_milestone_number(state.backend.as_ref(), &state.cipher, &target.uid).await?;
+    let stamp = now_stamp();
+    let milestone = MilestoneMeta {
+        number,
+        title,
+        description: description.to_string(),
+        due_date,
+        status: MilestoneStatus::Open,
+        open_issues: 0,
+        closed_issues: 0,
+        created_at: stamp.clone(),
+        updated_at: stamp,
+    };
+    let cas = milestones::put_milestone(state.backend.as_ref(), &state.cipher, &target.uid, &milestone, None).await?;
+    if cas != Cas::Ok {
+        bail!("milestone number collision — the counter is supposed to guarantee this never happens");
+    }
+    Ok(milestone)
+}
+
+pub async fn get(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Option<MilestoneMeta>> {
+    let (milestone, _etag) =
+        milestones::get_milestone(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    Ok(milestone)
+}
+
+/// Title/description/due-date, changed together in a single get-etag/
+/// mutate/CAS-put. `status` doesn't move through here; [`close`]/[`reopen`]
+/// stay the only way to change it.
+pub async fn edit(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    title: &str,
+    description: &str,
+    due_date: &str,
+    locale: Locale,
+) -> Result<Cas> {
+    let (milestone, etag) =
+        milestones::get_milestone(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let Some(mut milestone) = milestone else {
+        bail!(DomainError::NotFound(i18n::milestone_not_found(locale, number)));
+    };
+    let (title, due_date) = validate_fields(title, description, due_date, Some(&milestone.due_date), locale)?;
+    milestone.title = title;
+    milestone.description = description.to_string();
+    milestone.due_date = due_date;
+    milestone.updated_at = now_stamp();
+    milestones::put_milestone(
+        state.backend.as_ref(),
+        &state.cipher,
+        &target.uid,
+        &milestone,
+        etag.as_deref(),
+    )
+    .await
+}
+
+/// Dated milestones first, by date; the sort is stable, so undated ones keep
+/// the storage order, newest-first.
+fn due_order(milestone: &MilestoneMeta) -> (bool, &str) {
+    if is_iso_date(&milestone.due_date) {
+        (false, &milestone.due_date)
+    } else {
+        (true, "")
+    }
+}
+
+/// Every milestone on `target`, open and closed both, soonest due date
+/// first. Undated ones, and those whose stored due date predates validation
+/// and isn't a date, come last, newest-first.
+pub async fn list(state: &TrackerState, target: &TrackerTarget) -> Result<Vec<MilestoneMeta>> {
+    let mut all = milestones::list_milestones(&state.backend, &state.cipher, &target.uid).await?;
+    all.sort_by(|a, b| due_order(a).cmp(&due_order(b)));
+    Ok(all)
+}
+
+/// `Err` if `number` doesn't exist or isn't currently in `expected` status —
+/// same shape as `domain::issue::transition`.
+async fn transition(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    expected: MilestoneStatus,
+    next: MilestoneStatus,
+    locale: Locale,
+) -> Result<Cas> {
+    let (milestone, etag) =
+        milestones::get_milestone(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let Some(mut milestone) = milestone else {
+        bail!(DomainError::NotFound(i18n::milestone_not_found(locale, number)));
+    };
+    if milestone.status != expected {
+        bail!(DomainError::Invalid(i18n::milestone_wrong_status(locale)));
+    }
+    milestone.status = next;
+    milestone.updated_at = now_stamp();
+    milestones::put_milestone(
+        state.backend.as_ref(),
+        &state.cipher,
+        &target.uid,
+        &milestone,
+        etag.as_deref(),
+    )
+    .await
+}
+
+pub async fn close(state: &TrackerState, target: &TrackerTarget, number: u64, locale: Locale) -> Result<Cas> {
+    transition(
+        state,
+        target,
+        number,
+        MilestoneStatus::Open,
+        MilestoneStatus::Closed,
+        locale,
+    )
+    .await
+}
+
+pub async fn reopen(state: &TrackerState, target: &TrackerTarget, number: u64, locale: Locale) -> Result<Cas> {
+    transition(
+        state,
+        target,
+        number,
+        MilestoneStatus::Closed,
+        MilestoneStatus::Open,
+        locale,
+    )
+    .await
+}

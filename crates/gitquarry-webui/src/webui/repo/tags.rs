@@ -9,7 +9,7 @@ use crate::auth::web::login;
 use crate::webui::page_chrome::{HeaderExtras, header_bar};
 use crate::webui::{
     AppError, State_, effective_density, effective_locale, effective_theme, layout, repo_link, require_csrf,
-    require_login, url_encode,
+    require_login, tracker_ui_active, url_encode,
 };
 use axum::extract::{Form, Path, State};
 use axum::http::HeaderMap;
@@ -29,21 +29,31 @@ use gitquarry_i18n::web::repo::refs as t;
 /// common parent below `webui::repo`.
 async fn require_write_target(
     ctx: &AppContext,
+    headers: &HeaderMap,
     me: &User,
     repo: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<(ResolvedRepo, String), AppError> {
     let name = validate::sanitize_path(repo).map_err(AppError::bad_request)?;
-    let Some(resolved) = ctx.resolve_repo(&name).await? else {
-        return Err(AppError::not_found(anyhow::anyhow!(
+    let not_found = || {
+        AppError::not_found(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::repo_not_found(locale, &name)
-        )));
+        ))
+    };
+    let Some(resolved) = ctx.resolve_repo(&name).await? else {
+        return Err(not_found());
     };
     let perm =
         gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, &name)
             .await?;
     if perm < Some(Permission::Developer) {
+        // 404 for a repo the caller can't even see, so a refused write
+        // doesn't confirm that a private repo exists.
+        let (config, _etag) = resolved.remote.get_repo_config().await?;
+        if !super::can_view_repo(ctx, headers, &name, config.visibility).await? {
+            return Err(not_found());
+        }
         return Err(AppError::forbidden(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::write_permission_required(locale)
@@ -65,7 +75,7 @@ pub(crate) struct TagForm {
 /// The repo is in the path, so it can land on the repo's refs page, where the tag forms live
 /// rather than on the router's generic "back to the index" fallback.
 pub(crate) async fn handler_mutation_get(Path(repo): Path<String>) -> Response {
-    axum::response::Redirect::to(&format!("/{}?view=refs", url_encode(&repo))).into_response()
+    crate::webui::guards::repo_mutation_redirect(&repo, "?view=refs")
 }
 
 pub(crate) async fn handler_create_post(
@@ -80,7 +90,7 @@ pub(crate) async fn handler_create_post(
     };
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
-    let (resolved, name) = require_write_target(&ctx, &me, &repo, locale).await?;
+    let (resolved, name) = require_write_target(&ctx, &headers, &me, &repo, locale).await?;
 
     let tag = form.tag.trim();
     let source = form.source.trim();
@@ -118,6 +128,7 @@ pub(crate) async fn handler_create_post(
                     menu_extra: "",
                     below_header: "",
                     sub_tabs: "",
+                    tracker_active: tracker_ui_active(&ctx),
                     locale,
                 },
             );
@@ -192,12 +203,19 @@ pub(crate) async fn handler_delete_post(
     };
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
-    let (resolved, name) = require_write_target(&ctx, &me, &repo, locale).await?;
+    let (resolved, name) = require_write_target(&ctx, &headers, &me, &repo, locale).await?;
 
     let tag = form.tag.trim();
-    let cas = domain::repo::delete_tag(&resolved, tag, locale)
-        .await
-        .map_err(AppError::bad_request)?;
+    // A refusal (protected, gone, still has a release) goes back to the refs
+    // tab as a flash; the async path keeps the plain 400, whose message
+    // `app.js` shows as a toast instead of following a redirect.
+    let cas = domain::repo::delete_tag(&resolved, tag, locale).await.map_err(|e| {
+        if headers.contains_key(crate::webui::ASYNC_HEADER) {
+            AppError::bad_request(e)
+        } else {
+            AppError::flash_back(&headers, &repo_link(&name, "refs", "").to_string(), e)
+        }
+    })?;
     if cas == Cas::Conflict {
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",

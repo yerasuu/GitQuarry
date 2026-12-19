@@ -252,7 +252,12 @@ necesita actuar en su nombre contra B. Nueva entidad, `.conf/peer-tokens/
 <user_uid>/<peer_name>.json` o similar — **cifrada** (mandato de cifrado
 de siempre, esto es mas sensible que cualquier cache de metadata publica).
 UI: "mis credenciales hacia peers" bajo el mismo lugar que gestiona tokens
-propios.
+propios. Al desvincularla (`access::delete_peer_credential`, #337) se borra
+tambien la copia sellada que `Collection::delete` archiva en
+`.conf/peer-tokens/<user_uid>/.history/<peer_name>/`, y las que dejo
+cualquier borrado anterior de ese usuario; si alguna copia sigue en el
+bucket, el borrado falla con la credencial ya desvinculada. Lo mismo hace
+`domain::token::revoke` con `.conf/tokens/.history/` (#338).
 
 ### Superficie nueva en B
 

@@ -12,29 +12,29 @@ use crate::auth::web::login;
 use crate::webui::page_chrome::{HeaderExtras, header_bar};
 use crate::webui::{
     AppError, State_, csrf_field, effective_density, effective_locale, effective_theme, layout, markdown, non_empty,
-    raw_link, repo_link, require_csrf, require_login, url_encode,
+    raw_link, repo_link, require_csrf, require_login, tracker_ui_active, url_encode,
 };
 use axum::extract::{Form, Multipart, Path, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::{Permission, User};
+use gitquarry_core::domain::release;
 use gitquarry_core::git;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::validate;
-use gitquarry_domain::release;
 use gitquarry_i18n::web::repo::releases as t;
 use maud::{Markup, PreEscaped, html};
-use sha2::{Digest, Sha256};
-use std::sync::Arc;
-use tokio::io::AsyncWriteExt;
-use tracing::warn;
 
 /// `true` if the current session has at least `Write` on `repo_name` — what
 /// gates showing the create/edit/delete/upload forms at all. The actual
 /// mutation handlers below re-check this themselves rather than trusting
 /// that a form was only ever shown to someone entitled to submit it.
-async fn can_write_releases(ctx: &AppContext, headers: &HeaderMap, repo_name: &str) -> Result<bool, AppError> {
+pub(crate) async fn can_write_releases(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    repo_name: &str,
+) -> Result<bool, AppError> {
     let Some(user) = login::current_user(ctx, headers).await else {
         return Ok(false);
     };
@@ -45,7 +45,7 @@ async fn can_write_releases(ctx: &AppContext, headers: &HeaderMap, repo_name: &s
         repo_name,
     )
     .await?;
-    Ok(perm >= Some(Permission::Developer))
+    Ok(release::may_write(perm))
 }
 
 /// What survives a "generate notes" round trip back into the create form —
@@ -96,18 +96,7 @@ pub async fn render_releases_list_with_prefill(
     error: Option<&str>,
 ) -> Result<String, AppError> {
     let can_write = can_write_releases(ctx, headers, repo_name).await?;
-    let tags = resolved.remote.list_release_tags().await?;
-    let mut releases = Vec::with_capacity(tags.len());
-    for tag in &tags {
-        let (release, etag) = resolved.remote.get_release(tag).await?;
-        // A draft is hidden from anyone who couldn't have published it —
-        // same "exists, but only to whoever could publish it" gate
-        // `render_release_detail` enforces on the detail page itself.
-        if etag.is_some() && (can_write || !release.is_draft) {
-            releases.push(release);
-        }
-    }
-    releases.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    let releases = release::list(resolved, can_write).await?;
     let locale = effective_locale(ctx, headers).await;
     // Suggestions for the tag field, the same affordance the new-merge form
     // gives its branch fields. A release can only ever name a tag that
@@ -117,7 +106,8 @@ pub async fn render_releases_list_with_prefill(
     // suggest the "this tag already has a release" error.
     let taggable = if can_write {
         let (manifest, _etag) = resolved.remote.get_manifest().await?;
-        taggable_tags(manifest.refs.keys(), &tags)
+        let released: Vec<String> = releases.iter().map(|r| r.tag.clone()).collect();
+        taggable_tags(manifest.refs.keys(), &released)
     } else {
         // The form these suggestions belong to isn't rendered at all for a
         // reader, so this is a manifest fetch that would buy nothing.
@@ -270,18 +260,17 @@ pub async fn render_release_detail(
     headers: &HeaderMap,
     locale: gitquarry_i18n::Locale,
 ) -> Result<String, AppError> {
-    let (release, etag) = resolved.remote.get_release(tag).await?;
     let can_write = can_write_releases(ctx, headers, repo_name).await?;
-    // A draft 404s for anyone who couldn't have published it, same as if
-    // it never existed at all — it doesn't even leak that a release is
-    // pending for this tag, same "not found, not forbidden" tolerance
-    // `webui::repo::mod`'s own private-repo gate uses.
-    if etag.is_none() || (release.is_draft && !can_write) {
-        return Err(AppError::not_found(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::release::release_not_found(locale, tag)
-        )));
-    }
+    // A draft 404s for anyone who couldn't have published it, same
+    // "not found, not forbidden" tolerance `webui::repo::mod`'s own
+    // private-repo gate uses.
+    let release = release::get(resolved, tag, can_write, locale).await.map_err(|e| {
+        if release::Rejection::of(&e).is_some() {
+            AppError::not_found(e)
+        } else {
+            AppError::from(e)
+        }
+    })?;
 
     let (manifest, _etag) = resolved.remote.get_manifest().await?;
     let tag_still_exists = manifest.refs.contains_key(&format!("refs/tags/{tag}"));
@@ -362,21 +351,31 @@ pub async fn render_release_detail(
 /// resolve-then-authorize step.
 async fn require_write_target(
     ctx: &AppContext,
+    headers: &HeaderMap,
     me: &User,
     repo: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<(ResolvedRepo, String), AppError> {
     let name = validate::sanitize_path(repo).map_err(AppError::bad_request)?;
-    let Some(resolved) = ctx.resolve_repo(&name).await? else {
-        return Err(AppError::not_found(anyhow::anyhow!(
+    let not_found = || {
+        AppError::not_found(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::repo_not_found(locale, &name)
-        )));
+        ))
+    };
+    let Some(resolved) = ctx.resolve_repo(&name).await? else {
+        return Err(not_found());
     };
     let perm =
         gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, &name)
             .await?;
     if perm < Some(Permission::Developer) {
+        // 404 for a repo the caller can't even see, so a refused write
+        // doesn't confirm that a private repo exists.
+        let (config, _etag) = resolved.remote.get_repo_config().await?;
+        if !super::can_view_repo(ctx, headers, &name, config.visibility).await? {
+            return Err(not_found());
+        }
         return Err(AppError::forbidden(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::write_permission_required(locale)
@@ -389,7 +388,7 @@ async fn require_write_target(
 /// button asks for after a rejected submit left that URL in the address
 /// bar. The repo is in the path, so it lands on that repo's releases.
 pub(crate) async fn handler_mutation_get(Path(repo): Path<String>) -> Response {
-    axum::response::Redirect::to(&format!("/{}?view=releases", url_encode(&repo))).into_response()
+    crate::webui::guards::repo_mutation_redirect(&repo, "?view=releases")
 }
 
 #[derive(serde::Deserialize)]
@@ -421,7 +420,7 @@ pub(crate) async fn handler_create_post(
     };
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
-    let (resolved, name) = require_write_target(&ctx, &me, &repo, locale).await?;
+    let (resolved, name) = require_write_target(&ctx, &headers, &me, &repo, locale).await?;
 
     let tag = form.tag.trim();
 
@@ -457,6 +456,7 @@ pub(crate) async fn handler_create_post(
                     menu_extra: "",
                     below_header: "",
                     sub_tabs: "",
+                    tracker_active: tracker_ui_active(&ctx),
                     locale,
                 },
             );
@@ -508,29 +508,7 @@ pub(crate) async fn handler_create_post(
     )
     .await;
 
-    // `release::generate_source_archives` (opening/syncing the
-    // mirror, the archive decode, an upload each) is the slow part of
-    // creating a release and has nothing the requester needs to wait on —
-    // spawned instead of awaited so the redirect below fires right away
-    // regardless of repo size. The two assets simply aren't there yet if the
-    // release page loads before this finishes; a reload once it's done shows
-    // them, same as any other eventually-consistent background upload.
-    let ctx_bg = Arc::clone(&ctx);
-    let resolved_bg = ResolvedRepo {
-        uid: resolved.uid.clone(),
-        remote: resolved.remote.clone(),
-    };
-    let repo_name_bg = name.clone();
-    let tag_bg = tag.to_string();
-    let uploaded_by_bg = me.username.clone();
-    tokio::spawn(async move {
-        if let Err(e) =
-            release::generate_source_archives(&ctx_bg, &resolved_bg, &repo_name_bg, &tag_bg, &uploaded_by_bg, locale)
-                .await
-        {
-            warn!(repo = %repo_name_bg, tag = %tag_bg, error = %e, "release source archives failed");
-        }
-    });
+    release::spawn_source_archives(&ctx, &resolved, &name, tag, &me.username, locale);
 
     Ok(Redirect::to(&repo_link(&name, "release", "").tag(tag).to_string()).into_response())
 }
@@ -556,7 +534,7 @@ pub(crate) async fn handler_generate_notes_post(
     };
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
-    let (resolved, name) = require_write_target(&ctx, &me, &repo, locale).await?;
+    let (resolved, name) = require_write_target(&ctx, &headers, &me, &repo, locale).await?;
 
     let tag = form.tag.trim().to_string();
     let (notes, error) = match validate::validate_rev(&tag) {
@@ -592,6 +570,7 @@ pub(crate) async fn handler_generate_notes_post(
             menu_extra: "",
             below_header: "",
             sub_tabs: "",
+            tracker_active: tracker_ui_active(&ctx),
             locale,
         },
     );
@@ -619,7 +598,7 @@ pub(crate) async fn handler_edit_post(
     };
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
-    let (resolved, name) = require_write_target(&ctx, &me, &repo, locale).await?;
+    let (resolved, name) = require_write_target(&ctx, &headers, &me, &repo, locale).await?;
 
     let tag = form.tag.trim();
     validate::validate_rev(tag).map_err(AppError::bad_request)?;
@@ -672,7 +651,7 @@ pub(crate) async fn handler_delete_post(
     };
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
-    let (resolved, name) = require_write_target(&ctx, &me, &repo, locale).await?;
+    let (resolved, name) = require_write_target(&ctx, &headers, &me, &repo, locale).await?;
 
     let tag = form.tag.trim();
     validate::validate_rev(tag).map_err(AppError::bad_request)?;
@@ -690,18 +669,13 @@ pub(crate) async fn handler_delete_post(
     Ok(Redirect::to(&repo_link(&name, "releases", "").to_string()).into_response())
 }
 
-/// Disk-fill guard on the scratch tempfile the multipart body streams
-/// into before it's ever uploaded to S3 — not a policy knob (no
-/// `ServerSettings` field for it), the same "hardcoded constant next to the
-/// handler" precedent `export::PLAIN_MAX_BYTES` already sets.
-const MAX_ASSET_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-
 /// The route's whole-body cap, layered on in `webui::router`: axum's
 /// default 2 MiB `DefaultBodyLimit` otherwise rejects any asset past that
 /// as an unparseable multipart body. The extra MiB is room for the text
 /// fields and multipart framing, so an asset right at
-/// [`MAX_ASSET_UPLOAD_BYTES`] still reaches the handler's own, clearer cap.
-pub(crate) const MAX_ASSET_UPLOAD_BODY_BYTES: usize = MAX_ASSET_UPLOAD_BYTES as usize + 1024 * 1024;
+/// [`release::MAX_ASSET_BYTES`] still reaches [`release::Spool`]'s own,
+/// clearer cap.
+pub(crate) const MAX_ASSET_UPLOAD_BODY_BYTES: usize = release::MAX_ASSET_BYTES as usize + 1024 * 1024;
 
 /// Cap on each text field (`tag`/`csrf`/`signature`): `Field::text`
 /// buffers the whole field in memory, and with the body limit raised for
@@ -732,22 +706,11 @@ async fn read_text_field(
     String::from_utf8(bytes).map_err(|e| AppError::bad_request(anyhow::anyhow!("{e}")))
 }
 
-/// Lowercase hex — same tiny local helper `git::lfs` has, not worth a shared
-/// utility module for four lines.
-fn encode_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
-}
-
 /// `POST /_releases/asset_upload/{repo}`: multipart upload. Every text field (
 /// `tag`/`csrf`) is read first, the `file` field's bytes are streamed into a
-/// scratch tempfile (hashed and size-counted along the way, capped at
-/// [`MAX_ASSET_UPLOAD_BYTES`]) — never fully buffered in memory. Login/CSRF/
+/// [`release::Spool`] — never fully buffered in memory. Login/CSRF/
 /// A session is required *before* the body is touched: an anonymous client
-/// could otherwise make the server write [`MAX_ASSET_UPLOAD_BYTES`] to disk
+/// could otherwise make the server write [`release::MAX_ASSET_BYTES`] to disk
 /// per request just by opening one, and the cap bounds a single upload, not
 /// how many an attacker may start. CSRF and the write-permission check stay
 /// after the drain — `csrf` is a body field, and multipart fields can only
@@ -769,7 +732,7 @@ pub(crate) async fn handler_upload_asset_post(
     let mut tag = String::new();
     let mut csrf = String::new();
     let mut signature = String::new();
-    let mut uploaded: Option<(String, tempfile::TempPath, u64, String)> = None;
+    let mut uploaded: Option<(String, release::SpooledAsset)> = None;
 
     while let Some(mut field) = multipart.next_field().await.map_err(|e| {
         AppError::bad_request(anyhow::anyhow!(
@@ -784,47 +747,31 @@ pub(crate) async fn handler_upload_asset_post(
             Some("file") => {
                 let filename = validate::validate_asset_filename(field.file_name().unwrap_or(""))
                     .map_err(AppError::bad_request)?;
-                let tmp = tempfile::Builder::new()
-                    .prefix(".gitquarry-asset-")
-                    .tempfile()
-                    .map_err(|e| {
-                        AppError::bad_request(anyhow::anyhow!(
-                            "{}",
-                            gitquarry_i18n::shared::release::creating_temp_file(locale, e)
-                        ))
-                    })?
-                    .into_temp_path();
-                let mut file = tokio::fs::File::create(&tmp).await?;
-                let mut hasher = Sha256::new();
-                let mut size: u64 = 0;
+                let mut spool = release::Spool::new(locale).map_err(AppError::bad_request)?;
                 while let Some(chunk) = field.chunk().await.map_err(|e| {
                     AppError::bad_request(anyhow::anyhow!(
                         "{}",
                         gitquarry_i18n::shared::release::reading_file(locale, e)
                     ))
                 })? {
-                    size += chunk.len() as u64;
-                    if size > MAX_ASSET_UPLOAD_BYTES {
-                        return Err(AppError::bad_request(anyhow::anyhow!(
-                            "{}",
-                            gitquarry_i18n::shared::release::asset_too_large(locale, MAX_ASSET_UPLOAD_BYTES)
-                        )));
-                    }
-                    hasher.update(&chunk);
-                    file.write_all(&chunk).await?;
+                    spool.push(&chunk).await.map_err(|e| {
+                        if release::Rejection::of(&e).is_some() {
+                            AppError::bad_request(e)
+                        } else {
+                            AppError::from(e)
+                        }
+                    })?;
                 }
-                file.flush().await?;
-                drop(file);
-                uploaded = Some((filename, tmp, size, encode_hex(&hasher.finalize())));
+                uploaded = Some((filename, spool.finish().await?));
             }
             _ => {}
         }
     }
 
     require_csrf(&headers, &csrf)?;
-    let (resolved, name) = require_write_target(&ctx, &me, &repo, locale).await?;
+    let (resolved, name) = require_write_target(&ctx, &headers, &me, &repo, locale).await?;
 
-    let (filename, tmp_path, size, sha256) = uploaded.ok_or_else(|| {
+    let (filename, spooled) = uploaded.ok_or_else(|| {
         AppError::bad_request(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::release::missing_file_to_upload(locale)
@@ -839,9 +786,9 @@ pub(crate) async fn handler_upload_asset_post(
         release::NewAsset {
             tag,
             filename: &filename,
-            source: &tmp_path,
-            size,
-            sha256: &sha256,
+            source: &spooled.path,
+            size: spooled.size,
+            sha256: &spooled.sha256,
             uploaded_by: &me.username,
             signature: signature.as_deref(),
             locale,
@@ -888,7 +835,7 @@ pub(crate) async fn handler_delete_asset_post(
     };
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
-    let (resolved, name) = require_write_target(&ctx, &me, &repo, locale).await?;
+    let (resolved, name) = require_write_target(&ctx, &headers, &me, &repo, locale).await?;
 
     let tag = form.tag.trim();
     validate::validate_rev(tag).map_err(AppError::bad_request)?;

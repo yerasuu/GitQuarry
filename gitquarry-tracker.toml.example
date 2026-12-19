@@ -1,0 +1,39 @@
+## Config for gitquarry-tracker, the optional issue tracker binary (issues,
+## board and milestones). Copy to
+## gitquarry-tracker.toml (project root, or point GITQUARRY_TRACKER_CONFIG
+## at it) and edit.
+##
+## The storage keys below are the same ones gitquarry.toml uses for the bucket
+## core serves; the tracker owns its own key prefix inside it.
+##
+## Secrets (passphrase, internal_token, access_key_id, secret_access_key)
+## can also come from "env:NAME" (an environment variable) or
+## "file:/abs/path" (a file, minus one trailing newline), e.g.
+## passphrase = "file:/run/secrets/gitquarry-passphrase". A missing or empty
+## source stops startup. A literal that starts with env:, file: or literal:
+## is written with a literal: prefix ("literal:env:x" is the value env:x).
+driver = "s3"
+bucket = "gitquarry-test"
+endpoint_url = "http://localhost:9090"
+region = "us-east-1"
+access_key_id = "gitquarry"
+secret_access_key = "gitquarry-test-only"
+path_style = true
+
+## Required, non-empty: must match the bucket's own passphrase in
+## gitquarry.toml, the tracker never picks its own.
+passphrase = "local-test-passphrase-not-secret"
+
+## This process's own bind. Must be an ip:port in the loopback range
+## (127.0.0.1 or [::1]); anything else stops startup.
+listen = "127.0.0.1:8093"
+
+## Where core's /_internal/* API listens, including the /_internal segment.
+core_internal_url = "http://127.0.0.1:8094/_internal"
+
+## Required, non-empty: must match core's [tracker].internal_token.
+internal_token = "local-test-internal-token-not-secret"
+## Optional, only while rotating internal_token: also accepted, never sent
+## (docs/secret-rotation.md).
+# internal_token_previous = "file:/run/secrets/internal-token-previous"
+

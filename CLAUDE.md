@@ -2,7 +2,7 @@
 
 Git remote over S3, in Rust. Public surface: `ssh://` and git-smart-HTTP for push/pull, plus a read-only browsing UI on the same server. No `git://` daemon, no S3 remote helper — both were dropped, not kept opt-in.
 
-One binary, `gitquarry` (`crates/gitquarry-server`), over `gitquarry-core` (ssh, git-smart-HTTP, domain, storage), `gitquarry-webui` (browsing, login/settings/search), `gitquarry-mirror-external` and the optional `gitquarry-federation` (its own binary, enabled by `[federation]`). `develop`/`master` carry that and nothing else; the other optional modules sit on `feature/{cicd,artifacts,tracker}`, each a snapshot of where that module last built, and the commit that removed one is the recipe for putting it back.
+One binary, `gitquarry` (`crates/gitquarry-server`), over `gitquarry-core` (ssh, git-smart-HTTP, domain, storage), `gitquarry-webui` (browsing, login/settings/search), `gitquarry-mirror-external`, the optional `gitquarry-federation` (its own binary, enabled by `[federation]`), the optional `gitquarry-tracker` (issues, board, milestones; its own binary over loopback HTTP, enabled by `[tracker]`) and the optional `gitquarry-artifacts` (npm and raw package registry plus CI artifacts; its own binary over loopback HTTP, enabled by `[artifacts]`). `develop`/`master` carry that and nothing else; the other optional module sits on `feature/cicd`, a snapshot of where it last built, and the commit that removed it is the recipe for putting it back.
 
 ## Config
 
@@ -25,26 +25,31 @@ One binary, `gitquarry` (`crates/gitquarry-server`), over `gitquarry-core` (ssh,
 
 ## Code
 
-- Comments in English, explain WHY (a constraint, a bug fix, an
-  invariant, a workaround, a causal chain), never WHAT the code
-  already shows. A comment is noise if deleting it loses no
-  information that isn't in the signature. Keep `// caches results
-  for 5 minutes because upstream poll interval changed (see #42)`;
-  drop `// Process each item`. Allowed human markers: `// SAFETY:`,
-  `// TODO`, `// FIXME`, `// NOTE`, `// HACK`, `// XXX`, `// WARN`,
-  plus any sentence with a causal keyword: `because`, `since`,
-  `so that`, `otherwise`, `to avoid`, `to prevent`, `to ensure`,
-  `until`, `once`, `due to`. If your comment has one of those
-  connectors, it's explaining WHY — keep it.
-  Caught by: `obvious-comment`.
-- Doc comments (`///`) document contracts and invariants for callers.
-  `# Arguments` / `# Returns` sections that restate types are noise.
-  A good doc comment answers "why does this exist?" or
-  "what contract must the caller uphold?", not "what does this return?".
-  `# Panics`, `# Errors`, `# Safety`, and `# Examples` sections are
-  always welcome. If at least one argument carries contractual info
-  (`must`, `ownership`, `borrowed`, `valid`, `non-empty`), the section
-  survives.
+- Comments are for a technical reader who can already read the code.
+  Write one only when it tells them something the code can't: why
+  this way and not the obvious one, a constraint from outside (git,
+  S3, a protocol, a browser), an invariant other code relies on, a
+  bug or race this avoids, what breaks if it changes, or where the
+  rest of the story lives (`see #42`, a module, an RFC). Name the
+  reason itself; no fixed wording or keyword is required, and none
+  makes a comment useful by itself.
+  - Don't narrate the code (`// loop over the refs`, `// return the
+    result`), restate a name or type, mark sections, log history
+    ("changed from X", "used to"; that is `git log`), or address the
+    reader of the diff instead of the reader of the file.
+  - Test: delete it. If a competent reader of this file loses nothing
+    they couldn't get from the code in front of them, it goes.
+  - `TODO`/`FIXME` say what is missing and what unblocks it;
+    `SAFETY:` states the invariant that makes the code sound.
+  - English, full sentences, as long as the reason needs and no
+    longer. Fix or delete a comment that the code no longer matches.
+  Caught by: `comment-restates-code`.
+- Doc comments (`///`, `//!`) are the contract for callers: why the
+  item exists, what the caller must uphold or can rely on (ownership,
+  validity, ordering, idempotence, what it never does), and its
+  `# Errors`/`# Panics`/`# Safety`/`# Examples`. Leave out what the
+  signature already says: an `# Arguments`/`# Returns` section that
+  restates the types is noise, one that states a precondition stays.
   Caught by: `doc-restates-signature`.
 - Validate at the edge (`validate.rs` per crate): repo path, rev,
   sha, tree path. Network input ends up as an FS path, an S3 key
@@ -114,6 +119,13 @@ One binary, `gitquarry` (`crates/gitquarry-server`), over `gitquarry-core` (ssh,
 - Never `Co-Authored-By: Claude` or any AI mention.
   Caught by: `ai-attribution` (scans commit messages).
 
+## Worktrees
+
+- A branch worktree lives in `../gitquarry-wt/<type>/<topic>` (sibling folder, never inside the repo or `.claude/worktrees/`);
+  create it with `git worktree add -b <type>/<topic> ../gitquarry-wt/<type>/<topic> develop`.
+- Once its branch is integrated into `develop`, remove the worktree (`git worktree remove`) and delete
+  the branch (`git branch -d`), after checking its content is in `develop`.
+
 ## Versioning
 
 SemVer as it reads below 1.0 (§4 plus Cargo's rule: in `0.y.z`
@@ -159,6 +171,13 @@ no existing tag fits, and record it here.
 - Area, one or two per entry: `storage`, `crypto`, `ssh`, `http`, `webui`,
   `auth`, `federation`, `backup`, `mirror`, `security`, `release`, `ops`,
   `modules` (the parked `feature/*` modules), `brain` (the board itself).
+- Type, on every task: the Conventional Commits type its commits carry
+  (or will) — `feat`, `fix`, `perf`, `refactor`, `style`, `docs`, `test`,
+  `build`, `ci`, `chore`. A task whose work lands as two types takes both
+  (a security fix that also adds an action: `fix` + `feat`). Board-only
+  work (seeding, reviews, releases) is `chore`. Notes and decisions take
+  none: they aren't commits. `kb list --tag fix` is what the next
+  version's notes draw from.
 - `s3db`: work on the storage engine. It has no board of its own; its
   tasks live here, are fixed there under a new tag, then repinned here.
 - Security entries add standard tags (kb decision #72):
@@ -171,64 +190,52 @@ no existing tag fits, and record it here.
 
 ## Automation reference
 
-| Pattern | Enforcement layer |
+`scripts/check-practices.sh` checks the practices above that clippy and
+rustfmt don't: what is staged by default, `--all` for the whole tree,
+the PR diff in CI. `PRACTICE` findings fail the run; `REVIEW` findings
+are heuristics too weak to block and only ask a human to look.
+
+| Practice | Enforcement |
 |---|---|
-| Obvious comments | `check-humanization.sh` → `obvious-comment` |
-| Doc restates signature | `check-humanization.sh` → `doc-restates-signature` |
-| Trivial type annotations | `check-humanization.sh` → `trivial-type-annotation` |
-| Explicit elidable lifetimes | `check-humanization.sh` → `explicit-lifetime-elision` |
-| Clone where borrow suffices | Clippy + `check-humanization.sh` |
+| Comments that restate the code | `check-practices.sh` → `comment-restates-code` |
+| Doc restates signature | `check-practices.sh` → `doc-restates-signature` |
+| Trivial type annotations | `check-practices.sh` → `trivial-type-annotation` |
+| Explicit elidable lifetimes | `check-practices.sh` → `explicit-lifetime-elision` |
+| Clone where borrow suffices | Clippy `redundant_clone` + review `possible-borrow-instead-of-clone` |
 | Unused trait bounds | Clippy → `extra_unused_type_parameters` |
-| Excessive derives (> 4) | `check-humanization.sh` → `excessive-derives` |
-| Wildcard error match | Clippy + `check-humanization.sh` |
-| Mutex on primitives | Clippy + `check-humanization.sh` |
+| More than 4 behavioural derives | review `excessive-derives` (Debug, serde, `Entity` don't count) |
+| Wildcard error match without a reason | `check-practices.sh` → `wildcard-error-match` |
+| Mutex on primitives | Clippy + `check-practices.sh` → `mutex-on-primitive` |
 | Intermediate `collect()` | Clippy → `needless_collect` |
-| `block_on()` in async | `check-humanization.sh` → `block-on-in-async` |
-| `println!` in production | `check-humanization.sh` → `println-in-production` |
-| AI attribution in commits | `check-humanization.sh` → `ai-attribution` |
+| `block_on()` in async | `check-practices.sh` → `block-on-in-async` |
+| `println!` outside CLI output | `check-practices.sh` → `println-in-production` |
+| AI attribution in commits | `check-practices.sh` → `ai-attribution` |
 | Format violations | `cargo fmt --check` |
 | Semver breaks (libraries) | `cargo semver-checks` |
 
-<!-- kanbrain:start -->
+<!-- kanbrain:start v0.9.22 -->
 ## Project memory: kanbrain
 
-This project's tasks, to-dos, decisions and notes live in `.brain/`, managed only with `kb`, kanbrain's CLI.
-The user follows them live on a kanban board: keep it showing what you're doing as you go, not at the end.
+Tasks, to-dos, decisions and notes live in `.brain/`, managed only with `kb`, kanbrain's CLI; never edit its files by
+hand. The user follows the board live, and hooks refuse changes made with no task of yours in Doing.
+Start of session: `kb context`, unless its output is already above (a session hook adds it).
 
-- Start of session: `kb context`, unless its output is already above (a session hook adds it).
-- Work that changes the repository, or that the user should see, gets a task; questions and lookups don't. Find it
-  (`search WORDS`) or create it (`add TITLE`), then `start ID` (`add --start TITLE` does both). "Todos", a plan or
-  what's pending, in any language, are tasks here, one `add` each; your built-in to-do list isn't on the board, so
-  keep it for steps within the task you've started. A task with real work gets a body, `add --body - TITLE`:
-  **Goal** (what and why, a line or two) and **Done when** (what the user will check).
-- While working: `comment ID TEXT` when a step is done, when you find a cause, and before you stop (one or two
-  lines: what changed, what's next); `done ID` as soon as one is finished. Stopping before it is: `comment`, then
-  `park ID`. Doing isn't limited for you: several of your tasks can run at once. Never park, finish or move a task
-  you didn't start (the user's, or another session's).
-- Splitting work between subagents: give each part that changes the repository its own task, and run the board
-  yourself: `add --start` it before launching the subagent, then `comment` its result and `done` it. Subagents
-  only do the work; lookups and research get no task. `kb` commands can run in parallel.
-- Blocked on the user (a requirement, access, a choice that's theirs): `ask ID TEXT` parks the task with the
-  question; don't guess. A choice you shouldn't make alone and weren't asked to (architecture, a dependency,
-  storage, a public interface): `propose ID --body - TITLE`, Context / Options / Recommendation on stdin; it parks
-  the task until the user accepts or rejects it. Then, unless the user said they're away, if your tool can run a
-  command in the background and wake you when it exits, run `kb wait ID` (the task) that way and end your turn: it
-  prints the answer, or that there's none yet (then stop, don't wait again). Otherwise go on with other work or
-  stop; answers come first in `context`, under Answered: `show ID`, then pick the task up. If the user answers in
-  the chat instead, `start` the task (that ends the wait). `accept`/`reject` a decision only when the user tells
-  you to.
-- Choosing between approaches within your task: `search` for earlier decisions (only accepted ones are in force),
-  then `add --decision --link ID --body - TITLE` with Context / Decision / Consequences on stdin. Non-obvious
-  findings: `add --note --link ID --body - TITLE`; a problem someone has to fix is a task instead, in the
-  repository that has to change.
-- `## Project` in `context` is the application's shared context. If it isn't described, or you're asked to set up
-  or load the brain, describe it first, from the README and manifests: `project describe -` (what the app is, its
-  services and how they connect, conventions they share: the big picture, in at most five lines, without tables,
-  columns, function signatures, files or dependencies, which the code already says). Rewrite it when the big
-  picture changes (a service added, another storage), not after every change. With several repositories, this
-  one's role too: `project notes -`. How to build, test and run this repository, and its code style, go in this
-  file, outside this section: add them as you learn them.
-- Also: `show ID` (one entry in full), `describe ID TEXT`, `rename ID TITLE`, `tag ID +TAG -TAG` (add or remove
-  tags), `link ID OTHER…` (an id here, or `REPO#ID` in another repository of the project); `-` reads text from
-  stdin. Never edit the files in `.brain/` by hand: `kb` keeps them consistent.
+Every piece of work that changes the repository, or that the user should see (questions and lookups need no task):
+1. `add --start TITLE` (or `start ID`) before changing anything; "todos" or a plan are tasks, one `add` each. Your
+   built-in to-do list isn't on the board: keep it for steps within the task.
+2. `comment ID TEXT` when a step is done, a cause found, and before you stop; stopping early: `comment`, `park ID`.
+3. `comment ID` with `Done:` what changed, `Checked:` what you ran and its result, `Not checked:` what's left; then
+   `done ID`. What you couldn't check isn't done: `ask ID TEXT` the user to check it, saying how.
+
+Limits:
+- Never park, finish or move a task you didn't start (the user's, another session's, or assigned to a person:
+  commenting is fine); `assign` only when asked. Never `kb user delete|rename`, `kb profile NAME`, `kb init --user`,
+  `kb deinit`, `kb project rename|move|remove` or `done --no-evidence`: the user's own.
+- A choice you shouldn't make alone (architecture, a dependency, storage, a public interface): `propose ID --body -
+  TITLE`. Blocked on the user (a requirement, access, a choice that's theirs): `ask ID TEXT`, then
+  `kb help agents waiting`; don't guess.
+- Subagents only do the work and report once it's finished; you run the board and hold the task.
+
+`kb help agents` has the rest (workflow, subagents, notes, decisions, tags, documentation, project, waiting,
+dependencies, archive, attachments, people); `context` points to the one that applies.
 <!-- kanbrain:end -->

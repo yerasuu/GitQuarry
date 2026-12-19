@@ -132,7 +132,7 @@ fn zip_from_tar(tar_bytes: &[u8]) -> Result<Vec<u8>> {
                 .to_string_lossy()
                 .into_owned();
             let mode = entry.header().mode().unwrap_or(0o644);
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default().unix_permissions(mode);
+            let options = zip::write::SimpleFileOptions::default().unix_permissions(mode);
             match entry.header().entry_type() {
                 tar::EntryType::Directory => {
                     writer

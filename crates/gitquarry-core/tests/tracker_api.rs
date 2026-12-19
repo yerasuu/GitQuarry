@@ -1,0 +1,370 @@
+//! Drives `tracker_api::run_server` over a real socket, token and wire
+//! version included, the way `gitquarry-tracker`'s `CoreClient` calls it.
+
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::entities::User;
+use gitquarry_core::domain::merge_request::{NewMergeRequest, create};
+use gitquarry_core::storage;
+use gitquarry_core::storage::entities::RepoConfig;
+use gitquarry_core::storage::remote::Manifest;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER, SignedRequestBuilderExt};
+use reqwest::StatusCode;
+use std::sync::Arc;
+
+const TOKEN: &str = "tracker-test-token";
+
+struct Server {
+    ctx: Arc<AppContext>,
+    base: String,
+    _bucket: tempfile::TempDir,
+}
+
+impl Server {
+    async fn start() -> Self {
+        let bucket = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(gitquarry_test_support::ctx(bucket.path()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_ctx = Arc::clone(&ctx);
+        tokio::spawn(async move {
+            gitquarry_core::tracker_api::serve(listener, server_ctx, AcceptedTokens::new(TOKEN.to_string(), None))
+                .await
+                .unwrap();
+        });
+        Server {
+            ctx,
+            base: format!("http://127.0.0.1:{port}/_internal"),
+            _bucket: bucket,
+        }
+    }
+
+    async fn get(&self, path: &str, query: &[(&str, &str)]) -> (StatusCode, serde_json::Value) {
+        let mut url = reqwest::Url::parse(&format!("{}{path}", self.base)).unwrap();
+        url.query_pairs_mut().extend_pairs(query);
+        let resp = reqwest::Client::new().get(url).signed(TOKEN).send().await.unwrap();
+        let status = resp.status();
+        (status, resp.json().await.unwrap())
+    }
+
+    async fn corrupt(&self, key: &str) {
+        self.ctx
+            .backend()
+            .put_cas(key, b"not a sealed object".to_vec(), None)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn labels_of_an_existing_repo_are_listed() {
+    let server = Server::start().await;
+    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
+    config.full_name = "alice/proj".to_string();
+    storage::settings::put_repo_config(
+        server.ctx.backend().as_ref(),
+        repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &server.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let (status, json) = server.get("/repos/labels", &[("uid", repo.uid.as_str())]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(json["labels"].is_array());
+}
+
+#[tokio::test]
+async fn labels_of_a_missing_repo_are_a_404() {
+    let server = Server::start().await;
+    let (status, _) = server.get("/repos/labels", &[("uid", "nope")]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A config that no longer opens must not read as "no such repo": tracker
+/// would then reject every label as unknown and hide the fault.
+#[tokio::test]
+async fn labels_of_a_repo_whose_config_does_not_decrypt_are_a_500() {
+    let server = Server::start().await;
+    server.corrupt(&RepoConfig::COLLECTION.key("broken-uid").unwrap()).await;
+    let (status, _) = server.get("/repos/labels", &[("uid", "broken-uid")]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn user_exists_tells_a_real_user_from_a_missing_one() {
+    let server = Server::start().await;
+    gitquarry_test_support::account(&server.ctx, "alice", None).await;
+    let (status, json) = server.get("/users/exists", &[("username", "alice")]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["exists"], true);
+    let (status, json) = server.get("/users/exists", &[("username", "bob")]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["exists"], false);
+}
+
+#[tokio::test]
+async fn user_exists_for_a_user_that_does_not_decrypt_is_a_500() {
+    let server = Server::start().await;
+    server.corrupt(&User::COLLECTION.key("mallory").unwrap()).await;
+    let (status, _) = server.get("/users/exists", &[("username", "mallory")]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn a_request_without_the_token_is_a_401_and_a_wrong_wire_version_a_409() {
+    let server = Server::start().await;
+    let url = format!("{}/users/exists?username=alice", server.base);
+    let client = reqwest::Client::new();
+    let unsigned = client.get(&url).send().await.unwrap();
+    assert_eq!(unsigned.status(), StatusCode::UNAUTHORIZED);
+    let wrong_token = client.get(&url).signed("not-the-token").send().await.unwrap();
+    assert_eq!(wrong_token.status(), StatusCode::UNAUTHORIZED);
+    let old_wire = client
+        .get(&url)
+        .header(INTERNAL_TOKEN_HEADER, TOKEN)
+        .header(gitquarry_wire::WIRE_VERSION_HEADER, "0")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(old_wire.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn labels_and_users_need_their_query_parameter() {
+    let server = Server::start().await;
+    let (status, _) = server.get("/repos/labels", &[]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = server.get("/users/exists", &[]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+async fn seed_merge_request(server: &Server) -> Uid {
+    let uid = Uid::from("team/proj".to_string());
+    let remote = server.ctx.remote_for_uid(&uid);
+    let mut manifest = Manifest::default();
+    manifest.refs.insert("refs/heads/main".to_string(), "a".repeat(40));
+    manifest.refs.insert("refs/heads/feature".to_string(), "b".repeat(40));
+    remote.put_manifest(&manifest, None).await.unwrap();
+    let target = gitquarry_core::app::ResolvedRepo {
+        uid: uid.clone(),
+        remote,
+    };
+    let new = NewMergeRequest {
+        source_repo: &uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Fixes #3",
+        description: "d",
+        author: "alice",
+    };
+    create(&server.ctx, &target, new, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    uid
+}
+
+#[tokio::test]
+async fn a_merge_request_is_found_by_uid_and_number_whatever_its_visibility() {
+    let server = Server::start().await;
+    let uid = seed_merge_request(&server).await;
+    let (status, json) = server
+        .get("/tracker/merge-request", &[("uid", uid.as_str()), ("number", "1")])
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["number"], 1);
+    assert_eq!(json["title"], "Fixes #3");
+}
+
+#[tokio::test]
+async fn a_missing_merge_request_is_a_404() {
+    let server = Server::start().await;
+    let uid = seed_merge_request(&server).await;
+    let (status, _) = server
+        .get("/tracker/merge-request", &[("uid", uid.as_str()), ("number", "9")])
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_merge_request_lookup_needs_uid_and_a_numeric_number() {
+    let server = Server::start().await;
+    let (status, _) = server.get("/tracker/merge-request", &[("number", "1")]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for number in ["", "abc", "-1"] {
+        let (status, _) = server
+            .get("/tracker/merge-request", &[("uid", "team/proj"), ("number", number)])
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "number {number:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_tracker_event_is_accepted_and_garbage_is_a_400() {
+    let server = Server::start().await;
+    let url = format!("{}/tracker/event", server.base);
+    let client = reqwest::Client::new();
+    let event = serde_json::json!({ "repo_uid": "0123456789abcdef0123456789abcdef", "kind": { "IssueOpened": { "number": 4 } } });
+    let ok = client.post(&url).signed(TOKEN).json(&event).send().await.unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    let bad = client.post(&url).signed(TOKEN).body("not json").send().await.unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_tracker_event_reaches_the_bus_with_its_action() {
+    use gitquarry_core::events::{IssueAction, RepoEvent};
+    let server = Server::start().await;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    server.ctx.events.register(Arc::new(move |event| {
+        if let RepoEvent::Issue { number, action, .. } = event {
+            sink.lock().unwrap().push((number, action));
+        }
+    }));
+    let url = format!("{}/tracker/event", server.base);
+    let client = reqwest::Client::new();
+    for (kind, number) in [("IssueOpened", 1), ("IssueClosed", 2), ("IssueReopened", 3)] {
+        let event = serde_json::json!({ "repo_uid": "0123456789abcdef0123456789abcdef", "kind": { kind: { "number": number } } });
+        let ok = client.post(&url).signed(TOKEN).json(&event).send().await.unwrap();
+        assert_eq!(ok.status(), StatusCode::OK, "{kind}");
+    }
+    let seen = seen.lock().unwrap();
+    assert!(matches!(
+        seen.as_slice(),
+        [
+            (1, IssueAction::Opened),
+            (2, IssueAction::Closed),
+            (3, IssueAction::Reopened)
+        ]
+    ));
+}
+
+#[tokio::test]
+async fn workflow_states_of_a_repo_that_never_edited_them_are_the_default_pair() {
+    let server = Server::start().await;
+    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let (config, etag) = repo.remote.get_repo_config().await.unwrap();
+    storage::settings::put_repo_config(
+        server.ctx.backend().as_ref(),
+        repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &server.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let (status, json) = server
+        .get("/repos/workflow-states", &[("uid", repo.uid.as_str())])
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        json["states"],
+        serde_json::json!([
+            {"id": "open", "name": "Open", "terminal": false},
+            {"id": "closed", "name": "Closed", "terminal": true},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn workflow_states_answer_the_saved_list_in_order() {
+    let server = Server::start().await;
+    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
+    config.workflow_states = vec![
+        storage::entities::WorkflowState {
+            id: "todo".to_string(),
+            name: "To do".to_string(),
+            terminal: false,
+        },
+        storage::entities::WorkflowState {
+            id: "done".to_string(),
+            name: "Done".to_string(),
+            terminal: true,
+        },
+    ];
+    storage::settings::put_repo_config(
+        server.ctx.backend().as_ref(),
+        repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &server.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let (status, json) = server
+        .get("/repos/workflow-states", &[("uid", repo.uid.as_str())])
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["states"][0]["id"], "todo");
+    assert_eq!(json["states"][1]["id"], "done");
+    assert_eq!(json["states"][1]["terminal"], true);
+}
+
+#[tokio::test]
+async fn workflow_states_of_a_missing_repo_are_a_404() {
+    let server = Server::start().await;
+    let (status, _) = server.get("/repos/workflow-states", &[("uid", "nope")]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn issue_fields_of_a_repo_that_never_edited_them_are_the_defaults() {
+    let server = Server::start().await;
+    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let (config, etag) = repo.remote.get_repo_config().await.unwrap();
+    storage::settings::put_repo_config(
+        server.ctx.backend().as_ref(),
+        repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &server.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let (status, json) = server.get("/repos/issue-fields", &[("uid", repo.uid.as_str())]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        json["priorities"][0],
+        serde_json::json!({"id": "urgent", "name": "Urgent"})
+    );
+    assert_eq!(json["priorities"].as_array().unwrap().len(), 4);
+    assert_eq!(json["kinds"][2], serde_json::json!({"id": "task", "name": "Task"}));
+}
+
+#[tokio::test]
+async fn issue_fields_answer_the_saved_lists_in_order() {
+    let server = Server::start().await;
+    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
+    let choice = |id: &str, name: &str| storage::entities::IssueChoice {
+        id: id.to_string(),
+        name: name.to_string(),
+    };
+    config.issue_priorities = vec![choice("p0", "P0"), choice("p1", "P1")];
+    config.issue_kinds = vec![choice("chore", "Chore")];
+    storage::settings::put_repo_config(
+        server.ctx.backend().as_ref(),
+        repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &server.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let (status, json) = server.get("/repos/issue-fields", &[("uid", repo.uid.as_str())]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["priorities"][0]["id"], "p0");
+    assert_eq!(json["priorities"][1]["id"], "p1");
+    assert_eq!(json["kinds"], serde_json::json!([{"id": "chore", "name": "Chore"}]));
+}
+
+#[tokio::test]
+async fn issue_fields_of_a_missing_repo_are_a_404() {
+    let server = Server::start().await;
+    let (status, _) = server.get("/repos/issue-fields", &[("uid", "nope")]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

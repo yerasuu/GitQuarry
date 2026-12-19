@@ -1,0 +1,185 @@
+//! The environment the real binary hands the git processes it starts, read
+//! from a hook inside a mirror: a server whose bucket passphrase is an `env:`
+//! source still takes pushes, and a secret in its environment that its config
+//! doesn't name never reaches git or anything git runs.
+
+use gitquarry_core::app::AppContext;
+use gitquarry_core::config::Config;
+use gitquarry_core::crypto::bootstrap;
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_test_support::{PASSWORD, Work, git};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const PASSPHRASE: &str = "hunter2";
+const PASSPHRASE_VAR: &str = "GITQUARRY_TEST_CHILD_ENV_PASSPHRASE";
+const STRAY_VAR: &str = "GITQUARRY_TEST_CHILD_ENV_STRAY";
+const STRAY: &str = "stray-secret-7f3a9c";
+
+fn bucket_config(bucket: &Path, passphrase: &str) -> String {
+    format!(
+        "[buckets.main]\ndriver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = {passphrase:?}\n",
+        bucket.to_string_lossy()
+    )
+}
+
+/// `alice/proj`, empty and owned by alice, in a `files` bucket under `root`.
+/// Seeded with a literal passphrase, after which the config is rewritten to
+/// read the same one from [`PASSPHRASE_VAR`]: this process never has it set.
+async fn seed(root: &Path) {
+    let bucket = root.join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let config_path = root.join("gitquarry.toml");
+    gitquarry_test_support::private_file::write_private(&config_path, bucket_config(&bucket, PASSPHRASE)).unwrap();
+    let config = Config::load_from(&config_path).unwrap();
+    let backend = gitquarry_core::storage::build_backend(config.bucket("main").unwrap())
+        .unwrap()
+        .backend;
+    let cipher = Arc::new(
+        bootstrap::get_or_create_cipher(backend.as_ref(), PASSPHRASE)
+            .await
+            .unwrap(),
+    );
+    let ctx = AppContext {
+        bucket: "main".to_string(),
+        config_path: config_path.clone(),
+        exe_path: env!("CARGO_BIN_EXE_gitquarry").into(),
+        backend,
+        cipher,
+        ..gitquarry_test_support::ctx(root)
+    };
+    gitquarry_test_support::user(&ctx, "alice", false).await;
+    let owner = gitquarry_core::domain::repo::resolve_owner_ref(&ctx, "alice")
+        .await
+        .unwrap();
+    gitquarry_core::domain::repo::create(&ctx, "alice/proj", None, owner, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+    gitquarry_test_support::private_file::write_private(
+        &config_path,
+        bucket_config(&bucket, &format!("env:{PASSPHRASE_VAR}")),
+    )
+    .unwrap();
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// The binary, with the passphrase and the stray secret in its environment,
+/// killed on drop.
+struct Server(Child);
+
+impl Server {
+    fn start(root: &Path, web_port: u16) -> Self {
+        let child = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+            .arg("--web-bind")
+            .arg(format!("127.0.0.1:{web_port}"))
+            .arg("--ssh-bind")
+            .arg(format!("127.0.0.1:{}", free_port()))
+            .arg("--mirrors-dir")
+            .arg(root.join("mirrors"))
+            .args(["--shutdown-unready", "0"])
+            .env("GITQUARRY_CONFIG", root.join("gitquarry.toml"))
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .env("NO_COLOR", "1")
+            .env(PASSPHRASE_VAR, PASSPHRASE)
+            .env(STRAY_VAR, STRAY)
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(root.join("server.log")).unwrap())
+            .spawn()
+            .unwrap();
+        let mut server = Server(child);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while std::net::TcpStream::connect(("127.0.0.1", web_port)).is_err() {
+            assert!(
+                server.0.try_wait().unwrap().is_none(),
+                "the server exited at startup: {}",
+                std::fs::read_to_string(root.join("server.log")).unwrap_or_default()
+            );
+            assert!(Instant::now() < deadline, "never listened");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        server
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The one mirror the server created under `mirrors`, found by its hook.
+fn mirror_dir(mirrors: &Path) -> PathBuf {
+    let mut pending = vec![mirrors.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        if dir.join("hooks").join("pre-receive").is_file() {
+            return dir;
+        }
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    panic!("no mirror under {}", mirrors.display());
+}
+
+async fn push(root: &Path, work: &Work, url: &str) {
+    let out = tokio::process::Command::new("git")
+        .current_dir(work.path())
+        .args(["push", "-q", url, "main"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "push failed: {}\nserver log:\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        std::fs::read_to_string(root.join("server.log")).unwrap_or_default()
+    );
+}
+
+#[tokio::test]
+async fn a_push_with_an_env_passphrase_works_and_git_never_sees_an_unnamed_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    seed(root).await;
+    let web_port = free_port();
+    let _server = Server::start(root, web_port);
+    let url = format!(
+        "http://alice:{}@127.0.0.1:{web_port}/alice/proj",
+        PASSWORD.replace(' ', "%20")
+    );
+    let work = Work::new().await;
+    work.commit(&[("a.txt", "one\n")], "first").await;
+    push(root, &work, &url).await;
+
+    let dump = root.join("hook-env");
+    let hook = mirror_dir(&root.join("mirrors")).join("hooks").join("post-receive");
+    std::fs::write(&hook, format!("#!/bin/sh\nenv > '{}'\n", dump.display())).unwrap();
+    let mut perms = std::fs::metadata(&hook).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    std::fs::set_permissions(&hook, perms).unwrap();
+    work.commit(&[("a.txt", "two\n")], "second").await;
+    push(root, &work, &url).await;
+
+    let head = git(work.path(), &["rev-parse", "main"]).await;
+    let remote = git(work.path(), &["ls-remote", &url, "refs/heads/main"]).await;
+    assert!(remote.starts_with(&head), "{remote}");
+    let env = std::fs::read_to_string(&dump).unwrap();
+    assert!(!env.contains(STRAY), "{env}");
+    assert!(!env.contains(STRAY_VAR), "{env}");
+    assert!(env.lines().any(|l| l.starts_with("GITQUARRY_REPO_UID=")), "{env}");
+}

@@ -71,6 +71,7 @@ msg!(assignees_label() { Locale::Es => "asignados", Locale::En => "assignees" })
 msg!(assignees_placeholder() { Locale::Es => "usuarios separados por comas", Locale::En => "comma-separated usernames" });
 msg!(reviewers_label() { Locale::Es => "revisores solicitados", Locale::En => "requested reviewers" });
 msg!(reviewers_placeholder() { Locale::Es => "usuarios separados por comas", Locale::En => "comma-separated usernames" });
+msg!(milestone_label() { Locale::Es => "milestone", Locale::En => "milestone" });
 msg!(save_button() { Locale::Es => "guardar", Locale::En => "save" });
 
 msg!(comments_heading() { Locale::Es => "comentarios", Locale::En => "comments" });
@@ -89,6 +90,10 @@ msg!(approved_by_prefix() { Locale::Es => "aprobado por: ", Locale::En => "appro
 msg!(changes_requested_by_prefix() {
     Locale::Es => "cambios pedidos por: ",
     Locale::En => "changes requested by: ",
+});
+msg!(outdated_review_marker() {
+    Locale::Es => "desactualizada: sobre un commit anterior de la rama",
+    Locale::En => "outdated: on an earlier commit of the branch",
 });
 msg!(review_verdict_label() { Locale::Es => "veredicto", Locale::En => "verdict" });
 msg!(submit_review_button() { Locale::Es => "enviar revision", Locale::En => "submit review" });

@@ -11,11 +11,16 @@
 use super::{Backend, Cas, get_json, list_all_keys};
 use crate::crypto::Cipher;
 use anyhow::Result;
+use gitquarry_wire::time::civil_from_days;
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::warn;
+
+/// Re-exported so the many bucket-side timestamp fields across the workspace keep
+/// one import path; the formula itself lives in `gitquarry-wire`.
+pub use gitquarry_wire::time::format_unix_secs;
 
 /// Collection-prefix root (no trailing slash — [`Collection::new_owned`]
 /// adds the `/` itself). One [`Collection`] per month bucket, built at
@@ -42,7 +47,7 @@ fn audit_collection(month: &str) -> Collection {
 /// paginated log viewer.
 pub const LIST_LIMIT: usize = 200;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct AuditEntry {
     #[serde(default)]
     pub at: String,
@@ -200,35 +205,4 @@ pub async fn list_recent(backend: &Arc<dyn Backend>, cipher: &Cipher) -> Result<
 pub async fn list_recent_for(backend: &Arc<dyn Backend>, cipher: &Cipher, target: &str) -> Result<Vec<AuditEntry>> {
     let entries = list_recent(backend, cipher).await?;
     Ok(entries.into_iter().filter(|e| e.target == target).collect())
-}
-
-/// `secs` since the Unix epoch -> `"YYYY-MM-DDTHH:MM:SSZ"`. No calendar
-/// crate in this project's dependency tree just for this one label, so this
-/// is Howard Hinnant's `civil_from_days` (public-domain, the same algorithm
-/// most date libraries use under the hood), proleptic Gregorian. `pub`, not
-/// `pub(crate)`: other bucket-side timestamp fields in this crate
-/// (`storage::remote::ReleaseMeta`/`AssetMeta`) reuse it, and so does the
-/// `gitquarry-tracker` crate's own issue/milestone timestamps
-/// (`docs/tracker-extension-concept.md`) — a separate crate needs full
-/// `pub`, `pub(crate)` isn't visible across the crate boundary.
-pub fn format_unix_secs(secs: u64) -> String {
-    let days = (secs / 86400) as i64;
-    let rem = secs % 86400;
-    let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
-    let (y, mo, d) = civil_from_days(days);
-    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
-}
-
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = (z - era * 146097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m, d)
 }

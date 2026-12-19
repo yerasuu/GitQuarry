@@ -68,7 +68,9 @@ async fn plan_reports_without_writing() {
     let alice = store_user(&backend, &cipher, "alice").await;
     store_legacy_group(&backend, &cipher, "acme", &[&alice], Vec::new()).await;
 
-    let planned = migrations::plan(&backend, &cipher).await.unwrap();
+    let planned = migrations::plan(&backend, &cipher, migrations::Step::Rolling)
+        .await
+        .unwrap();
     let group_members = planned.iter().find(|(m, _)| m.name == "group-members").unwrap();
     assert!(group_members.1.changed > 0);
 
@@ -109,7 +111,9 @@ async fn run_pending_folds_legacy_membership_and_stamps_the_version() {
     )
     .await;
 
-    let applied = migrations::run_pending(&backend, &cipher).await.unwrap();
+    let applied = migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+        .await
+        .unwrap();
     assert_eq!(applied.len(), migrations::MIGRATIONS.len());
     assert!(applied.iter().all(|(_, outcome)| outcome.incomplete == 0));
 
@@ -163,7 +167,9 @@ async fn a_scoped_team_becomes_a_per_repo_grant_not_a_group_role() {
     )
     .await;
 
-    migrations::run_pending(&backend, &cipher).await.unwrap();
+    migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+        .await
+        .unwrap();
 
     let group = access::get_group(backend.as_ref(), &cipher, "acme")
         .await
@@ -209,7 +215,9 @@ async fn a_scoped_team_never_lowers_a_grant_the_user_already_holds() {
     )
     .await;
 
-    migrations::run_pending(&backend, &cipher).await.unwrap();
+    migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+        .await
+        .unwrap();
 
     let stored = access::get_user(backend.as_ref(), &cipher, "alice")
         .await
@@ -230,7 +238,9 @@ async fn running_twice_changes_nothing_the_second_time() {
     let alice = store_user(&backend, &cipher, "alice").await;
     store_legacy_group(&backend, &cipher, "acme", &[&alice], Vec::new()).await;
 
-    migrations::run_pending(&backend, &cipher).await.unwrap();
+    migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+        .await
+        .unwrap();
     let after_first = access::get_group(backend.as_ref(), &cipher, "acme")
         .await
         .unwrap()
@@ -238,7 +248,10 @@ async fn running_twice_changes_nothing_the_second_time() {
         .unwrap();
 
     assert!(
-        migrations::run_pending(&backend, &cipher).await.unwrap().is_empty(),
+        migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+            .await
+            .unwrap()
+            .is_empty(),
         "a stamped bucket has nothing pending"
     );
     let after_second = access::get_group(backend.as_ref(), &cipher, "acme")
@@ -256,7 +269,9 @@ async fn the_stamp_records_what_was_applied() {
     let dir = tempfile::tempdir().unwrap();
     let backend = backend(dir.path());
     let cipher = cipher();
-    migrations::run_pending(&backend, &cipher).await.unwrap();
+    migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+        .await
+        .unwrap();
     let state = migrations::stored_version(backend.as_ref(), &cipher).await.unwrap();
     assert_eq!(state.version, migrations::CURRENT_DATA_VERSION);
     assert_eq!(state.applied.len(), migrations::MIGRATIONS.len());
@@ -272,7 +287,9 @@ async fn every_registered_migration_is_dispatchable() {
     let dir = tempfile::tempdir().unwrap();
     let backend = backend(dir.path());
     let cipher = cipher();
-    let planned = migrations::plan(&backend, &cipher).await.unwrap();
+    let planned = migrations::plan(&backend, &cipher, migrations::Step::Rolling)
+        .await
+        .unwrap();
     assert_eq!(planned.len(), migrations::MIGRATIONS.len());
     assert_eq!(
         migrations::MIGRATIONS.last().map(|m| m.version),
@@ -302,7 +319,9 @@ async fn an_unindexed_grant_is_indexed_and_a_second_run_changes_nothing() {
             .is_empty()
     );
 
-    let planned = migrations::plan(&backend, &cipher).await.unwrap();
+    let planned = migrations::plan(&backend, &cipher, migrations::Step::Rolling)
+        .await
+        .unwrap();
     let index = planned.iter().find(|(m, _)| m.name == "repo-permission-index").unwrap();
     assert_eq!(index.1.changed, 1);
     assert!(
@@ -312,7 +331,9 @@ async fn an_unindexed_grant_is_indexed_and_a_second_run_changes_nothing() {
             .is_empty()
     );
 
-    migrations::run_pending(&backend, &cipher).await.unwrap();
+    migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+        .await
+        .unwrap();
     let granted: Vec<String> = access::list_repo_permissions(&backend, &cipher, &repo_uid)
         .await
         .unwrap()

@@ -317,7 +317,8 @@ async fn serve_with_federation_token(dir: &std::path::Path, secret: &'static str
     ctx.federation = Some(FederationLink {
         base_url: spawn_fake_token_resolver(secret, write, repo_uid).await,
         internal_token: "unused".to_string(),
-        http: reqwest::Client::new(),
+        http: gitquarry_wire::ipc::loopback_client().unwrap(),
+        peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
     });
     serve(Arc::new(ctx)).await
 }
@@ -425,6 +426,34 @@ async fn too_many_wrong_passwords_slow_a_username_down_without_locking_its_owner
     assert!(started.elapsed() >= Duration::from_secs(1));
 }
 
+/// Regression for #384: the guesses of one burst used to all read the same
+/// failure count and all reach Argon2, so the penalty capped nothing.
+#[tokio::test]
+async fn a_burst_of_simultaneous_guesses_is_queued_and_its_overflow_refused_unchecked() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    gitquarry_test_support::user(&ctx, "alice", false).await;
+    create_repo(&ctx, "alice/proj", Visibility::Private).await;
+    let base = serve(Arc::clone(&ctx)).await;
+    let client = reqwest::Client::new();
+
+    let burst = (0..LOGIN_MAX_ATTEMPTS + 6).map(|_| {
+        upload_pack_refs(&client, &base, "alice/proj")
+            .basic_auth("alice", Some("wrong-password"))
+            .send()
+    });
+    let statuses: Vec<_> = futures::future::join_all(burst)
+        .await
+        .into_iter()
+        .map(|response| response.unwrap().status())
+        .collect();
+    let checked = statuses.iter().filter(|s| **s == StatusCode::UNAUTHORIZED).count();
+    let refused = statuses.iter().filter(|s| **s == StatusCode::TOO_MANY_REQUESTS).count();
+    // Five free, then the ones whose queued start still falls within the
+    // ten-second ceiling (1s, 3s, 7s); the rest never reach Argon2.
+    assert_eq!((checked, refused), (LOGIN_MAX_ATTEMPTS + 3, 3), "{statuses:?}");
+}
+
 #[tokio::test]
 async fn a_correct_password_clears_the_failure_counter() {
     let dir = tempfile::tempdir().unwrap();
@@ -453,6 +482,35 @@ async fn a_correct_password_clears_the_failure_counter() {
         StatusCode::UNAUTHORIZED
     );
     assert!(ctx.login_attempts.penalty("alice").is_zero());
+}
+
+/// Regression for #385: with two-factor authentication on, the password
+/// alone used to clone and push over HTTP.
+#[tokio::test]
+async fn an_account_with_two_factor_on_is_refused_its_password_and_told_to_use_a_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    gitquarry_test_support::user(&ctx, "alice", false).await;
+    let (user, etag) = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap();
+    let mut user = user.unwrap();
+    user.totp_enabled = true;
+    gitquarry_core::auth::access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
+        .await
+        .unwrap();
+    create_repo(&ctx, "alice/proj", Visibility::Private).await;
+    let base = serve(ctx).await;
+
+    let response = upload_pack_refs(&reqwest::Client::new(), &base, "alice/proj")
+        .basic_auth("alice", Some(PASSWORD))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(response.headers().contains_key(header::WWW_AUTHENTICATE));
+    let body = response.text().await.unwrap();
+    assert!(body.contains("personal access token"), "{body}");
 }
 
 /// Sends `GIT_RATE_LIMIT_ANONYMOUS_MAX` anonymous fetches that must all be
@@ -748,4 +806,34 @@ async fn a_push_still_uploading_does_not_lock_readers_out_of_the_repo() {
         .status();
     assert_eq!(status, StatusCode::OK);
     drop(slow);
+}
+
+#[tokio::test]
+async fn an_unlisted_repo_clones_anonymously_but_refuses_a_push_without_a_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    create_user(&ctx, "bob", Some(PASSWORD)).await;
+    create_repo(&ctx, "acme/hidden", Visibility::Unlisted).await;
+    let resolved = ctx.resolve_repo("acme/hidden").await.unwrap().unwrap();
+    let work = gitquarry_test_support::Work::new().await;
+    let head = work.commit(&[("a.txt", "one\n")], "first").await;
+    work.push(&resolved, "refs/heads/main").await;
+    let base = serve(Arc::new(ctx)).await;
+
+    let into = tempfile::tempdir().unwrap();
+    let url = format!("{base}/acme/hidden");
+    gitquarry_test_support::git(into.path(), &["clone", "-q", &url, "c"]).await;
+    assert_eq!(
+        gitquarry_test_support::git(&into.path().join("c"), &["rev-parse", "HEAD"]).await,
+        head
+    );
+
+    // The advertisement is a read for every tier (see
+    // `a_push_advertisement_is_not_counted_against_the_clone_rate_limit`);
+    // the push itself is the `POST` after it.
+    let client = reqwest::Client::new();
+    let push = || client.post(format!("{base}/acme/hidden/git-receive-pack")).body("0000");
+    assert_eq!(push().send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let stranger = push().basic_auth("bob", Some(PASSWORD)).send().await.unwrap().status();
+    assert_eq!(stranger, StatusCode::FORBIDDEN);
 }

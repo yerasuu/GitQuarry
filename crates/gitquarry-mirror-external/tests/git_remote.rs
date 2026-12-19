@@ -54,31 +54,6 @@ async fn ls_remote_refs_lists_every_ref_by_name() {
 }
 
 #[tokio::test]
-async fn fetch_ref_from_remote_url_brings_objects_without_moving_local_refs() {
-    let remote_dir = tempfile::tempdir().unwrap();
-    let remote_git_dir = remote_dir.path().join("remote.git");
-    std::fs::create_dir_all(&remote_git_dir).unwrap();
-    git(&remote_git_dir, &["init", "--quiet", "--bare"]).await;
-    let sha = commit_with_files(&remote_git_dir, None, &[("f.txt", "hello\n")], "init");
-    update_ref(&remote_git_dir, "refs/heads/main", &sha).await.unwrap();
-
-    let local_dir = tempfile::tempdir().unwrap();
-    let local_git_dir = local_dir.path().join("local.git");
-    std::fs::create_dir_all(&local_git_dir).unwrap();
-    git(&local_git_dir, &["init", "--quiet", "--bare"]).await;
-
-    fetch_ref_from_remote_url(&local_git_dir, &remote_git_dir.to_string_lossy(), "", "refs/heads/main")
-        .await
-        .unwrap();
-    // Objects arrived, but no local ref was moved by the fetch itself.
-    assert!(list_refs(&local_git_dir).await.unwrap().is_empty());
-
-    update_ref(&local_git_dir, "refs/heads/main", &sha).await.unwrap();
-    let refs = list_refs_with_sha(&local_git_dir).await.unwrap();
-    assert_eq!(refs.get("refs/heads/main"), Some(&sha));
-}
-
-#[tokio::test]
 async fn list_refs_with_sha_maps_every_ref_to_its_object() {
     let dir = tempfile::tempdir().unwrap();
     let git_dir = dir.path().join("repo.git");
@@ -128,4 +103,35 @@ async fn ls_remote_refs_skips_the_peeled_entry_of_an_annotated_tag() {
         "peeled entries leaked into the ref map: {:?}",
         refs.keys().collect::<Vec<_>>()
     );
+}
+
+/// An untrusted fetch may use only the transport its URL names: a local path
+/// reads a local repo, but a `file://` URL (a transport git allows by
+/// default) or any other scheme gets none.
+#[tokio::test]
+async fn an_untrusted_fetch_uses_only_the_transport_its_url_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.git");
+    git(dir.path(), &["init", "-q", "--bare", "source.git"]).await;
+    let commit = commit_with_files(&source, None, &[("f.txt", "x\n")], "one");
+    update_ref(&source, "refs/heads/main", &commit).await.unwrap();
+    let refspecs = ["+refs/heads/main:refs/heads/fetched".to_string()];
+
+    for (url, allowed) in [
+        (source.to_string_lossy().to_string(), true),
+        (format!("file://{}", source.display()), false),
+        (format!("ext::git --git-dir {} %s", source.display()), false),
+    ] {
+        let quarantine = dir.path().join(format!("q-{allowed}-{}", url.len()));
+        git(dir.path(), &["init", "-q", "--bare", &quarantine.to_string_lossy()]).await;
+        let fetched = fetch_untrusted(&quarantine, &url, "t", &refspecs, 10 << 20).await;
+        assert_eq!(fetched.is_ok(), allowed, "{url}: {fetched:?}");
+        assert_eq!(
+            list_refs(&quarantine)
+                .await
+                .unwrap()
+                .contains(&"refs/heads/fetched".to_string()),
+            allowed
+        );
+    }
 }

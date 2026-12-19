@@ -1,0 +1,482 @@
+//! The deletion half of the mirrors tab: retention days, the Auto warning,
+//! branches and tags apart with their reasons, the queue with approve and
+//! discard, and the applied history with restore. Owner-only and CSRF-bound
+//! like every action on the tab, and the token never in the page.
+
+use crate::support::*;
+use axum::http::StatusCode;
+use gitquarry_core::auth::entities::Permission;
+use gitquarry_mirror_external::access::{
+    self, ExternalMirror, ExternalMirrorProvider, RefDeletionMode, RefStatusReason, RefSyncStatus, SyncDirection,
+};
+use gitquarry_mirror_external::deletion::{
+    DeletionCandidate, DeletionClass, DeletionDecision, DeletionPlan, DeletionSide, PendingDeletion, PendingStatus,
+    list_pending, record_pending,
+};
+
+const SENTINEL: &str = "ghp_SENTINEL_TOKEN_12345";
+const OLD: &str = "1111111111111111111111111111111111111111";
+
+async fn seed(gq: &Instance, deletions: RefDeletionMode) -> ExternalMirror {
+    let uid = gq.resolved().await.uid;
+    gitquarry_mirror_external::domain::create(
+        &gq.ctx,
+        &uid,
+        ExternalMirror {
+            remote_url: "https://github.com/acme/demo.git".to_string(),
+            token: SENTINEL.to_string(),
+            provider: ExternalMirrorProvider::GitHub,
+            direction: SyncDirection::Bidirectional,
+            enabled: true,
+            label: "backup".to_string(),
+            deletions,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+}
+
+async fn page(gq: &Instance) -> String {
+    let root = gq.login("root").await;
+    let page = gq.get(&settings_url("settings_mirrors"), Some(&root)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    page.body
+}
+
+fn candidate(ref_name: &str, side: DeletionSide) -> DeletionCandidate {
+    DeletionCandidate {
+        ref_name: ref_name.to_string(),
+        side,
+        expected_sha: OLD.to_string(),
+        class: DeletionClass::of_ref(ref_name).unwrap(),
+    }
+}
+
+async fn queue(gq: &Instance, mirror: &ExternalMirror, candidates: Vec<DeletionCandidate>) {
+    let plan = DeletionPlan {
+        candidates,
+        decision: DeletionDecision::Queue,
+        excluded: Default::default(),
+    };
+    let uid = gq.resolved().await.uid;
+    record_pending(&gq.ctx, &uid, &mirror.id, &plan).await.unwrap();
+}
+
+async fn records(gq: &Instance, mirror: &ExternalMirror) -> Vec<PendingDeletion> {
+    let uid = gq.resolved().await.uid;
+    list_pending(&gq.ctx, &uid, &mirror.id).await.unwrap()
+}
+
+/// The record of an applied deletion, written the way the sync writes one.
+async fn store_applied(gq: &Instance, mirror: &ExternalMirror, ref_name: &str, sha: &str) {
+    let uid = gq.resolved().await.uid;
+    let collection = s3db::Collection::new_owned(format!(
+        "{}/{uid}/mirrors/{}/pending-deletions",
+        gitquarry_core::storage::REPOS_PREFIX,
+        mirror.id
+    ));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let at = gitquarry_core::storage::audit::format_unix_secs(now);
+    let record = PendingDeletion {
+        ref_name: ref_name.to_string(),
+        side: DeletionSide::Local,
+        expected_sha: sha.to_string(),
+        class: DeletionClass::of_ref(ref_name).unwrap(),
+        created_at: at.clone(),
+        status: PendingStatus::Applied,
+        decided_by: Some(format!("mirror:{}", mirror.id)),
+        decided_at: Some(at),
+        ..Default::default()
+    };
+    collection
+        .put(gq.ctx.backend().as_ref(), &gq.ctx.cipher, "applied-one", &record, None)
+        .await
+        .unwrap();
+}
+
+fn entries_of(html: &str, action: &str) -> String {
+    let at = html
+        .find(&format!(r#"value="{action}""#))
+        .unwrap_or_else(|| panic!("no {action} form: {html}"));
+    let rest = &html[at..];
+    let start = rest.find(r#"name="deletion_entries" value=""#).unwrap() + r#"name="deletion_entries" value=""#.len();
+    let end = rest[start..].find('"').unwrap();
+    rest[start..start + end].to_string()
+}
+
+#[tokio::test]
+async fn the_form_takes_retention_days_and_warns_about_auto() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let added = gq
+        .save(
+            &root,
+            &[
+                ("conf_action", "add_mirror"),
+                ("remote_url", "https://github.com/acme/demo.git"),
+                ("token", SENTINEL),
+                ("label", "backup"),
+                ("direction", "bidirectional"),
+                ("deletions", "auto"),
+                ("applied_retention_days", "90"),
+            ],
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::OK, "{}", added.body);
+    assert!(!added.body.contains(SENTINEL));
+    let uid = gq.resolved().await.uid;
+    let stored = &gitquarry_mirror_external::domain::list(&gq.ctx, &uid).await.unwrap()[0];
+    assert_eq!(stored.applied_retention_days, Some(90));
+    assert_eq!(stored.deletions, RefDeletionMode::Auto);
+
+    let html = page(&gq).await;
+    assert!(
+        html.contains(r#"name="applied_retention_days" min="1" max="365" value="90""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"class="flash flash-warn" role="alert">Warning: with automatic deletions"#),
+        "{html}"
+    );
+    assert!(html.contains("may delete local refs"), "{html}");
+}
+
+#[tokio::test]
+async fn a_retention_out_of_range_or_not_a_number_is_refused() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    for (days, expected) in [
+        ("0", "between 1 and 365"),
+        ("366", "between 1 and 365"),
+        ("many", "must be a number"),
+    ] {
+        let refused = gq
+            .save(
+                &root,
+                &[
+                    ("conf_action", "add_mirror"),
+                    ("remote_url", "https://github.com/acme/demo.git"),
+                    ("token", SENTINEL),
+                    ("applied_retention_days", days),
+                ],
+            )
+            .await;
+        assert!(refused.body.contains("flash-err"), "{days}: {}", refused.body);
+        assert!(refused.body.contains(expected), "{days}: {}", refused.body);
+        assert!(!refused.body.contains(SENTINEL));
+    }
+    let uid = gq.resolved().await.uid;
+    assert!(
+        gitquarry_mirror_external::domain::list(&gq.ctx, &uid)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn refs_are_listed_as_branches_and_tags_with_their_reason() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, RefDeletionMode::Confirm).await;
+    let uid = gq.resolved().await.uid;
+    for (ref_name, status, reason) in [
+        ("refs/heads/main", RefSyncStatus::InSync, None),
+        (
+            "refs/heads/gone",
+            RefSyncStatus::Diverged,
+            Some(RefStatusReason::DeletionPending),
+        ),
+        ("refs/tags/v1", RefSyncStatus::Diverged, Some(RefStatusReason::TagMoved)),
+    ] {
+        access::set_ref_status_with_reason(
+            gq.ctx.backend().as_ref(),
+            &gq.ctx.cipher,
+            &uid,
+            &mirror.id,
+            ref_name,
+            status,
+            reason,
+        )
+        .await
+        .unwrap();
+    }
+    let html = page(&gq).await;
+    let branches = html.find("<strong>branches</strong>").expect(&html);
+    let tags = html.find("<strong>tags</strong>").expect(&html);
+    let (main, gone, v1) = (
+        html.find("refs/heads/main").unwrap(),
+        html.find("refs/heads/gone").unwrap(),
+        html.find("refs/tags/v1").unwrap(),
+    );
+    assert!(branches < main && main < tags && gone < tags && tags < v1, "{html}");
+    assert!(html.contains("deletion waiting for approval"), "{html}");
+    assert!(
+        html.contains("the tag points elsewhere on one side and was not moved"),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn queued_deletions_show_and_the_owner_can_approve_them() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, RefDeletionMode::Confirm).await;
+    queue(
+        &gq,
+        &mirror,
+        vec![
+            candidate("refs/heads/old", DeletionSide::Local),
+            candidate("refs/tags/v0", DeletionSide::Remote),
+        ],
+    )
+    .await;
+    let html = page(&gq).await;
+    assert!(html.contains("pending deletions"), "{html}");
+    assert!(
+        html.contains("refs/heads/old") && html.contains("refs/tags/v0"),
+        "{html}"
+    );
+    assert!(
+        html.contains("approve deletions") && html.contains(">discard<"),
+        "{html}"
+    );
+    assert!(!html.contains(SENTINEL));
+
+    let entries = entries_of(&html, "approve_deletions");
+    let alice = gq.login("alice").await;
+    let done = gq
+        .save(
+            &alice,
+            &[
+                ("conf_action", "approve_deletions"),
+                ("mirror_id", &mirror.id),
+                ("deletion_entries", &entries),
+            ],
+        )
+        .await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    assert!(done.body.contains("2 deletion(s) approved"), "{}", done.body);
+    assert!(!done.body.contains(SENTINEL));
+    let stored = records(&gq, &mirror).await;
+    assert!(stored.iter().all(|r| r.status == PendingStatus::Approved), "{stored:?}");
+    assert!(
+        stored.iter().all(|r| r.decided_by.as_deref() == Some("alice")),
+        "{stored:?}"
+    );
+    assert!(!page(&gq).await.contains(r#"value="approve_deletions""#));
+}
+
+#[tokio::test]
+async fn discard_cancels_the_queued_deletions() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, RefDeletionMode::Confirm).await;
+    queue(&gq, &mirror, vec![candidate("refs/heads/old", DeletionSide::Local)]).await;
+    let entries = entries_of(&page(&gq).await, "discard_deletions");
+    let root = gq.login("root").await;
+    let done = gq
+        .save(
+            &root,
+            &[
+                ("conf_action", "discard_deletions"),
+                ("mirror_id", &mirror.id),
+                ("deletion_entries", &entries),
+            ],
+        )
+        .await;
+    assert!(done.body.contains("1 deletion(s) discarded"), "{}", done.body);
+    assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Cancelled);
+}
+
+/// A run that re-planned the ref at another sha since the page loaded makes
+/// the click refuse, with its own text, and decide nothing.
+#[tokio::test]
+async fn an_approval_of_a_replanned_ref_is_refused() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, RefDeletionMode::Confirm).await;
+    queue(&gq, &mirror, vec![candidate("refs/heads/old", DeletionSide::Local)]).await;
+    let root = gq.login("root").await;
+    let stale = format!("local {} refs/heads/old", "2".repeat(40));
+    let refused = gq
+        .save(
+            &root,
+            &[
+                ("conf_action", "approve_deletions"),
+                ("mirror_id", &mirror.id),
+                ("deletion_entries", &stale),
+            ],
+        )
+        .await;
+    assert!(
+        refused.body.contains("changed since the deletion was planned"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Pending);
+}
+
+#[tokio::test]
+async fn malformed_entries_are_refused_at_the_edge() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, RefDeletionMode::Confirm).await;
+    queue(&gq, &mirror, vec![candidate("refs/heads/old", DeletionSide::Local)]).await;
+    let root = gq.login("root").await;
+    for entries in [
+        "local nothex refs/heads/old".to_string(),
+        format!("nowhere {OLD} refs/heads/old"),
+        format!("local {OLD} refs/heads/../x"),
+        format!("local {OLD} --upload-pack=x"),
+        format!("local {OLD} refs/heads/a b"),
+    ] {
+        let refused = gq
+            .save(
+                &root,
+                &[
+                    ("conf_action", "approve_deletions"),
+                    ("mirror_id", &mirror.id),
+                    ("deletion_entries", &entries),
+                ],
+            )
+            .await;
+        assert!(
+            refused.body.contains("not valid; reload the page"),
+            "{entries}: {}",
+            refused.body
+        );
+    }
+    assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Pending);
+}
+
+#[tokio::test]
+async fn only_the_owner_decides_and_only_with_the_csrf_token() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, RefDeletionMode::Confirm).await;
+    queue(&gq, &mirror, vec![candidate("refs/heads/old", DeletionSide::Local)]).await;
+    gq.user_with_perm("maint", Permission::Maintainer).await;
+    let entries = format!("local {OLD} refs/heads/old");
+    let restore = [
+        ("conf_action", "restore_deletion"),
+        ("mirror_id", mirror.id.as_str()),
+        ("restore_side", "local"),
+        ("restore_ref", "refs/heads/old"),
+        ("restore_sha", OLD),
+    ];
+    for action in ["approve_deletions", "discard_deletions"] {
+        let fields = [
+            ("conf_action", action),
+            ("mirror_id", mirror.id.as_str()),
+            ("deletion_entries", entries.as_str()),
+        ];
+        let maint = gq.login("maint").await;
+        assert_eq!(gq.save(&maint, &fields).await.status, StatusCode::FORBIDDEN, "{action}");
+        let alice = gq.login("alice").await;
+        let forged = Session {
+            cookie: alice.cookie.clone(),
+            csrf: String::new(),
+        };
+        assert_eq!(
+            gq.save(&forged, &fields).await.status,
+            StatusCode::BAD_REQUEST,
+            "{action}"
+        );
+    }
+    let maint = gq.login("maint").await;
+    assert_eq!(gq.save(&maint, &restore).await.status, StatusCode::FORBIDDEN);
+    let alice = gq.login("alice").await;
+    let forged = Session {
+        cookie: alice.cookie.clone(),
+        csrf: String::new(),
+    };
+    assert_eq!(gq.save(&forged, &restore).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Pending);
+}
+
+#[tokio::test]
+async fn an_unknown_mirror_is_a_404() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let page = gq
+        .save(&root, &[("conf_action", "approve_deletions"), ("mirror_id", "nope")])
+        .await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_applied_deletion_lists_with_a_restore_button_and_restores() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, RefDeletionMode::Auto).await;
+    let sha = "0".repeat(40);
+    // The ref is back at the recorded sha, so the restore only marks the
+    // record: no object has to be in the repo's packs.
+    gq.set_refs(&["refs/heads/gone"], None).await;
+    store_applied(&gq, &mirror, "refs/heads/gone", &sha).await;
+
+    let html = page(&gq).await;
+    assert!(html.contains("applied deletions"), "{html}");
+    assert!(html.contains(r#"value="restore_deletion""#), "{html}");
+    assert!(html.contains(r#"name="restore_ref" value="refs/heads/gone""#), "{html}");
+    assert!(html.contains(&format!(r#"name="restore_sha" value="{sha}""#)), "{html}");
+
+    let alice = gq.login("alice").await;
+    let done = gq
+        .save(
+            &alice,
+            &[
+                ("conf_action", "restore_deletion"),
+                ("mirror_id", &mirror.id),
+                ("restore_side", "local"),
+                ("restore_ref", "refs/heads/gone"),
+                ("restore_sha", &sha),
+            ],
+        )
+        .await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    assert!(done.body.contains("already exists at that commit"), "{}", done.body);
+    assert!(!done.body.contains(SENTINEL));
+    let stored = records(&gq, &mirror).await;
+    assert_eq!(stored[0].status, PendingStatus::Restored);
+    assert_eq!(stored[0].restored_by.as_deref(), Some("alice"));
+    let html = page(&gq).await;
+    assert!(html.contains("restored by alice"), "{html}");
+    assert!(!html.contains(r#"value="restore_deletion""#), "{html}");
+}
+
+#[tokio::test]
+async fn a_restore_the_repo_cant_honour_says_why_and_changes_nothing() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, RefDeletionMode::Auto).await;
+    store_applied(&gq, &mirror, "refs/heads/gone", OLD).await;
+    let root = gq.login("root").await;
+    let fields = |ref_name: &'static str, sha: &'static str| {
+        vec![
+            ("conf_action", "restore_deletion"),
+            ("mirror_id", mirror.id.as_str()),
+            ("restore_side", "local"),
+            ("restore_ref", ref_name),
+            ("restore_sha", sha),
+        ]
+    };
+    let no_objects = gq.save(&root, &fields("refs/heads/gone", OLD)).await;
+    assert!(
+        no_objects.body.contains("no longer in this repo"),
+        "{}",
+        no_objects.body
+    );
+    let unknown = gq.save(&root, &fields("refs/heads/never", OLD)).await;
+    assert!(
+        unknown
+            .body
+            .contains("can be restored (none, restored already or expired)"),
+        "{}",
+        unknown.body
+    );
+    let malformed = gq.save(&root, &fields("refs/heads/a b", OLD)).await;
+    assert!(
+        malformed.body.contains("not valid; reload the page"),
+        "{}",
+        malformed.body
+    );
+    assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Applied);
+}

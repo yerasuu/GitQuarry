@@ -77,6 +77,7 @@ pub(crate) async fn handler_comment_post(
         form.number,
         form.body.trim(),
         &credential.secret,
+        state.peer_transport,
     )
     .await
     {

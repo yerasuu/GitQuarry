@@ -26,7 +26,7 @@ pub struct IndexedCommit {
     pub subject: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct SearchIndex {
     /// The HEAD commit this index was last built against — `None` means
     /// never indexed yet. [`crate::domain::repo::update_search_index`] diffs
@@ -42,6 +42,27 @@ pub struct SearchIndex {
     /// Newest-first, capped at [`MAX_INDEXED_COMMITS`].
     #[serde(default)]
     pub commits: Vec<IndexedCommit>,
+}
+
+impl SearchIndex {
+    /// The indexed commits whose subject contains `query`, ignoring ASCII
+    /// case, newest first. A fixed substring, never a pattern: a query costs
+    /// one pass over [`Self::commits`] whatever it holds.
+    pub fn into_matching_commits(self, query: &str) -> impl Iterator<Item = IndexedCommit> {
+        let query = query.to_ascii_lowercase();
+        self.commits
+            .into_iter()
+            .filter(move |c| c.subject.to_ascii_lowercase().contains(&query))
+    }
+
+    /// The indexed paths that contain `query`, as
+    /// [`Self::into_matching_commits`] matches a subject.
+    pub fn into_matching_files(self, query: &str) -> impl Iterator<Item = String> {
+        let query = query.to_ascii_lowercase();
+        self.files
+            .into_iter()
+            .filter(move |f| f.to_ascii_lowercase().contains(&query))
+    }
 }
 
 /// Steady-state cap, and also the cap on a first-ever index build (never

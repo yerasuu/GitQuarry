@@ -1,5 +1,5 @@
-//! `/_account/pat`: self-service local personal access tokens for
-//! git-smart-HTTP clone/push — separate from [`super::security`] (SSH keys/
+//! `/_account/pat`: self-service local personal access tokens, either for
+//! git-smart-HTTP clone/push or for `/_api/v1` — separate from [`super::security`] (SSH keys/
 //! password/2FA) and from federation's own fine-grained tokens at
 //! `/_account/tokens` (proxied, needs `[federation]` configured). This page
 //! works with core alone: [`gitquarry_core::auth::domain::pat`] never
@@ -19,7 +19,8 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::entities::{Permission, PersonalAccessToken, User};
+use gitquarry_core::auth::domain::pat::{DEFAULT_LIFETIME_DAYS, Lifetime, MAX_LIFETIME_DAYS};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use maud::{Markup, PreEscaped, html};
@@ -34,7 +35,15 @@ pub(crate) async fn handler_pat_get(State(ctx): State_, headers: HeaderMap) -> R
     let repo_names = repo_uid_to_name_map(&ctx, &tokens).await;
     let topnav = login::topnav(&ctx, &headers).await;
     let locale = effective_locale(&ctx, &headers).await;
-    let content = render_pat_page(&tokens, &repo_names, &csrf_field(&headers), None, None, locale);
+    let content = render_pat_page(
+        &tokens,
+        &repo_names,
+        &csrf_field(&headers),
+        None,
+        None,
+        ctx.api_limits.max_token_lifetime_days(),
+        locale,
+    );
     let body = account_settings_page("pat", content, federation_ui_active(&ctx), locale).into_string();
     Ok(axum::response::Html(layout(
         "pat",
@@ -108,9 +117,6 @@ async fn resolve_scopes(
     entry_list: &str,
 ) -> Result<BTreeMap<Uid, Permission>, String> {
     let entries = parse_scopes_field(entry_list)?;
-    if entries.is_empty() {
-        return Err("a token needs at least one repo scope".to_string());
-    }
     let mut scopes = BTreeMap::new();
     for (repo, perm) in entries {
         let uid = settings::resolve_repo_name(ctx.backend().as_ref(), &ctx.cipher, &repo)
@@ -120,6 +126,29 @@ async fn resolve_scopes(
         scopes.insert(uid, perm);
     }
     Ok(scopes)
+}
+
+/// Parses the create form's path list, one `repo:path` per line, into each
+/// named repo's uid and its paths. Split at the first `:`, which a repo name
+/// never holds and a path may. The paths themselves are validated by
+/// `domain::pat::create_api`, which also refuses a repo the token doesn't
+/// name.
+async fn resolve_paths(
+    ctx: &gitquarry_core::app::AppContext,
+    lines: &str,
+) -> Result<BTreeMap<Uid, BTreeSet<String>>, String> {
+    let mut paths = BTreeMap::<Uid, BTreeSet<String>>::new();
+    for line in lines.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let (repo, path) = line
+            .split_once(':')
+            .ok_or_else(|| format!("invalid path entry: {line}"))?;
+        let uid = settings::resolve_repo_name(ctx.backend().as_ref(), &ctx.cipher, repo.trim())
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("repo not found: {}", repo.trim()))?;
+        paths.entry(uid).or_default().insert(path.trim().to_string());
+    }
+    Ok(paths)
 }
 
 #[derive(serde::Deserialize)]
@@ -137,8 +166,63 @@ pub(crate) struct PatForm {
     label: String,
     #[serde(default)]
     scopes: String,
+    /// `30`, `90`, `max`, `never` or `custom` (then `expires_days`); see
+    /// [`requested_lifetime`].
+    #[serde(default)]
+    lifetime: String,
     #[serde(default)]
     expires_days: String,
+    /// `git` or `api`; anything else is a git token, the kind every token
+    /// was before API tokens existed.
+    #[serde(default)]
+    kind: String,
+    #[serde(default, rename = "repo:read")]
+    repo_read: Option<String>,
+    #[serde(default, rename = "repo:write")]
+    repo_write: Option<String>,
+    #[serde(default, rename = "repo:admin")]
+    repo_admin: Option<String>,
+    #[serde(default, rename = "tracker:read")]
+    tracker_read: Option<String>,
+    #[serde(default, rename = "tracker:write")]
+    tracker_write: Option<String>,
+    #[serde(default, rename = "packages:read")]
+    packages_read: Option<String>,
+    #[serde(default, rename = "packages:write")]
+    packages_write: Option<String>,
+    #[serde(default, rename = "account:read")]
+    account_read: Option<String>,
+    #[serde(default, rename = "account:write")]
+    account_write: Option<String>,
+    #[serde(default, rename = "admin:read")]
+    admin_read: Option<String>,
+    #[serde(default, rename = "admin:write")]
+    admin_write: Option<String>,
+    #[serde(default)]
+    paths: String,
+}
+
+impl PatForm {
+    /// The checked scope boxes; each box is named after its scope.
+    fn api_scopes(&self) -> BTreeSet<ApiScope> {
+        [
+            (ApiScope::RepoRead, &self.repo_read),
+            (ApiScope::RepoWrite, &self.repo_write),
+            (ApiScope::RepoAdmin, &self.repo_admin),
+            (ApiScope::TrackerRead, &self.tracker_read),
+            (ApiScope::TrackerWrite, &self.tracker_write),
+            (ApiScope::PackagesRead, &self.packages_read),
+            (ApiScope::PackagesWrite, &self.packages_write),
+            (ApiScope::AccountRead, &self.account_read),
+            (ApiScope::AccountWrite, &self.account_write),
+            (ApiScope::AdminRead, &self.admin_read),
+            (ApiScope::AdminWrite, &self.admin_write),
+        ]
+        .into_iter()
+        .filter(|(_, checked)| checked.is_some())
+        .map(|(scope, _)| scope)
+        .collect()
+    }
 }
 
 pub(crate) async fn handler_pat_post(
@@ -154,19 +238,16 @@ pub(crate) async fn handler_pat_post(
     let locale = effective_locale(&ctx, &headers).await;
 
     let mut pending_secret = None;
-    let message = match form.action.as_str() {
-        "create" => match create_token(&ctx, &me, &form).await {
-            Ok(secret) => {
-                pending_secret = Some(secret);
-                "token created.".to_string()
-            }
-            Err(e) => e,
-        },
-        "revoke" => {
-            domain::pat::revoke(&ctx, &me.uid, &form.uid, me.is_admin).await.ok();
-            "revoked.".to_string()
-        }
-        other => gitquarry_i18n::shared::unknown_action(locale, other),
+    let outcome = match form.action.as_str() {
+        "create" => create_token(&ctx, &me, &form).await.map(|secret| {
+            pending_secret = Some(secret);
+            "token created.".to_string()
+        }),
+        "revoke" => domain::pat::revoke(&ctx, &me.uid, &form.uid, me.is_admin)
+            .await
+            .map(|()| "revoked.".to_string())
+            .map_err(|e| e.to_string()),
+        other => Err(gitquarry_i18n::shared::unknown_action(locale, other)),
     };
 
     let tokens = access::list_tokens_for_owner(ctx.backend().as_ref(), &ctx.cipher, &me.uid).await?;
@@ -175,8 +256,12 @@ pub(crate) async fn handler_pat_post(
         &tokens,
         &repo_names,
         &csrf_field(&headers),
-        Some(Flash::Ok(&message)),
+        Some(match &outcome {
+            Ok(message) => Flash::Ok(message),
+            Err(message) => Flash::Err(message),
+        }),
         pending_secret.as_deref(),
+        ctx.api_limits.max_token_lifetime_days(),
         locale,
     );
     // Async (`data-async-target="#pat-body"`, see `crate::webui::ASYNC_HEADER`'s
@@ -202,13 +287,78 @@ pub(crate) async fn handler_pat_post(
 
 async fn create_token(ctx: &gitquarry_core::app::AppContext, me: &User, form: &PatForm) -> Result<String, String> {
     let scopes = resolve_scopes(ctx, &form.scopes).await?;
-    let expires_in_days = form.expires_days.trim().parse::<u32>().ok();
-    match domain::pat::create(ctx, &me.uid, form.label.trim(), scopes, expires_in_days)
-        .await
-        .map_err(|e| e.to_string())?
-    {
+    let lifetime = requested_lifetime(form, ctx.api_limits.max_token_lifetime_days())?;
+    let created = if form.kind == "api" {
+        let grant = ApiGrant {
+            scopes: form.api_scopes(),
+            paths: resolve_paths(ctx, &form.paths).await?,
+        };
+        domain::pat::create_api(ctx, &me.uid, form.label.trim(), scopes, grant, lifetime).await
+    } else {
+        if !form.paths.trim().is_empty() {
+            return Err("paths apply only to API tokens: a git clone always carries the whole repo".to_string());
+        }
+        domain::pat::create(ctx, &me.uid, form.label.trim(), scopes, lifetime).await
+    };
+    match created.map_err(|e| e.to_string())? {
         Some((_token, secret)) => Ok(secret),
         None => Err("try again.".to_string()),
+    }
+}
+
+/// The lifetime the create form asks for. A number in `expires_days` wins
+/// over the `lifetime` choice, since a browser keeps the preselected choice
+/// when only the number was filled in; with neither, the default applies.
+/// The operator maximum is enforced by `domain::pat`, not here.
+fn requested_lifetime(form: &PatForm, max: Option<u32>) -> Result<Lifetime, String> {
+    let days = |raw: &str| {
+        raw.parse()
+            .map(Lifetime::Days)
+            .map_err(|_| format!("invalid number of days: {raw}"))
+    };
+    match (form.lifetime.as_str(), form.expires_days.trim()) {
+        (_, typed) if !typed.is_empty() => days(typed),
+        ("", _) => Ok(Lifetime::Default),
+        ("custom", _) => Err("enter the token's lifetime in days.".to_string()),
+        ("never", _) => Ok(Lifetime::NoExpiry),
+        ("max", _) => max
+            .map(Lifetime::Days)
+            .ok_or_else(|| "this instance sets no maximum lifetime.".to_string()),
+        (preset, _) => days(preset),
+    }
+}
+
+/// The create form's lifetime choice: 30 and 90 days where the maximum
+/// allows them, then the maximum itself or, with none, no expiry, then a
+/// custom number of days. The default lifetime is preselected.
+fn lifetime_field(max: Option<u32>, locale: gitquarry_i18n::Locale) -> Markup {
+    use gitquarry_i18n::web::auth::pat as t;
+    let default = max.map_or(DEFAULT_LIFETIME_DAYS, |max| max.min(DEFAULT_LIFETIME_DAYS));
+    let presets = [30, DEFAULT_LIFETIME_DAYS];
+    let hint = match max {
+        Some(max) => t::lifetime_hint_max(locale, max),
+        None => t::lifetime_hint_open(locale),
+    };
+    html! {
+        (field(&t::lifetime_label(locale), Some(&hint), html! {
+            select name="lifetime" {
+                @for days in presets {
+                    @if max.is_none_or(|max| days <= max) {
+                        option value=(days) selected[days == default] { (t::lifetime_days(locale, days)) }
+                    }
+                }
+                @match max {
+                    Some(max) if !presets.contains(&max) => {
+                        option value="max" selected[max == default] { (t::lifetime_max(locale, max)) }
+                    }
+                    Some(_) => {}
+                    None => { option value="never" { (t::lifetime_no_expiry(locale)) } }
+                }
+                option value="custom" { (t::lifetime_custom(locale)) }
+            }
+            " "
+            input name="expires_days" type="number" min="1" max=(max.unwrap_or(MAX_LIFETIME_DAYS)) size="6" placeholder=(t::expires_days_placeholder(locale));
+        }))
     }
 }
 
@@ -223,6 +373,7 @@ fn render_pat_page(
     csrf: &str,
     message: Option<Flash>,
     pending_secret: Option<&str>,
+    max_lifetime_days: Option<u32>,
     locale: gitquarry_i18n::Locale,
 ) -> Markup {
     use gitquarry_i18n::web::auth::pat as t;
@@ -240,21 +391,39 @@ fn render_pat_page(
             table class="list" {
                 tr {
                     th { (t::label_column_header(locale)) }
+                    th { (t::kind_column_header(locale)) }
                     th { (t::scopes_column_header(locale)) }
                     th { (t::expires_column_header(locale)) }
                     th { (t::last_used_column_header(locale)) }
                     th {}
                 }
                 @if tokens.is_empty() {
-                    tr { td colspan="5" { em { (t::no_tokens_yet_hint(locale)) } } }
+                    tr { td colspan="6" { em { (t::no_tokens_yet_hint(locale)) } } }
                 }
                 @for token in tokens {
                     tr {
                         td { (token.label) }
                         td {
+                            @match &token.api {
+                                None => { (t::kind_git(locale)) }
+                                Some(grant) => {
+                                    (t::kind_api(locale))
+                                    @for scope in &grant.scopes { " " code { (scope.as_str()) } }
+                                }
+                            }
+                        }
+                        td {
                             @for (i, (repo_uid, perm)) in token.scopes.iter().enumerate() {
                                 @if i > 0 { ", " }
                                 code { (repo_names.get(repo_uid).map(String::as_str).unwrap_or("?")) ":" (format!("{perm:?}").to_lowercase()) }
+                                @if let Some(paths) = token.api.as_ref().and_then(|grant| grant.paths.get(repo_uid)) {
+                                    " ("
+                                    @for (j, path) in paths.iter().enumerate() {
+                                        @if j > 0 { ", " }
+                                        code { (path) }
+                                    }
+                                    ")"
+                                }
                             }
                         }
                         td { (token.expires_at.as_deref().unwrap_or("—")) }
@@ -273,18 +442,30 @@ fn render_pat_page(
         }))
 
         (settings_section(&t::create_heading(locale), None, html! {
-            form method="post" action=(&action_url) data-async data-async-target="#pat-body" {
+            form method="post" action=(&action_url) class="form-grid pat-form" data-async data-async-target="#pat-body" {
                 (PreEscaped(csrf))
                 input type="hidden" name="pat_action" value="create";
                 (field(&t::label_column_header(locale), None, html! {
                     input name="label" size="30" placeholder=(t::label_placeholder(locale));
                 }))
+                (field(&t::kind_column_header(locale), None, html! {
+                    select name="kind" {
+                        option value="git" { (t::kind_git(locale)) }
+                        option value="api" { (t::kind_api(locale)) }
+                    }
+                }))
                 (field(&t::scopes_column_header(locale), None, html! {
                     input name="scopes" size="60" placeholder=(t::scopes_placeholder(locale));
                 }))
-                (field(&t::expires_column_header(locale), None, html! {
-                    input name="expires_days" type="number" min="1" size="6" placeholder=(t::expires_days_placeholder(locale));
+                (field(&t::api_scopes_label(locale), Some(&t::api_scopes_hint(locale)), html! {
+                    @for scope in ApiScope::ALL {
+                        label { input type="checkbox" name=(scope.as_str()) value="1"; " " code { (scope.as_str()) } } " "
+                    }
                 }))
+                (field(&t::paths_label(locale), Some(&t::paths_hint(locale)), html! {
+                    textarea name="paths" rows="3" cols="60" placeholder=(t::paths_placeholder(locale)) {}
+                }))
+                (lifetime_field(max_lifetime_days, locale))
                 button type="submit" { (t::create_button(locale)) }
             }
         }))

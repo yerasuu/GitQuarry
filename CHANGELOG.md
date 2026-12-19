@@ -11,6 +11,682 @@ modules, functions, constants, deploy steps — is in
 [`tag-changelog/vX.Y.Z.md`](tag-changelog/), which is also what `/_changelog`
 serves for the running version.
 
+## [0.7.0] — 2026-12-19
+
+Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
+
+### Breaking
+
+- Upgrade from 0.6.1 with a stop, not a rolling update (the technical notes
+  declare `compat: stop-the-world`): stop every 0.6.1 server, hook and
+  command before starting 0.7.0. 0.6.1 can't read an unlisted repo and would
+  accept a 0.7.0 API token for git.
+- A new repo visibility, `unlisted`, is stored in the repo's config. An
+  earlier version can't read such a repo at all (its config fails to
+  load), so set every unlisted repo to another visibility before
+  downgrading.
+- API tokens are now a kind of their own, with scopes (`repo:read`,
+  `repo:write`, `repo:admin`, `packages:read`, `packages:write`,
+  `account:read`, `account:write`, `admin:read`, `admin:write`; `tracker:read`
+  and `tracker:write` are reserved and grant nothing yet, since no tracker
+  API route exists). A token made before this version is a
+  git token: it still clones and pushes but `/_api/v1` refuses it, and an API
+  token is refused by git. Create API tokens on `/_account/pat` (kind
+  "API"). A token with only `packages:*`, `account:*` or `admin:*` scopes needs no repo.
+- `/_api/v1` addresses repos by `uid`: `/_api/v1/repos/{namespace/name}`
+  and `/_api/v1/forks/{namespace/name}` from the 0.7.0 pre-releases are
+  gone, with no alias, replaced by `/_api/v1/repos/{uid}` and
+  `/_api/v1/repos/{uid}/forks`. Look a name's uid up with
+  `GET /_api/v1/repos?full_name=namespace/name`; `gq` does it for you.
+- The code and merge request endpoints of the 0.7.0 pre-releases moved under
+  the repo's uid, with no alias: `/_api/v1/code/<op>/{namespace/name}` is now
+  `/_api/v1/repos/{uid}/<op>` (`log` is now `commits`), and
+  `/_api/v1/merges/<op>/{namespace/name}?number=N` is now
+  `/_api/v1/repos/{uid}/merges[/N[/<action>]]`. A merge request answer
+  carries the shared fields every resource has, with its number as `uid`.
+  An invalid repo or merge request number answers `not_found`, as a missing
+  one does.
+- The release endpoints of the 0.7.0 pre-releases moved under the repo's uid,
+  with no alias: `/_api/v1/releases/<op>/{namespace/name}?tag=` is now
+  `/_api/v1/repos/{uid}/releases[/{tag}]` and
+  `/_api/v1/releases/assets/<op>/{namespace/name}?tag=&name=` is now
+  `/_api/v1/repos/{uid}/releases/{tag}/assets[/{name}]`. The tag and the
+  asset name are one path segment each, so a `/` in a tag is sent as `%2F`.
+  A release answer carries the shared fields every resource has, with its
+  tag as `uid`, and `created_at` moved there; the view's `can_write` is gone
+  (`can` lists `write`). A malformed tag or asset name answers `not_found`,
+  as a missing one does.
+- `POST /_api/v1/tokens/self/repos` takes repo uids in `repos`, and a merge
+  request's `source_repo` is the fork's uid, no longer its
+  `namespace/name`. `gq token add-repo` takes the uid that `gq repo create`
+  and `gq repo fork` print.
+- `gitquarry-artifacts` and `gitquarry` talk through a new loopback
+  contract (`/_internal/artifacts/namespace-permission` and the
+  `x-gitquarry-caller`, `-owner`, `-namespace` and `-npm-registry-url`
+  headers). Upgrade both together; a publish through a core that predates
+  the namespace header is refused.
+- Also behind the stop: 0.6.1 drops the tracker, board and mirror settings
+  this version adds whenever it saves those objects, misreads new mirror
+  records, and its tracker and registry processes don't speak to a 0.7.0
+  server. Run core, tracker and registry of the same release.
+- Merges close the issues they name (`closes #N`) only when merged into the
+  repo's default branch. To keep closing from any branch, set "merges that
+  close issues" to any branch in the repo settings.
+- `#N` links only issues and `!N` only merge requests; `#N` no longer falls
+  back to a merge request, and `closes !N` closes nothing.
+- Stricter tracker input: milestone due dates must be `YYYY-MM-DD` (old
+  free-text dates still load), issues can't be put on a closed milestone,
+  the same issue or merge request can't be on a board twice, and the issue
+  list answers 400 to an unknown sort, page or filter value.
+- Federation only talks to `https://` peers. An `http://` entry in
+  `seed_peers` stops federation starting, and stored `http://` peers get
+  nothing until re-added with `https://`; `allow_insecure_peers = true`
+  restores the old behaviour for a lab. Without it, a peer whose host
+  resolves to a loopback, private or other internal address isn't
+  contacted either, so peers on an internal network need the setting too.
+- A tag can't be deleted (in the web UI, by push, or by a mirror) while it
+  has a release; delete the release first.
+- External mirrors no longer sync a tag that points somewhere else by
+  ancestry: it stays diverged until the mirror's "move tags" setting is on.
+- A config file that group or others can write and that holds a literal
+  secret is refused at startup (0.6.1 only warned): `chmod go-w`, or use
+  `env:`/`file:` sources. A secret that literally starts with `env:`,
+  `file:` or `literal:` must be written `literal:<value>`.
+- git and gpg run with a minimal environment (`PATH`, `HOME`, locale,
+  `TZ`, `TMPDIR`); proxies only reach mirror fetches and pushes. Settings
+  such as `GIT_SSH_COMMAND`, `SSH_AUTH_SOCK` or `GNUPGHOME` in the service
+  environment no longer apply.
+- Stopping the server drains it: about 5 s unready, up to 120 s for running
+  clones and pushes, then the rest is cut. Give the container a stop
+  timeout above 130 s (the compose files set 150 s).
+- The compose file keeps the write spool and mirrors in the
+  `gitquarry-spool` and `gitquarry-mirrors` volumes. Let the old container
+  stop cleanly before recreating it, or writes still queued in it are lost.
+- The Docker image runs as uid/gid 10001 instead of root. Make
+  `gitquarry.toml` (and the module configs and any `file:` secret) readable
+  by 10001 on the host, e.g. `chown 10001:10001` with mode 0600. Volumes an
+  earlier image wrote as root need a one-shot `chown -R 10001:10001` from the
+  new image before it starts (README, Docker section); otherwise the start
+  stops and names the directory.
+- Each server needs its own mirrors directory and disk cache directory; a
+  second server on the same one refuses to start. A relative cache
+  directory now lives under the user cache directory.
+- Personal access tokens can no longer be created without an expiry unless
+  `[api] max_token_lifetime_days = 0`: the default maximum is 365 days and
+  the default lifetime 90 days (see Changed).
+- `internal_bind` of `[federation]`, `[tracker]` and `[artifacts]` must be a
+  loopback address, or the configuration is refused.
+- The compose files publish the web port on `127.0.0.1` only: a setup with
+  no reverse proxy on the host loses remote access.
+- An empty `[federation]` `internal_token` is refused at startup.
+- External mirrors: a plain `http://` host needs an `http://host` entry in
+  `mirror_extra_hosts`, and a push-only mirror no longer downloads from the
+  remote.
+- LFS uploads are capped at 2 GiB (`[lfs] max_object_bytes`) and at most 16
+  downloads run at once (`max_concurrent_downloads`; 503 with `Retry-After`
+  beyond that).
+- An account with two-factor authentication can no longer use its password
+  for git over HTTP (use an access token), and every web session is closed
+  when 0.7.0 is deployed.
+
+### Added
+
+- GitHub workflows build and publish a multi-arch (amd64, arm64) image to
+  Docker Hub (public, `yerasuu/gitquarry`) and release binaries from a
+  `vX.Y.Z` tag, and check fmt, clippy, tests and `cargo audit` on pull
+  requests. The published image is smoke-tested on both architectures
+  before `latest` moves to it; a failed smoke test leaves the version tag
+  published but `latest` and the GitHub release untouched. Each release
+  carries build provenance attestations, an SPDX SBOM per image platform,
+  `SHA256SUMS`, and the two files a Pi needs: `docker-compose.hub.yml`
+  (self-contained, image from Docker Hub, version required) and
+  `hub.env.example`. [docs/deploy-raspberry-pi.md](docs/deploy-raspberry-pi.md)
+  covers a Raspberry Pi deployment and the release pipeline. The image still
+  ships no configuration: `gitquarry.toml` is yours to write and mount.
+- `/_api/v1` describes itself: `GET /_api/v1` lists every resource with
+  its URL template and methods, and `GET /_api/v1/openapi.json` is an
+  OpenAPI 3.1 document of the whole API (parameters and their limits,
+  request and answer bodies, error codes, the scope and repo permission
+  each call needs), both built from the routes the server answers, so they
+  never drift from it. Both need an API token. `gq api spec` prints the
+  document and `gq api GET /` the index.
+- `GET /_api/v1/search` finds repos (name, description, topics), merge
+  requests (title, description, number) and commit subjects across every
+  repo a token can read, and a repo's code when `repo` names it. A repo the
+  token can't read never shows, not even in a count; one request looks at
+  25 repos at most and hands back a cursor for the rest. `gq search` wraps
+  it (`--type`, `--repo`, `--namespace`, `--status`, `--all`).
+- `POST /_api/v1/batch` runs up to 20 reads in one request, each answered
+  in its own entry exactly as its `GET` would be for the same token, in the
+  order sent; a failing read doesn't fail the others. Each read counts
+  against the token's rate limit, and the batch once more, and the whole
+  answer stays under `[api] max_response_bytes` (an entry past it is
+  `response_too_large`). `gq api batch ID=PATH...` sends one.
+- `/_api/v1` errors come from a closed list of 24 codes, each with one fixed
+  HTTP status, and every error carries a `hint` string with the next step
+  (it was `null` for some). The table is in the README ("API errors").
+- Every config key can be overridden without editing the file: `--set
+  section.key=value`, or an environment variable `GITQUARRY__SECTION__KEY`
+  (`GITQUARRY_TRACKER__`, `GITQUARRY_ARTIFACTS__` and `GITQUARRY_FEDERATION__`
+  for the modules). The tracker, artifacts and federation binaries now accept
+  `--config`, `--set`, `--help` and `--version`, and each `gitquarry` flag
+  (`--web-bind`, `--shutdown-grace`, ...) has a `GITQUARRY_*` variable.
+- The npm packument now carries `time` and `modified`, so `npm install
+  --before` and `--min-release-age` can tell when a version was published.
+- `npm install` of a package whose full metadata is over
+  `max_packument_bytes` is answered with the abbreviated form instead of a
+  413; `npm view` and other clients still get the 413.
+- Package registry, an optional `gitquarry-artifacts` binary configured by
+  `gitquarry-artifacts.toml` (see `gitquarry-artifacts.toml.example`) and an
+  `[artifacts]` section in `gitquarry.toml`. Clients reach it through the
+  main port at `/_packages/<namespace>/raw/...` (upload and download any
+  file as a versioned package) and `/_packages/<namespace>/npm/` (a real
+  npm registry: `npm publish`, `npm install`, `npm view`). Without
+  `[artifacts]` those routes answer 503.
+- Limits for the registry, all set in `gitquarry-artifacts.toml`:
+  `max_blob_bytes` (256 MiB), `quota_bytes` per owner (10 GiB),
+  `max_versions_per_package` (1000), `max_packument_bytes` (64 MiB),
+  `max_concurrent_downloads` (16), `max_concurrent_publishes` (4) and
+  `download_idle_timeout_secs` (60). Refusals come back as JSON
+  `{"code", "message", "hint"}` (`quota_exceeded`, `too_many_versions`,
+  `request_too_large`, `package_name_taken`, `version_exists`,
+  `scope_mismatch`, `integrity_mismatch`, `busy` with `Retry-After`).
+- npm scopes belong to their namespace: `@alice/x` is published only
+  through `/_packages/alice/npm/`. Package names are first come, first
+  served across namespaces.
+- API tokens with scopes, optionally confined to paths of a repo:
+  `repo:*`, `packages:*` for the registry, `account:*` and `admin:*`. What a token may do
+  is the lower of its scope and its owner's own permission.
+- `/_api/v1` limits: requests per minute per token, failed authentications
+  per minute per address (an IPv6 client counts as its /64), page size and
+  response size, set under `[api]` in `gitquarry.toml` with `RateLimit-*`
+  response headers. Every write takes `?dry_run=true` (checks everything,
+  writes nothing) and `Idempotency-Key` (a retry replays the stored answer),
+  and reads accept `?rev=` to pin a commit. Only responses for a valid token carry
+  `RateLimit-*`; a `429` always carries `Retry-After`, and a write answered
+  from its stored `Idempotency-Key` record carries `Idempotent-Replayed: true`.
+- `/_api/v1` repo endpoints, for the `gq` CLI and agents, addressing a repo
+  by its `uid`, which a rename or move never changes:
+  - `GET /_api/v1/repos`: the repos the token names, paged, with
+    `?namespace=` to keep one namespace and `?full_name=namespace/name` to
+    find one repo's `uid` (an empty page when the token can't read it).
+  - `GET /_api/v1/repos/{uid}`: one repo, with the token's permission on it,
+    what it may do (`can`), its web and clone URLs, and an `ETag`.
+  - `POST /_api/v1/repos`: create an empty repo (instance admins, token with
+    `repo:admin`).
+  - `POST /_api/v1/repos/{uid}/forks`: fork into your own namespace or a
+    group you own (token with `repo:write`, not confined to paths of the
+    source).
+  - `PATCH /_api/v1/repos/{uid}`: change the description, visibility or
+    archived flag (`repo:admin`, not confined to paths of the repo); with `If-Match`, only if the repo still
+    has that `ETag` (`precondition_failed`, 412, otherwise).
+  - Every repo answer starts with `uid`, `url`, `created_at`, `updated_at`,
+    `permission` and `can`. Repos now record when they were created (also by
+    fork, template or peer seed) and when their config was last written
+    (settings, pushes, forks, stars). Repos created before 0.7.0 answer
+    `null` until then; nothing backfills them.
+- `GET /_api/v1/whoami`: the calling token's scopes and, for each repo it
+  names, its permission, ceiling and paths.
+- `POST /_api/v1/tokens/self/repos`: a token with `repo:admin` adds to its
+  own scope the repos it created or forked through the API, named by the
+  uid the create or fork answered (until then the token can't look the
+  repo up by name), up to 32 per
+  request and 256 per token, at `owner` or the `ceiling` asked for, never
+  above what the token's owner holds on the repo. A repo already named keeps
+  its ceiling; adding it again changes nothing.
+- `GET /_api/v1/tokens/self/audit`: any API token reads what it did itself
+  through the API (repos created and forked, repos added to its scope,
+  merge requests, merges, releases), newest first and paged, with `?since=`
+  and `?action=`. Each event gives its time, action, the repo's current name,
+  the write's `Idempotency-Key` and its outcome; never another token's
+  events, an address or a user agent, and nothing about a repo the token may
+  no longer read. Revoking the token deletes its trail.
+- `POST /_api/v1/tokens/self/renew` (`{"days": N}`, default 90) pushes the
+  calling token's expiry to N days from now, within the instance's maximum,
+  and `DELETE /_api/v1/tokens/self` revokes it; both are audited and take
+  `dry_run` and `Idempotency-Key`. Renewing never changes the token's scopes,
+  repos or paths, and under a maximum never takes a token past its creation
+  plus that maximum, however often it renews.
+- `[api] max_token_lifetime_days`: the most days a personal access token may
+  be created or renewed for (absent: 365; an explicit `0`: no maximum, and
+  only then may a token be created without an expiry).
+- Code endpoints, to read a repo without cloning it (token with `repo:read`,
+  kept inside the token's paths; every answer names the commit it read as
+  `revision`, so `?rev=<revision>` repeats it):
+  - `GET /_api/v1/repos/{uid}/tree?path=`: a directory, paged.
+  - `GET /_api/v1/repos/{uid}/blob?path=&start=&end=`: a file or a range of
+    its lines; a large one comes back cut with `truncated`, a binary one
+    without content.
+  - `GET /_api/v1/repos/{uid}/commits?path=&since=`: commits, paged.
+  - `GET /_api/v1/repos/{uid}/diff?base=&path=`: changed files and their
+    patch between two revisions, cut with `truncated` when large.
+  - `GET /_api/v1/repos/{uid}/search?q=&path=`: lines that contain a text,
+    paged.
+  - On a repo larger than `[api] path_required_above_mib` (256 MiB by
+    default), commits and search need a `path`.
+- `POST /_api/v1/repos/{uid}/commits`: commit file changes (`put`,
+  `delete`, `move`; at most 100 changes, 1 MiB per file, 8 MiB per request)
+  on top of `base_sha` to a branch, without a clone. Only to a branch that
+  is neither the default one nor protected, whatever the token's
+  permission: those answer `forbidden` and take changes through a merge
+  request. Needs `repo:write` and developer on the repo, and every path
+  inside the token's paths. `base_sha` is the branch's head the caller
+  read, and a branch that moved since is refused with `stale_head`;
+  `create_branch` makes a new branch at `base_sha`. The commit's author is
+  the token's owner and its committer the instance, which signs it as it
+  signs merge commits. It lands the way a git push does (the same checks,
+  quota, size accounting and `push` webhook event) and is recorded in the
+  audit log as `code.commit`.
+- Users, groups and tokens through `/_api/v1`, under four new token
+  scopes: `account:read` / `account:write` for your own account, tokens and
+  the groups you own, and `admin:read` / `admin:write` for every user, group
+  and token, which work only while the token's owner is an instance admin.
+  Neither needs a repo nor reaches into one.
+  - `GET /_api/v1/users?username=` looks a user up; the full list,
+    `POST /_api/v1/users` (a user with no password) and
+    `DELETE /_api/v1/users/{uid}` are for admins. `PATCH` sets your own
+    appearance preferences, and for an admin a user's admin flag and
+    storage quota. An admin can't demote or delete themselves here. Another
+    user's email, admin flag and quota are shown only to admins; password
+    hashes, 2FA secrets and keys never.
+  - `/_api/v1/groups`: the groups you belong to (every group for an admin),
+    subgroups created by a group's owners, description and members edited by
+    them; top-level groups, storage quotas and deletion stay with admins. A
+    change that would leave a group with no owner is refused with the new
+    `last_owner` error (409).
+  - `GET /_api/v1/tokens` and `GET /_api/v1/users/{uid}/tokens` list
+    tokens without their secrets; `DELETE /_api/v1/tokens/{uid}` revokes
+    one of yours (anyone's for an admin) and `POST .../renew` renews one of
+    yours that reaches no further than the calling token.
+  - A user, group or token the token can't see answers the same
+    `not_found` as one that doesn't exist; every change is in the audit log
+    and the token's own trail, and the destructive ones take
+    `?dry_run=true` and `If-Match`.
+- Merge request endpoints (reads need `repo:read`; opening, commenting and
+  reviewing need `repo:write`; editing, closing or reopening someone else's
+  merge request, and merging, need developer on the repo as in the web UI;
+  a token confined to paths of the repo, or of the fork a new merge request
+  comes from, gets none of them):
+  - `GET /_api/v1/repos/{uid}/merges?status=&q=`: merge requests, newest
+    first, paged; `status` is `open` (default), `closed` or `all`.
+  - `POST /_api/v1/repos/{uid}/merges`: open a merge request from a branch
+    of the repo or of a fork of it (`source_repo`, the fork's uid).
+  - `GET /_api/v1/repos/{uid}/merges/{number}`: one merge request with its
+    reviews, comments, source head and whether it would merge cleanly, and
+    an `ETag`.
+  - `PATCH /_api/v1/repos/{uid}/merges/{number}`: title, description,
+    labels, assignees, reviewers.
+  - `POST /_api/v1/repos/{uid}/merges/{number}/comments`: comment on the
+    thread or on a diff line.
+  - `POST /_api/v1/repos/{uid}/merges/{number}/reviews`: approve, request
+    changes or comment, naming the source head reviewed; a review of an
+    older head is refused.
+  - `POST /_api/v1/repos/{uid}/merges/{number}/{close,reopen,ready,draft}`.
+  - `POST /_api/v1/repos/{uid}/merges/{number}/merge`: merge with `merge`,
+    `squash`, `rebase` or `fast_forward`, optionally deleting the source
+    branch.
+  - Edits, state changes and merges take `If-Match` with the `ETag` read,
+    and then apply only if the merge request (its source head included) is
+    still that version.
+- Release endpoints, to work with releases and their files (reads need
+  `repo:read`, and a draft shows only to a token that could publish it;
+  every write needs `repo:write` and developer on the repo, as the web UI's
+  release forms do; a token confined to paths gets none of them). A release
+  is addressed by its tag, one path segment (`v1/rc1` is `v1%2Frc1`):
+  - `GET /_api/v1/repos/{uid}/releases`: releases, newest first, paged.
+  - `GET /_api/v1/repos/{uid}/releases/{tag}`: one release with its notes,
+    flags and assets (size, type, SHA-256, download URL), and an `ETag`.
+  - `POST /_api/v1/repos/{uid}/releases`: a release of an existing tag, or
+    of a new tag created at `target` (a branch, tag or commit);
+    `generate_notes` fills the notes from the commits since the previous
+    tag. The source archives follow in the background, as in the web UI.
+  - `PATCH /_api/v1/repos/{uid}/releases/{tag}`: title, notes, draft,
+    prerelease.
+  - `DELETE /_api/v1/repos/{uid}/releases/{tag}`: the release and its files;
+    the tag stays.
+  - Edits and deletes take `If-Match` with the `ETag` read, and then apply
+    only if the release is still that version.
+  - `POST /_api/v1/repos/{uid}/releases/{tag}/assets?name=`: the request
+    body is the file, up to 2 GiB, streamed to disk. A dry run sends no
+    body; pass the file's size as `&size=` to have it checked against the
+    2 GiB cap too (`gq release asset upload --dry-run` does).
+  - `GET /_api/v1/repos/{uid}/releases/{tag}/assets/{name}`: the file,
+    streamed.
+  - `DELETE /_api/v1/repos/{uid}/releases/{tag}/assets/{name}`.
+- `gq`, a command-line client of `/_api/v1` (new crate `gitquarry-cli`; the
+  `gq` binary ships in the release tarballs and is not in the server image,
+  and `cargo build --release -p gitquarry-cli` builds it): `gq auth`,
+  `gq repo`, `gq code` (read and search without a clone, and `gq code commit`
+  to commit local files to a branch), `gq mr`, `gq release` (assets streamed
+  both ways), `gq token add-repo`
+  (names the repos the token created in its own scope), `gq token audit`
+  (what the token did), `gq token renew` and `gq token revoke` (this token
+  or another by uid; revoking asks first), `gq token list` / `view`,
+  `gq user` and `gq group` (users, groups and their members) and `gq api` for
+  any endpoint, and `gq completion <shell>` for shell completions. Every command takes `--json` (one JSON document on stdout),
+  lists take `--limit`, `--cursor` and `--all`, writes take `--dry-run` and
+  `--idempotency-key`, merging and deleting ask first or need `--yes`, and
+  the exit code says what failed (3 auth, 4 not found, 5 conflict, 6 rate
+  limited, 7 network, 8 server). The token comes from `GQ_TOKEN` or from
+  `gq auth login --with-token` (stdin), stored 0600 in
+  `~/.config/gq/hosts.toml`; see the README.
+- Repo visibility `unlisted`: anyone with the URL reads and clones the
+  repo without signing in, but it is left out of the index, search,
+  profiles, group pages and federation, and every page carries `noindex`.
+  It is not a secret: a repo path can be guessed.
+- Backups: the "also put git, LFS and releases in the snapshot" setting
+  (`backup_snapshot_blobs`, off by default; `gitquarry backup
+  --snapshot-blobs` for one run) makes each snapshot self-contained, at the
+  cost of a full extra copy per kept snapshot. Package metadata and blobs
+  are part of backups.
+- Repo webhooks: push, issue, merge request (opened, updated, merged,
+  closed, reopened), new commits on a merge request, merge request comment
+  and merge request review events,
+  each naming who acted where known, signed with HMAC SHA-256 over the
+  send time and the body (the README shows how to refuse replays), 6 attempts in all (the first send, then retries after 10 s, 1 min, 10 min, 1 h and 6 h), disabled after 20
+  failed deliveries, with a deliveries page and redelivery in the repo
+  settings (Maintainers can manage them). Only public `https://`
+  destinations unless `[webhooks]` in `gitquarry.toml` allows more.
+  Merge request events carry the source branch head (`head_sha`) and, once
+  merged, the merge commit (`merge_commit_sha`). New commits on the source
+  branch of an open merge request (a push from the repo or a fork, an API
+  commit, or a merge into that branch) send `updated` as its own event,
+  `merge_request_updated`, which a webhook subscribes to separately. A merge
+  in GitQuarry also sends a `push` event for its target branch. Releases,
+  issue comments, draft/ready toggles and the deletion of a source branch
+  send nothing, and a merge request merged on the remote of an external
+  mirror sends `merged` with no `sender`.
+- Issue workflow states per repo (Open/Closed by default), shown and
+  changed from the issue page, and board columns bound to a state with an
+  advisory WIP limit; columns can be renamed and reordered.
+- Issue parent, blocks/blocked-by and estimate; "mentioned in" lists on
+  issues and merge requests.
+- Issue priority and kind per repo, with filters and a priority sort.
+- The issue list filters by label, assignee, milestone, author, priority
+  and kind, sorts, pages (25 per page) and bulk-changes labels, assignee
+  and milestone.
+- Milestones flag overdue ones, sort by due date and render descriptions
+  as Markdown.
+- Issue webhooks and events report reopened issues.
+- External mirrors: tag filter, tag moves, deletion propagation (off,
+  confirm or automatic, with a per-run cap and a stop when the remote looks
+  empty), restore of deleted or overwritten refs, a side-by-side view of
+  diverged refs with a "force one side", automatic conflict levels and a
+  sync priority. CLI: `gitquarry mirror deletions|restore|diff|force`.
+- Secrets (passphrase, internal tokens, S3 keys) can come from
+  `env:NAME` or `file:/path` instead of the config text.
+- `gitquarry config check` validates the configuration without starting.
+- `internal_token_previous` and `gitquarry rotate internal-token` rotate
+  the server-module token without downtime.
+- `gitquarry fsck --archived-credentials` finds (and with `--apply`
+  removes) copies of deleted credentials kept by earlier versions.
+- `GET /_readyz` readiness probe and `gitquarry healthcheck`, used by the
+  image's `HEALTHCHECK`.
+- `shutdown_grace_secs` and `shutdown_unready_secs` in `gitquarry.toml`,
+  and `shutdown_grace_secs` in the module configs.
+- The image ships the tracker, registry and federation binaries; the
+  compose file starts tracker and registry together with core.
+- Optional blue/green deploy tooling: a blue/green compose file and
+  `scripts/deploy/` (release signature and provenance check, smoke test,
+  deploy with health gate and rollback). Release verification fails until
+  the owner's key is in `deploy/release-signers`.
+- Blue/green deploys also cover the tracker and the package registry: list
+  them in `RUNTIME_MODULES` in the deploy config, and each colour runs its
+  own on its own release. Only one release of a module runs at a time, so
+  during a deploy the old colour's issue, board, milestone and package pages
+  are unavailable from the moment its modules stop until traffic moves to
+  the new colour (git and the rest of the web UI keep serving); a failed
+  deploy restarts them.
+- `gitquarry migrate --contract` for migrations that must wait until the
+  previous release is gone, and `gitquarry release-compat`, which reads a
+  release's `compat:` line.
+
+### Changed
+
+- Personal access tokens created from now on expire after 90 days unless
+  another lifetime is picked (30 days, a custom number of days, the instance
+  maximum, or no expiry where the instance sets no maximum); before, a token
+  left without an expiry never expired. Tokens that already exist keep the
+  expiry they have, none included. The token form on `/_account/pat` offers
+  the choice.
+- An instance whose `gitquarry.toml` leaves out `[api]
+  max_token_lifetime_days` now caps every new or renewed token at 365 days
+  (and at its creation plus 365 days on renewal), and no longer lets a token
+  be created without an expiry. Set `max_token_lifetime_days = 0` to keep
+  tokens without a maximum. Existing tokens keep the expiry they have, none
+  included.
+- Visual refresh of the web UI: the top bar separates its items with
+  spacing, "repos" is now "explore" (all repos) and "my repos" (yours), the
+  instance settings link reads "admin" and shows only to administrators,
+  tabs lose their `|` separators, the login is a centred card with a title
+  and labelled fields, and error pages carry the status code, a title, a
+  hint and a way out (a sign-in button on 401/403). The light theme uses a
+  soft grey page and calmer text and links; both themes keep AA contrast.
+  Buttons, inputs, selects and tabs share one height and radius per density
+  (compact and airy stay distinct), and error pages keep the chosen theme
+  and density.
+  The users page shows each user as a card (actions in the header, access and
+  account in two columns), the create forms (user, group, repo) use a two-column
+  grid, and a profile has a side panel next to its repositories. Generated
+  avatars drew blank; they render now. A merge request shows its labels,
+  assignees and reviewers in a side panel with the edit form folded below the
+  actions, the token form uses the same grid, and each repo-settings section
+  sits in a card.
+  The compact and airy densities stay distinct: compact keeps the repo list
+  and sidebar language bar, airy the cards and header bar.
+- Loopback calls between the server and its tracker, federation and
+  artifacts processes now have a 2 s connect and a 15 s request timeout.
+- The tracker caps what it stores and renders: issue and comment bodies
+  (64 KiB), labels (32), assignees (16), milestone fields, board columns
+  (16) and cards (200); at most 50 `#N`/`!N` mentions per text are linked, and
+  bulk close/reopen takes at most 100 items.
+- A mirror's credential is now shown nowhere after it is saved: the page
+  says "token saved" instead of printing it once.
+- Changing the scheme, host or port of an external or publish mirror's URL
+  requires typing its token again; leaving it as stored, or retyping the
+  same one, is refused.
+- `gitquarry restore` without `--apply` now opens every object it would
+  write and fails, naming them, if any does not open.
+- New repos are always created as SHA-1 (`--object-format=sha1`), whatever
+  `init.defaultObjectFormat` the server's git has; a repo already stored as
+  SHA-256 stays SHA-256.
+- The issue list, boards and relations read issues in bounded batches and
+  from a per-repo index instead of every issue at once.
+- `.dockerignore` keeps `gitquarry*.toml` configs (passphrase, S3 keys)
+  out of image builds.
+- Release builds (the image and the binaries) use thin LTO with one codegen
+  unit and drop debug info but keep symbols, so a panic backtrace still names
+  its functions. Integer overflow checks stay on in release builds: an
+  overflow fails the request that hit it instead of wrapping silently.
+
+### Fixed
+
+- Backup snapshots and `restore` failed for stream-sealed objects (LFS,
+  packs, release files, package blobs); they are now re-sealed in the
+  envelope they were written in.
+- `restore --repo` authenticates each replica object before writing it, and
+  a snapshot restore keeps a repo's live `refs.json` if one of its packs
+  fails. Restoring into a bucket with no data key is refused before
+  anything is written.
+- A backup no longer carries `/_api/v1` idempotency records.
+- Boards and milestones answer 404, not 403, to outsiders; bulk
+  close/reopen of issues, milestones and merge requests no longer fails
+  with 422 on a real selection.
+- A push that deletes the branch HEAD points to is refused instead of
+  leaving the repo without its default branch.
+- Deleting a release also deleted the releases of nested tags (deleting `v1`
+  removed `v1/rc1`). This lost data in every earlier version. Only the
+  deleted tag's own objects are removed now. To check for past damage,
+  search the audit page (`/_audit`) for `release.delete` entries whose repo
+  has sibling tags `<tag>/...`; only a backup snapshot recovers a release.
+- A mirror's sync errors, logs and publish-mirror output no longer carry its
+  token, and a mistyped mirror URL is no longer quoted back in the error.
+- An external mirror of a SHA-256 repo against a SHA-1 target (or the
+  reverse) stops with a clear error beside its badge instead of failing in
+  git; see "Object format" in the README for rebuilding a repo as SHA-1.
+- A refused API token creation or revocation on `/_account/pat` is shown as
+  an error, not as a success.
+- Under many simultaneous publishes the registry retries a contended record
+  for up to 60 s (it used to give up after 64 attempts, about 2.5 s) before
+  answering `busy`.
+- An unknown path on the registry answers a JSON `not_found` with a hint
+  (a scoped npm name must be written `@scope%2Fname`) instead of an empty 404.
+- Milestone counts no longer drift under concurrent issue changes.
+- Federation fine-grained tokens now work as git credentials.
+- A mirror listing no longer breaks on the records a mirror keeps.
+- A dropped request no longer leaves a git process behind, and a push no
+  longer runs a half-written pre-receive hook.
+- The owner link of a subgroup repo goes to the group page.
+
+### Security
+
+- Personal access token lifetimes are capped and a renewal can't outlive the
+  cap (see Changed and Added).
+- An API token can add to its own scope only a repo it created or forked
+  itself: any other repo, even one its owner could grant, answers as a repo
+  that doesn't exist. A token confined to some paths of a repo can't fork
+  it, change its settings or open a merge request from it, since each spans
+  the whole repo.
+- The audit log's `repo.set_conf` entry records the visibility (old and new
+  when it changes) and whether the description changed, from the web UI and
+  the API alike, so a repo made public shows up in it.
+- Core's git fetch from a federation peer and the remote pull-request tab
+  now refuse peers at internal addresses, follow no redirects and connect to
+  the checked addresses. A peer on a private network needs
+  `allow_insecure_peers = true` under `[federation]` in `gitquarry.toml`
+  (default false; a lab only).
+- Login is throttled per user even under parallel requests (about six
+  attempts a minute, the rest refused without hashing), per client (30
+  failures a minute) and with at most four password hashes at a time. Behind
+  a proxy without `trust_forwarded_for` every client shares one address, so
+  30 failures from anyone pause password logins for everyone for that minute.
+- An account with two-factor authentication can't use its password over
+  git-HTTP (see Breaking).
+- Web sessions are bound to the account's uid: a cookie of a deleted user
+  doesn't open a new account with the same name (every session ends on deploy;
+  see Breaking).
+- A refused write on a private repo you can't see answers 404, as a missing
+  repo does, and the preference toggles need the CSRF token when signed in.
+- A `//` or `%2F` in the repo part of a mutation URL can no longer redirect
+  off the site.
+- Compare, merge request diffs and blame stop at a size cap and say so;
+  gzip-encoded git requests are decoded in small steps under a total cap;
+  LFS uploads and concurrent downloads are capped (see Breaking).
+- The assets of a draft release download only for Developers and above.
+- External mirrors: a URL with `\` or an odd host is refused, merge-request
+  sync honours the host allowlist, and a sync fetches once under a byte
+  budget and a ref cap (`http://` hosts and push-only mirrors: see
+  Breaking). Imported `merged_by` names are prefixed like other imported
+  authors.
+- The `internal_bind` of the module sections must be loopback (see Breaking).
+- The Docker compose files publish the web port on 127.0.0.1 only (see
+  Breaking), mount `gitquarry.toml` read-only, and the image no longer runs as
+  root.
+- Released binaries, in the image and the tarballs, are position-independent
+  with full RELRO and a non-executable stack, checked on every release
+  (`scripts/check-hardening.sh`). `docker-compose.hub.yml` has an opt-in
+  hardening block (no new privileges, no capabilities, a pids limit).
+- The release workflow pins every action by commit SHA and keeps the Docker
+  Hub token in a `docker` environment that only the publishing jobs, on a tag
+  push, can read; a manual dry run reads no secret. Each image is scanned for
+  known vulnerabilities (informational, in the Security tab).
+- Updated crates with security advisories (rustls-webpki, serde_json, url,
+  pulldown-cmark, zstd, tokio, zip); `cargo audit` is clean, with the
+  advisories that can't be reached listed in `.cargo/audit.toml`.
+- The federation proxy (and the new package proxy) could be walked out of its prefix
+  with a backslash or an encoded dot segment in the URL, reaching internal
+  routes with the internal token. Every path segment is now checked.
+- A peer can't be named `.` or `..`, which let its mirrors land outside
+  the remote-mirror directory.
+- Restoring a backup authenticates the objects it copies (see Fixed).
+- An external mirror's token is never sent to another host, shown or logged
+  (see Changed and Fixed).
+- The pre-receive hook no longer sends bucket paths or internal errors to
+  the pushing client; they go to `<GIT_DIR>/gitquarry-hook.log` in the
+  mirror directory, which has no rotation yet.
+- `/_api/instance` no longer publishes the bucket label (the local bucket's
+  absolute path or the S3 bucket name): its `name` is the host of
+  `own_web_base_url`, or `gitquarry`. The federation gossip self-announce
+  still sends the label to linked peers.
+- Outbound TLS, OIDC included, runs on rustls with aws-lc-rs and offers
+  X25519MLKEM768 first, keeping classical groups for servers without it.
+- Registry quotas, versions, sizes and transfers are bounded (see Added).
+- API and git tokens are separate kinds (see Breaking).
+- Gossip auto-linking only counts a candidate as vouched for by a linked
+  peer when that peer's own list, fetched by this instance, includes it;
+  an anonymous announce can no longer claim to speak for linked peers.
+- Webhook destinations are checked against private, loopback and cloud
+  metadata addresses at save and before each send, with the address pinned
+  and no redirects.
+- Federation sends no peer credential over plain `http://`, follows no
+  redirect from a peer, never dials an internal address a gossiped or
+  stored peer points at, and stops reading a peer's answer past 8 MiB.
+- Deleting a user, token, peer credential, mirror or webhook also removes
+  the archived copy the bucket kept of it.
+- git and gpg children no longer see the server's environment (where
+  `env:` secrets live), and mirror fetches can't switch git to another
+  transport.
+- Config files that others can write and that hold secrets are refused (see Breaking).
+- Deleting a user revokes their federation tokens first, so a new account
+  given the same name doesn't inherit them; with federation configured,
+  the delete waits until federation can be reached.
+- A `/_api/v1` write refused with a `4xx` no longer leaves an `Idempotency-Key`
+  record behind, so failing requests under fresh keys can't fill the bucket;
+  the same key can be retried once the request is fixed.
+- `gq` prints control characters from server text (commit subjects, titles,
+  search lines) as visible escapes such as `\x1b` in human output, so a
+  planted terminal sequence no longer acts on your terminal. `--json` output
+  is unchanged.
+
+## [0.6.1] — 2026-11-06
+
+### Added
+
+- Publish mirrors. A repo's settings gain a "publish mirrors" section to
+  publish a private repo, filtered, to a public remote: by include/exclude
+  patterns (plus a `.gitquarry/publish.toml` in the repo that can only
+  exclude more), with a dry-run preview, a secret scan, an identity map,
+  an optional SPDX check and a "publish now" button. Enabled mirrors also
+  run on the periodic sweep.
+- Two publish modes: snapshot (one commit per publish with the filtered
+  tree, no private history) and history (the whole history rewritten
+  deterministically, tags included). A change that alters what a history
+  publish outputs needs a confirmed epoch bump on save.
+- `gitquarry publish-gc` deletes the data of publish epochs abandoned longer
+  than a grace period (30 days by default); `gitquarry
+  publish-inverse-backfill` rebuilds the public-to-private commit index for
+  epochs published before it existed. Both only list unless given `--apply`.
+- `gitquarry publish-inbound-dry-run` says whether a public pull request of a
+  history publish mirror could be turned into private commits, and which
+  rule refuses it if not, without writing anything. Mirrors take an optional
+  read-only `inbound_token` for it.
+- `gitquarry restore --repo UID` brings back a single repo, for instance one
+  purged by mistake, from the backup replica and a snapshot. Run
+  `gitquarry backfill-repo-index --apply` afterwards.
+- A merge-request review made on an earlier head of the source branch is
+  marked as outdated.
+
+### Changed
+
+- Publish mirror data is included in backups and left out of forks and
+  copies of a repo.
+
+### Fixed
+
+- Reading a merge-request thread fails with an error when an entry can't be
+  opened, instead of showing a shorter thread.
+- Forking into a namespace answers with a server error, not a "bad
+  namespace" message, when the storage lookup itself fails.
+
+### Security
+
+- Merge-request approvals are tied to the commit the reviewer saw: pushing
+  to the source branch withdraws them, and a review of a head that has
+  already moved is refused. Approvals recorded before this version no
+  longer count, so reviewers need to approve again; a request for changes
+  still blocks as before.
+- Publish mirror credentials never reach forks or copies of a repo.
+
 ## [0.6.0] — 2026-10-15
 
 ### Breaking
@@ -516,6 +1192,7 @@ First public release.
 - Idle- and size-based eviction of local repo mirrors, and graceful
   shutdown.
 
+[0.6.1]: tag-changelog/v0.6.1.md
 [0.6.0]: tag-changelog/v0.6.0.md
 [0.5.1]: tag-changelog/v0.5.1.md
 [0.5.0]: tag-changelog/v0.5.0.md

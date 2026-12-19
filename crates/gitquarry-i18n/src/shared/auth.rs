@@ -127,7 +127,7 @@ msg!(
     /// A username rate-limited by `LoginAttempts` — confirmed duplicated
     /// verbatim across `auth::web::login`'s password-form and TOTP-step handlers.
     too_many_failed_attempts() {
-        Locale::Es => "demasiados intentos fallidos para este usuario — esperá unos minutos y volvé a intentar",
+        Locale::Es => "demasiados intentos fallidos para este usuario — espera unos minutos y vuelve a intentarlo",
         Locale::En => "too many failed attempts for this account — wait a few minutes and try again",
     }
 );

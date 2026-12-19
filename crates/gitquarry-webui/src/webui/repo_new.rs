@@ -22,7 +22,6 @@ use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::domain;
 use gitquarry_core::storage::entities::Visibility;
-use gitquarry_core::validate;
 use maud::{Markup, PreEscaped, html};
 
 pub(crate) async fn handler_new_get(State(ctx): State_, headers: HeaderMap) -> Result<Response, AppError> {
@@ -94,26 +93,9 @@ pub(crate) async fn handler_new_post(
         return Ok(error_page(&ctx, &headers, &me.username, &group_names, "invalid namespace.").await);
     };
 
-    let display_name = match validate::validate_repo_display_name(&form.name) {
-        Ok(n) => n,
-        Err(e) => {
-            let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
-            return Ok(error_page(&ctx, &headers, &me.username, &group_names, &e.to_string()).await);
-        }
-    };
-    let Some(slug) = domain::repo::slugify_repo_name(&display_name) else {
-        let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
-        return Ok(error_page(
-            &ctx,
-            &headers,
-            &me.username,
-            &group_names,
-            "name must contain at least one letter or digit.",
-        )
-        .await);
-    };
-    let name = match validate::sanitize_path(&format!("{namespace}/{slug}")) {
-        Ok(name) => name,
+    let locale = effective_locale(&ctx, &headers).await;
+    let (display_name, name) = match domain::repo::new_repo_name(namespace, &form.name, locale) {
+        Ok(names) => names,
         Err(e) => {
             let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
             return Ok(error_page(&ctx, &headers, &me.username, &group_names, &e.to_string()).await);
@@ -124,6 +106,7 @@ pub(crate) async fn handler_new_post(
         let visibility = match form.visibility.as_str() {
             "limited" => Visibility::Limited,
             "private" => Visibility::Private,
+            "unlisted" => Visibility::Unlisted,
             _ => Visibility::Public,
         };
         domain::repo::create(
@@ -136,7 +119,6 @@ pub(crate) async fn handler_new_post(
         )
         .await?
     } else {
-        let locale = effective_locale(&ctx, &headers).await;
         let Some(source) = ctx.resolve_repo(template).await? else {
             let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
             return Ok(error_page(&ctx, &headers, &me.username, &group_names, "template repo not found.").await);
@@ -230,15 +212,7 @@ fn render_new_form(
     html! {
       div id="new-repo-body" {
         h3 { (repo_new_heading(locale)) }
-        p class="muted" {
-            (repo_new_prose_creates_empty(locale)) code { "refs.json" } (repo_new_prose_in_bucket_under(locale))
-            code { "namespace/name" } (repo_new_prose_your_own_folder(locale))
-            a href=(format!("/_profile/{username}")) { (repo_new_your_profile_link(locale)) }
-            (repo_new_prose_or_existing_group(locale)) a href="/_groups" { "/_groups" } (repo_new_prose_close_paren(locale))
-            code { "git push" } (repo_new_prose_push_fills_refs(locale))
-            (repo_new_prose_avoids_blind_push(locale))
-            code { "owner" } (repo_new_prose_owner_note(locale))
-        }
+        p class="muted" { (repo_new_intro(locale)) }
         (PreEscaped(render_flash(message, locale)))
         // Plain, not `data-async`: a successful create redirects to the new
         // repo's own page (`handler_new_post`'s `Redirect::to`), a real
@@ -250,7 +224,8 @@ fn render_new_form(
         // instead of swapping a fragment in place, so an F5 afterward can
         // warn about resubmitting -- an accepted trade for a create that
         // actually lands on the repo it just made.
-        form method="post" action="/_new" {
+        div class="card card-pad" {
+        form method="post" action="/_new" class="form-grid" {
             (PreEscaped(csrf))
             div class="field" {
                 label { (repo_new_namespace_label(locale)) }
@@ -266,7 +241,7 @@ fn render_new_form(
                 input name="name" size="40" placeholder=(repo_new_name_placeholder(locale)) required autofocus;
                 span class="hint" { (repo_new_name_hint(locale)) }
             }
-            div class="field" {
+            div class="field wide" {
                 label { (repo_new_description_label(locale)) }
                 input name="description" size="60";
             }
@@ -276,13 +251,16 @@ fn render_new_form(
                     option value="public" { (repo_new_visibility_public(locale)) }
                     option value="limited" { (repo_new_visibility_limited(locale)) }
                     option value="private" { (repo_new_visibility_private(locale)) }
+                    option value="unlisted" { (repo_new_visibility_unlisted(locale)) }
                 }
+                span class="hint" { (repo_new_visibility_unlisted_hint(locale)) }
             }
             div class="field" {
                 label { (repo_new_template_label(locale)) }
                 input name="template" size="40" placeholder=(repo_new_template_placeholder(locale));
             }
-            p { button type="submit" { (repo_new_create_button(locale)) } }
+            p class="wide" { button type="submit" { (repo_new_create_button(locale)) } }
+        }
         }
       }
     }

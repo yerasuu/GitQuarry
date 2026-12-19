@@ -43,6 +43,7 @@ impl GitHubForge {
     /// scheme, no control/whitespace chars), so this only ever has to parse
     /// the path, not re-validate the whole URL shape.
     pub fn new(remote_url: &str, token: &str) -> Result<Self> {
+        super::check_authority(remote_url)?;
         let (owner, repo) = parse_owner_repo(remote_url)?;
         super::check_path_segment("repository owner", &owner)?;
         super::check_path_segment("repository name", &repo)?;

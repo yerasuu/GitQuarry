@@ -29,3 +29,4 @@ pub mod access;
 pub mod domain;
 pub mod entities;
 pub mod federation_token;
+pub mod password;

@@ -8,6 +8,9 @@
 //! framing, and core is the only legitimate caller of any route here,
 //! public-API-shaped or not.
 
+use gitquarry_wire::ipc::AcceptedTokens;
+use gitquarry_wire::shutdown::{Grace, ModuleShutdown};
+
 mod api;
 mod api_pulls;
 mod gossip;
@@ -72,8 +75,18 @@ fn public_routes(state: Arc<FederationState>) -> Router {
         .with_state(state)
 }
 
+/// Core's readiness probe (`gitquarry_core::readiness`): an answer at all
+/// proves this process is up, holds core's `internal_token` and speaks
+/// core's wire version, since [`run_server`]'s token layer answers 401 or
+/// 409 before this is reached. Same route and body as the tracker's and
+/// artifacts' own.
+async fn handler_health() -> &'static str {
+    "ok"
+}
+
 fn other_routes(state: Arc<FederationState>) -> Router {
     Router::new()
+        .route("/_internal/health", get(handler_health))
         .route("/_peers", get(peers::handler_peers_get).post(peers::handler_peers_post))
         .route(
             "/_remote_pulls/comment",
@@ -98,6 +111,10 @@ fn other_routes(state: Arc<FederationState>) -> Router {
             "/_internal-out/tokens/resolve",
             axum::routing::post(internal_out::handler_tokens_resolve_post),
         )
+        .route(
+            "/_internal-out/tokens/revoke-owner",
+            axum::routing::post(internal_out::handler_tokens_revoke_owner_post),
+        )
         .with_state(state)
 }
 
@@ -105,15 +122,27 @@ pub fn router(state: Arc<FederationState>) -> Router {
     public_routes(Arc::clone(&state)).merge(other_routes(state))
 }
 
-pub async fn run_server(bind: &str, state: Arc<FederationState>, internal_token: String) -> Result<()> {
+/// Serves [`router`] on `bind` behind the internal-token check until
+/// `shutdown` starts draining, then lets open connections finish for up to
+/// `grace` ([`ModuleShutdown::serve`]).
+///
+/// # Errors
+///
+/// When `bind` can't be bound, or the server stops with an I/O error.
+pub async fn run_server(
+    bind: &str,
+    state: Arc<FederationState>,
+    accepted: AcceptedTokens,
+    shutdown: &ModuleShutdown,
+    grace: Grace,
+) -> Result<()> {
+    let accepted = Arc::new(accepted);
     let app = router(state).layer(axum::middleware::from_fn(move |req, next| {
-        let token = internal_token.clone();
-        async move { gitquarry_wire::ipc::require_internal_token(&token, req, next).await }
+        let accepted = Arc::clone(&accepted);
+        async move { gitquarry_wire::ipc::require_internal_token(&accepted, req, next).await }
     }));
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding gitquarry-federation's own listener to {bind}"))?;
-    axum::serve(listener, app)
-        .await
-        .context("gitquarry-federation's web server failed")
+    shutdown.serve(listener, app, grace, "gitquarry-federation").await
 }

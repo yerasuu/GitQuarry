@@ -15,7 +15,7 @@
 
 /// What a key is, for backup purposes. Order of the variants is meaningless;
 /// what matters is [`classify`]'s ordering of the checks that produce them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Class {
     /// `.conf/encryption.json` — the salt plus the wrapped data key
     /// (`s3db::bootstrap`). Not a normal class: it's the *ordered
@@ -29,7 +29,12 @@ pub enum Class {
     Bootstrap,
     /// `refs.json` plus `objects/pack/*` — a repo's git data.
     Git,
-    /// `lfs/<oid>` — content-addressed, so never rewritten.
+    /// `lfs/<oid>` and `gitquarry-artifacts`' `artifacts/blobs/<sha256>` —
+    /// content-addressed, so never rewritten. Artifact blobs share the LFS
+    /// toggle rather than getting a class of their own because they are the
+    /// same kind of object (large, sha256-named, deduplicated, referenced
+    /// from small mutable metadata elsewhere) and a class of its own would
+    /// mean a new `Selection` field and `backup_include_*` setting.
     Lfs,
     /// `releases/<tag>/**` — assets immutable under a fixed tag, `meta.json`
     /// mutable.
@@ -38,21 +43,27 @@ pub enum Class {
     /// sibling of `repos/`, not nested under any repo.
     Avatars,
     /// Small mutable JSON: server settings, host/signing keys, users,
-    /// groups, PATs, repo configs, MR threads, mirror configs, and every
-    /// index with no rebuild path (see [`classify_index`]).
+    /// groups, PATs, repo configs, MR threads, mirror configs, webhooks, artifact
+    /// package metadata (`artifacts/pkg/**`), artifact quota
+    /// accounting (`artifacts/quota/**`), and every index with no
+    /// rebuild path (see [`classify_index`]).
     Entities,
     /// `.conf/audit/<month>/*` — append-only and unbounded, which is why it
-    /// gets its own retention instead of the replica's never-prune rule.
+    /// gets its own retention instead of the replica's never-prune rule —
+    /// and each API token's copy of its own events,
+    /// `.conf/index/pat-audit/<token_uid>/*` (`storage::token_audit`), which
+    /// that retention does not reach: it is pruned by revoking the token.
     Audit,
     /// Caches and indexes that can be regenerated from the classes above:
-    /// per-repo search indexes, the commit-signature cache, and the four
-    /// indexes `gitquarry backfill-repo-index` repopulates. Skippable by
+    /// per-repo search and issue indexes, the commit-signature cache, and
+    /// the four indexes `gitquarry backfill-repo-index` repopulates. Skippable by
     /// configuration — the two that actually cost anything at scale are
     /// `search-index/` (per repo, grows with the tree) and `commit-sig/`
     /// (one object per commit ever verified).
     Derived,
     /// Transient or self-referential: s3db's own transaction/WAL keys,
-    /// snapshot leases, and the backup system's own output. Copying these
+    /// snapshot leases, `/_api/v1` idempotency keys, webhook deliveries and
+    /// their queues, and the backup system's own output. Copying these
     /// would at best be pointless and at worst make a backup back up its
     /// own previous backups.
     Never,
@@ -99,7 +110,7 @@ impl Class {
 /// Indexes `gitquarry backfill-repo-index` can rebuild from the entities
 /// they point at. Deliberately *only* these four: the command's own usage
 /// text names exactly them, and every other index under `.conf/index/`
-/// (`namespace`, `pubkey`, `secondary-email`, `pat-owner`, `passkey-owner`,
+/// (`namespace`, `pubkey`, `secondary-email`, `pat-owner`, `pat-created`, `passkey-owner`,
 /// `mirrors-enabled`, `repo-deleted`) has no rebuild path at all — an instance restored without
 /// `pubkey`/`namespace` can't authenticate anyone, which is a correctness
 /// problem, not a cost tradeoff. Those stay [`Class::Entities`], and they're
@@ -129,6 +140,32 @@ pub fn classify(key: &str) -> Class {
     if key.strip_prefix("avatars/").is_some_and(|rest| !rest.is_empty()) {
         return Class::Avatars;
     }
+    if let Some(rest) = key.strip_prefix("artifacts/") {
+        return classify_artifacts(rest);
+    }
+    Class::Unknown
+}
+
+/// `rest` is everything after `artifacts/`, the `gitquarry-artifacts`
+/// namespace (`storage::{blob, package}` there).
+fn classify_artifacts(rest: &str) -> Class {
+    if rest.strip_prefix("blobs/").is_some_and(|sha| !sha.is_empty()) {
+        return Class::Lfs;
+    }
+    // Package, tag and version records under `pkg/<format>/…`, and any
+    // `<collection>.index/` sibling s3db mints beside them. Nothing rebuilds
+    // them: they are the only record of which blob belongs to which
+    // version, so losing them orphans every blob.
+    if rest.starts_with("pkg/") {
+        return Class::Entities;
+    }
+    // Per-owner usage counters and per-blob charge records, and any `.index/` sibling s3db mints
+    // (`gitquarry_artifacts::storage::quota`): small and rewritten in place,
+    // and nothing recomputes them, so a restore without them resets every
+    // owner's quota accounting.
+    if rest.starts_with("quota/") {
+        return Class::Entities;
+    }
     Class::Unknown
 }
 
@@ -151,16 +188,49 @@ fn classify_repo(rest: &str) -> Class {
     if tail.starts_with("releases/") {
         return Class::Releases;
     }
+    // A publish mirror's own bare repo, its private-to-public mapping and
+    // the inverse of that mapping, per epoch
+    // (`gitquarry_mirror_external::publish::{mapping, inverse}`). Carried
+    // rather than called derived: a rewrite is deterministic, but the
+    // private commits it was computed from can be force-pushed away, and
+    // then the mapping is the only record of what the public side holds.
+    if let Some(publish) = tail.strip_prefix("publish/") {
+        return if publish.contains("/objects/pack/") {
+            Class::Git
+        } else {
+            Class::Entities
+        };
+    }
     if tail == ".conf/config.json"
         || tail.starts_with("lfs-locks/")
         || tail.starts_with("lfs-lock-paths/")
         || tail.starts_with("merges/")
         || tail.starts_with("mirrors/")
+        || tail.starts_with("publish-mirrors/")
+        || tail.starts_with("publish-log/")
+        // Webhooks hold their signing secrets, sealed like the mirror
+        // tokens above, and nothing could rebuild them.
+        || tail.starts_with("webhooks/")
+        || tail == "board"
+        || tail.starts_with("board/")
+        || tail == "milestones"
+        || tail.starts_with("milestones/")
+        || tail == "issues"
+        || tail.starts_with("issues/")
     {
         return Class::Entities;
     }
-    if tail.starts_with("search-index/") {
+    // `gitquarry-tracker`'s issue index (`storage::issue_index`): rebuilt
+    // from the issues by the first view that finds it missing or unbuilt.
+    if tail.starts_with("search-index/") || tail.starts_with("issue-index/") {
         return Class::Derived;
+    }
+    // Webhook deliveries and their queue (`webhooks::delivery`): operational
+    // state, not data. Nothing could rebuild them, so they aren't derived,
+    // and a restore that brought them back would resend old events to
+    // receivers that already got them.
+    if tail.starts_with("webhook-deliveries/") || tail.starts_with("webhook-queue/") {
+        return Class::Never;
     }
     Class::Unknown
 }
@@ -206,6 +276,11 @@ fn classify_conf(rest: &str) -> Class {
         || rest.starts_with("snapshots/")
         || rest.starts_with("txn/")
         || rest.starts_with("wal/")
+        // `/_api/v1` idempotency keys (`crate::api::idempotency`) expire in
+        // a day; a restore that brought them back would only revive copies
+        // of old answers, and losing them costs at most a day of retries
+        // being told apart.
+        || rest.starts_with("api-idempotency/")
     {
         return Class::Never;
     }
@@ -222,6 +297,14 @@ fn classify_conf(rest: &str) -> Class {
 fn classify_index(rest: &str) -> Class {
     if matches!(rest, "password-login-count.json" | "signing-epoch.json") {
         return Class::Entities;
+    }
+    // The repos with queued webhook deliveries: never copied, like the
+    // queues it points at (see [`classify_repo`]).
+    if rest.starts_with("webhook-queues/") {
+        return Class::Never;
+    }
+    if rest.starts_with("pat-audit/") {
+        return Class::Audit;
     }
     if REBUILDABLE_INDEXES.iter().any(|prefix| rest.starts_with(prefix)) {
         return Class::Derived;
@@ -254,10 +337,16 @@ pub fn is_immutable(key: &str) -> bool {
             || tail.starts_with("lfs/")
             || (tail.starts_with("releases/") && !tail.ends_with("/meta.json"));
     }
+    // Named by the sha256 of their plaintext, and
+    // `gitquarry_artifacts::storage::blob::upload_blob` skips the write when
+    // the key already exists.
+    if key.starts_with("artifacts/blobs/") {
+        return true;
+    }
     // Audit entries are create-only, one key per event
-    // (`storage::audit::record`) — never read-modify-written like every
-    // other `.conf/` object.
-    key.starts_with(".conf/audit/")
+    // (`storage::audit::record`, `storage::token_audit::record`) — never
+    // read-modify-written like every other `.conf/` object.
+    key.starts_with(".conf/audit/") || key.starts_with(".conf/index/pat-audit/")
 }
 
 /// Which classes a run copies, derived from `ServerSettings`' own

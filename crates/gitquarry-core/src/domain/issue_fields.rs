@@ -1,0 +1,140 @@
+//! A repo's issue priorities and kinds (`RepoConfig.issue_priorities`/
+//! `issue_kinds`). Same split as `domain::workflow`: core owns the lists,
+//! the issues holding their ids live in `gitquarry-tracker`, so the caller
+//! brings which ids are in use and this only decides.
+
+use crate::app::{AppContext, ResolvedRepo};
+use crate::storage;
+use crate::storage::Cas;
+use crate::storage::entities::{IssueChoice, RepoConfig};
+use anyhow::{Result, bail};
+use gitquarry_i18n::Locale;
+use gitquarry_i18n::shared::issue_fields as t;
+use std::collections::{BTreeSet, HashSet};
+use std::fmt::Write;
+
+/// Each entry is an `<option>` on every issue form and in the list filter;
+/// past a handful neither ranks nor sorts anything.
+pub const MAX_ISSUE_CHOICES: usize = 16;
+
+/// Rendered inside a badge on every list row.
+const MAX_CHOICE_NAME_LEN: usize = 32;
+
+/// The settings form's text: one `id | name` line per entry, in order. The
+/// inverse of [`parse_choices`].
+pub fn format_choices(choices: &[IssueChoice]) -> String {
+    let mut text = String::new();
+    for c in choices {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        let _ = write!(text, "{} | {}", c.id, c.name);
+    }
+    text
+}
+
+/// Bails on the first malformed line rather than dropping it: a dropped line
+/// is a deleted entry, which is exactly what the in-use check guards.
+fn parse_choices(raw: &str, locale: Locale) -> Result<Vec<IssueChoice>> {
+    let mut choices = Vec::new();
+    let mut seen = HashSet::new();
+    for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let mut fields = line.split('|').map(str::trim);
+        let (Some(id), Some(name), None) = (fields.next(), fields.next(), fields.next()) else {
+            bail!(t::invalid_line(locale, line));
+        };
+        if crate::validate::validate_issue_choice_id(id).is_err() {
+            bail!(t::invalid_id(locale, id));
+        }
+        if name.is_empty() || name.len() > MAX_CHOICE_NAME_LEN || name.contains(char::is_control) {
+            bail!(t::invalid_name(locale, id));
+        }
+        if !seen.insert(id) {
+            bail!(t::duplicate_id(locale, id));
+        }
+        choices.push(IssueChoice {
+            id: id.to_string(),
+            name: name.to_string(),
+        });
+    }
+    if choices.len() > MAX_ISSUE_CHOICES {
+        bail!(t::too_many(locale, MAX_ISSUE_CHOICES));
+    }
+    Ok(choices)
+}
+
+/// Which of the two lists a save replaces.
+#[derive(Clone, Copy)]
+pub enum IssueField {
+    Priority,
+    Kind,
+}
+
+impl IssueField {
+    fn effective(self, config: &RepoConfig) -> std::borrow::Cow<'_, [IssueChoice]> {
+        match self {
+            Self::Priority => config.effective_issue_priorities(),
+            Self::Kind => config.effective_issue_kinds(),
+        }
+    }
+
+    fn stored(self, config: &mut RepoConfig) -> &mut Vec<IssueChoice> {
+        match self {
+            Self::Priority => &mut config.issue_priorities,
+            Self::Kind => &mut config.issue_kinds,
+        }
+    }
+
+    fn in_use_error(self, locale: Locale, id: &str) -> String {
+        match self {
+            Self::Priority => t::priority_in_use(locale, id),
+            Self::Kind => t::kind_in_use(locale, id),
+        }
+    }
+}
+
+/// Replaces the repo's priorities or kinds in one CAS write (full replace,
+/// same shape as `domain::workflow::set_states`): adding, renaming and
+/// reordering are free. An empty text stores an empty list, which puts the
+/// repo back on the defaults. A current entry some issue holds (`in_use`,
+/// from tracker's own scan) must still be in the resulting effective list,
+/// so no issue is left pointing at an entry nobody can pick or filter by.
+/// An in-use id already missing from the current list is not checked: it
+/// can't be dropped twice, and refusing on it would block every save.
+///
+/// # Errors
+///
+/// A malformed line, a duplicate or invalid id, more than
+/// [`MAX_ISSUE_CHOICES`], an in-use id missing from the result, or a failed
+/// read/write of the repo config.
+pub async fn set_choices(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    field: IssueField,
+    raw: &str,
+    in_use: &BTreeSet<String>,
+    locale: Locale,
+) -> Result<(Cas, Vec<IssueChoice>)> {
+    let choices = parse_choices(raw, locale)?;
+    let (mut config, etag) = resolved.remote.get_repo_config().await?;
+    let current: Vec<String> = field
+        .effective(&config)
+        .iter()
+        .filter(|c| in_use.contains(&c.id))
+        .map(|c| c.id.clone())
+        .collect();
+    *field.stored(&mut config) = choices;
+    let effective = field.effective(&config).into_owned();
+    if let Some(missing) = current.iter().find(|id| !effective.iter().any(|c| &c.id == *id)) {
+        bail!(field.in_use_error(locale, missing));
+    }
+    let cas = storage::settings::put_repo_config(
+        ctx.backend().as_ref(),
+        resolved.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await?;
+    Ok((cas, effective))
+}

@@ -13,4 +13,5 @@
 pub(crate) mod auth;
 pub(crate) mod search;
 pub(crate) mod settings;
+pub(crate) mod validate;
 pub mod webui;

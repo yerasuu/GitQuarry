@@ -1,14 +1,20 @@
 //! Fixtures every crate's `tests/` shares: a local redb bucket and the
-//! `AppContext` over it, real git history, HTTP helpers for routers, and a
-//! software WebAuthn authenticator.
+//! `AppContext` over it, real git history, HTTP helpers for routers, a real
+//! tracker process, and a software WebAuthn authenticator.
 //! Built only on the crates' public APIs, so a test using this still tests
 //! exactly the shipped surface. Never a dependency of anything but tests.
 
 pub mod authenticator;
 mod git;
+pub mod module_process;
+pub mod private_file;
+mod tracker;
 mod web;
 
 pub use git::{Work, git};
+pub use tracker::{
+    CoreApiPort, TrackerFixture, serve_core_tracker_api, spawn_counted_tracker, spawn_tracker, tracker_fixture,
+};
 pub use web::{Page, Session, post_form, send};
 
 use gitquarry_core::app::AppContext;
@@ -57,12 +63,34 @@ pub fn ctx(root: &Path) -> AppContext {
         oidc: None,
         login_attempts: Default::default(),
         git_rate_limiter: Default::default(),
+        api_limits: Default::default(),
+        lfs_limits: Default::default(),
         federation: None,
+        tracker: None,
+        artifacts: None,
         allow_push_create: false,
         trust_forwarded_for: false,
+        webhooks: Default::default(),
         events: Default::default(),
         mirror_sync: None,
         visible_repo_uids_cache: Default::default(),
+        shutdown: Default::default(),
+        readiness: Default::default(),
+    }
+}
+
+/// [`ctx`] with `[federation] allow_insecure_peers = true`, for a test whose
+/// fake peer is plain http on loopback. Federation itself sits on an
+/// unreachable port: nothing here calls it.
+pub fn lab_peers(root: &Path) -> AppContext {
+    AppContext {
+        federation: Some(gitquarry_core::app::FederationLink {
+            base_url: "http://127.0.0.1:9".to_string(),
+            internal_token: "unused".to_string(),
+            http: reqwest::Client::new(),
+            peer_transport: gitquarry_core::peer_guard::PeerTransport::AllowInsecure,
+        }),
+        ..ctx(root)
     }
 }
 
@@ -110,13 +138,14 @@ pub async fn account(ctx: &AppContext, username: &str, email: Option<&str>) -> g
 
 /// A federation process over a fresh bucket under `root`, whose `core`
 /// client points at `core_url` (an unreachable port when the test never
-/// calls core).
+/// calls core), with `allow_insecure_peers` on.
 pub fn federation_state(root: &Path, core_url: &str) -> Arc<gitquarry_federation::state::FederationState> {
     let bucket = root.join("bucket");
     Arc::new(gitquarry_federation::state::FederationState {
         backend: backend(&bucket),
         cipher: cipher(),
-        core: gitquarry_federation::core_client::CoreClient::new(core_url.to_string(), "unused".to_string()),
+        core: gitquarry_federation::core_client::CoreClient::new(core_url.to_string(), "unused".to_string())
+            .expect("building the federation core client"),
         backend_config: s3db::BackendConfig::Local(LocalParams {
             bucket: bucket.to_string_lossy().to_string(),
             engine: LocalEngine::Redb,
@@ -129,5 +158,9 @@ pub fn federation_state(root: &Path, core_url: &str) -> Arc<gitquarry_federation
         rate_limit_token_max: 120,
         rate_limit_token_window: Duration::from_secs(60),
         rate_limit_peer_override_by_ip: true,
+        // Every fake peer the tests stand up is plain http on loopback; a
+        // test about the https-only default sets `SecureOnly` itself.
+        peer_transport: gitquarry_federation::validate::PeerTransport::AllowInsecure,
+        peer_repos: Default::default(),
     })
 }

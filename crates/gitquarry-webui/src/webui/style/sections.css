@@ -1,0 +1,83 @@
+/* Sectioned layouts: a header strip plus columns instead of one long stack
+   (users cards first; other pages join as they are regrouped). Spacing
+   uses the density tokens so compact and airy keep their own rhythm. */
+.user-card { padding: 0; overflow: hidden; }
+.user-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--gap); padding: calc(var(--gap) * .75) var(--gap);
+  background: var(--surface-2, var(--code-bg)); border-bottom: 1px solid var(--border);
+}
+.user-head h4 { margin: 0; display: flex; align-items: center; gap: .5em; }
+.user-actions { display: flex; flex-wrap: wrap; gap: .5em; }
+.user-card .user-actions form { margin: 0; display: inline-flex; }
+.user-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.user-col { padding: var(--gap); display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
+.user-col + .user-col { border-left: 1px solid var(--border); }
+.user-col h5 {
+  margin: 0; font-size: var(--fs-sm); text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+}
+.user-col table.list { width: 100%; margin: 0; }
+.user-card .user-col form { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; margin: 0; }
+.user-card .user-col form > input:not([type="hidden"]) { flex: 1 1 10rem; max-width: none; min-width: 0; }
+.user-card .user-col form > select { flex: 0 0 auto; }
+@media (max-width: 800px) {
+  .user-grid { grid-template-columns: minmax(0, 1fr); }
+  .user-col + .user-col { border-left: 0; border-top: 1px solid var(--border); }
+}
+.add-user-card { margin-top: 1rem; }
+.add-user-card h4 { margin-top: 0; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); align-items: start; }
+.form-grid .wide { grid-column: 1 / -1; }
+#content form.form-grid input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="file"]),
+#content form.form-grid select, #content form.form-grid textarea { max-width: none; width: 100%; }
+@media (max-width: 800px) { .form-grid { grid-template-columns: minmax(0, 1fr); } }
+.form-grid > select { width: 100%; max-width: none; }
+.profile-page { margin-top: var(--gap); display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr); gap: calc(var(--gap) * 2); align-items: start; }
+.profile-side { display: flex; flex-direction: column; gap: .5em; padding: var(--gap); border: 1px solid var(--border); border-radius: calc(var(--radius) * 2); background: var(--surface, transparent); }
+.profile-side h3 { margin: 0; border: 0; display: flex; flex-direction: column; align-items: flex-start; gap: .6em; word-break: break-word; }
+.profile-side h3 .avatar, .profile-side h3 img, .profile-side h3 svg { width: 5rem; height: 5rem; }
+.profile-side p { margin: 0; }
+.profile-main h4 { margin-top: 0; }
+@media (max-width: 800px) { .profile-page { grid-template-columns: minmax(0, 1fr); } }
+.form-grid .field { max-width: none; margin-bottom: 0; }
+.list-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--gap); margin-bottom: var(--gap); }
+.list-toolbar form { margin: 0; display: flex; gap: .5em; }
+.mr-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, 20rem); gap: calc(var(--gap) * 1.5); align-items: start; margin-bottom: var(--gap); }
+.mr-top-main { min-width: 0; }
+.mr-side { display: flex; flex-direction: column; gap: .5em; padding: var(--gap); border: 1px solid var(--border); border-radius: calc(var(--radius) * 2); background: var(--surface, transparent); min-width: 0; }
+.mr-side p { margin: 0; }
+.mr-edit summary {
+  display: inline-flex; align-items: center; gap: .4em; cursor: pointer; list-style: none;
+  height: var(--ctl-h); padding: 0 var(--pad-x-sm); border: 1px solid var(--border-strong);
+  border-radius: var(--radius); color: var(--fg); background: var(--surface-3); font-size: var(--fs-sm);
+}
+.mr-edit summary::-webkit-details-marker { display: none; }
+.mr-edit summary::before { content: "▸"; font-size: .8em; transition: transform .15s ease; }
+.mr-edit[open] summary::before { transform: rotate(90deg); }
+.mr-edit summary:hover { border-color: var(--accent); }
+.mr-edit summary:focus { outline: none; }
+.mr-edit summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mr-edit[open] summary { margin-bottom: var(--gap); }
+.mr-edit form .field { max-width: none; }
+.mr-edit input, .mr-edit textarea { max-width: none; }
+@media (max-width: 800px) { .mr-top { grid-template-columns: minmax(0, 1fr); } }
+#mr-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; margin: var(--gap) 0; }
+#mr-actions > p { flex-basis: 100%; margin: 0; }
+#mr-actions form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .5em; margin: 0; }
+#mr-actions select { width: auto; }
+/* `details.ref-switch summary` (menus.css) sets inline-block with a higher
+   specificity than the shared control rule, which left the label stuck to the
+   top of a control-height box. */
+.ref-switch-cell details.ref-switch > summary {
+  display: inline-flex; align-items: center; gap: .35em; white-space: nowrap; padding: 0 var(--pad-x-sm);
+}
+.ref-switch-cell details.ref-switch > summary:focus { outline: none; }
+.ref-switch-cell details.ref-switch > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pat-form > .field:nth-of-type(n+3):nth-of-type(-n+5), .pat-form > button { grid-column: 1 / -1; justify-self: start; }
+.pat-form > .field:nth-of-type(n+3):nth-of-type(-n+5) { justify-self: stretch; }
+.pat-form .field:nth-of-type(4) { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: .3em 1em; }
+.pat-form .field:nth-of-type(4) > label:first-child, .pat-form .field:nth-of-type(4) > .hint { grid-column: 1 / -1; }
+.pat-form .field:nth-of-type(4) > label { display: inline-flex; align-items: center; }
+.mr-top.no-side { grid-template-columns: minmax(0, 1fr); }
+.mr-edit { margin: var(--gap) 0; }
+.mr-edit > form { padding: var(--gap); border: 1px solid var(--border); border-radius: calc(var(--radius) * 2); background: var(--surface, transparent); }

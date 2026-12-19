@@ -10,6 +10,17 @@
 ## The credentials/passphrase below are fixed, throwaway, and match the
 ## fixed test credentials in docker-compose.minio.yml -- fine for a local
 ## bucket nobody else can reach, never use these for anything real.
+##
+## Secrets (passphrase, internal_token, access_key_id, secret_access_key)
+## can also come from "env:NAME" (an environment variable) or
+## "file:/abs/path" (a file, minus one trailing newline), e.g.
+## passphrase = "file:/run/secrets/gitquarry-passphrase". A missing or empty
+## source stops startup. A literal that starts with env:, file: or literal:
+## is written with a literal: prefix ("literal:env:x" is the value env:x).
+
+## Seconds a SIGTERM drain waits for running clones and pushes (1 to 3600,
+## default 120). Top-level, so it must stay above the first [section].
+# shutdown_grace_secs = 120
 
 [buckets.gitquarry-test]
 driver = "s3"
@@ -31,4 +42,16 @@ passphrase = "local-test-passphrase-not-secret"
 # [federation]
 # internal_bind = "127.0.0.1:8091"
 # internal_token = "local-test-internal-token-not-secret"
+# internal_token_previous = "file:/run/secrets/federation-token-previous"  # only while rotating (docs/secret-rotation.md)
 # federation_url = "http://127.0.0.1:8181"
+# allow_insecure_peers = false  # core's own fetches from peers (remote browse/fork, PR tab) over http:// and to internal addresses (lab only)
+
+## Optional: where repo webhooks may be delivered. Absent = https:// only,
+## and never to loopback, private (RFC 1918, fc00::/7), CGNAT, link-local,
+## multicast, documentation or cloud-metadata addresses, whatever the
+## destination's name resolves to. Every resolved address must pass.
+# [webhooks]
+# allow_http = false               # also accept http:// (lab only)
+# allow_hosts = ["ci.internal"]    # names trusted to resolve to private space
+# allow_cidrs = ["10.20.0.0/16"]   # private ranges delivery may reach; a metadata
+#                                  # address needs its own /32 even inside one

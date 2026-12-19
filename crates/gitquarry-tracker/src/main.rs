@@ -1,0 +1,77 @@
+//! `gitquarry-tracker`: loads `gitquarry-tracker.toml`, bootstraps its own
+//! storage backend + cipher against the *same* bucket `gitquarry-core` uses
+//! (different code, same passphrase/namespace — see
+//! `docs/tracker-binary-split-concept.md`'s IPC design decision), and serves
+//! its loopback API (`web::run_server`) until shutdown.
+
+use anyhow::{Context, Result};
+use gitquarry_tracker::config::Config;
+use gitquarry_tracker::core_client::CoreClient;
+use gitquarry_tracker::state::TrackerState;
+use gitquarry_tracker::web;
+use gitquarry_wire::shutdown::ModuleShutdown;
+use std::sync::Arc;
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() {
+    let usage = "usage: gitquarry-tracker [--config PATH] [--set KEY=VALUE]...\n\nLoopback module of gitquarry; reads gitquarry-tracker.toml.";
+    match gitquarry_config::module_args(
+        "GITQUARRY_TRACKER_CONFIG",
+        "gitquarry-tracker",
+        env!("CARGO_PKG_VERSION"),
+        usage,
+    ) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            // stderr, not tracing: no subscriber yet, and this is the whole diagnostic of a usage error
+            eprintln!("{e:#}");
+            std::process::exit(2);
+        }
+    }
+    // `RUST_LOG` overrides; otherwise `info`, the same default `gitquarry`
+    // and `gitquarry-federation` use, so every process logs alike.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .init();
+    gitquarry_wire::tls::install_crypto_provider();
+    match run().await {
+        // Past the grace the drain leaves work running; exiting here, not returning from
+        // `main`, keeps the runtime from waiting on it (blocking tasks are waited for on drop).
+        Ok(()) => std::process::exit(0),
+        Err(e) => {
+            tracing::error!(target: "gitquarry_tracker", error = %format!("{e:#}"), "fatal");
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn run() -> Result<()> {
+    let config_path = Config::resolve_path()?;
+    let config = Config::load_from(&config_path).with_context(|| format!("loading {}", config_path.display()))?;
+
+    let shutdown = ModuleShutdown::install()?;
+
+    let backend = s3db::build_backend(&config.backend)?;
+    let cipher = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), config.passphrase.expose()).await?;
+
+    let state = Arc::new(TrackerState {
+        backend,
+        cipher: Arc::new(cipher),
+        core: CoreClient::new(
+            config.core_internal_url.clone(),
+            config.internal_token.expose().to_owned(),
+        )?,
+    });
+
+    web::run_server(
+        &config.listen,
+        state,
+        config.accepted_tokens(),
+        &shutdown,
+        config.shutdown_grace,
+    )
+    .await
+}

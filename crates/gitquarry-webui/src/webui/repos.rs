@@ -12,7 +12,6 @@
 //! left this group".
 
 use super::{AppError, State_, effective_density, effective_locale, effective_theme, layout, tab_links, url_encode};
-use crate::auth::web::groups::visible_groups;
 use crate::auth::web::login;
 use crate::auth::web::profile::{list_owned_repos, render_repo_table};
 use axum::extract::{Query, State};
@@ -39,12 +38,12 @@ pub(crate) async fn handler_repos_get(
 
     let body = match tab {
         "groups" => {
-            let groups = visible_groups(&ctx, &me).await?;
+            let groups = gitquarry_core::auth::domain::group::visible_groups(&ctx, &me).await?;
             let mut sections = Vec::with_capacity(groups.len());
             for group in groups {
                 // `can_see_private: true` — membership in the group (or in
                 // one of its ancestors, which is what put it in
-                // `visible_groups`) is exactly the relationship
+                // `domain::group::visible_groups`) is exactly the relationship
                 // `auth::web::group` shows a group's private repos to.
                 let owner = OwnerRef::Group(group.uid.clone());
                 let repos = list_owned_repos(&ctx, Some(&owner), true, true).await?;

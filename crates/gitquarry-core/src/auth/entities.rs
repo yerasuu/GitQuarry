@@ -45,7 +45,7 @@ pub enum Permission {
 /// for SSH keys, there's no pure-Rust way to derive one here) and persisted
 /// alongside the key so nothing needs to re-invoke `gpg` just to render or
 /// remove-by-fingerprint a key someone already added.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct GpgKeyEntry {
     pub armored: String,
     pub fingerprint: String,
@@ -54,7 +54,7 @@ pub struct GpgKeyEntry {
 /// A named identity: zero or more authorized SSH pubkeys, and per-repo
 /// permissions that apply regardless of which of its keys authenticated the
 /// connection.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, Entity)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize, Entity)]
 #[entity(collection = ".conf/users")]
 pub struct User {
     /// Stable id, minted once at `add_user` time and never changed — what
@@ -129,9 +129,10 @@ pub struct User {
     /// counter, changing a password (the thing people do precisely because
     /// they think someone else has their session) would leave that someone
     /// else logged in for the rest of the week. `#[serde(default)]` so
-    /// stored records predating the field read as `0`, which is also what a
-    /// cookie predating it deserializes to: existing sessions stay valid
-    /// across the upgrade and only a later bump invalidates them.
+    /// stored records predating the field read as `0`. Every new account
+    /// starts at `0` too, so the cookie also records [`User::uid`]: the
+    /// epoch alone can't tell a deleted account from a new one under its
+    /// name.
     #[serde(default)]
     pub session_epoch: u64,
     /// Full access to `/_settings`, `/_users`, every repo's "settings" tab,
@@ -263,18 +264,21 @@ impl User {
     }
 }
 
-/// A long-lived, locally-scoped credential for git-smart-HTTP clone/push —
-/// separate from federation's own fine-grained `AccessToken` (`.conf/tokens`,
-/// owned by `gitquarry-federation`, resolved via loopback): this one lives
+/// A long-lived, locally-scoped credential for git-smart-HTTP clone/push or,
+/// with [`Self::api`] set, for `/_api/v1` — separate from federation's own
+/// fine-grained `AccessToken` (`.conf/tokens`, owned by
+/// `gitquarry-federation`, resolved via loopback): this one lives
 /// entirely in core, so it works with no `[federation]` config at all.
 /// `scopes` is never empty — same "explicit repos only, never all" rule
-/// federation's tokens follow — but carries a full [`Permission`] ceiling
+/// federation's tokens follow — except on an API token whose scopes are
+/// all `packages:*`, `account:*` or `admin:*`, which name no repo. It carries a full [`Permission`] ceiling
 /// per repo instead of a single read/write bool, since core already has
 /// [`Permission`]'s 5 tiers and [`User::repos`] already uses this exact map
 /// shape. The ceiling never grants more than `owner_uid`'s real, current
-/// permission — see `git::http::authorize_impl`, which re-derives that on
-/// every request and takes the lower of the two.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, Entity)]
+/// permission — see `git::http::authorize_impl` and
+/// `api::auth::ApiPrincipal::permission_on`, which re-derive that on every
+/// request and take the lower of the two.
+#[derive(Debug, Default, Serialize, Deserialize, Entity)]
 #[entity(collection = ".conf/pat")]
 pub struct PersonalAccessToken {
     #[serde(default)]
@@ -296,7 +300,9 @@ pub struct PersonalAccessToken {
     #[serde(default)]
     #[entity(index)]
     pub token_hash: String,
-    /// Never empty. Repo uid → the `Permission` ceiling this token grants on
+    /// Never empty, but for an API token with no repo-bound scope (see the
+    /// type's doc).
+    /// Repo uid → the `Permission` ceiling this token grants on
     /// that repo — the actual enforcement (never exceeding `owner_uid`'s own
     /// current permission) happens in `git::http::authorize_impl`.
     #[serde(default)]
@@ -311,6 +317,113 @@ pub struct PersonalAccessToken {
     pub expires_at: Option<String>,
     #[serde(default)]
     pub last_used_at: Option<String>,
+    /// `Some` makes this a `/_api/v1` token, `None` a git-smart-HTTP one:
+    /// each is refused by the other surface, so a token handed to an agent
+    /// for the API can't also clone, and the reverse. Records written before
+    /// API tokens existed have no such key and stay git tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<ApiGrant>,
+}
+
+/// What an API [`PersonalAccessToken`] may do beyond naming its repos
+/// (decision #144). Both caps apply on top of the per-repo ceiling in
+/// [`PersonalAccessToken::scopes`] and the owner's live permission, so
+/// neither can raise anything.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct ApiGrant {
+    /// Never empty for a stored token: `domain::pat::create_api` refuses one.
+    pub scopes: BTreeSet<ApiScope>,
+    /// Repo uid → the subtrees the token is confined to on that repo; a repo
+    /// absent here is open in full. Every entry passed
+    /// `validate::validate_tree_path` and is never empty (the root), and
+    /// every key is also a key of [`PersonalAccessToken::scopes`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub paths: BTreeMap<Uid, BTreeSet<String>>,
+}
+
+/// The scope names are the wire form in stored tokens and in `/_api/v1`
+/// answers, so a released one is never renamed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ApiScope {
+    #[serde(rename = "repo:read")]
+    RepoRead,
+    #[serde(rename = "repo:write")]
+    RepoWrite,
+    #[serde(rename = "repo:admin")]
+    RepoAdmin,
+    #[serde(rename = "tracker:read")]
+    TrackerRead,
+    #[serde(rename = "tracker:write")]
+    TrackerWrite,
+    /// Downloads from `/_packages/*` (kb #197). Package scopes cap the
+    /// owner's permission over a user or group namespace, not over a repo,
+    /// so they ignore [`PersonalAccessToken::scopes`].
+    #[serde(rename = "packages:read")]
+    PackagesRead,
+    /// Publishes to `/_packages/*`; implies [`Self::PackagesRead`].
+    #[serde(rename = "packages:write")]
+    PackagesWrite,
+    /// Reads the owner's own account through `/_api/v1`: their profile,
+    /// their tokens, the groups they may see.
+    #[serde(rename = "account:read")]
+    AccountRead,
+    /// Changes the owner's own account: preferences, revoking and renewing
+    /// their tokens, the groups they manage; implies [`Self::AccountRead`].
+    #[serde(rename = "account:write")]
+    AccountWrite,
+    /// Instance administration reads (every user, group and token), only
+    /// while the owner is an instance admin: the scope alone grants nothing.
+    #[serde(rename = "admin:read")]
+    AdminRead,
+    /// Instance administration writes, under the same condition as
+    /// [`Self::AdminRead`], which it implies.
+    #[serde(rename = "admin:write")]
+    AdminWrite,
+}
+
+impl ApiScope {
+    pub const ALL: [ApiScope; 11] = [
+        ApiScope::RepoRead,
+        ApiScope::RepoWrite,
+        ApiScope::RepoAdmin,
+        ApiScope::TrackerRead,
+        ApiScope::TrackerWrite,
+        ApiScope::PackagesRead,
+        ApiScope::PackagesWrite,
+        ApiScope::AccountRead,
+        ApiScope::AccountWrite,
+        ApiScope::AdminRead,
+        ApiScope::AdminWrite,
+    ];
+
+    /// Whether the scope is about repos (and so needs the token to name at
+    /// least one), as opposed to package namespaces or accounts.
+    pub fn is_repo_bound(self) -> bool {
+        matches!(
+            self,
+            ApiScope::RepoRead
+                | ApiScope::RepoWrite
+                | ApiScope::RepoAdmin
+                | ApiScope::TrackerRead
+                | ApiScope::TrackerWrite
+        )
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ApiScope::RepoRead => "repo:read",
+            ApiScope::RepoWrite => "repo:write",
+            ApiScope::RepoAdmin => "repo:admin",
+            ApiScope::TrackerRead => "tracker:read",
+            ApiScope::TrackerWrite => "tracker:write",
+            ApiScope::PackagesRead => "packages:read",
+            ApiScope::PackagesWrite => "packages:write",
+            ApiScope::AccountRead => "account:read",
+            ApiScope::AccountWrite => "account:write",
+            ApiScope::AdminRead => "admin:read",
+            ApiScope::AdminWrite => "admin:write",
+        }
+    }
 }
 
 /// One WebAuthn credential (passkey) a user registered — a second factor
@@ -318,7 +431,7 @@ pub struct PersonalAccessToken {
 /// in on its own. Keyed by [`Self::key`] (a digest of the credential id,
 /// see `access::passkey_key`) rather than the id itself: an id may run to
 /// 1023 bytes, which base64-encoded no longer fits an S3 key.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, Entity)]
+#[derive(Debug, Default, Serialize, Deserialize, Entity)]
 #[entity(collection = ".conf/passkeys")]
 pub struct Passkey {
     #[serde(default)]

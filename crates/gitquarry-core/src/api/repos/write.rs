@@ -1,0 +1,378 @@
+use super::{RepoBody, RepoUid, Target, default_branch, path, repo, repo_resource};
+use crate::api::audit;
+use crate::api::auth::{ApiPrincipal, Area};
+use crate::api::error::{ApiError, ErrorCode};
+use crate::api::resource::{IfMatch, Operation, Resource};
+use crate::api::write::{Mode, WriteRequest, parse};
+use crate::app::{AppContext, ResolvedRepo};
+use crate::auth::access::{self, CreatedRepo};
+use crate::auth::entities::Permission;
+use crate::domain;
+use crate::storage::Cas;
+use crate::storage::entities::{RepoConfig, Visibility};
+use crate::storage::uid::Uid;
+use crate::validate;
+use axum::Json;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use gitquarry_i18n::Locale;
+use serde::Deserialize;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use tracing::error;
+
+fn invalid(e: &anyhow::Error) -> ApiError {
+    ApiError::new(ErrorCode::InvalidParameter, e.to_string())
+}
+
+fn already_exists(full_name: &str) -> ApiError {
+    ApiError::new(
+        ErrorCode::AlreadyExists,
+        format!("a repo named `{full_name}` already exists"),
+    )
+    .with_hint("pick another `name`")
+}
+
+/// Refuses a token confined to paths in `uid` an operation over the whole
+/// repo, which would hand it, or anyone the repo is opened to, the subtrees
+/// it is kept out of.
+fn require_whole_repo(principal: &ApiPrincipal, uid: &Uid, what: &str) -> Result<(), ApiError> {
+    principal.require_path(uid, "").map_err(|_| {
+        ApiError::new(
+            ErrorCode::Forbidden,
+            format!("this token is confined to paths in this repo, and {what} spans all of it"),
+        )
+        .with_hint("use a token without a path list for this repo")
+    })
+}
+
+fn description(raw: Option<&str>) -> Result<Option<Option<String>>, ApiError> {
+    raw.map(|d| validate::validate_repo_description(d).map_err(|e| invalid(&e)))
+        .transpose()
+}
+
+/// Whether a create or fork's destination name is taken, for a dry run;
+/// the real write learns it from the domain call claiming the name.
+async fn taken(ctx: &AppContext, full_name: &str) -> Result<bool, ApiError> {
+    Ok(ctx
+        .resolve_repo(full_name)
+        .await
+        .map_err(|e| ApiError::internal(&e))?
+        .is_some())
+}
+
+/// Records `repo_uid` as made by this request's token, which is what lets
+/// the token add it to its own scope later (`api::tokens`). Runs once the
+/// repo exists, since the create mints its uid. A failure leaves a repo the
+/// token can't add, never one it shouldn't, and the repo is there either
+/// way, so the create still answers `201`.
+async fn record_provenance(ctx: &AppContext, principal: &ApiPrincipal, repo_uid: &Uid) {
+    let token_uid = &principal.token().uid;
+    let entry = CreatedRepo { paths: BTreeSet::new() };
+    if let Err(e) = access::record_created_repo(ctx.backend().as_ref(), &ctx.cipher, token_uid, repo_uid, &entry).await
+    {
+        error!(target: "gitquarry::api", token = %token_uid, repo = %repo_uid, error = %format!("{e:#}"),
+            "couldn't record which token made a repo; the token can't add it to its scope");
+    }
+}
+
+fn created(uid: &Uid, body: Resource<RepoBody>) -> Response {
+    (
+        StatusCode::CREATED,
+        [(header::LOCATION, format!("{}{}", crate::api::PREFIX, path(uid)))],
+        Json(body),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateBody {
+    /// A username or group; the token owner's own username when absent.
+    namespace: Option<String>,
+    name: String,
+    description: Option<String>,
+    /// `private` when absent: an agent leaving it out should not publish.
+    visibility: Option<Visibility>,
+}
+
+/// `POST /_api/v1/repos`: an empty repo, as `/_new` makes one. The same
+/// operator gate as `/_new` (the owner is an instance admin) and the
+/// `repo:admin` scope, since the token names no repo this could be capped
+/// by.
+pub(in crate::api) async fn create(
+    State(ctx): State<Arc<AppContext>>,
+    principal: ApiPrincipal,
+    headers: HeaderMap,
+    write: WriteRequest,
+) -> Result<Response, ApiError> {
+    if principal.scope_ceiling(Area::Repo) < Some(Permission::Owner) {
+        return Err(
+            ApiError::new(ErrorCode::Forbidden, "creating a repo needs the `repo:admin` scope")
+                .with_hint("use a token with `repo:admin`, or fork an existing repo with `repo:write`"),
+        );
+    }
+    if !principal.user().is_admin {
+        return Err(
+            ApiError::new(ErrorCode::Forbidden, "creating a repo is for instance admins")
+                .with_hint("fork an existing repo instead, or ask an admin to create it"),
+        );
+    }
+    let (ctx, principal, headers) = (&ctx, &principal, &headers);
+    let response = write
+        .run(ctx, principal, |mode, body| async move {
+            let body: CreateBody = parse(&body)?;
+            let user = principal.user();
+            let namespace = body.namespace.as_deref().map_or(user.username.as_str(), str::trim);
+            let owner = domain::repo::resolve_owner_ref(ctx, namespace)
+                .await
+                .map_err(|e| ApiError::internal(&e))?
+                .ok_or_else(|| {
+                    ApiError::new(
+                        ErrorCode::InvalidParameter,
+                        format!("no user or group named `{namespace}`"),
+                    )
+                })?;
+            let (display_name, full_name) =
+                domain::repo::new_repo_name(namespace, &body.name, Locale::DEFAULT).map_err(|e| invalid(&e))?;
+            let description = description(body.description.as_deref())?.flatten();
+            let config = RepoConfig {
+                display_name: Some(display_name),
+                description,
+                visibility: body.visibility.unwrap_or(Visibility::Private),
+                ..Default::default()
+            };
+            if mode == Mode::DryRun {
+                if taken(ctx, &full_name).await? {
+                    return Err(already_exists(&full_name));
+                }
+                let body = repo_resource(ctx, headers, None, &full_name, &config, None, None);
+                return Ok(Json(body).into_response());
+            }
+            let resolved = domain::repo::create(
+                ctx,
+                &full_name,
+                config.display_name.clone(),
+                Some(owner),
+                config.description.clone(),
+                config.visibility,
+            )
+            .await
+            .map_err(|e| ApiError::internal(&e))?
+            .ok_or_else(|| already_exists(&full_name))?;
+            record_provenance(ctx, principal, &resolved.uid).await;
+            audit::record(ctx, principal, "repo.create", &resolved.uid, &full_name, None).await;
+            let config = stored_config(&resolved).await?;
+            let body = repo_resource(ctx, headers, Some(&resolved.uid), &full_name, &config, None, None);
+            Ok(created(&resolved.uid, body))
+        })
+        .await;
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForkBody {
+    /// The token owner's own username, or a group they own; their own
+    /// username when absent.
+    namespace: Option<String>,
+    /// The source's own name when absent.
+    name: Option<String>,
+}
+
+/// `POST /_api/v1/repos/{uid}/forks`: a copy of the repo into the owner's
+/// namespace or a group they own, as `/_fork` makes one. Needs read on the
+/// source, no path list for it, and the `repo:write` scope.
+pub(in crate::api) async fn fork(
+    State(ctx): State<Arc<AppContext>>,
+    principal: ApiPrincipal,
+    uid: RepoUid,
+    headers: HeaderMap,
+    write: WriteRequest,
+) -> Result<Response, ApiError> {
+    let (source, _) = repo(&ctx, &principal, Area::Repo, uid, Operation::Read).await?;
+    require_whole_repo(&principal, &source.resolved.uid, "a fork")?;
+    if principal.scope_ceiling(Area::Repo) < Some(Permission::Developer) {
+        return Err(
+            ApiError::new(ErrorCode::Forbidden, "forking a repo needs the `repo:write` scope")
+                .with_hint("use a token with `repo:write` or `repo:admin`"),
+        );
+    }
+    let (ctx, principal, headers) = (&ctx, &principal, &headers);
+    let response = write
+        .run(ctx, principal, |mode, body| async move {
+            let body: ForkBody = parse(&body)?;
+            let user = principal.user();
+            let namespace = body.namespace.as_deref().map_or(user.username.as_str(), str::trim);
+            let owner = domain::repo::fork_owner(ctx, user, namespace)
+                .await
+                .map_err(|e| ApiError::internal(&e))?
+                .ok_or_else(|| {
+                    ApiError::new(ErrorCode::Forbidden, format!("can't fork into `{namespace}`"))
+                        .with_hint("fork into your own username or a group you own")
+                })?;
+            let source_name = source
+                .full_name
+                .rsplit_once('/')
+                .map_or(source.full_name.as_str(), |(_, n)| n);
+            let name = body.name.as_deref().unwrap_or(source_name);
+            let (display_name, dest) =
+                domain::repo::new_repo_name(namespace, name, Locale::DEFAULT).map_err(|e| invalid(&e))?;
+            let Target {
+                full_name: source_full_name,
+                resolved: source_resolved,
+                config: source_config,
+                ..
+            } = source;
+            if mode == Mode::DryRun {
+                if taken(ctx, &dest).await? {
+                    return Err(already_exists(&dest));
+                }
+                let config = RepoConfig {
+                    display_name: Some(display_name),
+                    description: source_config.description,
+                    visibility: source_config.visibility,
+                    ..Default::default()
+                };
+                let branch = default_branch(&source_resolved.remote).await?;
+                let body = repo_resource(ctx, headers, None, &dest, &config, branch, None);
+                return Ok(Json(body).into_response());
+            }
+            let resolved = domain::repo::fork(ctx, &source_resolved, &dest, Some(display_name), owner, Locale::DEFAULT)
+                .await
+                .map_err(|e| ApiError::internal(&e))?
+                .ok_or_else(|| already_exists(&dest))?;
+            record_provenance(ctx, principal, &resolved.uid).await;
+            audit::record(
+                ctx,
+                principal,
+                "repo.fork",
+                &resolved.uid,
+                &dest,
+                Some(source_full_name),
+            )
+            .await;
+            let config = stored_config(&resolved).await?;
+            let branch = default_branch(&resolved.remote).await?;
+            let body = repo_resource(ctx, headers, Some(&resolved.uid), &dest, &config, branch, None);
+            Ok(created(&resolved.uid, body))
+        })
+        .await;
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateBody {
+    /// `""` clears it.
+    description: Option<String>,
+    visibility: Option<Visibility>,
+    archived: Option<bool>,
+}
+
+/// `PATCH /_api/v1/repos/{uid}`: the fields given, the rest left as they
+/// are. The settings tier (`Maintainer`), as the web UI's general settings
+/// need, which only `repo:admin` reaches, and no path list for the repo:
+/// every field here acts on the whole repo, and visibility alone opens all
+/// of it to whoever it is widened to. Without `If-Match` it applies to
+/// the settings as this request read them; with one, only if the repo still
+/// answers that `ETag`. Either way a change landing in between is
+/// `edit_conflict`, never overwritten.
+pub(in crate::api) async fn update(
+    State(ctx): State<Arc<AppContext>>,
+    principal: ApiPrincipal,
+    uid: RepoUid,
+    if_match: IfMatch,
+    headers: HeaderMap,
+    write: WriteRequest,
+) -> Result<Response, ApiError> {
+    let (target, permission) = repo(&ctx, &principal, Area::Repo, uid, Operation::Admin).await?;
+    require_whole_repo(&principal, &target.resolved.uid, "its settings")?;
+    let (ctx, principal, headers) = (&ctx, &principal, &headers);
+    let response = write
+        .run(ctx, principal, |mode, body| async move {
+            let body: UpdateBody = parse(&body)?;
+            let Target {
+                full_name,
+                resolved,
+                config: current,
+                config_etag,
+            } = target;
+            let branch = default_branch(&resolved.remote).await?;
+            if if_match.is_given() {
+                let now = repo_resource(
+                    ctx,
+                    headers,
+                    Some(&resolved.uid),
+                    &full_name,
+                    &current,
+                    branch.clone(),
+                    Some(permission),
+                );
+                if_match.check(&now.etag()?)?;
+            }
+            let patch = domain::repo::ConfPatch {
+                description: description(body.description.as_deref())?.unwrap_or_else(|| current.description.clone()),
+                owner: domain::repo::namespace_owner(ctx, &full_name)
+                    .await
+                    .map_err(|e| ApiError::internal(&e))?,
+                visibility: body.visibility.unwrap_or(current.visibility),
+                archived: body.archived.unwrap_or(current.archived),
+                is_template: current.is_template,
+            };
+            let mut config = RepoConfig {
+                description: patch.description.clone(),
+                visibility: patch.visibility,
+                archived: patch.archived,
+                display_name: current.display_name.clone(),
+                created_at: current.created_at,
+                updated_at: current.updated_at,
+                ..Default::default()
+            };
+            if mode == Mode::Apply {
+                match domain::repo::set_conf_over(ctx, &resolved, current, config_etag.as_deref(), patch)
+                    .await
+                    .map_err(|e| ApiError::internal(&e))?
+                {
+                    (Cas::Ok, Some(detail)) => {
+                        audit::record(ctx, principal, "repo.set_conf", &resolved.uid, &full_name, Some(detail)).await;
+                    }
+                    (Cas::Ok, None) => {}
+                    (Cas::Conflict, _) => {
+                        return Err(ApiError::new(
+                            ErrorCode::EditConflict,
+                            "the repo's settings changed while this request ran",
+                        )
+                        .with_hint("read the repo again and retry under a new Idempotency-Key"));
+                    }
+                }
+                config.updated_at = stored_config(&resolved).await?.updated_at;
+            }
+            let updated = repo_resource(
+                ctx,
+                headers,
+                Some(&resolved.uid),
+                &full_name,
+                &config,
+                branch,
+                Some(permission),
+            );
+            match mode {
+                Mode::Apply => updated.tagged(StatusCode::OK),
+                Mode::DryRun => Ok(Json(updated).into_response()),
+            }
+        })
+        .await;
+    Ok(response)
+}
+
+/// The config as stored, with the stamps `put_repo_config` added on write.
+async fn stored_config(resolved: &ResolvedRepo) -> Result<RepoConfig, ApiError> {
+    let (config, _) = resolved
+        .remote
+        .get_repo_config()
+        .await
+        .map_err(|e| ApiError::internal(&e))?;
+    Ok(config)
+}

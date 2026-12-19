@@ -43,7 +43,7 @@ async fn repo(ctx: &AppContext, name: &str, visibility: Visibility, display_name
         ctx.backend().as_ref(),
         &ctx.cipher,
         &resolved.uid,
-        visibility != Visibility::Private,
+        visibility.is_listed(),
     )
     .await;
     resolved
@@ -147,6 +147,29 @@ async fn a_private_repo_is_never_searched() {
     assert!(!html.contains("acme/secret"), "{html}");
 }
 
+/// Same scope for an unlisted repo, even with a stale visible-index entry
+/// naming it: anyone may open it by URL, but search is a listing.
+#[tokio::test]
+async fn an_unlisted_repo_is_never_searched() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    let hidden = repo(&ctx, "acme/hidden", Visibility::Unlisted, None).await;
+    gitquarry_core::storage::settings::set_visible_index(ctx.backend().as_ref(), &ctx.cipher, &hidden.uid, true).await;
+    plant_index(&ctx, &hidden, vec!["planted-hidden.txt".to_string()], Vec::new()).await;
+    let open = repo(&ctx, "acme/open", Visibility::Public, None).await;
+    plant_index(&ctx, &open, vec!["planted-open.txt".to_string()], Vec::new()).await;
+
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    gitquarry_test_support::user(&ctx, "bob", false).await;
+    let bob = Session::login(&app, "bob").await;
+    for cookie in [None, Some(bob.cookie.as_str())] {
+        let html = Session::get_as(&app, "/_search?q=planted", cookie).await.body;
+        assert!(html.contains("planted-open.txt"), "{html}");
+        assert!(!html.contains("planted-hidden.txt"), "{html}");
+        assert!(!html.contains("acme/hidden"), "{html}");
+    }
+}
+
 /// A repo that resolves locally but has never been indexed falls back to
 /// the live path instead of silently contributing zero hits forever.
 #[tokio::test]
@@ -194,6 +217,7 @@ async fn peer_metadata_hits_link_to_the_remote_browse_view() {
             base_url,
             internal_token: "tok".to_string(),
             http: reqwest::Client::new(),
+            peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
         }),
         ..ctx(dir.path())
     });
@@ -227,7 +251,7 @@ async fn a_peer_repo_is_searched_from_its_mirror_and_never_synced_by_search() {
     });
 
     let dir_a = tempfile::tempdir().unwrap();
-    let ctx_a = Arc::new(ctx(dir_a.path()));
+    let ctx_a = Arc::new(gitquarry_test_support::lab_peers(dir_a.path()));
 
     // Not opened yet, so not a candidate — and searching doesn't make it one.
     let html = search(&ctx_a, "?q=needle").await;

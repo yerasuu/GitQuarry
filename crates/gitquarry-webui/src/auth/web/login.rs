@@ -28,13 +28,13 @@ use crate::webui::{
 };
 use anyhow::{Context, Result};
 use axum::extract::{Form, Query, State};
-use axum::http::HeaderMap;
+use axum::http::{Extensions, HeaderMap};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use gitquarry_auth_crypto::password;
-use gitquarry_core::app::AppContext;
+use gitquarry_core::app::{AppContext, Attempt};
 use gitquarry_core::auth::entities::User;
+use gitquarry_core::storage::uid::Uid;
 use maud::html;
 use openidconnect::core::CoreAuthenticationFlow;
 use openidconnect::{AuthorizationCode, CsrfToken, Nonce, PkceCodeChallenge, PkceCodeVerifier, Scope, TokenResponse};
@@ -57,11 +57,6 @@ const LOGIN_CSRF_TTL_SECS: i64 = 600;
 /// Shorter than [`FLOW_TTL_SECS`]: this step is one code entry, not an IdP
 /// round trip.
 const PENDING_TOTP_TTL_SECS: i64 = 300;
-
-/// Re-exported so this module's own call sites keep naming it locally — the
-/// value itself is shared with git-smart-HTTP's Basic auth, see
-/// [`password::DUMMY_HASH`].
-use gitquarry_auth_crypto::password::DUMMY_HASH;
 
 /// What survives the redirect to the IdP and back: the CSRF/nonce/PKCE
 /// values `openidconnect` generated for this attempt, plus where to send
@@ -95,11 +90,17 @@ struct SessionCookie {
     subject: SessionSubject,
     exp: u64,
     /// The subject's `User::session_epoch` when this cookie was issued —
-    /// see that field for why. `#[serde(default)]` so a cookie sealed
-    /// before this field existed reads as `0` and keeps working against a
-    /// stored record that is also still `0`.
+    /// see that field for why.
     #[serde(default)]
     epoch: u64,
+    /// The subject's `User::uid` when this cookie was issued. A username or
+    /// an email is free again once its account is deleted, and a new
+    /// account starts back at epoch `0`; its uid is new, so a cookie of the
+    /// old account never opens the new one. `None` (a cookie sealed before
+    /// this field existed, or an OIDC login no account matched yet) opens
+    /// nothing.
+    #[serde(default)]
+    uid: Option<Uid>,
 }
 
 /// What survives the redirect from `/_login` to `/_login_totp` and back: the
@@ -149,12 +150,13 @@ fn build_session_cookie(
     headers: &HeaderMap,
     cipher: &gitquarry_core::crypto::Cipher,
     subject: SessionSubject,
-    epoch: u64,
+    account: Option<&User>,
 ) -> Result<(axum::http::HeaderName, String)> {
     let session = SessionCookie {
         subject,
         exp: deadline(SESSION_TTL.as_secs() as i64),
-        epoch,
+        epoch: account.map_or(0, |u| u.session_epoch),
+        uid: account.map(|u| u.uid.clone()),
     };
     let sealed = cipher.seal(
         SESSION_COOKIE,
@@ -186,7 +188,7 @@ pub(super) fn issue_session(
         headers,
         cipher,
         SessionSubject::Username(user.username.clone()),
-        user.session_epoch,
+        Some(user),
     )?;
     let cleared = spent.iter().map(|name| set_cookie(headers, name, "", 0));
     for (header, value) in std::iter::once(session).chain(cleared) {
@@ -257,6 +259,8 @@ pub(crate) async fn login_enforced(ctx: &AppContext) -> bool {
     match gitquarry_core::auth::access::password_login_count(ctx.backend().as_ref(), &ctx.cipher).await {
         Ok(Some(count)) => count > 0,
         Ok(None) => false,
+        // Fails closed because an unreadable counter is "can't tell", and
+        // can't-tell keeps the gate shut (see the doc above).
         Err(_) => true,
     }
 }
@@ -288,6 +292,8 @@ pub(crate) async fn handler_login(
     let (anchor, (cookie_header, cookie_value)) = new_login_csrf(&headers, &ctx.cipher)?;
     let csrf = crate::webui::csrf_token(&anchor);
     let body = html! {
+        div class="auth-card" {
+        h1 { (gitquarry_i18n::web::auth::login::login_title(locale)) }
         @if password_login {
             (login_form(locale, &return_to, "", None, &csrf))
         }
@@ -301,6 +307,7 @@ pub(crate) async fn handler_login(
         }
         @if ctx.oidc.is_some() {
             p { a href=(format!("/_login_oidc?return_to={}", url_encode(&return_to))) { (gitquarry_i18n::web::auth::login::log_in_with_oidc_link(locale)) } }
+        }
         }
     }
     .into_string();
@@ -343,12 +350,12 @@ fn login_form(
             input type="hidden" name="csrf" value=(csrf);
             input type="hidden" name="return_to" value=(return_to);
             div class=(field_class) {
-                label { (gitquarry_i18n::web::auth::login::username_label(locale)) }
-                input type="text" name="username" size="30" value=(username) autofocus;
+                label for="login-username" { (gitquarry_i18n::web::auth::login::username_label(locale)) }
+                input type="text" name="username" size="30" value=(username) id="login-username" autocomplete="username" autofocus;
             }
             div class=(field_class) {
-                label { (gitquarry_i18n::web::auth::login::password_label(locale)) }
-                input type="password" name="password" size="30";
+                label for="login-password" { (gitquarry_i18n::web::auth::login::password_label(locale)) }
+                input type="password" name="password" id="login-password" size="30" autocomplete="current-password";
                 @if let Some(msg) = error {
                     div class="field-error" { (msg) }
                 }
@@ -368,16 +375,17 @@ pub(crate) struct LocalLoginForm {
     csrf: String,
 }
 
-/// `POST /_login`: the password form submit. Always runs
-/// [`password::verify_password`] even when the username doesn't match
-/// any user, against a fixed dummy hash — so a wrong username doesn't return
-/// faster than a wrong password would and give a guesser a signal either way.
-/// Rate-limited per submitted username (see [`gitquarry_core::app::LoginAttempts`]):
-/// checked before Argon2 even runs, so a locked-out username costs nothing
+/// `POST /_login`: the password form submit. Always runs an Argon2
+/// verification even when the username doesn't match any user, against a
+/// fixed dummy hash — so a wrong username doesn't return faster than a wrong
+/// password would and give a guesser a signal either way. Rate-limited per
+/// submitted username and per client (see [`gitquarry_core::app::LoginAttempts`]):
+/// decided before Argon2 even runs, so a refused attempt costs nothing
 /// extra per request either.
 pub(crate) async fn handler_login_local(
     State(ctx): State_,
     headers: HeaderMap,
+    extensions: Extensions,
     Form(form): Form<LocalLoginForm>,
 ) -> Result<Response, AppError> {
     let locale = effective_locale(&ctx, &headers).await;
@@ -392,35 +400,43 @@ pub(crate) async fn handler_login_local(
     let csrf = get_cookie(&headers, LOGIN_CSRF_COOKIE)
         .map(|value| crate::webui::csrf_token(&value))
         .unwrap_or_default();
-    // Piled-up failures slow this username's attempts down rather than
-    // locking it: a lockout keyed on a name anyone can type is a denial of
-    // service against that name's real owner. See `LoginAttempts::penalty`.
-    let penalty = ctx.login_attempts.penalty(&form.username);
-    if !penalty.is_zero() {
-        tokio::time::sleep(penalty).await;
-    }
+    let client = gitquarry_core::api::limits::client(&ctx, &headers, &extensions);
+    let refused = match ctx.login_attempts.begin(Some(&client), &form.username) {
+        Attempt::After(wait) => {
+            tokio::time::sleep(wait).await;
+            false
+        }
+        Attempt::Refused => true,
+    };
 
-    let user = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, &form.username)
-        .await?
-        .0;
-    let password_ok = password::verify_password(
-        &form.password,
-        user.as_ref()
-            .and_then(|u| u.password_hash.as_deref())
-            .unwrap_or(DUMMY_HASH.as_str()),
-    );
-    let Some(user) = user.filter(|u| u.password_hash.is_some() && password_ok) else {
-        ctx.login_attempts.record_failure(&form.username);
-        let body = login_form(
-            locale,
-            &form.return_to,
-            &form.username,
-            Some(&gitquarry_i18n::shared::auth::wrong_username_or_password(locale)),
-            &csrf,
+    let user = if refused {
+        None
+    } else {
+        gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, &form.username)
+            .await?
+            .0
+    };
+    let password_ok = !refused
+        && gitquarry_core::auth::password::verify_or_dummy(
+            &form.password,
+            user.as_ref().and_then(|u| u.password_hash.as_deref()),
         )
-        .into_string();
+        .await;
+    let Some(user) = user.filter(|_| password_ok) else {
+        let (status, message) = if refused {
+            (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                gitquarry_i18n::shared::auth::too_many_failed_attempts(locale),
+            )
+        } else {
+            (
+                axum::http::StatusCode::BAD_REQUEST,
+                gitquarry_i18n::shared::auth::wrong_username_or_password(locale),
+            )
+        };
+        let body = login_form(locale, &form.return_to, &form.username, Some(&message), &csrf).into_string();
         return Ok((
-            axum::http::StatusCode::BAD_REQUEST,
+            status,
             Html(layout(
                 "login",
                 "",
@@ -433,7 +449,7 @@ pub(crate) async fn handler_login_local(
         )
             .into_response());
     };
-    ctx.login_attempts.clear(&user.username);
+    ctx.login_attempts.succeeded(Some(&client), &form.username);
 
     let return_to = safe_return_to(&form.return_to).to_string();
 
@@ -569,6 +585,7 @@ pub(super) fn open_pending_totp(
 pub(crate) async fn handler_login_totp_post(
     State(ctx): State_,
     headers: HeaderMap,
+    extensions: Extensions,
     Form(form): Form<TotpLoginForm>,
 ) -> Result<Response, AppError> {
     let locale = effective_locale(&ctx, &headers).await;
@@ -578,9 +595,15 @@ pub(crate) async fn handler_login_totp_post(
     crate::webui::require_csrf_for(&headers, PENDING_TOTP_COOKIE, &form.csrf)?;
     let pending = open_pending_totp(&ctx, &headers, locale)?;
 
-    let penalty = ctx.login_attempts.penalty(&pending.username);
-    if !penalty.is_zero() {
-        tokio::time::sleep(penalty).await;
+    let client = gitquarry_core::api::limits::client(&ctx, &headers, &extensions);
+    match ctx.login_attempts.begin(Some(&client), &pending.username) {
+        Attempt::After(wait) => tokio::time::sleep(wait).await,
+        Attempt::Refused => {
+            return Err(AppError::too_many_requests(anyhow::anyhow!(
+                "{}",
+                gitquarry_i18n::shared::auth::too_many_failed_attempts(locale)
+            )));
+        }
     }
 
     let user = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, &pending.username)
@@ -609,13 +632,12 @@ pub(crate) async fn handler_login_totp_post(
     let recovery_ok = !code_ok
         && gitquarry_core::auth::domain::user::consume_recovery_code(&ctx, &pending.username, form.code.trim()).await?;
     let Some(user) = user.filter(|_| code_ok || recovery_ok) else {
-        ctx.login_attempts.record_failure(&pending.username);
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::auth::incorrect_code(locale)
         )));
     };
-    ctx.login_attempts.clear(&user.username);
+    ctx.login_attempts.succeeded(Some(&client), &pending.username);
 
     issue_session(
         &headers,
@@ -780,11 +802,10 @@ pub(crate) async fn handler_callback(
         .as_str()
         .to_string();
 
-    // The epoch has to be stamped in at issue time, so the account behind
-    // this verified email gets resolved here rather than only later in
-    // `current_user`. No match is not an error: the cookie is simply
-    // useless (`current_user` finds nobody), so `0` is as good a stamp as
-    // any.
+    // The epoch and uid have to be stamped in at issue time, so the account
+    // behind this verified email gets resolved here rather than only later
+    // in `current_user`. No match is not an error: the cookie is simply
+    // useless, and stays so even once an account takes this email.
     let account = gitquarry_core::auth::access::resolve_by_email(ctx.backend().as_ref(), &ctx.cipher, &email)
         .await
         .ok()
@@ -828,9 +849,8 @@ pub(crate) async fn handler_callback(
         return Ok(resp);
     }
 
-    let epoch = account.map_or(0, |u| u.session_epoch);
     let (session_header, session_value) =
-        build_session_cookie(&headers, &ctx.cipher, SessionSubject::Email(email), epoch)?;
+        build_session_cookie(&headers, &ctx.cipher, SessionSubject::Email(email), account.as_ref())?;
     let (clear_header, clear_value) = set_cookie(&headers, FLOW_COOKIE, "", 0);
 
     let mut resp = Redirect::to(&flow.return_to).into_response();
@@ -930,11 +950,12 @@ async fn current_user_uncached(ctx: &AppContext, headers: &HeaderMap) -> Option<
                 .0
         }
     }?;
-    // The stored record is what's actually trusted, `session_epoch`
-    // included: a cookie issued before the account's last credential change
-    // names a user who still exists but whose sessions were revoked, which
-    // is exactly the case a stateless cookie can't express on its own.
-    (session.epoch == user.session_epoch).then_some(user)
+    // The stored record is what's actually trusted, `session_epoch` and
+    // `uid` included: a cookie issued before the account's last credential
+    // change names a user who still exists but whose sessions were revoked,
+    // and one issued to a deleted account names whoever took its name or
+    // email since — cases a stateless cookie can't express on its own.
+    (session.epoch == user.session_epoch && session.uid.as_ref() == Some(&user.uid)).then_some(user)
 }
 
 /// Pre-rendered snippet for [`crate::webui::layout`]'s topnav. `/_login` always
@@ -947,7 +968,7 @@ pub(crate) async fn topnav(ctx: &AppContext, headers: &HeaderMap) -> String {
         Some(user) => {
             let u = url_encode(&user.username);
             // `<details><summary>` — click-to-toggle/keyboard support from
-            // the browser itself, no JS (see base.css's `#topbar
+            // the browser itself, no JS (see the stylesheet's `#topbar
             // details.dropdown` rules). The 4 links inside it used to sit
             // flat in the nav; grouping them under one "account" trigger is
             // the one dropdown this pass adds. `/_repos` stays flat, right
@@ -955,15 +976,23 @@ pub(crate) async fn topnav(ctx: &AppContext, headers: &HeaderMap) -> String {
             // dashboard, not an account-settings link, so it belongs beside
             // `/_groups`/`/_new` in the main nav rather than tucked away
             // behind a click.
+            let admin_link = if user.is_admin {
+                format!(
+                    "<a href=\"/_settings/footer\">{}</a>",
+                    gitquarry_i18n::web::chrome::admin_nav(locale)
+                )
+            } else {
+                String::new()
+            };
             format!(
-                " · <a href=\"/_repos\">{}</a> · <details class=\"dropdown\"><summary>{}{}</summary><div class=\"dropdown-menu\">\
+                "<a href=\"/_repos\">{}</a>{admin_link}<details class=\"dropdown\"><summary>{}{}</summary><div class=\"dropdown-menu\">\
                  <a href=\"/_profile/{u}\">{}</a>\
                  <a href=\"/_account/favorites\">{}</a>\
                  <a href=\"/_account/security\">{}</a>\
                  <a href=\"/_account/profile\">{}</a>\
                  <form method=\"post\" action=\"/_logout\" class=\"dropdown-form\">{}<button type=\"submit\">{}</button></form>\
                  </div></details>",
-                gitquarry_i18n::web::repos::repos_title(locale),
+                gitquarry_i18n::web::chrome::my_repos_nav(locale),
                 crate::webui::identicon::account_avatar(&user.username, user.avatar_content_type.as_deref())
                     .into_string(),
                 esc(&user.username),
@@ -976,7 +1005,7 @@ pub(crate) async fn topnav(ctx: &AppContext, headers: &HeaderMap) -> String {
             )
         }
         None => format!(
-            " · <a href=\"/_login\">{}</a>",
+            "<a href=\"/_login\">{}</a>",
             gitquarry_i18n::web::auth::login::login_link(locale)
         ),
     }

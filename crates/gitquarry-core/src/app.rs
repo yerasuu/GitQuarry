@@ -13,7 +13,7 @@ use crate::storage::remote::Remote;
 use crate::storage::uid::Uid;
 use anyhow::{Result, bail};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock as AsyncRwLock};
@@ -89,8 +89,15 @@ pub struct AppContext {
     /// exist (see `config::FederationSection`'s own doc comment on the
     /// "`None` = feature fully off" pattern).
     pub federation: Option<FederationLink>,
+    /// `None` unless `[tracker]` is configured — see [`TrackerLink`]. Every
+    /// issue/board/milestone route in `webui` checks this before forwarding
     /// anything, same "`None` = feature fully off" pattern
-    /// `federation` already establishes:
+    /// `oidc: Option<OidcClient>` already establishes:
+    /// `docs/tracker-binary-split-concept.md`.
+    pub tracker: Option<TrackerLink>,
+    /// `None` unless `[artifacts]` is configured — see [`ArtifactsLink`].
+    /// The `/_packages/*` proxy in `webui` answers 503 without it.
+    pub artifacts: Option<ArtifactsLink>,
     /// `config::Config::allow_push_create` — gates the ssh:// receive-pack
     /// handler's implicit "first push creates the repo" branch. `false` by
     /// default (see that field's doc comment for why).
@@ -100,11 +107,20 @@ pub struct AppContext {
     /// socket address. `false` by default; see that field for why it can't
     /// be on unless a proxy owns the header.
     pub trust_forwarded_for: bool,
+    /// `config::Config::webhooks`: where repo webhooks may point, checked
+    /// when one is saved.
+    pub webhooks: crate::webhooks::DestinationPolicy,
     /// Clone/fetch flood tracker for `git::http`'s `info/refs`/`upload-pack`
     /// handlers — see [`GitRateLimiter`].
     pub git_rate_limiter: GitRateLimiter,
+    /// `/_api/v1`'s per-token and failed-authentication rate limits, from
+    /// `[api]` in `gitquarry.toml` — see [`crate::api::limits`].
+    pub api_limits: crate::api::limits::ApiLimits,
+    /// Git LFS object transfer bounds, from `[lfs]` in `gitquarry.toml` —
+    /// see [`crate::git::LfsLimits`].
+    pub lfs_limits: crate::git::LfsLimits,
     /// Fan-out point for domain state changes (push, MR, issue, release) —
-    /// see [`crate::events`]. No consumers registered yet.
+    /// see [`crate::events`].
     pub events: crate::events::EventBus,
     /// `None` unless `gitquarry-server` wired one in at startup — see
     /// [`crate::mirror::MirrorSyncHook`]'s own doc comment for why this is
@@ -113,6 +129,12 @@ pub struct AppContext {
     pub mirror_sync: Option<Arc<dyn crate::mirror::MirrorSyncHook>>,
     /// Short-TTL cache for [`Self::visible_repo_uids`] — see that method.
     pub visible_repo_uids_cache: VisibleRepoUidsCache,
+    /// Drain state shared by both listeners, the post-push tasks and the
+    /// sweeps — see [`crate::shutdown`].
+    pub shutdown: crate::shutdown::Shutdown,
+    /// What `/_readyz` checks and its cached verdict — see
+    /// [`crate::readiness`].
+    pub readiness: crate::readiness::Readiness,
 }
 
 /// What core needs to reach `gitquarry-federation`'s own loopback API —
@@ -127,7 +149,55 @@ pub struct FederationLink {
     /// must equal federation's own `internal_token`.
     pub internal_token: String,
     pub http: reqwest::Client,
+    /// `config::FederationSection::allow_insecure_peers` — what
+    /// [`crate::peer_guard::check`] lets through when core dials a peer
+    /// itself (the layer-2 fetch, the PR tab).
+    pub peer_transport: crate::peer_guard::PeerTransport,
 }
+
+/// What core needs to reach `gitquarry-tracker`'s own loopback API — the
+/// *outbound* half of a bidirectional IPC leg: `webui` calls into tracker for issue/board/milestone CRUD via
+/// `core_client.rs`-style calls (through `ctx.tracker`), and core pushes a
+/// PR-merge notification back through this same link — see
+/// `docs/tracker-binary-split-concept.md`.
+#[derive(Debug, Clone)]
+pub struct TrackerLink {
+    /// `gitquarry-tracker.toml`'s `listen` address, as a full
+    /// `http://host:port` base URL — `config::TrackerSection::tracker_url`.
+    pub base_url: String,
+    /// Shared secret sent as `X-Internal-Token` — must equal
+    /// `gitquarry-tracker`'s own `internal_token`.
+    pub internal_token: String,
+    pub http: reqwest::Client,
+}
+
+/// What core needs to reach `gitquarry-artifacts`'s own loopback API — the
+/// outbound half; the inbound half, artifacts asking core for a permission
+/// decision, is [`crate::artifacts_api::run_server`]. See
+/// `docs/artifacts-concept.md`.
+#[derive(Debug, Clone)]
+pub struct ArtifactsLink {
+    /// `gitquarry-artifacts.toml`'s `listen` address, as a full
+    /// `http://host:port` base URL — `config::ArtifactsSection::artifacts_url`.
+    pub base_url: String,
+    /// Shared secret sent as `X-Internal-Token` — must equal
+    /// `gitquarry-artifacts`'s own `internal_token`.
+    pub internal_token: String,
+    /// Built by [`gitquarry_wire::ipc::streaming_loopback_client`]: package
+    /// bodies run to gigabytes, so it has no total timeout, and the
+    /// `/_packages/*` proxy bounds inactivity itself.
+    pub http: reqwest::Client,
+    /// Largest request body the proxy forwards; [`ARTIFACTS_MAX_REQUEST_BYTES`]
+    /// in production.
+    pub max_request_bytes: u64,
+}
+
+/// The biggest body `gitquarry-artifacts` can accept at its highest
+/// `max_blob_bytes` (4 GiB): an npm publish carries the tarball in base64
+/// plus up to 1 MiB of JSON around it. Artifacts enforces its own,
+/// usually far lower, configured limit; this only keeps the proxy from
+/// streaming an unbounded body at it.
+pub const ARTIFACTS_MAX_REQUEST_BYTES: u64 = (4u64 << 30).div_ceil(3) * 4 + (1 << 20);
 
 /// Backs [`AppContext::visible_repo_uids`]: the anonymous repo index (the
 /// site's highest-traffic page) lists every visible repo uid on every
@@ -226,47 +296,159 @@ impl Locks {
         // Repos nobody is using (only the map's own ref left) get dropped:
         // without this the map grows with every distinct path requested.
         map.retain(|_, m| Arc::strong_count(m) > 1);
-        map.entry(repo.to_string()).or_default().clone()
+        Arc::clone(map.entry(repo.to_string()).or_default())
     }
 }
 
-/// Per-username failed-password-login tracker for `auth::web::login`'s local
-/// password form — in-memory only, a restart clears it, same as every other
-/// session-related thing in this process. Defense-in-depth against
-/// brute-forcing one specific account's password: Argon2id already makes
-/// each guess expensive, this caps how many guesses a window allows
-/// regardless. Keyed by the submitted username, not by client IP — this
-/// app's own threat model already treats its ports as behind a
-/// proxy/trusted network (see `webui::set_cookie`'s doc comment), where the
-/// TCP peer address usually isn't the real client's anyway.
+/// Per-username failed-password-login tracker for every place a password,
+/// a TOTP code or a passkey is guessed at: `auth::web::login`'s forms,
+/// re-authentication, and git-smart-HTTP's Basic auth. In-memory only, a
+/// restart clears it, same as every other session-related thing in this
+/// process. Defense-in-depth against brute-forcing one specific account:
+/// Argon2id already makes each guess expensive, this caps how many guesses
+/// a window allows regardless.
+///
+/// Keyed by the submitted username, plus a per-client cap on failures
+/// (the address [`crate::api::limits::client`] resolves) so one client
+/// can't spray guesses across many names, or fill this map with them. The
+/// address is a heuristic behind a proxy, not an identity — see
+/// `webui::set_cookie`'s doc comment.
 #[derive(Debug, Default)]
 pub struct LoginAttempts {
-    inner: Mutex<HashMap<String, Vec<Instant>>>,
+    inner: Mutex<TrackedNames>,
+    failures_by_client: crate::api::limits::Windows,
+}
+
+#[derive(Debug, Default)]
+struct TrackedNames {
+    by_name: HashMap<String, TrackedName>,
+    last_sweep: Option<Instant>,
+}
+
+#[derive(Debug)]
+struct TrackedName {
+    /// When each attempt in the window was admitted. Entered before the
+    /// credential is checked, removed by [`LoginAttempts::succeeded`].
+    attempts: Vec<Instant>,
+    /// When the latest admitted attempt may start; may lie in the future.
+    last_start: Instant,
 }
 
 const LOGIN_MAX_ATTEMPTS: usize = 5;
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
-/// Ceiling on [`LoginAttempts::penalty`]. Long enough that guessing is
-/// hopeless, short enough that a pile of stalled attempts can't be turned
+/// Ceiling on [`LoginAttempts::penalty`], and on how far ahead
+/// [`LoginAttempts::begin`] schedules an attempt. Long enough that guessing
+/// is hopeless, short enough that a pile of stalled attempts can't be turned
 /// into a connection-exhaustion attack of its own.
 const LOGIN_MAX_PENALTY: Duration = Duration::from_secs(10);
+/// Failed attempts one client address may make per minute, across every
+/// username it tries.
+const LOGIN_MAX_FAILURES_PER_CLIENT: u32 = 30;
+/// Usernames tracked at once. Past this an attempt on a name not yet
+/// tracked is refused: failing closed only costs fresh names their attempts
+/// while the table is full, failing open would leave them unthrottled.
+const LOGIN_MAX_TRACKED_NAMES: usize = 100_000;
+const LOGIN_SWEEP_EVERY: Duration = Duration::from_secs(60);
+
+/// What [`LoginAttempts::begin`] decided about one attempt.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Attempt {
+    /// Wait this long, then check the credential, then report the outcome:
+    /// [`LoginAttempts::succeeded`] on a match, nothing on a mismatch.
+    After(Duration),
+    /// Too many attempts already queued for this name, or failed from this
+    /// client: answer without checking the credential at all.
+    Refused,
+}
 
 impl LoginAttempts {
-    /// How long a caller must wait before this attempt is even looked at.
-    /// Zero until [`LOGIN_MAX_ATTEMPTS`] failures inside the window, then
-    /// doubling per further failure up to [`LOGIN_MAX_PENALTY`].
+    /// Admits one attempt at `username` from `client` and counts it as a
+    /// failure until [`Self::succeeded`] says otherwise. `client` is `None`
+    /// where the caller is already an authenticated session, so only the
+    /// username's own limit applies.
     ///
-    /// Deliberately a delay rather than the flat rejection this used to be.
-    /// A hard lockout keyed on the username alone is a denial of service
-    /// anyone can aim at anyone: five wrong guesses against a name you know
-    /// locked its real owner out for the rest of the window. A delay costs
-    /// a guesser exactly as much (a few attempts per minute is not a brute
-    /// force) while still letting the account's actual owner in.
-    pub fn penalty(&self, username: &str) -> Duration {
-        let map = self.inner.lock().expect("login-attempts mutex poisoned");
+    /// Counting before the check is what makes the limit hold under
+    /// concurrency: were the failure only noted once the check came back, N
+    /// requests sent at once would all read the same count and all be
+    /// checked. For the same reason each attempt past [`LOGIN_MAX_ATTEMPTS`]
+    /// is scheduled its penalty after the previous one's start, not after
+    /// now, so parallel attempts at one name run one per penalty, and one
+    /// that would start more than [`LOGIN_MAX_PENALTY`] from now is refused.
+    ///
+    /// A delay rather than the flat rejection a lockout would be: a lockout
+    /// keyed on the username alone is a denial of service anyone can aim at
+    /// anyone. A delay costs a guesser as much (a few attempts per minute is
+    /// not a brute force) while still letting the account's owner in once
+    /// the burst is over.
+    pub fn begin(&self, client: Option<&str>, username: &str) -> Attempt {
+        if let Some(client) = client
+            && self
+                .failures_by_client
+                .hit(client, LOGIN_MAX_FAILURES_PER_CLIENT)
+                .exceeded()
+        {
+            return Attempt::Refused;
+        }
+        let admitted = self.admit(username);
+        if admitted == Attempt::Refused
+            && let Some(client) = client
+        {
+            self.failures_by_client.refund(client);
+        }
+        admitted
+    }
+
+    fn admit(&self, username: &str) -> Attempt {
+        let mut tracked = self.lock();
         let now = Instant::now();
-        let recent = map.get(username).map_or(0, |attempts| {
-            attempts
+        if !tracked.by_name.contains_key(username) && tracked.by_name.len() >= LOGIN_MAX_TRACKED_NAMES {
+            return Attempt::Refused;
+        }
+        let entry = tracked
+            .by_name
+            .entry(username.to_string())
+            .or_insert_with(|| TrackedName {
+                attempts: Vec::new(),
+                last_start: now,
+            });
+        entry.attempts.retain(|t| now.duration_since(*t) < LOGIN_WINDOW);
+        let start = entry.last_start.max(now) + Self::penalty_for(entry.attempts.len());
+        let wait = start - now;
+        if wait > LOGIN_MAX_PENALTY {
+            return Attempt::Refused;
+        }
+        entry.last_start = start;
+        entry.attempts.push(now);
+        Attempt::After(wait)
+    }
+
+    /// Sweeps expired names at most once per [`LOGIN_SWEEP_EVERY`], so
+    /// the cost of the sweep doesn't grow with every attempt.
+    fn lock(&self) -> std::sync::MutexGuard<'_, TrackedNames> {
+        let mut tracked = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        if tracked
+            .last_sweep
+            .is_none_or(|last| now.duration_since(last) >= LOGIN_SWEEP_EVERY)
+        {
+            tracked.by_name.retain(|_, name| {
+                name.attempts.retain(|t| now.duration_since(*t) < LOGIN_WINDOW);
+                !name.attempts.is_empty() || name.last_start > now
+            });
+            tracked.last_sweep = Some(now);
+        }
+        tracked
+    }
+
+    /// The penalty the next attempt at `username` pays: zero until
+    /// [`LOGIN_MAX_ATTEMPTS`] failures inside the window, then doubling per
+    /// further failure up to [`LOGIN_MAX_PENALTY`].
+    pub fn penalty(&self, username: &str) -> Duration {
+        let tracked = self.lock();
+        let now = Instant::now();
+        let recent = tracked.by_name.get(username).map_or(0, |name| {
+            name.attempts
                 .iter()
                 .filter(|t| now.duration_since(**t) < LOGIN_WINDOW)
                 .count()
@@ -282,25 +464,14 @@ impl LoginAttempts {
         Duration::from_secs(secs).min(LOGIN_MAX_PENALTY)
     }
 
-    /// Records one failed attempt, and opportunistically prunes every
-    /// username's expired timestamps while the lock is held anyway — same
-    /// amortized cleanup [`Locks::lock`] does, so this map never grows
-    /// unbounded from distinct usernames tried once and never again.
-    pub fn record_failure(&self, username: &str) {
-        let mut map = self.inner.lock().expect("login-attempts mutex poisoned");
-        let now = Instant::now();
-        map.retain(|_, attempts| {
-            attempts.retain(|t| now.duration_since(*t) < LOGIN_WINDOW);
-            !attempts.is_empty()
-        });
-        map.entry(username.to_string()).or_default().push(now);
-    }
-
-    pub fn clear(&self, username: &str) {
-        self.inner
-            .lock()
-            .expect("login-attempts mutex poisoned")
-            .remove(username);
+    /// The attempt [`Self::begin`] admitted matched: forgets `username`'s
+    /// failures, and takes the attempt back from `client`'s, which counts
+    /// failures only.
+    pub fn succeeded(&self, client: Option<&str>, username: &str) {
+        self.lock().by_name.remove(username);
+        if let Some(client) = client {
+            self.failures_by_client.refund(client);
+        }
     }
 
     /// How many distinct usernames are currently paying a penalty — for
@@ -308,11 +479,13 @@ impl LoginAttempts {
     /// something (a brute-force attempt, or just someone repeatedly
     /// mistyping their own password) is actively tripping the limiter.
     pub fn locked_count(&self) -> usize {
-        let map = self.inner.lock().expect("login-attempts mutex poisoned");
+        let tracked = self.lock();
         let now = Instant::now();
-        map.values()
-            .filter(|attempts| {
-                attempts
+        tracked
+            .by_name
+            .values()
+            .filter(|name| {
+                name.attempts
                     .iter()
                     .filter(|t| now.duration_since(**t) < LOGIN_WINDOW)
                     .count()
@@ -349,9 +522,8 @@ const GIT_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 fn rate_limit_check(map: &Mutex<HashMap<String, Vec<Instant>>>, key: &str, max: usize) -> bool {
     let mut map = map.lock().expect("git rate limiter mutex poisoned");
     let now = Instant::now();
-    // Same amortized "prune every key's expired timestamps while the lock
-    // is held anyway" cleanup `LoginAttempts::record_failure` already
-    // does, so this never grows unbounded from one-off IPs/usernames.
+    // Prunes every key's expired timestamps while the lock is held anyway,
+    // so this never grows unbounded from one-off IPs/usernames.
     map.retain(|_, attempts| {
         attempts.retain(|t| now.duration_since(*t) < GIT_RATE_LIMIT_WINDOW);
         !attempts.is_empty()
@@ -533,7 +705,12 @@ impl AppContext {
     /// than at each caller.
     fn mirror_path(&self, key: &str) -> Result<PathBuf> {
         let path = self.mirrors_root.join(key);
-        if !path.starts_with(&self.mirrors_root) {
+        // `starts_with` compares components without resolving `..`, so
+        // `_remote/../<uid>` passes it while the OS lands on a local mirror.
+        let only_names = Path::new(key)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !only_names || !path.starts_with(&self.mirrors_root) {
             bail!(
                 "invalid mirror path: {} is outside {}",
                 path.display(),
@@ -555,7 +732,7 @@ impl AppContext {
     ) -> Result<(PathBuf, OwnedRwLockWriteGuard<()>)> {
         let path = self.mirror_path(key)?;
         let guard = self.locks.lock(key).await;
-        crate::mirror::ensure_bare_repo(&path, &self.exe_path).await?;
+        crate::mirror::ensure_bare_repo(&path, &self.exe_path, sync.object_format()).await?;
         // Best-effort: without it, commits this instance signed show as
         // unsigned rather than verified. That's a worse-looking page, never
         // a broken repository, and must not stop a clone or a push.
@@ -659,9 +836,18 @@ impl AppContext {
     ) -> Result<PeerMirror> {
         let rel = format!("_remote/{peer_label}/{repo_name}");
         let url = format!("{}/{repo_name}", git_base_url.trim_end_matches('/'));
-        let sync = crate::mirror::FromRemoteUrl { url: &url };
+        let peer = crate::peer_guard::check(&url, self.peer_transport()).await?;
+        let sync = crate::mirror::FromRemoteUrl { peer: &peer };
         let (path, guard) = self.open_mirror_common(&rel, sync, Access::Query).await?;
         Ok(PeerMirror { path, _guard: guard })
+    }
+
+    /// How core may reach a peer: [`FederationLink::peer_transport`], and
+    /// [`crate::peer_guard::PeerTransport::SecureOnly`] without `[federation]`.
+    pub fn peer_transport(&self) -> crate::peer_guard::PeerTransport {
+        self.federation
+            .as_ref()
+            .map_or(crate::peer_guard::PeerTransport::SecureOnly, |link| link.peer_transport)
     }
 
     /// [`Self::open_mirror`] for a request that only reads the mirror — a
