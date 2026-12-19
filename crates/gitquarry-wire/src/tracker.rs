@@ -81,6 +81,14 @@ pub fn default_issue_kinds() -> Vec<IssueChoice> {
     choices(&[("bug", "Bug"), ("feature", "Feature"), ("task", "Task")])
 }
 
+/// One repo label with its colour, as core's `GET /_internal/repos/labels`
+/// lists it next to the bare names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoLabelColor {
+    pub name: String,
+    pub color: String,
+}
+
 /// `GET /_internal/repos/issue-fields` (tracker → core): the repo's
 /// effective priorities and kinds, defaults already applied, so neither list
 /// is ever empty.

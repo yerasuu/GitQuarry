@@ -62,6 +62,10 @@ async fn labels_of_an_existing_repo_are_listed() {
     let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
     let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
     config.full_name = "alice/proj".to_string();
+    config.labels = vec![storage::entities::Label {
+        name: "bug".to_string(),
+        color: "#d73a4a".to_string(),
+    }];
     storage::settings::put_repo_config(
         server.ctx.backend().as_ref(),
         repo.uid.as_str(),
@@ -73,7 +77,11 @@ async fn labels_of_an_existing_repo_are_listed() {
     .unwrap();
     let (status, json) = server.get("/repos/labels", &[("uid", repo.uid.as_str())]).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(json["labels"].is_array());
+    assert_eq!(json["labels"], serde_json::json!(["bug"]));
+    assert_eq!(
+        json["colors"],
+        serde_json::json!([{ "name": "bug", "color": "#d73a4a" }])
+    );
 }
 
 #[tokio::test]

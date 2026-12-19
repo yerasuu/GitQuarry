@@ -7,7 +7,7 @@
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::MergeRequestMeta;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
-use gitquarry_wire::tracker::{IssueFieldChoices, WorkflowState};
+use gitquarry_wire::tracker::{IssueFieldChoices, RepoLabelColor, WorkflowState};
 use serde::Deserialize;
 
 #[derive(Clone)]
@@ -36,6 +36,8 @@ impl std::error::Error for CoreUnavailable {}
 #[derive(Deserialize)]
 struct RepoLabelsResponse {
     labels: Vec<String>,
+    #[serde(default)]
+    colors: Vec<RepoLabelColor>,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +84,16 @@ impl CoreClient {
     /// `GET /_internal/repos/labels?uid=` — the label-name vocabulary
     /// `domain::issue::edit` validates against.
     pub async fn repo_labels(&self, uid: &str) -> Result<Vec<String>> {
+        Ok(self.fetch_labels(uid).await?.labels)
+    }
+
+    /// The same `GET /_internal/repos/labels?uid=` read, with each label's
+    /// colour; empty from a core that predates colours.
+    pub async fn repo_label_colors(&self, uid: &str) -> Result<Vec<RepoLabelColor>> {
+        Ok(self.fetch_labels(uid).await?.colors)
+    }
+
+    async fn fetch_labels(&self, uid: &str) -> Result<RepoLabelsResponse> {
         let url = self.url("/repos/labels", &[("uid", uid)])?;
         let resp = self
             .get_request(&url)
@@ -91,11 +103,9 @@ impl CoreClient {
         if !resp.status().is_success() {
             bail!(CoreUnavailable(format!("core at {url} returned {}", resp.status())));
         }
-        let body: RepoLabelsResponse = resp
-            .json()
+        resp.json()
             .await
-            .with_context(|| CoreUnavailable(format!("core's response from {url} wasn't valid JSON")))?;
-        Ok(body.labels)
+            .with_context(|| CoreUnavailable(format!("core's response from {url} wasn't valid JSON")))
     }
 
     /// `GET /_internal/repos/workflow-states?uid=` — the repo's effective

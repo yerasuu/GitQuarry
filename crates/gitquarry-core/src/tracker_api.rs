@@ -84,6 +84,9 @@ fn storage_failure(what: &str, error: &anyhow::Error) -> Response {
 #[derive(Serialize)]
 struct RepoLabelsResponse {
     labels: Vec<String>,
+    /// Same labels, same order, with their colour. `labels` stays so a
+    /// tracker built before colours existed keeps reading the names.
+    colors: Vec<gitquarry_wire::tracker::RepoLabelColor>,
 }
 
 /// `GET /_internal/repos/labels?uid=` — `gitquarry-tracker`'s label-name
@@ -101,7 +104,15 @@ async fn handler_repo_labels(
         Ok((config, Some(_))) => json_response(
             StatusCode::OK,
             &RepoLabelsResponse {
-                labels: config.labels.into_iter().map(|l| l.name).collect(),
+                labels: config.labels.iter().map(|l| l.name.clone()).collect(),
+                colors: config
+                    .labels
+                    .into_iter()
+                    .map(|l| gitquarry_wire::tracker::RepoLabelColor {
+                        name: l.name,
+                        color: l.color,
+                    })
+                    .collect(),
             },
         ),
         Ok((_, None)) => json_error(StatusCode::NOT_FOUND, "no such repo"),
