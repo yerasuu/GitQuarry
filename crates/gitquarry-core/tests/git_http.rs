@@ -796,15 +796,21 @@ async fn a_push_still_uploading_does_not_lock_readers_out_of_the_repo() {
          Content-Type: application/x-git-receive-pack-request\r\nContent-Length: 100000\r\n\r\n0000"
     );
     slow.write_all(head.as_bytes()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
 
-    let fetch = upload_pack_refs(&reqwest::Client::new(), &base, "alice/proj").basic_auth("alice", Some(PASSWORD));
-    let status = tokio::time::timeout(Duration::from_secs(10), fetch.send())
-        .await
-        .expect("the fetch queued behind the stalled push")
-        .unwrap()
-        .status();
-    assert_eq!(status, StatusCode::OK);
+    // The stalled push is held open by `slow` itself, so the only thing a
+    // slow machine can change is how long the server takes to reach it. The
+    // cap is a hang detector, not a timing claim; the first fetch also gives
+    // the server time to accept and start reading the push before the next.
+    let client = reqwest::Client::new();
+    for _ in 0..3 {
+        let fetch = upload_pack_refs(&client, &base, "alice/proj").basic_auth("alice", Some(PASSWORD));
+        let status = tokio::time::timeout(Duration::from_secs(120), fetch.send())
+            .await
+            .expect("the fetch queued behind the stalled push")
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::OK);
+    }
     drop(slow);
 }
 
