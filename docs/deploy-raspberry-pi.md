@@ -59,11 +59,11 @@ either from the release page of the tag or from the repository at that tag:
 
 ```sh
 V=0.7.0
-curl -fsSLO "https://github.com/<owner>/<repo>/releases/download/v$V/docker-compose.hub.yml"
-curl -fsSLO "https://github.com/<owner>/<repo>/releases/download/v$V/hub.env.example"
-curl -fsSLO "https://github.com/<owner>/<repo>/releases/download/v$V/SHA256SUMS"
+curl -fsSLO "https://github.com/yerasuu/GitQuarry/releases/download/v$V/docker-compose.hub.yml"
+curl -fsSLO "https://github.com/yerasuu/GitQuarry/releases/download/v$V/hub.env.example"
+curl -fsSLO "https://github.com/yerasuu/GitQuarry/releases/download/v$V/SHA256SUMS"
 sha256sum -c SHA256SUMS --ignore-missing
-# or: curl -fsSLO "https://raw.githubusercontent.com/<owner>/<repo>/v$V/deploy/docker-compose.hub.yml"
+# or: curl -fsSLO "https://raw.githubusercontent.com/yerasuu/GitQuarry/v$V/deploy/docker-compose.hub.yml"
 cp hub.env.example .env          # set GITQUARRY_VERSION=0.7.0 in it
 ```
 
@@ -100,9 +100,9 @@ The image digest is what the release attests, not the tag:
 
 ```sh
 docker buildx imagetools inspect yerasuu/gitquarry:0.7.0   # Digest: sha256:<index>, then one per platform
-gh attestation verify oci://docker.io/yerasuu/gitquarry@sha256:<index digest> --repo <owner>/<repo>
+gh attestation verify oci://docker.io/yerasuu/gitquarry@sha256:<index digest> --repo yerasuu/GitQuarry
 sha256sum -c SHA256SUMS --ignore-missing                     # tarballs, SBOMs, compose and env files
-gh attestation verify gitquarry-0.7.0-aarch64-unknown-linux-gnu.tar.gz --repo <owner>/<repo>
+gh attestation verify gitquarry-0.7.0-aarch64-unknown-linux-gnu.tar.gz --repo yerasuu/GitQuarry
 ```
 
 The build provenance is attested against the multi-arch index digest. Each
@@ -111,9 +111,9 @@ platform image also has an SPDX SBOM, attested against that platform's digest
 as `gitquarry-0.7.0-linux-arm64.sbom.spdx.json`:
 
 ```sh
-gh attestation verify oci://docker.io/yerasuu/gitquarry@sha256:<arm64 digest> --repo <owner>/<repo> \
+gh attestation verify oci://docker.io/yerasuu/gitquarry@sha256:<arm64 digest> --repo yerasuu/GitQuarry \
   --predicate-type https://spdx.dev/Document/v2.3
-gh release download v0.7.0 --repo <owner>/<repo> --pattern '*.sbom.spdx.json'
+gh release download v0.7.0 --repo yerasuu/GitQuarry --pattern '*.sbom.spdx.json'
 ```
 
 The attestations prove the artifact was built by this repo's workflow from the
