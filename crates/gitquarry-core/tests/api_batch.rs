@@ -169,10 +169,15 @@ fn same_as(entry: &Value, page: &Page) {
 
 /// `answer` with its `next_cursor` set aside: a cursor is sealed afresh
 /// on every answer, so two reads of one page never send the same bytes.
+/// `whoami`'s `last_used_at` is set aside too, because every request
+/// stamps it and two reads can straddle a second.
 fn sealed(answer: &Value) -> Value {
     let mut answer = answer.clone();
     if let Some(cursor) = answer.get_mut("next_cursor").filter(|c| c.is_string()) {
         *cursor = json!("sealed");
+    }
+    if let Some(used) = answer.pointer_mut("/token/last_used_at").filter(|u| u.is_string()) {
+        *used = json!("stamped");
     }
     answer
 }
