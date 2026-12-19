@@ -90,6 +90,13 @@ docker compose -f deploy/docker-compose.yml up -d gitquarry
 The image comes from Docker Hub (`yerasuu/gitquarry`); to run a build of your
 own, see the header of `deploy/docker-compose.yml`.
 
+Signing in over plain HTTP, such as `http://<server IP>:8080` on a LAN, fails
+with "invalid or expired CSRF token" once the instance's public URL starts
+with `https://`: every cookie then carries `Secure` and the browser drops it
+on a plain-HTTP address, so the login form never finds its cookie. Sign in
+through the HTTPS address, or through an ssh tunnel to `http://localhost:8080`
+(Chrome and Firefox accept `Secure` cookies on `localhost`; Safari does not).
+
 Ports: `8080` for the web UI and smart-HTTP, `2222` for SSH. The image also
 carries `gitquarry-tracker`, `gitquarry-artifacts` and `gitquarry-federation`;
 a module runs only if you start it and configure its section.
