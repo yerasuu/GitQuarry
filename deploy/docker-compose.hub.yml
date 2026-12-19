@@ -89,8 +89,7 @@ services:
   # The modules run with core: `docker compose -f docker-compose.hub.yml up -d`
   # starts all three, so `gitquarry.toml` needs [tracker] and [artifacts] and
   # `gitquarry-tracker.toml` / `gitquarry-artifacts.toml` must exist next to it
-  # (a missing bind-mount source would be created as a directory). Federation
-  # is a separate binary and is not in this file.
+  # (a missing bind-mount source would be created as a directory).
   # Each one is its own process that binds loopback only and talks to core
   # over loopback, so it must share core's network namespace
   # (`network_mode: service:gitquarry`); that also means it cannot publish
@@ -101,7 +100,7 @@ services:
   # the same `internal_token` as the module's own file, and the module's
   # `listen` / `core_internal_url` must agree with that section's
   # `tracker_url` / `internal_bind` (`artifacts_url` for artifacts). Core's `/_readyz` stays 503 while a configured
-  # module is down. Federation is not run from here.
+  # module is down. Federation is the opt-in service below.
   #
   # The image HEALTHCHECK probes core's port 8080 and would only repeat
   # core's own state in a shared namespace, so it is disabled. A module's
@@ -147,6 +146,33 @@ services:
 
 # Fixed names so docker-compose.bluegreen.yml (another project) can attach
 # to the same spool instead of getting a prefixed copy.
+  # Federation links this instance with others. Opt-in, unlike the two
+  # modules above: it only starts with `--profile federation` (or
+  # `COMPOSE_PROFILES=federation` in .env), so a setup without
+  # `gitquarry-federation.toml` is unaffected. Same shape as them: loopback
+  # only, core's network namespace, same release as core. gitquarry.toml
+  # needs `[federation]` with the same `internal_token` as the module's file,
+  # and the module's `listen` / `core_internal_url` must agree with
+  # `internal_bind` / `federation_url` there.
+  gitquarry-federation:
+    image: ${GITQUARRY_IMAGE:-yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION, e.g. 0.7.0}
+    container_name: gitquarry-federation
+    profiles: ["federation"]
+    entrypoint: ["gitquarry-federation"]
+    command: []
+    network_mode: "service:gitquarry"
+    depends_on:
+      - gitquarry
+    restart: unless-stopped
+    # `shutdown_grace_secs` defaults to 120 s, as for the other modules.
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_FEDERATION_CONFIG=/app/gitquarry-federation.toml
+    volumes:
+      - ${GITQUARRY_CONFIG_DIR:-.}/gitquarry-federation.toml:/app/gitquarry-federation.toml:ro
+
 volumes:
   gitquarry-spool:
     name: gitquarry-spool
