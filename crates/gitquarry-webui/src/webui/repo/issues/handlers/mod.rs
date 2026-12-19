@@ -19,8 +19,10 @@ use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{CreateIssueRequest, EditIssueRelationsRequest, EditIssueRequest};
 
 mod bulk;
+mod field;
 
 pub(crate) use bulk::handler_bulk_post;
+pub(crate) use field::handler_field_post;
 
 fn tracker_unavailable(locale: Locale) -> AppError {
     AppError::service_unavailable(anyhow::anyhow!(

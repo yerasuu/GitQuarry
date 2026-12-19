@@ -374,6 +374,7 @@ fn tracker_routes(router: Router<Arc<AppContext>>) -> Router<Arc<AppContext>> {
     router
         .route("/_issues", axum::routing::post(repo::issues::handler_create_post))
         .route("/_issues/edit", axum::routing::post(repo::issues::handler_edit_post))
+        .route("/_issues/field", axum::routing::post(repo::issues::handler_field_post))
         .route(
             "/_issues/relations",
             axum::routing::post(repo::issues::handler_relations_post),

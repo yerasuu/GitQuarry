@@ -520,6 +520,6 @@ mod handlers;
 
 pub(crate) use handlers::{
     handler_bulk_post, handler_close_post, handler_comment_delete_post, handler_comment_edit_post,
-    handler_comment_post, handler_create_post, handler_edit_post, handler_relations_post, handler_reopen_post,
-    handler_transition_post,
+    handler_comment_post, handler_create_post, handler_edit_post, handler_field_post, handler_relations_post,
+    handler_reopen_post, handler_transition_post,
 };
