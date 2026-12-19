@@ -16,6 +16,14 @@ ENV RUSTFLAGS="-C link-arg=-Wl,-z,relro,-z,now -C link-arg=-Wl,-z,noexecstack --
 # The release workflow passes the tag commit's time; build scripts that stamp
 # a date read it instead of the clock.
 ARG SOURCE_DATE_EPOCH
+# Where to fetch the `s3db` git dependency from when Cargo's own URL
+# (git.yerasuu.com) is not reachable from the build, as from GitHub's runners;
+# the release workflow passes its public mirror. Cargo.lock pins the commit,
+# so a mirror that lacks it fails the build instead of changing the code.
+ARG S3DB_MIRROR
+# Cargo's built-in git client may ignore `url.*.insteadOf`; the git CLI does
+# not (the repo's `.cargo/config.toml` is not copied into this stage).
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 
 WORKDIR /usr/src/gitquarry
 COPY Cargo.toml Cargo.lock ./
@@ -37,7 +45,10 @@ COPY tag-changelog ./tag-changelog
 # runs if its `[tracker]`/`[artifacts]`/`[federation]` section is configured
 # and a process for it is started. A shared --target-dir reuses the
 # dependency builds between the four installs.
-RUN cargo install --path crates/gitquarry-server --locked --root /usr/local --target-dir /usr/src/target && \
+RUN if [ -n "$S3DB_MIRROR" ]; then \
+        git config --global url."$S3DB_MIRROR".insteadOf https://git.yerasuu.com/yerasuu/s3db; \
+    fi && \
+    cargo install --path crates/gitquarry-server --locked --root /usr/local --target-dir /usr/src/target && \
     cargo install --path crates/gitquarry-tracker --locked --root /usr/local --target-dir /usr/src/target && \
     cargo install --path crates/gitquarry-artifacts --locked --root /usr/local --target-dir /usr/src/target && \
     cargo install --path crates/gitquarry-federation --locked --root /usr/local --target-dir /usr/src/target

@@ -46,6 +46,7 @@ runs:
         labels: ${{ steps.meta.outputs.labels }}
         build-args: |
           SOURCE_DATE_EPOCH=${{ inputs.source-date-epoch }}
+          S3DB_MIRROR=https://github.com/yerasuu/s3db
         outputs: >-
           ${{ inputs.push == 'true'
             && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', inputs.image)
