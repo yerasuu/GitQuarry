@@ -589,3 +589,62 @@ async fn the_push_rules_of_the_branch_apply_to_the_commit() {
     );
     assert_eq!(fx.branch("feature").await, Some(base));
 }
+
+#[tokio::test]
+async fn a_dry_run_or_a_refused_commit_leaves_no_object_in_the_mirror() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob").await;
+    let base = fx.branch("feature").await.unwrap();
+    let objects = || async {
+        let mirror = fx.ctx.open_mirror(&fx.resolved).await.unwrap();
+        let mut leftovers = std::fs::read_dir(&mirror.path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".gitquarry-tmp-"))
+            .peekable();
+        assert!(leftovers.peek().is_none(), "{:?}", leftovers.collect::<Vec<_>>());
+        let git_dir = mirror.path.to_str().unwrap();
+        git(&mirror.path, &["--git-dir", git_dir, "count-objects", "-v"]).await
+    };
+    let before = objects().await;
+    let fresh = json!([put("fresh.txt", "never seen before\n")]);
+
+    let dry = fx
+        .request(
+            Method::POST,
+            &format!("{COMMITS}?dry_run=true"),
+            &bob,
+            Some(body("feature", &base, fresh.clone()).to_string()),
+            None,
+        )
+        .await;
+    assert_eq!(dry.status, StatusCode::OK, "{}", dry.body);
+    assert_eq!(objects().await, before, "dry run");
+
+    let refused_by_tree = json!([put("fresh.txt", "never seen before\n"), {"op": "delete", "path": "nope.txt"}]);
+    let page = fx.commit(&bob, body("feature", &base, refused_by_tree)).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    assert_eq!(objects().await, before, "refused by the tree");
+
+    gitquarry_core::domain::repo::set_require_signed_commits(&fx.ctx, &fx.resolved, "feature", Locale::En)
+        .await
+        .unwrap();
+    let page = fx.commit(&bob, body("feature", &base, fresh.clone())).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert_eq!(objects().await, before, "refused when landing");
+    gitquarry_core::domain::repo::set_require_signed_commits(&fx.ctx, &fx.resolved, "", Locale::En)
+        .await
+        .unwrap();
+
+    let page = fx.commit(&bob, body("feature", &base, fresh)).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let sha = json(&page)["sha"].as_str().unwrap().to_string();
+    assert_eq!(
+        fx.mirror_git(&["cat-file", "-p", &format!("{sha}:fresh.txt")])
+            .await
+            .trim(),
+        "never seen before"
+    );
+    objects().await;
+}

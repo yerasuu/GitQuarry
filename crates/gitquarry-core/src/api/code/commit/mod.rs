@@ -3,13 +3,15 @@
 //!
 //! Only on a branch that is neither the default one nor protected: those
 //! take changes through a merge request, whoever asks. The commit is built
-//! in the repo's mirror, signed with the instance key as a merge commit is
-//! (author the token's owner, committer the instance, see
-//! [`crate::git::signing`]), and lands through the same
+//! in a [`tree_edit::quarantine`] of the repo's mirror, signed with the
+//! instance key as a merge commit is (author the token's owner, committer
+//! the instance, see [`crate::git::signing`]), and lands through the same
 //! [`crate::mirror::receive`] a git push runs in its `pre-receive` hook, so
 //! the ref's compare-and-swap, the quota, `require_signed_commits`,
 //! `lfs_max_blob_size` and the size and last-push accounting apply as for a
-//! push, and it emits the same `push` event.
+//! push, and it emits the same `push` event. The mirror gets the commit's
+//! objects only from the pack that lands in the bucket, on the re-sync that
+//! follows; a dry run or a refused commit leaves nothing in it.
 
 mod changes;
 
@@ -164,16 +166,18 @@ pub(in crate::api) async fn commit(
                 .map_err(|e| ApiError::internal(&e))?;
             check_branch(target, &manifest, git_dir, &request).await?;
             let base = request.base_sha.as_str();
-            let edits = changes::plan(git_dir, base, &request.changes).await?;
             let internal = |e: anyhow::Error| ApiError::internal(&e);
-            let tree = tree_edit::edit_tree(git_dir, base, &edits).await.map_err(|e| {
+            let quarantine = tree_edit::quarantine(git_dir).await.map_err(internal)?;
+            let work = quarantine.path();
+            let edits = changes::plan(work, base, &request.changes).await?;
+            let tree = tree_edit::edit_tree(work, base, &edits).await.map_err(|e| {
                 if e.is::<tree_edit::Refused>() {
                     ApiError::new(ErrorCode::InvalidParameter, "git refuses a path in `changes`")
                 } else {
                     internal(e)
                 }
             })?;
-            if tree == tree_edit::commit_tree_sha(git_dir, base).await.map_err(internal)? {
+            if tree == tree_edit::commit_tree_sha(work, base).await.map_err(internal)? {
                 return Err(ApiError::new(
                     ErrorCode::InvalidParameter,
                     "the changes leave the tree as it is at `base_sha`; there is nothing to commit",
@@ -208,7 +212,7 @@ pub(in crate::api) async fn commit(
             let key_file = key.to_temp_file().map_err(internal)?;
             let date = git_date_now();
             let sha = git::commit_tree(
-                git_dir,
+                work,
                 &body.tree,
                 &[base],
                 &request.message,
@@ -237,7 +241,7 @@ pub(in crate::api) async fn commit(
             };
             mirror::receive(
                 &push,
-                git_dir,
+                work,
                 resolved.uid.as_str(),
                 Some(username),
                 std::slice::from_ref(&update),
@@ -246,6 +250,10 @@ pub(in crate::api) async fn commit(
             .map_err(internal)?
             .map_err(|r| refusal(r, &request.branch))?;
 
+            if let Err(e) = mirror::take_pushed_head(work, git_dir).await {
+                tracing::warn!(error = %e, "api: couldn't hand the mirror a commit's new HEAD");
+            }
+            drop(quarantine);
             if let Err(e) = mirror::resync_after_push(&mirror.remote, git_dir).await {
                 tracing::warn!(error = %e, "api: couldn't re-sync after a commit");
             }

@@ -339,6 +339,17 @@ pub(crate) async fn record_pushed_head(bare_repo: &Path, head: &str) -> Result<(
         .with_context(|| format!("writing {}", path.display()))
 }
 
+/// Hands `bare_repo` the HEAD [`receive`] recorded in `quarantine`, a
+/// [`git::tree_edit::quarantine`] of it that it ran in, for
+/// [`resync_after_push`] to apply.
+pub(crate) async fn take_pushed_head(quarantine: &Path, bare_repo: &Path) -> Result<()> {
+    match tokio::fs::rename(quarantine.join(PUSHED_HEAD), bare_repo.join(PUSHED_HEAD)).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("moving the pushed HEAD into {}", bare_repo.display())),
+    }
+}
+
 /// [`sync_bare_repo_from_s3`] for the server process right after a
 /// `receive-pack` it ran, plus the HEAD the hook recorded. The hook wrote
 /// `refs.json` from its own process, so this process's backend cache can

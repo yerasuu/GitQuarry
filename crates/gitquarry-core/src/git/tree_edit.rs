@@ -1,8 +1,8 @@
 //! A new tree from a commit's tree and a list of file changes, built in a
 //! bare mirror with no working tree: the blobs go in with `hash-object`,
 //! the edits through a throwaway index (`GIT_INDEX_FILE`), and the tree
-//! comes out of `write-tree`. Every object lands loose in the mirror, as
-//! [`super::merge_tree`]'s do; nothing references it until a ref moves.
+//! comes out of `write-tree`. Every object lands loose in the repo it is
+//! given, which for a client's request is a [`quarantine`], not the mirror.
 
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
@@ -94,6 +94,38 @@ async fn git(git_dir: &Path, index: Option<&Path>, args: &[&OsStr], stdin: Optio
         );
     }
     Ok(out.stdout)
+}
+
+/// A throwaway bare repo inside `git_dir` that reads `git_dir`'s objects
+/// through `objects/info/alternates` and keeps every object written to it
+/// to itself, as receive-pack's quarantine does for a push: what a refused
+/// request or a dry run built goes away with it, so a client can't fill the
+/// mirror's disk with objects nothing will reference. It has no refs; any
+/// git command run in it must name its revisions by sha. Deleted on drop.
+pub async fn quarantine(git_dir: &Path) -> Result<tempfile::TempDir> {
+    let dir = super::scratch_dir(git_dir)?;
+    let root = dir.path();
+    let info = root.join("objects").join("info");
+    tokio::fs::create_dir_all(&info)
+        .await
+        .with_context(|| format!("creating {}", info.display()))?;
+    tokio::fs::create_dir(root.join("refs"))
+        .await
+        .context("creating the quarantine's refs")?;
+    // Relative to the quarantine's own objects directory, which is where git
+    // resolves an alternate from.
+    tokio::fs::write(info.join("alternates"), "../../objects\n")
+        .await
+        .context("writing the quarantine's alternates")?;
+    tokio::fs::write(root.join("HEAD"), "ref: refs/heads/main\n")
+        .await
+        .context("writing the quarantine's HEAD")?;
+    // The mirror's config carries its object format; without it a sha256
+    // mirror's objects would be unreadable from here.
+    tokio::fs::copy(git_dir.join("config"), root.join("config"))
+        .await
+        .context("copying the mirror's config into the quarantine")?;
+    Ok(dir)
 }
 
 /// The entries of `commit`'s tree at each of `paths` that exists, by path,
