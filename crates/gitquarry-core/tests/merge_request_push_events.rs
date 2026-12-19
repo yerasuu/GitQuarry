@@ -1,10 +1,14 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
-use gitquarry_core::domain::merge_request::{NewMergeRequest, close, create, source_push_consumer};
+use gitquarry_core::domain::merge_request::{
+    MergeOutcome, NewMergeRequest, close, create, merge, source_push_consumer,
+};
 use gitquarry_core::events::{self, MergeRequestAction, RefUpdate, RepoEvent};
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::merge_requests::MergeStrategy;
 use gitquarry_core::storage::remote::Manifest;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_test_support::ctx;
+use gitquarry_test_support::{Work, ctx, git};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,10 +33,14 @@ async fn put_branches(repo: &ResolvedRepo, branches: &[(&str, &str)]) {
 }
 
 async fn open_mr(ctx: &AppContext, target: &ResolvedRepo, source: &ResolvedRepo, branch: &str) -> u64 {
+    open_mr_into(ctx, target, source, branch, "main").await
+}
+
+async fn open_mr_into(ctx: &AppContext, target: &ResolvedRepo, source: &ResolvedRepo, branch: &str, into: &str) -> u64 {
     let new = NewMergeRequest {
         source_repo: &source.uid,
         source_branch: branch,
-        target_branch: "main",
+        target_branch: into,
         title: "t",
         description: "d",
         author: "alice",
@@ -168,4 +176,89 @@ async fn a_push_to_a_forks_branch_updates_the_merge_request_on_its_parent() {
     assert_eq!(repo_uid, &target.uid);
     assert_eq!(*updated, number);
     assert_eq!(head, NEW);
+}
+
+/// Merging `topic` into `feature` moves `feature` with no client push: the
+/// merge raises the push itself, so the open merge request from `feature`
+/// gets its `SourceMoved` and the closed one doesn't.
+#[tokio::test]
+async fn merging_into_a_branch_updates_the_open_merge_requests_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    let target = gitquarry_core::domain::repo::create(&ctx, "alice/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let work = Work::new().await;
+    work.commit(&[("a.txt", "a\n")], "base").await;
+    git(work.path(), &["checkout", "-q", "-b", "feature"]).await;
+    let feature = work.commit(&[("b.txt", "b\n")], "feature").await;
+    git(work.path(), &["checkout", "-q", "-b", "topic"]).await;
+    let topic = work.commit(&[("c.txt", "c\n")], "topic").await;
+    work.push(&target, "refs/heads/main").await;
+    let closed = open_mr(&ctx, &target, &target, "feature").await;
+    close(&ctx, &target, closed, None, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    let stacked = open_mr(&ctx, &target, &target, "feature").await;
+    let base = open_mr_into(&ctx, &target, &target, "topic", "feature").await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    ctx.events
+        .register(Arc::new(move |event| sink.lock().unwrap().push(event)));
+    ctx.events.register(source_push_consumer(Arc::clone(&ctx)));
+
+    let merged_as = match merge(
+        &ctx,
+        &target,
+        base,
+        "carol",
+        MergeStrategy::FastForward,
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap()
+    {
+        MergeOutcome::Merged(sha) => sha,
+        MergeOutcome::Conflict(paths) => panic!("a fast-forward can't conflict: {paths:?}"),
+    };
+    assert_eq!(merged_as, topic);
+
+    let seen = settle(&seen, 3).await;
+    let [
+        RepoEvent::Push {
+            repo_uid: pushed,
+            refs,
+            pusher: Some(pusher),
+        },
+        RepoEvent::MergeRequest {
+            number: merged,
+            action: MergeRequestAction::Merged,
+            ..
+        },
+        RepoEvent::MergeRequest {
+            repo_uid,
+            number,
+            action: MergeRequestAction::SourceMoved,
+            actor: Some(actor),
+            head_sha: Some(head),
+            merge_commit_sha: None,
+        },
+    ] = seen.as_slice()
+    else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(pushed, &target.uid);
+    let [RefUpdate { refname, old, new }] = refs.as_slice() else {
+        panic!("{refs:?}");
+    };
+    assert_eq!(refname, "refs/heads/feature");
+    assert_eq!(old.as_deref(), Some(feature.as_str()));
+    assert_eq!(new.as_deref(), Some(topic.as_str()));
+    assert_eq!(pusher, "carol");
+    assert_eq!(*merged, base);
+    assert_eq!(repo_uid, &target.uid);
+    assert_eq!(*number, stacked);
+    assert_eq!(actor, "carol");
+    assert_eq!(head, &topic);
 }

@@ -1453,6 +1453,21 @@ pub async fn merge(
         &mr.target_branch,
     )
     .await;
+    // For the same reason, the push a client would have made: `push`
+    // webhooks, the `repo.push` audit entry and `source_push_consumer` (an
+    // open merge request whose source is this target branch) all see it.
+    crate::events::emit(
+        ctx,
+        crate::events::RepoEvent::Push {
+            repo_uid: target.uid.clone(),
+            refs: vec![crate::events::RefUpdate {
+                refname: target_ref,
+                old: Some(target_sha),
+                new: Some(merge_sha.clone()),
+            }],
+            pusher: Some(merged_by.to_string()),
+        },
+    );
     // Fired here, not after the metadata `put_merge_request` below: the
     // merge commit landing on the target branch is what "merged" means,
     // and that CAS above just confirmed it — a concurrent-edit conflict on

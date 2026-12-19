@@ -801,9 +801,10 @@ ref the push created or deleted (a branch or tag created has `before: null`,
 one deleted `after: null`). `sender` is the pusher when known; for a merge
 request, whoever acted: its author when it is opened (`host/login` for one
 imported by an external mirror), whoever merged, closed, reopened or edited it
-(over the API, the token's owner), and the pusher on a
-`merge_request_updated`; the author of a comment or review; and `null` for issue events and for a
-close or merge an external mirror recorded from upstream.
+(over the API, the token's owner), and the pusher (or the merger) on a
+`merge_request_updated`; the author of a comment or review; and `null` for
+issue events and for a close or merge an external mirror recorded from
+upstream.
 
 On a `merge_request` or `merge_request_updated` event, `head_sha` is the head
 of the source branch when the event was raised (`null` if that branch or its
@@ -811,14 +812,17 @@ fork is gone) and `merge_commit_sha` is the commit a `merged` landed as; both
 are `null` on every other event, and `merge_commit_sha` on every other action.
 A `merge_request` `updated` is an edit of its title, description, labels,
 assignees, reviewers or milestone. Commits reaching the source branch of an
-open merge request (a push over ssh or HTTP, or `POST
-/_api/v1/repos/{uid}/commits`), from
+open merge request (a push over ssh or HTTP, `POST
+/_api/v1/repos/{uid}/commits`, or a merge in GitQuarry into that branch), from
 the same repo or from a fork, send one `merge_request_updated` event, action
 `updated`, per merge request with the new `head_sha`; a closed or merged one
 sends nothing, and neither does deleting the branch. It goes only to webhooks
 subscribed to `merge_request_updated`, never to those subscribed to
-`merge_request` alone, and a webhook subscribed to both gets it once. Marking a merge
-request draft or ready and editing or deleting a comment send nothing. A push
+`merge_request` alone, and a webhook subscribed to both gets it once. A merge
+in GitQuarry also sends a `push` of its target branch, `sender` the merger,
+`before` the old tip and `after` the merge commit, as if the merger had pushed
+it. Marking a merge request draft or ready and editing or deleting a comment
+send nothing. A push
 whose refs don't fit in 64 KiB keeps those that do, in ref-name order, and
 sets `refs_truncated`.
 

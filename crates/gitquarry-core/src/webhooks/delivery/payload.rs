@@ -20,10 +20,11 @@
 //!
 //! `action` and `number` are `null` for a push, `refs` is empty for anything
 //! else; `before`/`after` are `null` for a ref created/deleted by the push.
-//! `sender` is the pusher when known; for a merge request, the user who
-//! acted: its author on `opened`, whoever merged, closed, reopened or edited
-//! it (the token's owner through the API), or the pusher on a
-//! `merge_request_updated`. It is the author of a
+//! A merge in GitQuarry is delivered as a `push` of its target branch too,
+//! `sender` the merger. `sender` is the pusher when known; for a merge
+//! request, the user who acted: its author on `opened`, whoever merged,
+//! closed, reopened or edited it (the token's owner through the API), or
+//! the pusher (or merger) on a `merge_request_updated`. It is the author of a
 //! comment or review, and `null` for issue events and for a merge request
 //! closed or merged upstream by an external mirror. A comment's `action` is
 //! `created`; a review's is its verdict.
@@ -33,8 +34,8 @@
 //! its fork is gone) and `merge_commit_sha` is the commit a `merged` landed
 //! as; both are `null` on every other event, and `merge_commit_sha` on every
 //! other action. A `merge_request` `updated` is an edit of its metadata.
-//! Commits reaching the source branch of an open merge request (a push or an
-//! API commit) raise
+//! Commits reaching the source branch of an open merge request (a push, an
+//! API commit, or a merge in GitQuarry whose target is that branch) raise
 //! one `merge_request_updated` event, action `updated`, per merge request,
 //! on the repo that holds it, with the new head; it goes only to webhooks
 //! subscribed to `merge_request_updated`, so a webhook subscribed to both

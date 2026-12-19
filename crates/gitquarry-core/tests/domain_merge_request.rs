@@ -2679,7 +2679,7 @@ async fn opening_carries_the_source_head_and_merging_the_merge_commit() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
     let target = test_target(&ctx);
-    let (_main_sha, feature_sha) = init_target_mirror(&ctx, &target, false).await;
+    let (main_sha, feature_sha) = init_target_mirror(&ctx, &target, false).await;
     let seen = record_events(&ctx);
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -2713,6 +2713,11 @@ async fn opening_carries_the_source_head_and_merging_the_merge_commit() {
             merge_commit_sha: None,
             ..
         },
+        RepoEvent::Push {
+            refs: pushed,
+            pusher: Some(pusher),
+            ..
+        },
         RepoEvent::MergeRequest {
             action: MergeRequestAction::Merged,
             actor: Some(merger),
@@ -2728,4 +2733,11 @@ async fn opening_carries_the_source_head_and_merging_the_merge_commit() {
     assert_eq!(merged_head.as_deref(), Some(feature_sha.as_str()));
     assert_eq!(merger, "bob");
     assert_eq!(merged_as, &merge_sha);
+    assert_eq!(pusher, "bob");
+    assert!(
+        matches!(pushed.as_slice(), [update] if update.refname == "refs/heads/main"
+            && update.old.as_deref() == Some(main_sha.as_str())
+            && update.new.as_deref() == Some(merge_sha.as_str())),
+        "{pushed:?}"
+    );
 }
