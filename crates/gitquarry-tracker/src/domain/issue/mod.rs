@@ -479,21 +479,48 @@ pub async fn transition(
     let Some(to) = states.iter().find(|s| s.id == to_state) else {
         bail!(DomainError::Invalid(i18n::unknown_workflow_state(locale, to_state)));
     };
-    move_to(state, target, number, &states, to, None, locale).await
+    move_to(&Move {
+        state,
+        target,
+        number,
+        states: &states,
+        to,
+        required: None,
+        actor: None,
+        locale,
+    })
+    .await
 }
 
 /// `required`: the derived status the issue must be in first — `close` and
 /// `reopen` refuse an issue that already is what they would make it, even
 /// in another state of the same kind.
-async fn move_to(
-    state: &TrackerState,
-    target: &TrackerTarget,
+/// The who/what `move_to` needs beyond the target state itself.
+struct Move<'a> {
+    state: &'a TrackerState,
+    target: &'a TrackerTarget,
     number: u64,
-    states: &[WorkflowState],
-    to: &WorkflowState,
+    states: &'a [WorkflowState],
+    to: &'a WorkflowState,
     required: Option<IssueStatus>,
+    /// The actor to record on a close; `None` from reopen, which clears it.
+    actor: Option<&'a str>,
     locale: Locale,
-) -> Result<Cas> {
+}
+
+/// Moves an issue to `to`, recording who did it: a terminal state stamps
+/// `closed_by`/`closed_at`, leaving one clears them again.
+async fn move_to(move_: &Move<'_>) -> Result<Cas> {
+    let Move {
+        state,
+        target,
+        number,
+        states,
+        to,
+        required,
+        actor,
+        locale,
+    } = *move_;
     let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
@@ -504,6 +531,13 @@ async fn move_to(
     let was_open = issue.is_open(states);
     let milestone = issue.milestone;
     issue.set_state(to);
+    if to.terminal && was_open {
+        issue.closed_by = actor.map(str::to_string);
+        issue.closed_at = Some(now_stamp());
+    } else if !to.terminal && issue.closed_at.is_some() {
+        issue.closed_by = None;
+        issue.closed_at = None;
+    }
     issue.updated_at = now_stamp();
     let cas = issues::put_issue(
         state.backend.as_ref(),
@@ -535,18 +569,47 @@ async fn move_to(
     Ok(cas)
 }
 
-/// Moves an open issue to the repo's first terminal state.
-pub async fn close(state: &TrackerState, target: &TrackerTarget, number: u64, locale: Locale) -> Result<Cas> {
+/// Moves an open issue to the repo's first terminal state, recording `actor`
+/// (a username, or `!N` for the auto-close a merged MR triggered) as who
+/// closed it and when.
+pub async fn close(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    actor: &str,
+    locale: Locale,
+) -> Result<Cas> {
     let states = workflow_states(state, target).await?;
     let to = first_state(&states, true)?;
-    move_to(state, target, number, &states, to, Some(IssueStatus::Open), locale).await
+    move_to(&Move {
+        state,
+        target,
+        number,
+        states: &states,
+        to,
+        required: Some(IssueStatus::Open),
+        actor: Some(actor),
+        locale,
+    })
+    .await
 }
 
-/// Moves a closed issue to the repo's first non-terminal state.
+/// Moves a closed issue to the repo's first non-terminal state, clearing the
+/// recorded closer — the issue is open again, nobody closed it.
 pub async fn reopen(state: &TrackerState, target: &TrackerTarget, number: u64, locale: Locale) -> Result<Cas> {
     let states = workflow_states(state, target).await?;
     let to = first_state(&states, false)?;
-    move_to(state, target, number, &states, to, Some(IssueStatus::Closed), locale).await
+    move_to(&Move {
+        state,
+        target,
+        number,
+        states: &states,
+        to,
+        required: Some(IssueStatus::Closed),
+        actor: None,
+        locale,
+    })
+    .await
 }
 
 /// The MR merge handler retries a conflicted auto-close this many times
@@ -565,6 +628,7 @@ const CLOSE_MAX_RETRIES: u32 = 4;
 pub async fn close_referenced_by_merge_request(
     state: &TrackerState,
     target: &TrackerTarget,
+    mr_number: u64,
     title: &str,
     description: &str,
     locale: Locale,
@@ -574,8 +638,20 @@ pub async fn close_referenced_by_merge_request(
     // that fails so the issue doesn't sit open unnoticed.
     for issue_number in closing_issue_numbers(&format!("{title} {description}")) {
         for attempt in 1..=CLOSE_MAX_RETRIES {
-            match close(state, target, issue_number, locale).await {
-                Ok(Cas::Ok) => break,
+            match close(state, target, issue_number, &format!("!{mr_number}"), locale).await {
+                Ok(Cas::Ok) => {
+                    // A system comment records what closed the issue even
+                    // if the merge itself was pruned later; best-effort —
+                    // the close already landed.
+                    let body = i18n::issue_closed_by_merge_request(locale, mr_number);
+                    if let Err(err) =
+                        add_comment(state, target, issue_number, &format!("!{mr_number}"), &body, locale).await
+                    {
+                        tracing::warn!(repo = %target.uid, issue = issue_number,
+                            "could not leave the closing comment for MR !{mr_number}: {err:#}");
+                    }
+                    break;
+                }
                 Err(err) if err.is::<DomainError>() => {
                     // Same tolerance the handler documents: a closed or
                     // missing issue number is skipped, not retried.

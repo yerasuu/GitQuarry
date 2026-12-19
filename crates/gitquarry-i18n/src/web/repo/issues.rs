@@ -46,6 +46,7 @@ msg!(create_issue_button() { Locale::Es => "crear issue", Locale::En => "create 
 
 msg!(opened_by_prefix() { Locale::Es => "abierto por ", Locale::En => "opened by " });
 msg!(opened_by_middle() { Locale::Es => " el ", Locale::En => " on " });
+msg!(closed_by_prefix() { Locale::Es => "cerrado por ", Locale::En => "closed by " });
 msg!(close_button() { Locale::Es => "cerrar", Locale::En => "close" });
 msg!(reopen_button() { Locale::Es => "reabrir", Locale::En => "reopen" });
 msg!(state_label() { Locale::Es => "estado", Locale::En => "state" });

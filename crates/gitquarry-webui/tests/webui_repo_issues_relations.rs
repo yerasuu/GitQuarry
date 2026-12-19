@@ -100,7 +100,9 @@ async fn the_blocked_banner_follows_the_blockers_state() {
     let blocker = detail(&f, n[0]).await;
     assert!(blocker.contains("blocks: <a"), "{blocker}");
 
-    issue::close(&f.tracker, &f.target, n[0], Locale::En).await.unwrap();
+    issue::close(&f.tracker, &f.target, n[0], "tester", Locale::En)
+        .await
+        .unwrap();
     let html = detail(&f, n[1]).await;
     assert!(!html.contains(r#"id="issue-blocked""#), "{html}");
     assert!(html.contains(&format!("#{} Blocker</a> (closed)", n[0])), "{html}");

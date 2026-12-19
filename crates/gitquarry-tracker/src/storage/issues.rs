@@ -114,6 +114,17 @@ pub struct IssueMeta {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+    /// Who moved the issue into a terminal state, as the `actor` the caller
+    /// presented — a username for a manual close, `!N` for the auto-close a
+    /// merged merge request triggered. `None` while open; cleared on
+    /// reopen. Skipped when `None` like the other optional fields, so an
+    /// issue that was never closed stores byte-identically to before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_by: Option<String>,
+    /// When [`Self::closed_by`] moved the issue into a terminal state,
+    /// same RFC-3339 stamp `created_at`/`updated_at` use; cleared on reopen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<String>,
 }
 
 impl IssueMeta {

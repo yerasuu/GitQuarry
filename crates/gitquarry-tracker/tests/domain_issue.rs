@@ -37,7 +37,7 @@ async fn list_filters_by_status() {
 
     let first = create(&state, &target, "Open one", "b", "alice").await.unwrap();
     create(&state, &target, "Also open", "b", "alice").await.unwrap();
-    close(&state, &target, first.number, gitquarry_i18n::Locale::En)
+    close(&state, &target, first.number, "tester", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
 
@@ -55,7 +55,7 @@ async fn close_then_reopen_roundtrips_status() {
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
 
-    close(&state, &target, issue.number, gitquarry_i18n::Locale::En)
+    close(&state, &target, issue.number, "tester", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     assert_eq!(
@@ -79,11 +79,11 @@ async fn closing_an_already_closed_issue_fails() {
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
 
-    close(&state, &target, issue.number, gitquarry_i18n::Locale::En)
+    close(&state, &target, issue.number, "tester", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     assert!(
-        close(&state, &target, issue.number, gitquarry_i18n::Locale::En)
+        close(&state, &target, issue.number, "tester", gitquarry_i18n::Locale::En)
             .await
             .is_err()
     );
@@ -367,7 +367,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
     let m1_after = get_milestone(&state, &target, m1.number).await;
     assert_eq!((m1_after.open_issues, m1_after.closed_issues), (1, 0));
 
-    close(&state, &target, issue.number, gitquarry_i18n::Locale::En)
+    close(&state, &target, issue.number, "tester", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let m1_after = get_milestone(&state, &target, m1.number).await;
@@ -535,6 +535,7 @@ async fn close_referenced_by_merge_request_closes_on_a_closing_keyword() {
     close_referenced_by_merge_request(
         &state,
         &target,
+        5,
         "Add widget",
         &format!("Closes: #{}", issue.number),
         gitquarry_i18n::Locale::En,
@@ -556,6 +557,7 @@ async fn close_referenced_by_merge_request_ignores_a_bare_hash_mention() {
     close_referenced_by_merge_request(
         &state,
         &target,
+        5,
         "Add widget",
         &format!("see #{} for context", issue.number),
         gitquarry_i18n::Locale::En,
@@ -597,6 +599,7 @@ async fn close_referenced_by_merge_request_retries_past_a_conflicting_edit() {
     close_referenced_by_merge_request(
         &state,
         &target,
+        5,
         "Add widget",
         &format!("Closes #{}", issue.number),
         gitquarry_i18n::Locale::En,
@@ -621,6 +624,7 @@ async fn close_referenced_by_merge_request_ignores_a_bang_mention() {
     close_referenced_by_merge_request(
         &state,
         &target,
+        5,
         "Add widget",
         &format!("Closes !{}", issue.number),
         gitquarry_i18n::Locale::En,
@@ -787,7 +791,7 @@ async fn crossing_the_terminal_boundary_pushes_closed_or_reopened_and_staying_pu
     transition(&state, &target, n, "done", en).await.unwrap();
     transition(&state, &target, n, "wontfix", en).await.unwrap();
     transition(&state, &target, n, "doing", en).await.unwrap();
-    close(&state, &target, n, en).await.unwrap();
+    close(&state, &target, n, "tester", en).await.unwrap();
     reopen(&state, &target, n, en).await.unwrap();
 
     assert_eq!(

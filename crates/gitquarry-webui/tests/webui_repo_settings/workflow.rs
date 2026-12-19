@@ -137,7 +137,7 @@ async fn a_state_an_issue_is_in_cannot_be_deleted_until_the_issue_moves() {
     let page = save("todo | To do\nclosed | Closed | terminal").await;
     assert!(page.body.contains("state &quot;open&quot;"), "{}", page.body);
 
-    gitquarry_tracker::domain::issue::close(&f.tracker, &f.target, issue.number, Locale::En)
+    gitquarry_tracker::domain::issue::close(&f.tracker, &f.target, issue.number, "tester", Locale::En)
         .await
         .unwrap();
     let page = save("todo | To do\nclosed | Closed | terminal").await;

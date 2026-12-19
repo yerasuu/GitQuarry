@@ -371,7 +371,7 @@ async fn a_blockers_status_follows_its_current_state() {
 
     let blocked = relations(&state, &target, n[1]).await.unwrap().unwrap();
     assert_eq!(blocked.blocked_by[0].status, IssueStatus::Open);
-    close(&state, &target, n[0], Locale::En).await.unwrap();
+    close(&state, &target, n[0], "tester", Locale::En).await.unwrap();
     let blocked = relations(&state, &target, n[1]).await.unwrap().unwrap();
     assert_eq!(blocked.blocked_by[0].status, IssueStatus::Closed);
 }

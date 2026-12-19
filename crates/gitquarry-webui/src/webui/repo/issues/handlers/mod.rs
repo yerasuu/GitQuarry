@@ -233,7 +233,7 @@ pub(crate) async fn handler_close_post(
         return Err(tracker_unavailable(locale));
     };
 
-    let ok = tracker_client::close_issue(tracker, &resolved.uid, form.number)
+    let ok = tracker_client::close_issue(tracker, &resolved.uid, form.number, &me.username)
         .await
         .map_err(tracker_client::app_error)?;
     if !ok {

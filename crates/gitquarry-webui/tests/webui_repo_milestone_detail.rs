@@ -38,7 +38,7 @@ async fn put_on_milestone(f: &TrackerFixture, title: &str, number: u64, close: b
     .await
     .unwrap();
     if close {
-        issue::close(&f.tracker, &f.target, created.number, Locale::En)
+        issue::close(&f.tracker, &f.target, created.number, "tester", Locale::En)
             .await
             .unwrap();
     }

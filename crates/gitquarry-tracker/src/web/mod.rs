@@ -90,6 +90,8 @@ fn issue_summary(issue: IssueMeta, states: &[WorkflowState]) -> IssueSummary {
         kind: issue.kind,
         created_at: issue.created_at,
         updated_at: issue.updated_at,
+        closed_by: issue.closed_by,
+        closed_at: issue.closed_at,
     }
 }
 
@@ -419,12 +421,13 @@ async fn handler_issue_close(
     State(state): State<Arc<TrackerState>>,
     Path(number): Path<u64>,
     Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<CloseIssueRequest>,
 ) -> Response {
     let target = match target_from(&params) {
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::close(&state, &target, number, API_LOCALE).await {
+    match issue::close(&state, &target, number, &req.actor, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -874,6 +877,7 @@ async fn handler_merge_request_merged(
     match issue::close_referenced_by_merge_request(
         &state,
         &target,
+        notification.mr_number,
         &notification.title,
         &notification.description,
         API_LOCALE,

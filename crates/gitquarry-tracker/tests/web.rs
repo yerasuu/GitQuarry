@@ -94,7 +94,11 @@ async fn a_domain_refusal_keeps_its_message_under_the_matching_status() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("issue title"), "{body}");
 
-    let (status, body) = post(&format!("{base}/issues/99/close?uid={uid}"), serde_json::json!(null)).await;
+    let (status, body) = post(
+        &format!("{base}/issues/99/close?uid={uid}"),
+        serde_json::json!({ "actor": "alice" }),
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
     let (status, _) = post(

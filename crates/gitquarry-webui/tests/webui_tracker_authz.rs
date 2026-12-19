@@ -167,7 +167,9 @@ async fn closing_an_issue_you_did_not_open_is_forbidden_below_developer() {
 async fn reopening_an_issue_you_did_not_open_is_forbidden_below_developer() {
     let f = tracker_fixture(&[]).await;
     issue::create(&f.tracker, &f.target, "Bug", "b", "alice").await.unwrap();
-    issue::close(&f.tracker, &f.target, 1, Locale::En).await.unwrap();
+    issue::close(&f.tracker, &f.target, 1, "tester", Locale::En)
+        .await
+        .unwrap();
     let (app, dave) = session_as(&f, "dave", None).await;
     assert_forbidden(
         &dave,

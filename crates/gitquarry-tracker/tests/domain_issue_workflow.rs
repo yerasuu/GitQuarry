@@ -71,12 +71,17 @@ async fn the_default_workflow_keeps_open_and_closed_as_they_were() {
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
     assert_eq!(issue.state_id(), "open");
 
-    close(&state, &target, issue.number, Locale::En).await.unwrap();
+    close(&state, &target, issue.number, "alice", Locale::En).await.unwrap();
     let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(closed.state_id(), "closed");
     assert_eq!(closed.status, IssueStatus::Closed);
+    assert_eq!(closed.closed_by.as_deref(), Some("alice"));
+    assert!(closed.closed_at.is_some());
 
     reopen(&state, &target, issue.number, Locale::En).await.unwrap();
+    let reopened = get(&state, &target, issue.number).await.unwrap().unwrap();
+    assert_eq!(reopened.closed_by, None);
+    assert_eq!(reopened.closed_at, None);
     assert_eq!(state_of(&state, &target, issue.number).await, "open");
 }
 
@@ -173,9 +178,9 @@ async fn close_and_reopen_use_the_first_terminal_and_first_open_state() {
         .await
         .unwrap();
 
-    close(&state, &target, issue.number, Locale::En).await.unwrap();
+    close(&state, &target, issue.number, "alice", Locale::En).await.unwrap();
     assert_eq!(state_of(&state, &target, issue.number).await, "done");
-    assert!(close(&state, &target, issue.number, Locale::En).await.is_err());
+    assert!(close(&state, &target, issue.number, "alice", Locale::En).await.is_err());
 
     reopen(&state, &target, issue.number, Locale::En).await.unwrap();
     assert_eq!(state_of(&state, &target, issue.number).await, "todo");
@@ -192,12 +197,34 @@ async fn a_closing_keyword_closes_an_issue_in_a_custom_open_state() {
         .await
         .unwrap();
 
-    close_referenced_by_merge_request(&state, &target, "Fixes #1", "", Locale::En)
+    close_referenced_by_merge_request(&state, &target, 7, "Fixes #1", "", Locale::En)
         .await
         .unwrap();
     let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(closed.state_id(), "done");
     assert_eq!(closed.status, IssueStatus::Closed);
+    assert_eq!(closed.closed_by.as_deref(), Some("!7"));
+    assert!(closed.closed_at.is_some());
+}
+
+/// The auto-close leaves a system comment naming the MR, authored by the
+/// same `!N` actor stored on `closed_by`, so the thread shows what closed
+/// the issue even after the issue is reopened and closed again by hand.
+#[tokio::test]
+async fn the_auto_close_leaves_a_system_comment_naming_the_merge_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+
+    close_referenced_by_merge_request(&state, &target, 12, "Fixes #1", "", Locale::En)
+        .await
+        .unwrap();
+    let comments = list_comments(&state, &target, issue.number).await.unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].1.author, "!12");
+    assert!(comments[0].1.body.contains("!12"), "{}", comments[0].1.body);
 }
 
 /// A state deleted while an issue still pointed at it (the settings page

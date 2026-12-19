@@ -133,10 +133,11 @@ async fn apply(
     uid: &Uid,
     number: u64,
     action: &BulkAction,
+    actor: &str,
     locale: Locale,
 ) -> Result<(), String> {
     let result = match action {
-        BulkAction::Close => tracker_client::close_issue(tracker, uid, number).await,
+        BulkAction::Close => tracker_client::close_issue(tracker, uid, number, actor).await,
         BulkAction::Reopen => tracker_client::reopen_issue(tracker, uid, number).await,
         BulkAction::Change(change) => tracker_client::change_issue(tracker, uid, number, change).await,
     };
@@ -184,7 +185,8 @@ pub(crate) async fn handler_bulk_post(
         .map(|number| {
             let action = &action;
             let uid = &resolved.uid;
-            async move { (number, apply(tracker, uid, number, action, locale).await) }
+            let actor = me.username.clone();
+            async move { (number, apply(tracker, uid, number, action, &actor, locale).await) }
         })
         .buffer_unordered(BULK_CONCURRENCY)
         .collect()

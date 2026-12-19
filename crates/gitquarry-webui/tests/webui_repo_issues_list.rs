@@ -249,7 +249,7 @@ async fn status_tabs_count_issues_and_rows_carry_colored_label_pills() {
     )
     .await
     .unwrap();
-    gitquarry_tracker::domain::issue::close(&f.tracker, &f.target, 3, gitquarry_i18n::Locale::En)
+    gitquarry_tracker::domain::issue::close(&f.tracker, &f.target, 3, "tester", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
 

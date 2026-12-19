@@ -16,6 +16,16 @@ gitquarry_i18n::msg!(
 );
 
 gitquarry_i18n::msg!(
+    /// The system comment `close_referenced_by_merge_request` leaves on an
+    /// issue it just auto-closed: the actor is the `!N` author, so this body
+    /// only has to say what the merge did.
+    issue_closed_by_merge_request(number: u64) {
+        Locale::Es => "cerrado por el merge request !{number}",
+        Locale::En => "closed by merge request !{number}",
+    }
+);
+
+gitquarry_i18n::msg!(
     issue_wrong_status() {
         Locale::Es => "este issue no esta en un estado valido para esa accion",
         Locale::En => "this issue isn't in a valid status for that action",

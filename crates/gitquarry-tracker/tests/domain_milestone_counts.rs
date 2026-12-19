@@ -89,7 +89,9 @@ async fn recount_heals_counters_that_drifted() {
     let created = milestone::create(&state, &target, "v1.0", "", "", "").await.unwrap();
     issue_in(&state, &target, created.number).await;
     let second = issue_in(&state, &target, created.number).await;
-    issue::close(&state, &target, second, Locale::En).await.unwrap();
+    issue::close(&state, &target, second, "tester", Locale::En)
+        .await
+        .unwrap();
     assert_eq!(counts(&state, &target, created.number).await, (1, 1));
 
     corrupt_counts(&state, &target, created.number, 7, 0).await;

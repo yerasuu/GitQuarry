@@ -163,6 +163,12 @@ pub struct IssueSummary {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+    /// Who closed the issue and when, as stored; `None` while open. See
+    /// [`gitquarry_tracker::storage::issues::IssueMeta::closed_by`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<String>,
 }
 
 /// Another issue as an issue page lists it: enough to link it and say
@@ -300,6 +306,14 @@ pub struct CreateIssueRequest {
     pub priority: Option<String>,
     #[serde(default)]
     pub kind: Option<String>,
+}
+
+/// `POST /_internal/issues/{number}/close`: the same already-decided
+/// identity `webui` resolves for every other write, recorded on the issue
+/// as who closed it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloseIssueRequest {
+    pub actor: String,
 }
 
 /// Replaces every field it carries; `None` clears `milestone`, `priority`

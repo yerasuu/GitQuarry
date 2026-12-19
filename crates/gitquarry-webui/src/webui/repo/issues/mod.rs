@@ -410,6 +410,17 @@ pub async fn render_issue_detail(
         h3 { "#" (issue.number) " " (issue.title) }
         (render_relations(&issue, &relations, repo_name, locale))
         p class="muted" { (t::opened_by_prefix(locale)) (issue.author) (t::opened_by_middle(locale)) (issue.created_at) }
+        @if issue.status == IssueStatus::Closed {
+            @match (&issue.closed_by, &issue.closed_at) {
+                (Some(by), Some(at)) => {
+                    p class="muted" { (t::closed_by_prefix(locale)) (by) (t::opened_by_middle(locale)) (at) }
+                }
+                (Some(by), None) => {
+                    p class="muted" { (t::closed_by_prefix(locale)) (by) }
+                }
+                _ => {}
+            }
+        }
         @if !issue.body.is_empty() {
             p { (PreEscaped(&body_html)) }
         }
