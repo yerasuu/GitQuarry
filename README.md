@@ -1092,6 +1092,10 @@ Commit to a feature branch, then open a merge request into the target.
   `/_api/v1/repos/{uid}/commits?rev=<sha>`. `?dry_run=true` checks it
   against the tree and answers the tree it would commit with `sha` `null`;
   `Idempotency-Key` replays the first answer.
+- `?rev=` on reads and `base_sha` here resolve any commit the server's copy of
+  the repo still holds, as git does: a commit a force-push left unreachable
+  stays readable by its sha, to a token that can read the repo, until the
+  server's copy is evicted. Knowing the sha is the only barrier.
 
 ### Discovering the API
 
