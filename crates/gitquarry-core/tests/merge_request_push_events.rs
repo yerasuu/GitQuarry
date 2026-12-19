@@ -113,7 +113,7 @@ async fn a_push_to_an_open_merge_requests_source_raises_one_update_and_skips_clo
         RepoEvent::MergeRequest {
             repo_uid,
             number,
-            action: MergeRequestAction::Updated,
+            action: MergeRequestAction::SourceMoved,
             actor: Some(actor),
             head_sha: Some(head),
             merge_commit_sha: None,
@@ -157,7 +157,7 @@ async fn a_push_to_a_forks_branch_updates_the_merge_request_on_its_parent() {
         RepoEvent::MergeRequest {
             repo_uid,
             number: updated,
-            action: MergeRequestAction::Updated,
+            action: MergeRequestAction::SourceMoved,
             head_sha: Some(head),
             ..
         },

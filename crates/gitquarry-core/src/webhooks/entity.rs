@@ -16,16 +16,23 @@ pub const MAX_SECRET_LEN: usize = 128;
 pub enum WebhookEvent {
     Push,
     Issue,
+    /// Every merge request event except commits reaching its source branch.
     MergeRequest,
+    /// Commits reaching an open merge request's source branch
+    /// ([`crate::events::MergeRequestAction::SourceMoved`]), kept apart from
+    /// `MergeRequest` so webhooks stored before it existed don't start
+    /// receiving one delivery per push.
+    MergeRequestUpdated,
     MergeRequestComment,
     MergeRequestReview,
 }
 
 impl WebhookEvent {
-    pub const ALL: [WebhookEvent; 5] = [
+    pub const ALL: [WebhookEvent; 6] = [
         WebhookEvent::Push,
         WebhookEvent::Issue,
         WebhookEvent::MergeRequest,
+        WebhookEvent::MergeRequestUpdated,
         WebhookEvent::MergeRequestComment,
         WebhookEvent::MergeRequestReview,
     ];
@@ -36,6 +43,7 @@ impl WebhookEvent {
             WebhookEvent::Push => "push",
             WebhookEvent::Issue => "issue",
             WebhookEvent::MergeRequest => "merge_request",
+            WebhookEvent::MergeRequestUpdated => "merge_request_updated",
             WebhookEvent::MergeRequestComment => "merge_request_comment",
             WebhookEvent::MergeRequestReview => "merge_request_review",
         }

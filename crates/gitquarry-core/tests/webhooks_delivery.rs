@@ -495,6 +495,71 @@ async fn comment_and_review_events_reach_only_the_webhooks_subscribed_to_them() 
 }
 
 #[tokio::test]
+async fn new_commits_go_only_to_merge_request_updated_and_edits_only_to_merge_request() {
+    let s = setup().await;
+    let uid = &s.repo.uid;
+    let edits = Receiver::start(|_| Reply::Status(204)).await;
+    let commits = Receiver::start(|_| Reply::Status(204)).await;
+    let both = Receiver::start(|_| Reply::Status(204)).await;
+    hook(&s.ctx, uid, edits.port(), &[WebhookEvent::MergeRequest], &s.resolver).await;
+    hook(
+        &s.ctx,
+        uid,
+        commits.port(),
+        &[WebhookEvent::MergeRequestUpdated],
+        &s.resolver,
+    )
+    .await;
+    hook(
+        &s.ctx,
+        uid,
+        both.port(),
+        &[WebhookEvent::MergeRequest, WebhookEvent::MergeRequestUpdated],
+        &s.resolver,
+    )
+    .await;
+    let event = |action, actor: &str| RepoEvent::MergeRequest {
+        repo_uid: uid.clone(),
+        number: 6,
+        action,
+        actor: Some(actor.to_string()),
+        head_sha: Some("c".repeat(40)),
+        merge_commit_sha: None,
+    };
+    let moved = event(MergeRequestAction::SourceMoved, "bob");
+    let edited = event(MergeRequestAction::Updated, "carol");
+    assert_eq!(s.engine.enqueue(&moved).await.unwrap(), 2);
+    assert_eq!(s.engine.enqueue(&edited).await.unwrap(), 2);
+    assert_eq!(drain(&s.engine, &s.clock).await, 4);
+
+    let delivered = |rx: &Receiver| {
+        let mut seen: Vec<(String, String, String)> = rx
+            .take()
+            .into_iter()
+            .map(|r| {
+                let body: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+                assert_eq!(body["action"], "updated");
+                assert_eq!(body["head_sha"], "c".repeat(40));
+                (
+                    r.header("x-gitquarry-event").unwrap().to_string(),
+                    body["event"].as_str().unwrap().to_string(),
+                    body["sender"]["name"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        seen.sort();
+        seen
+    };
+    let pair = |event: &str, sender: &str| (event.to_string(), event.to_string(), sender.to_string());
+    assert_eq!(delivered(&edits), [pair("merge_request", "carol")]);
+    assert_eq!(delivered(&commits), [pair("merge_request_updated", "bob")]);
+    assert_eq!(
+        delivered(&both),
+        [pair("merge_request", "carol"), pair("merge_request_updated", "bob")]
+    );
+}
+
+#[tokio::test]
 async fn a_push_too_big_keeps_the_refs_that_fit() {
     let s = setup().await;
     let rx = Receiver::start(|_| Reply::Status(200)).await;

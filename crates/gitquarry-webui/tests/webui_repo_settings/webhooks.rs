@@ -372,3 +372,31 @@ async fn the_form_subscribes_to_merge_request_comments_and_reviews() {
             .collect()
     );
 }
+
+#[tokio::test]
+async fn the_form_subscribes_to_new_commits_on_merge_requests_on_their_own() {
+    let gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    let page = gq.get(&settings_url("settings_webhooks"), Some(&alice)).await;
+    assert!(
+        page.body.contains("name=\"webhook_merge_request_updated\""),
+        "{}",
+        page.body
+    );
+
+    let created = gq
+        .save(
+            &alice,
+            &[
+                ("conf_action", "add_webhook"),
+                ("webhook_url", URL),
+                ("webhook_merge_request_updated", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    assert_eq!(
+        hooks(&gq).await.remove(0).events,
+        [WebhookEvent::MergeRequestUpdated].into_iter().collect()
+    );
+}

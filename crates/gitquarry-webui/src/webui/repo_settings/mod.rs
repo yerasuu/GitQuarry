@@ -843,6 +843,8 @@ pub(crate) struct RepoConfForm {
     #[serde(default)]
     webhook_merge_request: String,
     #[serde(default)]
+    webhook_merge_request_updated: String,
+    #[serde(default)]
     webhook_merge_request_comment: String,
     #[serde(default)]
     webhook_merge_request_review: String,

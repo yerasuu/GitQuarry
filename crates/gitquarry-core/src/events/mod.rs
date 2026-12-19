@@ -72,7 +72,12 @@ pub(crate) async fn mirror_refs(mirror: &std::path::Path) -> Option<BTreeMap<Str
 #[derive(Debug, Clone)]
 pub enum MergeRequestAction {
     Opened,
+    /// Its title, description, labels, assignees, reviewers or milestone
+    /// were edited.
     Updated,
+    /// Commits reached its source branch: a push or an API commit. Delivered as its own webhook type
+    /// (`merge_request_updated`), apart from `Updated`.
+    SourceMoved,
     Merged,
     Closed,
     Reopened,
@@ -102,8 +107,7 @@ pub enum RepoEvent {
         action: MergeRequestAction,
         /// The user who acted: the author for `Opened` (`host/login` for one
         /// imported by an external mirror), the merger, the user who closed,
-        /// reopened or edited it, or the pusher for an `Updated` raised by a
-        /// push to its source branch. `None` when no local user acted (an
+        /// reopened or edited it, or the pusher for `SourceMoved`. `None` when no local user acted (an
         /// external mirror recording an upstream close or merge).
         actor: Option<String>,
         /// The source branch's head when the event was raised; `None` when

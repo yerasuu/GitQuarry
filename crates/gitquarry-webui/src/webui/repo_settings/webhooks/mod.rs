@@ -110,6 +110,7 @@ fn event_field(form: &RepoConfForm, event: WebhookEvent) -> &str {
         WebhookEvent::Push => &form.webhook_push,
         WebhookEvent::Issue => &form.webhook_issue,
         WebhookEvent::MergeRequest => &form.webhook_merge_request,
+        WebhookEvent::MergeRequestUpdated => &form.webhook_merge_request_updated,
         WebhookEvent::MergeRequestComment => &form.webhook_merge_request_comment,
         WebhookEvent::MergeRequestReview => &form.webhook_merge_request_review,
     }
@@ -120,6 +121,7 @@ fn event_label(event: WebhookEvent, locale: Locale) -> String {
         WebhookEvent::Push => t::event_push(locale),
         WebhookEvent::Issue => t::event_issue(locale),
         WebhookEvent::MergeRequest => t::event_merge_request(locale),
+        WebhookEvent::MergeRequestUpdated => t::event_merge_request_updated(locale),
         WebhookEvent::MergeRequestComment => t::event_merge_request_comment(locale),
         WebhookEvent::MergeRequestReview => t::event_merge_request_review(locale),
     }

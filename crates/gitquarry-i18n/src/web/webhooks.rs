@@ -16,6 +16,10 @@ msg!(field_events() { Locale::Es => "eventos", Locale::En => "events" });
 msg!(event_push() { Locale::Es => "push", Locale::En => "push" });
 msg!(event_issue() { Locale::Es => "issues", Locale::En => "issues" });
 msg!(event_merge_request() { Locale::Es => "merge requests", Locale::En => "merge requests" });
+msg!(event_merge_request_updated() {
+    Locale::Es => "commits nuevos en merge requests",
+    Locale::En => "new commits on merge requests",
+});
 msg!(event_merge_request_comment() {
     Locale::Es => "comentarios de merge requests",
     Locale::En => "merge request comments",

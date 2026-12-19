@@ -681,8 +681,8 @@ didn't exist to those who can't see it. A repo has at most 20 webhooks.
 
 Each webhook stores a destination URL, checked against `[webhooks]` when it is
 saved (see Configuration), the events it is for (`push`, `issue`,
-`merge_request`, `merge_request_comment`, `merge_request_review`, at least
-one), whether it is active, who created it and
+`merge_request`, `merge_request_updated`, `merge_request_comment`,
+`merge_request_review`, at least one), whether it is active, who created it and
 when, and a secret. Leave the secret field empty and the server generates one
 (32 random bytes, 64 hex digits) and shows it once, on the page that answers
 the create, sent `Cache-Control: no-store`: copy it then, it is never shown
@@ -744,7 +744,7 @@ Each attempt is a `POST` with these headers:
 |---|---|
 | `Content-Type` | `application/json` |
 | `User-Agent` | `GitQuarry-Webhook` |
-| `X-GitQuarry-Event` | `push`, `issue`, `merge_request`, `merge_request_comment` or `merge_request_review` |
+| `X-GitQuarry-Event` | `push`, `issue`, `merge_request`, `merge_request_updated`, `merge_request_comment` or `merge_request_review` |
 | `X-GitQuarry-Delivery` | the delivery id (a UUIDv7), the same on every attempt and redelivery |
 | `X-GitQuarry-Timestamp` | Unix seconds when this attempt was sent |
 | `X-GitQuarry-Signature` | `sha256=` and the hex HMAC-SHA256, keyed by the secret, of `<timestamp>.<body>` |
@@ -791,7 +791,8 @@ The body is JSON, schema 1, at most 64 KiB, every key always present:
 v1 sends ids, names, numbers and shas only, never titles, bodies or labels: a
 receiver that wants more fetches it with its own credentials. `action` is
 `opened`, `closed` or `reopened` for an issue; `opened`, `updated`, `merged`,
-`closed` or `reopened` for a merge request; `created` for a merge request
+`closed` or `reopened` for a merge request; `updated` for
+`merge_request_updated`; `created` for a merge request
 comment (on the thread or on a diff line); the verdict (`approved`,
 `changes_requested`, `commented`) for a merge request review; and `null` for a
 push. `number` is the issue or merge request number, `null` for a push;
@@ -800,18 +801,23 @@ ref the push created or deleted (a branch or tag created has `before: null`,
 one deleted `after: null`). `sender` is the pusher when known; for a merge
 request, whoever acted: its author when it is opened (`host/login` for one
 imported by an external mirror), whoever merged, closed, reopened or edited it
-(over the API, the token's owner), and the pusher on an `updated` raised by a
-push; the author of a comment or review; and `null` for issue events and for a
+(over the API, the token's owner), and the pusher on a
+`merge_request_updated`; the author of a comment or review; and `null` for issue events and for a
 close or merge an external mirror recorded from upstream.
 
-On a `merge_request` event, `head_sha` is the head of the source branch when
-the event was raised (`null` if that branch or its fork is gone) and
-`merge_commit_sha` is the commit a `merged` landed as; both are `null` on every
-other event, and `merge_commit_sha` on every other action. Commits reaching
-the source branch of an open merge request (a push over ssh or HTTP, or
-`POST /_api/v1/repos/{uid}/commits`), from the same repo or from a fork, send
-one `updated` per merge request with the pushed `head_sha`; a closed or merged
-one sends nothing, and neither does deleting the branch. Marking a merge
+On a `merge_request` or `merge_request_updated` event, `head_sha` is the head
+of the source branch when the event was raised (`null` if that branch or its
+fork is gone) and `merge_commit_sha` is the commit a `merged` landed as; both
+are `null` on every other event, and `merge_commit_sha` on every other action.
+A `merge_request` `updated` is an edit of its title, description, labels,
+assignees, reviewers or milestone. Commits reaching the source branch of an
+open merge request (a push over ssh or HTTP, or `POST
+/_api/v1/repos/{uid}/commits`), from
+the same repo or from a fork, send one `merge_request_updated` event, action
+`updated`, per merge request with the new `head_sha`; a closed or merged one
+sends nothing, and neither does deleting the branch. It goes only to webhooks
+subscribed to `merge_request_updated`, never to those subscribed to
+`merge_request` alone, and a webhook subscribed to both gets it once. Marking a merge
 request draft or ready and editing or deleting a comment send nothing. A push
 whose refs don't fit in 64 KiB keeps those that do, in ref-name order, and
 sets `refs_truncated`.

@@ -356,15 +356,18 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   cost of a full extra copy per kept snapshot. Package metadata and blobs
   are part of backups.
 - Repo webhooks: push, issue, merge request (opened, updated, merged,
-  closed, reopened), merge request comment and merge request review events,
+  closed, reopened), new commits on a merge request, merge request comment
+  and merge request review events,
   each naming who acted where known, signed with HMAC SHA-256 over the
   send time and the body (the README shows how to refuse replays), retried up to 6 times over about 7 hours, disabled after 20
   failed deliveries, with a deliveries page and redelivery in the repo
   settings (Maintainers can manage them). Only public `https://`
   destinations unless `[webhooks]` in `gitquarry.toml` allows more.
   Merge request events carry the source branch head (`head_sha`) and, once
-  merged, the merge commit (`merge_commit_sha`); a push to the source branch
-  of an open merge request, from the repo or a fork, sends `updated`.
+  merged, the merge commit (`merge_commit_sha`). New commits on the source
+  branch of an open merge request (a push from the repo or a fork, or an API
+  commit) send `updated` as its own event,
+  `merge_request_updated`, which a webhook subscribes to separately.
 - Issue workflow states per repo (Open/Closed by default), shown and
   changed from the issue page, and board columns bound to a state with an
   advisory WIP limit; columns can be renamed and reordered.

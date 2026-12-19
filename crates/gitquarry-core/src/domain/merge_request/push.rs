@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tracing::warn;
 
 /// The bus consumer that turns every [`RepoEvent::Push`] into one
-/// [`MergeRequestAction::Updated`] per open merge request whose source
+/// [`MergeRequestAction::SourceMoved`] per open merge request whose source
 /// branch the push moved, naming the pusher and the new head. Those merge
 /// requests live on the pushed repo itself and, when it is a fork, on its
 /// parent, where cross-fork ones are stored. A deleted branch raises
@@ -60,7 +60,7 @@ async fn emit_updates(ctx: &AppContext, source: &Uid, moved: &[(String, String)]
                 RepoEvent::MergeRequest {
                     repo_uid: target.clone(),
                     number: mr.number,
-                    action: MergeRequestAction::Updated,
+                    action: MergeRequestAction::SourceMoved,
                     actor: pusher.map(str::to_string),
                     head_sha: Some(head.clone()),
                     merge_commit_sha: None,

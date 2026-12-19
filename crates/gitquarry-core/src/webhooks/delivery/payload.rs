@@ -4,7 +4,8 @@
 //! ```json
 //! {
 //!   "schema": 1,
-//!   "event": "push" | "issue" | "merge_request" | "merge_request_comment" | "merge_request_review",
+//!   "event": "push" | "issue" | "merge_request" | "merge_request_updated" | "merge_request_comment"
+//!            | "merge_request_review",
 //!   "action": null | "opened" | "closed" | "reopened" | "updated" | "merged" | "created"
 //!             | "approved" | "changes_requested" | "commented",
 //!   "repository": { "uid": "<32 hex>", "path": "<owner>/<name>" },
@@ -21,18 +22,23 @@
 //! else; `before`/`after` are `null` for a ref created/deleted by the push.
 //! `sender` is the pusher when known; for a merge request, the user who
 //! acted: its author on `opened`, whoever merged, closed, reopened or edited
-//! it (the token's owner through the API), or the pusher on an `updated`
-//! raised by commits reaching its source branch. It is the author of a
+//! it (the token's owner through the API), or the pusher on a
+//! `merge_request_updated`. It is the author of a
 //! comment or review, and `null` for issue events and for a merge request
 //! closed or merged upstream by an external mirror. A comment's `action` is
 //! `created`; a review's is its verdict.
 //!
-//! On a `merge_request` event, `head_sha` is the source branch's head when
-//! the event was raised (`null` if the branch or its fork is gone) and
-//! `merge_commit_sha` is the commit a `merged` landed as; both are `null` on
-//! every other event, and `merge_commit_sha` on every other action. A push
-//! to the source branch of an open merge request raises one `updated` per
-//! merge request, on the repo that holds it, with the pushed head.
+//! On a `merge_request` or `merge_request_updated` event, `head_sha` is the
+//! source branch's head when the event was raised (`null` if the branch or
+//! its fork is gone) and `merge_commit_sha` is the commit a `merged` landed
+//! as; both are `null` on every other event, and `merge_commit_sha` on every
+//! other action. A `merge_request` `updated` is an edit of its metadata.
+//! Commits reaching the source branch of an open merge request (a push or an
+//! API commit) raise
+//! one `merge_request_updated` event, action `updated`, per merge request,
+//! on the repo that holds it, with the new head; it goes only to webhooks
+//! subscribed to `merge_request_updated`, so a webhook subscribed to both
+//! types gets each change once.
 //! New `event` and `action` values are additive and keep schema 1: a receiver
 //! only gets the events its webhook subscribes to. Nothing else goes in
 //! (no titles, bodies, labels or tokens): a receiver that wants more fetches
@@ -92,6 +98,11 @@ pub(crate) fn kind(event: &RepoEvent) -> Option<(WebhookEvent, &Uid)> {
     match event {
         RepoEvent::Push { repo_uid, .. } => Some((WebhookEvent::Push, repo_uid)),
         RepoEvent::Issue { repo_uid, .. } => Some((WebhookEvent::Issue, repo_uid)),
+        RepoEvent::MergeRequest {
+            repo_uid,
+            action: MergeRequestAction::SourceMoved,
+            ..
+        } => Some((WebhookEvent::MergeRequestUpdated, repo_uid)),
         RepoEvent::MergeRequest { repo_uid, .. } => Some((WebhookEvent::MergeRequest, repo_uid)),
         RepoEvent::MergeRequestComment { repo_uid, .. } => Some((WebhookEvent::MergeRequestComment, repo_uid)),
         RepoEvent::MergeRequestReview { repo_uid, .. } => Some((WebhookEvent::MergeRequestReview, repo_uid)),
@@ -153,7 +164,7 @@ pub(crate) fn render(event: &RepoEvent, repo_path: &str) -> Option<String> {
             body.merge_commit_sha = merge_commit_sha.as_deref();
             body.action = Some(match action {
                 MergeRequestAction::Opened => "opened",
-                MergeRequestAction::Updated => "updated",
+                MergeRequestAction::Updated | MergeRequestAction::SourceMoved => "updated",
                 MergeRequestAction::Merged => "merged",
                 MergeRequestAction::Closed => "closed",
                 MergeRequestAction::Reopened => "reopened",
