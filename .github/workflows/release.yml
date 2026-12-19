@@ -412,6 +412,11 @@ jobs:
             echo "RUSTFLAGS=-C link-arg=-Wl,-z,relro,-z,now -C link-arg=-Wl,-z,noexecstack --remap-path-prefix=$GITHUB_WORKSPACE=/build --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
             echo "SOURCE_DATE_EPOCH=$EPOCH"
           } >> "$GITHUB_ENV"
+      # git.yerasuu.com refuses GitHub's runners (403), so the `s3db`
+      # dependency comes from its public GitHub mirror; Cargo.lock pins the
+      # commit, and cargo fetches through the git CLI (`.cargo/config.toml`).
+      - name: Fetch s3db from its mirror
+        run: git config --global url."https://github.com/yerasuu/s3db".insteadOf https://git.yerasuu.com/yerasuu/s3db
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
