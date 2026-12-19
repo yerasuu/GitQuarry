@@ -74,7 +74,7 @@ services:
     volumes:
       # Readable by uid 10001, the image's user; volumes owned by it (see
       # docker-compose.yml).
-      - ../gitquarry.toml:/app/gitquarry.toml:ro
+      - ${GITQUARRY_CONFIG_DIR:-..}/gitquarry.toml:/app/gitquarry.toml:ro
       # Shared by both colours: the spool must outlive and span releases.
       - gitquarry-spool:/var/lib/gitquarry
       # Per colour: mirrors and any on-disk s3db cache. Never mount one
@@ -96,7 +96,7 @@ services:
       - "127.0.0.1:8081:8080"
       - "${GITQUARRY_SSH_PORT_GREEN:-2223}:2222"
     volumes:
-      - ../gitquarry.toml:/app/gitquarry.toml:ro
+      - ${GITQUARRY_CONFIG_DIR:-..}/gitquarry.toml:/app/gitquarry.toml:ro
       - gitquarry-spool:/var/lib/gitquarry
       - gitquarry-mirrors-green:/var/cache/gitquarry
     labels:
@@ -138,7 +138,7 @@ services:
     environment:
       - GITQUARRY_TRACKER_CONFIG=/app/gitquarry-tracker.toml
     volumes:
-      - ../gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
+      - ${GITQUARRY_CONFIG_DIR:-..}/gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
 
   gitquarry-artifacts-blue:
     profiles: [modules-blue]
@@ -155,7 +155,7 @@ services:
     environment:
       - GITQUARRY_ARTIFACTS_CONFIG=/app/gitquarry-artifacts.toml
     volumes:
-      - ../gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
+      - ${GITQUARRY_CONFIG_DIR:-..}/gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
 
   gitquarry-tracker-green:
     profiles: [modules-green]
@@ -172,7 +172,7 @@ services:
     environment:
       - GITQUARRY_TRACKER_CONFIG=/app/gitquarry-tracker.toml
     volumes:
-      - ../gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
+      - ${GITQUARRY_CONFIG_DIR:-..}/gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
 
   gitquarry-artifacts-green:
     profiles: [modules-green]
@@ -189,7 +189,7 @@ services:
     environment:
       - GITQUARRY_ARTIFACTS_CONFIG=/app/gitquarry-artifacts.toml
     volumes:
-      - ../gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
+      - ${GITQUARRY_CONFIG_DIR:-..}/gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
 
 networks:
   expose-public:

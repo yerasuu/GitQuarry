@@ -75,7 +75,7 @@ services:
       # the host file must be readable by it: `chown 10001:10001` and mode
       # 0600 (0640 with group 10001 works too, but logs a warning). The same
       # holds for the module files below and any `file:` secret.
-      - ./gitquarry.toml:/app/gitquarry.toml:ro
+      - ${GITQUARRY_CONFIG_DIR:-.}/gitquarry.toml:/app/gitquarry.toml:ro
       # s3db write spool: writes accepted but not yet in S3. Recreating the
       # container without this volume loses them. Persistent, and the one
       # directory blue and green share (see docker-compose.bluegreen.yml).
@@ -125,7 +125,7 @@ services:
     environment:
       - GITQUARRY_TRACKER_CONFIG=/app/gitquarry-tracker.toml
     volumes:
-      - ./gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
+      - ${GITQUARRY_CONFIG_DIR:-.}/gitquarry-tracker.toml:/app/gitquarry-tracker.toml:ro
 
   gitquarry-artifacts:
     image: ${GITQUARRY_IMAGE:-yerasuu/gitquarry}:${GITQUARRY_VERSION:?set GITQUARRY_VERSION, e.g. 0.7.0}
@@ -143,7 +143,7 @@ services:
     environment:
       - GITQUARRY_ARTIFACTS_CONFIG=/app/gitquarry-artifacts.toml
     volumes:
-      - ./gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
+      - ${GITQUARRY_CONFIG_DIR:-.}/gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
 
 # Fixed names so docker-compose.bluegreen.yml (another project) can attach
 # to the same spool instead of getting a prefixed copy.
