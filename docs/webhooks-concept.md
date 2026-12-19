@@ -8,20 +8,25 @@ guard (`webhooks/guard.rs`, `webhooks/address.rs`), the stored webhook
 (`webhooks/delivery/`), the settings tab in `gitquarry-webui`
 (`webui/repo_settings/webhooks/`) and the wiring in
 `gitquarry-server/src/serve.rs`. The engine is a `RepoEvent` consumer on core's
-event bus (`events::emit`); push, issue and merge request events reach it.
+event bus (`events::emit`); push, issue, merge request, merge request comment and
+merge request review events reach it (see "Events").
 
-Not built: delivery of releases and comment events, per-user subscriptions,
-`@mentions`, event types beyond `push`, `issue`, `merge_request`, an actor on
-issue and merge request events, automatic redelivery of failed deliveries (only
-manual). See "Failure modes and known gaps".
+Not built: delivery of releases (`RepoEvent::Release` is on the bus but not
+delivered), per-user subscriptions, `@mentions`, an actor on issue events,
+automatic redelivery of failed deliveries (only manual).
+
+Planned, not built: managing webhooks over the API and the CLI
+(`/_api/v1/repos/{uid}/webhooks`, `gq webhook`), after 0.7.0 (kb #447). Today a
+webhook is created, edited, rotated, deleted and redelivered only from the web
+settings tab. See "Failure modes and known gaps".
 
 ## Goals and non-goals
 
 Goals:
 
 - A repo's maintainers register HTTPS endpoints that are told when a push, an
-  issue change or a merge request change happens, signed so a receiver can
-  verify them.
+  issue change or a merge request change (state, edit, new commits, comment,
+  review) happens, signed so a receiver can verify them.
 - A webhook can never be used to make the server reach loopback, private,
   link-local or cloud-metadata addresses unless the operator said so in
   `[webhooks]`.
@@ -127,22 +132,60 @@ against it, and never follow redirects; `delivery::send` does this with
 `resolve_to_addrs`, `redirect(Policy::none())` and `no_proxy()`.
 `gitquarry config check` prints the policy (`Display` of `DestinationPolicy`).
 
+## Events
+
+A webhook subscribes to one or more of `WebhookEvent::ALL` (stored names, also the
+form values and the `X-GitQuarry-Event` header). A delivery is created only for
+webhooks subscribed to the event's own type; `payload::kind` maps each bus event
+to exactly one type, so one change is never delivered twice to one webhook, even
+one subscribed to several types.
+
+| Type | Receives |
+|---|---|
+| `push` | every push that moves a ref: ssh, git-smart-HTTP, `POST /_api/v1/repos/{uid}/commits`, and a merge made in GitQuarry (a push of the target branch, `sender` the merger, `before` the old tip, `after` the merge commit) |
+| `issue` | `opened`, `closed`, `reopened` |
+| `merge_request` | `opened`, `updated` (an edit of title, description, labels, assignees, reviewers or milestone), `merged`, `closed`, `reopened`; everything except commits reaching the source branch |
+| `merge_request_updated` | commits reaching the source branch of an open merge request: a push, an API commit, or a merge in GitQuarry whose target is that branch; from the same repo or from a fork; one event per merge request, on the repo that holds it, action `updated`, with the new `head_sha`. `merge_request_updated` is a separate type so webhooks stored before it existed don't start receiving one delivery per push |
+| `merge_request_comment` | a comment on the thread or on a diff line, action `created` |
+| `merge_request_review` | a review, action = its verdict (`approved`, `changes_requested`, `commented`) |
+
+Not emitted: a closed or merged merge request whose source branch moves, deleting
+the source branch, marking a merge request draft or ready, editing or deleting a
+comment, releases. A merge request merged or closed upstream by an external
+mirror is delivered (`merged` through `mark_merged_externally`, `sender` null).
+
 ## Delivery
 
 Payload, schema 1 (`PAYLOAD_SCHEMA`), every key always present:
 
 ```json
-{ "schema": 1, "event": "push|issue|merge_request",
+{ "schema": 1,
+  "event": "push|issue|merge_request|merge_request_updated|merge_request_comment|merge_request_review",
   "action": null, "repository": { "uid": "...", "path": "owner/name" },
-  "sender": null, "number": null,
+  "sender": null, "number": null, "head_sha": null, "merge_commit_sha": null,
   "refs": [ { "ref": "refs/heads/main", "before": null, "after": "<sha>" } ],
   "refs_truncated": false }
 ```
 
-- `action`: `opened|closed|reopened` (issue), `opened|updated|merged|closed`
-  (merge request), `null` for a push. `number` is null for a push. `refs` is
+- `action`: `opened|closed|reopened` (issue); `opened|updated|merged|closed|reopened`
+  (merge request); `updated` (`merge_request_updated`); `created` (comment); the
+  verdict (review); `null` for a push. `number` is null for a push. `refs` is
   empty for anything but a push; `before`/`after` null for a created/deleted ref.
-- `sender`: `{ "name" }` of the pusher; `null` for issue and merge request events.
+- `sender`, `{ "name" }` or `null`:
+  - push: the pusher when known (the merger for a merge).
+  - `merge_request` `opened`: the author (`host/login` for one imported by an
+    external mirror); `merged`, `closed`, `reopened`, `updated`: whoever did it
+    (over the API, the token's owner). `merged` or `closed` recorded from
+    upstream by an external mirror: `null`.
+  - `merge_request_updated`: the pusher (or the merger).
+  - comment and review: its author.
+  - issue: always `null` (the bus event carries no actor).
+- `head_sha`: on `merge_request` and `merge_request_updated`, the source branch
+  head when the event was raised; `null` if the branch or its fork is gone, and on
+  every other event. `merge_commit_sha`: the commit a `merged` landed as; `null`
+  on every other action and event. Both keys are always present.
+- New `event` and `action` values are additive and keep schema 1; a change a
+  receiver could trip on bumps `PAYLOAD_SCHEMA`.
 - Only ids, names and shas: no titles, bodies, labels or tokens.
 - `MAX_PAYLOAD_BYTES = 64 KiB`. A push whose refs don't fit keeps the leading
   refs (ref-name order) and sets `refs_truncated`; a body over the cap even
@@ -257,11 +300,11 @@ Refusals: webhook or delivery not found, pending, rate limited (with
   `http://` with an allowed loopback CIDR. Task #374.
 - The limit of 20 per repo is checked by listing, so two concurrent creates can
   both pass (documented on `domain::webhook::create`).
-- `sender` is `null` for issue and merge request events: their bus events carry
-  no actor.
-- Events: only `push`, `issue`, `merge_request`. `RepoEvent::Release` exists on
-  the bus but `payload::kind` returns `None` for it; comment events are not on the
-  bus. No per-user subscriptions or `@mentions`.
+- `sender` is `null` for issue events (their bus events carry no actor) and for
+  a merge request closed or merged upstream by an external mirror.
+- `RepoEvent::Release` exists on the bus but `payload::kind` returns `None` for
+  it. No per-user subscriptions or `@mentions`.
+- No webhook management over the API or CLI yet; planned after 0.7.0 (kb #447).
 - An event that arrives while the queue backlog is full (256) or whose body
   exceeds 64 KiB is dropped, logged, not retried.
 - Blue/green overlap sends each attempt at most once through the CAS claims, but
