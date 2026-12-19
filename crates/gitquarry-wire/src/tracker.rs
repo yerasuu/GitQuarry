@@ -322,6 +322,16 @@ pub enum IssueChangeRequest {
     SetAssignee(Option<String>),
     /// `None` takes the issue off its milestone.
     SetMilestone(Option<u64>),
+    /// Replaces every label.
+    SetLabels(Vec<String>),
+    /// Replaces every assignee.
+    SetAssignees(Vec<String>),
+    /// `None` clears it.
+    SetPriority(Option<String>),
+    /// `None` clears it.
+    SetKind(Option<String>),
+    /// `None` clears it.
+    SetEstimate(Option<u32>),
 }
 
 /// Replaces an issue's parent, dependencies and estimate whole: an empty

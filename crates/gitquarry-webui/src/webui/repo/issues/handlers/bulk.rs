@@ -120,6 +120,7 @@ impl BulkAction {
                     number.map_or_else(|| "none".to_string(), |n| n.to_string())
                 )
             }
+            Self::Change(_) => String::new(),
         }
     }
 }

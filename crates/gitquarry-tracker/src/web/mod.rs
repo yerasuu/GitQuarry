@@ -343,6 +343,11 @@ async fn handler_issue_change(
         IssueChangeRequest::RemoveLabel(name) => issue::IssueChange::RemoveLabel(name),
         IssueChangeRequest::SetAssignee(username) => issue::IssueChange::SetAssignee(username.as_deref()),
         IssueChangeRequest::SetMilestone(number) => issue::IssueChange::SetMilestone(*number),
+        IssueChangeRequest::SetLabels(names) => issue::IssueChange::SetLabels(names),
+        IssueChangeRequest::SetAssignees(usernames) => issue::IssueChange::SetAssignees(usernames),
+        IssueChangeRequest::SetPriority(id) => issue::IssueChange::SetPriority(id.as_deref()),
+        IssueChangeRequest::SetKind(id) => issue::IssueChange::SetKind(id.as_deref()),
+        IssueChangeRequest::SetEstimate(points) => issue::IssueChange::SetEstimate(*points),
     };
     match issue::change(&state, &target, number, change, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),

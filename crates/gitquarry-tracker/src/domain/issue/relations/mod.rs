@@ -25,7 +25,7 @@ const MAX_DEPENDENCIES: usize = 50;
 /// when building a breadcrumb.
 const MAX_PARENT_DEPTH: usize = 32;
 
-const MAX_ESTIMATE: u32 = 1000;
+pub(super) const MAX_ESTIMATE: u32 = 1000;
 
 /// Same bound as the issue counter's (`storage::issues`).
 const MIRROR_MAX_RETRIES: u32 = 8;

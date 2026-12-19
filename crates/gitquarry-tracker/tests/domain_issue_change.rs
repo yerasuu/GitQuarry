@@ -162,3 +162,98 @@ async fn a_missing_issue_is_not_found() {
         .unwrap_err();
     assert!(matches!(refusal(&e), DomainError::NotFound(_)), "{e:#}");
 }
+
+#[tokio::test]
+async fn the_label_set_is_replaced_whole_keeping_a_label_the_repo_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    fake.labels
+        .lock()
+        .unwrap()
+        .extend(["bug".to_string(), "docs".to_string()]);
+    let target = test_target();
+    let number = issue::create(&state, &target, "title", "", "alice")
+        .await
+        .unwrap()
+        .number;
+    issue::change(&state, &target, number, IssueChange::AddLabel("bug"), Locale::En)
+        .await
+        .unwrap();
+    fake.labels.lock().unwrap().remove("bug");
+
+    let wanted = ["bug".to_string(), "docs".to_string(), "docs".to_string()];
+    let cas = issue::change(&state, &target, number, IssueChange::SetLabels(&wanted), Locale::En).await;
+    assert_eq!(cas.unwrap(), Cas::Ok);
+    let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+    assert_eq!(stored.labels, ["bug", "docs"]);
+
+    let unknown = ["nope".to_string()];
+    let e = issue::change(&state, &target, number, IssueChange::SetLabels(&unknown), Locale::En)
+        .await
+        .unwrap_err();
+    assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
+    issue::change(&state, &target, number, IssueChange::SetLabels(&[]), Locale::En)
+        .await
+        .unwrap();
+    let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+    assert!(stored.labels.is_empty());
+}
+
+#[tokio::test]
+async fn priority_kind_estimate_and_assignees_change_one_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    fake.users
+        .lock()
+        .unwrap()
+        .extend(["bob".to_string(), "carol".to_string()]);
+    let target = test_target();
+    let number = issue::create(&state, &target, "title", "", "alice")
+        .await
+        .unwrap()
+        .number;
+
+    let both = ["bob".to_string(), "carol".to_string()];
+    for change in [
+        IssueChange::SetPriority(Some("high")),
+        IssueChange::SetKind(Some("bug")),
+        IssueChange::SetEstimate(Some(5)),
+        IssueChange::SetAssignees(&both),
+    ] {
+        let cas = issue::change(&state, &target, number, change, Locale::En).await;
+        assert_eq!(cas.unwrap(), Cas::Ok);
+    }
+    let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+    assert_eq!(stored.priority.as_deref(), Some("high"));
+    assert_eq!(stored.kind.as_deref(), Some("bug"));
+    assert_eq!(stored.estimate, Some(5));
+    assert_eq!(stored.assignees, ["bob", "carol"]);
+
+    for refused in [
+        IssueChange::SetPriority(Some("nope")),
+        IssueChange::SetKind(Some("nope")),
+        IssueChange::SetEstimate(Some(1_000_000)),
+        IssueChange::SetAssignees(&["ghost".to_string()]),
+    ] {
+        let e = issue::change(&state, &target, number, refused, Locale::En)
+            .await
+            .unwrap_err();
+        assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
+    }
+
+    for cleared in [
+        IssueChange::SetPriority(None),
+        IssueChange::SetKind(None),
+        IssueChange::SetEstimate(None),
+        IssueChange::SetAssignees(&[]),
+    ] {
+        issue::change(&state, &target, number, cleared, Locale::En)
+            .await
+            .unwrap();
+    }
+    let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+    assert_eq!(
+        (stored.priority, stored.kind, stored.estimate, stored.assignees.len()),
+        (None, None, None, 0)
+    );
+}

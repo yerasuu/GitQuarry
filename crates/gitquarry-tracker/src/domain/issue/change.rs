@@ -1,10 +1,12 @@
 //! One field of an issue changed on its own, which is what a bulk action
-//! applies to each selected issue. Unlike [`super::edit`], which replaces
+//! applies to each selected issue and what the issue page's sidebar
+//! pickers apply. Unlike [`super::edit`], which replaces
 //! every field with the values its form carried, this reads the issue and
 //! writes it back under one CAS, so it never overwrites a concurrent edit
 //! of the issue's other fields with a stale copy.
 
-use super::{MAX_LABELS, move_milestone_counts, workflow_states};
+use super::relations::MAX_ESTIMATE;
+use super::{IssueFields, MAX_ASSIGNEES, MAX_LABELS, move_milestone_counts, validate_fields, workflow_states};
 use crate::domain::DomainError;
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
@@ -28,6 +30,19 @@ pub enum IssueChange<'a> {
     /// `None` takes the issue off its milestone. A closed milestone is
     /// refused unless the issue is already on it, as in [`super::edit`].
     SetMilestone(Option<u64>),
+    /// Replaces every label with these, each one of the repo's labels or one
+    /// the issue already holds (so a label since deleted from the repo
+    /// survives the picker that doesn't offer it).
+    SetLabels(&'a [String]),
+    /// Replaces every assignee; each must be a real user.
+    SetAssignees(&'a [String]),
+    /// `None` clears it; an id outside the repo's priorities is refused
+    /// unless the issue already holds it.
+    SetPriority(Option<&'a str>),
+    /// As [`Self::SetPriority`], for the repo's kinds.
+    SetKind(Option<&'a str>),
+    /// `None` clears it.
+    SetEstimate(Option<u32>),
 }
 
 /// Applies `change` to `number`. Validated before anything is read for the
@@ -73,7 +88,29 @@ pub async fn change(
             };
             Some(found)
         }
-        IssueChange::RemoveLabel(_) | IssueChange::SetAssignee(None) | IssueChange::SetMilestone(None) => None,
+        IssueChange::SetAssignees(usernames) => {
+            if usernames.len() > MAX_ASSIGNEES {
+                bail!(DomainError::Invalid(format!(
+                    "too many assignees (max {MAX_ASSIGNEES})"
+                )));
+            }
+            for username in usernames {
+                if !state.core.user_exists(username).await? {
+                    bail!(DomainError::Invalid(i18n::unknown_assignee(locale, username)));
+                }
+            }
+            None
+        }
+        IssueChange::SetEstimate(Some(points)) if points > MAX_ESTIMATE => {
+            bail!(DomainError::Invalid(i18n::estimate_out_of_range(locale, MAX_ESTIMATE)));
+        }
+        IssueChange::RemoveLabel(_)
+        | IssueChange::SetAssignee(None)
+        | IssueChange::SetMilestone(None)
+        | IssueChange::SetLabels(_)
+        | IssueChange::SetPriority(_)
+        | IssueChange::SetKind(_)
+        | IssueChange::SetEstimate(_) => None,
     };
 
     let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
@@ -114,6 +151,72 @@ pub async fn change(
                 bail!(DomainError::Invalid(i18n::milestone_closed(locale, found.number)));
             }
             issue.milestone = wanted;
+        }
+        IssueChange::SetLabels(names) => {
+            if names.len() > MAX_LABELS {
+                bail!(DomainError::Invalid(format!("too many labels (max {MAX_LABELS})")));
+            }
+            if names.iter().any(|name| !issue.labels.contains(name)) {
+                let known = state.core.repo_labels(target.uid.as_str()).await?;
+                if let Some(name) = names
+                    .iter()
+                    .find(|name| !issue.labels.contains(name) && !known.contains(name))
+                {
+                    bail!(DomainError::Invalid(i18n::unknown_label(locale, name)));
+                }
+            }
+            let mut wanted: Vec<String> = Vec::with_capacity(names.len());
+            for name in names {
+                if !wanted.contains(name) {
+                    wanted.push(name.clone());
+                }
+            }
+            if issue.labels == wanted {
+                return Ok(Cas::Ok);
+            }
+            issue.labels = wanted;
+        }
+        IssueChange::SetAssignees(usernames) => {
+            if issue.assignees == usernames {
+                return Ok(Cas::Ok);
+            }
+            issue.assignees = usernames.to_vec();
+        }
+        IssueChange::SetPriority(wanted) => {
+            if issue.priority.as_deref() == wanted {
+                return Ok(Cas::Ok);
+            }
+            let current = IssueFields {
+                priority: issue.priority.as_deref(),
+                kind: None,
+            };
+            let fields = IssueFields {
+                priority: wanted,
+                kind: None,
+            };
+            validate_fields(state, target, fields, current, locale).await?;
+            issue.priority = wanted.map(str::to_string);
+        }
+        IssueChange::SetKind(wanted) => {
+            if issue.kind.as_deref() == wanted {
+                return Ok(Cas::Ok);
+            }
+            let current = IssueFields {
+                priority: None,
+                kind: issue.kind.as_deref(),
+            };
+            let fields = IssueFields {
+                priority: None,
+                kind: wanted,
+            };
+            validate_fields(state, target, fields, current, locale).await?;
+            issue.kind = wanted.map(str::to_string);
+        }
+        IssueChange::SetEstimate(points) => {
+            if issue.estimate == points {
+                return Ok(Cas::Ok);
+            }
+            issue.estimate = points;
         }
     }
     let was_open = match change {
