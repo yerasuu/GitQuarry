@@ -123,7 +123,7 @@ impl Fixture {
             &repo.uid,
             ExternalMirror {
                 remote_url: "https://example.invalid/acme/target.git".to_string(),
-                token: TOKEN.to_string(),
+                token: gitquarry_mirror_external::publish::MirrorToken::new(TOKEN.to_string()),
                 enabled: true,
                 label: "target".to_string(),
                 ..Default::default()

@@ -251,7 +251,7 @@ async fn world(direction: SyncDirection, gitlab: FakeGitLab) -> World {
         &repo.uid,
         ExternalMirror {
             remote_url: format!("{base}/acme/demo"),
-            token: "glpat-secret".to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new("glpat-secret".to_string()),
             provider: ExternalMirrorProvider::GitLab,
             direction,
             enabled: true,

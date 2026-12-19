@@ -62,7 +62,7 @@ async fn a_preview_plans_against_both_sides_and_writes_nothing() {
         &repo.uid,
         ExternalMirror {
             remote_url: "https://example.invalid/acme/target.git".to_string(),
-            token: "s3cr3t-token".to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new("s3cr3t-token".to_string()),
             enabled: true,
             label: "target".to_string(),
             deletions: RefDeletionMode::Confirm,

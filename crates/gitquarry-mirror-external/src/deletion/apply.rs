@@ -256,14 +256,14 @@ impl Applier<'_> {
         crate::git_remote::push_atomic_with_leases(
             self.bare_repo,
             &mirror.remote_url,
-            &mirror.token,
+            mirror.token.expose(),
             &[(ref_name.clone(), candidate.expected_sha.clone())],
             &[format!(":{ref_name}")],
         )
         .await
         .map_err(|e| {
             let error = format!("{e:#}");
-            let redacted = crate::git_remote::redact_secrets(&error, &[&mirror.token]);
+            let redacted = crate::git_remote::redact_secrets(&error, &[mirror.token.expose()]);
             classify_push_error(&error, redacted)
         })
     }

@@ -23,7 +23,7 @@ async fn seed(gq: &Instance) -> ExternalMirror {
         &uid,
         ExternalMirror {
             remote_url: "https://github.com/acme/demo.git".to_string(),
-            token: SENTINEL.to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new(SENTINEL.to_string()),
             enabled: true,
             label: "backup".to_string(),
             ..Default::default()

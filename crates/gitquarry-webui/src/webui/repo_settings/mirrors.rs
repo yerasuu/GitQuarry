@@ -155,7 +155,7 @@ pub(super) async fn save_mirror(
         "add_mirror" => {
             let mut mirror = ExternalMirror {
                 remote_url: form.remote_url.trim().to_string(),
-                token: form.token.trim().to_string(),
+                token: gitquarry_mirror_external::publish::MirrorToken::new(form.token.trim().to_string()),
                 provider: parse_provider(&form.provider),
                 direction: parse_direction(&form.direction),
                 enabled: form.mirror_enabled == "1",
@@ -198,7 +198,7 @@ pub(super) async fn save_mirror(
             mirror.remote_url = form.remote_url.trim().to_string();
             let rotated_token = !form.token.trim().is_empty();
             if rotated_token {
-                mirror.token = form.token.trim().to_string();
+                mirror.token = gitquarry_mirror_external::publish::MirrorToken::new(form.token.trim().to_string());
             }
             mirror.provider = parse_provider(&form.provider);
             mirror.direction = parse_direction(&form.direction);

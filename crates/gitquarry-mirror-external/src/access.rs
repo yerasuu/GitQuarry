@@ -315,7 +315,7 @@ pub struct ExternalMirror {
     #[serde(default)]
     pub remote_url: String,
     #[serde(default)]
-    pub token: String,
+    pub token: crate::publish::MirrorToken,
     #[serde(default)]
     pub provider: ExternalMirrorProvider,
     #[serde(default)]
@@ -465,7 +465,7 @@ pub const MAX_DELETIONS_PER_RUN: u32 = 1000;
 /// The first field that fails, with a message fit for the settings form.
 pub fn validate_external_mirror(mirror: &ExternalMirror) -> Result<()> {
     validate_mirror_url(&mirror.remote_url)?;
-    validate_mirror_token(&mirror.token)?;
+    validate_mirror_token(mirror.token.expose())?;
     validate_mirror_label(&mirror.label)?;
     validate_mirror_tag_patterns(&mirror.tag_patterns)?;
     if let Some(cap) = mirror.max_deletions_per_run
@@ -794,9 +794,10 @@ pub async fn set_ref_status_with_reason(
     // the same reason: a per-ref error carries the far side's own text too.
     update_mirror(backend, cipher, uid, mirror_id, ref_name, move |mirror| {
         let status = match &status {
-            RefSyncStatus::Error(msg) => {
-                RefSyncStatus::Error(cap_error(&crate::git_remote::redact_secrets(msg, &[&mirror.token])))
-            }
+            RefSyncStatus::Error(msg) => RefSyncStatus::Error(cap_error(&crate::git_remote::redact_secrets(
+                msg,
+                &[mirror.token.expose()],
+            ))),
             other => other.clone(),
         };
         mirror.ref_status.insert(ref_name.to_string(), status);
@@ -869,7 +870,7 @@ pub async fn set_mirror_error(
         };
         let error = error
             .as_deref()
-            .map(|e| cap_error(&crate::git_remote::redact_secrets(e, &[&mirror.token])));
+            .map(|e| cap_error(&crate::git_remote::redact_secrets(e, &[mirror.token.expose()])));
         if mirror.last_error == error {
             return Ok(());
         }

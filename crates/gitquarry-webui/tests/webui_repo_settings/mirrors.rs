@@ -11,7 +11,7 @@ use gitquarry_mirror_external::access::{
 fn sample_mirror() -> ExternalMirror {
     ExternalMirror {
         remote_url: "https://github.com/acme/demo.git".to_string(),
-        token: "ghp_secret".to_string(),
+        token: gitquarry_mirror_external::publish::MirrorToken::new("ghp_secret".to_string()),
         provider: ExternalMirrorProvider::GitHub,
         direction: SyncDirection::Bidirectional,
         enabled: true,
@@ -105,7 +105,7 @@ async fn a_saved_token_never_comes_back_in_any_response() {
     let [(mirror, etag)] = mirrors.as_slice() else {
         panic!("one mirror expected, got {}", mirrors.len());
     };
-    assert_eq!(mirror.token, SENTINEL);
+    assert_eq!(mirror.token.expose(), SENTINEL);
 
     let rotated = edit_token(&gq, &root, &mirror.id, etag, ROTATED).await;
     assert_eq!(rotated.status, StatusCode::OK, "{}", rotated.body);
@@ -128,7 +128,7 @@ async fn a_saved_token_never_comes_back_in_any_response() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(stored.token, ROTATED);
+    assert_eq!(stored.token.expose(), ROTATED);
 
     let audit = gitquarry_core::storage::audit::list_recent(&gq.ctx.backend(), &gq.ctx.cipher)
         .await
@@ -181,7 +181,7 @@ async fn a_failure_quoting_the_token_renders_without_it() {
     let mirror = seed(
         &gq,
         ExternalMirror {
-            token: SENTINEL.to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new(SENTINEL.to_string()),
             ..sample_mirror()
         },
     )
@@ -245,7 +245,7 @@ async fn an_edit_that_keeps_the_token_shows_none() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(stored.token, "ghp_secret");
+    assert_eq!(stored.token.expose(), "ghp_secret");
 }
 
 #[tokio::test]
@@ -417,7 +417,7 @@ async fn a_move_to_another_endpoint_with_a_blank_token_is_refused() {
     let mirror = seed(
         &gq,
         ExternalMirror {
-            token: SENTINEL.to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new(SENTINEL.to_string()),
             ..sample_mirror()
         },
     )
@@ -448,7 +448,7 @@ async fn a_move_to_another_endpoint_with_a_blank_token_is_refused() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.remote_url, "https://github.com/acme/demo.git");
-    assert_eq!(stored.token, SENTINEL);
+    assert_eq!(stored.token.expose(), SENTINEL);
 }
 
 #[tokio::test]
@@ -457,7 +457,7 @@ async fn a_move_to_another_host_with_a_new_token_is_saved() {
     let mirror = seed(
         &gq,
         ExternalMirror {
-            token: SENTINEL.to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new(SENTINEL.to_string()),
             ..sample_mirror()
         },
     )
@@ -474,7 +474,7 @@ async fn a_move_to_another_host_with_a_new_token_is_saved() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.remote_url, "https://gitlab.com/acme/demo.git");
-    assert_eq!(stored.token, ROTATED);
+    assert_eq!(stored.token.expose(), ROTATED);
 }
 
 #[tokio::test]
@@ -483,7 +483,7 @@ async fn a_path_only_change_with_a_blank_token_keeps_it() {
     let mirror = seed(
         &gq,
         ExternalMirror {
-            token: SENTINEL.to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new(SENTINEL.to_string()),
             ..sample_mirror()
         },
     )
@@ -499,7 +499,7 @@ async fn a_path_only_change_with_a_blank_token_keeps_it() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.remote_url, "https://github.com/acme/renamed.git");
-    assert_eq!(stored.token, SENTINEL);
+    assert_eq!(stored.token.expose(), SENTINEL);
 }
 
 #[tokio::test]

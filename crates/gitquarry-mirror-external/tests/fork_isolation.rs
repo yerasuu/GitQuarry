@@ -22,7 +22,7 @@ async fn a_fork_doesnt_inherit_the_sources_mirror_credential() {
         &source.uid,
         access::ExternalMirror {
             remote_url: "https://github.com/alice/mirrored.git".to_string(),
-            token: "ghp_alices_secret".to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new("ghp_alices_secret".to_string()),
             enabled: true,
             label: "github".to_string(),
             ..Default::default()

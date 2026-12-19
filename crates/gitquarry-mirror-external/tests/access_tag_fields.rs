@@ -72,7 +72,7 @@ fn sample_mirror(id: &str) -> ExternalMirror {
     ExternalMirror {
         id: id.to_string(),
         remote_url: "https://github.com/acme/demo.git".to_string(),
-        token: "ghp_secret".to_string(),
+        token: gitquarry_mirror_external::publish::MirrorToken::new("ghp_secret".to_string()),
         enabled: true,
         label: "backup".to_string(),
         ..Default::default()

@@ -256,7 +256,7 @@ impl World {
             &repo.uid,
             ExternalMirror {
                 remote_url: "https://example.invalid/acme/target.git".to_string(),
-                token: "t".to_string(),
+                token: gitquarry_mirror_external::publish::MirrorToken::new("t".to_string()),
                 enabled: true,
                 direction: opts.direction,
                 label: "target".to_string(),

@@ -358,7 +358,7 @@ impl Workspace {
             .await
             .map_err(|e| match e.downcast_ref::<DivergenceRefused>() {
                 Some(_) => e,
-                None => anyhow::anyhow!(redact_secrets(&format!("{e:#}"), &[&mirror.token])),
+                None => anyhow::anyhow!(redact_secrets(&format!("{e:#}"), &[mirror.token.expose()])),
             })
     }
 
@@ -384,7 +384,7 @@ impl Workspace {
         let started = tokio::time::Instant::now();
         let remote_refs = tokio::time::timeout(
             limits.fetch_timeout,
-            git_remote::ls_remote_refs(&mirror.remote_url, &mirror.token),
+            git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose()),
         )
         .await
         .map_err(|_elapsed| DivergenceRefused::FetchTimedOut)??;
@@ -419,7 +419,7 @@ impl Workspace {
             git_remote::fetch_untrusted(
                 &dir,
                 &mirror.remote_url,
-                &mirror.token,
+                mirror.token.expose(),
                 &[refspec],
                 limits.max_fetch_bytes,
             ),

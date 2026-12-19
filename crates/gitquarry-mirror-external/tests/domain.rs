@@ -37,7 +37,7 @@ async fn stored_mirror(ctx: &AppContext, uid: &Uid, remote_url: &str) -> Externa
         uid,
         ExternalMirror {
             remote_url: remote_url.to_string(),
-            token: OLD_TOKEN.to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new(OLD_TOKEN.to_string()),
             provider: ExternalMirrorProvider::GitHub,
             direction: SyncDirection::Bidirectional,
             label: "backup".to_string(),
@@ -54,7 +54,7 @@ async fn edit(ctx: &AppContext, uid: &Uid, id: &str, remote_url: &str, token: Op
     let (mut mirror, etag) = domain::get(ctx, uid, id).await.unwrap().unwrap();
     mirror.remote_url = remote_url.to_string();
     if let Some(token) = token {
-        mirror.token = token.to_string();
+        mirror.token = gitquarry_mirror_external::publish::MirrorToken::new(token.to_string());
     }
     domain::update(ctx, uid, &mirror, &etag).await
 }
@@ -88,7 +88,7 @@ async fn a_move_to_another_endpoint_keeping_the_token_is_refused_and_stores_noth
 
     let (stored, etag_after) = domain::get(&ctx, &uid, &mirror.id).await.unwrap().unwrap();
     assert_eq!(stored.remote_url, original);
-    assert_eq!(stored.token, OLD_TOKEN);
+    assert_eq!(stored.token.expose(), OLD_TOKEN);
     assert_eq!(etag_after, etag_before, "a refused edit writes nothing");
 }
 
@@ -111,7 +111,7 @@ async fn a_move_to_another_endpoint_with_a_new_token_is_saved() {
     assert!(matches!(cas, Cas::Ok));
     let (stored, _) = domain::get(&ctx, &uid, &mirror.id).await.unwrap().unwrap();
     assert_eq!(stored.remote_url, "https://gitlab.com/acme/demo.git");
-    assert_eq!(stored.token, NEW_TOKEN);
+    assert_eq!(stored.token.expose(), NEW_TOKEN);
 }
 
 /// Same scheme, host and port, however written: the token stays.
@@ -131,7 +131,7 @@ async fn a_path_only_change_keeps_the_stored_token() {
         assert!(matches!(cas, Cas::Ok), "{same_endpoint}");
         let (stored, _) = domain::get(&ctx, &uid, &mirror.id).await.unwrap().unwrap();
         assert_eq!(stored.remote_url, same_endpoint);
-        assert_eq!(stored.token, OLD_TOKEN);
+        assert_eq!(stored.token.expose(), OLD_TOKEN);
     }
 }
 
@@ -180,7 +180,7 @@ async fn after_a_refused_edit_the_sync_still_goes_to_the_old_endpoint() {
         &repo.uid,
         ExternalMirror {
             remote_url: format!("{old_base}/acme/demo"),
-            token: OLD_TOKEN.to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new(OLD_TOKEN.to_string()),
             provider: ExternalMirrorProvider::GitLab,
             direction: SyncDirection::Bidirectional,
             enabled: true,

@@ -40,7 +40,12 @@ pub async fn update(ctx: &AppContext, uid: &Uid, mirror: &ExternalMirror, expect
     // so the one compared is the one being replaced.
     let (stored, _etag) = access::get_external_mirror(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id).await?;
     if let Some(stored) = stored {
-        refuse_stored_token_on_new_host(&stored.remote_url, &stored.token, &mirror.remote_url, &mirror.token)?;
+        refuse_stored_token_on_new_host(
+            &stored.remote_url,
+            stored.token.expose(),
+            &mirror.remote_url,
+            mirror.token.expose(),
+        )?;
     }
     match access::set_external_mirror(ctx.backend().as_ref(), &ctx.cipher, uid, mirror, Some(expected_etag)).await? {
         Cas::Ok => {

@@ -232,9 +232,14 @@ async fn remote_sha(ctx: &AppContext, mirror: &ExternalMirror, ref_name: &str) -
     let (settings, _etag) =
         gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
     crate::validate::check_host_allowed(&mirror.remote_url, &crate::validate::effective_allowed_hosts(&settings))?;
-    let mut refs = crate::git_remote::ls_remote_refs(&mirror.remote_url, &mirror.token)
+    let mut refs = crate::git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose())
         .await
-        .map_err(|e| anyhow::anyhow!(crate::git_remote::redact_secrets(&format!("{e:#}"), &[&mirror.token])))?;
+        .map_err(|e| {
+            anyhow::anyhow!(crate::git_remote::redact_secrets(
+                &format!("{e:#}"),
+                &[mirror.token.expose()]
+            ))
+        })?;
     Ok(refs.remove(ref_name))
 }
 
@@ -280,7 +285,7 @@ async fn recreate_remote(mirror: &ExternalMirror, bare_repo: &std::path::Path, r
     let pushed = crate::git_remote::push_atomic_with_leases(
         bare_repo,
         &mirror.remote_url,
-        &mirror.token,
+        mirror.token.expose(),
         &[(ref_name.clone(), String::new())],
         &[format!("{sha}:{ref_name}")],
     )
@@ -292,7 +297,7 @@ async fn recreate_remote(mirror: &ExternalMirror, bare_repo: &std::path::Path, r
     // Read off the raw text, as `apply::classify_push_error` does: redacting
     // the token can cut through these words.
     if error.contains("stale info") {
-        let now = crate::git_remote::ls_remote_refs(&mirror.remote_url, &mirror.token)
+        let now = crate::git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose())
             .await
             .ok()
             .and_then(|mut refs| refs.remove(ref_name));
@@ -302,7 +307,7 @@ async fn recreate_remote(mirror: &ExternalMirror, bare_repo: &std::path::Path, r
     }
     bail!(
         "the forge refused the restore: {}",
-        crate::git_remote::redact_secrets(&error, &[&mirror.token])
+        crate::git_remote::redact_secrets(&error, &[mirror.token.expose()])
     )
 }
 

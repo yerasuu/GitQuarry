@@ -130,7 +130,7 @@ async fn tick_as(
         &repo.uid,
         access::ExternalMirror {
             remote_url: "https://example.invalid/acme/target.git".to_string(),
-            token: "t".to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new("t".to_string()),
             enabled: true,
             direction,
             label: "target".to_string(),
@@ -375,7 +375,7 @@ async fn sync_mirror_once_pushes_a_changed_local_ref_to_the_external_target() {
         &source.uid,
         access::ExternalMirror {
             remote_url: "https://example.invalid/acme/target.git".to_string(),
-            token: "s3cr3t-token".to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new("s3cr3t-token".to_string()),
             enabled: true,
             label: "test target".to_string(),
             ..Default::default()
@@ -435,7 +435,7 @@ async fn sync_mirror_once_only_pushes_branches_matching_the_configured_pattern()
         &source.uid,
         access::ExternalMirror {
             remote_url: "https://example.invalid/acme/target.git".to_string(),
-            token: "s3cr3t-token".to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new("s3cr3t-token".to_string()),
             enabled: true,
             label: "pattern test".to_string(),
             branch_patterns: BTreeSet::from(["release/*".to_string()]),
@@ -498,7 +498,7 @@ async fn sync_mirror_once_pulls_a_new_ref_from_the_external_target() {
         &source.uid,
         access::ExternalMirror {
             remote_url: "https://example.invalid/acme/target.git".to_string(),
-            token: "s3cr3t-token".to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new("s3cr3t-token".to_string()),
             enabled: true,
             label: "test target".to_string(),
             ..Default::default()
@@ -578,7 +578,7 @@ async fn sync_mirror_once_marks_a_genuine_divergence_without_forcing_either_side
         &source.uid,
         access::ExternalMirror {
             remote_url: "https://example.invalid/acme/target.git".to_string(),
-            token: "s3cr3t-token".to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new("s3cr3t-token".to_string()),
             enabled: true,
             label: "test target".to_string(),
             ..Default::default()
@@ -635,7 +635,7 @@ async fn sync_one_mirror_now_surfaces_a_real_failure_instead_of_swallowing_it() 
         &source.uid,
         access::ExternalMirror {
             remote_url: "https://example.invalid/acme/target.git".to_string(),
-            token: "s3cr3t-token".to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new("s3cr3t-token".to_string()),
             enabled: true,
             label: "broken target".to_string(),
             ..Default::default()
@@ -698,7 +698,7 @@ async fn a_refusal_quoting_the_token_comes_back_and_is_stored_without_it() {
         &source.uid,
         access::ExternalMirror {
             remote_url: "https://example.invalid/acme/target.git".to_string(),
-            token: SENTINEL.to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new(SENTINEL.to_string()),
             enabled: true,
             label: "echoing target".to_string(),
             ..Default::default()
@@ -808,7 +808,7 @@ async fn sync_mirror_once_refuses_a_pull_that_violates_the_repos_own_policy() {
         &source.uid,
         access::ExternalMirror {
             remote_url: "https://example.invalid/acme/target.git".to_string(),
-            token: "s3cr3t-token".to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new("s3cr3t-token".to_string()),
             enabled: true,
             label: "test target".to_string(),
             ..Default::default()
@@ -876,7 +876,7 @@ async fn a_deleted_repo_stops_being_mirrored_outward() {
         &source.uid,
         access::ExternalMirror {
             remote_url: "https://example.invalid/acme/target.git".to_string(),
-            token: "s3cr3t-token".to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new("s3cr3t-token".to_string()),
             enabled: true,
             label: "test target".to_string(),
             ..Default::default()

@@ -36,7 +36,7 @@ impl Fixture {
             &repo.uid,
             ExternalMirror {
                 remote_url: "https://github.com/acme/demo.git".to_string(),
-                token: "test-token-333".to_string(),
+                token: gitquarry_mirror_external::publish::MirrorToken::new("test-token-333".to_string()),
                 enabled: true,
                 label: "backup".to_string(),
                 ..Default::default()

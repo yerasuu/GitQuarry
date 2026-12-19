@@ -39,7 +39,7 @@ async fn external(ctx: &AppContext, uid: &Uid) -> ExternalMirror {
         uid,
         ExternalMirror {
             remote_url: "https://github.com/acme/demo.git".to_string(),
-            token: OLD_TOKEN.to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new(OLD_TOKEN.to_string()),
             label: "backup".to_string(),
             ..Default::default()
         },
@@ -97,7 +97,7 @@ async fn deleting_a_mirror_purges_the_copy_an_earlier_deletion_left() {
         &uid,
         ExternalMirror {
             remote_url: "https://github.com/acme/other.git".to_string(),
-            token: NEW_TOKEN.to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new(NEW_TOKEN.to_string()),
             label: "kept".to_string(),
             ..Default::default()
         },
@@ -116,7 +116,7 @@ async fn deleting_a_mirror_purges_the_copy_an_earlier_deletion_left() {
         Vec::<String>::new()
     );
     let (stored, _etag) = domain::get(&ctx, &uid, &kept.id).await.unwrap().unwrap();
-    assert_eq!(stored.token, NEW_TOKEN, "a live mirror is left alone");
+    assert_eq!(stored.token.expose(), NEW_TOKEN, "a live mirror is left alone");
 }
 
 #[tokio::test]
@@ -137,7 +137,7 @@ async fn replacing_an_external_mirrors_token_leaves_no_copy_of_the_old_one() {
     .await
     .unwrap();
     let (mut stored, etag) = domain::get(&ctx, &uid, &mirror.id).await.unwrap().unwrap();
-    stored.token = NEW_TOKEN.to_string();
+    stored.token = gitquarry_mirror_external::publish::MirrorToken::new(NEW_TOKEN.to_string());
 
     assert!(matches!(
         domain::update(&ctx, &uid, &stored, &etag).await.unwrap(),

@@ -41,9 +41,14 @@ pub async fn preview_deletions(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> 
     let repo = ctx.remote_for_uid(uid);
     let (config, _etag) = repo.get_repo_config().await?;
     let (Manifest { refs, head }, _etag) = repo.get_manifest().await?;
-    let remote_refs = crate::git_remote::ls_remote_refs(&mirror.remote_url, &mirror.token)
+    let remote_refs = crate::git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose())
         .await
-        .map_err(|e| anyhow::anyhow!(crate::git_remote::redact_secrets(&format!("{e:#}"), &[&mirror.token])))?;
+        .map_err(|e| {
+            anyhow::anyhow!(crate::git_remote::redact_secrets(
+                &format!("{e:#}"),
+                &[mirror.token.expose()]
+            ))
+        })?;
 
     let released_tags = super::apply::released_tags(&repo).await?;
     let local_refs = refs.into_iter().collect();

@@ -61,7 +61,7 @@ async fn diverged() -> Diverged {
         &resolved.uid,
         ExternalMirror {
             remote_url: "https://example.invalid/acme/target.git".to_string(),
-            token: SENTINEL.to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new(SENTINEL.to_string()),
             enabled: true,
             label: "backup".to_string(),
             ..Default::default()

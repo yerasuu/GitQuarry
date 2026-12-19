@@ -337,7 +337,10 @@ async fn force_pinned(
     }
     .map_err(|e| match e.downcast_ref::<DivergenceRefused>() {
         Some(_) => e,
-        None => anyhow::anyhow!(crate::git_remote::redact_secrets(&format!("{e:#}"), &[&mirror.token])),
+        None => anyhow::anyhow!(crate::git_remote::redact_secrets(
+            &format!("{e:#}"),
+            &[mirror.token.expose()]
+        )),
     })?;
     info!(repo = %resolved.uid, mirror = %mirror.id, ref_name, side = side.as_str(), actor, policy = policy.map(OnDiverge::as_str), "forced a mirror ref");
     if let Err(e) = crate::access::update_last_synced(
@@ -452,7 +455,7 @@ async fn force_remote(
     let pushed = crate::git_remote::push_atomic_with_leases(
         workspace.git_dir(),
         &mirror.remote_url,
-        &mirror.token,
+        mirror.token.expose(),
         &[(ref_name.clone(), wanted.overwritten_sha.clone())],
         &[format!("{}:{ref_name}", wanted.written_sha)],
     )
@@ -463,7 +466,7 @@ async fn force_remote(
     discard_record(ctx, resolved, mirror, &name).await;
     // Asked again rather than read off git's text, whose wording for a lost
     // lease differs between transports and versions.
-    let now = crate::git_remote::ls_remote_refs(&mirror.remote_url, &mirror.token)
+    let now = crate::git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose())
         .await
         .ok()
         .map(|mut refs| refs.remove(ref_name));

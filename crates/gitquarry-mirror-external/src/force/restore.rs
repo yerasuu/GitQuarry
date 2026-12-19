@@ -101,7 +101,10 @@ pub async fn restore_overwritten(
         .await
         .map_err(|e| match e.downcast_ref::<ForceRestoreRefused>() {
             Some(_) => e,
-            None => anyhow::anyhow!(crate::git_remote::redact_secrets(&format!("{e:#}"), &[&mirror.token])),
+            None => anyhow::anyhow!(crate::git_remote::redact_secrets(
+                &format!("{e:#}"),
+                &[mirror.token.expose()]
+            )),
         })
 }
 
@@ -192,9 +195,11 @@ async fn remote_sha(ctx: &AppContext, mirror: &ExternalMirror, ref_name: &str) -
     let (settings, _etag) =
         gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
     crate::validate::check_host_allowed(&mirror.remote_url, &crate::validate::effective_allowed_hosts(&settings))?;
-    Ok(crate::git_remote::ls_remote_refs(&mirror.remote_url, &mirror.token)
-        .await?
-        .remove(ref_name))
+    Ok(
+        crate::git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose())
+            .await?
+            .remove(ref_name),
+    )
 }
 
 /// Whether `sha` and its history are in the served mirror, after fetching
@@ -258,7 +263,7 @@ async fn restore_remote(mirror: &ExternalMirror, served: &Path, record: &ForcedO
     let pushed = crate::git_remote::push_atomic_with_leases(
         served,
         &mirror.remote_url,
-        &mirror.token,
+        mirror.token.expose(),
         &[(ref_name.clone(), record.written_sha.clone())],
         &[format!("{}:{ref_name}", record.overwritten_sha)],
     )
@@ -266,7 +271,7 @@ async fn restore_remote(mirror: &ExternalMirror, served: &Path, record: &ForcedO
     let Err(e) = pushed else {
         return Ok(());
     };
-    let now = crate::git_remote::ls_remote_refs(&mirror.remote_url, &mirror.token)
+    let now = crate::git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose())
         .await
         .ok()
         .map(|mut refs| refs.remove(ref_name));

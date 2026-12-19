@@ -181,7 +181,7 @@ pub(crate) async fn resolve(
     let guards = match Guards::load(ctx, resolved, mirror).await {
         Ok(guards) => guards,
         Err(e) => {
-            let error = crate::git_remote::redact_secrets(&format!("{e:#}"), &[&mirror.token]);
+            let error = crate::git_remote::redact_secrets(&format!("{e:#}"), &[mirror.token.expose()]);
             warn!(repo = %resolved.uid, mirror = %mirror.id, %error, "couldn't read what guards automatic conflict resolution, resolving nothing");
             for candidate in candidates {
                 let reason = candidate.reason;
@@ -212,7 +212,10 @@ pub(crate) async fn resolve(
                     (Some(ForceRefused::NotDiverged), _) | (_, Some(DivergenceRefused::Moved(_))) => {
                         Settled::Left(candidate.reason)
                     }
-                    _ => Settled::Failed(crate::git_remote::redact_secrets(&format!("{e:#}"), &[&mirror.token])),
+                    _ => Settled::Failed(crate::git_remote::redact_secrets(
+                        &format!("{e:#}"),
+                        &[mirror.token.expose()],
+                    )),
                 },
             }
         };

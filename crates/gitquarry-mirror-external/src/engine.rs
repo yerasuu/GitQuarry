@@ -225,7 +225,7 @@ async fn record_sync_outcome(ctx: &AppContext, uid: &Uid, mirror_id: &str, failu
 /// credentialed URL, but the far side's text inside them (a `remote:` line,
 /// an API error body) is whatever the forge chose to send.
 fn redacted(e: &anyhow::Error, mirror: &access::ExternalMirror) -> String {
-    crate::git_remote::redact_secrets(&format!("{e:#}"), &[&mirror.token])
+    crate::git_remote::redact_secrets(&format!("{e:#}"), &[mirror.token.expose()])
 }
 
 /// The interactive "sync now" button's real work — unlike
@@ -700,7 +700,7 @@ pub async fn sync_mirror_once(
     // The plain stored URL: the token rides in `git`'s environment instead
     // of its argv or this string — see `git_remote::TOKEN_ENV`.
     let url = mirror.remote_url.clone();
-    let token = mirror.token.clone();
+    let token = mirror.token.expose().to_string();
     // Before `open_mirror`, deliberately: this is the one round trip that
     // needs no local repo at all, and it's the one most likely to be slow
     // (an unreachable or throttling forge). Taking the repo's lock first
@@ -1176,7 +1176,7 @@ async fn prefetch_remote_objects(
     match crate::git_remote::fetch_untrusted(
         &dir,
         &mirror.remote_url,
-        &mirror.token,
+        mirror.token.expose(),
         &refspecs,
         MAX_SWEEP_FETCH_BYTES,
     )

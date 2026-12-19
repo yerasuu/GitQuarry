@@ -151,7 +151,7 @@ async fn an_edit_with_a_blank_token_changes_the_fields_and_keeps_the_token() {
     assert!(!edited.body.contains(SENTINEL), "{}", edited.body);
 
     let (stored, _) = only_mirror(&gq).await;
-    assert_eq!(stored.token, SENTINEL);
+    assert_eq!(stored.token.expose(), SENTINEL);
     assert_eq!(stored.tag_patterns, BTreeSet::from(["v2*".to_string()]));
     assert_eq!(stored.deletions, RefDeletionMode::Auto);
     assert!(!stored.move_tags);

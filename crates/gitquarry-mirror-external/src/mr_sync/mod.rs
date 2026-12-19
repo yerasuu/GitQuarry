@@ -60,15 +60,15 @@ fn build_forge(mirror: &ExternalMirror) -> Result<Box<dyn ForgeApi>> {
     match mirror.provider {
         ExternalMirrorProvider::GitHub => Ok(Box::new(forge::github::GitHubForge::new(
             &mirror.remote_url,
-            &mirror.token,
+            mirror.token.expose(),
         )?)),
         ExternalMirrorProvider::GitLab => Ok(Box::new(forge::gitlab::GitLabForge::new(
             &mirror.remote_url,
-            &mirror.token,
+            mirror.token.expose(),
         )?)),
         ExternalMirrorProvider::Codeberg => Ok(Box::new(forge::codeberg::CodebergForge::new(
             &mirror.remote_url,
-            &mirror.token,
+            mirror.token.expose(),
         )?)),
         other => bail!("MR sync isn't implemented for provider {other:?}"),
     }
