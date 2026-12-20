@@ -770,11 +770,11 @@ impl AppContext {
     /// so it must not borrow that request's own cached backend, and no
     /// browse or clone should ever wait on a bucket round trip that only
     /// exists to make the *next* restart faster.
-    fn note_mirror_use(&self, key: &str) {
+    pub fn note_mirror_use(&self, key: &str) {
         let backend = Arc::clone(&self.backend);
         let cipher = Arc::clone(&self.cipher);
         let uid = Uid::from(key.to_string());
-        tokio::spawn(async move {
+        self.shutdown.spawn(async move {
             crate::mirror::recent::record_use(backend.as_ref(), &cipher, &uid).await;
         });
     }

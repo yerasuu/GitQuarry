@@ -27,9 +27,9 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Shutdown {
-    withdrawn: AtomicBool,
+    withdrawn: std::sync::Arc<AtomicBool>,
     drain: CancellationToken,
     force: CancellationToken,
     ssh_sessions: TaskTracker,

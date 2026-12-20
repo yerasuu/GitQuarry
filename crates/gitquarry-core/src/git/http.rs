@@ -913,7 +913,7 @@ fn upload_pack_response(
     let stdin = child.stdin.take().context("git stdin")?;
     let stdout = child.stdout.take().context("git stdout")?;
     let mut stderr = child.stderr.take().context("git stderr")?;
-    tokio::spawn(async move {
+    ctx.shutdown.spawn(async move {
         let mut err_buf = Vec::new();
         let (fed, _) = tokio::join!(feed_stdin(body, stdin), stderr.read_to_end(&mut err_buf));
         if let Err(e) = fed {

@@ -103,3 +103,33 @@ async fn the_periodic_sweeps_return_once_a_drain_starts() {
         .unwrap()
         .unwrap();
 }
+
+/// The fire-and-forget tasks a client action kicks off (a mirror's
+/// last-access note, a release's source archives, a merged-MR notice, a
+/// commit-signature warm-up) count as in flight, so a drain waits for them
+/// within the grace instead of cutting them mid-write.
+#[tokio::test]
+async fn a_drain_waits_for_the_post_action_tasks_that_use_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let (gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
+
+    // One sibling shaped like the migrated tasks, so the count is stable,
+    // plus `note_mirror_use` itself.
+    ctx.shutdown.spawn(async move {
+        let _ = gate_rx.await;
+    });
+    ctx.note_mirror_use("uids/anything");
+    ctx.shutdown.begin_drain();
+
+    assert_eq!(ctx.shutdown.in_flight().tasks, 2);
+    let idle = ctx.shutdown.wait_idle();
+    tokio::pin!(idle);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut idle)
+            .await
+            .is_err()
+    );
+    gate_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), idle).await.unwrap();
+}

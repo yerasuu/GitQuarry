@@ -421,15 +421,18 @@ pub fn spawn_source_archives(
     uploaded_by: &str,
     locale: gitquarry_i18n::Locale,
 ) {
-    let ctx = Arc::clone(ctx);
     let resolved = ResolvedRepo {
         uid: resolved.uid.clone(),
         remote: resolved.remote.clone(),
     };
     let (repo_name, tag, uploaded_by) = (repo_name.to_string(), tag.to_string(), uploaded_by.to_string());
-    tokio::spawn(async move {
-        if let Err(e) = generate_source_archives(&ctx, &resolved, &repo_name, &tag, &uploaded_by, locale).await {
-            warn!(repo = %repo_name, tag = %tag, error = %e, "release source archives failed");
+    let ctx = Arc::clone(ctx);
+    ctx.shutdown.spawn({
+        let ctx = ctx.clone();
+        async move {
+            if let Err(e) = generate_source_archives(&ctx, &resolved, &repo_name, &tag, &uploaded_by, locale).await {
+                warn!(repo = %repo_name, tag = %tag, error = %e, "release source archives failed");
+            }
         }
     });
 }

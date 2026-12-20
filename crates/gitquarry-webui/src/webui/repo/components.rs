@@ -128,12 +128,14 @@ async fn avatars_for(
 ) -> AvatarMatches {
     let backend = ctx.backend();
     let cipher = Arc::clone(&ctx.cipher);
+    let shutdown = ctx.shutdown.clone();
 
     let mut set = JoinSet::new();
     for (sha, signature_status, author_email) in entries {
         let backend = Arc::clone(&backend);
         let cipher = Arc::clone(&cipher);
         let git_dir = git_dir.to_path_buf();
+        let shutdown = shutdown.clone();
         set.spawn(async move {
             // `cached_signer`, not `verified_signer`: rendering a page is a
             // read, and the computing variant turned every uncached row
@@ -150,6 +152,7 @@ async fn avatars_for(
                 // and render this one with whatever the neutral badge says.
                 None => {
                     domain::commit_signature::warm_signer(
+                        shutdown,
                         Arc::clone(&backend),
                         Arc::clone(&cipher),
                         git_dir.clone(),

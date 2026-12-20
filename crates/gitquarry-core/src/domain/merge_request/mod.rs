@@ -1543,7 +1543,7 @@ pub async fn merge(
             .post(&url)
             .signed(&tracker.internal_token)
             .json(&notification);
-        tokio::spawn(async move {
+        ctx.shutdown.spawn(async move {
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {}
                 Ok(resp) => {

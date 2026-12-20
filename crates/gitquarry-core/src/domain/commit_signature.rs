@@ -125,6 +125,7 @@ static WARM_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
 /// immediately; a failure is logged and dropped, since the only cost is
 /// another miss next time.
 pub fn warm_signer(
+    shutdown: crate::shutdown::Shutdown,
     backend: Arc<dyn Backend>,
     cipher: Arc<Cipher>,
     git_dir: std::path::PathBuf,
@@ -138,7 +139,7 @@ pub fn warm_signer(
         }
     }
     let slots = Arc::clone(&WARM_SLOTS);
-    tokio::spawn(async move {
+    shutdown.spawn(async move {
         let result = async {
             let _permit = slots.acquire().await?;
             let epoch = signing_epoch(backend.as_ref(), &cipher).await?;
