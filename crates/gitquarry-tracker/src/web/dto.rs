@@ -1,0 +1,122 @@
+//! Response-shape converters from storage/domain types to the wire DTOs
+//! every handler answers with.
+
+use crate::domain::{issue, milestone};
+use crate::storage::board::{Board, BoardCard, BoardColumn, CardRef};
+use crate::storage::issues::{IssueComment, IssueMeta, IssueStatus};
+use crate::storage::milestones::{MilestoneMeta, MilestoneStatus};
+use gitquarry_wire::tracker::*;
+
+pub(super) fn issue_summary(issue: IssueMeta, states: &[WorkflowState]) -> IssueSummary {
+    IssueSummary {
+        status: status_dto(issue.status(states)),
+        state: issue.state_id().to_string(),
+        number: issue.number,
+        title: issue.title,
+        body: issue.body,
+        author: issue.author,
+        assignees: issue.assignees,
+        labels: issue.labels,
+        milestone: issue.milestone,
+        parent: issue.parent,
+        blocks: issue.blocks,
+        blocked_by: issue.blocked_by,
+        estimate: issue.estimate,
+        priority: issue.priority,
+        kind: issue.kind,
+        created_at: issue.created_at,
+        updated_at: issue.updated_at,
+        closed_by: issue.closed_by,
+        closed_at: issue.closed_at,
+    }
+}
+
+fn status_dto(status: IssueStatus) -> gitquarry_wire::tracker::IssueStatus {
+    match status {
+        IssueStatus::Open => gitquarry_wire::tracker::IssueStatus::Open,
+        IssueStatus::Closed => gitquarry_wire::tracker::IssueStatus::Closed,
+    }
+}
+
+pub(super) fn issue_ref_dto(issue: issue::IssueRef) -> IssueRefDto {
+    IssueRefDto {
+        number: issue.number,
+        title: issue.title,
+        status: status_dto(issue.status),
+    }
+}
+
+pub(super) fn issue_refs_dto(refs: issue::IssueRefs) -> IssueRefsDto {
+    IssueRefsDto {
+        issues: refs.issues.into_iter().map(issue_ref_dto).collect(),
+        partial: refs.partial,
+    }
+}
+
+pub(super) fn comment_dto(id: String, comment: IssueComment) -> IssueCommentDto {
+    IssueCommentDto {
+        id,
+        author: comment.author,
+        body: comment.body,
+        created_at: comment.created_at,
+    }
+}
+
+pub(super) fn milestone_summary(m: MilestoneMeta) -> MilestoneSummaryDto {
+    let overdue = milestone::is_overdue(&m, &milestone::today());
+    MilestoneSummaryDto {
+        number: m.number,
+        title: m.title,
+        description: m.description,
+        due_date: m.due_date,
+        start_date: m.start_date,
+        overdue,
+        status: match m.status {
+            MilestoneStatus::Open => gitquarry_wire::tracker::MilestoneStatus::Open,
+            MilestoneStatus::Closed => gitquarry_wire::tracker::MilestoneStatus::Closed,
+        },
+        open_issues: m.open_issues,
+        closed_issues: m.closed_issues,
+        created_at: m.created_at,
+        updated_at: m.updated_at,
+    }
+}
+
+pub(super) fn card_ref_from(dto: CardRefDto) -> CardRef {
+    match dto {
+        CardRefDto::Issue(n) => CardRef::Issue(n),
+        CardRefDto::MergeRequest(n) => CardRef::MergeRequest(n),
+        CardRefDto::Note(t) => CardRef::Note(t),
+    }
+}
+
+fn card_ref_dto(card: CardRef) -> CardRefDto {
+    match card {
+        CardRef::Issue(n) => CardRefDto::Issue(n),
+        CardRef::MergeRequest(n) => CardRefDto::MergeRequest(n),
+        CardRef::Note(t) => CardRefDto::Note(t),
+    }
+}
+
+pub(super) fn board_dto(board: Board) -> BoardStateDto {
+    BoardStateDto {
+        columns: board
+            .columns
+            .into_iter()
+            .map(|c: BoardColumn| BoardColumnDto {
+                name: c.name,
+                bound_state: c.bound_state,
+                wip_limit: c.wip_limit,
+                cards: c
+                    .cards
+                    .into_iter()
+                    .map(|card: BoardCard| BoardCardDto {
+                        id: card.id,
+                        card: card_ref_dto(card.card),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        next_card_id: board.next_card_id,
+    }
+}

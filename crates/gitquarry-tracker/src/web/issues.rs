@@ -1,0 +1,284 @@
+//! Issue handlers: list/get/create/edit/change/relations/close/reopen and
+//! state/field id lookups.
+
+use super::dto::{issue_ref_dto, issue_refs_dto, issue_summary};
+use super::*;
+
+// ---- issues ----
+
+/// `?numbers=1,2,3` reads only those issues, each with one get, instead of
+/// every issue of the repo: what a board needs for its cards.
+pub(super) async fn handler_issue_list(
+    State(state): State<Arc<TrackerState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let status_filter = params.get("status").and_then(|s| match s.as_str() {
+        "open" => Some(IssueStatus::Open),
+        "closed" => Some(IssueStatus::Closed),
+        _ => None,
+    });
+    let numbers = match params.get("numbers").map(|raw| validate::validate_issue_numbers(raw)) {
+        Some(Ok(numbers)) => Some(numbers),
+        Some(Err(e)) => return json_error(StatusCode::BAD_REQUEST, e.to_string()),
+        None => None,
+    };
+    let states = match issue::workflow_states(&state, &target).await {
+        Ok(states) => states,
+        Err(e) => return error_response(e),
+    };
+    let listed = match numbers {
+        Some(numbers) => issue::get_many(&state, &target, &numbers).await.map(|mut issues| {
+            if let Some(status) = status_filter {
+                issues.retain(|issue| issue.status(&states) == status);
+            }
+            issues
+        }),
+        None => issue::list(&state, &target, status_filter).await,
+    };
+    match listed {
+        Ok(issues) => Json(
+            issues
+                .into_iter()
+                .map(|issue| issue_summary(issue, &states))
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_issue_state_ids(
+    State(state): State<Arc<TrackerState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::state_ids_in_use(&state, &target).await {
+        Ok(ids) => Json(ids).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_issue_field_ids(
+    State(state): State<Arc<TrackerState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::field_ids_in_use(&state, &target).await {
+        Ok(ids) => Json(ids).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_issue_get(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let states = match issue::workflow_states(&state, &target).await {
+        Ok(states) => states,
+        Err(e) => return error_response(e),
+    };
+    match issue::get(&state, &target, number).await {
+        Ok(Some(issue)) => Json(issue_summary(issue, &states)).into_response(),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such issue"),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_issue_create(
+    State(state): State<Arc<TrackerState>>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<CreateIssueRequest>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let states = match issue::workflow_states(&state, &target).await {
+        Ok(states) => states,
+        Err(e) => return error_response(e),
+    };
+    let fields = issue::IssueFields {
+        priority: req.priority.as_deref(),
+        kind: req.kind.as_deref(),
+    };
+    match issue::create_with_fields(&state, &target, &req.title, &req.body, &req.actor, fields, API_LOCALE).await {
+        Ok(issue) => Json(issue_summary(issue, &states)).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_issue_edit(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<EditIssueRequest>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let edit = issue::IssueEdit {
+        title: &req.title,
+        body: &req.body,
+        labels_csv: &req.labels_csv,
+        assignees_csv: &req.assignees_csv,
+        milestone: req.milestone,
+        fields: issue::IssueFields {
+            priority: req.priority.as_deref(),
+            kind: req.kind.as_deref(),
+        },
+    };
+    match issue::edit(&state, &target, number, edit, API_LOCALE).await {
+        Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_issue_change(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<IssueChangeRequest>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let change = match &req {
+        IssueChangeRequest::AddLabel(name) => issue::IssueChange::AddLabel(name),
+        IssueChangeRequest::RemoveLabel(name) => issue::IssueChange::RemoveLabel(name),
+        IssueChangeRequest::SetAssignee(username) => issue::IssueChange::SetAssignee(username.as_deref()),
+        IssueChangeRequest::SetMilestone(number) => issue::IssueChange::SetMilestone(*number),
+        IssueChangeRequest::SetLabels(names) => issue::IssueChange::SetLabels(names),
+        IssueChangeRequest::SetAssignees(usernames) => issue::IssueChange::SetAssignees(usernames),
+        IssueChangeRequest::SetPriority(id) => issue::IssueChange::SetPriority(id.as_deref()),
+        IssueChangeRequest::SetKind(id) => issue::IssueChange::SetKind(id.as_deref()),
+        IssueChangeRequest::SetEstimate(points) => issue::IssueChange::SetEstimate(*points),
+    };
+    match issue::change(&state, &target, number, change, API_LOCALE).await {
+        Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_issue_relations(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::relations(&state, &target, number).await {
+        Ok(Some(relations)) => Json(IssueRelationsDto {
+            ancestors: relations.ancestors.into_iter().map(issue_ref_dto).collect(),
+            children: issue_refs_dto(relations.children),
+            blocked_by: relations.blocked_by.into_iter().map(issue_ref_dto).collect(),
+            blocks: relations.blocks.into_iter().map(issue_ref_dto).collect(),
+            mentioned_in: issue_refs_dto(relations.mentioned_in),
+        })
+        .into_response(),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such issue"),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_merge_request_mentions(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::merge_request_mentions(&state, &target, number).await {
+        Ok(refs) => Json(issue_refs_dto(refs)).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_issue_edit_relations(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<EditIssueRelationsRequest>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let edit = issue::RelationsEdit {
+        parent: req.parent,
+        blocks: &req.blocks,
+        blocked_by: &req.blocked_by,
+        estimate: req.estimate,
+    };
+    match issue::edit_relations(&state, &target, number, edit, API_LOCALE).await {
+        Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_issue_close(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<CloseIssueRequest>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::close(&state, &target, number, &req.actor, API_LOCALE).await {
+        Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_issue_reopen(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::reopen(&state, &target, number, API_LOCALE).await {
+        Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_issue_transition(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<TransitionIssueRequest>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::transition(&state, &target, number, &req.state, API_LOCALE).await {
+        Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}
