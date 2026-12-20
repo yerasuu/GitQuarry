@@ -25,7 +25,7 @@ axum = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 reqwest = { workspace = true }
 form_urlencoded = { workspace = true }
-tokio = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["process", "macros", "rt-multi-thread", "net", "time", "io-util", "sync"] }
 tempfile = { workspace = true }
 
 [lints.rust]
