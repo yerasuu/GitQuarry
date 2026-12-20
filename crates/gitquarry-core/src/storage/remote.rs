@@ -8,6 +8,10 @@ use std::path::Path;
 use std::sync::Arc;
 use tracing::warn;
 
+mod release_trash;
+
+pub use release_trash::{TrashCause, TrashEntry, TrashId, TrashKind, TrashRefusal, TrashStatus, TrashedRelease};
+
 /// Name of the object that acts as a repo's source of truth: refs + HEAD.
 /// Always updated via compare-and-swap on its etag.
 pub const MANIFEST_SUFFIX: &str = "refs.json";

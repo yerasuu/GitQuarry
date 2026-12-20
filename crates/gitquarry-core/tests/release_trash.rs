@@ -1,0 +1,249 @@
+use gitquarry_core::storage::remote::*;
+use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_test_support::{backend, cipher};
+use std::path::Path;
+use std::sync::Arc;
+
+const PREFIX: &str = "repos/trash-uid";
+
+const CAUSE: TrashCause<'static> = TrashCause {
+    deleted_by: "mirror:m1",
+    reason: "deleted on the remote",
+    origin: "mirror:m1",
+};
+
+fn remote(backend: &Arc<dyn Backend>) -> Remote {
+    Remote::new(backend.clone(), PREFIX.to_string(), cipher())
+}
+
+/// Uploads `bytes` as asset `filename` of `tag` and appends it to the
+/// release, creating the release if it has none, the way
+/// `domain::release::add_asset` lays it out. Returns the asset's object.
+async fn add_asset(remote: &Remote, tag: &str, filename: &str, bytes: &[u8], dir: &Path) -> String {
+    let object = unique_asset_object(filename);
+    let source = dir.join(&object);
+    tokio::fs::write(&source, bytes).await.unwrap();
+    remote.upload_asset(tag, &object, &source).await.unwrap();
+    let (mut release, etag) = remote.get_release(tag).await.unwrap();
+    release.tag = tag.to_string();
+    release.title = format!("Release {tag}");
+    release.assets.push(AssetMeta {
+        filename: filename.to_string(),
+        size: bytes.len() as u64,
+        sha256: "0".repeat(64),
+        uploaded_at: "2026-12-01T00:00:00Z".to_string(),
+        uploaded_by: "alice".to_string(),
+        signature: None,
+        signature_verified: false,
+        object: Some(object.clone()),
+    });
+    assert_eq!(remote.put_release(&release, etag.as_deref()).await.unwrap(), Cas::Ok);
+    object
+}
+
+async fn download(remote: &Remote, tag: &str, object: &str, dir: &Path) -> anyhow::Result<Vec<u8>> {
+    let dest = dir.join(format!("download-{object}"));
+    remote.download_asset(tag, object, &dest).await?;
+    Ok(tokio::fs::read(&dest).await?)
+}
+
+fn refusal(err: &anyhow::Error) -> &TrashRefusal {
+    err.downcast_ref::<TrashRefusal>()
+        .unwrap_or_else(|| panic!("expected a TrashRefusal, got {err:#}"))
+}
+
+#[tokio::test]
+async fn trash_then_restore_gives_back_the_same_release_and_bytes() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket.path());
+    let remote = remote(&backend);
+    let bytes: Vec<u8> = (0..(3 * 1024 * 1024 + 11)).map(|i| (i % 253) as u8).collect();
+    let object = add_asset(&remote, "v1.0", "app.tar.gz", &bytes, dir.path()).await;
+
+    let id = remote.trash_release("v1.0", CAUSE).await.unwrap();
+
+    assert_eq!(remote.get_release("v1.0").await.unwrap().1, None);
+    assert!(remote.list_release_tags().await.unwrap().is_empty());
+    let trash = remote.list_release_trash(Some("v1.0")).await.unwrap();
+    assert_eq!(trash.len(), 1);
+    assert_eq!(trash[0].id, id);
+    let record = &trash[0].record;
+    assert_eq!(record.kind, TrashKind::Release);
+    assert_eq!(record.status, TrashStatus::Trashed);
+    assert_eq!(record.deleted_by, "mirror:m1");
+    assert_eq!(record.origin, "mirror:m1");
+    assert_eq!(record.reason, "deleted on the remote");
+    assert!(record.deleted_at > 0);
+    assert_eq!(record.meta.title, "Release v1.0");
+
+    assert_eq!(remote.restore_release(&id).await.unwrap(), Cas::Ok);
+
+    let (release, etag) = remote.get_release("v1.0").await.unwrap();
+    assert!(etag.is_some());
+    assert_eq!(release.title, "Release v1.0");
+    assert_eq!(release.assets.len(), 1);
+    assert_eq!(release.assets[0].object_name(), object);
+    assert_eq!(download(&remote, "v1.0", &object, dir.path()).await.unwrap(), bytes);
+    let trash = remote.list_release_trash(None).await.unwrap();
+    assert_eq!(trash[0].record.status, TrashStatus::Restored);
+    let again = remote.restore_release(&id).await.unwrap_err();
+    assert!(matches!(refusal(&again), TrashRefusal::NotTrashed(_)));
+}
+
+#[tokio::test]
+async fn restore_is_refused_while_the_tag_has_a_live_release() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket.path());
+    let remote = remote(&backend);
+    add_asset(&remote, "v2", "old.bin", b"old bytes", dir.path()).await;
+    let id = remote.trash_release("v2", CAUSE).await.unwrap();
+    let newer = add_asset(&remote, "v2", "new.bin", b"new bytes", dir.path()).await;
+
+    assert_eq!(remote.restore_release(&id).await.unwrap(), Cas::Conflict);
+
+    let (release, _) = remote.get_release("v2").await.unwrap();
+    assert_eq!(release.assets.len(), 1);
+    assert_eq!(release.assets[0].object_name(), newer);
+    let trash = remote.list_release_trash(Some("v2")).await.unwrap();
+    assert_eq!(trash[0].record.status, TrashStatus::Trashed);
+}
+
+#[tokio::test]
+async fn asset_trash_and_restore_keep_the_release_and_the_bytes() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket.path());
+    let remote = remote(&backend);
+    add_asset(&remote, "v3", "keep.bin", b"kept", dir.path()).await;
+    let trashed = add_asset(&remote, "v3", "drop.bin", b"dropped then back", dir.path()).await;
+
+    let id = remote.trash_asset("v3", "drop.bin", CAUSE).await.unwrap();
+
+    let (release, _) = remote.get_release("v3").await.unwrap();
+    let names: Vec<_> = release.assets.iter().map(|a| a.filename.as_str()).collect();
+    assert_eq!(names, ["keep.bin"]);
+    let trash = remote.list_release_trash(Some("v3")).await.unwrap();
+    assert_eq!(trash[0].record.kind, TrashKind::Asset);
+    assert_eq!(trash[0].record.meta.assets.len(), 1);
+    assert_eq!(trash[0].record.meta.assets[0].filename, "drop.bin");
+
+    assert_eq!(remote.restore_release(&id).await.unwrap(), Cas::Ok);
+
+    let (release, _) = remote.get_release("v3").await.unwrap();
+    let names: Vec<_> = release.assets.iter().map(|a| a.filename.as_str()).collect();
+    assert_eq!(names, ["keep.bin", "drop.bin"]);
+    assert_eq!(
+        download(&remote, "v3", &trashed, dir.path()).await.unwrap(),
+        b"dropped then back"
+    );
+}
+
+#[tokio::test]
+async fn asset_restore_is_refused_when_the_filename_is_taken_again() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket.path());
+    let remote = remote(&backend);
+    add_asset(&remote, "v4", "a.bin", b"first", dir.path()).await;
+    let id = remote.trash_asset("v4", "a.bin", CAUSE).await.unwrap();
+    add_asset(&remote, "v4", "a.bin", b"second", dir.path()).await;
+
+    assert_eq!(remote.restore_release(&id).await.unwrap(), Cas::Conflict);
+
+    let missing = remote.trash_asset("v4", "nope.bin", CAUSE).await.unwrap_err();
+    assert!(matches!(refusal(&missing), TrashRefusal::NoAsset { .. }));
+    let no_release = remote.trash_release("v404", CAUSE).await.unwrap_err();
+    assert!(matches!(refusal(&no_release), TrashRefusal::NoRelease { .. }));
+}
+
+#[tokio::test]
+async fn two_assets_trashed_in_the_same_second_get_their_own_records() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket.path());
+    let remote = remote(&backend);
+    add_asset(&remote, "v5", "a.bin", b"a", dir.path()).await;
+    add_asset(&remote, "v5", "b.bin", b"b", dir.path()).await;
+
+    let first = remote.trash_asset("v5", "a.bin", CAUSE).await.unwrap();
+    let second = remote.trash_asset("v5", "b.bin", CAUSE).await.unwrap();
+
+    assert_ne!(first, second);
+    assert_eq!(remote.list_release_trash(Some("v5")).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn purge_deletes_the_trashed_objects_and_the_record() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket.path());
+    let remote = remote(&backend);
+    let object = add_asset(&remote, "v6", "gone.bin", b"to be purged", dir.path()).await;
+    let id = remote.trash_release("v6", CAUSE).await.unwrap();
+
+    remote.purge_trashed(&id).await.unwrap();
+
+    assert!(remote.list_release_trash(None).await.unwrap().is_empty());
+    assert!(download(&remote, "v6", &object, dir.path()).await.is_err());
+    let keys = backend.list_prefix(&format!("{PREFIX}/releases/v6/")).await.unwrap();
+    assert!(keys.is_empty(), "left behind: {keys:?}");
+    let gone = remote.purge_trashed(&id).await.unwrap_err();
+    assert!(matches!(refusal(&gone), TrashRefusal::NoRecord(_)));
+}
+
+#[tokio::test]
+async fn purging_a_restored_record_keeps_the_live_objects() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket.path());
+    let remote = remote(&backend);
+    let object = add_asset(&remote, "v7", "live.bin", b"live again", dir.path()).await;
+    let id = remote.trash_release("v7", CAUSE).await.unwrap();
+    assert_eq!(remote.restore_release(&id).await.unwrap(), Cas::Ok);
+
+    remote.purge_trashed(&id).await.unwrap();
+
+    assert!(remote.list_release_trash(None).await.unwrap().is_empty());
+    assert_eq!(
+        download(&remote, "v7", &object, dir.path()).await.unwrap(),
+        b"live again"
+    );
+}
+
+#[tokio::test]
+async fn record_ids_from_outside_must_name_a_trash_record() {
+    for bad in ["", "-1", "76-", "7-1", "76-1/../x", "../../refs-1", "7G-1", "76-1a"] {
+        assert!(bad.parse::<TrashId>().is_err(), "{bad:?} parsed");
+    }
+    assert_eq!(
+        "7631-1700000000".parse::<TrashId>().unwrap().as_str(),
+        "7631-1700000000"
+    );
+}
+
+/// A record that doesn't open under the bucket's key fails every call that
+/// reads it; nothing falls back to treating it as plaintext or as missing.
+#[tokio::test]
+async fn a_record_that_fails_to_decrypt_is_a_hard_error() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket.path());
+    let remote = remote(&backend);
+    add_asset(&remote, "v8", "x.bin", b"x", dir.path()).await;
+    let id = remote.trash_release("v8", CAUSE).await.unwrap();
+    let key = format!("{PREFIX}/release-trash/{id}.json");
+    let (mut sealed, etag) = backend.get(&key).await.unwrap();
+    let last = sealed.len() - 1;
+    sealed[last] ^= 0x01;
+    assert_eq!(backend.put_cas(&key, sealed, etag.as_deref()).await.unwrap(), Cas::Ok);
+
+    assert!(remote.list_release_trash(Some("v8")).await.is_err());
+    assert!(remote.list_release_trash(None).await.is_err());
+    let restore = remote.restore_release(&id).await.unwrap_err();
+    assert!(restore.downcast_ref::<TrashRefusal>().is_none());
+    let purge = remote.purge_trashed(&id).await.unwrap_err();
+    assert!(purge.downcast_ref::<TrashRefusal>().is_none());
+    assert_eq!(remote.get_release("v8").await.unwrap().1, None);
+}

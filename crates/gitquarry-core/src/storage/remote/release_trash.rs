@@ -1,0 +1,505 @@
+//! Recoverable deletion of a release or one asset (external-mirror concept
+//! §8.2, decision D1 of #510): a sealed record under `release-trash/` keeps
+//! the metadata while the asset objects stay where they are. Moving them is
+//! not an option, since each is sealed with its own S3 key as AAD and a move
+//! would mean decrypting and re-sealing every byte.
+//!
+//! The objects a record in [`TrashStatus::Trashed`] lists belong to the
+//! trash: [`Remote::delete_release`] and [`Remote::purge_trashed`] never
+//! delete one that another trashed record of the tag or the tag's live
+//! release still lists.
+
+use super::{AssetMeta, RELEASE_META_SUFFIX, RELEASES_PREFIX, ReleaseMeta, Remote};
+use crate::storage::{Cas, cas_retry_backoff, get_json, list_all_keys, put_json};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fmt;
+use std::str::FromStr;
+use tracing::warn;
+
+const TRASH_PREFIX: &str = "release-trash";
+const RECORD_SUFFIX: &str = ".json";
+
+/// How many read-modify-CAS rounds a trash or an asset restore makes before
+/// giving up, the same budget `domain::release::WRITE_ATTEMPTS` gives a
+/// release write that shares the record with the source-archive task.
+const WRITE_ATTEMPTS: u32 = 5;
+
+/// How many later seconds a new record id tries when the one for the current
+/// second is taken: trashing two assets of one tag within a second is
+/// ordinary, and the id has no other component to tell them apart.
+const ID_ATTEMPTS: u64 = 64;
+
+/// `<hex tag>-<unix secs>`, the name of a record under `release-trash/`.
+/// The tag is hex-encoded so a tag holding `/` stays one key segment and
+/// `<hex>-` is a prefix that matches one tag and no other (hex has no `-`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashId(String);
+
+impl TrashId {
+    fn new(tag: &str, secs: u64) -> Self {
+        TrashId(format!("{}-{secs}", hex_tag(tag)))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for TrashId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Refuses anything but the `<hex>-<digits>` shape, so an id taken from a
+/// request can only ever name a key under `release-trash/`.
+impl FromStr for TrashId {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let valid = s.split_once('-').is_some_and(|(hex, secs)| {
+            !hex.is_empty()
+                && hex.len().is_multiple_of(2)
+                && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                && !secs.is_empty()
+                && secs.bytes().all(|b| b.is_ascii_digit())
+        });
+        anyhow::ensure!(valid, "not a release trash record id: {s:?}");
+        Ok(TrashId(s.to_string()))
+    }
+}
+
+fn hex_tag(tag: &str) -> String {
+    use std::fmt::Write;
+    tag.bytes().fold(String::with_capacity(tag.len() * 2), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// Whether a record's objects still belong to the trash.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum TrashStatus {
+    #[default]
+    Trashed,
+    /// Its metadata is live again; the objects belong to the release.
+    Restored,
+    /// Written by a newer version. Read without failing, and treated as
+    /// still owning its objects: neither restored nor purged by this one.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a record took out of the live metadata.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum TrashKind {
+    /// The whole release: `meta` is its metadata as it was.
+    #[default]
+    Release,
+    /// One asset: `meta` is the release as it was with only that asset.
+    Asset,
+    /// Written by a newer version; never restored by this one.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct TrashedRelease {
+    #[serde(default)]
+    pub meta: ReleaseMeta,
+    #[serde(default)]
+    pub kind: TrashKind,
+    /// Unix seconds. The id carries a second too, which may be later than
+    /// this one when ids of the same second collided.
+    #[serde(default)]
+    pub deleted_at: u64,
+    #[serde(default)]
+    pub deleted_by: String,
+    #[serde(default)]
+    pub reason: String,
+    /// What deleted it, `mirror:<id>` for an external mirror's sync.
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub status: TrashStatus,
+}
+
+/// Who and why, stored on the record as given.
+#[derive(Debug, Clone, Copy)]
+pub struct TrashCause<'a> {
+    pub deleted_by: &'a str,
+    pub reason: &'a str,
+    pub origin: &'a str,
+}
+
+#[derive(Debug)]
+pub struct TrashEntry {
+    pub id: TrashId,
+    pub record: TrashedRelease,
+}
+
+/// A trash call refused on purpose, as opposed to a storage failure:
+/// `anyhow::Error::downcast_ref` tells them apart.
+#[derive(Debug)]
+pub enum TrashRefusal {
+    NoRelease {
+        tag: String,
+    },
+    NoAsset {
+        tag: String,
+        filename: String,
+    },
+    NoRecord(TrashId),
+    /// Restored already, or written by a newer version ([`TrashStatus::Unknown`]
+    /// or [`TrashKind::Unknown`]).
+    NotTrashed(TrashId),
+    /// The release kept changing for every attempt.
+    Busy {
+        tag: String,
+    },
+}
+
+impl fmt::Display for TrashRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TrashRefusal::NoRelease { tag } => write!(f, "release {tag} doesn't exist"),
+            TrashRefusal::NoAsset { tag, filename } => write!(f, "release {tag} has no asset {filename}"),
+            TrashRefusal::NoRecord(id) => write!(f, "no release trash record {id}"),
+            TrashRefusal::NotTrashed(id) => write!(f, "release trash record {id} is not in the trash"),
+            TrashRefusal::Busy { tag } => write!(f, "release {tag} kept changing, retry"),
+        }
+    }
+}
+
+impl std::error::Error for TrashRefusal {}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The object names a record's assets may be deleted under. A legacy asset
+/// object containing `/` or named `meta.json` may be another tag's (see
+/// [`Remote::delete_release`]), so it never is.
+fn deletable_objects(meta: &ReleaseMeta) -> impl Iterator<Item = &str> {
+    meta.assets
+        .iter()
+        .map(AssetMeta::object_name)
+        .filter(|object| !object.contains('/') && *object != RELEASE_META_SUFFIX)
+}
+
+fn release_shell(meta: &ReleaseMeta, assets: Vec<AssetMeta>) -> ReleaseMeta {
+    ReleaseMeta {
+        tag: meta.tag.clone(),
+        title: meta.title.clone(),
+        notes: meta.notes.clone(),
+        assets,
+        created_at: meta.created_at.clone(),
+        created_by: meta.created_by.clone(),
+        is_prerelease: meta.is_prerelease,
+        is_draft: meta.is_draft,
+    }
+}
+
+impl Remote {
+    fn trash_key(&self, id: &TrashId) -> String {
+        self.key(&format!("{TRASH_PREFIX}/{id}{RECORD_SUFFIX}"))
+    }
+
+    /// Writes `record` under a fresh id for its tag.
+    async fn put_new_record(&self, record: &TrashedRelease) -> Result<TrashId> {
+        for secs in record.deleted_at..record.deleted_at + ID_ATTEMPTS {
+            let id = TrashId::new(&record.meta.tag, secs);
+            let cas = put_json(self.backend.as_ref(), &self.trash_key(&id), record, None, &self.cipher).await?;
+            if cas == Cas::Ok {
+                return Ok(id);
+            }
+        }
+        anyhow::bail!(
+            "release {}: no free trash record id in {ID_ATTEMPTS} seconds",
+            record.meta.tag
+        )
+    }
+
+    /// Drops a record this call wrote and that never took effect.
+    async fn drop_record(&self, id: &TrashId) -> Result<()> {
+        self.backend.delete(&self.trash_key(id)).await?;
+        Ok(())
+    }
+
+    /// Moves the release of `tag` to the trash: the record first, then the
+    /// metadata, so no moment exists where the release is in neither. Its
+    /// asset objects stay in place.
+    ///
+    /// The backend has no conditional delete, so the metadata is deleted
+    /// only after a re-read finds it at the etag the record was copied from;
+    /// an edit landing between that re-read and the delete is lost. A
+    /// release that changed is read again, up to [`WRITE_ATTEMPTS`] times.
+    ///
+    /// # Errors
+    ///
+    /// [`TrashRefusal::NoRelease`] or [`TrashRefusal::Busy`]; a storage or
+    /// decrypt failure otherwise. A failure after the record landed leaves
+    /// both the release and the record, which [`Self::purge_trashed`] and
+    /// [`Self::delete_release`] tolerate.
+    pub async fn trash_release(&self, tag: &str, cause: TrashCause<'_>) -> Result<TrashId> {
+        for attempt in 1..=WRITE_ATTEMPTS {
+            let (mut meta, etag) = self.get_release(tag).await?;
+            let Some(etag) = etag else {
+                return Err(TrashRefusal::NoRelease { tag: tag.to_string() }.into());
+            };
+            // The restore writes back under `meta.tag`, never under the tag
+            // the record was trashed from, so the two must agree.
+            meta.tag = tag.to_string();
+            let record = TrashedRelease {
+                meta,
+                kind: TrashKind::Release,
+                deleted_at: now_secs(),
+                deleted_by: cause.deleted_by.to_string(),
+                reason: cause.reason.to_string(),
+                origin: cause.origin.to_string(),
+                status: TrashStatus::Trashed,
+            };
+            let id = self.put_new_record(&record).await?;
+            let (_, current) = self.backend.get(&self.release_key(tag)).await?;
+            if current.as_deref() == Some(etag.as_str()) {
+                self.backend
+                    .delete(&self.release_key(tag))
+                    .await
+                    .with_context(|| format!("deleting release {tag} after trashing it as {id}"))?;
+                return Ok(id);
+            }
+            self.drop_record(&id).await?;
+            if attempt < WRITE_ATTEMPTS {
+                cas_retry_backoff(attempt).await;
+            }
+        }
+        Err(TrashRefusal::Busy { tag: tag.to_string() }.into())
+    }
+
+    /// Moves one asset of the release of `tag` to the trash: a record holding
+    /// the release with only that asset, then a CAS of the metadata without
+    /// it. The object stays in place.
+    ///
+    /// # Errors
+    ///
+    /// [`TrashRefusal::NoRelease`], [`TrashRefusal::NoAsset`] or
+    /// [`TrashRefusal::Busy`]; a storage or decrypt failure otherwise.
+    pub async fn trash_asset(&self, tag: &str, filename: &str, cause: TrashCause<'_>) -> Result<TrashId> {
+        for attempt in 1..=WRITE_ATTEMPTS {
+            let (mut meta, etag) = self.get_release(tag).await?;
+            if etag.is_none() {
+                return Err(TrashRefusal::NoRelease { tag: tag.to_string() }.into());
+            }
+            let Some(index) = meta.assets.iter().position(|a| a.filename == filename) else {
+                return Err(TrashRefusal::NoAsset {
+                    tag: tag.to_string(),
+                    filename: filename.to_string(),
+                }
+                .into());
+            };
+            let asset = meta.assets.remove(index);
+            let record = TrashedRelease {
+                meta: release_shell(&meta, vec![asset]),
+                kind: TrashKind::Asset,
+                deleted_at: now_secs(),
+                deleted_by: cause.deleted_by.to_string(),
+                reason: cause.reason.to_string(),
+                origin: cause.origin.to_string(),
+                status: TrashStatus::Trashed,
+            };
+            let id = self.put_new_record(&record).await?;
+            if self.put_release(&meta, etag.as_deref()).await? == Cas::Ok {
+                return Ok(id);
+            }
+            self.drop_record(&id).await?;
+            if attempt < WRITE_ATTEMPTS {
+                cas_retry_backoff(attempt).await;
+            }
+        }
+        Err(TrashRefusal::Busy { tag: tag.to_string() }.into())
+    }
+
+    /// Every record, or only those of `tag`, in id order (per tag, oldest
+    /// first). Restored records are included; [`TrashedRelease::status`]
+    /// tells them apart.
+    ///
+    /// # Errors
+    ///
+    /// Any record that can't be read or decrypted fails the whole listing:
+    /// skipping it would hide trashed bytes from the quota and from the
+    /// objects [`Self::delete_release`] must keep.
+    pub async fn list_release_trash(&self, tag: Option<&str>) -> Result<Vec<TrashEntry>> {
+        let dir = self.key(&format!("{TRASH_PREFIX}/"));
+        let scan = match tag {
+            Some(tag) => format!("{dir}{}-", hex_tag(tag)),
+            None => dir.clone(),
+        };
+        let keys = list_all_keys(self.backend.as_ref(), &scan).await?;
+        let mut entries = Vec::with_capacity(keys.len());
+        for key in keys {
+            let Some(id) = key
+                .strip_prefix(&dir)
+                .and_then(|name| name.strip_suffix(RECORD_SUFFIX))
+                .and_then(|name| name.parse::<TrashId>().ok())
+            else {
+                warn!(key, "release trash: object that isn't a record, ignored");
+                continue;
+            };
+            let (record, _etag): (TrashedRelease, _) = get_json(self.backend.as_ref(), &key, &self.cipher)
+                .await
+                .with_context(|| format!("reading release trash record {id}"))?;
+            entries.push(TrashEntry { id, record });
+        }
+        Ok(entries)
+    }
+
+    /// Object names under `releases/<tag>/assets/` that a record of `tag`
+    /// other than `except` still holds in the trash. A record of unknown
+    /// status keeps its objects too.
+    pub(super) async fn trashed_objects(&self, tag: &str, except: Option<&TrashId>) -> Result<BTreeSet<String>> {
+        Ok(self
+            .list_release_trash(Some(tag))
+            .await?
+            .into_iter()
+            .filter(|entry| Some(&entry.id) != except && entry.record.status != TrashStatus::Restored)
+            .flat_map(|entry| {
+                entry
+                    .record
+                    .meta
+                    .assets
+                    .into_iter()
+                    .map(|a| a.object_name().to_string())
+            })
+            .collect())
+    }
+
+    async fn get_record(&self, id: &TrashId) -> Result<(TrashedRelease, String)> {
+        let (record, etag) = get_json(self.backend.as_ref(), &self.trash_key(id), &self.cipher)
+            .await
+            .with_context(|| format!("reading release trash record {id}"))?;
+        let etag = etag.ok_or_else(|| TrashRefusal::NoRecord(id.clone()))?;
+        Ok((record, etag))
+    }
+
+    /// Puts a trashed release or asset back. A release is created with
+    /// `put_release(None)`, so it never replaces a release made since; an
+    /// asset is appended to the tag's live release by CAS.
+    ///
+    /// `Cas::Conflict` is a refusal by the release's current state: the tag
+    /// has a release again (release record), or it has none or already has
+    /// an asset of that filename (asset record), or the release kept
+    /// changing. Nothing was written then.
+    ///
+    /// Once the metadata is live the record is marked
+    /// [`TrashStatus::Restored`]; if that write is lost the record still says
+    /// trashed, which only keeps its objects from being deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`TrashRefusal::NoRecord`] or [`TrashRefusal::NotTrashed`]; a storage
+    /// or decrypt failure otherwise.
+    pub async fn restore_release(&self, id: &TrashId) -> Result<Cas> {
+        let (mut record, record_etag) = self.get_record(id).await?;
+        if record.status != TrashStatus::Trashed {
+            return Err(TrashRefusal::NotTrashed(id.clone()).into());
+        }
+        let restored = match record.kind {
+            TrashKind::Release => self.put_release(&record.meta, None).await?,
+            TrashKind::Asset => self.append_asset(&record.meta).await?,
+            TrashKind::Unknown => return Err(TrashRefusal::NotTrashed(id.clone()).into()),
+        };
+        if restored == Cas::Conflict {
+            return Ok(Cas::Conflict);
+        }
+        record.status = TrashStatus::Restored;
+        let marked = put_json(
+            self.backend.as_ref(),
+            &self.trash_key(id),
+            &record,
+            Some(&record_etag),
+            &self.cipher,
+        )
+        .await
+        .with_context(|| format!("release {} restored, but not its trash record {id}", record.meta.tag))?;
+        if marked == Cas::Conflict {
+            warn!(tag = record.meta.tag, %id, "release restored, its trash record changed meanwhile");
+        }
+        Ok(Cas::Ok)
+    }
+
+    async fn append_asset(&self, trashed: &ReleaseMeta) -> Result<Cas> {
+        let Some(asset) = trashed.assets.first() else {
+            return Ok(Cas::Conflict);
+        };
+        for attempt in 1..=WRITE_ATTEMPTS {
+            let (mut meta, etag) = self.get_release(&trashed.tag).await?;
+            if etag.is_none() || meta.assets.iter().any(|a| a.filename == asset.filename) {
+                return Ok(Cas::Conflict);
+            }
+            meta.assets.push(AssetMeta {
+                filename: asset.filename.clone(),
+                size: asset.size,
+                sha256: asset.sha256.clone(),
+                uploaded_at: asset.uploaded_at.clone(),
+                uploaded_by: asset.uploaded_by.clone(),
+                signature: asset.signature.clone(),
+                signature_verified: asset.signature_verified,
+                object: Some(asset.object_name().to_string()),
+            });
+            if self.put_release(&meta, etag.as_deref()).await? == Cas::Ok {
+                return Ok(Cas::Ok);
+            }
+            if attempt < WRITE_ATTEMPTS {
+                cas_retry_backoff(attempt).await;
+            }
+        }
+        Ok(Cas::Conflict)
+    }
+
+    /// Deletes a record's asset objects, then the record: irreversible. A
+    /// restored record's objects belong to the live release, so only the
+    /// record goes; any object the tag's live release or another trashed
+    /// record still lists is kept too.
+    ///
+    /// # Errors
+    ///
+    /// [`TrashRefusal::NoRecord`], or [`TrashRefusal::NotTrashed`] for a
+    /// record a newer version wrote. If the backend doesn't confirm every
+    /// object delete the record is kept, so the purge can be retried.
+    pub async fn purge_trashed(&self, id: &TrashId) -> Result<()> {
+        let (record, _etag) = self.get_record(id).await?;
+        if record.status == TrashStatus::Unknown || record.kind == TrashKind::Unknown {
+            return Err(TrashRefusal::NotTrashed(id.clone()).into());
+        }
+        if record.status == TrashStatus::Trashed {
+            let tag = &record.meta.tag;
+            let mut kept = self.trashed_objects(tag, Some(id)).await?;
+            let (live, live_etag) = self
+                .get_release(tag)
+                .await
+                .with_context(|| format!("reading release {tag} before purging {id}"))?;
+            if live_etag.is_some() {
+                kept.extend(live.assets.iter().map(|a| a.object_name().to_string()));
+            }
+            let keys: Vec<String> = deletable_objects(&record.meta)
+                .filter(|object| !kept.contains(*object))
+                .map(|object| self.key(&format!("{RELEASES_PREFIX}/{tag}/assets/{object}")))
+                .collect();
+            if !keys.is_empty() {
+                let outcome = self.backend.delete_many(&keys).await?;
+                if outcome.confirmed < outcome.attempted {
+                    anyhow::bail!(
+                        "purging {id}: {} of {} asset objects not deleted, record kept for a retry",
+                        outcome.attempted - outcome.confirmed,
+                        outcome.attempted
+                    );
+                }
+            }
+        }
+        self.drop_record(id).await
+    }
+}
