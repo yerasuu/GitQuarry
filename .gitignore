@@ -10,3 +10,6 @@ __pycache__/
 /docs/
 /.brain/
 /.claude/
+/core.pid
+/deploy/.env
+/gitquarry.code-workspace
