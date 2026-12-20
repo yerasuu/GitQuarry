@@ -1,0 +1,248 @@
+/// One repo label with its colour, as core's `GET /_internal/repos/labels`
+/// lists it next to the bare names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoLabelColor {
+    pub name: String,
+    pub color: String,
+}
+
+/// `GET /_internal/repos/issue-fields` (tracker → core): the repo's
+/// effective priorities and kinds, defaults already applied, so neither list
+/// is ever empty.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IssueFieldChoices {
+    #[serde(default)]
+    pub priorities: Vec<IssueChoice>,
+    #[serde(default)]
+    pub kinds: Vec<IssueChoice>,
+}
+
+/// `GET /_internal/issues/field-ids` (webui → tracker): every priority and
+/// kind id at least one issue holds, what the settings page refuses to drop.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IssueFieldIdsInUse {
+    #[serde(default)]
+    pub priorities: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub kinds: std::collections::BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IssueStatus {
+    #[default]
+    Open,
+    Closed,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct IssueSummary {
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    /// Derived from [`Self::state`]'s `terminal` flag by tracker, which is
+    /// what every open/closed consumer reads.
+    #[serde(default)]
+    pub status: IssueStatus,
+    /// The issue's [`WorkflowState::id`]; may name a state the repo has
+    /// since deleted, which reads as open.
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub assignees: Vec<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub milestone: Option<u64>,
+    /// As stored on this issue alone: `blocks`/`blocked_by` may lack the
+    /// half of a pair whose mirror write never landed. What a page displays
+    /// is [`IssueRelationsDto`], which reads both sides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<u32>,
+    /// An [`IssueChoice::id`] of the repo's priorities; may name one the
+    /// repo has since removed, which a page shows as the bare id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    /// As [`Self::priority`], for the repo's kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    /// Who closed the issue and when, as stored; `None` while open. See
+    /// [`gitquarry_tracker::storage::issues::IssueMeta::closed_by`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<String>,
+}
+
+/// Another issue as an issue page lists it: enough to link it and say
+/// whether it is still open.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct IssueRefDto {
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub status: IssueStatus,
+}
+
+/// A list cut at a fixed size. `partial` says the cut happened, so a page
+/// can say the list is incomplete instead of passing it off as everything.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct IssueRefsDto {
+    #[serde(default)]
+    pub issues: Vec<IssueRefDto>,
+    #[serde(default)]
+    pub partial: bool,
+}
+
+/// What an issue page shows about the issues around it, worked out by
+/// tracker from one scan of the repo's issues at read time.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct IssueRelationsDto {
+    /// Root first, ending with the direct parent.
+    #[serde(default)]
+    pub ancestors: Vec<IssueRefDto>,
+    #[serde(default)]
+    pub children: IssueRefsDto,
+    /// Both sides of each pair: an issue listing this one in its `blocks`
+    /// is here even if this one's `blocked_by` lost it.
+    #[serde(default)]
+    pub blocked_by: Vec<IssueRefDto>,
+    #[serde(default)]
+    pub blocks: Vec<IssueRefDto>,
+    /// Issues whose body mentions this issue's `#N`.
+    #[serde(default)]
+    pub mentioned_in: IssueRefsDto,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct IssueCommentDto {
+    /// The thread storage key — what a follow-up edit/delete addresses this
+    /// comment by, same "the thread key is the comment's only id" shape
+    /// `gitquarry-tracker`'s own `storage::thread` module already has.
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateIssueRequest {
+    pub title: String,
+    pub body: String,
+    pub actor: String,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+/// `POST /_internal/issues/{number}/close`: the same already-decided
+/// identity `webui` resolves for every other write, recorded on the issue
+/// as who closed it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloseIssueRequest {
+    pub actor: String,
+}
+
+/// Replaces every field it carries; `None` clears `milestone`, `priority`
+/// and `kind`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditIssueRequest {
+    pub title: String,
+    pub body: String,
+    pub labels_csv: String,
+    pub assignees_csv: String,
+    pub milestone: Option<u64>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+/// One field of an issue changed on its own
+/// (`POST /_internal/issues/{number}/change`): what a bulk action on the
+/// issue list applies to each selected issue. Tracker reads and writes the
+/// issue under one CAS, leaving every other field as stored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", content = "value", rename_all = "snake_case")]
+pub enum IssueChangeRequest {
+    AddLabel(String),
+    RemoveLabel(String),
+    /// `None` leaves the issue unassigned.
+    SetAssignee(Option<String>),
+    /// `None` takes the issue off its milestone.
+    SetMilestone(Option<u64>),
+    /// Replaces every label.
+    SetLabels(Vec<String>),
+    /// Replaces every assignee.
+    SetAssignees(Vec<String>),
+    /// `None` clears it.
+    SetPriority(Option<String>),
+    /// `None` clears it.
+    SetKind(Option<String>),
+    /// `None` clears it.
+    SetEstimate(Option<u32>),
+}
+
+/// Replaces an issue's parent, dependencies and estimate whole: an empty
+/// list or `None` clears that field.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EditIssueRelationsRequest {
+    #[serde(default)]
+    pub parent: Option<u64>,
+    #[serde(default)]
+    pub blocks: Vec<u64>,
+    #[serde(default)]
+    pub blocked_by: Vec<u64>,
+    #[serde(default)]
+    pub estimate: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransitionIssueRequest {
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddIssueCommentRequest {
+    pub actor: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditIssueCommentRequest {
+    pub actor: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteIssueCommentRequest {
+    pub actor: String,
+    /// Same "caller already resolved this" posture every field here has —
+    /// `webui`'s own `require_manage_permission` check, not re-derived.
+    pub is_moderator: bool,
+}
+
+use serde::{Deserialize, Serialize};
+
+use super::workflow::IssueChoice;
