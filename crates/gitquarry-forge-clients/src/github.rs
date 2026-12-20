@@ -2,10 +2,11 @@
 //! real-account [`super::ForgeApi`] implementation. GitLab/Codeberg follow
 //! the same shape once this one's anti-loop bookkeeping is proven.
 
-use super::{ForgeApi, MrPatch, NewRemoteMr, RemoteComment, RemoteMr, RemoteMrState};
+use super::http::ForgeHttp;
+use super::{Conditional, ForgeApi, ForgeError, MrPatch, NewRemoteMr, Pacing, RemoteComment, RemoteMr, RemoteMrState};
 use anyhow::{Context, Result, bail};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
 use tracing::warn;
 
 /// github.com's API lives on its own host; every GitHub Enterprise Server
@@ -14,7 +15,6 @@ use tracing::warn;
 /// `api.github.com` sent an Enterprise mirror's token to github.com and
 /// asked it about a repo path that only exists on the private instance.
 const DOTCOM_API_BASE: &str = "https://api.github.com";
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// GitHub rejects requests with no `User-Agent` outright (403) — unlike
 /// every other outbound call this codebase makes (loopback IPC
 /// instances, which don't gate on it), this one's mandatory.
@@ -33,8 +33,7 @@ pub struct GitHubForge {
     api_base: String,
     owner: String,
     repo: String,
-    token: String,
-    client: reqwest::Client,
+    http: ForgeHttp,
 }
 
 impl GitHubForge {
@@ -43,27 +42,44 @@ impl GitHubForge {
     /// scheme, no control/whitespace chars), so this only ever has to parse
     /// the path, not re-validate the whole URL shape.
     pub fn new(remote_url: &str, token: &str) -> Result<Self> {
+        Self::with_pacing(remote_url, token, Pacing::default())
+    }
+
+    /// [`Self::new`] with the caller's own rate-limit and write pacing.
+    pub fn with_pacing(remote_url: &str, token: &str, pacing: Pacing) -> Result<Self> {
         super::check_authority(remote_url)?;
         let (owner, repo) = parse_owner_repo(remote_url)?;
         super::check_path_segment("repository owner", &owner)?;
         super::check_path_segment("repository name", &repo)?;
-        let client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            // No redirect following. The instance's host allowlist is what
-            // decides where a mirror may make this server open connections;
-            // a 302 from an allowed host would otherwise pick a different
-            // destination — including one inside the network the server
-            // sits in — after that check already passed.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .context("building the GitHub HTTP client")?;
+        let http = ForgeHttp::new(token, pacing).context("building the GitHub HTTP client")?;
         Ok(GitHubForge {
             api_base: api_base_for(remote_url),
             owner,
             repo,
-            token: token.to_string(),
-            client,
+            http,
         })
+    }
+
+    /// One MR, sent as a conditional GET when `etag` is what an earlier
+    /// fetch returned; a 304 costs nothing against GitHub's primary limit.
+    ///
+    /// # Errors
+    ///
+    /// A missing MR is a [`ForgeError::Status`] with status 404, like any
+    /// other refusal, so a caller can downcast and tell them apart.
+    pub async fn get_merge_request_if_changed(&self, number: u64, etag: Option<&str>) -> Result<Conditional<RemoteMr>> {
+        let url = self.pulls_url(&format!("/{number}"));
+        match self
+            .http
+            .send_conditional(self.request(Method::GET, &url), etag)
+            .await?
+        {
+            Conditional::NotModified => Ok(Conditional::NotModified),
+            Conditional::Fresh { value, etag } => Ok(Conditional::Fresh {
+                value: json::<GhPullRequest>(value, &url).await?.into(),
+                etag,
+            }),
+        }
     }
 
     fn pulls_url(&self, suffix: &str) -> String {
@@ -74,10 +90,10 @@ impl GitHubForge {
         format!("{}/repos/{}/{}/issues{suffix}", self.api_base, self.owner, self.repo)
     }
 
-    fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
-        self.client
+    fn request(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
+        self.http
             .request(method, url)
-            .bearer_auth(&self.token)
+            .bearer_auth(self.http.token())
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", USER_AGENT)
@@ -223,14 +239,30 @@ struct GhNewComment<'a> {
     body: &'a str,
 }
 
-async fn ok_json<T: for<'de> Deserialize<'de>>(forge: &GitHubForge, resp: reqwest::Response, url: &str) -> Result<T> {
-    let status = resp.status();
-    if !status.is_success() {
-        bail!("{}", super::error_body(resp, url, &forge.token).await);
-    }
+async fn json<T: for<'de> Deserialize<'de>>(resp: reqwest::Response, url: &str) -> Result<T> {
     resp.json()
         .await
         .with_context(|| format!("{url} returned malformed JSON"))
+}
+
+impl GitHubForge {
+    async fn get_json<T: for<'de> Deserialize<'de>>(&self, url: &str) -> Result<(T, Option<String>)> {
+        let resp = self.http.send(self.request(Method::GET, url)).await?;
+        let next = super::next_link(resp.headers());
+        Ok((json(resp, url).await?, next))
+    }
+
+    /// The next page's URL, refused unless it stays on this forge's API:
+    /// the `Link` header is the server's choice, and following it blindly
+    /// would let a forge point this server's token at another host.
+    fn checked_next(&self, next: Option<String>) -> Result<Option<String>> {
+        match next {
+            Some(url) if !url.starts_with(&format!("{}/", self.api_base)) => {
+                bail!("GitHub pagination link leaves {}: {url}", self.api_base)
+            }
+            next => Ok(next),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -243,59 +275,48 @@ impl ForgeApi for GitHubForge {
         // cursor (a mirror's first tick) it does page, or the repo's older
         // MRs would never be discovered at all.
         let mut out = Vec::new();
-        for page in 1..=MAX_PAGES {
-            let url = self.pulls_url(&format!(
-                "?state=all&sort=updated&direction=desc&per_page={PER_PAGE}&page={page}"
-            ));
-            let resp = self
-                .request(reqwest::Method::GET, &url)
-                .send()
-                .await
-                .with_context(|| format!("couldn't reach {url}"))?;
-            let mrs: Vec<GhPullRequest> = ok_json(self, resp, &url).await?;
-            let last_page = mrs.len() < PER_PAGE;
+        let mut url = self.pulls_url(&format!("?state=all&sort=updated&direction=desc&per_page={PER_PAGE}"));
+        for _ in 0..MAX_PAGES {
+            let (mrs, next): (Vec<GhPullRequest>, _) = self.get_json(&url).await?;
+            let page_len = mrs.len();
             let before = out.len();
             out.extend(
                 mrs.into_iter()
                     .map(RemoteMr::from)
                     .take_while(|mr| since.is_none_or(|since| !crate::stamp::later(since, &mr.updated_at))),
             );
-            let crossed_cursor = out.len() - before < PER_PAGE;
-            if last_page || crossed_cursor {
-                return Ok(out);
+            let crossed_cursor = out.len() - before < page_len;
+            match self.checked_next(next)? {
+                Some(next) if !crossed_cursor => url = next,
+                _ => return Ok(out),
             }
         }
-        warn!("stopped listing GitHub MRs after {MAX_PAGES} pages, older ones not synced");
+        warn!(
+            max_pages = MAX_PAGES,
+            "stopped listing GitHub MRs, older ones not synced"
+        );
         Ok(out)
     }
 
     async fn get_merge_request(&self, number: u64) -> Result<Option<RemoteMr>> {
-        let url = self.pulls_url(&format!("/{number}"));
-        let resp = self
-            .request(reqwest::Method::GET, &url)
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+        match self.get_merge_request_if_changed(number, None).await {
+            Ok(Conditional::Fresh { value, .. }) => Ok(Some(value)),
+            Ok(Conditional::NotModified) => bail!("GitHub answered 304 to an unconditional GET of MR #{number}"),
+            Err(e) if matches!(e.downcast_ref(), Some(ForgeError::Status { status: 404, .. })) => Ok(None),
+            Err(e) => Err(e),
         }
-        Ok(Some(ok_json::<GhPullRequest>(self, resp, &url).await?.into()))
     }
 
     async fn create_merge_request(&self, new: NewRemoteMr) -> Result<RemoteMr> {
         let url = self.pulls_url("");
-        let resp = self
-            .request(reqwest::Method::POST, &url)
-            .json(&GhNewPr {
-                title: &new.title,
-                body: &new.body,
-                head: &new.head,
-                base: &new.base,
-            })
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        Ok(ok_json::<GhPullRequest>(self, resp, &url).await?.into())
+        let req = self.request(Method::POST, &url).json(&GhNewPr {
+            title: &new.title,
+            body: &new.body,
+            head: &new.head,
+            base: &new.base,
+        });
+        let resp = self.http.send(req).await?;
+        Ok(json::<GhPullRequest>(resp, &url).await?.into())
     }
 
     async fn update_merge_request(&self, number: u64, patch: MrPatch) -> Result<()> {
@@ -310,35 +331,19 @@ impl ForgeApi for GitHubForge {
             Some(RemoteMrState::Closed) => Some("closed"),
             Some(RemoteMrState::Merged) | None => None,
         };
-        let resp = self
-            .request(reqwest::Method::PATCH, &url)
-            .json(&GhPatchPr {
-                title: patch.title.as_deref(),
-                body: patch.body.as_deref(),
-                state,
-            })
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            bail!("{}", super::error_body(resp, &url, &self.token).await);
-        }
+        let req = self.request(Method::PATCH, &url).json(&GhPatchPr {
+            title: patch.title.as_deref(),
+            body: patch.body.as_deref(),
+            state,
+        });
+        self.http.send(req).await?;
         Ok(())
     }
 
     async fn accept_merge_request(&self, number: u64) -> Result<RemoteMr> {
         let url = self.pulls_url(&format!("/{number}/merge"));
-        let resp = self
-            .request(reqwest::Method::PUT, &url)
-            .json(&serde_json::json!({}))
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            bail!("{}", super::error_body(resp, &url, &self.token).await);
-        }
+        let req = self.request(Method::PUT, &url).json(&serde_json::json!({}));
+        self.http.send(req).await?;
         // The merge response itself only carries `{sha, merged, message}` —
         // not `merged_at`/`merged_by`, which `mark_merged_externally` also
         // wants — so this re-fetches the now-merged MR instead of mapping
@@ -352,32 +357,29 @@ impl ForgeApi for GitHubForge {
         // GitHub models MR comments as issue comments — an MR *is* an issue
         // under the hood, same numbering.
         let mut out = Vec::new();
-        for page in 1..=MAX_PAGES {
-            let url = self.issues_url(&format!("/{number}/comments?per_page={PER_PAGE}&page={page}"));
-            let resp = self
-                .request(reqwest::Method::GET, &url)
-                .send()
-                .await
-                .with_context(|| format!("couldn't reach {url}"))?;
-            let comments: Vec<GhComment> = ok_json(self, resp, &url).await?;
-            let last_page = comments.len() < PER_PAGE;
+        let mut url = self.issues_url(&format!("/{number}/comments?per_page={PER_PAGE}"));
+        for _ in 0..MAX_PAGES {
+            let (comments, next): (Vec<GhComment>, _) = self.get_json(&url).await?;
             out.extend(comments.into_iter().map(RemoteComment::from));
-            if last_page {
-                return Ok(out);
+            match self.checked_next(next)? {
+                Some(next) => url = next,
+                None => return Ok(out),
             }
         }
-        warn!("stopped listing comments on GitHub MR #{number} after {MAX_PAGES} pages, the rest wasn't imported");
+        warn!(
+            mr = number,
+            max_pages = MAX_PAGES,
+            "stopped listing GitHub MR comments, the rest wasn't imported"
+        );
         Ok(out)
     }
 
     async fn add_comment(&self, number: u64, body: &str) -> Result<RemoteComment> {
         let url = self.issues_url(&format!("/{number}/comments"));
         let resp = self
-            .request(reqwest::Method::POST, &url)
-            .json(&GhNewComment { body })
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        Ok(ok_json::<GhComment>(self, resp, &url).await?.into())
+            .http
+            .send(self.request(Method::POST, &url).json(&GhNewComment { body }))
+            .await?;
+        Ok(json::<GhComment>(resp, &url).await?.into())
     }
 }

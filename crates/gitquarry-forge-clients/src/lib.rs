@@ -15,7 +15,10 @@
 pub mod codeberg;
 pub mod github;
 pub mod gitlab;
+mod http;
 pub mod stamp;
+
+pub use http::{Conditional, ForgeError, Pacing, next_link};
 
 use anyhow::{Result, bail};
 
@@ -49,9 +52,12 @@ pub const PUBLIC_FORGE_HOSTS: [&str; 3] = ["github.com", "gitlab.com", "codeberg
 pub(crate) async fn error_body(resp: reqwest::Response, url: &str, token: &str) -> String {
     let status = resp.status();
     let body = resp.text().await.unwrap_or_default();
-    let line = format!("{url} returned {status}: {body}");
+    redact(&format!("{url} returned {status}: {body}"), token)
+}
+
+pub(crate) fn redact(line: &str, token: &str) -> String {
     if token.is_empty() {
-        return line;
+        return line.to_string();
     }
     line.replace(token, "<redacted>")
 }
