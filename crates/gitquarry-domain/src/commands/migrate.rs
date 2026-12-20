@@ -102,6 +102,21 @@ pub async fn run(rest: &[String]) -> Result<()> {
         migrations::awaiting_contract(backend.as_ref(), &cipher).await?.len(),
         step,
     );
+    // The contract step rewrites live config/metadata shapes; the rolling
+    // step happens on every ordinary startup and would bury the trail.
+    // Recorded even when nothing was pending: the act of running the contract
+    // step is what the trail is for, not the number of objects it changed.
+    if apply && step == Step::Contract {
+        gitquarry_core::storage::audit::record(
+            backend.as_ref(),
+            &cipher,
+            &super::operator::actor(),
+            "instance.migrate",
+            &bucket,
+            Some(format!("contract step: {} migration(s) applied", outcomes.len())),
+        )
+        .await;
+    }
     if outcomes.is_empty() {
         info!("gitquarry: nothing pending.");
         return Ok(());
@@ -118,20 +133,6 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 outcome.incomplete
             );
         }
-    }
-
-    // The contract step rewrites live config/metadata shapes; the rolling
-    // step happens on every ordinary startup and would bury the trail.
-    if apply && step == Step::Contract {
-        gitquarry_core::storage::audit::record(
-            backend.as_ref(),
-            &cipher,
-            &super::operator::actor(),
-            "instance.migrate",
-            &bucket,
-            Some(format!("contract step: {} migration(s) applied", outcomes.len())),
-        )
-        .await;
     }
 
     match (apply, step) {

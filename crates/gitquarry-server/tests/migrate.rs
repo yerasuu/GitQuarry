@@ -29,6 +29,18 @@ fn migrate(config: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// Runs `migrate` with `GITQUARRY_ACTOR` set, as a deploy wrapper would.
+fn migrate_as(config: &Path, actor: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+        .arg("migrate")
+        .args(args)
+        .env("GITQUARRY_CONFIG", config)
+        .env("GITQUARRY_ACTOR", actor)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap()
+}
+
 fn log_of(out: &Output) -> String {
     format!(
         "{}{}",
@@ -94,4 +106,37 @@ fn the_contract_step_lists_then_applies_once() {
     assert!(out.status.success(), "{}", log_of(&out));
     let log = log_of(&out);
     assert!(log.contains("nothing pending"), "{log}");
+}
+
+/// A contract apply lands in the audit trail as `instance.migrate`, naming
+/// the actor from `GITQUARRY_ACTOR` (a deploy wrapper names its driver); a
+/// rolling apply, which every ordinary startup runs, records nothing.
+#[tokio::test]
+async fn a_contract_apply_enters_the_audit_trail_but_a_rolling_one_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, _bucket) = empty_bucket(dir.path());
+
+    let out = migrate_as(&config, "deploy", &["--contract", "--apply", "--previous-release-retired"]);
+    assert!(out.status.success(), "{}", log_of(&out));
+
+    let out = migrate_as(&config, "deploy", &["--apply"]);
+    assert!(out.status.success(), "{}", log_of(&out));
+
+    // One backend, opened after both child processes are done: the local
+    // redb bucket takes an exclusive lock, so an open handle would make the
+    // second child fail to open the bucket at all.
+    let backend = gitquarry_test_support::backend(&_bucket);
+    let cipher =
+        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2").await.unwrap();
+    let entries = gitquarry_core::storage::audit::list_recent(&backend, &cipher).await.unwrap();
+    let entry = entries
+        .iter()
+        .find(|e| e.action == "instance.migrate")
+        .expect("the contract apply left no audit entry");
+    assert_eq!(entry.actor, "deploy");
+    assert_eq!(entry.target, "main");
+    assert!(
+        entries.iter().all(|e| e.detail.as_deref().unwrap_or("").starts_with("contract")),
+        "the rolling apply must not add its own instance.migrate entry: {entries:?}"
+    );
 }
