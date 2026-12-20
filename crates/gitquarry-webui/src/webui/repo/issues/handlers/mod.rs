@@ -139,7 +139,7 @@ pub(crate) async fn handler_create_post(
     };
     let issue = match tracker_client::create_issue(tracker, &resolved.uid, &req).await {
         Ok(issue) => issue,
-        Err(e) if !e.is::<tracker_client::Rejected>() => return Err(AppError::from(e)),
+        Err(e) if !e.is::<tracker_client::TrackerRefusal>() => return Err(AppError::from(e)),
         Err(e) => {
             let topnav = login::topnav(&ctx, &headers).await;
             let (config, _etag) = resolved.remote.get_repo_config().await?;
