@@ -389,6 +389,19 @@ pub struct ExternalMirror {
     /// than silently doing nothing.
     #[serde(default)]
     pub sync_merge_requests: bool,
+    /// Track A of the release plan (#510, M5), opt-in and off by default:
+    /// bidirectional release-metadata sync against this mirror, same
+    /// `remote_url`/`token` as the refs. Rejected for [`ExternalMirrorProvider::Other`]
+    /// (no release API to target) at validation, like `sync_merge_requests`
+    /// fails loudly at forge build time; the actual phase runs only in the
+    /// periodic sweep and "sync now", never pre-serve (§9).
+    #[serde(default)]
+    pub sync_releases: bool,
+    /// tag -> per-release sync state for the UI, the mirror of [`Self::ref_status`]
+    /// for the release phase. Key is the tag name as the release names it
+    /// (not hex-encoded; the release-links collection is hex-encoded).
+    #[serde(default)]
+    pub release_status: BTreeMap<String, ReleaseSyncState>,
     /// local MR number -> failed attempts at opening it on the external
     /// side. Capped at [`MAX_MR_EXPORT_ATTEMPTS`] so an MR the forge keeps
     /// rejecting (its branch was never pushed there, a permission it lacks)
@@ -405,6 +418,20 @@ pub struct ExternalMirror {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+}
+
+/// See [`ExternalMirror::release_status`]: the UI-facing state of one
+/// release of this mirror. Kept separate from the release links so an
+/// errored release never loses its link's last digests, the same split
+/// [`RefSyncStatus`] has from `last_synced`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub enum ReleaseSyncState {
+    #[default]
+    InSync,
+    /// Not synced and not syncable right now: the tag exists on one side
+    /// only (§9.2's "tag not synced"), or the conflict level defers.
+    Skipped(String),
+    Error(String),
 }
 
 /// See [`ExternalMirror::mr_export_failures`].
@@ -468,6 +495,11 @@ pub fn validate_external_mirror(mirror: &ExternalMirror) -> Result<()> {
     validate_mirror_token(mirror.token.expose())?;
     validate_mirror_label(&mirror.label)?;
     validate_mirror_tag_patterns(&mirror.tag_patterns)?;
+    if mirror.sync_releases && mirror.provider == ExternalMirrorProvider::Other {
+        bail!(
+            "release sync needs a forge with a release API: GitHub, GitLab or Codeberg (\"Other\" is a plain git host)"
+        );
+    }
     if let Some(cap) = mirror.max_deletions_per_run
         && !(1..=MAX_DELETIONS_PER_RUN).contains(&cap)
     {

@@ -39,6 +39,10 @@ struct MirrorV070 {
     #[serde(default)]
     sync_merge_requests: bool,
     #[serde(default)]
+    sync_releases: bool,
+    #[serde(default)]
+    release_status: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
     mr_export_failures: BTreeMap<u64, u32>,
     #[serde(default)]
     mr_discovery_cursor: String,
@@ -169,6 +173,26 @@ async fn the_new_fields_round_trip_through_storage() {
     assert_eq!(stored.on_diverge, mirror.on_diverge);
     assert_eq!(stored.sync_priority, SyncPriority(90));
     assert_eq!(stored.ref_status_reasons, mirror.ref_status_reasons);
+    assert!(!stored.sync_releases);
+    assert!(stored.release_status.is_empty());
+}
+
+/// `sync_releases` is rejected for a provider with no release API, and
+/// accepted with release state present for a real forge.
+#[tokio::test]
+async fn sync_releases_validation() {
+    let mut mirror = sample_mirror("m9");
+    mirror.provider = ExternalMirrorProvider::Other;
+    mirror.sync_releases = true;
+    let err = validate_external_mirror(&mirror).unwrap_err().to_string();
+    assert!(err.contains("release API"), "{err}");
+
+    mirror.provider = ExternalMirrorProvider::GitHub;
+    mirror.release_status = BTreeMap::from([("v1.0.0".to_string(), ReleaseSyncState::Error("429".to_string()))]);
+    validate_external_mirror(&mirror).unwrap();
+
+    // Off by default on a fresh mirror.
+    assert!(!sample_mirror("m10").sync_releases);
 }
 
 #[tokio::test]

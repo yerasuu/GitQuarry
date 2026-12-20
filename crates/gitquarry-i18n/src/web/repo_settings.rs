@@ -322,6 +322,10 @@ msg!(mirror_field_label_sync_merge_requests() {
     Locale::Es => "sincronizar merge requests",
     Locale::En => "sync merge requests",
 });
+msg!(mirror_field_label_sync_releases() {
+    Locale::Es => "sincronizar releases",
+    Locale::En => "sync releases",
+});
 msg!(mirror_field_label_branch_patterns() {
     Locale::Es => "patrones de rama",
     Locale::En => "branch patterns",

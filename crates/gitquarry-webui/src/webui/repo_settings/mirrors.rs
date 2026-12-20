@@ -160,6 +160,7 @@ pub(super) async fn save_mirror(
                 direction: parse_direction(&form.direction),
                 enabled: form.mirror_enabled == "1",
                 sync_merge_requests: form.sync_merge_requests == "1",
+                sync_releases: form.sync_releases == "1",
                 label: form.label.trim().to_string(),
                 branch_patterns: gitquarry_core::domain::repo::parse_csv_field(&form.branch_patterns),
                 ..Default::default()
@@ -204,6 +205,7 @@ pub(super) async fn save_mirror(
             mirror.direction = parse_direction(&form.direction);
             mirror.enabled = form.mirror_enabled == "1";
             mirror.sync_merge_requests = form.sync_merge_requests == "1";
+            mirror.sync_releases = form.sync_releases == "1";
             mirror.label = form.label.trim().to_string();
             mirror.branch_patterns = gitquarry_core::domain::repo::parse_csv_field(&form.branch_patterns);
             if let Err(message) = apply_sync_settings(&mut mirror, form, locale) {
@@ -496,6 +498,10 @@ fn render_mirror_form(
             label {
                 input type="checkbox" name="sync_merge_requests" value="1" checked[m.sync_merge_requests];
                 " " (t::mirror_field_label_sync_merge_requests(locale))
+            }
+            label {
+                input type="checkbox" name="sync_releases" value="1" checked[m.sync_releases];
+                " " (t::mirror_field_label_sync_releases(locale))
             }
             label {
                 (t::mirror_field_label_branch_patterns(locale)) " "
