@@ -37,7 +37,9 @@ pub enum Class {
     /// mean a new `Selection` field and `backup_include_*` setting.
     Lfs,
     /// `releases/<tag>/**` — assets immutable under a fixed tag, `meta.json`
-    /// mutable.
+    /// mutable — and `release-trash/*` (`storage::remote::TrashedRelease`),
+    /// whose records name assets kept under `releases/`, so the two travel
+    /// together under one toggle.
     Releases,
     /// Top-level `avatars/` (see `app::AppContext::avatar_remote`) — a
     /// sibling of `repos/`, not nested under any repo.
@@ -185,7 +187,7 @@ fn classify_repo(rest: &str) -> Class {
     if tail.starts_with("lfs/") {
         return Class::Lfs;
     }
-    if tail.starts_with("releases/") {
+    if tail.starts_with("releases/") || tail.starts_with("release-trash/") {
         return Class::Releases;
     }
     // A publish mirror's own bare repo, its private-to-public mapping and

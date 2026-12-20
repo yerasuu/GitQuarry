@@ -41,6 +41,16 @@ fn releases_and_their_assets_classify_as_releases() {
     );
 }
 
+/// A trash record is rewritten when it is restored, and its assets stay
+/// under `releases/`: carried with them, re-copied every run.
+#[test]
+fn release_trash_records_classify_as_releases_and_stay_mutable() {
+    let record = "repos/abc123/release-trash/76312e30-1766188800.json";
+    assert_eq!(classify(record), Class::Releases);
+    assert!(!is_immutable(record));
+    assert_eq!(classify("repos/abc123/release-trashy/x.json"), Class::Unknown);
+}
+
 #[test]
 fn per_repo_entities_classify_as_entities() {
     assert_eq!(classify("repos/abc123/.conf/config.json"), Class::Entities);
