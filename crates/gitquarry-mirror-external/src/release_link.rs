@@ -159,7 +159,7 @@ pub async fn list_release_links(
             links.push(link);
         }
     }
-    links.sort_by(|a, b| link_key(&a.tag).cmp(&link_key(&b.tag)));
+    links.sort_by_key(|l| link_key(l.tag.as_str()));
     Ok(links)
 }
 

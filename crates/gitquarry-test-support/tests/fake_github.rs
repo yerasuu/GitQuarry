@@ -324,7 +324,7 @@ async fn release_by_tag_ref_endpoint_and_link_following() {
     // client follows to page 2 without building anything itself.
     for i in 1..=31u32 {
         let tag = format!("bulk-{i}");
-        gitquarry_test_support::git(git_dir, &["tag", &tag, &commit.as_str()]).await;
+        gitquarry_test_support::git(git_dir, &["tag", &tag, commit.as_str()]).await;
         let made = client
             .post(format!("{api}/releases"))
             .header(header::AUTHORIZATION, &auth)
@@ -357,4 +357,208 @@ async fn release_by_tag_ref_endpoint_and_link_following() {
     assert_eq!(page2.status().as_u16(), 200);
     let got: Vec<serde_json::Value> = page2.json().await.unwrap();
     assert!(!got.is_empty() && got.len() <= 30);
+}
+
+/// Conditional list: a second GET presenting the ETag of the first comes
+/// back 304 with no body; a stale ETag is 200. The if-none-match the
+/// client sent is visible in the request record.
+#[tokio::test]
+async fn conditional_list_answers_304_and_records_headers() {
+    let forge = FakeGitHub::start("octocat", "hello").await;
+    let api = forge.api_url("octocat", "hello");
+    let auth = format!("Bearer {}", forge.token);
+    let client = reqwest::Client::new();
+
+    let first = client
+        .get(format!("{api}/releases"))
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status().as_u16(), 200);
+    let etag = first.headers()[header::ETAG].to_str().unwrap().to_string();
+
+    let re = client
+        .get(format!("{api}/releases"))
+        .header(header::AUTHORIZATION, &auth)
+        .header(header::IF_NONE_MATCH, &etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(re.status().as_u16(), 304);
+    assert_eq!(re.content_length(), Some(0));
+
+    // A stale tag is served normally.
+    let stale = client
+        .get(format!("{api}/releases"))
+        .header(header::AUTHORIZATION, &auth)
+        .header(header::IF_NONE_MATCH, "W/\"old\"")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status().as_u16(), 200);
+
+    // The recorded requests carry the lower-cased headers.
+    let conditional = forge
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "GET" && r.path.ends_with("/releases"))
+        .collect::<Vec<_>>();
+    let conditional = conditional.last().unwrap();
+    assert_eq!(
+        conditional.headers.get("if-none-match").map(String::as_str),
+        Some("W/\"old\"")
+    );
+    assert_eq!(
+        conditional.headers.get("authorization").map(String::as_str),
+        Some(auth.as_str())
+    );
+}
+
+/// The 403 knob carries GitHub's exhausted-quota headers, and the 429
+/// knob's x-ratelimit-reset is an epoch second, not a relative count.
+#[tokio::test]
+async fn forbidden_and_rate_limit_knob_headers() {
+    let forge = FakeGitHub::start("octocat", "hello").await;
+    let api = forge.api_url("octocat", "hello");
+    let auth = format!("Bearer {}", forge.token);
+    let client = reqwest::Client::new();
+
+    forge.forbid(true);
+    let got = client
+        .get(format!("{api}/releases"))
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(got.status().as_u16(), 403);
+    assert_eq!(got.headers()["x-ratelimit-remaining"], "0");
+    let reset: u64 = got.headers()["x-ratelimit-reset"].to_str().unwrap().parse().unwrap();
+    assert!(
+        reset
+            > std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+    );
+    forge.forbid(false);
+
+    forge.limit_next(30);
+    let limited = client
+        .get(format!("{api}/releases"))
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(limited.status().as_u16(), 429);
+    let reset: u64 = limited.headers()["x-ratelimit-reset"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        reset
+            > std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        "reset must be an epoch second"
+    );
+}
+
+/// The /pulls surface: list sorted newest-updated-first, create, patch,
+/// merge, and issue comments listed and posted — the verbs GitHubForge
+/// speaks.
+#[tokio::test]
+async fn pulls_and_issue_comments_endpoints() {
+    let forge = FakeGitHub::start("octocat", "hello").await;
+    let api = forge.api_url("octocat", "hello");
+    let auth = format!("Bearer {}", forge.token);
+    let client = reqwest::Client::new();
+
+    forge.add_pull(serde_json::json!({
+        "title": "old", "state": "merged", "merged": true,
+        "user": {"login": "octo"}, "head": {"ref": "a"}, "base": {"ref": "main"},
+        "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+    }));
+    forge.add_pull(serde_json::json!({
+        "title": "newer", "state": "open",
+        "user": {"login": "octo"}, "head": {"ref": "b"}, "base": {"ref": "main"},
+        "created_at": "2026-02-01T00:00:00Z", "updated_at": "2026-02-02T00:00:00Z",
+    }));
+
+    let listed: Vec<serde_json::Value> = client
+        .get(format!("{api}/pulls?state=all&sort=updated&direction=desc"))
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["title"], "newer", "newest-updated first");
+
+    // Create, patch, merge via the client-shaped verbs.
+    let created: serde_json::Value = client
+        .post(format!("{api}/pulls"))
+        .header(header::AUTHORIZATION, &auth)
+        .json(&serde_json::json!({"title": "third", "body": "", "head": "c", "base": "main"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let n = created["number"].as_u64().unwrap();
+
+    client
+        .patch(format!("{api}/pulls/{n}"))
+        .header(header::AUTHORIZATION, &auth)
+        .json(&serde_json::json!({"state": "closed"}))
+        .send()
+        .await
+        .unwrap();
+    let merged = client
+        .put(format!("{api}/pulls/{n}/merge"))
+        .header(header::AUTHORIZATION, &auth)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(merged.status().as_u16(), 200);
+    let got: serde_json::Value = client
+        .get(format!("{api}/pulls/{n}"))
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(got["merged"], true);
+
+    // Comments: post one, list two (one staged, one posted).
+    forge.add_comment(1, "someone", "staged note");
+    let posted: serde_json::Value = client
+        .post(format!("{api}/issues/1/comments"))
+        .header(header::AUTHORIZATION, &auth)
+        .json(&serde_json::json!({"body": "posted note"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(posted["body"], "posted note");
+    let comments: Vec<serde_json::Value> = client
+        .get(format!("{api}/issues/1/comments"))
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(comments.len(), 2);
 }

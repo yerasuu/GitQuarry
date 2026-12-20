@@ -19,6 +19,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, RwLock};
@@ -56,7 +57,6 @@ pub struct FakeGitHubInner {
     /// ETag sent on the last release-list GET; `""` before the first one.
     /// Served release lists carry it, so a client that honours
     /// conditional requests gets a real 304.
-    #[allow(dead_code)] // consumed by M2b consumers (conditional sync tests)
     last_list_etag: String,
     tags: Vec<String>,
     requests: Vec<Recorded>,
@@ -68,16 +68,25 @@ pub struct FakeGitHubInner {
     /// it points at answers `422` exactly as an immutable GitHub release
     /// does, so the sync has to surface the refusal.
     immutable: bool,
+    /// Pull requests, the JSON the MR sync consumes (`GhPullRequest`
+    /// shape), oldest number first. Empty until a test stages one with
+    /// [`FakeGitHub::add_pull`].
+    pulls: Vec<Value>,
+    /// Issue comments keyed by the MR number they hang off.
+    comments: BTreeMap<u64, Vec<Value>>,
 }
 
 /// One request the fake saw, enough for a test to assert method, path,
-/// query, and body.
+/// query, body and the headers a conditional request carries
+/// (`if-none-match`, `authorization`).
 #[derive(Clone, Debug)]
 pub struct Recorded {
     pub method: String,
     pub path: String,
     pub query: String,
     pub body: Vec<u8>,
+    /// Lower-cased header name -> value, present headers only.
+    pub headers: BTreeMap<String, String>,
 }
 
 pub struct FakeGitHub {
@@ -195,6 +204,33 @@ impl FakeGitHub {
         self.shared.inner.read().unwrap().requests.clone()
     }
 
+    /// Stage one pull request: the caller supplies the `GhPullRequest`
+    /// JSON minus `number`, which is assigned in sequence.
+    pub fn add_pull(&self, mut pull: Value) -> u64 {
+        let mut gh = self.shared.inner.write().unwrap();
+        let number = gh.pulls.iter().filter_map(|p| p["number"].as_u64()).max().unwrap_or(0) + 1;
+        pull["number"] = json!(number);
+        gh.pulls.push(pull);
+        number
+    }
+
+    /// Stage a comment on an MR (issue) number.
+    pub fn add_comment(&self, number: u64, user: &str, body: &str) {
+        self.shared
+            .inner
+            .write()
+            .unwrap()
+            .comments
+            .entry(number)
+            .or_default()
+            .push(json!({
+                "id": number * 100,
+                "user": {"login": user},
+                "body": body,
+                "created_at": "2026-01-01T00:00:00Z",
+            }));
+    }
+
     /// The releases the fake currently holds (id ascending), outside HTTP.
     pub fn releases(&self) -> Vec<FakeRelease> {
         let mut out: Vec<_> = self.shared.inner.read().unwrap().releases.clone();
@@ -213,11 +249,16 @@ async fn handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -
         .await
         .unwrap_or_default();
 
+    let recorded_headers: BTreeMap<String, String> = headers
+        .iter()
+        .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string())))
+        .collect();
     state.inner.write().unwrap().requests.push(Recorded {
         method: method.to_string(),
         path: path.clone(),
         query: query.clone(),
         body: body.to_vec(),
+        headers: recorded_headers,
     });
 
     // Knobs first: a staged 403/429 answers before anything else is
@@ -228,7 +269,27 @@ async fn handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -
         (limit, s.forbidden)
     };
     if forbidden {
-        return (StatusCode::FORBIDDEN, axum::Json(json!({"message": "Forbidden"}))).into_response();
+        // GitHub's real 403 shape: a lost scope, with the primary quota
+        // exhausted and a reset epoch in the future.
+        let reset_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() + 3600)
+            .unwrap_or(0);
+        return (
+            StatusCode::FORBIDDEN,
+            [
+                (
+                    header::HeaderName::from_static("x-ratelimit-remaining"),
+                    HeaderValue::from_static("0"),
+                ),
+                (
+                    header::HeaderName::from_static("x-ratelimit-reset"),
+                    HeaderValue::from(reset_epoch),
+                ),
+            ],
+            axum::Json(json!({"message": "Forbidden"})),
+        )
+            .into_response();
     }
     if let Some(secs) = limit {
         return rate_limited(secs);
@@ -255,6 +316,21 @@ async fn handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -
                 axum::Json(json!({"message": "Requires authentication"})),
             )
                 .into_response();
+        }
+        // The MR sync's endpoints: /pulls (list, POST) and /pulls/<n>
+        // (GET, PATCH), PUT .../merge, and issue comments.
+        if rest.contains("/pulls") || rest.contains("/issues/") {
+            let host = headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("127.0.0.1");
+            let api_root = format!("http://{host}/api/v3/repos/{rest}");
+            let api_root = api_root
+                .rsplit_once("/pulls")
+                .map(|(h, _)| h.to_string())
+                .or_else(|| api_root.rsplit_once("/issues/").map(|(h, _)| h.to_string()))
+                .unwrap_or(api_root);
+            return pulls_and_issues(&state.inner, &method, rest, &query, &body, &api_root);
         }
         // Uploads carry their own endpoint and consume the raw body, so
         // they route before the JSON release table.
@@ -299,7 +375,22 @@ async fn handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -
             .and_then(|v| v.to_str().ok())
             .unwrap_or("127.0.0.1");
         let api_root = format!("http://{host}/api/v3");
-        return api_v3(&state.inner, &state.git_dir, &api_root, &method, rest, &query, &body);
+        let if_none_match = headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        return api_v3(
+            &state.inner,
+            &state.git_dir,
+            &api_root,
+            &method,
+            rest,
+            &ApiCall {
+                query: &query,
+                body: &body,
+                if_none_match: if_none_match.as_deref(),
+            },
+        );
     }
 
     StatusCode::NOT_FOUND.into_response()
@@ -323,11 +414,11 @@ async fn download_handle(State(state): State<Shared>, headers: HeaderMap, req: R
         method: "DOWNLOAD".to_string(),
         path,
         query: String::new(),
-        body: headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v.as_bytes().to_vec())
-            .unwrap_or_default(),
+        body: Vec::new(),
+        headers: headers
+            .iter()
+            .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string())))
+            .collect(),
     });
     let gh = state.inner.read().unwrap();
     match gh.assets.iter().find(|a| a.id == id) {
@@ -370,9 +461,15 @@ fn rate_limited(retry_after: u64) -> Response {
             header::HeaderName::from_static("x-ratelimit-remaining"),
             HeaderValue::from_static("0"),
         ),
+        // GitHub's reset is an epoch second, not a relative count.
         (
             header::HeaderName::from_static("x-ratelimit-reset"),
-            HeaderValue::from(retry_after),
+            HeaderValue::from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() + retry_after)
+                    .unwrap_or(0),
+            ),
         ),
     ];
     (
@@ -485,14 +582,19 @@ async fn git_smart_http(
     }
 }
 
+struct ApiCall<'a> {
+    query: &'a str,
+    body: &'a [u8],
+    if_none_match: Option<&'a str>,
+}
+
 fn api_v3(
     state: &RwLock<FakeGitHubInner>,
     git_dir: &std::path::Path,
     base: &str,
     method: &Method,
     rest: &str,
-    query: &str,
-    body: &[u8],
+    call: &ApiCall<'_>,
 ) -> Response {
     eprintln!("FAKE api_v3 rest={rest:?} method={method}");
     // rest is `<owner>/<repo>/releases[/...]` or `<owner>/<repo>/git/...`;
@@ -520,7 +622,7 @@ fn api_v3(
         // answerable 304 Not Modified when the client re-presents the ETag
         // it already has (the release sync's conditional GET).
         ("GET", []) => {
-            let page = page_of(query);
+            let page = page_of(call.query);
             let all = &gh.releases;
             let start = (page.saturating_sub(1)) * 30;
             let slice: Vec<_> = all.iter().skip(start).take(30).collect();
@@ -540,12 +642,18 @@ fn api_v3(
                 );
             }
             headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+            gh.last_list_etag = etag.clone();
+            // The conditional GET: a matching if-none-match means 304 with
+            // no body, exactly what the release sync's cheap re-check wants.
+            if call.if_none_match == Some(etag.as_str()) {
+                return StatusCode::NOT_MODIFIED.into_response();
+            }
             (headers, body_json).into_response()
         }
         // Create: refused with GitHub's real error when the tag doesn't
         // exist — the release sync must surface that, not invent the tag.
         ("POST", []) => {
-            let parsed: Value = match serde_json::from_slice(body) {
+            let parsed: Value = match serde_json::from_slice(call.body) {
                 Ok(v) => v,
                 Err(_) => return (StatusCode::BAD_REQUEST, "malformed JSON").into_response(),
             };
@@ -601,7 +709,7 @@ fn api_v3(
             let Some(r) = gh.releases.iter_mut().find(|r| r.id == id) else {
                 return StatusCode::NOT_FOUND.into_response();
             };
-            if let Ok(patch) = serde_json::from_slice::<Value>(body) {
+            if let Ok(patch) = serde_json::from_slice::<Value>(call.body) {
                 if let Some(body_text) = patch.get("body").and_then(Value::as_str) {
                     r.body["body"] = json!(body_text);
                 }
@@ -642,6 +750,118 @@ fn page_of(query: &str) -> usize {
         .find_map(|kv| kv.strip_prefix("page="))
         .and_then(|p| p.parse().ok())
         .unwrap_or(1)
+}
+
+/// The MR sync's endpoints, minimal: a `/pulls` list (newest-updated
+/// first, Link-paginated), one pull GET/PATCH, PUT `/merge` marking
+/// merged, and issue comments (list + POST) — the exact verbs
+/// `GitHubForge` uses.
+fn pulls_and_issues(
+    state: &RwLock<FakeGitHubInner>,
+    method: &Method,
+    rest: &str,
+    query: &str,
+    body: &[u8],
+    base: &str,
+) -> Response {
+    let mut gh = state.write().unwrap();
+    if let Some((_head, tail)) = rest.split_once("/issues/") {
+        let mut seg = tail.split('/');
+        let number = seg.next().and_then(|n| n.parse::<u64>().ok());
+        match (method.as_str(), number, seg.next()) {
+            ("GET", Some(n), Some("comments")) => {
+                return axum::Json(gh.comments.get(&n).cloned().unwrap_or_default()).into_response();
+            }
+            ("POST", Some(n), Some("comments")) => {
+                let Ok(parsed) = serde_json::from_slice::<Value>(body) else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                let entry = json!({
+                    "id": n * 100 + gh.comments.get(&n).map(|c| c.len()).unwrap_or(0) as u64 + 1,
+                    "user": {"login": "mirror"},
+                    "body": parsed.get("body").cloned().unwrap_or(json!("")),
+                    "created_at": "2026-01-01T00:00:00Z",
+                });
+                gh.comments.entry(n).or_default().push(entry.clone());
+                return (StatusCode::CREATED, axum::Json(entry)).into_response();
+            }
+            _ => return StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+    // rest is `.../pulls` or `.../pulls/<n>[/merge]`.
+    let tail = rest.rsplit_once("/pulls").map(|(_, t)| t).unwrap_or("");
+    let mut seg = tail.split('/').filter(|s| !s.is_empty());
+    match (method.as_str(), seg.next(), seg.next()) {
+        // List: GitHub sorts newest-updated-first, the direction the MR
+        // sync's cursor walk relies on. Link pages like the release list.
+        ("GET", None, _) => {
+            let mut all: Vec<Value> = gh.pulls.clone();
+            all.sort_by_key(|p| p["updated_at"].as_str().unwrap_or("").to_string());
+            all.reverse();
+            let page = page_of(query);
+            let slice: Vec<_> = all.iter().skip((page - 1) * 30).take(30).cloned().collect();
+            let mut headers = HeaderMap::new();
+            if (page - 1) * 30 + 30 < all.len() {
+                headers.insert(
+                    header::LINK,
+                    HeaderValue::from_str(&format!("<{base}/pulls?page={}&per_page=30>; rel=\"next\"", page + 1))
+                        .unwrap(),
+                );
+            }
+            (headers, axum::Json(slice)).into_response()
+        }
+        ("POST", None, _) => {
+            let Ok(mut parsed) = serde_json::from_slice::<Value>(body) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let number = gh.pulls.iter().filter_map(|p| p["number"].as_u64()).max().unwrap_or(0) + 1;
+            parsed["number"] = json!(number);
+            parsed["state"] = json!("open");
+            gh.pulls.push(parsed.clone());
+            (StatusCode::CREATED, axum::Json(parsed)).into_response()
+        }
+        ("GET", Some(n), None) => {
+            let Ok(n) = n.parse::<u64>() else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            match gh.pulls.iter().find(|p| p["number"].as_u64() == Some(n)) {
+                Some(p) => axum::Json(p.clone()).into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+        ("PATCH", Some(n), None) => {
+            let Ok(n) = n.parse::<u64>() else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            let Some(p) = gh.pulls.iter_mut().find(|p| p["number"].as_u64() == Some(n)) else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            if let Ok(patch) = serde_json::from_slice::<Value>(body) {
+                for field in ["title", "body", "state"] {
+                    if let Some(v) = patch.get(field) {
+                        p[field] = v.clone();
+                    }
+                }
+            }
+            axum::Json(p.clone()).into_response()
+        }
+        // PUT /merge: mark merged like the real endpoint does.
+        ("PUT", Some(n), Some("merge")) => {
+            let Ok(n) = n.parse::<u64>() else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            let Some(p) = gh.pulls.iter_mut().find(|p| p["number"].as_u64() == Some(n)) else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            p["merged"] = json!(true);
+            p["state"] = json!("closed");
+            p["merged_at"] = json!("2026-01-01T00:00:00Z");
+            p["merge_commit_sha"] = json!("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+            axum::Json(json!({"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", "merged": true, "message": "Pull Request successfully merged"}))
+                .into_response()
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// The tags the underlying bare repo really has, read on every call: a

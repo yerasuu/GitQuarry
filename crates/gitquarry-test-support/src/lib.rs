@@ -41,6 +41,11 @@ pub fn backend(root: &Path) -> Arc<dyn Backend> {
 /// instances over one bucket each keep their own view, which is what a
 /// stale-etag race test needs (Redb takes a process-wide file lock).
 pub fn files_backend(root: &Path) -> Arc<dyn Backend> {
+    // Deliberately the deprecated Files driver: its revision counter is a
+    // sidecar on disk, so two instances over one bucket each keep their
+    // own view, which is what a stale-etag race test needs (Redb takes a
+    // process-wide file lock).
+    #[allow(deprecated)]
     Arc::new(s3db::LocalBackend::new(&LocalParams {
         bucket: root.to_string_lossy().to_string(),
         engine: LocalEngine::Files,

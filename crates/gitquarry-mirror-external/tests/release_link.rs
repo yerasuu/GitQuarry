@@ -1,7 +1,6 @@
 //! `ExternalReleaseLink` round-trips, hex keying and the CAS merge loop
 //! (task #517, plan M4).
 
-use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_mirror_external::release_link::{
     ExternalReleaseAsset, ExternalReleaseLink, delete_release_link, get_release_link, link_key, list_release_links,
