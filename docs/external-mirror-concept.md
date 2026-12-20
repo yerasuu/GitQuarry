@@ -811,16 +811,21 @@ bucket above their reader floor (`migrations::ensure_readable`) and audit as
 The record of who and why is the applied record plus the audit entries
 (§7.2).
 
-### 8.2 Releases and assets
+### 8.2 Releases and assets (#510, plan M8)
 
-A deletion by a mirror does not delete `releases/<tag>/`. It moves or marks the
-metadata and the assets in a trash (`deleted_at`, `deleted_by = mirror:<id>`,
-reason), purged after a configurable retention (default 30 days, like soft
-repo deletion, `deleted_at` / `restore` in `domain::repo`). Large assets stay
-sealed and are not copied: a key change or a mark, no content rewrite. A button
-and a command restore it. The trash enters the backup inventory; whether it
-counts against the owner's quota during retention is **undecided** `[?]`. A
-manual delete by a user stays as today, with confirmation.
+A deletion by a mirror does not delete `releases/<tag>/`. As written this
+was impossible: the assets are sealed with the S3 key as AAD, so moving one
+would mean decrypting and re-sealing, and leaving it in place makes
+`Remote::delete_release` (storage/remote.rs) erase it when another release
+with the same tag is deleted. So: a `release-trash/` record in core holds the
+metadata (`deleted_at`, `deleted_by = mirror:<id>`, reason) while the assets
+stay sealed where they are, and `delete_release` respects a trashed tag
+instead of sweeping it with the next deletion of the same tag. Purged after a
+configurable retention (default 30 days, like soft repo deletion,
+`deleted_at` / `restore` in `domain::repo`). A button and a command restore
+it (M10). The trash enters the backup inventory (M13); the sealed bytes count
+against the owner's quota during retention — decision D1 of #510. A manual
+delete by a user stays as today, with confirmation.
 
 ### 8.3 Forced sync and overwrite record (#296) `[V]` (`force/`)
 
@@ -921,7 +926,10 @@ tag, remote id (u64 on GitHub and Gitea, the tag itself on GitLab),
 prerelease, set of assets), asset map `filename -> {remote_id, sha256, size}`,
 the list's `etag`, last error and attempts. Written by CAS with retry, like
 `merge_mr_link`. **The link is the tombstone**: a release missing on one side
-with a link was deleted there; without a link it is new.
+with a link was deleted there; without a link it is new. The digest covers
+title, notes, draft, prerelease and the set of assets, so "changed since the
+last sync" is a comparison, not a diff of fields (#510: there is no diff; the
+three-way works on whole-release digests).
 
 ### 9.2 Algorithm (planned: task #266)
 
@@ -963,7 +971,11 @@ release (the list of §9.4) and link:
   error, nothing is uploaded), recompute, compare with `AssetMeta::sha256`
   *before* uploading. To local: compare with the remote `digest` when present,
   then `domain::release::add_asset`, which seals it and applies the local
-  2 GiB cap (`MAX_ASSET_UPLOAD_BYTES`) and the owner's quota.
+  2 GiB cap (`MAX_ASSET_UPLOAD_BYTES`) and the owner's quota — the import must
+  check the quota itself: `add_asset` does not (#510 finding 2). Imported
+  signatures (`*.asc`) go in as ordinary assets; `add_asset` reads a whole
+  file when it receives a signature, so the import path never passes a
+  signature to it (#510 finding 3).
 - Replacing an asset is delete then upload (both forges reject a duplicate name
   with 422). A 502 can leave an asset in `starter` state; it is deleted.
 - Over 2 GiB or over 1000 assets per release
@@ -996,6 +1008,13 @@ by tag, create, update, delete, per
 name, size, `digest`) and a stable digest for the three-way algorithm. Token
 permissions: fine-grained token with "Contents: write" and "Metadata: read"
 ([permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)).
+
+An ETag per list is only sound with a single page (#510: GitHub caps a list
+at 100 releases with `per_page=100`): it is stored per mirror and only after
+a full pass without errors; a multi-page list is treated as changed. The
+pacing lives in a public `Pacing` (`ForgeHttp`, plan M1): at least 1 s
+between writes, 60 s maximum wait for a rate limit, injected with
+`GitHubForge::with_pacing` so tests can collapse it (decision D5).
 
 ### 9.5 Release deletions (planned: task #268)
 
@@ -1122,6 +1141,11 @@ dependency), then assets, then the other providers.
 - The comments cited a section "Comentarios hacia adentro" of this document.
   This document covers the anti-loop rules in §2.7 but has no section by that
   name; #329 rewrote those comments to cite §2.7.
+- The release work of #263–#277 was broken up again by #510 into fragments
+  M0–M16 (board tasks #511–#530) after its design pass; §8.2, §9.1, §9.4, §13
+  and §14 above already reflect those findings (the trash shaped as M8, the
+  ETag-per-list limit, the `FakeGitHub` of M2a/M2b, D1–D5). The old tasks
+  remain on the board as umbrella descriptions until each fragment lands.
 
 ## 13. Testing
 
@@ -1138,6 +1162,16 @@ dependency), then assets, then the other providers.
   stays a local bare repo. If the client needs a configurable API URL it comes
   from the mirror's URL (as `api_base_for` does), never by widening visibility
   for tests (`CLAUDE.md`, Tests).
+  Built as `FakeGitHub` in `gitquarry-test-support` (#510 decision D2): one
+  server answers both git smart-HTTP (a real bare repo, framed like
+  `git-http-backend`, so `git push`/`fetch` work against `http://127.0.0.1`,
+  which `check_authority` accepts where a local path is refused) and the
+  `/api/v3` REST subset with bearer auth, `Link` pagination with absolute
+  followable URLs, ETag, 422 on a missing tag or a duplicate asset name, 429
+  with `retry-after` and `x-ratelimit-*`, staged failures (a next-upload 502),
+  immutable-release 422s, a separate download host for the 302, and a request
+  record the tests assert against. The mirror tests use `mirror_extra_hosts`
+  with `http://127.0.0.1` as `mr_sync.rs` does.
 - Per `CLAUDE.md`, every test lives in the crate's `tests/` and uses only the
   public API; no real forge in CI.
 - Backup: explicit cases for the new prefixes in
@@ -1149,7 +1183,12 @@ dependency), then assets, then the other providers.
 
 Not decided:
 
-- Whether the trash counts against the owner's quota during retention (#286).
+- ~~Whether the trash counts against the owner's quota during retention
+  (#286).~~ Decided by #510 (D1): yes, the sealed bytes stay in the bucket and
+  count during retention.
+- ~~Whether `domain::release::add_asset` checks the owner's quota.~~ #510
+  found it does not; the import path of M12 must check before
+  `add_asset` (`InboundGate` semantics as for a pulled ref).
 - What becomes of the records of a removed mirror: `domain::delete` removes
   the mirror object only, so its `pending-deletions` (and `mr-links`) stay in
   the bucket, listed by no command, purged by no run and no longer kept by
