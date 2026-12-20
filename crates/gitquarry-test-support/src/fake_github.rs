@@ -88,12 +88,16 @@ pub struct FakeGitHub {
     pub download_base: String,
     /// Absolute path of the bare repo this forge serves over smart-HTTP.
     pub git_dir: PathBuf,
+    /// The bearer token every API request must present; GitHub answers
+    /// 401 without it and the sync has to send it.
+    pub token: String,
 }
 
 struct FakeState {
     inner: RwLock<FakeGitHubInner>,
     git_dir: PathBuf,
     download: RwLock<Option<String>>,
+    token: String,
 }
 
 impl FakeGitHub {
@@ -114,6 +118,7 @@ impl FakeGitHub {
             inner: RwLock::new(FakeGitHubInner::default()),
             git_dir: git_dir.clone(),
             download: RwLock::new(None),
+            token: format!("fake-token-{repo}"),
         });
         let app = axum::Router::new().fallback(handle).with_state(shared.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -131,6 +136,7 @@ impl FakeGitHub {
             base: format!("http://{addr}"),
             download_base: format!("http://{dl_addr}"),
             git_dir,
+            token: format!("fake-token-{repo}"),
         }
     }
     /// `http://127.0.0.1:port/` — the base both git (`<base>/<owner>/<repo>.git`)
@@ -237,6 +243,19 @@ async fn handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -
     }
 
     if let Some(rest) = path.strip_prefix("/api/v3/repos/") {
+        // Every REST request presents the bearer token; missing or wrong
+        // is 401 exactly as github.com answers.
+        let presented = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "));
+        if presented != Some(state.token.as_str()) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(json!({"message": "Requires authentication"})),
+            )
+                .into_response();
+        }
         // Uploads carry their own endpoint and consume the raw body, so
         // they route before the JSON release table.
         if let Some(head) = rest
@@ -273,7 +292,14 @@ async fn handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -
                 .body(axum::body::Body::empty())
                 .unwrap();
         }
-        return api_v3(&state.inner, &method, rest, &query, &body);
+        // The Link URL needs the absolute root: scheme/host from the
+        // request's Host header, plus the /api/v3 prefix it was reached at.
+        let host = headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("127.0.0.1");
+        let api_root = format!("http://{host}/api/v3");
+        return api_v3(&state.inner, &state.git_dir, &api_root, &method, rest, &query, &body);
     }
 
     StatusCode::NOT_FOUND.into_response()
@@ -410,10 +436,10 @@ async fn git_smart_http(
     // travels to the child via GIT_PROTOCOL, exactly as git-http-backend
     // does — for upload-pack only, both the advertise and the rpc call:
     // receive-pack is v1-only, and handing it version=2 corrupts it.
-    if svc == "upload-pack" {
-        if let Some(proto) = client_protocol {
-            cmd.env("GIT_PROTOCOL", proto);
-        }
+    if svc == "upload-pack"
+        && let Some(proto) = client_protocol
+    {
+        cmd.env("GIT_PROTOCOL", proto);
     }
 
     let content_type = format!(
@@ -459,10 +485,28 @@ async fn git_smart_http(
     }
 }
 
-fn api_v3(state: &RwLock<FakeGitHubInner>, method: &Method, rest: &str, query: &str, body: &[u8]) -> Response {
+fn api_v3(
+    state: &RwLock<FakeGitHubInner>,
+    git_dir: &std::path::Path,
+    base: &str,
+    method: &Method,
+    rest: &str,
+    query: &str,
+    body: &[u8],
+) -> Response {
     eprintln!("FAKE api_v3 rest={rest:?} method={method}");
-    // rest is `<owner>/<repo>/releases[/...]`; only the tail after
-    // `releases` matters here.
+    // rest is `<owner>/<repo>/releases[/...]` or `<owner>/<repo>/git/...`;
+    // split at the `/releases` and `/git/ref/tags/` landmarks.
+    if let Some(idx) = rest.find("git/ref/tags/") {
+        let tag = &rest[idx + "git/ref/tags/".len()..];
+        // The tag ref endpoint answers only what a real `git tag -l`
+        // against the bare repo would, reading the repo on every call.
+        return if real_tags(git_dir).iter().any(|t| t == tag) {
+            axum::Json(json!({"object": {"sha": "tag-or-commit", "type": "commit", "url": format!("{base}/api/v3/repos/git/refs/tags/{tag}")}})).into_response()
+        } else {
+            StatusCode::NOT_FOUND.into_response()
+        };
+    }
     let Some((_owner_repo, tail)) = rest.rsplit_once("/releases") else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -484,9 +528,15 @@ fn api_v3(state: &RwLock<FakeGitHubInner>, method: &Method, rest: &str, query: &
             let body_json = axum::Json(json!(slice.iter().map(|r| r.body.clone()).collect::<Vec<_>>()));
             let mut headers = HeaderMap::new();
             if start + 30 < all.len() {
+                // GitHub's Link carries the absolute next URL, so M3 can
+                // follow it verbatim.
                 headers.insert(
                     header::LINK,
-                    HeaderValue::from_str(&format!("<{{url}}?page={}&per_page=30>; rel=\"next\"", page + 1)).unwrap(),
+                    HeaderValue::from_str(&format!(
+                        "<{base}/repos/{_owner_repo}/releases?page={}&per_page=30>; rel=\"next\"",
+                        page + 1
+                    ))
+                    .unwrap(),
                 );
             }
             headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
@@ -500,7 +550,9 @@ fn api_v3(state: &RwLock<FakeGitHubInner>, method: &Method, rest: &str, query: &
                 Err(_) => return (StatusCode::BAD_REQUEST, "malformed JSON").into_response(),
             };
             let tag = parsed.get("tag_name").and_then(Value::as_str).unwrap_or_default();
-            if !gh.tags.iter().any(|t| t == tag) {
+            // The tag must exist in the underlying git repo (or be staged
+            // with add_tag when the test drives tags outside git).
+            if !real_tags(git_dir).iter().any(|t| t == tag) && !gh.tags.iter().any(|t| t == tag) {
                 return (
                     StatusCode::UNPROCESSABLE_ENTITY,
                     axum::Json(
@@ -520,7 +572,18 @@ fn api_v3(state: &RwLock<FakeGitHubInner>, method: &Method, rest: &str, query: &
             });
             (StatusCode::CREATED, axum::Json(stored)).into_response()
         }
-        // Fetch one release by id.
+        // Fetch one release by id, or by tag (`releases/tags/<tag>`
+        // answers only published releases — a draft is not there).
+        ("GET", ["tags", tag]) => {
+            if let Some(r) = gh.releases.iter().find(|r| r.tag_name == *tag) {
+                axum::Json(r.body.clone()).into_response()
+            } else if real_tags(git_dir).iter().any(|t| t == tag) {
+                // The tag exists but has no release: GitHub says 404 here.
+                StatusCode::NOT_FOUND.into_response()
+            } else {
+                StatusCode::NOT_FOUND.into_response()
+            }
+        }
         ("GET", [id]) => {
             let Ok(id) = id.parse::<u64>() else {
                 return StatusCode::NOT_FOUND.into_response();
@@ -579,6 +642,25 @@ fn page_of(query: &str) -> usize {
         .find_map(|kv| kv.strip_prefix("page="))
         .and_then(|p| p.parse().ok())
         .unwrap_or(1)
+}
+
+/// The tags the underlying bare repo really has, read on every call: a
+/// test pushes tags over git and the fake must see them without knobs.
+fn real_tags(git_dir: &std::path::Path) -> Vec<String> {
+    let out = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(git_dir)
+        .args(["tag", "--list"])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(str::trim)
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// `POST .../releases/<id>/assets?name=<name>`: GitHub takes the raw bytes

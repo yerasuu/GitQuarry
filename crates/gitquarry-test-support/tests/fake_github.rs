@@ -54,9 +54,11 @@ async fn release_api_crud_rate_limit_and_missing_tag() {
     let api = forge.api_url("octocat", "hello");
     let releases = format!("{api}/releases");
     let client = reqwest::Client::new();
+    let auth = format!("Bearer {}", forge.token);
 
     let missing = client
         .post(&releases)
+        .header(header::AUTHORIZATION, &auth)
         .json(&serde_json::json!({"tag_name": "v1.0.0", "name": "one"}))
         .send()
         .await
@@ -67,6 +69,7 @@ async fn release_api_crud_rate_limit_and_missing_tag() {
     forge.add_tag("v1.0.0");
     let created: serde_json::Value = client
         .post(&releases)
+        .header(header::AUTHORIZATION, &auth)
         .json(&serde_json::json!({"tag_name": "v1.0.0", "name": "one", "body": "first"}))
         .send()
         .await
@@ -77,11 +80,20 @@ async fn release_api_crud_rate_limit_and_missing_tag() {
     assert_eq!(created["tag_name"], "v1.0.0");
     let id = created["id"].as_u64().unwrap();
 
-    let listed: Vec<serde_json::Value> = client.get(&releases).send().await.unwrap().json().await.unwrap();
+    let listed: Vec<serde_json::Value> = client
+        .get(&releases)
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(listed.len(), 1);
 
     let patched: serde_json::Value = client
         .patch(format!("{releases}/{id}"))
+        .header(header::AUTHORIZATION, &auth)
         .json(&serde_json::json!({"body": "edited"}))
         .send()
         .await
@@ -91,7 +103,12 @@ async fn release_api_crud_rate_limit_and_missing_tag() {
         .unwrap();
     assert_eq!(patched["body"], "edited");
 
-    let deleted = client.delete(format!("{releases}/{id}")).send().await.unwrap();
+    let deleted = client
+        .delete(format!("{releases}/{id}"))
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(deleted.status().as_u16(), 204);
     assert!(forge.releases().is_empty());
 
@@ -111,8 +128,10 @@ async fn release_assets_uploads_downloads_and_immutability() {
     let api = forge.api_url("octocat", "hello");
     forge.add_tag("v1.0.0");
     let client = reqwest::Client::builder().build().unwrap();
+    let auth = format!("Bearer {}", forge.token);
     let created: serde_json::Value = client
         .post(format!("{api}/releases"))
+        .header(header::AUTHORIZATION, &auth)
         .json(&serde_json::json!({"tag_name": "v1.0.0", "name": "one"}))
         .send()
         .await
@@ -126,6 +145,7 @@ async fn release_assets_uploads_downloads_and_immutability() {
     forge.fail_next_upload_502();
     let failed = client
         .post(format!("{api}/releases/{rel}/assets?name=pkg.zip"))
+        .header(header::AUTHORIZATION, &auth)
         .header(header::CONTENT_LENGTH, 5)
         .body(b"data!".to_vec())
         .send()
@@ -135,6 +155,7 @@ async fn release_assets_uploads_downloads_and_immutability() {
 
     let uploaded: serde_json::Value = client
         .post(format!("{api}/releases/{rel}/assets?name=pkg.zip"))
+        .header(header::AUTHORIZATION, &auth)
         .header(header::CONTENT_LENGTH, 5)
         .body(b"data!".to_vec())
         .send()
@@ -156,6 +177,7 @@ async fn release_assets_uploads_downloads_and_immutability() {
     // Duplicate name is refused.
     let dup = client
         .post(format!("{api}/releases/{rel}/assets?name=pkg.zip"))
+        .header(header::AUTHORIZATION, &auth)
         .header(header::CONTENT_LENGTH, 5)
         .body(b"data!".to_vec())
         .send()
@@ -167,6 +189,7 @@ async fn release_assets_uploads_downloads_and_immutability() {
     // Download follows a 302 to the second host and brings the bytes back.
     let download = client
         .get(format!("{api}/releases/{rel}/assets/{asset_id}/download"))
+        .header(header::AUTHORIZATION, &auth)
         .send()
         .await
         .unwrap();
@@ -177,20 +200,161 @@ async fn release_assets_uploads_downloads_and_immutability() {
     forge.immutable(true);
     let rm = client
         .delete(format!("{api}/releases/{rel}/assets/{asset_id}"))
+        .header(header::AUTHORIZATION, &auth)
         .send()
         .await
         .unwrap();
     assert_eq!(rm.status().as_u16(), 422);
-    let rm_rel = client.delete(format!("{api}/releases/{rel}")).send().await.unwrap();
+    let rm_rel = client
+        .delete(format!("{api}/releases/{rel}"))
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(rm_rel.status().as_u16(), 422);
     forge.immutable(false);
 
     // Deletion works once immutability is off.
     let rm = client
         .delete(format!("{api}/releases/{rel}/assets/{asset_id}"))
+        .header(header::AUTHORIZATION, &auth)
         .send()
         .await
         .unwrap();
     assert_eq!(rm.status().as_u16(), 204);
     assert!(forge.assets().is_empty());
+}
+
+/// Auth: every REST request needs the bearer token; missing or wrong is
+/// 401 with GitHub's message, and the git smart-HTTP end is untouched.
+#[tokio::test]
+async fn api_requires_bearer_token() {
+    let forge = FakeGitHub::start("octocat", "hello").await;
+    let api = forge.api_url("octocat", "hello");
+    let client = reqwest::Client::new();
+
+    let anon = client.get(format!("{api}/releases")).send().await.unwrap();
+    assert_eq!(anon.status().as_u16(), 401);
+    assert!(anon.text().await.unwrap().contains("Requires authentication"));
+
+    let wrong = client
+        .get(format!("{api}/releases"))
+        .header(header::AUTHORIZATION, "Bearer nope")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status().as_u16(), 401);
+
+    let good = client
+        .get(format!("{api}/releases"))
+        .header(header::AUTHORIZATION, format!("Bearer {}", forge.token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(good.status().as_u16(), 200);
+}
+
+/// Tags: releases/tags/{tag} finds a published release, 404s a tag with
+/// no release, git/ref/tags/{tag} reads the real repo's tags (a tag pushed
+/// over git is visible without any knob), and the Link header on a
+/// paginated list carries an absolute, followable URL.
+#[tokio::test]
+async fn release_by_tag_ref_endpoint_and_link_following() {
+    let forge = FakeGitHub::start("octocat", "hello").await;
+    let api = forge.api_url("octocat", "hello");
+    let auth = format!("Bearer {}", forge.token);
+    let client = reqwest::Client::new();
+
+    // Two tags exist in the real repo. A bare repo has no commit yet, so
+    // make one with plumbing and tag it — the same way a pushed tag would
+    // come to exist.
+    let git_dir = &forge.git_dir;
+    // The empty tree hash is a well-known constant; no blob needed.
+    let tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+    let commit = gitquarry_test_support::git(git_dir, &["commit-tree", tree, "-m", "seed"]).await;
+    gitquarry_test_support::git(git_dir, &["branch", "main", &commit]).await;
+    for tag in ["v1.0.0", "v1.0.1"] {
+        gitquarry_test_support::git(git_dir, &["tag", tag, &commit]).await;
+    }
+    let auth_hdr = auth.clone();
+    for tag in ["v1.0.0"] {
+        let created = client
+            .post(format!("{api}/releases"))
+            .header(header::AUTHORIZATION, &auth_hdr)
+            .json(&serde_json::json!({"tag_name": tag, "name": "one"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.status().as_u16(), 201, "tag {tag} exists in the repo");
+    }
+
+    // By tag: found, and 404 for a tag with no release yet.
+    let by_tag = client
+        .get(format!("{api}/releases/tags/v1.0.0"))
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(by_tag.status().as_u16(), 200);
+    let by_missing = client
+        .get(format!("{api}/releases/tags/v1.0.1"))
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(by_missing.status().as_u16(), 404);
+
+    // The ref endpoint sees the real repo's tags without add_tag.
+    let ref_ok = client
+        .get(format!("{api}/git/ref/tags/v1.0.1"))
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ref_ok.status().as_u16(), 200);
+    let ref_missing = client
+        .get(format!("{api}/git/ref/tags/nope"))
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ref_missing.status().as_u16(), 404);
+
+    // Pagination: 31 releases; the Link header names an absolute URL the
+    // client follows to page 2 without building anything itself.
+    for i in 1..=31u32 {
+        let tag = format!("bulk-{i}");
+        gitquarry_test_support::git(git_dir, &["tag", &tag, &commit.as_str()]).await;
+        let made = client
+            .post(format!("{api}/releases"))
+            .header(header::AUTHORIZATION, &auth)
+            .json(&serde_json::json!({"tag_name": tag, "name": tag}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(made.status().as_u16(), 201);
+    }
+    let page1 = client
+        .get(format!("{api}/releases?per_page=30"))
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap();
+    let link = page1.headers()[header::LINK].to_str().unwrap().to_string();
+    assert!(link.contains("rel=\"next\"") && link.starts_with('<'), "Link: {link}");
+    let next_url = link
+        .split('<')
+        .nth(1)
+        .and_then(|s| s.split('>').next())
+        .unwrap()
+        .to_string();
+    let page2 = client
+        .get(next_url)
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page2.status().as_u16(), 200);
+    let got: Vec<serde_json::Value> = page2.json().await.unwrap();
+    assert!(!got.is_empty() && got.len() <= 30);
 }
