@@ -1,0 +1,275 @@
+//! State changes of an issue as a whole — moving it between the repo's
+//! workflow states, with `close`/`reopen` as the shorthand pairs, and the
+//! auto-close a merged merge request triggers.
+
+use super::{first_state, workflow_states};
+use crate::domain::DomainError;
+use crate::i18n;
+use crate::state::{TrackerState, TrackerTarget};
+use crate::storage::issues::{self, IssueStatus};
+use anyhow::{Result, bail};
+use gitquarry_i18n::Locale;
+use gitquarry_wire::time::now_stamp;
+use gitquarry_wire::tracker::WorkflowState;
+use s3db::Cas;
+
+/// Duplicated from `gitquarry_core::domain::pull_request::closing_issue_numbers`
+/// — a small, pure text-parsing function, no I/O, not worth a shared crate
+/// (same reasoning `gitquarry-graph-validate`'s design explicitly *rejected*
+/// for the DFS cycle check, which is non-trivial enough to justify a crate —
+/// this doesn't clear that bar).
+const CLOSING_KEYWORDS: &[&str] = &[
+    "closes", "closed", "close", "fixes", "fixed", "fix", "resolves", "resolved", "resolve",
+];
+
+/// Only `#N` follows a keyword here: `closes !N` names a merge request, which
+/// a merge never closes, so it is ignored rather than read as issue N.
+fn closing_issue_numbers(text: &str) -> Vec<u64> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut numbers = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let starts_word = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if starts_word && let Some(keyword) = CLOSING_KEYWORDS.iter().find(|k| lower[i..].starts_with(**k)) {
+            let after_keyword = i + keyword.len();
+            if bytes.get(after_keyword).is_none_or(|b| !b.is_ascii_alphanumeric()) {
+                let mut j = after_keyword;
+                while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b':') {
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'#') {
+                    let mut k = j + 1;
+                    while k < bytes.len() && bytes[k].is_ascii_digit() {
+                        k += 1;
+                    }
+                    if k > j + 1 {
+                        if let Ok(number) = lower[j + 1..k].parse::<u64>() {
+                            numbers.push(number);
+                        }
+                        i = k;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    numbers.sort_unstable();
+    numbers.dedup();
+    numbers
+}
+
+/// Moves `number` to `to_state`, any state to any other (no transition
+/// graph in this version). `Err` if `to_state` isn't in the repo's workflow,
+/// `number` doesn't exist, or it is already in that state. Milestone
+/// counters move, and `IssueClosed` (entering a terminal state) or
+/// `IssueReopened` (leaving one) is pushed, only when the move crosses
+/// between a non-terminal and a terminal state.
+pub async fn transition(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    to_state: &str,
+    locale: Locale,
+) -> Result<Cas> {
+    let states = workflow_states(state, target).await?;
+    let Some(to) = states.iter().find(|s| s.id == to_state) else {
+        bail!(DomainError::Invalid(i18n::unknown_workflow_state(locale, to_state)));
+    };
+    move_to(&Move {
+        state,
+        target,
+        number,
+        states: &states,
+        to,
+        required: None,
+        actor: None,
+        locale,
+    })
+    .await
+}
+
+/// `required`: the derived status the issue must be in first — `close` and
+/// `reopen` refuse an issue that already is what they would make it, even
+/// in another state of the same kind.
+/// The who/what `move_to` needs beyond the target state itself.
+struct Move<'a> {
+    state: &'a TrackerState,
+    target: &'a TrackerTarget,
+    number: u64,
+    states: &'a [WorkflowState],
+    to: &'a WorkflowState,
+    required: Option<IssueStatus>,
+    /// The actor to record on a close; `None` from reopen, which clears it.
+    actor: Option<&'a str>,
+    locale: Locale,
+}
+
+/// Moves an issue to `to`, recording who did it: a terminal state stamps
+/// `closed_by`/`closed_at`, leaving one clears them again.
+async fn move_to(move_: &Move<'_>) -> Result<Cas> {
+    let Move {
+        state,
+        target,
+        number,
+        states,
+        to,
+        required,
+        actor,
+        locale,
+    } = *move_;
+    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let Some(mut issue) = issue else {
+        bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
+    };
+    if required.is_some_and(|r| issue.status(states) != r) || issue.state_id() == to.id {
+        bail!(DomainError::Invalid(i18n::issue_wrong_status(locale)));
+    }
+    let was_open = issue.is_open(states);
+    let milestone = issue.milestone;
+    issue.set_state(to);
+    if to.terminal && was_open {
+        issue.closed_by = actor.map(str::to_string);
+        issue.closed_at = Some(now_stamp());
+    } else if !to.terminal && issue.closed_at.is_some() {
+        issue.closed_by = None;
+        issue.closed_at = None;
+    }
+    issue.updated_at = now_stamp();
+    let cas = issues::put_issue(
+        state.backend.as_ref(),
+        &state.cipher,
+        &target.uid,
+        &issue,
+        etag.as_deref(),
+    )
+    .await?;
+    if cas != Cas::Ok || was_open != to.terminal {
+        return Ok(cas);
+    }
+    if let Some(milestone) = milestone {
+        let (open_delta, closed_delta) = if to.terminal { (-1, 1) } else { (1, -1) };
+        crate::domain::milestone::bump_counts(state, target, milestone, open_delta, closed_delta).await;
+    }
+    let kind = if to.terminal {
+        gitquarry_wire::tracker::TrackerEventKind::IssueClosed { number }
+    } else {
+        gitquarry_wire::tracker::TrackerEventKind::IssueReopened { number }
+    };
+    state
+        .core
+        .push_event(&gitquarry_wire::tracker::TrackerEvent {
+            repo_uid: target.uid.clone(),
+            kind,
+        })
+        .await;
+    Ok(cas)
+}
+
+/// Moves an open issue to the repo's first terminal state, recording `actor`
+/// (a username, or `!N` for the auto-close a merged MR triggered) as who
+/// closed it and when.
+pub async fn close(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    actor: &str,
+    locale: Locale,
+) -> Result<Cas> {
+    let states = workflow_states(state, target).await?;
+    let to = first_state(&states, true)?;
+    move_to(&Move {
+        state,
+        target,
+        number,
+        states: &states,
+        to,
+        required: Some(IssueStatus::Open),
+        actor: Some(actor),
+        locale,
+    })
+    .await
+}
+
+/// Moves a closed issue to the repo's first non-terminal state, clearing the
+/// recorded closer — the issue is open again, nobody closed it.
+pub async fn reopen(state: &TrackerState, target: &TrackerTarget, number: u64, locale: Locale) -> Result<Cas> {
+    let states = workflow_states(state, target).await?;
+    let to = first_state(&states, false)?;
+    move_to(&Move {
+        state,
+        target,
+        number,
+        states: &states,
+        to,
+        required: Some(IssueStatus::Closed),
+        actor: None,
+        locale,
+    })
+    .await
+}
+
+/// The MR merge handler retries a conflicted auto-close this many times
+/// before warning and giving up — same bound spirit as
+/// `issues::COUNTER_MAX_RETRIES`.
+const CLOSE_MAX_RETRIES: u32 = 4;
+
+/// The `POST /_internal/tracker/merge-request-merged` handler's own logic —
+/// what used to be a `RepoEvent::MergeRequest{action: Merged}` in-process bus
+/// consumer before the binary split, now a pushed notification instead
+/// (core's push already carries `title`/`description`, no round trip back
+/// needed to fetch them). Best-effort per number, same tolerance the
+/// in-process version already had: a nonexistent or already-closed issue
+/// number is silently skipped, since the merge that triggered this already
+/// succeeded.
+pub async fn close_referenced_by_merge_request(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    mr_number: u64,
+    title: &str,
+    description: &str,
+    locale: Locale,
+) -> Result<()> {
+    // The merged MR already happened; losing the auto-close to a racing
+    // editor is worth one bounded CAS retry, and a warning when even
+    // that fails so the issue doesn't sit open unnoticed.
+    for issue_number in closing_issue_numbers(&format!("{title} {description}")) {
+        for attempt in 1..=CLOSE_MAX_RETRIES {
+            match close(state, target, issue_number, &format!("!{mr_number}"), locale).await {
+                Ok(Cas::Ok) => {
+                    // A system comment records what closed the issue even
+                    // if the merge itself was pruned later; best-effort —
+                    // the close already landed.
+                    let body = i18n::issue_closed_by_merge_request(locale, mr_number);
+                    if let Err(err) = super::comments::add_comment(
+                        state,
+                        target,
+                        issue_number,
+                        &format!("!{mr_number}"),
+                        &body,
+                        locale,
+                    )
+                    .await
+                    {
+                        tracing::warn!(repo = %target.uid, issue = issue_number,
+                            "could not leave the closing comment for MR !{mr_number}: {err:#}");
+                    }
+                    break;
+                }
+                Err(err) if err.is::<DomainError>() => {
+                    // Same tolerance the handler documents: a closed or
+                    // missing issue number is skipped, not retried.
+                    tracing::debug!(repo = %target.uid, issue = issue_number, "%err");
+                    break;
+                }
+                _ if attempt < CLOSE_MAX_RETRIES => crate::storage::cas_retry_backoff(attempt).await,
+                _ => {
+                    tracing::warn!(repo = %target.uid, issue = issue_number,
+                        "auto-close of #{issue_number} after a merged MR gave up after {CLOSE_MAX_RETRIES} attempts");
+                }
+            }
+        }
+    }
+    Ok(())
+}
