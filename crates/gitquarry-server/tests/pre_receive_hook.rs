@@ -84,6 +84,12 @@ impl Fixture {
     /// redb holds an exclusive file lock, so only one hook could open the
     /// bucket at a time and the second one died with an internal error.
     async fn with_engine(object_format: &str, owner: Owner, engine: &str) -> Self {
+        Self::with_engine_and_hooks(object_format, owner, engine, "").await
+    }
+
+    /// Same, with extra lines appended to the `[buckets.*]` file (for
+    /// `[hooks]` and friends).
+    async fn with_engine_and_hooks(object_format: &str, owner: Owner, engine: &str, hooks: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let git_dir = dir.path().join("mirror.git");
         let out = Command::new("git")
@@ -110,7 +116,7 @@ impl Fixture {
         gitquarry_test_support::private_file::write_private(
             dir.path().join("gitquarry.toml"),
             format!(
-                "[buckets.main]\ndriver = \"local\"\nengine = {engine:?}\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
+                "[buckets.main]\ndriver = \"local\"\nengine = {engine:?}\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n{hooks}",
                 bucket.to_string_lossy()
             ),
         )
@@ -203,7 +209,7 @@ impl Fixture {
     /// Runs the hook the way `receive-pack` would; `Err` carries its stderr
     /// (where the rejection reason is logged) when it refuses the push.
     fn push(&self, actor: Option<&str>, input: &str) -> Result<(), String> {
-        let mut child = self.spawn_hook(actor, input);
+        let child = self.spawn_hook(actor, input);
         let out = child.wait_with_output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         if out.status.success() { Ok(()) } else { Err(stderr) }
@@ -259,6 +265,39 @@ impl Fixture {
             "a rejected push leaves refs.json alone"
         );
     }
+}
+
+/// The hook log grows one line per push forever otherwise: past the
+/// configured cap it rotates to `gitquarry-hook.log.1` (previous rotation
+/// replaced, so two generations at most).
+#[tokio::test]
+async fn the_hook_log_rotates_past_the_configured_cap() {
+    let f = Fixture::with_engine_and_hooks("sha1", Owner::Alice, "redb", "\n[hooks]\nlog_max_mib = 1\n").await;
+    let log = f.git_dir.join("gitquarry-hook.log");
+    std::fs::write(&log, vec![b'x'; 2 * 1024 * 1024]).unwrap();
+
+    f.push(Some("alice"), &format!("{} {} refs/heads/dev\n", f.base, f.child))
+        .unwrap();
+
+    let rotated = f.git_dir.join("gitquarry-hook.log.1");
+    assert_eq!(
+        std::fs::metadata(&rotated).map(|m| m.len()).unwrap_or(0),
+        2 * 1024 * 1024,
+        "the oversized log moved to .1"
+    );
+    assert!(
+        std::fs::metadata(&log).map(|m| m.len()).unwrap_or(u64::MAX) < 2 * 1024 * 1024,
+        "the fresh log is the one being appended"
+    );
+
+    // Second rotation: the old .1 is replaced, not accumulated.
+    std::fs::write(&log, vec![b'y'; 2 * 1024 * 1024]).unwrap();
+    f.push(Some("alice"), &format!("{} {} refs/heads/main\n", f.base, f.child))
+        .unwrap();
+    assert_eq!(
+        std::fs::metadata(&rotated).map(|m| m.len()).unwrap_or(0),
+        2 * 1024 * 1024
+    );
 }
 
 #[tokio::test]
@@ -532,8 +571,8 @@ async fn two_concurrent_pushes_on_disjoint_refs_both_land() {
     let zero = f.zero();
     f.push(Some("alice"), &format!("{zero} {} refs/heads/one\n", f.child))
         .unwrap();
-    let mut a = f.spawn_hook(Some("alice"), &format!("{zero} {} refs/heads/three\n", f.child));
-    let mut b = f.spawn_hook(Some("bob"), &format!("{zero} {} refs/heads/two\n", f.child));
+    let a = f.spawn_hook(Some("alice"), &format!("{zero} {} refs/heads/three\n", f.child));
+    let b = f.spawn_hook(Some("bob"), &format!("{zero} {} refs/heads/two\n", f.child));
     let (out_a, out_b) = {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

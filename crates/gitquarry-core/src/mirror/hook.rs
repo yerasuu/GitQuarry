@@ -56,6 +56,7 @@ pub(crate) enum Refusal {
     /// A ref's `old` is no longer what `refs.json` holds.
     Stale(String),
     /// Another writer's `refs.json` update won the compare-and-swap.
+    #[allow(dead_code)]
     Raced(String),
     /// The repo's state or one of its rules refuses it.
     Policy(String),
@@ -515,7 +516,7 @@ pub(crate) async fn receive(
     // no lost update, no re-run of policy checks. A moved touched ref is
     // a genuine lost-race and stays a Stale refusal for the client.
     let put_landed = async {
-        for attempt in 1..=MANIFEST_PUT_MAX_ATTEMPTS {
+        for _attempt in 1..=MANIFEST_PUT_MAX_ATTEMPTS {
             let cas = remote.put_manifest(&new_manifest, etag.as_deref()).await?;
             if cas == Cas::Ok {
                 return Ok(());

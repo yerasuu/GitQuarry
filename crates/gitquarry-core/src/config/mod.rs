@@ -406,6 +406,28 @@ struct RawConfig {
     /// [`crate::shutdown::Unready::DEFAULT`].
     #[serde(default)]
     shutdown_unready_secs: Option<u64>,
+    /// `[hooks]` — the pre-receive hook's operator log. Absent means the
+    /// defaults of [`HooksSection`] (rotation on at 16 MiB).
+    #[serde(default)]
+    hooks: HooksSection,
+}
+
+/// `[hooks]` in `gitquarry.toml` — optional.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct HooksSection {
+    /// Size at which `gitquarry-hook.log` rotates: the current file moves to
+    /// `gitquarry-hook.log.1` (replacing any previous rotation) and a fresh
+    /// log starts. Two generations at most; the oldest is deleted, so the
+    /// log can never grow without bound. Defaults to 16.
+    #[serde(default)]
+    pub log_max_mib: Option<u32>,
+}
+
+impl HooksSection {
+    /// MiB at which the hook log rotates, defaulting to 16.
+    pub fn log_max_mib(&self) -> u32 {
+        self.log_max_mib.unwrap_or(16)
+    }
 }
 
 /// Mirror of `RawConfig` for writing instead of reading — kept separate so
@@ -443,6 +465,7 @@ pub struct Config {
     trust_forwarded_for: bool,
     shutdown_grace: Option<crate::shutdown::Grace>,
     shutdown_unready: Option<crate::shutdown::Unready>,
+    hooks: HooksSection,
     /// Where it was loaded from. Goes into error messages so you can fix it
     /// without guessing which candidate won.
     path: PathBuf,
@@ -555,6 +578,7 @@ impl Config {
             trust_forwarded_for: raw.trust_forwarded_for,
             shutdown_grace,
             shutdown_unready,
+            hooks: raw.hooks,
             path: path.to_path_buf(),
         })
     }
@@ -611,6 +635,11 @@ impl Config {
     /// See `RawConfig::shutdown_unready_secs`'s doc comment.
     pub fn shutdown_unready(&self) -> Option<crate::shutdown::Unready> {
         self.shutdown_unready
+    }
+
+    /// `[hooks]`, or its defaults when the section is absent.
+    pub fn hooks(&self) -> &HooksSection {
+        &self.hooks
     }
 
     /// Config path that would be used per the usual resolution order

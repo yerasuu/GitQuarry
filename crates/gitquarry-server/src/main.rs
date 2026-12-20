@@ -57,6 +57,7 @@
 
 use anyhow::Result;
 use gitquarry::serve;
+use gitquarry_core::config;
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::mirror;
 use gitquarry_core::storage::Backend;
@@ -143,7 +144,10 @@ fn init_hook_tracing() {
         .with_filter(filter_fn(|meta| meta.target() == mirror::HOOK_CLIENT_TARGET));
     let operator = std::env::var_os("GIT_DIR")
         .map(|dir| std::path::Path::new(&dir).join("gitquarry-hook.log"))
-        .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok())
+        .and_then(|path| {
+            rotate_hook_log(&path);
+            std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+        })
         .map(|file| {
             tracing_subscriber::fmt::layer()
                 .with_writer(std::sync::Mutex::new(file))
@@ -152,6 +156,28 @@ fn init_hook_tracing() {
                 .with_filter(filter_fn(|meta| meta.target() != mirror::HOOK_CLIENT_TARGET))
         });
     tracing_subscriber::registry().with(client).with(operator).init();
+}
+
+/// Moves `path` to `path.1` when it has grown past the configured cap,
+/// replacing any previous rotation, so two generations at most exist and the
+/// hook log can never grow without bound. Errors are ignored: a log that
+/// can't rotate must never break a push; the file then just keeps growing
+/// until the operator fixes whatever made the rename fail.
+fn rotate_hook_log(log: &std::path::Path) {
+    let max_mib = std::env::var("GITQUARRY_CONFIG")
+        .ok()
+        .and_then(|path| config::Config::load_from_quiet(std::path::Path::new(&path)).ok())
+        .map(|cfg| cfg.hooks().log_max_mib())
+        .unwrap_or(config::HooksSection::default().log_max_mib());
+    let Ok(meta) = std::fs::metadata(log) else {
+        return; // no log yet — nothing to rotate
+    };
+    if meta.len() < u64::from(max_mib) * 1024 * 1024 {
+        return;
+    }
+    let rotated = log.with_extension("log.1");
+    let _ = std::fs::remove_file(&rotated);
+    let _ = std::fs::rename(log, &rotated);
 }
 
 async fn dispatch() -> Result<()> {
