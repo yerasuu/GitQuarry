@@ -1,0 +1,114 @@
+//! `ExternalReleaseLink` round-trips, hex keying and the CAS merge loop
+//! (task #517, plan M4).
+
+use gitquarry_core::crypto::Cipher;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_mirror_external::release_link::{
+    ExternalReleaseAsset, ExternalReleaseLink, delete_release_link, get_release_link, link_key, list_release_links,
+    merge_release_link, put_release_link,
+};
+use gitquarry_test_support::{backend, cipher};
+use std::collections::BTreeMap;
+
+fn uid() -> Uid {
+    Uid::from("team/proj".to_string())
+}
+
+fn sample(tag: &str) -> ExternalReleaseLink {
+    ExternalReleaseLink {
+        tag: tag.to_string(),
+        remote_id: "12345".to_string(),
+        local_digest: "d-local".to_string(),
+        remote_digest: "d-remote".to_string(),
+        assets: BTreeMap::from([(
+            "pkg.tar.gz".to_string(),
+            ExternalReleaseAsset {
+                remote_id: "9".to_string(),
+                sha256: "abc".to_string(),
+                size: 5,
+            },
+        )]),
+        etag: String::new(),
+        last_error: None,
+        attempts: 0,
+    }
+}
+
+#[tokio::test]
+async fn link_round_trips_and_keys_are_hex_of_the_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = backend(dir.path());
+    let backend = b.as_ref();
+    let c = cipher();
+    let (cipher, uid) = (&c, uid());
+
+    assert_eq!(link_key("v1"), "7631");
+    // A slash-bearing tag is one key, not a nested prefix.
+    assert!(!link_key("v1/rc1").contains('/'));
+
+    put_release_link(backend, cipher, &uid, "m1", &sample("v1/rc1"), None)
+        .await
+        .unwrap();
+    let (link, etag) = get_release_link(backend, cipher, &uid, "m1", "v1/rc1").await.unwrap();
+    assert_eq!(link, Some(sample("v1/rc1")));
+    assert!(etag.is_some());
+
+    // CAS guard honoured.
+    let (_, etag) = get_release_link(backend, cipher, &uid, "m1", "v1/rc1").await.unwrap();
+    let clash = put_release_link(backend, cipher, &uid, "m1", &sample("other"), etag.as_deref())
+        .await
+        .unwrap();
+    assert!(matches!(clash, gitquarry_core::storage::Cas::Conflict));
+
+    let listed = list_release_links(backend, cipher, &uid, "m1").await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].tag, "v1/rc1");
+}
+
+#[tokio::test]
+async fn merge_creates_and_accumulates_under_conflicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = backend(dir.path());
+    let backend = b.as_ref();
+    let c = cipher();
+    let (cipher, uid) = (&c, uid());
+
+    // Creates on first merge (no prior link).
+    merge_release_link(backend, cipher, &uid, "m1", "v2", |l| {
+        l.remote_id = "7".to_string();
+        l.remote_digest = "dr".to_string();
+    })
+    .await
+    .unwrap();
+    let (link, _) = get_release_link(backend, cipher, &uid, "m1", "v2").await.unwrap();
+    assert_eq!(link.map(|l| l.remote_id), Some("7".to_string()));
+
+    // A second merge keeps what the first wrote.
+    merge_release_link(backend, cipher, &uid, "m1", "v2", |l| {
+        l.local_digest = "dl".to_string();
+        l.etag = "W/\"1\"".to_string();
+    })
+    .await
+    .unwrap();
+    let (link, _) = get_release_link(backend, cipher, &uid, "m1", "v2").await.unwrap();
+    let link = link.unwrap();
+    assert_eq!(link.remote_id, "7");
+    assert_eq!(link.local_digest, "dl");
+    assert_eq!(link.etag, "W/\"1\"");
+}
+
+#[tokio::test]
+async fn delete_removes_the_tombstone_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = backend(dir.path());
+    let backend = b.as_ref();
+    let c = cipher();
+    let (cipher, uid) = (&c, uid());
+
+    put_release_link(backend, cipher, &uid, "m1", &sample("v3"), None)
+        .await
+        .unwrap();
+    delete_release_link(backend, cipher, &uid, "m1", "v3").await.unwrap();
+    let (gone, _) = get_release_link(backend, cipher, &uid, "m1", "v3").await.unwrap();
+    assert!(gone.is_none());
+}

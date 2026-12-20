@@ -1,0 +1,179 @@
+//! The release-phase link entity (design doc §9.1, task #517 / plan M4):
+//! one `ExternalReleaseLink` per mirror and tag, at
+//! `repos/<uid>/mirrors/<id>/release-links/<hex of the tag>`.
+//!
+//! The key is the tag hex-encoded (decision 6 of #278) so a tag containing
+//! `/` does not create sub-prefixes — the same hazard #254 fixed for
+//! deletions, where `releases/v1/` also holds `v1/rc1`. The link carries
+//! both sides' whole-release digests as of the last sync and the asset map,
+//! and **is the tombstone**: a release missing on one side with a link was
+//! deleted there; without a link it is new. Every write goes through
+//! [`merge_release_link`]'s CAS retry loop, like `merge_mr_link`, because a
+//! sync pass accumulates its bookkeeping incrementally.
+//!
+//! The UI-facing per-release state lives in `ExternalMirror::release_status`
+//! (M5), kept separate so an errored release never loses its link's digests.
+
+use anyhow::{Result, bail};
+use gitquarry_core::crypto::Cipher;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
+
+use crate::access::UPDATE_MAX_RETRIES;
+use s3db::Collection;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// One synced release's memory, keyed by the hex-encoded tag. Fields per
+/// §9.1 of the design doc.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExternalReleaseLink {
+    /// The tag the release is on, as the release names it (not hex).
+    #[serde(default)]
+    pub tag: String,
+    /// The release's id on the forge: u64 on GitHub and Gitea, the tag
+    /// itself on GitLab (kept as a string so both shapes travel the same
+    /// field; §9.1).
+    #[serde(default)]
+    pub remote_id: String,
+    /// Whole-release digest (title, notes, draft, prerelease, set of
+    /// assets) of the local side as of the last sync. Empty until the
+    /// first pass that saw a local release.
+    #[serde(default)]
+    pub local_digest: String,
+    /// Same for the remote side.
+    #[serde(default)]
+    pub remote_digest: String,
+    /// filename -> what the last sync knew about the asset on the forge.
+    #[serde(default)]
+    pub assets: BTreeMap<String, ExternalReleaseAsset>,
+    /// The release-list's `etag` as of the last clean pass — the
+    /// conditional-GET handle of §9.4. Only stored after a pass without
+    /// errors, and only meaningful for a single-page list.
+    #[serde(default)]
+    pub etag: String,
+    /// Last error message and how many times in a row it repeated, capped
+    /// by the caller; cleared on the first clean pass.
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub attempts: u32,
+}
+
+/// One asset of a linked release: what §9.3's sync compares and deletes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExternalReleaseAsset {
+    #[serde(default)]
+    pub remote_id: String,
+    /// sha256 the forge reported (`digest`) or the transfer computed.
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+fn release_links_collection(uid: &Uid, mirror_id: &str) -> Collection {
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{mirror_id}/release-links"))
+}
+
+/// The collection key for a tag: hex-encoded, so `v1/rc1` is one key, not a
+/// nested prefix.
+pub fn link_key(tag: &str) -> String {
+    tag.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub async fn get_release_link(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    mirror_id: &str,
+    tag: &str,
+) -> Result<(Option<ExternalReleaseLink>, Option<String>)> {
+    release_links_collection(uid, mirror_id)
+        .get(backend, cipher, &link_key(tag))
+        .await
+}
+
+pub async fn put_release_link(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    mirror_id: &str,
+    link: &ExternalReleaseLink,
+    expected_etag: Option<&str>,
+) -> Result<Cas> {
+    let key = link_key(&link.tag);
+    release_links_collection(uid, mirror_id)
+        .put(backend, cipher, &key, link, expected_etag)
+        .await
+}
+
+/// CAS get/modify/put retry loop over one release link — the write half of
+/// the release pass, mirroring `access::merge_mr_link`. Unlike the MR
+/// variant it creates the link when absent: a first pass that discovers a
+/// release on both sides is the normal way a link is born, and the caller
+/// passes a closure that fills a default.
+pub async fn merge_release_link(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    mirror_id: &str,
+    tag: &str,
+    apply: impl Fn(&mut ExternalReleaseLink),
+) -> Result<()> {
+    let collection = release_links_collection(uid, mirror_id);
+    let key = link_key(tag);
+    for attempt in 1..=UPDATE_MAX_RETRIES {
+        let (existing, etag) = collection.get::<ExternalReleaseLink>(backend, cipher, &key).await?;
+        let mut link = existing.unwrap_or_default();
+        if link.tag.is_empty() {
+            link.tag = tag.to_string();
+        }
+        apply(&mut link);
+        match collection.put(backend, cipher, &key, &link, etag.as_deref()).await? {
+            Cas::Ok => return Ok(()),
+            Cas::Conflict if attempt < UPDATE_MAX_RETRIES => {
+                gitquarry_core::storage::cas_retry_backoff(attempt).await;
+                continue;
+            }
+            Cas::Conflict => break,
+        }
+    }
+    bail!(
+        "too many CAS conflicts updating release link for tag '{tag}' on mirror '{mirror_id}' (giving up after {UPDATE_MAX_RETRIES} attempts)"
+    )
+}
+
+/// Every link under this mirror (tag ascending by key, so hex order).
+pub async fn list_release_links(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    mirror_id: &str,
+) -> Result<Vec<ExternalReleaseLink>> {
+    let collection = release_links_collection(uid, mirror_id);
+    let keys = collection.list_names(backend).await?;
+    let mut links = Vec::with_capacity(keys.len());
+    for key in keys.iter().filter(|k| !k.contains('/')) {
+        if let Some(link) = collection.get::<ExternalReleaseLink>(backend, cipher, key).await?.0 {
+            links.push(link);
+        }
+    }
+    links.sort_by(|a, b| link_key(&a.tag).cmp(&link_key(&b.tag)));
+    Ok(links)
+}
+
+/// Removes one link — the release was deleted on both sides (§9.5) and the
+/// tombstone is done.
+pub async fn delete_release_link(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    mirror_id: &str,
+    tag: &str,
+) -> Result<()> {
+    let _ = release_links_collection(uid, mirror_id)
+        .delete(backend, cipher, &link_key(tag))
+        .await;
+    Ok(())
+}

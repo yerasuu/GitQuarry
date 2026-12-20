@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// How many CAS-conflict retries [`update_last_synced`] attempts before
 /// giving up — same bound `storage::merge_requests::next_mr_number` uses for
 /// its own CAS retry loop.
-const UPDATE_MAX_RETRIES: u32 = 8;
+pub(crate) const UPDATE_MAX_RETRIES: u32 = 8;
 
 /// Longest error text kept on a mirror or one of its refs.
 ///
