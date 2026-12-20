@@ -504,27 +504,37 @@ impl Remote {
     /// `validate::validate_asset_filename`), so only direct children of
     /// `assets/` other than `meta.json` can be this tag's.
     ///
+    /// An object a trashed record of `tag` lists is never deleted, stray or
+    /// listed: the trash leaves its objects in place (see
+    /// [`Self::trash_release`]), so a later release of the same tag shares
+    /// this `assets/` with them.
+    ///
     /// Idempotent: a missing release deletes only stray assets and succeeds.
     /// The metadata goes last, so a failed batch leaves the release visible
     /// and the delete can be retried.
     ///
     /// # Errors
     ///
-    /// If the metadata exists but can't be read or decrypted, nothing is
-    /// deleted. If the backend doesn't confirm every asset delete, the
-    /// metadata is kept.
+    /// If the metadata or a trash record of `tag` exists but can't be read or
+    /// decrypted, nothing is deleted. If the backend doesn't confirm every
+    /// asset delete, the metadata is kept.
     pub async fn delete_release(&self, tag: &str) -> Result<()> {
         let (release, etag) = self
             .get_release(tag)
             .await
             .with_context(|| format!("reading release {tag} before deleting it"))?;
+        let trashed = self
+            .trashed_objects(tag, None)
+            .await
+            .with_context(|| format!("reading the trash of release {tag} before deleting it"))?;
         let assets_prefix = self.key(&format!("{RELEASES_PREFIX}/{tag}/assets/"));
         let mut keys: Vec<String> = list_all_keys(self.backend.as_ref(), &assets_prefix)
             .await?
             .into_iter()
             .filter(|key| {
-                key.strip_prefix(&assets_prefix)
-                    .is_some_and(|object| !object.contains('/') && object != RELEASE_META_SUFFIX)
+                key.strip_prefix(&assets_prefix).is_some_and(|object| {
+                    !object.contains('/') && object != RELEASE_META_SUFFIX && !trashed.contains(object)
+                })
             })
             .collect();
         for asset in &release.assets {
@@ -535,6 +545,9 @@ impl Remote {
             // can't delete another release.
             if object.contains('/') || object == RELEASE_META_SUFFIX {
                 warn!(tag, object, "release asset kept, its key may be another tag's");
+                continue;
+            }
+            if trashed.contains(object) {
                 continue;
             }
             let key = format!("{assets_prefix}{object}");

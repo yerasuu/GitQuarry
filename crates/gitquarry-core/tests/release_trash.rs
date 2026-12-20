@@ -174,6 +174,54 @@ async fn two_assets_trashed_in_the_same_second_get_their_own_records() {
     assert_eq!(remote.list_release_trash(Some("v5")).await.unwrap().len(), 2);
 }
 
+/// The trash leaves the objects under `releases/<tag>/assets/`, which a new
+/// release of the same tag shares: deleting that one must not sweep them.
+#[tokio::test]
+async fn deleting_a_new_release_of_a_trashed_tag_keeps_the_trashed_objects() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket.path());
+    let remote = remote(&backend);
+    let old = add_asset(&remote, "v9", "old.bin", b"trashed bytes", dir.path()).await;
+    let id = remote.trash_release("v9", CAUSE).await.unwrap();
+    let new = add_asset(&remote, "v9", "new.bin", b"replacement", dir.path()).await;
+    let stray = dir.path().join("stray");
+    tokio::fs::write(&stray, b"lost a CAS").await.unwrap();
+    remote.upload_asset("v9", "stray-object", &stray).await.unwrap();
+
+    remote.delete_release("v9").await.unwrap();
+
+    assert_eq!(remote.get_release("v9").await.unwrap().1, None);
+    assert!(download(&remote, "v9", &new, dir.path()).await.is_err());
+    assert!(download(&remote, "v9", "stray-object", dir.path()).await.is_err());
+    assert_eq!(
+        download(&remote, "v9", &old, dir.path()).await.unwrap(),
+        b"trashed bytes"
+    );
+    assert_eq!(remote.restore_release(&id).await.unwrap(), Cas::Ok);
+    let (release, _) = remote.get_release("v9").await.unwrap();
+    assert_eq!(release.assets[0].object_name(), old);
+}
+
+#[tokio::test]
+async fn deleting_a_release_keeps_its_trashed_asset() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket.path());
+    let remote = remote(&backend);
+    let kept = add_asset(&remote, "v10", "kept.bin", b"in the trash", dir.path()).await;
+    let live = add_asset(&remote, "v10", "live.bin", b"live", dir.path()).await;
+    remote.trash_asset("v10", "kept.bin", CAUSE).await.unwrap();
+
+    remote.delete_release("v10").await.unwrap();
+
+    assert!(download(&remote, "v10", &live, dir.path()).await.is_err());
+    assert_eq!(
+        download(&remote, "v10", &kept, dir.path()).await.unwrap(),
+        b"in the trash"
+    );
+}
+
 #[tokio::test]
 async fn purge_deletes_the_trashed_objects_and_the_record() {
     let bucket = tempfile::tempdir().unwrap();
@@ -246,4 +294,9 @@ async fn a_record_that_fails_to_decrypt_is_a_hard_error() {
     let purge = remote.purge_trashed(&id).await.unwrap_err();
     assert!(purge.downcast_ref::<TrashRefusal>().is_none());
     assert_eq!(remote.get_release("v8").await.unwrap().1, None);
+
+    let object = add_asset(&remote, "v8", "y.bin", b"y", dir.path()).await;
+    assert!(remote.delete_release("v8").await.is_err());
+    assert!(remote.get_release("v8").await.unwrap().1.is_some());
+    assert_eq!(download(&remote, "v8", &object, dir.path()).await.unwrap(), b"y");
 }
