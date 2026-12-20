@@ -153,7 +153,16 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let resolved = dest::resolve(&target, &source).await?;
 
     if let Some(uid) = repo {
-        return run_repo(&resolved, &backend, &cipher, &uid, snapshot_id.as_deref(), apply).await;
+        return run_repo(
+            &resolved,
+            &backend,
+            &cipher,
+            &bucket,
+            &uid,
+            snapshot_id.as_deref(),
+            apply,
+        )
+        .await;
     }
 
     let available = snapshot::list(&resolved.backend, &resolved.cipher).await?;
@@ -229,6 +238,15 @@ pub async fn run(rest: &[String]) -> Result<()> {
     if !report.failures.is_empty() {
         bail!("{} object(s) failed to restore", report.failures.len());
     }
+    gitquarry_core::storage::audit::record(
+        backend.as_ref(),
+        &cipher,
+        &super::operator::actor(),
+        "instance.restore",
+        &bucket,
+        Some(format!("snapshot {id}: {} object(s) restored", report.restored)),
+    )
+    .await;
     Ok(())
 }
 
@@ -236,6 +254,7 @@ async fn run_repo(
     resolved: &Resolved,
     live: &Arc<dyn Backend>,
     cipher: &Cipher,
+    bucket: &str,
     uid: &Uid,
     snapshot_id: Option<&str>,
     apply: bool,
@@ -297,5 +316,17 @@ async fn run_repo(
     // derived and not part of a per-repo restore: without the backfill the
     // repo exists but nothing resolves its name.
     info!("next: run 'gitquarry backfill-repo-index --apply' so the repo's name and listings point at it again.");
+    gitquarry_core::storage::audit::record(
+        live.as_ref(),
+        cipher,
+        &super::operator::actor(),
+        "instance.restore",
+        &format!("{bucket}/repo:{uid}"),
+        Some(format!(
+            "{} object(s) restored from {entities_from}",
+            report.replica_objects + report.entity_objects
+        )),
+    )
+    .await;
     Ok(())
 }

@@ -119,6 +119,21 @@ pub async fn run(rest: &[String]) -> Result<()> {
             );
         }
     }
+
+    // The contract step rewrites live config/metadata shapes; the rolling
+    // step happens on every ordinary startup and would bury the trail.
+    if apply && step == Step::Contract {
+        gitquarry_core::storage::audit::record(
+            backend.as_ref(),
+            &cipher,
+            &super::operator::actor(),
+            "instance.migrate",
+            &bucket,
+            Some(format!("contract step: {} migration(s) applied", outcomes.len())),
+        )
+        .await;
+    }
+
     match (apply, step) {
         (true, _) => {}
         (false, Step::Rolling) => {
