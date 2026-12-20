@@ -1,0 +1,184 @@
+//! The shared HTTP layer as GitHub's adapter drives it (kb #512): rate
+//! limits, write pacing and conditional GETs, against `FakeGitHub` where it
+//! has the knob and a small inline router where it doesn't.
+
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::IntoResponse;
+use gitquarry_forge_clients::github::GitHubForge;
+use gitquarry_forge_clients::{Conditional, ForgeApi, ForgeError, MrPatch, Pacing, next_link};
+use gitquarry_test_support::fake_github::FakeGitHub;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+fn quick_pacing() -> Pacing {
+    Pacing {
+        min_write_gap: Duration::ZERO,
+        max_attempts: 4,
+        max_inline_wait: Duration::from_secs(5),
+    }
+}
+
+async fn serve(app: axum::Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}/acme/demo")
+}
+
+fn pr_json() -> serde_json::Value {
+    serde_json::json!({
+        "number": 7, "title": "t", "body": "b", "state": "open", "merged": false,
+        "user": {"login": "alice"}, "head": {"ref": "feature"}, "base": {"ref": "main"},
+        "created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-02T00:00:00Z",
+    })
+}
+
+#[tokio::test]
+async fn a_429_with_retry_after_is_waited_out_and_retried() {
+    let fake = FakeGitHub::start("acme", "demo").await;
+    let forge = GitHubForge::with_pacing(&fake.repo_url("acme", "demo"), &fake.token, quick_pacing()).unwrap();
+    fake.limit_next(1);
+
+    let started = Instant::now();
+    // The fake has no `/pulls` route, so the retried GET ends in a 404:
+    // `Ok(None)` proves the 429 was not what the caller got.
+    assert!(forge.get_merge_request(7).await.unwrap().is_none());
+
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "retry-after was not honoured"
+    );
+    let gets = fake
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "GET" && r.path == "/api/v3/repos/acme/demo/pulls/7")
+        .count();
+    assert_eq!(gets, 2);
+}
+
+#[tokio::test]
+async fn an_exhausted_quota_resetting_later_comes_back_without_sleeping() {
+    let reset = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 7200;
+    let hits = Arc::new(Mutex::new(0u32));
+    let app = {
+        let hits = hits.clone();
+        axum::Router::new().fallback(move || async move {
+            *hits.lock().unwrap() += 1;
+            let mut headers = HeaderMap::new();
+            headers.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
+            headers.insert("x-ratelimit-reset", HeaderValue::from(reset));
+            (StatusCode::FORBIDDEN, headers, "API rate limit exceeded").into_response()
+        })
+    };
+    let url = serve(app).await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+
+    let started = Instant::now();
+    let err = forge.get_merge_request(7).await.unwrap_err();
+
+    assert!(started.elapsed() < Duration::from_secs(5));
+    match err.downcast_ref::<ForgeError>() {
+        Some(ForgeError::RateLimited { until }) => {
+            let at = until.duration_since(UNIX_EPOCH).unwrap().as_secs();
+            assert!(
+                at + 5 >= reset && at <= reset + 5,
+                "until {at} is not the reset {reset}"
+            );
+        }
+        other => panic!("expected RateLimited, got {other:?}"),
+    }
+    assert_eq!(*hits.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_plain_403_is_returned_at_once() {
+    let fake = FakeGitHub::start("acme", "demo").await;
+    let forge = GitHubForge::new(&fake.repo_url("acme", "demo"), &fake.token).unwrap();
+    fake.forbid(true);
+
+    let started = Instant::now();
+    let err = forge.get_merge_request(7).await.unwrap_err();
+
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(matches!(
+        err.downcast_ref::<ForgeError>(),
+        Some(ForgeError::Status { status: 403, .. })
+    ));
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_conditional_get_sends_the_etag_and_gets_not_modified() {
+    let seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let app = {
+        let seen = seen.clone();
+        axum::Router::new().route(
+            "/api/v3/repos/acme/demo/pulls/7",
+            axum::routing::get(move |headers: HeaderMap| async move {
+                let tag = headers
+                    .get("if-none-match")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                seen.lock().unwrap().push(tag.clone());
+                if tag.as_deref() == Some("\"v1\"") {
+                    return StatusCode::NOT_MODIFIED.into_response();
+                }
+                ([("etag", "\"v1\"")], axum::Json(pr_json())).into_response()
+            }),
+        )
+    };
+    let url = serve(app).await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+
+    let Conditional::Fresh { value, etag } = forge.get_merge_request_if_changed(7, None).await.unwrap() else {
+        panic!("first fetch had nothing to be conditional on");
+    };
+    assert_eq!(value.number, 7);
+    assert_eq!(etag.as_deref(), Some("\"v1\""));
+
+    let again = forge.get_merge_request_if_changed(7, etag.as_deref()).await.unwrap();
+    assert!(matches!(again, Conditional::NotModified));
+    assert_eq!(*seen.lock().unwrap(), vec![None, Some("\"v1\"".to_string())]);
+}
+
+#[tokio::test]
+async fn writes_are_spaced_by_the_minimum_gap() {
+    let fake = FakeGitHub::start("acme", "demo").await;
+    let gap = Duration::from_millis(400);
+    let pacing = Pacing {
+        min_write_gap: gap,
+        ..quick_pacing()
+    };
+    let forge = GitHubForge::with_pacing(&fake.repo_url("acme", "demo"), &fake.token, pacing).unwrap();
+    let patch = || MrPatch {
+        title: Some("renamed".to_string()),
+        ..MrPatch::default()
+    };
+
+    let started = Instant::now();
+    // Both answer 404 (the fake serves no `/pulls`); the gap applies to
+    // whatever the forge answered.
+    assert!(forge.update_merge_request(7, patch()).await.is_err());
+    assert!(forge.update_merge_request(7, patch()).await.is_err());
+
+    assert!(
+        started.elapsed() >= gap,
+        "second PATCH went out {:?} after start",
+        started.elapsed()
+    );
+    let patches = fake.requests().into_iter().filter(|r| r.method == "PATCH").count();
+    assert_eq!(patches, 2);
+}
+
+#[test]
+fn next_link_picks_the_next_relation() {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::LINK,
+        reqwest::header::HeaderValue::from_static(
+            "<https://api.github.com/x?page=1>; rel=\"prev\", <https://api.github.com/x?page=3>; rel=\"next\"",
+        ),
+    );
+    assert_eq!(next_link(&headers).as_deref(), Some("https://api.github.com/x?page=3"));
+    assert_eq!(next_link(&reqwest::header::HeaderMap::new()), None);
+}
