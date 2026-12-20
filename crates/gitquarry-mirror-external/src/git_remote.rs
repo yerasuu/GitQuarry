@@ -1,6 +1,6 @@
 //! git plumbing exclusive to external-mirror sync (push/fetch/ls-remote
 //! against a non-gitquarry forge, plus URL redaction) — moved verbatim out
-//! of `gitquarry-core::git` (see `docs/mirror-external-extraction-concept.md`
+//! of `gitquarry-core::git` (see `docs/external-mirror-concept.md`
 //! Phase 1's audit: zero callers anywhere else in the workspace). Shared
 //! kernel git primitives this engine still needs (`is_ancestor`,
 //! `scratch_dir`, `pack_objects_for_push`, `update_ref`) stay in

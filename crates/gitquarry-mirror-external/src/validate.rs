@@ -1,6 +1,6 @@
 //! `ExternalMirror` field validation — moved verbatim out of
 //! `gitquarry-core::validate` (zero other callers anywhere in the
-//! workspace, per `docs/mirror-external-extraction-concept.md`'s audit).
+//! workspace, per `docs/external-mirror-concept.md`'s audit).
 
 use anyhow::{Result, bail};
 

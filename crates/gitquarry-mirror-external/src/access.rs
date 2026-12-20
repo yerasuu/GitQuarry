@@ -609,8 +609,9 @@ pub struct ExternalPrLink {
     pub external_number: u64,
     /// Inbound anti-loop dedup: a remote comment id already imported once
     /// never gets imported again, even if a later `list_comments` still
-    /// reports it (`docs/external-mirror-concept.md`'s "Comentarios hacia
-    /// adentro").
+    /// reports it (`docs/external-mirror-concept.md` §2.7, the MR-export
+    /// track; a section named "Comentarios hacia adentro" was planned but
+    /// never split out).
     #[serde(default)]
     pub synced_remote_comment_ids: std::collections::BTreeSet<u64>,
     /// Outbound anti-loop dedup — **not in the original design doc**: a

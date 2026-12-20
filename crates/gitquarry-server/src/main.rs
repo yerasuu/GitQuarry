@@ -13,7 +13,7 @@
 //!   the hook process dies with the push, so the `ctx.mirror_sync` hook
 //!   wired up in [`mirror_sync`] picks the repo up on the next read/write
 //!   or on the periodic sweep instead — see
-//!   `docs/mirror-external-extraction-concept.md`.
+//!   `docs/external-mirror-concept.md`.
 //! - `healthcheck`: run by the container runtime, one `GET /_readyz` that
 //!   exits 0 or 1 — see [`gitquarry::healthcheck`].
 //! - `release-compat`: run by the deploy script, prints what a release's

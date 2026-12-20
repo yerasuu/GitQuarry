@@ -369,7 +369,7 @@ fn mirrors_enabled_index() -> Collection {
 /// Keeps `.conf/index/mirrors-enabled/<repo-uid>.json` in sync with whether
 /// this repo currently has at least one enabled external mirror — same
 /// "hint, not a fact" doctrine as [`set_visible_index`]. Relocated here from
-/// `mirror::external::access` (see `docs/mirror-external-extraction-concept.md`)
+/// `mirror::external::access` (see `docs/external-mirror-concept.md`)
 /// so `mirror::hook`'s pre-receive path can answer "does this repo have any
 /// enabled mirror" — the same question the periodic sync tick already asks
 /// via [`list_repos_with_enabled_mirrors`] — without depending on the crate

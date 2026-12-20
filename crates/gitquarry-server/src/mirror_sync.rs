@@ -2,7 +2,7 @@
 //! `gitquarry_core::mirror::MirrorSyncHook` — core defines the hook point,
 //! this crate (the one place that depends on both core and
 //! gitquarry-mirror-external) supplies the real implementation at startup.
-//! See `docs/mirror-external-extraction-concept.md`.
+//! See `docs/external-mirror-concept.md`.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::mirror::MirrorSyncHook;

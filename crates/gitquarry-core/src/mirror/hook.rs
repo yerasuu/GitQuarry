@@ -598,6 +598,6 @@ pub(crate) async fn receive(
     // from `git::ssh`/`git::http` before every upload-pack/
     // receive-pack) or on the periodic sweep `gitquarry-server`
     // spawns in-process at startup — see
-    // `docs/mirror-external-extraction-concept.md`.
+    // `docs/external-mirror-concept.md`.
     Ok(Ok(()))
 }

@@ -118,7 +118,7 @@ pub enum RemoteMrState {
 pub struct RemoteComment {
     /// Provider-native comment id — `ExternalPrLink::synced_remote_comment_ids`'s
     /// element type, the anti-loop inbound-dedup key
-    /// (`docs/external-mirror-concept.md`'s "Comentarios hacia adentro").
+    /// (`docs/external-mirror-concept.md` §2.7, the MR-export track).
     pub id: u64,
     pub author: String,
     pub body: String,

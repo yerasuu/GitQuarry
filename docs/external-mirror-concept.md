@@ -1105,9 +1105,11 @@ dependency), then assets, then the other providers.
   the periodic sweep. #328 added `SyncTrigger` (§1.3), which every entry point
   passes down to `sync_mirror_once`; tag moves (#257) already check it. `[V]`
 - Line references in the board (`engine.rs:274-326`, `497-520`, `64-85`,
-  `178-214`) are from an earlier tree; in this one `RefAction` is at l.279,
-  `plan_ref_sync` at l.309, the ref-set construction at l.513-535 and
-  `sync_one_mirror_now` at l.188.
+  `178-214`) are from an earlier tree; as of 2026-12-19 `RefAction` is at
+  l.362, `plan_ref_sync` at l.420, the ref-set construction (the `wanted`
+  filter inside `prefetch_remote_objects`) at l.1141-1155 and
+  `sync_one_mirror_now` at l.236. #329 refreshed the board comments with
+  these.
 - #257 described the re-tag failure only for `PushOnly`; in a direction that
   allowed pulling the same case became a `Pull`. Both now follow the moved-side
   rule (§2.5).
@@ -1115,10 +1117,11 @@ dependency), then assets, then the other providers.
   file the code cites is `docs/external-mirror-concept.md`, which is what was
   written.
 - Source comments cite `docs/mirror-external-extraction-concept.md` in a dozen
-  places; that file does not exist in the tree either. Not fixed here.
-- The comments cite a section "Comentarios hacia adentro" of this document.
+  places; that file does not exist in the tree either. Fixed by #329: they
+  now cite this document.
+- The comments cited a section "Comentarios hacia adentro" of this document.
   This document covers the anti-loop rules in §2.7 but has no section by that
-  name.
+  name; #329 rewrote those comments to cite §2.7.
 
 ## 13. Testing
 

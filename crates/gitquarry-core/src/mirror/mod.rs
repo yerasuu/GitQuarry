@@ -51,7 +51,7 @@ pub trait MirrorSyncHook: Send + Sync {
     /// Implementations must never propagate an error or block
     /// indefinitely: a slow/unreachable external forge must never turn
     /// into a hung or failed git operation, the single most
-    /// latency-sensitive path in core (`docs/mirror-external-extraction-concept.md`'s
+    /// latency-sensitive path in core (`docs/external-mirror-concept.md`'s
     /// "never blocks basic git functions" invariant — enforcing the actual
     /// bound, e.g. a timeout, is this implementation's job now, not core's).
     async fn sync_before_serving(&self, ctx: &AppContext, resolved: &ResolvedRepo);

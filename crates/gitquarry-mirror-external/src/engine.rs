@@ -1,7 +1,7 @@
 //! External mirror sync — push/pull against a non-gitquarry forge
 //! (GitHub/GitLab/Codeberg), see `docs/external-mirror-concept.md`. Moved
 //! out of `gitquarry-core::mirror::external` into its own crate
-//! (`docs/mirror-external-extraction-concept.md`) purely for code
+//! (`docs/external-mirror-concept.md`) purely for code
 //! organization — `gitquarry-server` calls straight into this module
 //! in-process (via `gitquarry_core::mirror::MirrorSyncHook`, since core
 //! itself can't depend on this crate), the same process and bare-repo

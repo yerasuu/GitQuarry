@@ -1,5 +1,5 @@
 //! External-forge ref/MR mirror sync — see `docs/external-mirror-concept.md`
-//! for the feature itself and `docs/mirror-external-extraction-concept.md`
+//! for the feature itself and `docs/external-mirror-concept.md`
 //! for why this is its own *crate* while staying a plain library, called
 //! in-process rather than run as a separate binary/process: it's a code-
 //! organization boundary only. `gitquarry-core` can't depend on it directly

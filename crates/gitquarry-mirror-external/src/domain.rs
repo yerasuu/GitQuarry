@@ -304,7 +304,7 @@ async fn check_host_allowed(ctx: &AppContext, remote_url: &str) -> Result<()> {
 /// mirror on or off" at each call site — simpler, and correct regardless of
 /// which field changed or how many mirrors this repo has. The index itself
 /// lives in `gitquarry_core::storage::settings` now, not here — see
-/// `docs/mirror-external-extraction-concept.md` Phase 1: `mirror::hook`'s
+/// `docs/external-mirror-concept.md` Phase 1: `mirror::hook`'s
 /// pre-receive path reads the same index directly, and it can't depend on
 /// this crate without a cycle.
 pub(crate) async fn refresh_mirrors_enabled_index(ctx: &AppContext, uid: &Uid) -> Result<()> {
