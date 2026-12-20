@@ -1,0 +1,188 @@
+# Self-update without downtime (concept and runbook)
+
+Design accepted as [decision #327](../.brain/0327-autoactualización-n-sin-ca-das-desde-el-pr.md)
+(kb #294's report, phases #299–#324). This document is what the operator
+reads: how a release reaches a running instance without dropping git or
+web traffic, what is safe and what is not while two versions overlap, and
+what to do when it goes wrong. It restates for operators what
+[deploy-bluegreen.md](deploy-bluegreen.md) specifies mechanically and
+[release-compat.md](release-compat.md) formally.
+
+## Phases
+
+1. **Phase 1 (shipped):** ordered shutdown, `/_readyz`, reader floor
+   (`min_reader`), per-instance directories, expand/contract migrations, a
+   signed release, and `deploy.sh` blue/green behind Traefik, executed by
+   an external runner. This document covers phase 1.
+2. **Phase 2 (shipped):** `gitquarry-ci` back on `develop`, jobs on a
+   separate runner, encrypted secrets, two-person approval — the pipeline
+   runs the same `deploy.sh`.
+3. **Phase 3 (done):** a staging rehearsal restoring the latest backup
+   before a production deploy, and a standby or canary instance on
+   another host.
+
+Per the accepted decision, no rolling self-deploy is performed before
+0.7.0 is published.
+
+## How a rolling deploy keeps the service up
+
+One host runs one instance with two *colours*, `blue` and `green`, each a
+complete set of containers (core plus its modules, same release) with its
+own ports, mirrors directory and cache. Exactly one colour serves;
+Traefik fronts HTTP, each colour publishes its own ssh port until #314
+moves ssh behind the proxy.
+
+`deploy.sh --tag vX.Y.Z` then does, in order: fetch the tag, verify the
+signature against the operator's signers list, gate on the release's
+`compat:` declaration, gate on `gitquarry config check` with the new
+binary, gate on `gitquarry migrate` (dry run: data revision and reader
+floor), stop the old colour's *modules* only, start the new colour, wait
+for `/_readyz`, smoke it, flip traffic, drain the old colour (SIGTERM,
+120 s HTTP/ssh grace per decision D5, bounded by `stop_grace_period`,
+150 s), and watch the new colour for `WATCH_MINUTES`. Any gate failure
+before the flip leaves the old colour serving untouched (exit 1); a
+failure in the watch window rolls back automatically *if* the reader
+floor allows it (exit 3), otherwise stops with exit 4 and no restart.
+(The drain grace is `--shutdown-grace`, default 120 s,
+`crates/gitquarry-server/src/serve.rs`; `STOP_TIMEOUT`, 200 s, sits
+above compose's `stop_grace_period: 150s`.)
+
+While the two colours overlap, this is safe because:
+
+- refs always go through compare-and-swap, so old and new cores write
+  refs.json without losing an update;
+- sessions (sealed cookies) and the ssh host key are shared formats, both
+  colours accept them;
+- the modules never double-run: a rolling deploy stops the serving
+  colour's modules before the new colour's start (see
+  [deploy-bluegreen.md](deploy-bluegreen.md#modules), kb #373).
+
+What is *not* safe during the overlap, and why the gates exist:
+
+- a release that writes a shape the old release cannot read, or needs a
+  contract migration applied before it serves — such a release must
+  declare `compat: stop-the-world` in its tag changelog;
+- raising the reader floor above the old release's data revision —
+  after that, automatic rollback to the old release is impossible and
+  `deploy.sh` exits 4 (`only a backup goes back`);
+- migrating the bucket's data revision upward with the old colour still
+  writing — expand migrations are chosen so an old process keeps reading
+  and writing correctly after them; contract migrations run only after
+  the old release is retired (`gitquarry migrate --contract --apply
+  --previous-release-retired`), as the operator's step.
+
+## Release compatibility rule
+
+Every tag changelog from v0.7.0 declares `compat: rolling` or
+`compat: stop-the-world` against the previous release; the criteria and
+the full tables live in [release-compat.md](release-compat.md). A
+stop-the-world release needs `--stop-the-world` on the deploy: the old
+colour is stopped first (brief, announced downtime starts), then the new
+one starts and is gated as usual.
+
+## Runbook
+
+### Normal deploy (rolling)
+
+1. Cut the release (tag `v*`, signed, per #308/#307) and let CI build and
+   publish the image and its signature.
+2. From the runner host:
+   `ssh deploy@host -- --tag v0.8.0` (a `--dry-run` first is cheap and
+   touches nothing).
+3. Watch the last line: `deploy: result=ok ...`. Read `deploy.log` for
+   the per-step detail.
+4. Post-deploy checks:
+   - `/_readyz` answers 200 (or `gitquarry healthcheck` exits 0);
+   - the banner, an `ls-remote`, a push and a pull on the canary repo
+     over ssh and HTTP — `smoke.sh` already did this against the colour's
+     direct ports; repeat through the public endpoints;
+   - the tracker and artifacts answer (an issue page loads, an artifact
+     downloads);
+   - the bucket reads and writes (a config save sticks).
+5. Only when the new release has proved itself, retire the previous one's
+   pending contract migrations if any:
+   `gitquarry migrate --contract --apply --previous-release-retired`.
+
+### Release declared `stop-the-world`
+
+Same as above but with `--stop-the-world`; announce the brief downtime
+first. After the gates (steps 1–5 of the script, no downtime yet) the old
+colour is stopped completely, the new one starts and flips. A gate
+failure tries to bring the old colour back (exit 3 if the reader floor
+allows, exit 4 otherwise); a watch failure after the flip is exit 4, no
+automatic rollback — the previous release may not read what the new one
+wrote.
+
+### Manual rollback
+
+Automatic rollback only covers a failure inside the watch window with the
+reader floor still at or below the old release's data revision. Outside
+that window, roll back by hand:
+
+1. Decide the target release `vX.Y.Z` (the one installed on the other
+   colour, read from `$STATE_DIR/<colour>.tag`).
+2. Check it is actually possible: the bucket's current `min_reader`
+   (printed by `gitquarry migrate` as `at data version X of Y, reader
+   floor N`) must not exceed `vX.Y.Z`'s data revision (see the
+   [revision table](release-compat.md)). If it does, **stop**: a binary
+   of that release cannot read the bucket; the only way back is
+   restoring a backup — do not start the old binary to "try it".
+3. If it is possible, redeploy it: `ssh deploy@host -- --tag vX.Y.Z`
+   (the script handles colour installation; the old release stays
+   installed, so this is a normal deploy onto the known-good tag).
+4. Verify with the post-deploy checks above.
+
+### Rollback blocked by the reader floor
+
+When `min_reader` is above the target release's revision, the bucket
+holds shapes that release cannot decode (e.g. 0.6.1 cannot read a
+`RepoConfig` with `Visibility::Unlisted`). The only supported path back
+is a restore, and it must come *after* confirming this is what you want,
+because a restore overwrites live data newer than the snapshot:
+
+1. Stop both colours (`compose stop` on the project, or
+   `deploy.sh`'s runtime adapter `stop blue` and `stop green`).
+2. Confirm the snapshot to restore predates the first write the newer
+   release made. Check the release's tag changelog and the instance's
+   activity; when in doubt, restore the newest snapshot taken *before*
+   the upgrade started.
+3. Restore it with `gitquarry restore` (CLI-only by design; see
+   [backup-system-concept.md](backup-system-concept.md) for snapshot vs
+   replica semantics — a replica bucket mount is not a restore).
+4. Lower nothing by hand: `min_reader` comes back with the restored
+   bucket objects.
+5. Start the old release on the restored bucket and run the post-deploy
+   checks; keep the new release uninstalled until you understand what it
+   wrote.
+
+Never start a binary older than the floor against the live bucket "just
+to look": `migrations` guards it, and an old process that did get in
+would rewrite new shapes without their new fields.
+
+### If a deploy ends in exit 4 (needs a human)
+
+Nothing is restarted by the script. Read `deploy.log`'s last lines for
+the reason (reader floor, unknown revision, a stop or restart that
+failed, an interrupt after the flip, or a post-flip failure under
+stop-the-world). Then decide manually between the two sections above:
+manual rollback to the other colour, or diagnose-forward by starting the
+new colour again through the runtime adapter. Do not flip traffic to a
+colour you have not seen pass `/_readyz` and smoke.
+
+### Post-incident / audit
+
+Each relevo, rollback and contract migration lands in the audit log and
+in `deploy.log` (hooks `AUDIT_CMD`/`RUNNER_CMD`; #311 wires them into
+the server's audit trail). Include the `result=` line and the tag in any
+incident report.
+
+## What is tested, and what only the host proves
+
+`deploy_bluegreen.rs` exercises the real script, gates, rollback and
+module rule with plain processes and a `socat` switch. Not yet exercised
+anywhere: Traefik's own behaviour at the flip, `runtime-compose.sh`
+against real docker/podman, real module binaries in a deploy, image
+archives, MinIO, and a release older than the reader floor's binary —
+see the end of [deploy-bluegreen.md](deploy-bluegreen.md#what-the-tests-prove-and-what-they-dont)
+and `scripts/deploy/DOCKER-CHECK.md`, the owner's script for the Docker
+side.

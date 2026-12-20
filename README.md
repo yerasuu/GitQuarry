@@ -196,7 +196,9 @@ Each colour runs its own tracker and registry on its own release under the
 `modules-blue`/`modules-green` profiles (`RUNTIME_MODULES` for the deploy
 script); only one release of a module runs at a time, so a deploy stops the
 old colour's modules before it starts the new colour (see
-[docs/deploy-bluegreen.md](docs/deploy-bluegreen.md#modules)).
+[docs/deploy-bluegreen.md](docs/deploy-bluegreen.md#modules)). The whole
+self-update story — overlap safety, rollback and the operator runbook — is
+[docs/self-update-concept.md](docs/self-update-concept.md).
 
 On a Raspberry Pi, or to run the image published to Docker Hub instead of building it, see
 [docs/deploy-raspberry-pi.md](docs/deploy-raspberry-pi.md) and
