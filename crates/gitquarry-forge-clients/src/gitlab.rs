@@ -197,11 +197,10 @@ struct GlNewNote<'a> {
     body: &'a str,
 }
 
-async fn ok_json<T: for<'de> Deserialize<'de>>(resp: reqwest::Response, url: &str) -> Result<T> {
+async fn ok_json<T: for<'de> Deserialize<'de>>(forge: &GitLabForge, resp: reqwest::Response, url: &str) -> Result<T> {
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        bail!("{url} returned {status}: {body}");
+        bail!("{}", super::error_body(resp, url, &forge.token).await);
     }
     resp.json()
         .await
@@ -226,7 +225,7 @@ impl ForgeApi for GitLabForge {
                 .send()
                 .await
                 .with_context(|| format!("couldn't reach {url}"))?;
-            let mrs: Vec<GlMergeRequest> = ok_json(resp, &url).await?;
+            let mrs: Vec<GlMergeRequest> = ok_json(self, resp, &url).await?;
             let last_page = mrs.len() < PER_PAGE;
             let before = out.len();
             out.extend(
@@ -253,7 +252,7 @@ impl ForgeApi for GitLabForge {
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        Ok(Some(ok_json::<GlMergeRequest>(resp, &url).await?.into()))
+        Ok(Some(ok_json::<GlMergeRequest>(self, resp, &url).await?.into()))
     }
 
     async fn create_merge_request(&self, new: NewRemoteMr) -> Result<RemoteMr> {
@@ -269,7 +268,7 @@ impl ForgeApi for GitLabForge {
             .send()
             .await
             .with_context(|| format!("couldn't reach {url}"))?;
-        Ok(ok_json::<GlMergeRequest>(resp, &url).await?.into())
+        Ok(ok_json::<GlMergeRequest>(self, resp, &url).await?.into())
     }
 
     async fn update_merge_request(&self, number: u64, patch: MrPatch) -> Result<()> {
@@ -293,8 +292,7 @@ impl ForgeApi for GitLabForge {
             .with_context(|| format!("couldn't reach {url}"))?;
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            bail!("{url} returned {status}: {body}");
+            bail!("{}", super::error_body(resp, &url, &self.token).await);
         }
         Ok(())
     }
@@ -308,8 +306,7 @@ impl ForgeApi for GitLabForge {
             .with_context(|| format!("couldn't reach {url}"))?;
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            bail!("{url} returned {status}: {body}");
+            bail!("{}", super::error_body(resp, &url, &self.token).await);
         }
         // Unlike GitHub's merge response (bare `{sha, merged, message}`),
         // GitLab's merge response is the full updated MR object — but
@@ -332,7 +329,7 @@ impl ForgeApi for GitLabForge {
                 .send()
                 .await
                 .with_context(|| format!("couldn't reach {url}"))?;
-            let notes: Vec<GlNote> = ok_json(resp, &url).await?;
+            let notes: Vec<GlNote> = ok_json(self, resp, &url).await?;
             let last_page = notes.len() < PER_PAGE;
             // GitLab mixes real comments with system notes ("changed the
             // description", "marked as ready", ...) in the same list,
@@ -365,7 +362,7 @@ impl ForgeApi for GitLabForge {
             .send()
             .await
             .with_context(|| format!("couldn't reach {url}"))?;
-        let note: GlNote = ok_json(resp, &url).await?;
+        let note: GlNote = ok_json(self, resp, &url).await?;
         Ok(RemoteComment {
             id: note.id,
             author: note.author.username,

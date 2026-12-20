@@ -43,6 +43,19 @@ pub const PUBLIC_FORGE_HOSTS: [&str; 3] = ["github.com", "gitlab.com", "codeberg
 /// and turn the request into one against a different endpoint. Rejected at
 /// construction instead of escaped at every use site, same call
 /// `mirror-external`'s `validate_mirror_token` already makes for the token.
+/// The error body a failed forge response carries; the token is redacted
+/// before it reaches any log or returned error, because a hostile forge
+/// can echo an `Authorization` header back inside its body.
+pub(crate) async fn error_body(resp: reqwest::Response, url: &str, token: &str) -> String {
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    let line = format!("{url} returned {status}: {body}");
+    if token.is_empty() {
+        return line;
+    }
+    line.replace(token, "<redacted>")
+}
+
 pub(crate) fn check_path_segment(kind: &str, value: &str) -> Result<()> {
     if value.is_empty()
         || !value

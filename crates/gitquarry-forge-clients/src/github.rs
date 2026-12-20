@@ -223,11 +223,10 @@ struct GhNewComment<'a> {
     body: &'a str,
 }
 
-async fn ok_json<T: for<'de> Deserialize<'de>>(resp: reqwest::Response, url: &str) -> Result<T> {
+async fn ok_json<T: for<'de> Deserialize<'de>>(forge: &GitHubForge, resp: reqwest::Response, url: &str) -> Result<T> {
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        bail!("{url} returned {status}: {body}");
+        bail!("{}", super::error_body(resp, url, &forge.token).await);
     }
     resp.json()
         .await
@@ -253,7 +252,7 @@ impl ForgeApi for GitHubForge {
                 .send()
                 .await
                 .with_context(|| format!("couldn't reach {url}"))?;
-            let mrs: Vec<GhPullRequest> = ok_json(resp, &url).await?;
+            let mrs: Vec<GhPullRequest> = ok_json(self, resp, &url).await?;
             let last_page = mrs.len() < PER_PAGE;
             let before = out.len();
             out.extend(
@@ -280,7 +279,7 @@ impl ForgeApi for GitHubForge {
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        Ok(Some(ok_json::<GhPullRequest>(resp, &url).await?.into()))
+        Ok(Some(ok_json::<GhPullRequest>(self, resp, &url).await?.into()))
     }
 
     async fn create_merge_request(&self, new: NewRemoteMr) -> Result<RemoteMr> {
@@ -296,7 +295,7 @@ impl ForgeApi for GitHubForge {
             .send()
             .await
             .with_context(|| format!("couldn't reach {url}"))?;
-        Ok(ok_json::<GhPullRequest>(resp, &url).await?.into())
+        Ok(ok_json::<GhPullRequest>(self, resp, &url).await?.into())
     }
 
     async fn update_merge_request(&self, number: u64, patch: MrPatch) -> Result<()> {
@@ -323,8 +322,7 @@ impl ForgeApi for GitHubForge {
             .with_context(|| format!("couldn't reach {url}"))?;
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            bail!("{url} returned {status}: {body}");
+            bail!("{}", super::error_body(resp, &url, &self.token).await);
         }
         Ok(())
     }
@@ -339,8 +337,7 @@ impl ForgeApi for GitHubForge {
             .with_context(|| format!("couldn't reach {url}"))?;
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            bail!("{url} returned {status}: {body}");
+            bail!("{}", super::error_body(resp, &url, &self.token).await);
         }
         // The merge response itself only carries `{sha, merged, message}` —
         // not `merged_at`/`merged_by`, which `mark_merged_externally` also
@@ -362,7 +359,7 @@ impl ForgeApi for GitHubForge {
                 .send()
                 .await
                 .with_context(|| format!("couldn't reach {url}"))?;
-            let comments: Vec<GhComment> = ok_json(resp, &url).await?;
+            let comments: Vec<GhComment> = ok_json(self, resp, &url).await?;
             let last_page = comments.len() < PER_PAGE;
             out.extend(comments.into_iter().map(RemoteComment::from));
             if last_page {
@@ -381,6 +378,6 @@ impl ForgeApi for GitHubForge {
             .send()
             .await
             .with_context(|| format!("couldn't reach {url}"))?;
-        Ok(ok_json::<GhComment>(resp, &url).await?.into())
+        Ok(ok_json::<GhComment>(self, resp, &url).await?.into())
     }
 }

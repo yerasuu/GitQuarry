@@ -207,11 +207,10 @@ struct GtNewComment<'a> {
     body: &'a str,
 }
 
-async fn ok_json<T: for<'de> Deserialize<'de>>(resp: reqwest::Response, url: &str) -> Result<T> {
+async fn ok_json<T: for<'de> Deserialize<'de>>(forge: &CodebergForge, resp: reqwest::Response, url: &str) -> Result<T> {
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        bail!("{url} returned {status}: {body}");
+        bail!("{}", super::error_body(resp, url, &forge.token).await);
     }
     resp.json()
         .await
@@ -231,7 +230,7 @@ impl ForgeApi for CodebergForge {
                 .send()
                 .await
                 .with_context(|| format!("couldn't reach {url}"))?;
-            let mrs: Vec<GtPullRequest> = ok_json(resp, &url).await?;
+            let mrs: Vec<GtPullRequest> = ok_json(self, resp, &url).await?;
             let last_page = mrs.len() < PER_PAGE;
             let before = out.len();
             out.extend(
@@ -258,7 +257,7 @@ impl ForgeApi for CodebergForge {
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        Ok(Some(ok_json::<GtPullRequest>(resp, &url).await?.into()))
+        Ok(Some(ok_json::<GtPullRequest>(self, resp, &url).await?.into()))
     }
 
     async fn create_merge_request(&self, new: NewRemoteMr) -> Result<RemoteMr> {
@@ -274,7 +273,7 @@ impl ForgeApi for CodebergForge {
             .send()
             .await
             .with_context(|| format!("couldn't reach {url}"))?;
-        Ok(ok_json::<GtPullRequest>(resp, &url).await?.into())
+        Ok(ok_json::<GtPullRequest>(self, resp, &url).await?.into())
     }
 
     async fn update_merge_request(&self, number: u64, patch: MrPatch) -> Result<()> {
@@ -298,8 +297,7 @@ impl ForgeApi for CodebergForge {
             .with_context(|| format!("couldn't reach {url}"))?;
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            bail!("{url} returned {status}: {body}");
+            bail!("{}", super::error_body(resp, &url, &self.token).await);
         }
         Ok(())
     }
@@ -314,8 +312,7 @@ impl ForgeApi for CodebergForge {
             .with_context(|| format!("couldn't reach {url}"))?;
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            bail!("{url} returned {status}: {body}");
+            bail!("{}", super::error_body(resp, &url, &self.token).await);
         }
         // The merge endpoint's own response body isn't the full MR object —
         // re-fetch, same as `github.rs`/`gitlab.rs`.
@@ -335,7 +332,7 @@ impl ForgeApi for CodebergForge {
                 .send()
                 .await
                 .with_context(|| format!("couldn't reach {url}"))?;
-            let comments: Vec<GtComment> = ok_json(resp, &url).await?;
+            let comments: Vec<GtComment> = ok_json(self, resp, &url).await?;
             let last_page = comments.len() < PER_PAGE;
             out.extend(comments.into_iter().map(RemoteComment::from));
             if last_page {
@@ -354,6 +351,6 @@ impl ForgeApi for CodebergForge {
             .send()
             .await
             .with_context(|| format!("couldn't reach {url}"))?;
-        Ok(ok_json::<GtComment>(resp, &url).await?.into())
+        Ok(ok_json::<GtComment>(self, resp, &url).await?.into())
     }
 }
