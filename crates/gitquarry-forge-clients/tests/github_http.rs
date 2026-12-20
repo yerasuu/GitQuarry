@@ -91,7 +91,7 @@ async fn an_exhausted_quota_resetting_later_comes_back_without_sleeping() {
 }
 
 #[tokio::test]
-async fn a_plain_403_is_returned_at_once() {
+async fn a_forbidden_with_an_exhausted_quota_is_reported_without_sleeping() {
     let fake = FakeGitHub::start("acme", "demo").await;
     let forge = GitHubForge::new(&fake.repo_url("acme", "demo"), &fake.token).unwrap();
     fake.forbid(true);
@@ -100,9 +100,11 @@ async fn a_plain_403_is_returned_at_once() {
     let err = forge.get_merge_request(7).await.unwrap_err();
 
     assert!(started.elapsed() < Duration::from_secs(5));
+    // The fake's staged 403 carries remaining=0 and a reset an hour ahead,
+    // which is longer than the inline wait, so it must surface as RateLimited.
     assert!(matches!(
         err.downcast_ref::<ForgeError>(),
-        Some(ForgeError::Status { status: 403, .. })
+        Some(ForgeError::RateLimited { .. })
     ));
     assert_eq!(fake.requests().len(), 1);
 }
