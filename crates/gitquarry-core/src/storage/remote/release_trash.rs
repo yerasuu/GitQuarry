@@ -10,7 +10,8 @@
 //! release still lists.
 
 use super::{AssetMeta, RELEASE_META_SUFFIX, RELEASES_PREFIX, ReleaseMeta, Remote};
-use crate::storage::{Cas, cas_retry_backoff, get_json, list_all_keys, put_json};
+use crate::crypto::Cipher;
+use crate::storage::{Backend, Cas, cas_retry_backoff, get_json, list_all_keys, put_json};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -502,4 +503,33 @@ impl Remote {
         }
         self.drop_record(id).await
     }
+}
+
+/// Plaintext bytes of the assets a repo's trash still holds, for the
+/// owner's storage quota. `repo` is the bare uid, as
+/// `storage::settings::get_repo_config` takes it.
+///
+/// # Errors
+///
+/// A record that can't be read or decrypted, like
+/// [`Remote::list_release_trash`].
+pub(crate) async fn trashed_bytes(backend: &dyn Backend, cipher: &Cipher, repo: &str) -> Result<u64> {
+    let dir = format!("{}/{repo}/{TRASH_PREFIX}/", crate::storage::REPOS_PREFIX);
+    let mut total = 0u64;
+    for key in list_all_keys(backend, &dir).await? {
+        if !key.ends_with(RECORD_SUFFIX) {
+            continue;
+        }
+        let (record, _etag): (TrashedRelease, _) = get_json(backend, &key, cipher)
+            .await
+            .with_context(|| format!("reading release trash record {key}"))?;
+        if record.status != TrashStatus::Restored {
+            total = record
+                .meta
+                .assets
+                .iter()
+                .fold(total, |sum, a| sum.saturating_add(a.size));
+        }
+    }
+    Ok(total)
 }

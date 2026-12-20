@@ -10,6 +10,7 @@ use tracing::warn;
 
 mod release_trash;
 
+pub(crate) use release_trash::trashed_bytes;
 pub use release_trash::{TrashCause, TrashEntry, TrashId, TrashKind, TrashRefusal, TrashStatus, TrashedRelease};
 
 /// Name of the object that acts as a repo's source of truth: refs + HEAD.

@@ -1,7 +1,8 @@
 //! Per-owner storage quota: `User::storage_quota_bytes`/
 //! `Group::storage_quota_bytes` (`None` = unlimited, the default — no quota
 //! unless an admin sets one) capped against the summed `pack_bytes +
-//! lfs_bytes` of every repo that owner has (`storage::settings::sum_owner_repo_bytes`).
+//! lfs_bytes` and release-trash bytes of every repo that owner has
+//! (`storage::settings::sum_owner_repo_bytes`).
 //!
 //! Deliberately a soft "you're already over, no more writes until you free
 //! space" gate, checked once up front (`mirror::hook::run_pre_receive_hook`,

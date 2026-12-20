@@ -3,12 +3,14 @@
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access::{self, put_group};
 use gitquarry_core::auth::domain;
+use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
+use gitquarry_core::storage::remote::{AssetMeta, ReleaseMeta, TrashCause};
 use gitquarry_core::storage::settings::{add_owner_index, put_repo_config};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::account;
 
-async fn seed_owned_repo(ctx: &AppContext, owner: &OwnerRef, pack_bytes: u64, lfs_bytes: u64) {
+async fn seed_owned_repo(ctx: &AppContext, owner: &OwnerRef, pack_bytes: u64, lfs_bytes: u64) -> Uid {
     let uid = Uid::new();
     put_repo_config(
         ctx.backend().as_ref(),
@@ -26,6 +28,7 @@ async fn seed_owned_repo(ctx: &AppContext, owner: &OwnerRef, pack_bytes: u64, lf
     .await
     .unwrap();
     add_owner_index(ctx.backend().as_ref(), &ctx.cipher, owner, &uid).await;
+    uid
 }
 
 async fn make_user(ctx: &AppContext, username: &str, quota_bytes: Option<u64>) -> OwnerRef {
@@ -126,4 +129,44 @@ async fn a_stale_owner_that_no_longer_resolves_is_treated_as_unlimited() {
             .unwrap()
             .is_none()
     );
+}
+
+/// Decision D1 of #510: bytes kept in the release trash stay billed to the
+/// owner until they are restored or purged.
+#[tokio::test]
+async fn release_trash_counts_against_the_owner_until_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let owner = make_user(&ctx, "alice", Some(1_000)).await;
+    let uid = seed_owned_repo(&ctx, &owner, 400, 0).await;
+    let remote = ctx.remote_for_uid(&uid);
+    let release = ReleaseMeta {
+        tag: "v1".to_string(),
+        assets: vec![AssetMeta {
+            filename: "big.bin".to_string(),
+            size: 700,
+            sha256: "0".repeat(64),
+            uploaded_at: String::new(),
+            uploaded_by: "alice".to_string(),
+            signature: None,
+            signature_verified: false,
+            object: Some("big-object".to_string()),
+        }],
+        ..Default::default()
+    };
+    assert_eq!(remote.put_release(&release, None).await.unwrap(), Cas::Ok);
+    let backend = ctx.backend();
+    let quota = || access::check_quota(backend.as_ref(), &ctx.cipher, Some(&owner));
+    assert_eq!(quota().await.unwrap(), None);
+
+    let cause = TrashCause {
+        deleted_by: "mirror:m1",
+        reason: "deleted upstream",
+        origin: "mirror:m1",
+    };
+    let id = remote.trash_release("v1", cause).await.unwrap();
+    assert_eq!(quota().await.unwrap(), Some((1_100, 1_000)));
+
+    assert_eq!(remote.restore_release(&id).await.unwrap(), Cas::Ok);
+    assert_eq!(quota().await.unwrap(), None);
 }
