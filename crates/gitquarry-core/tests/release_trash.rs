@@ -3,6 +3,7 @@ use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_test_support::{backend, cipher};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 const PREFIX: &str = "repos/trash-uid";
 
@@ -299,4 +300,114 @@ async fn a_record_that_fails_to_decrypt_is_a_hard_error() {
     assert!(remote.delete_release("v8").await.is_err());
     assert!(remote.get_release("v8").await.unwrap().1.is_some());
     assert_eq!(download(&remote, "v8", &object, dir.path()).await.unwrap(), b"y");
+}
+
+/// The real backend, except that once the first trash record has been
+/// written the next call on a release's metadata lets another writer
+/// retitle the release, once: after answering a read, before a delete. That is the
+/// window between the read a trash bases its record on and the delete that
+/// follows, hit on demand rather than by timing.
+#[derive(Debug)]
+struct EditAfterRecord {
+    inner: Arc<dyn Backend>,
+    /// Idle, armed by the first record, fired by the edit.
+    stage: AtomicU8,
+}
+
+impl EditAfterRecord {
+    fn is_release(key: &str) -> bool {
+        key.contains("/releases/") && key.ends_with("/meta.json")
+    }
+
+    async fn edit_if_armed(&self, key: &str) -> anyhow::Result<()> {
+        if !Self::is_release(key)
+            || self
+                .stage
+                .compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return Ok(());
+        }
+        let other = remote(&self.inner);
+        let (mut release, etag) = other.get_release("v9").await?;
+        release.title = "Edited meanwhile".to_string();
+        assert_eq!(other.put_release(&release, etag.as_deref()).await?, Cas::Ok);
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl Backend for EditAfterRecord {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        let read = self.inner.get(key).await?;
+        self.edit_if_armed(key).await?;
+        Ok(read)
+    }
+
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        let cas = self.inner.put_cas(key, body, expected_etag).await?;
+        if cas == Cas::Ok && key.contains("/release-trash/") {
+            let _ = self.stage.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst);
+        }
+        Ok(cas)
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.edit_if_armed(key).await?;
+        self.inner.delete(key).await
+    }
+
+    async fn delete_cas(&self, key: &str, expected_etag: &str) -> anyhow::Result<Cas> {
+        self.edit_if_armed(key).await?;
+        self.inner.delete_cas(key, expected_etag).await
+    }
+
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete_many(keys).await
+    }
+
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.inner.list_prefix(prefix).await
+    }
+
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.get_range(key, offset, len).await
+    }
+
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        self.inner.put_stream(key, source).await
+    }
+
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.inner.get_stream(key, dest).await
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// An edit that lands after the trash read the release is not deleted with
+/// it: the first record is dropped, and the one kept holds the edit.
+#[tokio::test]
+async fn an_edit_after_the_trash_read_is_kept() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = backend(bucket.path());
+    add_asset(&remote(&store), "v9", "x.bin", b"x", dir.path()).await;
+    let racing: Arc<dyn Backend> = Arc::new(EditAfterRecord {
+        inner: Arc::clone(&store),
+        stage: AtomicU8::new(0),
+    });
+    let remote = remote(&racing);
+
+    let id = remote.trash_release("v9", CAUSE).await.unwrap();
+
+    assert_eq!(remote.get_release("v9").await.unwrap().1, None);
+    let trash = remote.list_release_trash(Some("v9")).await.unwrap();
+    assert_eq!(trash.len(), 1, "the record of the stale read is dropped");
+    assert_eq!(trash[0].id, id);
+    assert_eq!(trash[0].record.meta.title, "Edited meanwhile");
+    assert_eq!(remote.restore_release(&id).await.unwrap(), Cas::Ok);
+    assert_eq!(remote.get_release("v9").await.unwrap().0.title, "Edited meanwhile");
 }

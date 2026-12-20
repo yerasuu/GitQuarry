@@ -235,17 +235,17 @@ impl Remote {
     /// metadata, so no moment exists where the release is in neither. Its
     /// asset objects stay in place.
     ///
-    /// The backend has no conditional delete, so the metadata is deleted
-    /// only after a re-read finds it at the etag the record was copied from;
-    /// an edit landing between that re-read and the delete is lost. A
-    /// release that changed is read again, up to [`WRITE_ATTEMPTS`] times.
+    /// The metadata is deleted only at the etag the record was copied from
+    /// ([`Backend::delete_cas`]), so an edit landing after the read is never
+    /// discarded with it: the record is dropped and the release read again,
+    /// up to [`WRITE_ATTEMPTS`] times.
     ///
     /// # Errors
     ///
     /// [`TrashRefusal::NoRelease`] or [`TrashRefusal::Busy`]; a storage or
     /// decrypt failure otherwise. A failure after the record landed leaves
-    /// both the release and the record, which [`Self::purge_trashed`] and
-    /// [`Self::delete_release`] tolerate.
+    /// the record, and the release unless the failed delete landed anyway;
+    /// [`Self::purge_trashed`] and [`Self::delete_release`] tolerate both.
     pub async fn trash_release(&self, tag: &str, cause: TrashCause<'_>) -> Result<TrashId> {
         for attempt in 1..=WRITE_ATTEMPTS {
             let (mut meta, etag) = self.get_release(tag).await?;
@@ -265,12 +265,12 @@ impl Remote {
                 status: TrashStatus::Trashed,
             };
             let id = self.put_new_record(&record).await?;
-            let (_, current) = self.backend.get(&self.release_key(tag)).await?;
-            if current.as_deref() == Some(etag.as_str()) {
-                self.backend
-                    .delete(&self.release_key(tag))
-                    .await
-                    .with_context(|| format!("deleting release {tag} after trashing it as {id}"))?;
+            let deleted = self
+                .backend
+                .delete_cas(&self.release_key(tag), &etag)
+                .await
+                .with_context(|| format!("deleting release {tag} after trashing it as {id}"))?;
+            if deleted == Cas::Ok {
                 return Ok(id);
             }
             self.drop_record(&id).await?;
