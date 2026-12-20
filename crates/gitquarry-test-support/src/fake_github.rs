@@ -33,6 +33,16 @@ pub struct FakeRelease {
     pub body: Value,
 }
 
+/// One release asset as the fake stores it — GitHub's asset JSON shape
+/// plus the raw bytes, served by the download host.
+#[derive(Clone, Debug)]
+pub struct FakeAsset {
+    pub id: u64,
+    pub release_id: u64,
+    pub name: String,
+    pub body: Vec<u8>,
+}
+
 /// Everything a test staged for the fake to serve.
 #[derive(Default)]
 pub struct FakeGitHubInner {
@@ -46,9 +56,18 @@ pub struct FakeGitHubInner {
     /// ETag sent on the last release-list GET; `""` before the first one.
     /// Served release lists carry it, so a client that honours
     /// conditional requests gets a real 304.
+    #[allow(dead_code)] // consumed by M2b consumers (conditional sync tests)
     last_list_etag: String,
     tags: Vec<String>,
     requests: Vec<Recorded>,
+    assets: Vec<FakeAsset>,
+    next_asset_id: u64,
+    /// `Some(())`: the next asset upload answers `502` and clears itself.
+    fail_next_upload_502: bool,
+    /// Release-immutability mode: deleting a release, an asset or the tag
+    /// it points at answers `422` exactly as an immutable GitHub release
+    /// does, so the sync has to surface the refusal.
+    immutable: bool,
 }
 
 /// One request the fake saw, enough for a test to assert method, path,
@@ -64,6 +83,9 @@ pub struct Recorded {
 pub struct FakeGitHub {
     shared: Arc<FakeState>,
     base: String,
+    /// Host the asset downloads redirect to (a second listener), so a
+    /// client meets GitHub's “redirect to another host” reality.
+    pub download_base: String,
     /// Absolute path of the bare repo this forge serves over smart-HTTP.
     pub git_dir: PathBuf,
 }
@@ -71,21 +93,18 @@ pub struct FakeGitHub {
 struct FakeState {
     inner: RwLock<FakeGitHubInner>,
     git_dir: PathBuf,
+    download: RwLock<Option<String>>,
 }
 
 impl FakeGitHub {
     /// Starts the server on a random loopback port with an empty repo
     /// named `owner/repo` and no releases. The bare repo is created here
     /// so git pushes land in a real one this same fixture owns.
-    pub async fn start(owner: &str, repo: &str) -> FakeGitHub {
+    pub async fn start(_owner: &str, repo: &str) -> FakeGitHub {
         let dir = tempfile::tempdir().expect("tempdir for the fake forge's repo");
         let git_dir = dir.path().join(format!("{repo}.git"));
         std::fs::create_dir_all(&git_dir).unwrap();
-        crate::git(
-            &git_dir,
-            &["init", "--quiet", "--bare", "--initial-branch=main"],
-        )
-        .await;
+        crate::git(&git_dir, &["init", "--quiet", "--bare", "--initial-branch=main"]).await;
         // Leak the tempdir: the fixture lives for the whole test process
         // and a dropped tempdir would unlink the repo under running clones.
         let git_dir = git_dir.canonicalize().unwrap();
@@ -94,16 +113,23 @@ impl FakeGitHub {
         let shared = Arc::new(FakeState {
             inner: RwLock::new(FakeGitHubInner::default()),
             git_dir: git_dir.clone(),
+            download: RwLock::new(None),
         });
-        let app = axum::Router::new()
-            .fallback(handle)
-            .with_state(shared.clone());
+        let app = axum::Router::new().fallback(handle).with_state(shared.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // The download host: a second plain listener serving raw asset
+        // bytes, one port over, so redirects genuinely change host.
+        let dl_app = axum::Router::new().fallback(download_handle).with_state(shared.clone());
+        let dl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dl_addr = dl.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(dl, dl_app).await.unwrap() });
+        *shared.download.write().unwrap() = Some(format!("http://{dl_addr}"));
         FakeGitHub {
             shared,
             base: format!("http://{addr}"),
+            download_base: format!("http://{dl_addr}"),
             git_dir,
         }
     }
@@ -125,7 +151,8 @@ impl FakeGitHub {
     /// with GitHub's real headers (`retry-after` seconds, `x-ratelimit-*`).
     /// Clears itself after one answer.
     pub fn limit_next(&self, retry_after_secs: u64) {
-        self.shared.inner.write().unwrap().limit_next = Some(retry_after_secs);    }
+        self.shared.inner.write().unwrap().limit_next = Some(retry_after_secs);
+    }
 
     /// Stages every request for now to come back `403 Forbidden` (a token
     /// that lost its scopes, the real shape a sync has to surface).
@@ -137,6 +164,24 @@ impl FakeGitHub {
     /// release for a tag that isn't here must fail with 422 (GitHub does).
     pub fn add_tag(&self, name: &str) {
         self.shared.inner.write().unwrap().tags.push(name.to_string());
+    }
+
+    /// The next asset upload answers `502` and clears itself: a staged
+    /// transient failure the upload retry logic has to survive.
+    pub fn fail_next_upload_502(&self) {
+        self.shared.inner.write().unwrap().fail_next_upload_502 = true;
+    }
+
+    /// Release-immutability mode on or off.
+    pub fn immutable(&self, on: bool) {
+        self.shared.inner.write().unwrap().immutable = on;
+    }
+
+    /// The assets the fake currently holds (id ascending), outside HTTP.
+    pub fn assets(&self) -> Vec<FakeAsset> {
+        let mut out: Vec<_> = self.shared.inner.read().unwrap().assets.clone();
+        out.sort_by_key(|a| a.id);
+        out
     }
 
     /// Every request so far, oldest first.
@@ -192,10 +237,104 @@ async fn handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -
     }
 
     if let Some(rest) = path.strip_prefix("/api/v3/repos/") {
-            return api_v3(&state.inner, &method, rest, &query, &body);
+        // Uploads carry their own endpoint and consume the raw body, so
+        // they route before the JSON release table.
+        if let Some(head) = rest
+            .strip_suffix("/assets")
+            .and_then(|h| h.rsplit_once("/releases/").map(|(_, id)| id))
+        {
+            if method == Method::POST {
+                return upload_asset(&state.inner, head, &query, &body);
+            }
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        // `DELETE .../assets/<id>`: refused with 422 when the release is
+        // immutable, like github.com refuses to mutate a locked release.
+        if method == Method::DELETE
+            && let Some((_, asset_id)) = rest.rsplit_once("/assets/")
+        {
+            return delete_asset(&state.inner, asset_id);
+        }
+        // `GET .../assets/<id>/download`: a 302 to the second host, as
+        // github.com points browser_download_url off the API host.
+        if method == Method::GET
+            && let Some((rel_head, tail)) = rest.rsplit_once("/assets/")
+            && rel_head.contains("/releases")
+            && tail
+                .split('/')
+                .next()
+                .map(|id| id.parse::<u64>().is_ok())
+                .unwrap_or(false)
+        {
+            let dl = state.download.read().unwrap().clone().unwrap_or_default();
+            return Response::builder()
+                .status(StatusCode::FOUND)
+                .header(header::LOCATION, format!("{dl}{path}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+        }
+        return api_v3(&state.inner, &method, rest, &query, &body);
     }
 
     StatusCode::NOT_FOUND.into_response()
+}
+
+/// Serves raw asset bytes on the second host a redirect points at.
+async fn download_handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -> Response {
+    let path = req.uri().path().to_string();
+    // Any path carrying an asset id serves it; unknown ids are 404.
+    // The asset id is the segment after the last `/assets/`, possibly
+    // followed by `/download`.
+    let Some((_, tail)) = path.rsplit_once("/assets/") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let id = tail.split('/').next().unwrap_or_default();
+    let Ok(id) = id.parse::<u64>() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // Recorded too: a test asserts the client really followed to this host.
+    state.inner.write().unwrap().requests.push(Recorded {
+        method: "DOWNLOAD".to_string(),
+        path,
+        query: String::new(),
+        body: headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.as_bytes().to_vec())
+            .unwrap_or_default(),
+    });
+    let gh = state.inner.read().unwrap();
+    match gh.assets.iter().find(|a| a.id == id) {
+        Some(a) => (
+            StatusCode::OK,
+            [(header::CONTENT_LENGTH, HeaderValue::from(a.body.len()))],
+            a.body.clone(),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn delete_asset(state: &RwLock<FakeGitHubInner>, asset_id: &str) -> Response {
+    let Ok(id) = asset_id.parse::<u64>() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut gh = state.write().unwrap();
+    if gh.immutable {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            axum::Json(
+                json!({"message": "permanent_headers_error", "errors": [{"code": "invalid", "field": "asset"}]}),
+            ),
+        )
+            .into_response();
+    }
+    let before = gh.assets.len();
+    gh.assets.retain(|a| a.id != id);
+    if gh.assets.len() == before {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 fn rate_limited(retry_after: u64) -> Response {
@@ -306,15 +445,14 @@ async fn git_smart_http(
                 body_out.extend_from_slice(b"0000");
             }
             body_out.extend_from_slice(&out.stdout);
-            (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, content_type)],
-                body_out,
-            )
-                .into_response()
+            (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], body_out).into_response()
         }
         Ok(out) => {
-            eprintln!("FAKE git {svc} exited {:?}: {}", out.status, String::from_utf8_lossy(&out.stderr));
+            eprintln!(
+                "FAKE git {svc} exited {:?}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -348,11 +486,7 @@ fn api_v3(state: &RwLock<FakeGitHubInner>, method: &Method, rest: &str, query: &
             if start + 30 < all.len() {
                 headers.insert(
                     header::LINK,
-                    HeaderValue::from_str(&format!(
-                        "<{{url}}?page={}&per_page=30>; rel=\"next\"",
-                        page + 1
-                    ))
-                    .unwrap(),
+                    HeaderValue::from_str(&format!("<{{url}}?page={}&per_page=30>; rel=\"next\"", page + 1)).unwrap(),
                 );
             }
             headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
@@ -369,7 +503,9 @@ fn api_v3(state: &RwLock<FakeGitHubInner>, method: &Method, rest: &str, query: &
             if !gh.tags.iter().any(|t| t == tag) {
                 return (
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    axum::Json(json!({"message": "Validation Failed", "errors": [{"field": "tag_name", "code": "missing"}]})),
+                    axum::Json(
+                        json!({"message": "Validation Failed", "errors": [{"field": "tag_name", "code": "missing"}]}),
+                    ),
                 )
                     .into_response();
             }
@@ -412,13 +548,22 @@ fn api_v3(state: &RwLock<FakeGitHubInner>, method: &Method, rest: &str, query: &
             }
             axum::Json(r.body.clone()).into_response()
         }
-        // Delete.
+        // Delete: refused with 422 when the release is immutable (a
+        // locked release on github.com), which the sync has to surface.
         ("DELETE", [id]) => {
+            if gh.immutable {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    axum::Json(json!({"message": "release is immutable"})),
+                )
+                    .into_response();
+            }
             let Ok(id) = id.parse::<u64>() else {
                 return StatusCode::NOT_FOUND.into_response();
             };
             let before = gh.releases.len();
             gh.releases.retain(|r| r.id != id);
+            gh.assets.retain(|a| a.release_id != id);
             if gh.releases.len() == before {
                 return StatusCode::NOT_FOUND.into_response();
             }
@@ -434,4 +579,90 @@ fn page_of(query: &str) -> usize {
         .find_map(|kv| kv.strip_prefix("page="))
         .and_then(|p| p.parse().ok())
         .unwrap_or(1)
+}
+
+/// `POST .../releases/<id>/assets?name=<name>`: GitHub takes the raw bytes
+/// with a `Content-Length` and names the asset from the query, refusing a
+/// duplicate name with 422. The response carries the `digest` field (sha256)
+/// the sync verifies.
+fn upload_asset(state: &RwLock<FakeGitHubInner>, rel_id: &str, query: &str, body: &[u8]) -> Response {
+    eprintln!("FAKE upload_asset rel={rel_id} query={query:?} len={}", body.len());
+    let name = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("name="))
+        .unwrap_or_default();
+    if name.is_empty() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            axum::Json(json!({"message": "missing name"})),
+        )
+            .into_response();
+    }
+    let Ok(rel_id) = rel_id.parse::<u64>() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut gh = state.write().unwrap();
+    if !gh.releases.iter().any(|r| r.id == rel_id) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if gh.assets.iter().any(|a| a.release_id == rel_id && a.name == name) {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            axum::Json(json!({"message": "already_exists", "errors": [{"code": "already_exists", "field": "name"}]})),
+        )
+            .into_response();
+    }
+    if gh.fail_next_upload_502 {
+        gh.fail_next_upload_502 = false;
+        return (StatusCode::BAD_GATEWAY, axum::Json(json!({"message": "bad gateway"}))).into_response();
+    }
+    gh.next_asset_id += 1;
+    let id = gh.next_asset_id;
+    let digest = sha256_hex(body);
+    gh.assets.push(FakeAsset {
+        id,
+        release_id: rel_id,
+        name: name.to_string(),
+        body: body.to_vec(),
+    });
+    // The stored release JSON gets an assets[] entry too, exactly the
+    // shape a release GET answers with on github.com.
+    if let Some(r) = gh.releases.iter_mut().find(|r| r.id == rel_id) {
+        let entry = json!({
+            "id": id,
+            "name": name,
+            "size": body.len(),
+            "digest": format!("sha256:{digest}"),
+            "browser_download_url": format!("/releases/{rel_id}/assets/{id}/download"),
+        });
+        r.body["assets"] = match r.body.get("assets") {
+            Some(Value::Array(v)) => {
+                let mut v = v.clone();
+                v.push(entry);
+                Value::Array(v)
+            }
+            _ => Value::Array(vec![entry]),
+        };
+    }
+    let asset_json = json!({
+        "id": id,
+        "name": name,
+        "size": body.len(),
+        "digest": format!("sha256:{digest}"),
+    });
+    (StatusCode::CREATED, axum::Json(asset_json)).into_response()
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::Digest;
+    use std::fmt::Write;
+    let digest: [u8; 32] = {
+        let mut h = sha2::Sha256::new();
+        h.update(data);
+        h.finalize().into()
+    };
+    digest.iter().fold(String::new(), |mut s, b| {
+        write!(s, "{b:02x}").unwrap();
+        s
+    })
 }
