@@ -1292,7 +1292,7 @@ fn check_object_formats(
         (ObjectFormat::Sha256, None | Some(ObjectFormat::Sha1)) => bail!(
             "this repo uses sha256 object format and {provider} only accepts sha1: \
              nothing is pushed or pulled until the target is a sha256 repository \
-             or this repo is rebuilt as sha1 (see the README)"
+             or this repo is rebuilt as sha1 (see docs/object-format.md)"
         ),
         (ObjectFormat::Sha1, Some(ObjectFormat::Sha256)) => bail!(
             "this repo uses sha1 object format and the target repository on {provider} is sha256: \

@@ -1,5 +1,5 @@
 //! `gq`: a `gh`-style client of a GitQuarry server's `/_api/v1`, for people
-//! and AI agents. See `gq --help` and the README's "Command-line client".
+//! and AI agents. See `gq --help` and docs/cli.md.
 
 mod cli;
 mod client;

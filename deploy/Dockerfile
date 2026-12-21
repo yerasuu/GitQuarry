@@ -82,7 +82,7 @@ COPY --from=builder /usr/local/bin/gitquarry-federation /usr/local/bin/gitquarry
 # readable by 10001, and the spool/mirrors volumes writable by it. An empty
 # named volume mounted on these two directories takes their ownership the
 # first time; one an earlier image filled as root does not, and needs the
-# one-shot `chown -R 10001:10001` from the README. The server checks both at
+# one-shot `chown -R 10001:10001` from docs/docker.md. The server checks both at
 # startup and says so instead of failing the first push. The home directory
 # is the user's own so git and ssh-keygen find a writable $HOME there, not
 # on the spool volume that blue and green share.

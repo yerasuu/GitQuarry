@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 use std::fmt;
 
-/// The exit-code table `gq --help` and the README print.
+/// The exit-code table `gq --help` and docs/cli.md print.
 pub const EXIT_CODES_HELP: &str = "\
 Exit codes:
   0  success

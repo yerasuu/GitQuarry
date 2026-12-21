@@ -32,7 +32,7 @@ pub(crate) fn require_writable(dir: &Path, role: &str) -> Result<()> {
                 "the {role} directory {} is not writable by the user this server runs as: make that user \
                  the owner of it and of everything under it. The container image runs as uid 10001; a \
                  volume an earlier image wrote as root needs a one-shot `chown -R 10001:10001` (see the \
-                 README, Docker section)",
+                 docs/docker.md)",
                 dir.display()
             )
         }),

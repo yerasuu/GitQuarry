@@ -98,7 +98,7 @@ start)
 stop)
     colour "$1"
     # Core first: its loopback API for the modules is not drained, so they
-    # outlive its drain (README, Running). Every module service, configured
+    # outlive its drain (docs/operations.md, Running). Every module service, configured
     # or not, so one left over from before RUNTIME_MODULES changed stops too.
     # stop_grace_period in the compose file (150 s) bounds each drain.
     compose --profile "$1" stop "gitquarry-$1"

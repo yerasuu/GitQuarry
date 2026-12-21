@@ -79,7 +79,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    /// Every code, in the order the README table lists them.
+    /// Every code, in the order the docs/api.md table lists them.
     pub const ALL: [ErrorCode; 24] = [
         ErrorCode::Unauthenticated,
         ErrorCode::InvalidToken,
@@ -164,7 +164,7 @@ impl ErrorCode {
         }
     }
 
-    /// What the code means, for the README table and `gq` help.
+    /// What the code means, for the docs/api.md table and `gq` help.
     pub fn description(self) -> &'static str {
         match self {
             ErrorCode::Unauthenticated => "No bearer credential was sent.",

@@ -29,7 +29,7 @@ Negative cases (each must fail with a message naming the fix, not a bare error):
 - `sudo chown root:root gitquarry.toml; chmod 0600` then `up`: unreadable config, mentions uid 10001.
 - Volume left root-owned: `docker compose down; docker run --rm -v gitquarry-spool:/v alpine chown -R 0:0 /v`
   then `up`: "spool directory ... is not writable ... chown -R 10001:10001".
-  Apply the README one-shot chown and confirm it starts.
+  Apply the docs/docker.md one-shot chown and confirm it starts.
 
 ## 3. Push, clone, ssh and signing as 10001
 

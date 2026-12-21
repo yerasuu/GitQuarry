@@ -51,7 +51,7 @@ services:
       # container without this volume loses them. Persistent, and the one
       # directory blue and green share (see docker-compose.bluegreen.yml).
       # Both volumes must be owned by 10001; a new one is, one an image
-      # before 0.7.0 wrote as root needs the README's one-shot chown.
+      # before 0.7.0 wrote as root needs the one-shot chown in docs/docker.md.
       - gitquarry-spool:/var/lib/gitquarry
       # Local mirror cache: rebuildable from S3 but slow to refill. One
       # process per directory; two instances on the same one are unsafe (#304).

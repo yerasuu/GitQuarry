@@ -305,7 +305,7 @@ before the deploy; a failure there is exit 4.
 1. `deploy.conf`: `RUNTIME_MODULES=tracker`, `artifacts` or
    `tracker,artifacts` (the adapter rejects anything else).
 2. `gitquarry-tracker.toml` and `gitquarry-artifacts.toml` next to
-   `gitquarry.toml`, as for `docker-compose.yml --profile modules` (README,
+   `gitquarry.toml`, as for `docker-compose.yml --profile modules` (docs/docker.md,
    Docker); `gitquarry.toml` holds the matching sections with the same
    `internal_token`.
 3. Bootstrap the serving colour with its modules:

@@ -106,7 +106,7 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   `gitquarry.toml` (and the module configs and any `file:` secret) readable
   by 10001 on the host, e.g. `chown 10001:10001` with mode 0600. Volumes an
   earlier image wrote as root need a one-shot `chown -R 10001:10001` from the
-  new image before it starts (README, Docker section); otherwise the start
+  new image before it starts (docs/docker.md, "Running with Docker"); otherwise the start
   stops and names the directory.
 - Each server needs its own mirrors directory and disk cache directory; a
   second server on the same one refuses to start. A relative cache
@@ -164,7 +164,7 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   `response_too_large`). `gq api batch ID=PATH...` sends one.
 - `/_api/v1` errors come from a closed list of 24 codes, each with one fixed
   HTTP status, and every error carries a `hint` string with the next step
-  (it was `null` for some). The table is in the README ("API errors").
+  (it was `null` for some). The table is in docs/api.md ("API errors").
 - Every config key can be overridden without editing the file: `--set
   section.key=value`, or an environment variable `GITQUARRY__SECTION__KEY`
   (`GITQUARRY_TRACKER__`, `GITQUARRY_ARTIFACTS__` and `GITQUARRY_FEDERATION__`
@@ -369,7 +369,7 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   the exit code says what failed (3 auth, 4 not found, 5 conflict, 6 rate
   limited, 7 network, 8 server). The token comes from `GQ_TOKEN` or from
   `gq auth login --with-token` (stdin), stored 0600 in
-  `~/.config/gq/hosts.toml`; see the README.
+  `~/.config/gq/hosts.toml`; see docs/cli.md.
 - Repo visibility `unlisted`: anyone with the URL reads and clones the
   repo without signing in, but it is left out of the index, search,
   profiles, group pages and federation, and every page carries `noindex`.
@@ -383,7 +383,7 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   closed, reopened), new commits on a merge request, merge request comment
   and merge request review events,
   each naming who acted where known, signed with HMAC SHA-256 over the
-  send time and the body (the README shows how to refuse replays), 6 attempts in all (the first send, then retries after 10 s, 1 min, 10 min, 1 h and 6 h), disabled after 20
+  send time and the body (docs/webhooks.md shows how to refuse replays), 6 attempts in all (the first send, then retries after 10 s, 1 min, 10 min, 1 h and 6 h), disabled after 20
   failed deliveries, with a deliveries page and redelivery in the repo
   settings (Maintainers can manage them). Only public `https://`
   destinations unless `[webhooks]` in `gitquarry.toml` allows more.
@@ -523,7 +523,7 @@ Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
   token, and a mistyped mirror URL is no longer quoted back in the error.
 - An external mirror of a SHA-256 repo against a SHA-1 target (or the
   reverse) stops with a clear error beside its badge instead of failing in
-  git; see "Object format" in the README for rebuilding a repo as SHA-1.
+  git; see "Object format" in docs/object-format.md for rebuilding a repo as SHA-1.
 - A refused API token creation or revocation on `/_account/pat` is shown as
   an error, not as a success.
 - Under many simultaneous publishes the registry retries a contended record
