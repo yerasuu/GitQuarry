@@ -442,9 +442,9 @@ fn the_shutdown_unready_phase_is_unset_by_default_and_admits_zero() {
 }
 
 #[test]
-fn the_readme_example_loads_with_allow_push_create_at_top_level() {
-    let readme = include_str!("../../../README.md");
-    let example = readme
+fn the_configuration_doc_example_loads_with_allow_push_create_at_top_level() {
+    let doc = include_str!("../../../docs/configuration.md");
+    let example = doc
         .split("```toml\n")
         .skip(1)
         .filter_map(|block| block.split("```").next())

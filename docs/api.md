@@ -1,0 +1,347 @@
+# HTTP API
+
+Personal access tokens, the `/_api/v1` resources, search, committing, discovery, batch reads, error codes, rate limits and paging. The command-line client is in [cli.md](cli.md).
+
+[Back to the README](../README.md)
+
+## Personal access tokens
+
+`/_account/pat` mints two kinds of token, each refused where the other
+works: git tokens clone and push over HTTPS, API tokens work on `/_api/v1`
+and `/_packages/*`. An API token carries scopes, a ceiling per repo and
+optional paths; the read-only scopes (`repo:read`, `tracker:read`,
+`packages:read`, `account:read`, `admin:read`) are how a token is kept to
+reading. `account:*` reaches the owner's own account, tokens and groups;
+`admin:*` every user, group and token, and only while the owner is an
+instance admin: the check is made on each request, so a demoted admin's
+tokens lose it at once. Neither needs a repo, and neither reaches into a
+repo.
+
+A token expires after 90 days unless another lifetime is picked: 30 days, a
+custom number of days, the maximum, or (with no maximum) no expiry.
+`[api] max_token_lifetime_days` sets the most days a token may be created or
+renewed for, 365 when the key is left out; asking for more is refused and the
+default becomes the maximum when that is lower. Only an explicit `0` lifts the
+maximum, and only then is "no expiry" offered. A token keeps the expiry it was
+created with: tokens minted before 0.7.0 never expire unless revoked, and a
+maximum (the 365-day default included) does not shorten them.
+
+A token manages its own lifetime through the API, with no particular scope:
+
+| Request | What it does |
+| --- | --- |
+| `POST /_api/v1/tokens/self/renew` `{"days": N}` | Sets the calling token's expiry to N days from now (default 90, or the maximum if lower); more than the maximum is `invalid_parameter`. Under a maximum, never past the token's creation plus that maximum: more days than that is `forbidden`, the default stops there. Changes nothing else about the token. Answers `{token_uid, previous_expires_at, expires_at, max_lifetime_days}` |
+| `DELETE /_api/v1/tokens/self` | Revokes the calling token; its next request gets the same `invalid_token` an unknown secret gets. Answers `{token_uid, label}` |
+
+Both take `?dry_run=true` and `Idempotency-Key` like every write, and are
+recorded in the audit log (`pat.renew`, `pat.revoke`; a renewal also in the
+token's own trail). An expired token can't renew itself: mint a new one.
+
+The owner's other tokens, and for an instance admin everyone's, are managed
+through the API too:
+
+| Request | What it does |
+| --- | --- |
+| `GET /_api/v1/tokens` | The owner's tokens, git and API, this one marked `current` (`account:read`) |
+| `GET /_api/v1/users/{user_uid}/tokens` | One user's tokens: your own with `account:read`, anyone's for an admin with `admin:read` |
+| `GET`, `DELETE /_api/v1/tokens/{token_uid}` | One token; revoke it (your own with `account:write`, anyone's for an admin with `admin:write`) |
+| `POST /_api/v1/tokens/{token_uid}/renew` `{"days": N}` | Renew another token of yours (`account:write`), only one that reaches no further than the calling token: no scope, repo, higher ceiling or path outside its own |
+
+A token answer has `owner_uid`, `label`, `kind` (`git` or `api`), `scopes`,
+`repos` (`[{repo_uid, ceiling, paths}]`), `expires_at`, `last_used_at` and
+`current`, and never a secret or hash. Another user's token is the same
+`not_found` as a missing one unless an admin with `admin:read` asks.
+
+Under a maximum, renewing can't keep a token alive for good: however often
+it renews, it expires at the latest its maximum after it was created, and a
+token whose stored record has no creation time can't renew at all. Past that
+it answers `forbidden`, and the way on is a new token from `/_account/pat`.
+With `max_token_lifetime_days = 0` (no maximum), each renewal is bounded only
+by the days it asks for, so a token that keeps renewing never expires: leave
+the key out, or set a number, to keep a ceiling on every token.
+
+## API resources
+
+`/_api/v1` addresses a repo by its `uid`, which a rename or move never
+changes, and everything in a repo below it:
+
+| Request | What it does |
+| --- | --- |
+| `GET`, `PATCH /_api/v1/repos/{uid}` | The repo; its description, visibility, archived flag |
+| `POST /_api/v1/repos/{uid}/forks` | Fork it |
+| `GET /_api/v1/repos/{uid}/{tree,blob,commits,diff,search}` | Read it at `?rev=`, with `path`, `base`, `q` and the rest as query parameters |
+| `POST /_api/v1/repos/{uid}/commits` | Commit file changes to a branch that is neither the default one nor protected (see below) |
+| `GET`, `POST /_api/v1/repos/{uid}/merges` | List merge requests (`?status=`, `?q=`), open one (from a fork: `source_repo` is its uid) |
+| `GET`, `PATCH /_api/v1/repos/{uid}/merges/{number}` | One merge request; edit its title, description, labels, assignees, reviewers |
+| `POST /_api/v1/repos/{uid}/merges/{number}/{comments,reviews}` | Comment, review |
+| `POST /_api/v1/repos/{uid}/merges/{number}/{merge,close,reopen,ready,draft}` | Merge or change its state |
+| `GET`, `POST /_api/v1/repos/{uid}/releases` | List releases (drafts only for a token that could publish them), create one, creating its tag at `target` when missing |
+| `GET`, `PATCH`, `DELETE /_api/v1/repos/{uid}/releases/{tag}` | One release; edit its title, notes, draft and prerelease flags; delete it and its assets (the tag stays) |
+| `POST /_api/v1/repos/{uid}/releases/{tag}/assets?name=` | Upload the request body as an asset, streamed, up to 2 GiB |
+| `GET`, `DELETE /_api/v1/repos/{uid}/releases/{tag}/assets/{name}` | Download an asset, delete it |
+| `POST /_api/v1/tokens/self/repos` `{"repos": [uid...], "ceiling"}` | Add repos this token created or forked to its own scope (`repo:admin`; 32 per request, 256 per token; a repeat changes nothing) |
+
+Users and groups, by uid, with the web UI's rules (`/_users`, `/_groups`):
+
+| Request | What it does |
+| --- | --- |
+| `GET /_api/v1/users?username=` | Look a user up (`account:read`); without `username`, every user, for an admin with `admin:read` |
+| `POST /_api/v1/users` `{username, email, is_admin, pubkey}` | Create a user, with no password (admin, `admin:write`) |
+| `GET`, `PATCH`, `DELETE /_api/v1/users/{user_uid}` | One user; your own preferences (`text_size`, `theme`, `density`, `locale`, `favorites_public`; `account:write`); `is_admin` and `storage_quota_bytes` (admin, `admin:write`); delete (admin, `admin:write`) |
+| `GET /_api/v1/groups?name=` | The groups you belong to and their subgroups (`account:read`), every group for an admin (`admin:read`); `name` looks one up by path |
+| `POST /_api/v1/groups` `{name, parent, description}` | A subgroup of a group you own (`account:write`), or a top-level group (admin, `admin:write`); you become its owner |
+| `GET`, `PATCH`, `DELETE /_api/v1/groups/{group_uid}` | One group; its description (its owners), `storage_quota_bytes` (admin, `admin:write`); delete it once it has no subgroups (admin, `admin:write`) |
+| `POST /_api/v1/groups/{group_uid}/members` `{user, role}` | Add a member, or set the role of one (the group's owners, `account:write`) |
+| `PATCH`, `DELETE /_api/v1/groups/{group_uid}/members/{user_uid}` | Change a member's role, remove a member |
+
+A user answer always has `username`; its `account` (email, admin flag,
+quota, preferences, whether a password and 2FA are set, never their
+secrets) is `null` unless it is your own with `account:read` or you are an
+admin with `admin:read`. A group answer has `name` (its path),
+`parent_uid`, `description`, `storage_quota_bytes`, your own `role` (the
+highest over its chain) and its `members`, by username. A group you can't see is the same
+`not_found` as a missing one. A change that would leave a group with no
+owner is `last_owner`; an admin can't revoke their own admin flag or delete
+their own account here. Every write is in the audit log and the token's
+own trail.
+
+`GET /_api/v1/repos?full_name=team/api`
+finds a name's uid: a page holding that one repo, or an empty one when the
+token can't read it. A uid the token can't see, whether it doesn't name it,
+its owner can't read it, it was deleted, it never existed or it is not a
+uid at all, answers the same `not_found` body; so does a merge request
+`{number}` that is missing or not a number, and a release `{tag}` or asset
+`{name}` that is missing, a draft the token can't publish, or not a valid
+name. A tag or asset name is one path segment: `v1/rc1` is sent as
+`v1%2Frc1`. A repo a token created or forked is not in its scope until
+`POST /tokens/self/repos` adds it, so the token can't look it up by name
+before then: add it by the `uid` the create or fork answered.
+
+Every resource answer starts with the same fields:
+
+| Field | Meaning |
+| --- | --- |
+| `uid` | The resource's id (a merge request's is its number, a release's its tag, a commit's its sha); `null` only in a dry run of a create, fork or commit |
+| `url` | Its absolute API URL, from the request's `Host` |
+| `created_at`, `updated_at` | RFC 3339 UTC, `null` where not recorded (a repo made before 0.7.0, a release's `updated_at`) |
+| `permission` | The lower of the token owner's permission and the token's ceiling; `null` when the token doesn't name the repo |
+| `can` | What this token may do on it: `read`, `write` (push, merge requests, releases), `admin` (settings) |
+
+A `GET` of a resource answers a strong `ETag`. A `PATCH` or `DELETE` takes
+`If-Match` with it to apply only to that version:
+any other version answers `precondition_failed` (412) and writes nothing;
+`*` matches any version. A merge request's state changes and merge take it
+too, and its tag covers the source head, so a push since the read is 412.
+`If-Match` is optional: without it the write applies to the version the
+request read, and a change landing in between is `edit_conflict` (409).
+
+### Searching across repos
+
+`GET /_api/v1/search?type=&q=` finds `q` in every repo the token names and
+may read (`repo:read`), in repo uid order, as one page of
+`{type, query, items, next_cursor, budget_exhausted}`:
+
+| `type` | Matches | Each item |
+| --- | --- | --- |
+| `repos` | Name, display name, description, topics | The repo, as `GET /repos/{uid}` answers it |
+| `merges` | Title, description, or the number (`12`, `#12`); `status=open` (default), `closed`, `all` | The merge request, plus `repo: {uid, url, full_name}` |
+| `commits` | Subjects in the repo's search index, newest first (built after each push; a repo not pushed to since has none) | `{repo, sha, subject}` |
+| `code` | Needs `repo`: the per-repo `GET /repos/{uid}/search`, with its `rev`, `path` and `ignore_case` | That endpoint's answer |
+
+`q` is a fixed string matched ignoring ASCII case, never a pattern: 1 to
+255 bytes, not starting with `-`, no control characters; anything else, an
+unknown `type` or `status`, is `invalid_parameter`. `namespace=` keeps the
+repos directly under one user or group, `repo=<uid>` one repo, answered
+`not_found` exactly as `GET /repos/{uid}` would. A repo the token can't
+read adds nothing, not even to a count; one where the token is confined to
+paths adds no merge requests or commits, which span the whole tree (with
+`repo=` naming it, that is `forbidden`). One request examines at most 25
+repos and never runs git over them; past that the page ends with
+`budget_exhausted: true` and a `next_cursor` that resumes at the next repo,
+so a page can be short of `limit` and still have more.
+### Committing through the API
+
+`POST /_api/v1/repos/{uid}/commits` makes one commit on a branch without a
+clone. **It only commits to a branch that is neither the repo's default
+branch nor a protected one.** The default branch and every protected branch
+take changes through a merge request, whoever asks: even the repo's owner or
+an instance admin, who may push to a protected branch over git, gets
+`forbidden` (403) here, with a hint naming `POST /_api/v1/repos/{uid}/merges`.
+Commit to a feature branch, then open a merge request into the target.
+
+```json
+{
+  "branch": "fix-login",
+  "base_sha": "<the branch's head as read>",
+  "message": "Fix the login redirect",
+  "create_branch": false,
+  "changes": [
+    {"op": "put", "path": "src/auth.rs", "content": "...", "executable": false},
+    {"op": "put", "path": "assets/logo.png", "content_base64": "iVBORw0..."},
+    {"op": "delete", "path": "src/old.rs"},
+    {"op": "move", "from": "src/a.rs", "path": "src/b.rs"}
+  ]
+}
+```
+
+- Needs `repo:write` and developer on the repo (the lower of the token's
+  ceiling and its owner's permission), and every path, a move's `from`
+  included, inside the token's paths.
+- `base_sha` is the branch's head the caller read; once the branch has moved
+  the commit is refused with `stale_head` (409) and nothing is written.
+  With `create_branch: true` the branch must not exist yet (`already_exists`)
+  and starts at `base_sha`.
+- At most 100 changes, 1 MiB per file and 8 MiB per request
+  (`request_too_large`). A path has no `.`, `..` or `.git` segment (in any
+  case, or with trailing dots or spaces), no backslash, and appears in one
+  change only. A `put` writes a regular file (no symlinks), `delete` removes
+  a file, `move` takes a file to a free path. An LFS pointer is an ordinary
+  file here; the LFS object itself is not uploaded.
+- The commit's author is the token's owner, its committer the instance,
+  which signs it with its own key as it signs merge commits.
+- It lands the way a git push does: the same compare-and-swap of the branch,
+  quota, `require_signed_commits` and `lfs_max_blob_size` checks, size and
+  last-push accounting, and a `push` webhook event. It is audited as
+  `code.commit`. A branch with `require_signed_commits` refuses it
+  (`forbidden`): the instance's signature says the server built the commit,
+  not that someone with push access signed it.
+- The answer is the commit (`sha`, `tree`, `branch`, `parent`, `changes`)
+  with `Location` and `url` pointing at
+  `/_api/v1/repos/{uid}/commits?rev=<sha>`. `?dry_run=true` checks it
+  against the tree and answers the tree it would commit with `sha` `null`;
+  `Idempotency-Key` replays the first answer.
+- `?rev=` on reads and `base_sha` here resolve any commit the server's copy of
+  the repo still holds, as git does: a commit a force-push left unreachable
+  stays readable by its sha, to a token that can read the repo, until the
+  server's copy is evicted. Knowing the sha is the only barrier.
+
+### Discovering the API
+
+Two endpoints describe all the others. They need an API token like
+`whoami` does (no scope), and answer an anonymous request with the same
+`401 unauthenticated`:
+
+| Request | What it answers |
+| --- | --- |
+| `GET /_api/v1` | `{version, openapi, resources: [{name, url_template, methods, operations}]}`: every route, its URL template, its methods and their `operationId`s |
+| `GET /_api/v1/openapi.json` | An OpenAPI 3.1 document of every `/_api/v1` endpoint: path and query parameters with their constraints (`uid` 32 lowercase hex, `{tag}` one percent-encoded segment, `number` from 1, `limit`, `cursor`), `dry_run`, `Idempotency-Key` and `If-Match`, request and answer bodies as JSON Schemas, the error codes and their statuses, the `RateLimit-*`, `ETag` and `Idempotent-Replayed` headers, and per operation the scope it needs (`security`, `x-gitquarry-scope`) and the permission on the repo (`x-gitquarry-permission`) |
+
+Both come from the table the server registers its routes from, so neither
+lists a route that doesn't answer or misses one that does. The document is
+not held to `[api] max_response_bytes`.
+
+```sh
+curl -fsS -H "Authorization: Bearer $GQ_TOKEN" https://git.example.com/_api/v1/openapi.json > gitquarry-openapi.json
+gq api spec > gitquarry-openapi.json   # the same document
+gq api GET /                           # the index
+```
+
+### Batch reads
+
+`POST /_api/v1/batch` runs up to 20 reads in one request, so an agent gets a
+tree, a few files and a merge request in one round trip. It needs no scope of
+its own: each read is checked as the `GET` it stands for.
+
+```json
+{"requests": [
+  {"id": "tree",   "path": "/_api/v1/repos/<uid>/tree?path=src"},
+  {"id": "readme", "path": "/_api/v1/repos/<uid>/blob?path=README.md&rev=v1.0"},
+  {"id": "mr",     "path": "/_api/v1/repos/<uid>/merges/12"}
+]}
+```
+
+The answer is `{responses: [{id, status, headers, body}]}`, in the order of
+`requests`. Each entry is what that `GET` answers this token on its own: the
+same status, body and `revision`, the same `not_found` for a repo it can't
+see, the same `forbidden` outside its paths, and its `etag`, `retry-after`
+and `ratelimit-*` headers. A failing read never fails the others.
+
+- A `path` is a `GET` of a JSON endpoint, from `/_api/v1/`, with only the
+  query parameters that endpoint documents, each once. Anything else is
+  answered in its own entry and never run: no route (`not_found`), a route
+  without `GET` (`method_not_allowed`), a file download, another batch, an
+  undocumented or repeated parameter, a host, `.`/`..` segments in any
+  spelling, or broken percent-encoding (`invalid_parameter`).
+- The whole batch is refused (`invalid_parameter`) when it holds no reads,
+  more than 20, an `id` empty, over 64 bytes or repeated, or an unknown
+  field, or when the request has a query string; a body over 64 KiB is
+  `request_too_large`.
+- Rate limit: the batch counts once against the token's window and each
+  read it runs once more, so 3 reads cost 4 requests. A read past the limit
+  gets its own `rate_limited` entry. The batch's own `RateLimit-*` headers
+  are its standing when it was let in; each entry's are its standing after
+  that read.
+- Size: the whole answer is held to `[api] max_response_bytes`. An entry
+  that would take it past is answered `response_too_large` (400) instead,
+  and the reads after it still run. A read is never cut short.
+
+```sh
+gq api batch tree='repos/<uid>/tree?path=src' readme='repos/<uid>/blob?path=README.md'
+gq api batch --input reads.json
+```
+
+## API errors
+
+Every `/_api/v1` failure is `{"code", "message", "hint"}`. `code` is one of
+a closed list (below), and each code always carries the same HTTP status,
+whatever the endpoint. `message` and `hint` are text and may be reworded;
+`hint` is always a string saying what to do next (the request or command that
+fixes it). A new code is a new release, never a reuse of a close one.
+`/_packages/*` answers with these codes when core refuses the request, and
+with the registry's own (`quota_exceeded`, `scope_mismatch`, `busy`, ...)
+when `gitquarry-artifacts` does.
+
+| `code` | HTTP | Meaning |
+|---|---|---|
+| `unauthenticated` | 401 | No bearer credential was sent. |
+| `invalid_token` | 401 | Malformed, unknown, revoked or expired token, or its owner is gone. |
+| `forbidden` | 403 | The token's scopes, ceiling, paths or owner's permission don't allow it. |
+| `not_found` | 404 | No such endpoint, repo, revision, path, merge request, release, user, group or token for this token. |
+| `method_not_allowed` | 405 | The endpoint doesn't take that method. |
+| `invalid_cursor` | 400 | A `cursor` this server did not issue for this listing. |
+| `invalid_parameter` | 400 | A parameter, header, path or body field is missing or invalid. |
+| `response_too_large` | 400 | The answer is over `[api] max_response_bytes`. |
+| `request_too_large` | 413 | The request body is over what the write accepts. |
+| `idempotency_key_reused` | 422 | The `Idempotency-Key` was used for a different request. |
+| `idempotency_key_in_use` | 409 | The first request with this key is still running. |
+| `already_exists` | 409 | A repo, release, branch, user or group with that name exists. |
+| `edit_conflict` | 409 | The thing changed between read and write; nothing written. |
+| `precondition_failed` | 412 | `If-Match` names an older version of the resource; nothing written. |
+| `invalid_state` | 409 | The merge request's status or draft state, or a group's subgroups, don't allow the action. |
+| `last_owner` | 409 | The change would leave a group without an owner; nothing written. |
+| `stale_head` | 409 | The review or commit names a branch head that is no longer current. |
+| `merge_blocked` | 409 | A gate refuses the merge for now. |
+| `merge_conflict` | 409 | The merge would conflict; nothing written. |
+| `token_scope_full` | 409 | Adding the repos passes the most repos one token may name. |
+| `rate_limited` | 429 | Over the rate limit; `Retry-After` says when to retry. |
+| `internal` | 500 | Server-side failure; details only in the server log. |
+| `artifacts_unreachable` | 502 | `/_packages/*` couldn't reach `gitquarry-artifacts`. |
+| `artifacts_unavailable` | 503 | `/_packages/*` on an instance without `[artifacts]`. |
+
+### Rate limits, replays and paging
+
+A response to a request with a valid token, success or error, carries the
+token's budget, as draft-ietf-httpapi-ratelimit-headers names the fields:
+
+| Header | Value |
+|---|---|
+| `RateLimit-Limit` | Requests the token may make per window (`[api] requests_per_minute`). |
+| `RateLimit-Remaining` | Requests left in this window. |
+| `RateLimit-Reset` | Seconds until the window ends and the quota is whole again. |
+| `RateLimit-Policy` | `<limit>;w=60`, the limit and its window in seconds. |
+| `Retry-After` | On a `429` only: seconds to wait, equal to `RateLimit-Reset`. |
+| `Idempotent-Replayed` | `true` only on a write answered from the stored record of its `Idempotency-Key`; a fresh answer doesn't carry it. |
+
+A response without a valid token (no credential, a refused one, an unknown
+route) carries no `RateLimit-*` field, so it tells nothing about any token's
+budget. If that client address is past `[api] failed_auth_per_minute`, its
+`429` carries only `Retry-After`.
+
+Lists answer `{items, next_cursor}` and take `limit` (default 50, at most
+`[api] max_page_size`, itself at most 100; `limit` over the maximum is
+`invalid_parameter` and its hint names the maximum). No list gives a `total`:
+counting would mean walking the whole history, tree or bucket listing.
+
+`gq` maps the status to its exit code (see below): 401 and 403 to 3, 404 to 4,
+409 and 412 to 5, 429 to 6, 5xx to 8, any other 4xx to 1.
+

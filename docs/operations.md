@@ -1,0 +1,162 @@
+# Operations
+
+Running the server, health endpoints, and upgrades and compatibility. For Docker see [docker.md](docker.md).
+
+[Back to the README](../README.md)
+
+```
+gitquarry [--bucket NAME] [--web-bind 0.0.0.0:8080] [--ssh-bind 0.0.0.0:2222]
+          [--mirrors-dir PATH] [--mirrors-max-age 3d] [--mirrors-max-size 5G]
+          [--mirrors-large-repo-threshold 1G] [--shutdown-grace 120]
+          [--shutdown-unready 5]
+```
+
+`--bucket` is optional when the config declares exactly one, or names a
+`default_bucket`. The bare mirrors under `--mirrors-dir` are a cache: they are
+evicted by age and total size, and rebuilt from the bucket on the next
+request. Mirrors at least `--mirrors-large-repo-threshold` in size are never
+evicted for age, only for the total size cap.
+
+One server per mirrors dir: the server holds an `flock` on
+`<mirrors-dir>/.instance.lock` while it runs, and a second one started on the
+same directory exits with "another gitquarry instance is using the mirrors
+directory". Two instances on one host (blue and green) each need their own
+`--mirrors-dir`. The lock is released when the process exits, however it
+exits; it is advisory, so it holds between gitquarry processes on one host
+(containers sharing a volume included), not on NFS or across hosts.
+
+On SIGTERM or SIGINT the server drains instead of dropping everything:
+
+1. Unready phase: `/_readyz` answers 503 `not ready: draining` at once, while
+   both ports keep accepting and serving as before for `--shutdown-unready`
+   seconds (`shutdown_unready_secs`; default 5, 0 to 300). A load balancer
+   probing `/_readyz` takes the instance out of rotation in that window; a
+   probe after step 2 would meet a refused connection instead of a 503.
+   `0` skips the phase.
+2. Both ports stop accepting; a new connection is refused.
+3. Clones, fetches and pushes already running, and the work a push leaves
+   behind (its audit entry, language and search index), get up to
+   `--shutdown-grace` seconds to finish (`shutdown_grace_secs` in
+   `gitquarry.toml`; default 120, 1 to 3600). The periodic sweeps start no
+   new pass. Progress is logged every 10 s.
+4. Whatever is still running then is cut: ssh clients read `server
+   restarting, retry the operation`, HTTP connections are closed. The log
+   says how many of each were cut.
+
+A second signal during the unready phase or the drain exits at once, with
+status 1. A container's stop timeout must cover unready + grace + 5 s.
+
+The `gitquarry-tracker`, `gitquarry-artifacts` and `gitquarry-federation`
+binaries drain the same way on SIGTERM or SIGINT, with no unready phase and
+no flag, only the top-level `shutdown_grace_secs` key of their own TOML (default
+120, 1 to 3600, checked at startup). Their listener stops accepting at once, so
+a new connection, a health probe included, is refused; requests and transfers
+already open (an npm publish, a package download still streaming, a federation
+call) get the grace to finish, federation's gossip and sister-reconcile ticks
+start no new pass, and the process then exits 0 (whatever outlives the grace is cut and logged). A second
+signal exits at once with status 1. Core's own loopback APIs for the modules
+are not drained and stay up until core exits, so stop the modules after the
+core, or give them the same stop timeout.
+
+### Health endpoints
+
+Both are unauthenticated `GET`s with a plain-text body and no version in it.
+
+| Path | Answers | Use it for |
+| --- | --- | --- |
+| `/_healthz` | always `200 ok` while the process serves HTTP | liveness: restart a hung process |
+| `/_readyz` | `200 ok`, or `503 not ready: <reason>` | readiness: route traffic here, pass a deploy gate |
+
+`/_readyz` checks, in this order, and reports the first failure:
+
+| Reason | Fails when |
+| --- | --- |
+| `draining` | a shutdown signal arrived (the unready phase and the drain) |
+| `ssh` | the ssh:// listener is not accepting |
+| `bucket` | the bucket doesn't answer a read of `.conf/global.json` (or `.conf/data-version.json`) within 2 s |
+| `cipher` | the bucket answers but this process's key doesn't open `.conf/global.json` |
+| `data_version` | the bucket's reader floor is above this binary |
+| `module:tracker`, `module:artifacts`, `module:federation` | a configured module's signed `/_internal/health` doesn't answer 200 within 2 s: down, wrong `internal_token` (401) or another wire version (409) |
+
+A verdict is cached for 1 s, so a probe flood costs the bucket one read a
+second; `draining` skips the cache. The detail of a failure (key, error,
+module address) goes to the server log as a `not ready` warning with `reason`
+and `detail` fields, once per change. The setup wizard serves no `/_readyz`,
+so an instance pointed at a bucket nobody has set up never passes.
+
+`gitquarry healthcheck [--url URL] [--timeout SECS]` is the same probe as a
+command: it GETs `--url` (default `http://127.0.0.1:8080/_readyz`; the web
+bind lives in the bucket, so another port needs `--url`), waits up to
+`--timeout` seconds (default 5, 1 to 300), exits 0 on a 200 and 1 on anything
+else, and prints one line to stderr that never repeats the URL. It needs no
+curl, config, bucket or passphrase.
+
+Behind Traefik, health-check each service on `/_readyz` with an interval
+shorter than the unready phase; the blue/green compose file has the labels.
+
+| Command | What it does |
+| --- | --- |
+| `gitquarry fsck [--apply]` | Report (or remove) objects gitquarry never wrote inside a repo prefix |
+| `gitquarry fsck --archived-credentials [--apply]` | Count, per collection, the sealed copies the storage archived of deleted users, personal and federation access tokens, peer credentials, external or publish mirrors and webhooks (counts only, never contents). `--apply` forgets them and counts again; exit 0 none left, 1 a copy is left or the bucket failed. Without `--apply` nothing changes |
+| `gitquarry repack <repo> [--max-pack-size BYTES] [--apply]` | Consolidate a repo's accumulated packs into as few as fit under the cap (1 GiB by default); keeps the objects of refs an external mirror deleted that can still be restored |
+| `gitquarry mirror deletions --repo OWNER/NAME [--mirror ID]` | List each external mirror's queued deletions and the records of those it applied (`restorable`, `restored`, `expired`) |
+| `gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side local\|remote [--apply]` | Recreate a branch or tag a mirror deleted, at its recorded sha, on the side it was deleted from; never over a ref that exists again. Without `--apply` it only says what it would do |
+| `gitquarry mirror diff --repo OWNER/NAME --mirror ID --ref REF [--file PATH] [--local-offset N] [--remote-offset N]` | Show how a diverged branch or tag differs between this repo and the mirror's remote: both shas, merge base, each side's own commits and changed files (same limits as the web view); `--file` shows that path's patch on each side. Read-only |
+| `gitquarry mirror force --repo OWNER/NAME --mirror ID --ref REF --direction local\|remote [--apply --confirm-ref REF [--confirm-head]]` | Overwrite one side of a diverged ref. `--direction` names the side that is **overwritten**: `remote` = this repo wins (the remote's ref is replaced), `local` = the remote wins (this repo's ref is replaced). Without `--apply` only the preview (both shas, the commits the overwritten side loses). `--apply` needs `--confirm-ref` equal to `--ref`, plus `--confirm-head` for the default branch, and overwrites exactly the shas the same run's preview showed (refuses if a side moved). Protected refs are never forced; 10 forces per mirror per 24 h; the overwritten sha stays restorable; audited as `mirror.ref.force` by `operator`. Exit 0 done, 1 refused or failed |
+| `gitquarry migrate [--apply]` | Report (or run) pending bucket data migrations; the server runs these itself at startup and leaves contract ones (below) |
+| `gitquarry migrate --contract [--apply --previous-release-retired]` | Report (or run) the contract migrations, once no process of the previous release is left |
+| `gitquarry config check [--config PATH]` | Validate the config without starting or writing anything: resolve every secret source and check file modes, open each bucket with its passphrase (one not initialised yet is reported, not created), validate `[federation]`, `[tracker]` and `[artifacts]` and read the modules' own configs when found, and print the `[webhooks]` destination policy. One `ok`/`warn`/`fail` line per check, secret sources by kind only (`literal`, `env:NAME`, `file:PATH`); exit 0 nothing failed, 1 a check failed, 2 bad arguments. The deploy script's config gate |
+| `gitquarry rotate internal-token --out FILE` | Write a new 256-bit module `internal_token` (URL-safe base64) to FILE, created 0600 and never overwritten, and print the three phases that roll it out with `internal_token_previous` ([secret-rotation.md](secret-rotation.md)). Never prints the token or edits a config; exit 0 written, 1 not written, 2 bad arguments |
+| `gitquarry release-compat <tag-changelog/vX.Y.Z.md>` | Print `rolling` or `stop-the-world` as a release declares it; exit 0 valid, 1 invalid, 2 unreadable |
+| `gitquarry backup [--dest DEST] [--minimal \| --with-derived] [--snapshot-blobs]` | Replicate the bucket and snapshot its config to the backup destination |
+| `gitquarry restore --list` / `restore <snapshot-id> [--apply]` | List snapshots, or write one back over the live data |
+| `gitquarry backfill-repo-index` | One-time backfill for repos predating the owner/visibility indexes |
+
+Backups are configured at `/_settings/backup` and stored in the bucket's
+`.conf/global.json`, not in `gitquarry.toml`. A run is a replica (every object
+at its own key, immutable packs, LFS objects and release files copied once)
+plus a snapshot under `.conf/backups/<id>/` that keeps the history of the
+config set. Ticking "also put git, LFS and releases in the snapshot"
+(`backup_snapshot_blobs`, off by default; `--snapshot-blobs` for one run) makes
+each snapshot self-contained, at a real cost: every object is re-sealed under
+its snapshot's own key, so no snapshot shares or skips a copy another one
+already holds. Each run downloads, decrypts, re-encrypts and uploads every
+selected blob again, and the destination holds one full copy of them per kept
+snapshot, on top of the replica's; with the `self` destination that is in the
+live bucket. Set "snapshots to keep" before turning it on: unset keeps every
+snapshot. `restore <snapshot-id>` writes back whatever the snapshot holds
+(`restore --list` shows its classes) and keeps a repo's live `refs.json` if
+one of its packs fails; `restore --repo` takes git, LFS and releases from the
+replica even when the snapshot has them.
+
+The web UI ships no TLS of its own. Put it behind a reverse proxy for anything
+that is not localhost.
+
+## Upgrades and compatibility
+
+Each release's notes start with `compat: rolling` or `compat: stop-the-world`
+([`tag-changelog/`](../tag-changelog/), `gitquarry release-compat` prints it).
+Rolling means the new release may start next to the previous one on the same
+bucket and take over its traffic; stop-the-world means every process of the
+previous release (servers, hooks, operator commands) stops first. 0.7.0 is
+stop-the-world against 0.6.1.
+
+At startup the server applies only the migrations the previous release
+tolerates (expand). Those that remove what it still uses (contract) wait,
+logged at every start, until you run
+`gitquarry migrate --contract --apply --previous-release-retired` after the
+last process of the previous release is gone. A new stored format is first
+shipped read-only and only written by the release after it, so a rollback by
+one release keeps reading everything. The rule and the classification of
+each migration: [release-compat.md](release-compat.md).
+
+
+## First run (setup wizard)
+
+With no config file anywhere in the resolution order, the first run serves a
+setup wizard at `/_setup` on `--web-bind`: pick a driver, enter credentials, and it
+verifies them against the bucket, writes the config, and creates the admin
+account — no restart needed. The wizard only opens through the link the
+server logs at startup (`/_setup?token=…`); the token is new on every start.
+Keep the first boot off the public network anyway, or bind `--web-bind` to
+loopback until the admin exists.

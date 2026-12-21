@@ -1,0 +1,311 @@
+# Configuration
+
+Every `gitquarry.toml` key, the external mirror settings and the webhook settings. Webhook delivery format is in [webhooks.md](webhooks.md).
+
+[Back to the README](../README.md)
+
+`gitquarry.toml` lives at the project root. It is resolved from
+`GITQUARRY_CONFIG`, then the working directory, then the git root, then the
+user-global path.
+
+```toml
+allow_push_create = true   # off by default: pushing an unknown repo fails
+shutdown_grace_secs = 120  # SIGTERM drain, 1 to 3600 seconds (--shutdown-grace overrides)
+shutdown_unready_secs = 5  # unready phase before the drain, 0 to 300 seconds (--shutdown-unready overrides)
+
+[buckets.myrepo]
+driver = "s3"              # s3 | r2 | local
+bucket = "myrepo"
+region = "eu-west-1"
+endpoint_url = "https://s3.example.com"
+access_key_id = "..."
+secret_access_key = "..."
+path_style = true
+passphrase = "..."         # mandatory: encrypts everything uploaded
+
+# [api]                          # /_api/v1 limits: lower them, never past the ceiling
+# requests_per_minute = 120      # per token (up to 1200)
+# failed_auth_per_minute = 30    # per client address (IPv6: per /64), missing or refused token (up to 300)
+# max_page_size = 100            # items per listing page (up to 100)
+# max_response_bytes = 1048576   # per response body (4096 to 8388608)
+# path_required_above_mib = 256  # log and search on a larger repo need a path (0 to 65536)
+# max_token_lifetime_days = 365  # most days a new or renewed access token may live; 0 = no maximum (up to 3650)
+
+# [lfs]                            # Git LFS objects over HTTP
+# max_object_bytes = 2147483648    # largest upload, spooled to TMPDIR while hashed; 413 past it (1 MiB to 64 GiB)
+# max_concurrent_downloads = 16    # downloads at once, each decrypted whole to TMPDIR first; 503 past it (1 to 1024)
+
+# [webhooks]                       # where repo webhooks may be delivered
+# allow_http = false               # also accept http:// destinations
+# allow_hosts = []                 # exact host names trusted to resolve to private space
+# allow_cidrs = []                 # ranges or single addresses delivery may reach
+```
+
+Repo webhooks are delivered from the server itself, so a destination is
+checked before any request leaves: `https://` only (`http://` with
+`allow_http`), no credentials in the URL, no fragment, at most 2048 bytes, a
+host given as a name, a dotted-quad IPv4 or a bracketed IPv6 address (shorthand
+forms such as `127.1` or `0x7f000001` are refused). The name is resolved and
+the destination refused if any address it resolves to is loopback,
+unspecified, private (RFC 1918, `fc00::/7`), CGNAT (`100.64.0.0/10`),
+link-local, multicast, broadcast, reserved, documentation or benchmarking, also
+when wrapped in an IPv4-mapped, IPv4-compatible, NAT64, 6to4 or Teredo IPv6
+address. `allow_cidrs` (e.g. `"10.20.0.0/16"`, host bits zero, `/0` refused)
+and `allow_hosts` (names, not addresses) open exactly what they list. Cloud
+metadata endpoints (`169.254.169.254`, `100.100.100.200`, `192.0.0.192`,
+`fd00:ec2::254`) stay refused even inside an allowed range or behind an allowed
+name, unless `allow_cidrs` lists that exact address. A malformed entry stops
+startup; `gitquarry config check` prints the policy in force.
+
+Every secret, here and in the federation, tracker and artifacts configs
+(`passphrase`, `internal_token`, `internal_token_previous`, and a bucket's `access_key_id` and
+`secret_access_key`), can be a literal, `env:NAME` (environment variable
+`NAME`) or `file:/abs/path` (the file's contents minus one trailing newline, as
+Docker secrets and systemd credentials write them). A missing variable, a
+missing, unreadable or empty file, or a relative path stops startup with an
+error naming the key and the source, never the value. A literal that itself
+starts with `env:`, `file:` or `literal:` takes a `literal:` prefix, removed
+once: `"literal:env:x"` is the value `env:x`. On unix a `file:` secret that
+group or others can write stops startup, and one they can only read logs a
+warning (Docker mounts secrets 0444); a config holding a literal secret is held
+to the same rule. `gitquarry config check` runs all of this without starting
+the server.
+
+A module's `internal_token` can change without stopping both sides of the pair
+at once: each side also accepts `internal_token_previous` when it is set, while
+it always sends `internal_token`. `gitquarry rotate internal-token --out FILE`
+writes a new token to a new 0600 file and prints the three phases that roll it
+out; see [secret-rotation.md](secret-rotation.md).
+
+Writes that can't reach the bucket right away are spooled locally and replayed
+by the server, at startup and every minute. Each bucket's spool lives under the
+user's data dir (`~/.local/share/gitquarry/<bucket>` on Linux) unless
+`[buckets.<name>.resilience] local_dir` says otherwise; a relative path there
+resolves against the directory holding `gitquarry.toml`.
+
+An on-disk s3db cache (`[buckets.<name>.resilience.cache.backing]` with
+`kind = "disk"` or `"redb"` and a `dir`) is emptied every time the server
+starts, so it belongs to one server: a relative `dir` lands under the user's
+cache dir (`~/.cache/gitquarry/s3db-cache/<bucket>/<dir>` on Linux), and a
+second server on the same directory refuses to start. Git hooks and the
+one-shot commands (`fsck`, `migrate`, `backup`...) always cache in memory and
+never touch it.
+
+To run federation alongside, add a `[federation]` section with
+`internal_bind`, `internal_token` and `federation_url` (see
+`deploy/gitquarry.minio-test.toml.example`); without it, the federation routes
+answer 503. Core reaches peers itself for the remote browse/fork `git fetch`
+and the remote PR tab, under the same rule as federation below: `https://`
+(or `ssh://`) to public addresses only, pinned to the addresses it checked,
+no redirects. `allow_insecure_peers = true` in that `[federation]` section
+lifts it for a lab, like the key of the same name in
+`gitquarry-federation.toml`.
+
+Federation itself reads `gitquarry-federation.toml` (see
+`deploy/gitquarry-federation.minio-test.toml.example`). Peers are reached over
+`https://` only (`ssh://` is also accepted for a git URL), because peer calls
+carry peer tokens and the sister-handshake secret: a peer, gossip candidate or
+`seed_peers` entry with `http://` is refused, loopback included; a peer whose
+host resolves to a loopback, private, link-local or other internal address is
+never contacted, and redirects are never followed. `allow_insecure_peers = true`
+lifts both for a lab or test setup and is logged as a warning at startup. A peer stored with
+`http://` before this rule stays in the bucket, but federation sends it no
+request and hands core no credential for it, and `/_peers` marks it; re-add it
+with `https://` or set the key. `shutdown_grace_secs` (default 120, 1 to 3600)
+is how long a SIGTERM lets in-flight requests finish.
+
+To run the issue tracker, add a `[tracker]` section with `internal_bind`,
+`internal_token` and `tracker_url`; the tracker reads its own
+`gitquarry-tracker.toml` (`passphrase`, a loopback `listen`, `core_internal_url`,
+`internal_token`, and optionally `shutdown_grace_secs`, default 120, 1 to 3600).
+
+The optional `gitquarry-artifacts` binary (package registry; CI artifacts are
+not wired in yet) reads its own `gitquarry-artifacts.toml`, found as `GITQUARRY_ARTIFACTS_CONFIG`
+> cwd > git root > user config dir. It needs `passphrase` (the bucket's own),
+a loopback `listen`, `core_internal_url` and a non-empty `internal_token`;
+`max_blob_bytes`, `quota_bytes`, `max_versions_per_package`,
+`max_packument_bytes`, `max_concurrent_downloads`, `max_concurrent_publishes`,
+`download_idle_timeout_secs`, `shutdown_grace_secs` (how long a SIGTERM lets
+uploads and downloads finish; a streaming download holds the drain for up to
+that long, whatever `download_idle_timeout_secs` says) and the core timeouts
+are optional and checked against a range at startup. See
+`gitquarry-artifacts.toml.example`.
+
+`quota_bytes` counts each owner's unique blobs and every version record (its
+manifest and file list, as stored), so a new version of an already-stored
+tarball still costs its record. A record has to fit in one storage object
+(256 KiB): a larger manifest is refused with 413 `request_too_large` before
+anything is stored or charged.
+
+A package holding `max_versions_per_package` versions refuses the next with
+409 `too_many_versions`; versions can't be deleted one by one, so only deleting
+the package or raising the limit makes room.
+
+The packument (`GET .../npm/<name>`) is sent a version at a time, after a
+first pass that checks its size against `max_packument_bytes` (default 64 MiB)
+and that every version decrypts. A larger one is refused with 413
+`packument_too_large`; a version that can't be read is a 500 before anything is
+sent. A body that fails once it is streaming (a record that stops decrypting,
+or a publish in between that takes it past the cap) cuts the connection rather
+than end in a shorter document that still parses.
+An `Accept` of `application/vnd.npm.install-v1+json` gets npm's abbreviated
+form: of each version only what installing needs, without readmes or scripts,
+so it stays well under the cap that a full one may reach. npm 11 sends that
+`Accept` only when it inflates a lockfile; resolving a new dependency it asks
+for the full document (`application/json`). So that a package whose full
+document is over the cap still installs, a request with `npm-command: install`
+(or `ci`) that would get the 413 is answered with the abbreviated form
+instead; `npm view` and other clients still get the 413 and must raise
+`max_packument_bytes` or keep the package's version count down.
+
+Every download and publish works through files in `TMPDIR`, up to about twice
+`max_blob_bytes` each, so `max_concurrent_downloads` (default 16) and
+`max_concurrent_publishes` (default 4) bound that disk. A request past either
+is refused at once, not queued: 503 `busy` with `Retry-After`, the same answer
+as a publish that keeps losing to concurrent writes. A download keeps its slot
+until its client has taken the whole file or hung up, or has taken no chunk
+for `download_idle_timeout_secs` (default 60, 1 to 3600): then the connection
+is cut with an error, never ended as if the file were complete, and the slot
+is free. The limit is on the wait for each chunk, not on the whole transfer,
+so a slow client that keeps reading is not cut. `gitquarry-core`'s proxy has
+its own 300 s idle timeout, so a value above that is bounded there first.
+
+To run it alongside, add an `[artifacts]` section to `gitquarry.toml`:
+
+```toml
+[artifacts]
+internal_bind = "127.0.0.1:8093"           # core's loopback API for artifacts
+internal_token = "..."                     # non-empty, same as gitquarry-artifacts.toml's
+# internal_token_previous = "..."          # only while rotating, see secret-rotation.md
+artifacts_url = "http://127.0.0.1:9092"    # gitquarry-artifacts' own listen
+```
+
+`core_internal_url` in `gitquarry-artifacts.toml` then points at
+`http://<internal_bind>/_internal`. Core answers there whether a user holds a
+given tier over a user or group namespace; without the section nothing listens
+and artifacts refuses every publish.
+
+Clients reach the registry through core's own port, at
+`/_packages/<namespace>/<format>/...`; without `[artifacts]` those routes
+answer 503 `artifacts_unavailable`. `<namespace>` is a username or group (a
+nested group's `/` written `%2F`) and `<format>` is `raw` or `npm`:
+
+| Route | Methods |
+| --- | --- |
+| `/_packages/<namespace>/raw/<name>/<version>/<filename>` | `GET`, `HEAD`, `PUT` (upload, optional `x-checksum-sha256`) |
+| `/_packages/<namespace>/npm/<name>` | `GET` (packument), `PUT` (`npm publish`) |
+| `/_packages/<namespace>/npm/<name>/-/<filename>` | `GET`, `HEAD` (tarball) |
+
+Authenticate with an API personal access token from `/_account/pat` (kind
+"API") holding `packages:read` (download) or `packages:write` (publish), sent
+as `Authorization: Bearer`; such a token needs no repo. API tokens carry
+scopes (`repo:read`, `repo:write`, `repo:admin`, `tracker:read`,
+`tracker:write`, `packages:read`, `packages:write`, `account:read`,
+`account:write`, `admin:read`, `admin:write`) and may confine a repo to
+paths; they work on `/_api/v1` and `/_packages/*` and are refused by git, and
+git tokens are refused by both. What it may do is the
+lower of its scope and your own permission over the namespace (reporter to
+download, developer to publish). A logged-in browser session works too, with
+your own permission. Anonymous requests get 401, public packages included,
+until packages have a visibility of their own. For npm:
+
+```ini
+@alice:registry=https://git.example.com/_packages/alice/npm/
+//git.example.com/_packages/alice/npm/:_authToken=gqpat_...
+```
+
+A package name belongs to the first namespace that publishes it. An npm
+scope is bound to its namespace as well: `@alice/x` is published only through
+`/_packages/alice/npm/`, and any other namespace gets 403 `scope_mismatch`. The
+match is exact, so a nested group (`team/sub`) or a namespace with uppercase
+letters publishes only unscoped packages. A scoped package published under
+another namespace before this rule keeps its owner and takes new versions.
+
+Tarball URLs are built from the public URL set in `/_settings/network`, or
+from the request's host when it is unset. Bodies stream through core both
+ways; a transfer that moves no byte for 5 minutes is cut, and errors are JSON
+`{"code", "message", "hint"}`.
+
+Passkeys stay off until the instance's public URL is set in
+`/_settings/network`: they are bound to that origin, never to whatever `Host`
+a request carries.
+
+Users, groups, per-repo settings and the SSH host key are not local files:
+they live encrypted in the bucket under `.conf/`, so a fresh container keeps
+its identity.
+
+
+## External mirror settings
+
+Each external mirror is set up in the repo's mirrors tab and stored in the
+bucket, not in `gitquarry.toml`. Beside the URL, token, provider and
+direction, a mirror carries these settings; every one is off or empty unless
+set:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `branch_patterns` | empty (every branch) | Short branch names or globs (`main`, `release/*`) the mirror syncs. |
+| `tag_patterns` | empty (every tag) | Short tag names or globs (`v*`, `release/**`); a full `refs/...` name is refused. At most 64. |
+| `move_tags` | off | Move a tag on the other side when it moved on one side. Never a protected tag. |
+| `deletions` | `off` | `off` leaves a ref deleted on one side alone on the other; `confirm` queues each deletion for approval; `auto` applies it on the next sync. Valid with every direction: `push_only` only ever deletes on the forge, `pull_only` only here. |
+| `max_deletions_per_run` | unset: 5 or a tenth of the synced refs (rounded up), whichever is smaller | 1 to 1000. A run that would delete more applies none. |
+| `applied_retention_days` | unset: 30 | 1 to 365. How long the record of a deletion the mirror applied is kept: until then `gitquarry mirror restore` can recreate the ref and `gitquarry repack` keeps its objects. Not in the mirrors tab yet. |
+| `on_diverge` | `manual` for every class | What happens when an object changed on both sides, per class: `branches`, `tags`, `releases`, `assets`. `manual` touches neither side and marks it diverged. `local_wins` (needs a direction that pushes), `remote_wins` (needs one that pulls) and `newest_wins` (needs `bidirectional`) overwrite the losing side automatically, as a recorded, restorable forced sync. `releases` and `assets` are stored but have no effect yet. |
+| `sync_priority` | 50 | 0 to 100. Orders the mirrors of one repo within a sweep (highest first) and breaks ties when two mirrors disagree; it never overwrites anything by itself. |
+
+Automatic conflict levels act on branches and tags only, in the periodic
+sweep and on "sync now", never in the sync that runs before a clone, fetch
+or push is served. Each overwrite goes the same way as a forced sync from the
+mirrors tab: it is refused if either side moved since the sync read it, the
+overwritten sha is recorded (actor `mirror:<id>`, with the level) and can be
+put back with the tab's restore button for `applied_retention_days`,
+`gitquarry repack` keeps its objects meanwhile, and it is audited as
+`mirror.ref.force` with `(automatic: on divergence <level>)` in the detail.
+They never touch a protected branch or tag or the default branch (left
+diverged with the reason `protected`), a tag on a tree or a blob, or a tag
+that moved on one side only (that is `move_tags`). Manual and automatic
+forces share one cap of 10 per mirror in 24 hours; past it the rest stay
+diverged and the mirror's last error names them. A divergence you undid
+with the restore button is not redone while its record is kept; set the
+class back to `manual` to stop the level for good.
+
+`newest_wins` compares the committer date of each branch tip, and the
+tagger date of an annotated tag or the committer date of the commit a
+lightweight tag points at. Equal dates, a missing date, or a date more than
+10 minutes ahead of the server's clock leave the ref diverged as `manual`
+would. Releases and assets don't sync yet, so their levels do nothing.
+
+Deleting a mirror from the mirrors tab also purges everything stored
+under it: its deletion queue, the records of the deletions and forced
+overwrites it applied, and its linked merge requests. While any of those
+records can still restore a ref, the first click only shows how many there
+are and asks for a second confirmation, since once they are gone nothing can
+be restored and `gitquarry repack` no longer keeps their objects. The
+deletion is audited as `mirror.delete` with the number of records purged.
+The sealed copy the storage keeps of a deleted mirror, forge token included,
+is purged as well, for external and publish mirrors alike, and so is any such
+copy an earlier deletion in the same repo left behind. Changing a mirror's
+token keeps no copy of the old one.
+
+`sync_priority` orders one repo's mirrors in each sweep, highest first and
+equal priorities by mirror id: a ref a higher mirror pulls is already here
+when the lower one compares against it.
+
+Deletions never touch protected branches or tags or the default branch, are
+capped per run, and stay restorable for `applied_retention_days`: restoring
+a ref here on a bidirectional mirror also pushes it back to the forge on the
+next sync (and one restored on the forge is pulled back here), since neither
+side then remembers it as deleted.
+
+A tag can't be deleted while its release exists: delete the release first,
+then the tag. The refs tab refuses it with a message, a push of
+`:refs/tags/<tag>` is rejected, and a mirror whose forge deleted the tag
+keeps it here, marked diverged with the reason `protected`, until the release
+is gone; the tag and its release are never touched by the mirror meanwhile.
+
+Downgrading: an earlier version ignores these settings and drops them the
+next time it writes the mirror, which every sync does, so after a downgrade
+every mirror syncs all tags with deletions, tag moves and automatic conflict
+resolution off, and keeps deletion records for 30 days. Set them again after
+upgrading back.
+

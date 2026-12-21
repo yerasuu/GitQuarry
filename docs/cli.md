@@ -1,0 +1,146 @@
+# Command-line client (gq)
+
+`gq`, the client of `/_api/v1`. The API itself is in [api.md](api.md).
+
+[Back to the README](../README.md)
+
+`gq` (crate `gitquarry-cli`) is a `gh`-style client of the `/_api/v1` API: it
+reads, searches and edits repos, merge requests and releases without a local
+clone. It is built to be driven by AI agents as much as by people: every
+command takes `--json`, lists are small and paged, errors carry a stable code
+and a hint, and it never prompts unless stdin is a terminal. It is a thin HTTP
+client (no server crate linked in) and is not part of the server image yet;
+build it with `cargo build --release -p gitquarry-cli` (binary `target/release/gq`).
+
+```sh
+# Mint an API token on /_account/pat (kind "API"), then:
+gq auth login --host https://git.example.com --with-token < token.txt
+gq auth status
+```
+
+| Command | What it does |
+| --- | --- |
+| `gq auth login --with-token` / `status` / `logout` | Store (from stdin, checked against `/whoami`), show, forget a token |
+| `gq repo list` / `view` / `create` / `fork` / `edit` | Repos the token names; create needs `repo:admin` and an instance admin |
+| `gq code tree` / `cat` / `log` / `diff` / `search` | Read a repo at any revision; `cat --lines A:B`, `search` is a fixed string |
+| `gq search QUERY [--type repos\|merges\|commits\|code] [--repo NAME] [--namespace NS] [--status S]` | Search across the token's repos (`GET /_api/v1/search`); `--type code` needs `--repo` |
+| `gq code commit --branch B -m MSG --put PATH=FILE --delete PATH --move FROM=TO [--base SHA] [--create-branch]` | Commit local files to a branch that is neither the default nor protected; without `--base`, the branch's head now |
+| `gq token add-repo UID... [--ceiling TIER]` | Name repos this token created or forked in its own scope, by the uid `gq repo create` or `fork` printed (`repo:admin`; 32 per call, 256 per token; a repeat changes nothing) |
+| `gq token audit [--since TIME] [--action ACTION]` | What this token did (`GET /_api/v1/tokens/self/audit`), newest first |
+| `gq token renew [UID] [--days N]` / `revoke [UID] [--yes]` | Push a token's expiry to N days from now (default 90), or revoke it (asks first); this token unless a uid is given |
+| `gq token list [--user NAME]` / `view UID` | Your tokens (`account:read`), or a user's for an admin (`admin:read`) |
+| `gq user list [--username NAME]` / `view [NAME]` / `edit [NAME]` | Look users up; your own preferences (`--theme`, `--text-size`, `--density`, `--locale`); an admin's `--admin`, `--storage-quota BYTES\|none` |
+| `gq user create NAME` / `delete NAME [--yes]` | Create or delete a user (admin, `admin:write`) |
+| `gq group list` / `view` / `create [--parent PATH]` / `edit` / `delete [--yes]` | Groups, by path |
+| `gq group member add` / `edit` / `remove GROUP USER [--role ROLE]` | A group's members (its owners) |
+| `gq mr list` / `view` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number |
+| `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
+| `gq release asset upload` / `download` / `delete` | Release assets, streamed both ways; `download -o -` writes to stdout |
+| `gq api <METHOD> <PATH> [-F k=v] [-f k=v] [--input FILE]` | Any `/_api/v1` endpoint, raw JSON out |
+| `gq api spec` | The OpenAPI document of every endpoint (`GET /_api/v1/openapi.json`); `gq api GET /` prints the index |
+| `gq api batch ID=PATH... [--input FILE]` | Up to 20 `GET`s in one request (`POST /_api/v1/batch`), raw JSON out; exits 0 when the batch ran, whatever each read answered |
+| `gq completion <shell>` | Shell completion script |
+
+The repo is `-R/--repo namespace/name` (nested groups allowed), or `GQ_REPO`;
+`gq repo view|fork|edit` also take it as an argument. `gq repo`, `gq code`,
+`gq mr` and `gq release` look its uid up with `?full_name=` first, as
+`gq search --repo` does (which never reads `GQ_REPO`, so a search stays
+across repos unless asked). Every command has
+`--help` with examples.
+
+**Repo timestamps.** Every repo answer carries `created_at` and `updated_at`
+(RFC 3339, UTC), stored in the repo's own config (`RepoConfig`). `created_at`
+is set when the repo is created, forked, made from a template or seeded from a
+peer; `updated_at` moves on every write of that config: settings edits, pushes,
+being forked or starred. A repo created before 0.7.0 answers `null` for
+`created_at`, and for `updated_at` until its config is next written; nothing
+backfills them.
+
+**Server and token.** The host is `--host`, else `GQ_HOST`, else the host last
+logged in to. The token is `GQ_TOKEN`, else the one stored for that host in
+`$XDG_CONFIG_HOME/gq/hosts.toml` (`~/.config/gq/hosts.toml`):
+
+```toml
+# Written by gq. Holds API tokens: keep it mode 0600.
+default = "https://git.example.com"
+
+[hosts."https://git.example.com"]
+token = "gqpat_..."
+user = "alice"
+```
+
+`gq` writes it 0600 in a 0700 directory and refuses to read it when group or
+others can. There is no `--token` flag, so a token never lands in shell
+history or a process listing, and `gq` never prints it (`--verbose` traces
+method, URL and status only). `http://` is refused except to `localhost`,
+`127.0.0.1` and `::1` unless `--allow-http`; redirects are followed only within
+the same origin.
+
+**Output.** Without `--json`, results are text for a person on stdout and
+notes (next page, truncation, confirmations) on stderr. With `--json`, stdout
+is exactly one JSON document: the server's answer as it sent it (lists keep
+`items` and `next_cursor`), or on failure
+`{"error": {"status", "code", "message", "hint"}}`, with a one-line message on
+stderr. `code` is the server's (`not_found`, `stale_head`, `merge_conflict`,
+...) or the client's (`usage`, `not_logged_in`, `config`, `network`, `io`,
+`invalid_response`, `aborted`). Lists take `--limit` and `--cursor`; `--all`
+follows `next_cursor` up to 1000 items and keeps the cursor to resume from.
+
+**Writes.** `--dry-run` sends `?dry_run=true`: the server checks everything
+and answers what it would do, changing nothing. `release asset upload
+--dry-run` sends no file, only its size as `?size=`, which the server checks
+against the 2 GiB cap. Each run sends a fresh
+`Idempotency-Key`; pass `--idempotency-key` to make a retry of the same write
+safe. `mr merge`, `release delete`, `release asset delete`, `token revoke`,
+`user delete`, `group delete` and `group member remove` ask y/N on a
+terminal and otherwise refuse with exit 2 unless `--yes`. A read answered
+429 with a short `Retry-After` is retried once.
+
+**Audit.** `GET /_api/v1/tokens/self/audit` (any API token, no scope needed,
+rate-limited like every read) lists the writes the token itself made through
+the API, newest first: `{items: [{at, action, repo, request_id, outcome}],
+next_cursor}`. `repo` is the repo's current name (`null` for an event about
+no repo), `request_id` the write's `Idempotency-Key` (`null` without one) and
+`outcome` is `ok`, since only completed writes are recorded. It takes
+`?since=` (RFC 3339, inclusive), `?action=` (such as `repo.create`), `limit`
+and `cursor`. Another token's events never show, nor the client address,
+user agent or details the instance-wide audit page keeps. An event about a
+repo shows only while the token may read that repo: one it names at the
+lower of its ceiling and your permission, one it created or forked but has
+not added at your permission capped by its repo scopes; a token confined to
+paths sees only the repos it names. Revoking the token deletes its trail.
+
+**Exit codes.**
+
+| Code | Meaning |
+| --- | --- |
+| 0 | success |
+| 1 | any other error (bad response, local file, config, aborted) |
+| 2 | usage error, or a destructive command without `--yes` and without a terminal |
+| 3 | not authenticated or not allowed (401, 403, no token configured) |
+| 4 | not found (404) |
+| 5 | conflict or failed precondition (409, 412) |
+| 6 | rate limited (429; the message gives `Retry-After`) |
+| 7 | network or transport failure (DNS, refused, TLS, timeout) |
+| 8 | server error (5xx) |
+
+**For agents.** Set `GQ_HOST`, `GQ_TOKEN` and `GQ_REPO` once, add `--json`, and
+branch on the exit code and `error.code`:
+
+```sh
+export GQ_HOST=https://git.example.com GQ_TOKEN=... GQ_REPO=team/api
+gq api spec                                    # every endpoint, its parameters and scopes
+gq code tree src --json                        # what is there
+gq code cat src/auth.rs --lines 1:120 --json   # read a file without cloning
+gq code search "fn login" --json               # find where something lives
+gq code log src/auth.rs --limit 5 --json       # who touched it last
+gq code commit --branch fix-login --create-branch --put src/auth.rs=auth.rs -m "Fix login redirect" --json
+gq mr create --source fix-login --target main --title "Fix login redirect" --json
+gq mr view 12 --json                           # reviews, head_sha, mergeability
+gq mr review 12 --approve --head <head_sha> --json
+gq mr merge 12 --strategy squash --dry-run --json && gq mr merge 12 --strategy squash --yes --json
+```
+
+A large file comes back cut on a line boundary with `"truncated": true` and
+`end_line`; ask again with `--lines <end_line+1>:`.
+
