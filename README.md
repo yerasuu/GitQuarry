@@ -204,7 +204,7 @@ All 15 crates are listed in [docs/architecture.md](docs/architecture.md). Rules,
 
 ## Security
 
-There is no `SECURITY.md` and no published reporting address yet, so this README does not name one. Until a policy exists, do not post vulnerability details in a public issue; ask the maintainer for a private channel. Rotation procedures are in [docs/secret-rotation.md](docs/secret-rotation.md).
+Report vulnerabilities privately through GitHub (**Security** tab, **Report a vulnerability**), not in a public issue. The policy is in [SECURITY.md](SECURITY.md). Rotation procedures are in [docs/secret-rotation.md](docs/secret-rotation.md).
 
 ## Licence
 
