@@ -22,14 +22,11 @@ The complete list is in [docs/features.md](docs/features.md).
 
 ## Screenshots
 
-<!-- screenshot: repository summary page of a demo repo (docs/img/repo-summary.png) -->
-![Repository summary: clone URLs, file tree and rendered README](docs/img/repo-summary.png)
+![Repository page: description, rendered README, languages and community panel](docs/img/repo-summary.jpg)
 
-<!-- screenshot: merge request page with a review and an inline comment (docs/img/merge-request.png) -->
-![Merge request with a review and an inline comment](docs/img/merge-request.png)
+![Merge request: branches, merge strategy, commit list and syntax-highlighted unified diff](docs/img/merge-request.jpg)
 
-<!-- screenshot: commit diff with syntax highlighting (docs/img/commit-diff.png) -->
-![Commit diff with syntax highlighting](docs/img/commit-diff.png)
+![Merge request discussion: reviews and comments under the diff](docs/img/merge-request-discussion.jpg)
 
 ## Quick start
 
