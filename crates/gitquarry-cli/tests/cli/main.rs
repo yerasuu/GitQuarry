@@ -3,6 +3,7 @@
 //! binary through its command line only.
 
 mod auth;
+mod board;
 mod code;
 mod errors;
 mod group;
