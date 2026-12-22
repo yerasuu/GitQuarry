@@ -101,6 +101,7 @@ impl CodebergForge {
             // Gitea fills `published_at` from the creation time even for a
             // draft, which has not been published.
             published_at: release.published_at.filter(|_| !draft),
+            updated_at: None,
             assets: release.assets.into_iter().flatten().map(RemoteAsset::from).collect(),
         }
     }

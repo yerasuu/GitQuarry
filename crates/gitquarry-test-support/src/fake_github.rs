@@ -864,9 +864,10 @@ fn api_v3(
                     stored[key] = default;
                 }
             }
-            // GitHub stamps both; `published_at` stays null for a draft.
+            // GitHub stamps all three; `published_at` stays null for a draft.
             let now = gitquarry_wire::time::now_stamp();
             stored["created_at"] = json!(now);
+            stored["updated_at"] = json!(now);
             stored["published_at"] = if stored["draft"] == true {
                 Value::Null
             } else {
@@ -921,6 +922,7 @@ fn api_v3(
                 if r.body["draft"] != true && r.body["published_at"].is_null() {
                     r.body["published_at"] = json!(gitquarry_wire::time::now_stamp());
                 }
+                r.body["updated_at"] = json!(gitquarry_wire::time::now_stamp());
             }
             axum::Json(r.body.clone()).into_response()
         }

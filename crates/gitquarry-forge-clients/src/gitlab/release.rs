@@ -134,6 +134,7 @@ impl GitLabForge {
             },
             created_at: release.created_at,
             published_at: release.released_at,
+            updated_at: None,
             assets: Vec::new(),
         }
     }

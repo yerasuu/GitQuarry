@@ -249,6 +249,21 @@ async fn inline_forge(
 }
 
 #[tokio::test]
+async fn the_release_edit_time_is_read_and_null_reads_as_none() {
+    let (fake, forge) = fake_forge().await;
+    fake.create_tags(&["v1"]).await;
+    let created = forge.create_release("v1", &fields("x")).await.unwrap();
+    assert!(created.updated_at.is_some());
+
+    fake.set_release_field(created.id, "updated_at", json!("2026-01-03T00:00:00Z"));
+    let release = forge.get_release(created.id).await.unwrap().unwrap();
+    assert_eq!(release.updated_at.as_deref(), Some("2026-01-03T00:00:00Z"));
+
+    fake.set_release_field(created.id, "updated_at", Value::Null);
+    assert_eq!(forge.get_release(created.id).await.unwrap().unwrap().updated_at, None);
+}
+
+#[tokio::test]
 async fn null_title_and_notes_read_as_empty_and_tags_are_escaped() {
     let (fake, forge) = fake_forge().await;
     fake.create_tags(&["release/v1"]).await;

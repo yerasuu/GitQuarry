@@ -22,6 +22,11 @@ pub struct RemoteRelease {
     pub created_at: String,
     /// `None` while the release is a draft.
     pub published_at: Option<String>,
+    /// When the forge last changed the release, only from a forge whose
+    /// API documents the field (GitHub's nullable `updated_at`); `None` from
+    /// Gitea and GitLab, whose release objects have no such field, and
+    /// whenever GitHub answers `null`.
+    pub updated_at: Option<String>,
     pub assets: Vec<RemoteAsset>,
 }
 

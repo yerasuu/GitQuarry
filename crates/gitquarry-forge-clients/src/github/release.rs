@@ -74,6 +74,8 @@ struct GhRelease {
     #[serde(default)]
     published_at: Option<String>,
     #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
     assets: Vec<GhAsset>,
 }
 
@@ -103,6 +105,7 @@ impl From<GhRelease> for RemoteRelease {
             },
             created_at: r.created_at,
             published_at: r.published_at,
+            updated_at: r.updated_at,
             assets: r.assets.into_iter().map(RemoteAsset::from).collect(),
         }
     }
