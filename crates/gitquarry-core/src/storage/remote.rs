@@ -443,21 +443,10 @@ impl Remote {
         seal_and_upload(self.backend.as_ref(), &key, &self.cipher, path).await
     }
 
-    /// Downloads `.idx` and `.pack` to `dest_dir`. `.pack` goes second for
-    /// the same reason as [`Self::upload_pack`], but in reverse: both files
-    /// land under their final name only once complete.
+    /// Downloads `.idx` and `.pack` to `dest_dir`, each under its final
+    /// name only once complete.
     pub async fn download_pack(&self, base_name: &str, dest_dir: &Path) -> Result<()> {
-        self.download_file(
-            &format!("{PACK_PREFIX}/{base_name}.idx"),
-            &dest_dir.join(format!("{base_name}.idx")),
-        )
-        .await?;
-        self.download_file(
-            &format!("{PACK_PREFIX}/{base_name}.pack"),
-            &dest_dir.join(format!("{base_name}.pack")),
-        )
-        .await?;
-        Ok(())
+        self.store().download_pack(base_name, dest_dir).await
     }
 
     /// Downloads, decrypts (streaming, see

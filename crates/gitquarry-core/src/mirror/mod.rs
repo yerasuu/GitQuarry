@@ -21,15 +21,9 @@ pub(crate) use hook::{PushTarget, RefUpdate, Refusal, receive};
 use crate::app::{AppContext, Mirror, ResolvedRepo};
 use crate::git;
 use anyhow::{Context, Result};
-use futures::stream::{self, TryStreamExt};
 use std::path::Path;
 use std::process::Stdio;
 use tokio::process::{Child, Command};
-
-/// How many packs [`sync_bare_repo_from_s3`] downloads at once. Bounded, not
-/// all-at-once: a repo with hundreds of small packs (pre-`repack`) shouldn't
-/// open hundreds of simultaneous connections to the storage backend.
-const DOWNLOAD_CONCURRENCY: usize = 8;
 
 /// The hook point `gitquarry-mirror-external`'s sync engine plugs into —
 /// core can't depend on that crate directly (it depends on core, for
@@ -280,23 +274,12 @@ pub async fn sync_bare_repo_from_s3(remote: &crate::storage::remote::Remote, bar
         return Ok(());
     }
 
-    let remote_packs = remote.list_pack_names().await?;
     let local_packs = git::local_pack_names(bare_repo).await?;
     let dest_dir = git::objects_pack_dir(bare_repo);
     tokio::fs::create_dir_all(&dest_dir)
         .await
         .with_context(|| format!("creating {}", dest_dir.display()))?;
-    let missing: Vec<String> = remote_packs
-        .iter()
-        .filter(|b| !local_packs.contains(*b))
-        .cloned()
-        .collect();
-    let dest_dir: &Path = &dest_dir;
-    stream::iter(missing.iter().map(Ok::<_, anyhow::Error>))
-        .try_for_each_concurrent(Some(DOWNLOAD_CONCURRENCY), |base_name| async move {
-            remote.download_pack(base_name, dest_dir).await
-        })
-        .await?;
+    let remote_packs = remote.store().download_missing_packs(&dest_dir, &local_packs).await?;
 
     // Diffed against the manifest before writing anything, and applied in
     // one batched `git update-ref --stdin` call: this sync runs on every

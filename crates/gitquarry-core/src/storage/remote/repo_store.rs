@@ -20,14 +20,20 @@
 use super::{Remote, list_all_keys};
 use crate::storage::{Cas, get_json, put_json};
 use anyhow::Result;
+use futures::stream::{self, TryStreamExt};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 /// Name of the object that acts as a repo's source of truth: refs + HEAD.
 /// Always updated via compare-and-swap on its etag.
 pub const MANIFEST_SUFFIX: &str = "refs.json";
 pub(super) const PACK_PREFIX: &str = "objects/pack";
+/// How many packs [`RepoStore::download_missing_packs`] downloads at once.
+/// Bounded, not all-at-once: a repo with hundreds of small packs
+/// (pre-`repack`) shouldn't open hundreds of simultaneous connections to the
+/// storage backend.
+const DOWNLOAD_CONCURRENCY: usize = 8;
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
 pub struct Manifest {
@@ -107,5 +113,37 @@ impl<'a> RepoStore<'a> {
             .upload_file(&format!("{PACK_PREFIX}/{base_name}.idx"), idx_path)
             .await?;
         Ok(())
+    }
+
+    /// Downloads `.idx` and `.pack` to `dest_dir`. `.pack` goes second for
+    /// the same reason as [`Self::upload_pack`], but in reverse: both files
+    /// land under their final name only once complete.
+    pub(crate) async fn download_pack(&self, base_name: &str, dest_dir: &Path) -> Result<()> {
+        self.remote
+            .download_file(
+                &format!("{PACK_PREFIX}/{base_name}.idx"),
+                &dest_dir.join(format!("{base_name}.idx")),
+            )
+            .await?;
+        self.remote
+            .download_file(
+                &format!("{PACK_PREFIX}/{base_name}.pack"),
+                &dest_dir.join(format!("{base_name}.pack")),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Lists the bucket's packs and downloads into `dest_dir` (which must
+    /// exist) every one `have` doesn't name. Returns that listing, so the
+    /// caller can prune against exactly the set it synced to.
+    pub(crate) async fn download_missing_packs(&self, dest_dir: &Path, have: &HashSet<String>) -> Result<Vec<String>> {
+        let listed = self.list_pack_names().await?;
+        stream::iter(listed.iter().filter(|b| !have.contains(*b)).map(Ok::<_, anyhow::Error>))
+            .try_for_each_concurrent(Some(DOWNLOAD_CONCURRENCY), |base_name| async move {
+                self.download_pack(base_name, dest_dir).await
+            })
+            .await?;
+        Ok(listed)
     }
 }
