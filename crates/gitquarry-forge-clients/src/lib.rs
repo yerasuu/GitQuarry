@@ -16,9 +16,11 @@ pub mod codeberg;
 pub mod github;
 pub mod gitlab;
 mod http;
+mod release;
 pub mod stamp;
 
 pub use http::{Conditional, ForgeError, Pacing, next_link};
+pub use release::{DeleteOutcome, ReleaseApi, ReleaseCaps, ReleaseFields, RemoteAsset, RemoteRelease};
 
 use anyhow::{Result, bail};
 
