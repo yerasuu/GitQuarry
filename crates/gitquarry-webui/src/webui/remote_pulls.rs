@@ -20,12 +20,15 @@ use anyhow::{Context, Result, bail};
 use axum::http::HeaderMap;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::peer_guard::CheckedPeerUrl;
+use gitquarry_core::storage::merge_requests::MergeRequestMeta;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::remote_pulls as remote_pulls_t;
 use gitquarry_i18n::web::repo::merges as pulls_t;
 use gitquarry_wire::{MrDetail, MrStatus, ReviewVerdict};
 use maud::{PreEscaped, html};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -43,11 +46,88 @@ fn http_client(peer: &CheckedPeerUrl) -> Result<reqwest::Client> {
         .context("building the remote-pulls HTTP client")
 }
 
+/// How long one peer call's outcome, failure included, answers every view of
+/// the same page: the tab calls the peer on each visit, and a logged-in
+/// account could otherwise turn this server into a request generator.
+const LIST_TTL: Duration = Duration::from_secs(15);
+/// Shorter than [`LIST_TTL`] because a viewer who has just commented expects
+/// the comment on the page they land on, and nothing here learns of it.
+const DETAIL_TTL: Duration = Duration::from_secs(3);
+const CACHE_MAX_ENTRIES: usize = 256;
+
+/// Outcomes keyed by peer address, repo and credential, so two viewers whose
+/// credentials the peer treats differently never see each other's answer.
+/// The map sits in the process: it holds no state worth sharing or keeping.
+/// `None` is a failed call.
+type Outcome<T> = Option<Arc<T>>;
+
+struct PeerCallCache<T> {
+    ttl: Duration,
+    entries: Mutex<HashMap<String, (Instant, Outcome<T>)>>,
+}
+
+impl<T> PeerCallCache<T> {
+    fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// `Some(None)` is a recent failure.
+    fn get(&self, key: &str) -> Option<Outcome<T>> {
+        let map = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(key)
+            .filter(|(at, _)| at.elapsed() < self.ttl)
+            .map(|(_, outcome)| outcome.clone())
+    }
+
+    fn put(&self, key: String, outcome: Outcome<T>) {
+        let mut map = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.len() >= CACHE_MAX_ENTRIES {
+            map.retain(|_, (at, _)| at.elapsed() < self.ttl);
+            if map.len() >= CACHE_MAX_ENTRIES {
+                map.clear();
+            }
+        }
+        map.insert(key, (Instant::now(), outcome));
+    }
+
+    /// The cached outcome for `key`, or what `call` makes of the peer, which is
+    /// logged on failure and shown to the viewer as a fixed sentence only.
+    async fn through(
+        &self,
+        key: String,
+        what: &'static str,
+        locale: Locale,
+        call: impl Future<Output = Result<T>>,
+    ) -> Result<Arc<T>, AppError> {
+        let outcome = match self.get(&key) {
+            Some(outcome) => outcome,
+            None => {
+                let outcome = match call.await {
+                    Ok(value) => Some(Arc::new(value)),
+                    Err(error) => {
+                        tracing::warn!(target: "gitquarry_webui::remote_pulls", what, error = %format!("{error:#}"), "peer call failed");
+                        None
+                    }
+                };
+                self.put(key, outcome.clone());
+                outcome
+            }
+        };
+        outcome.ok_or_else(|| AppError::bad_request(anyhow::anyhow!("{}", remote_pulls_t::peer_unavailable(locale))))
+    }
+}
+
+static LIST_CACHE: LazyLock<PeerCallCache<Vec<MergeRequestMeta>>> = LazyLock::new(|| PeerCallCache::new(LIST_TTL));
+static DETAIL_CACHE: LazyLock<PeerCallCache<MrDetail>> = LazyLock::new(|| PeerCallCache::new(DETAIL_TTL));
+
 async fn fetch_remote_pull_requests(
     peer: &CheckedPeerUrl,
     repo_name: &str,
     credential_secret: Option<&str>,
-) -> Result<Vec<gitquarry_core::storage::merge_requests::MergeRequestMeta>> {
+) -> Result<Vec<MergeRequestMeta>> {
     let client = http_client(peer)?;
     let url = format!("{}/_api/pulls", peer.url().trim_end_matches('/'));
     let mut req = client.get(&url).query(&[("repo", repo_name)]);
@@ -112,9 +192,15 @@ pub(super) async fn render_remote_pulls_list(
     credential: Option<&str>,
     locale: Locale,
 ) -> Result<String, AppError> {
-    let prs = fetch_remote_pull_requests(peer, repo_name, credential)
-        .await
-        .map_err(AppError::bad_request)?;
+    let key = format!("{}\0{repo_name}\0{}", peer.url(), credential.unwrap_or_default());
+    let prs = LIST_CACHE
+        .through(
+            key,
+            "list",
+            locale,
+            fetch_remote_pull_requests(peer, repo_name, credential),
+        )
+        .await?;
 
     Ok(html! {
         div class="table-scroll" {
@@ -133,7 +219,7 @@ pub(super) async fn render_remote_pulls_list(
                     }
                 } }
             }
-            @for pr in &prs {
+            @for pr in prs.iter() {
                 tr {
                     td { (pr.number) }
                     td { a href=(repo_link(link_name, "merge", "").number(pr.number).to_string()) { (pr.title) } }
@@ -163,9 +249,18 @@ pub(super) async fn render_remote_pull_detail(
         comments,
         reviews,
         head_sha,
-    } = fetch_remote_pull_request_detail(peer, repo_name, number, credential)
-        .await
-        .map_err(AppError::bad_request)?;
+    } = &*DETAIL_CACHE
+        .through(
+            format!(
+                "{}\0{repo_name}\0{number}\0{}",
+                peer.url(),
+                credential.unwrap_or_default()
+            ),
+            "detail",
+            locale,
+            fetch_remote_pull_request_detail(peer, repo_name, number, credential),
+        )
+        .await?;
 
     Ok(html! {
         h3 { "#" (pr.number) " " (pr.title) }
@@ -180,7 +275,7 @@ pub(super) async fn render_remote_pull_detail(
         // Read-only: only commenting is proxied cross-instance
         // (`/_remote_pulls/comment`), so a remote PR's reviews are shown as
         // the peer reports them, with no submit form of their own.
-        @let summary = gitquarry_core::domain::merge_request::review_summary(&reviews, head_sha.as_deref());
+        @let summary = gitquarry_core::domain::merge_request::review_summary(reviews, head_sha.as_deref());
         h4 { (pulls_t::reviews_heading(locale)) }
         @if !summary.approved_by.is_empty() {
             p class="muted" { (pulls_t::approved_by_prefix(locale)) (summary.approved_by.join(", ")) }
@@ -191,7 +286,7 @@ pub(super) async fn render_remote_pull_detail(
         @if reviews.is_empty() {
             p class="muted" { (pulls_t::no_reviews_hint(locale)) }
         }
-        @for review in &reviews {
+        @for review in reviews.iter() {
             div class="commit-meta" {
                 p class="muted" {
                     strong { (review.author) } " " (verdict_label(review.verdict, locale)) " — " (review.created_at)
@@ -215,7 +310,7 @@ pub(super) async fn render_remote_pull_detail(
         @if comments.is_empty() {
             p class="muted" { (pulls_t::no_comments_hint(locale)) }
         }
-        @for comment in &comments {
+        @for comment in comments.iter() {
             div class="commit-meta" {
                 p class="muted" {
                     strong { (comment.author) } " — " (comment.created_at)

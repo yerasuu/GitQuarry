@@ -84,6 +84,12 @@ serves for the running version.
   of one looked up separately a moment before. Federation's
   `/_internal-out/credential/{peer}` answer gained `web_base_url` and
   `link_id`, so core and federation must be upgraded together.
+- A peer's merge-request tab (`?view=merges`, `?view=merge`) sends a visitor
+  to the login page instead of calling the peer for them; a logged-in view
+  reuses the peer's answer, failures included, for 15 s (3 s for one merge
+  request, so a fresh comment shows). The error pages of a peer's repo no
+  longer show the git command line or the peer's address; the detail goes to
+  the log.
 - Asset download redirects are followed by hand: at most 3 hops, `https` on
   the default port to a DNS name whose resolved addresses are all public, the
   connection pinned to those addresses, no token on any hop, proxies ignored.

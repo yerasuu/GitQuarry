@@ -34,6 +34,7 @@ use gitquarry_core::auth::entities::User;
 use gitquarry_core::git;
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::remote_pulls as remote_pulls_t;
 use std::collections::HashMap;
 use std::path::Path as FsPath;
 
@@ -91,11 +92,11 @@ pub(crate) async fn handler_remote_repo(
         Some(_) => ctx
             .open_remote_mirror_at(&peer_name, &peer.git_base_url, &repo_name)
             .await
-            .map_err(remote_fetch_error)?,
+            .map_err(|e| remote_fetch_error(e, &peer_name, &repo_name, locale))?,
         None => match ctx
             .open_existing_remote_mirror(&peer_name, &repo_name)
             .await
-            .map_err(AppError::bad_request)?
+            .map_err(|e| remote_fetch_error(e, &peer_name, &repo_name, locale))?
         {
             Some(mirror) => mirror,
             None => {
@@ -181,17 +182,23 @@ pub(crate) async fn handler_remote_repo(
         // (not inside the render fns) so they take an explicit
         // `viewer`/`credential` like `render_remote_summary` already does.
         "merges" | "merge" => {
-            let credential = match &viewer {
-                Some(u) => federation_client::lookup_credential(federation, &peer_name, &u.uid).await,
-                None => None,
+            // These views call the peer's API on every visit, outbound
+            // traffic a visitor must not be able to trigger.
+            let Some(viewer) = &viewer else {
+                let here = format!("/_remote/{peer_name}/{repo_name}?view={view}");
+                return Ok(Redirect::to(&format!("/_login?return_to={}", webui::url_encode(&here))).into_response());
             };
+            let credential = federation_client::lookup_credential(federation, &peer_name, &viewer.uid).await;
             // The credential's own address wins: federation bound the pair
             // in one read, so a peer re-linked since `lookup_peer` can't
             // receive a secret minted for another link.
             let web_base_url = credential.as_ref().map_or(&peer.web_base_url, |c| &c.web_base_url);
             let peer_api = gitquarry_core::peer_guard::check(web_base_url, federation.peer_transport)
                 .await
-                .map_err(AppError::bad_request)?;
+                .map_err(|e| {
+                    tracing::warn!(target: "gitquarry_webui::remote_repo", peer = %peer_name, error = %format!("{e:#}"), "peer address refused");
+                    AppError::bad_request(anyhow::anyhow!("{}", remote_pulls_t::peer_address_refused(locale)))
+                })?;
             let credential = credential.as_ref().map(|c| c.secret.as_str());
             if view == "merges" {
                 render_remote_pulls_list(&peer_api, &repo_name, &link_name, credential, locale).await?
@@ -202,7 +209,7 @@ pub(crate) async fn handler_remote_repo(
                     &peer_name,
                     &repo_name,
                     number,
-                    viewer.as_ref(),
+                    Some(viewer),
                     credential,
                     &headers,
                     locale,
@@ -240,16 +247,18 @@ async fn peer_lists(federation: &gitquarry_core::app::FederationLink, peer_name:
         .any(|(peer, repos)| peer == peer_name && repos.iter().any(|repo| repo.name == repo_name))
 }
 
-/// Every fetch slot taken is this server being busy, not a bad request.
-fn remote_fetch_error(error: anyhow::Error) -> AppError {
+/// Every fetch slot taken is this server being busy, not a bad request. Any
+/// other failure carries git's command line and the peer's address, which
+/// the operator gets from the log and the visitor never sees.
+fn remote_fetch_error(error: anyhow::Error, peer: &str, repo: &str, locale: Locale) -> AppError {
     if error
         .chain()
         .any(|cause| cause.is::<gitquarry_core::mirror::peer::PeerFetchBusy>())
     {
-        AppError::service_unavailable(error)
-    } else {
-        AppError::bad_request(error)
+        return AppError::service_unavailable(error);
     }
+    tracing::warn!(target: "gitquarry_webui::remote_repo", peer, repo, error = %format!("{error:#}"), "peer mirror unavailable");
+    AppError::bad_request(anyhow::anyhow!("{}", remote_pulls_t::peer_unavailable(locale)))
 }
 
 /// Minimal chrome for a remote repo page — deliberately not

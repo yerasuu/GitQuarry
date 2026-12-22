@@ -119,7 +119,6 @@ async fn a_peer_on_an_internal_address_is_never_contacted_by_default() {
 
     let page = alice.get(&app, "/_remote/instance-b/acme/demo?view=merges").await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
-    assert!(page.body.contains("allow_insecure_peers"), "{}", page.body);
     assert_eq!(hits.load(Ordering::SeqCst), 0, "the internal peer was contacted");
 }
 
@@ -142,7 +141,6 @@ async fn the_pr_tab_does_not_follow_a_peer_redirect() {
 
     let page = alice.get(&app, "/_remote/instance-b/acme/demo?view=merges").await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
-    assert!(page.body.contains("302"), "{}", page.body);
     assert_eq!(hits.load(Ordering::SeqCst), 0, "the redirect was followed");
 }
 
@@ -215,4 +213,69 @@ async fn the_credential_only_goes_to_the_address_federation_bound_it_to() {
         "the credential went to the address the peer lookup returned"
     );
     assert_eq!(*bound_calls.lock().unwrap(), vec![Some("Bearer s3cr3t".to_string())]);
+}
+
+#[tokio::test]
+async fn a_visitor_cannot_make_the_server_call_the_peer_for_merge_requests() {
+    let dir_b = tempfile::tempdir().unwrap();
+    let git_base_url = git_peer(dir_b.path()).await;
+    let (web_base_url, calls) = pulls_peer().await;
+    let federation = federation_knowing(web_base_url, git_base_url).await;
+    let dir_a = tempfile::tempdir().unwrap();
+    let (app, alice) = instance(dir_a.path(), federation, PeerTransport::AllowInsecure).await;
+    // A logged-in visit leaves the mirror a visitor is allowed to read.
+    let page = alice.get(&app, "/_remote/instance-b/acme/demo").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+
+    for view in ["merges", "merge&number=1"] {
+        let page = Session::get_as(&app, &format!("/_remote/instance-b/acme/demo?view={view}"), None).await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{view}: {}", page.body);
+        assert!(page.location().starts_with("/_login"), "{}", page.location());
+    }
+    assert!(calls.lock().unwrap().is_empty(), "a visitor reached the peer");
+}
+
+#[tokio::test]
+async fn repeated_views_of_the_merge_tab_reach_the_peer_once() {
+    let dir_b = tempfile::tempdir().unwrap();
+    let git_base_url = git_peer(dir_b.path()).await;
+    let (web_base_url, calls) = pulls_peer().await;
+    let federation = federation_knowing(web_base_url, git_base_url).await;
+    let dir_a = tempfile::tempdir().unwrap();
+    let (app, alice) = instance(dir_a.path(), federation, PeerTransport::AllowInsecure).await;
+
+    for _ in 0..5 {
+        let page = alice.get(&app, "/_remote/instance-b/acme/demo?view=merges").await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    }
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_peer_call_shows_neither_the_peer_address_nor_the_git_command() {
+    let dir_b = tempfile::tempdir().unwrap();
+    let git_base_url = git_peer(dir_b.path()).await;
+    let federation = federation_knowing("http://127.0.0.1:1".to_string(), git_base_url).await;
+    let dir_a = tempfile::tempdir().unwrap();
+    let (app, alice) = instance(dir_a.path(), federation, PeerTransport::AllowInsecure).await;
+    let page = alice.get(&app, "/_remote/instance-b/acme/demo?view=merges").await;
+    assert!(!page.body.contains("127.0.0.1:1"), "{}", page.body);
+
+    let federation = federation_knowing("http://127.0.0.1:1".to_string(), "http://127.0.0.1:1/x".to_string()).await;
+    let dir_c = tempfile::tempdir().unwrap();
+    let (app, alice) = instance(dir_c.path(), federation, PeerTransport::AllowInsecure).await;
+    let page = alice.get(&app, "/_remote/instance-b/acme/demo").await;
+    assert!(!page.body.contains("127.0.0.1"), "{}", page.body);
+    assert!(!page.body.contains("git "), "{}", page.body);
+}
+
+#[tokio::test]
+async fn a_refused_peer_address_is_not_echoed_to_the_visitor() {
+    let (addr, _hits) = counting_listener().await;
+    let federation = federation_knowing(format!("https://{addr}"), format!("https://{addr}")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, alice) = instance(dir.path(), federation, PeerTransport::SecureOnly).await;
+    let page = alice.get(&app, "/_remote/instance-b/acme/demo?view=merges").await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST);
+    assert!(!page.body.contains("127.0.0.1"), "{}", page.body);
 }

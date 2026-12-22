@@ -21,3 +21,13 @@ msg!(log_in_to_comment_hint() {
     Locale::Es => "Inicia sesion y vincula una credencial hacia esta instancia para comentar aqui.",
     Locale::En => "Log in, then link a credential toward this peer, to comment here.",
 });
+
+msg!(peer_unavailable() {
+    Locale::Es => "no se pudo leer de la instancia remota, intentalo mas tarde",
+    Locale::En => "couldn't read from the peer, try again later",
+});
+
+msg!(peer_address_refused() {
+    Locale::Es => "la direccion de la instancia remota no esta permitida en esta instancia",
+    Locale::En => "the peer's address isn't allowed on this instance",
+});
