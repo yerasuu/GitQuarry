@@ -232,3 +232,39 @@ msg!(query_at_byte(position: usize, detail: &str) {
     Locale::Es => "en el byte {position}: {detail}",
     Locale::En => "at byte {position}: {detail}",
 });
+
+msg!(event_unknown_actor() { Locale::Es => "alguien", Locale::En => "someone" });
+msg!(event_none_value() { Locale::Es => "ninguno", Locale::En => "none" });
+msg!(event_renamed() { Locale::Es => "renombro el issue:", Locale::En => "renamed the issue:" });
+msg!(event_labeled() { Locale::Es => "puso la etiqueta", Locale::En => "added the label" });
+msg!(event_unlabeled() { Locale::Es => "quito la etiqueta", Locale::En => "removed the label" });
+msg!(event_assigned() { Locale::Es => "asigno a", Locale::En => "assigned" });
+msg!(event_unassigned() { Locale::Es => "desasigno a", Locale::En => "unassigned" });
+msg!(event_milestone_changed() { Locale::Es => "cambio el milestone:", Locale::En => "changed the milestone:" });
+msg!(event_priority_changed() { Locale::Es => "cambio la prioridad:", Locale::En => "changed the priority:" });
+msg!(event_kind_changed() { Locale::Es => "cambio el tipo:", Locale::En => "changed the kind:" });
+msg!(event_estimate_changed() { Locale::Es => "cambio la estimacion:", Locale::En => "changed the estimate:" });
+msg!(event_closed() { Locale::Es => "cerro el issue como", Locale::En => "closed the issue as" });
+msg!(event_closed_by_merge_request() {
+    Locale::Es => "cerro el issue con el merge request",
+    Locale::En => "closed the issue with merge request",
+});
+msg!(event_reopened() { Locale::Es => "reabrio el issue en", Locale::En => "reopened the issue in" });
+msg!(event_state_changed() { Locale::Es => "cambio el estado:", Locale::En => "changed the state:" });
+msg!(event_parent_changed() { Locale::Es => "cambio el padre:", Locale::En => "changed the parent:" });
+msg!(event_blocks_added() { Locale::Es => "ahora bloquea a", Locale::En => "now blocks" });
+msg!(event_blocks_removed() { Locale::Es => "ya no bloquea a", Locale::En => "no longer blocks" });
+msg!(event_blocked_by_added() { Locale::Es => "ahora esta bloqueado por", Locale::En => "is now blocked by" });
+msg!(event_blocked_by_removed() {
+    Locale::Es => "ya no esta bloqueado por",
+    Locale::En => "is no longer blocked by",
+});
+msg!(event_changed() { Locale::Es => "cambio el issue", Locale::En => "changed the issue" });
+msg!(events_partial_hint() {
+    Locale::Es => "(eventos mas antiguos omitidos)",
+    Locale::En => "(older events omitted)",
+});
+msg!(events_unavailable_hint() {
+    Locale::Es => "No se pudo cargar el historial de cambios; se muestran solo los comentarios.",
+    Locale::En => "The change history could not be loaded; only comments are shown.",
+});
