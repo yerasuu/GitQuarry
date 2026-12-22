@@ -145,7 +145,7 @@ async fn edit_and_change_record_what_they_changed_and_a_no_op_records_nothing() 
 }
 
 #[tokio::test]
-async fn a_relations_edit_records_each_link_it_changed_on_the_edited_issue() {
+async fn a_relations_edit_records_each_link_it_changed_on_both_issues() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
@@ -195,7 +195,15 @@ async fn a_relations_edit_records_each_link_it_changed_on_the_edited_issue() {
         ]
     );
     let (mirrored, _) = events::list(&state, &target, blocked).await.unwrap();
-    assert!(mirrored.is_empty());
+    assert_eq!(
+        kinds(mirrored),
+        [
+            IssueEventKind::BlockedByAdded { issue: edited },
+            IssueEventKind::BlockedByRemoved { issue: edited },
+        ]
+    );
+    let (mirrored, _) = events::list(&state, &target, blocker).await.unwrap();
+    assert_eq!(kinds(mirrored), [IssueEventKind::BlocksAdded { issue: edited }]);
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@
 use crate::domain::DomainError;
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
+use crate::storage::issue_events::IssueEventKind;
 use crate::storage::issues::{self, IssueMeta};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
@@ -32,7 +33,8 @@ const MIRROR_MAX_RETRIES: u32 = 8;
 
 /// Replaces all four fields at once; an empty list or `None` clears one.
 pub struct RelationsEdit<'a> {
-    /// Who makes the edit, recorded on each event it causes.
+    /// Who makes the edit, recorded on each event it causes, on this issue
+    /// and on each one whose mirror list it rewrites.
     pub actor: &'a str,
     pub parent: Option<u64>,
     pub blocks: &'a [u64],
@@ -101,6 +103,24 @@ impl Mirror {
             Mirror::Blocks => &mut issue.blocks,
         }
     }
+
+    /// The event on the other issue's thread once its list gained or lost
+    /// `number`.
+    fn event(self, number: u64, linked: bool) -> IssueEventKind {
+        match (self, linked) {
+            (Mirror::BlockedBy, true) => IssueEventKind::BlockedByAdded { issue: number },
+            (Mirror::BlockedBy, false) => IssueEventKind::BlockedByRemoved { issue: number },
+            (Mirror::Blocks, true) => IssueEventKind::BlocksAdded { issue: number },
+            (Mirror::Blocks, false) => IssueEventKind::BlocksRemoved { issue: number },
+        }
+    }
+}
+
+/// One rewrite of another issue's mirror list that an edit needs.
+struct Pair {
+    other: u64,
+    mirror: Mirror,
+    linked: bool,
 }
 
 /// Refuses linking an issue whose own mirror list is already full: the
@@ -153,10 +173,10 @@ async fn sync_mirror(
         let Some(mut issue) = issue else {
             return false;
         };
-        let list = mirror.list_mut(&mut issue);
-        if list.contains(&number) == linked {
+        if mirror.list(&issue).contains(&number) == linked {
             return false;
         }
+        let list = mirror.list_mut(&mut issue);
         if linked {
             list.push(number);
         } else {
@@ -293,9 +313,9 @@ async fn around_by_index(
 /// index (`super::index`); when the index can't answer, every issue of the
 /// repo once instead, which costs what the issue list does.
 ///
-/// What changed is recorded on this issue's event thread only; the mirror
-/// side of a dependency is the same fact seen from the other issue, and its
-/// page reads both sides.
+/// What changed is recorded on this issue's event thread, and each mirror
+/// write on the other issue's thread, both with `edit.actor`, so either
+/// timeline shows who linked them.
 pub async fn edit_relations(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -344,8 +364,23 @@ pub async fn edit_relations(
             .filter(|other| *other != number)
             .collect()
     };
-    let blocks_pairs = pairs(Mirror::BlockedBy, &issue.blocks, edit.blocks);
-    let blocked_by_pairs = pairs(Mirror::Blocks, &issue.blocked_by, edit.blocked_by);
+    let mirror_pairs: Vec<Pair> = pairs(Mirror::BlockedBy, &issue.blocks, edit.blocks)
+        .into_iter()
+        .map(|other| Pair {
+            other,
+            mirror: Mirror::BlockedBy,
+            linked: edit.blocks.contains(&other),
+        })
+        .chain(
+            pairs(Mirror::Blocks, &issue.blocked_by, edit.blocked_by)
+                .into_iter()
+                .map(|other| Pair {
+                    other,
+                    mirror: Mirror::Blocks,
+                    linked: edit.blocked_by.contains(&other),
+                }),
+        )
+        .collect();
 
     let before = issue.clone();
     issue.parent = edit.parent;
@@ -363,23 +398,22 @@ pub async fn edit_relations(
     )
     .await;
     let mut changed = vec![number];
+    let mut mirrored = Vec::new();
     if matches!(written, Ok(Cas::Ok)) {
-        for other in blocks_pairs {
-            let linked = edit.blocks.contains(&other);
-            if sync_mirror(state, target, other, Mirror::BlockedBy, number, linked).await {
-                changed.push(other);
-            }
-        }
-        for other in blocked_by_pairs {
-            let linked = edit.blocked_by.contains(&other);
-            if sync_mirror(state, target, other, Mirror::Blocks, number, linked).await {
-                changed.push(other);
+        for pair in &mirror_pairs {
+            if sync_mirror(state, target, pair.other, pair.mirror, number, pair.linked).await {
+                changed.push(pair.other);
+                mirrored.push(pair);
             }
         }
     }
     super::index::finish(state, target, marker, &changed).await;
     if matches!(written, Ok(Cas::Ok)) {
         super::events::record(state, target, number, edit.actor, super::events::diff(&before, &issue)).await;
+        for pair in mirrored {
+            let event = pair.mirror.event(number, pair.linked);
+            super::events::record(state, target, pair.other, edit.actor, vec![event]).await;
+        }
     }
     written
 }
