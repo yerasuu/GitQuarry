@@ -51,6 +51,22 @@ const ANNOUNCE_BUDGET: Duration = Duration::from_secs(30);
 /// to up to 8 peers at once, so this bounds its dials at 8 times this.
 const VERIFY_CONCURRENCY: usize = 16;
 
+/// Dials the auto-link tick's corroboration makes at once, every linked
+/// peer's list fetch and candidate checks together: each linked peer hands
+/// it up to [`MAX_RELAYED_CANDIDATES`] candidates, and nothing bounds how
+/// many peers are linked.
+const CORROBORATE_CONCURRENCY: usize = 32;
+
+/// Of [`CORROBORATE_CONCURRENCY`], the candidate checks one linked peer's
+/// list may hold at once, so a peer listing candidates that hang can't take
+/// every slot from the others.
+const CORROBORATE_PER_PEER: usize = 4;
+
+/// The whole corroboration pass, however many peers are linked. Checks still
+/// running then are dropped; the tick auto-links with what was corroborated
+/// so far, and the next tick asks again.
+const CORROBORATE_BUDGET: Duration = ANNOUNCE_BUDGET;
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -302,9 +318,22 @@ pub(crate) async fn verify_and_report(
 /// linked it, and credits each verified entry to `peer` — the only way a
 /// candidate gains a reporter, since an inbound announce can't prove who
 /// sent it. Capped like an inbound announce: a linked peer is trusted to
-/// vouch, not to make this instance dial an unbounded list.
-async fn corroborate_from(gossip: Arc<GossipTable>, peer_name: String, web_base_url: String, transport: PeerTransport) {
-    let mut candidates = match crate::instance_client::fetch_gossip_peers(&web_base_url, transport).await {
+/// vouch, not to make this instance dial an unbounded list. Every dial holds
+/// one of the tick's shared `permits`.
+async fn corroborate_from(
+    gossip: Arc<GossipTable>,
+    permits: Arc<Semaphore>,
+    peer_name: String,
+    web_base_url: String,
+    transport: PeerTransport,
+) {
+    let fetched = {
+        let Ok(_permit) = permits.acquire().await else {
+            return;
+        };
+        crate::instance_client::fetch_gossip_peers(&web_base_url, transport).await
+    };
+    let mut candidates = match fetched {
         Ok(candidates) => candidates,
         Err(e) => {
             tracing::warn!(target: "gitquarry_federation::gossip", peer = %peer_name, error = %format!("{e:#}"), "couldn't fetch a linked peer's gossip list");
@@ -312,11 +341,21 @@ async fn corroborate_from(gossip: Arc<GossipTable>, peer_name: String, web_base_
         }
     };
     candidates.truncate(MAX_RELAYED_CANDIDATES);
+    let own = Arc::new(Semaphore::new(CORROBORATE_PER_PEER));
     let mut set = tokio::task::JoinSet::new();
     for candidate in candidates {
-        let gossip = Arc::clone(&gossip);
+        let (gossip, own, permits) = (Arc::clone(&gossip), Arc::clone(&own), Arc::clone(&permits));
         let peer_name = peer_name.clone();
-        set.spawn(async move { verify_and_report(&gossip, &candidate, Some(&peer_name), transport).await });
+        set.spawn(async move {
+            // This peer's slot first, so its queued checks don't hold shared ones.
+            let Ok(_own) = own.acquire_owned().await else {
+                return;
+            };
+            let Ok(_permit) = permits.acquire_owned().await else {
+                return;
+            };
+            verify_and_report(&gossip, &candidate, Some(&peer_name), transport).await;
+        });
     }
     while set.join_next().await.is_some() {}
 }
@@ -390,7 +429,8 @@ pub async fn bootstrap_seeds(
 }
 
 /// Collects corroboration by pulling every non-banned linked peer's own
-/// gossip list, then checks every not-yet-linked candidate against the
+/// gossip list (at most [`CORROBORATE_CONCURRENCY`] dials at once, for at
+/// most [`CORROBORATE_BUDGET`]), then checks every not-yet-linked candidate against the
 /// auto-link threshold and promotes qualifying ones via the same
 /// [`crate::domain::peer::add`] path a manual admin-add uses — section 5
 /// step 5. A promotion failure (the candidate went down between
@@ -411,16 +451,23 @@ pub async fn run_auto_link_tick(
             return;
         }
     };
+    let permits = Arc::new(Semaphore::new(CORROBORATE_CONCURRENCY));
     let mut set = tokio::task::JoinSet::new();
     for peer in peers.iter().filter(|p| !p.banned) {
         set.spawn(corroborate_from(
             Arc::clone(gossip),
+            Arc::clone(&permits),
             peer.name.clone(),
             peer.web_base_url.clone(),
             transport,
         ));
     }
-    while set.join_next().await.is_some() {}
+    let corroboration = async { while set.join_next().await.is_some() {} };
+    if tokio::time::timeout(CORROBORATE_BUDGET, corroboration).await.is_err() {
+        tracing::warn!(target: "gitquarry_federation::gossip", budget_secs = CORROBORATE_BUDGET.as_secs(), "gossip corroboration ran out of time; the checks left are dropped");
+    }
+    // Dropping the set aborts what is still running, nested checks included.
+    drop(set);
     gossip.align_with_peers(&peers);
     // A banned peer is no longer asked for its list, so it must not vouch for a candidate either.
     let banned: HashSet<String> = peers.iter().filter(|p| p.banned).map(|p| p.name.clone()).collect();

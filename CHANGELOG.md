@@ -164,6 +164,10 @@ serves for the running version.
   most 30 s and checks the instances the other side answers with 16 at a
   time rather than one after another; the tick announces to its sampled
   peers at once.
+- The gossip tick's corroboration (fetching each linked peer's gossip list
+  and checking the instances on it) makes at most 32 dials at once, at most
+  4 for one peer's list, and takes at most 30 s however many peers are
+  linked; what is left unchecked waits for the next tick.
 - Federation's public rate limit (`/_api/*`, `/_federation/*`) counts each
   client as core's own limits do: behind a reverse proxy with
   `trust_forwarded_for = true`, the address the proxy names rather than the

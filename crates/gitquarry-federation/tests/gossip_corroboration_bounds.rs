@@ -1,0 +1,133 @@
+//! What the auto-link tick's corroboration can cost this instance
+//! (FED-P-016): every linked peer hands it up to 64 candidates to dial, so
+//! the dials in flight at once and the time the pass takes have to be bounded
+//! by this instance, not by how many peers are linked or how slow their
+//! candidates are.
+
+use axum::http::header;
+use axum::routing::get;
+use gitquarry_federation::access;
+use gitquarry_federation::entities::Peer;
+use gitquarry_federation::gossip::run_auto_link_tick;
+use gitquarry_federation::state::FederationState;
+use gitquarry_test_support::federation_state;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+/// Accepts connections and never answers, holding each one open.
+fn spawn_tarpit() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            held.push(stream);
+        }
+    });
+    url
+}
+
+/// A real instance as far as `verify_instance` can tell, slow to answer,
+/// recording the most `/_api/instance` calls it ever had in flight at once.
+async fn spawn_slow_instance() -> (String, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&peak);
+    let app = axum::Router::new().route(
+        "/_api/instance",
+        get(move || {
+            let (in_flight, peak) = (Arc::clone(&in_flight), Arc::clone(&seen));
+            async move {
+                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"name":"x","version":"1"}"#,
+                )
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, peak)
+}
+
+/// A linked peer whose gossip list is 64 candidates, all at `candidate_url`.
+async fn spawn_peer_listing(candidate_url: &str) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let known: Vec<_> = (0..64)
+        .map(|i| {
+            serde_json::json!({ "name": format!("c{i}"), "web_base_url": candidate_url, "git_base_url": candidate_url })
+        })
+        .collect();
+    let body = serde_json::to_vec(&serde_json::json!({ "known_peers": known })).unwrap();
+    let app = axum::Router::new().route(
+        "/_federation/gossip/peers",
+        get(move || async move { ([(header::CONTENT_TYPE, "application/json")], body) }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+async fn link_peers(state: &FederationState, count: usize, candidate_url: &str) {
+    for i in 0..count {
+        let url = spawn_peer_listing(candidate_url).await;
+        let peer = Peer {
+            name: format!("peer{i}"),
+            web_base_url: url.clone(),
+            git_base_url: url,
+            ..Default::default()
+        };
+        access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+            .await
+            .unwrap();
+    }
+}
+
+async fn tick(state: &FederationState) {
+    // No candidate reaches 100 sources: only the corroboration pass runs.
+    run_auto_link_tick(
+        state.backend.as_ref(),
+        &state.cipher,
+        &state.gossip,
+        100,
+        0,
+        state.peer_transport,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn corroboration_dials_a_bounded_number_of_candidates_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let (instance, peak) = spawn_slow_instance().await;
+    link_peers(&state, 8, &instance).await;
+
+    tick(&state).await;
+
+    let peak = peak.load(Ordering::SeqCst);
+    assert!(peak > 0, "no candidate was checked");
+    assert!(peak <= 32, "{peak} candidate dials in flight at once");
+    assert!(!state.gossip.snapshot().is_empty());
+}
+
+/// Each candidate hangs until the 10 s request timeout: at a bounded number
+/// at once, 256 of them would hold one tick for minutes.
+#[tokio::test]
+async fn corroboration_takes_at_most_its_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    link_peers(&state, 4, &spawn_tarpit()).await;
+
+    let began = Instant::now();
+    tick(&state).await;
+
+    assert!(began.elapsed() < Duration::from_secs(40), "{:?}", began.elapsed());
+    assert!(state.gossip.snapshot().is_empty());
+}
