@@ -9,6 +9,7 @@ use gitquarry_mirror_external::access::{
     self, ExternalMirror, ExternalMirrorProvider, ReleaseSyncState, SyncDirection,
 };
 use gitquarry_mirror_external::release_link::{ExternalReleaseLink, merge_release_link};
+use gitquarry_mirror_external::releases::OMITTED_KEY;
 
 const SENTINEL: &str = "ghp_SENTINEL_TOKEN_12345";
 const FAR_FUTURE: u64 = 4_102_444_800;
@@ -245,4 +246,63 @@ async fn editing_a_plain_git_host_mirror_cannot_turn_release_sync_on() {
     let stored = stored(&gq, &mirror.id).await;
     assert!(!stored.sync_releases);
     assert_eq!(stored.provider, ExternalMirrorProvider::GitHub);
+}
+
+#[tokio::test]
+async fn assets_not_in_sync_list_under_their_release_with_escaped_names_and_a_localized_summary() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, true).await;
+    set_status(&gq, &mirror, &[("v1.0", ReleaseSyncState::InSync)]).await;
+    let uid = gq.resolved().await.uid;
+    let (mut current, etag) = access::get_external_mirror(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &uid, &mirror.id)
+        .await
+        .unwrap();
+    let current = current.as_mut().unwrap();
+    let leaked = format!("upload failed with token {SENTINEL} <b>x</b>");
+    current.release_asset_status.insert(
+        "v1.0".to_string(),
+        [
+            ("<img src=x>.zip".to_string(), ReleaseSyncState::Error(leaked)),
+            (
+                "big.tar".to_string(),
+                ReleaseSyncState::Skipped("over quota".to_string()),
+            ),
+            (
+                OMITTED_KEY.to_string(),
+                ReleaseSyncState::Skipped("7 more assets are waiting".to_string()),
+            ),
+        ]
+        .into(),
+    );
+    access::set_external_mirror(
+        gq.ctx.backend().as_ref(),
+        &gq.ctx.cipher,
+        &uid,
+        current,
+        etag.as_deref(),
+    )
+    .await
+    .unwrap();
+
+    let html = page(&gq).await;
+    let id = &mirror.id;
+    assert!(
+        html.contains(&format!(r#"id="mirror-{id}-asset-status-76312e30""#)),
+        "{html}"
+    );
+    assert!(html.contains(r#"data-asset="big.tar" data-state="skipped""#), "{html}");
+    assert!(
+        html.contains(r#"data-asset="&lt;img src=x&gt;.zip" data-state="error""#),
+        "{html}"
+    );
+    assert!(html.contains("over quota"), "{html}");
+    assert!(html.contains("&lt;b&gt;x&lt;/b&gt;"), "{html}");
+    assert!(!html.contains("<img src=x>"), "{html}");
+    assert_eq!(html.matches(SENTINEL).count(), 0, "{html}");
+    assert!(
+        html.contains("More assets are not in sync and are not listed."),
+        "{html}"
+    );
+    assert!(!html.contains("7 more assets are waiting"), "{html}");
+    assert!(!html.contains(r#"data-asset="""#), "{html}");
 }

@@ -23,3 +23,9 @@ msg!(releases_unsupported() {
     Locale::Es => "Este proveedor no tiene API de releases: no se pueden sincronizar.",
     Locale::En => "This provider has no release API: releases cannot be synced.",
 });
+msg!(assets_heading() { Locale::Es => "assets pendientes de", Locale::En => "assets not in sync for" });
+msg!(header_asset() { Locale::Es => "asset", Locale::En => "asset" });
+msg!(assets_more() {
+    Locale::Es => "Hay más assets sin sincronizar que no se muestran.",
+    Locale::En => "More assets are not in sync and are not listed.",
+});

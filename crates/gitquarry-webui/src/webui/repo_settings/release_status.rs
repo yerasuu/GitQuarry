@@ -14,6 +14,7 @@ use gitquarry_i18n::web::release_status as t;
 use gitquarry_mirror_external::access::{ExternalMirror, ReleaseSyncState};
 use gitquarry_mirror_external::git_remote::redact_url;
 use gitquarry_mirror_external::release_link::{ExternalReleaseLink, list_release_links};
+use gitquarry_mirror_external::releases::{MAX_ASSET_STATUS_PER_RELEASE, OMITTED_KEY};
 use gitquarry_wire::time::format_unix_secs;
 use maud::{Markup, html};
 use std::collections::{BTreeMap, HashMap};
@@ -52,6 +53,48 @@ fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// Tags and asset names are free text; hex keeps the element id a valid, collision-free token.
+fn hex_id(text: &str) -> String {
+    text.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn render_asset_status(mirror: &ExternalMirror, tag: &str, locale: Locale) -> Markup {
+    let Some(assets) = mirror.release_asset_status.get(tag).filter(|a| !a.is_empty()) else {
+        return html! {};
+    };
+    let id = &mirror.id;
+    let tag_id = hex_id(tag);
+    // The empty key is the engine's English "N more assets" summary; the page words it itself.
+    let summarised = assets.contains_key(OMITTED_KEY);
+    html! {
+        div id=(format!("mirror-{id}-assets-{tag_id}")) data-tag=(tag) {
+            strong { (t::assets_heading(locale)) " " code { (tag) } }
+            table class="list" id=(format!("mirror-{id}-asset-status-{tag_id}")) {
+                tr {
+                    th { (t::header_asset(locale)) }
+                    th { (t::header_state(locale)) }
+                    th { (t::header_error(locale)) }
+                }
+                @for (name, state) in assets.iter().filter(|(n, _)| n.as_str() != OMITTED_KEY).take(MAX_ASSET_STATUS_PER_RELEASE) {
+                    @let (kind, state_text, reason) = match state {
+                        ReleaseSyncState::InSync => ("in_sync", t::state_in_sync(locale), None),
+                        ReleaseSyncState::Skipped(r) => ("skipped", t::state_skipped(locale), Some(r)),
+                        ReleaseSyncState::Error(m) => ("error", t::state_error(locale), Some(m)),
+                    };
+                    tr id=(format!("mirror-{id}-asset-{tag_id}-{}", hex_id(name))) data-asset=(name) data-state=(kind) {
+                        td { code { (name) } }
+                        td { span class=(if kind == "error" { "badge danger" } else { "badge warn" }) { (state_text) } }
+                        td { @if let Some(reason) = reason { span class="muted" { (redacted(reason, mirror)) } } }
+                    }
+                }
+            }
+            @if summarised {
+                p class="muted" id=(format!("mirror-{id}-assets-more-{tag_id}")) { em { (t::assets_more(locale)) } }
+            }
+        }
+    }
 }
 
 struct Row<'a> {
@@ -139,6 +182,9 @@ pub(super) fn render_release_status(mirror: &ExternalMirror, links: &[ExternalRe
                             }
                         }
                     }
+                }
+                @for tag in rows.keys() {
+                    (render_asset_status(mirror, tag, locale))
                 }
             }
         }
