@@ -28,7 +28,7 @@ use std::path::Path;
 /// Name of the object that acts as a repo's source of truth: refs + HEAD.
 /// Always updated via compare-and-swap on its etag.
 pub const MANIFEST_SUFFIX: &str = "refs.json";
-pub(super) const PACK_PREFIX: &str = "objects/pack";
+const PACK_PREFIX: &str = "objects/pack";
 /// How many packs [`RepoStore::download_missing_packs`] downloads at once.
 /// Bounded, not all-at-once: a repo with hundreds of small packs
 /// (pre-`repack`) shouldn't open hundreds of simultaneous connections to the
@@ -145,5 +145,18 @@ impl<'a> RepoStore<'a> {
             })
             .await?;
         Ok(listed)
+    }
+
+    /// Deletes one pack's `.pack` and `.idx` — used by `crate::maintenance::repack` to
+    /// remove the packs a consolidation made redundant, once the new
+    /// consolidated pack is confirmed uploaded. Unlike [`Remote::delete_all`]
+    /// this doesn't touch anything else under the repo's prefix (`refs.json`,
+    /// `.conf/config.json`, any other pack).
+    pub(crate) async fn delete_pack(&self, base_name: &str) -> Result<()> {
+        let keys = [
+            self.remote.key(&format!("{PACK_PREFIX}/{base_name}.pack")),
+            self.remote.key(&format!("{PACK_PREFIX}/{base_name}.idx")),
+        ];
+        self.remote.backend.delete_many(&keys).await.map(|_| ())
     }
 }

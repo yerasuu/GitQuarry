@@ -13,7 +13,6 @@ mod repo_store;
 
 pub(crate) use release_trash::release_bytes;
 pub use release_trash::{TrashCause, TrashEntry, TrashId, TrashKind, TrashRefusal, TrashStatus, TrashedRelease};
-use repo_store::PACK_PREFIX;
 pub(crate) use repo_store::RepoStore;
 pub use repo_store::{MANIFEST_SUFFIX, Manifest};
 
@@ -422,17 +421,11 @@ impl Remote {
         self.store().upload_pack(base_name, pack_path, idx_path).await
     }
 
-    /// Deletes one pack's `.pack` and `.idx` — used by `crate::maintenance::repack` to
-    /// remove the packs a consolidation made redundant, once the new
-    /// consolidated pack is confirmed uploaded. Unlike [`Self::delete_all`]
-    /// this doesn't touch anything else under the repo's prefix (`refs.json`,
-    /// `.conf/config.json`, any other pack).
+    /// Deletes one pack's `.pack` and `.idx` and nothing else under the
+    /// repo's prefix. The caller must already hold every object it needs in
+    /// another listed pack.
     pub async fn delete_pack(&self, base_name: &str) -> Result<()> {
-        let keys = [
-            self.key(&format!("{PACK_PREFIX}/{base_name}.pack")),
-            self.key(&format!("{PACK_PREFIX}/{base_name}.idx")),
-        ];
-        self.backend.delete_many(&keys).await.map(|_| ())
+        self.store().delete_pack(base_name).await
     }
 
     /// Encrypts the contents of `path` and uploads it to `suffix`, streaming
