@@ -1,13 +1,14 @@
 //! `gitquarry repos purge`: the irreversible half. Wiping is
-//! [`repo::purge`] unchanged; this only decides which repos reach it, and
-//! only soft-deleted ones can: the selector arrives with its deleted filter
-//! forced and each repo is read again right before its wipe.
+//! [`repo::purge_over`]; this only decides which repos reach it, and only
+//! soft-deleted ones can: the selector arrives with its deleted filter
+//! forced, and each repo is wiped only if its config is still the one the
+//! reviewed plan showed.
 
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::repo;
 use gitquarry_core::domain::repo_select::{RepoRow, Selector, select};
-use gitquarry_core::storage;
+use gitquarry_core::storage::{self, Cas};
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
@@ -17,9 +18,18 @@ const DIGEST_DOMAIN: &str = "gitquarry.repo-purge.v1";
 
 /// What [`purge`] did to one repo.
 #[derive(Debug)]
+pub(super) enum PurgeOutcome {
+    Purged,
+    /// The config changed after the plan read it (restored, deleted again,
+    /// any write); nothing of this repo was deleted.
+    Conflict,
+    Failed(String),
+}
+
+#[derive(Debug)]
 pub(super) struct PurgeResult {
     pub row: RepoRow,
-    pub error: Option<String>,
+    pub outcome: PurgeOutcome,
 }
 
 /// Soft-deleted repos only: `selector` must carry the forced filter.
@@ -48,9 +58,9 @@ pub(super) fn digest(rows: &[RepoRow]) -> String {
     })
 }
 
-/// Wipes each repo, one at a time, continuing past a failure. `repo::purge`
-/// refuses a repo whose config no longer says deleted, which covers one
-/// restored between the digest check and its turn.
+/// Wipes each repo, one at a time, continuing past a failure, each only at
+/// the etag the reviewed plan read it at (`repo::purge_over`): a repo that
+/// changed since is left alone as a conflict, whatever it changed to.
 pub(super) async fn purge(ctx: &AppContext, rows: Vec<RepoRow>, actor: &str) -> Vec<PurgeResult> {
     let mut results = Vec::with_capacity(rows.len());
     for row in rows {
@@ -58,8 +68,8 @@ pub(super) async fn purge(ctx: &AppContext, rows: Vec<RepoRow>, actor: &str) -> 
             remote: ctx.remote_for_uid(&row.uid),
             uid: row.uid.clone(),
         };
-        let error = match repo::purge(ctx, &resolved, &row.full_name).await {
-            Ok(()) => {
+        let outcome = match repo::purge_over(ctx, &resolved, &row.full_name, &row.config_etag).await {
+            Ok(Cas::Ok) => {
                 storage::audit::record(
                     ctx.backend().as_ref(),
                     &ctx.cipher,
@@ -69,11 +79,12 @@ pub(super) async fn purge(ctx: &AppContext, rows: Vec<RepoRow>, actor: &str) -> 
                     None,
                 )
                 .await;
-                None
+                PurgeOutcome::Purged
             }
-            Err(e) => Some(format!("{e:#}")),
+            Ok(Cas::Conflict) => PurgeOutcome::Conflict,
+            Err(e) => PurgeOutcome::Failed(format!("{e:#}")),
         };
-        results.push(PurgeResult { row, error });
+        results.push(PurgeResult { row, outcome });
     }
     results
 }

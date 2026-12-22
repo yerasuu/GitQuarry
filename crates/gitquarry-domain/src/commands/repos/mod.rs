@@ -14,6 +14,7 @@ use args::{Args, Command, USAGE};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::domain::repo_batch::{self, BatchError};
 use gitquarry_core::{config, storage};
+use purge::PurgeOutcome;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -113,14 +114,18 @@ async fn purge_command(ctx: &AppContext, args: &Args) -> Result<()> {
         );
     }
     let results = purge::purge(ctx, rows, &operator::actor()).await;
-    let failed = results.iter().filter(|r| r.error.is_some()).count();
+    let state = |outcome: &PurgeOutcome| match outcome {
+        PurgeOutcome::Purged => "purged",
+        PurgeOutcome::Conflict => "conflict",
+        PurgeOutcome::Failed(_) => "failed",
+    };
     let table: String = std::iter::once("kind\tuid\tname\tresult\n".to_string())
         .chain(results.iter().map(|r| {
-            let state = r
-                .error
-                .as_deref()
-                .map_or_else(|| "purged".to_string(), |e| format!("failed: {e}"));
-            format!("result\t{}\t{}\t{state}\n", r.row.uid, r.row.full_name)
+            let detail = match &r.outcome {
+                PurgeOutcome::Failed(e) => format!("failed: {e}"),
+                other => state(other).to_string(),
+            };
+            format!("result\t{}\t{}\t{detail}\n", r.row.uid, r.row.full_name)
         }))
         .collect();
     let json = json!({
@@ -129,13 +134,24 @@ async fn purge_command(ctx: &AppContext, args: &Args) -> Result<()> {
         "results": results.iter().map(|r| json!({
             "uid": r.row.uid.as_str(),
             "name": r.row.full_name,
-            "result": if r.error.is_some() { "failed" } else { "purged" },
-            "error": r.error,
+            "result": state(&r.outcome),
+            "error": match &r.outcome {
+                PurgeOutcome::Failed(e) => Some(e),
+                PurgeOutcome::Purged | PurgeOutcome::Conflict => None,
+            },
         })).collect::<Vec<_>>(),
     });
     emit(args, table, json);
-    if failed > 0 {
-        bail!("{failed} of {} repo(s) were not purged", results.len());
+    let not_purged = results
+        .iter()
+        .filter(|r| !matches!(r.outcome, PurgeOutcome::Purged))
+        .count();
+    if not_purged > 0 {
+        bail!(
+            "{not_purged} of {} repo(s) were not purged: a conflict changed after the plan (plan again), a failure \
+             may be half-wiped (plan and run the purge again)",
+            results.len()
+        );
     }
     Ok(())
 }
