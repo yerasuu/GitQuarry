@@ -231,7 +231,8 @@ async fn load_overrides(backend: &dyn Backend, cipher: &Cipher, transport: PeerT
         }
     };
     let mut lookups = tokio::task::JoinSet::new();
-    for (order, peer) in peers.into_iter().enumerate() {
+    // A banned peer is cut off everywhere, a raised ceiling included.
+    for (order, peer) in peers.into_iter().filter(|p| !p.banned).enumerate() {
         let Some(max) = peer.rate_limit_override else {
             continue;
         };

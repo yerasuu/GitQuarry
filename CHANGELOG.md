@@ -178,6 +178,8 @@ serves for the running version.
   resolved when the overrides are read (at most 8 addresses each, public
   ones only unless `allow_insecure_peers` is set), and an IPv6 address
   counts as its /64, as callers do.
+- A banned federation peer no longer keeps its own public rate limit: its
+  callers get the instance's limit.
 
 ## [0.7.0] — 2026-12-19
 

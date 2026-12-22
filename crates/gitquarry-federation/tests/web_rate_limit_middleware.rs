@@ -92,6 +92,26 @@ async fn a_peer_linked_by_dns_name_gets_its_override_at_the_address_it_resolves_
     assert!(!allowed(&state, "203.0.113.9", None).await);
 }
 
+/// A ban cuts a peer off everywhere, its raised ceiling included.
+#[tokio::test]
+async fn a_banned_peer_loses_its_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = test_state(dir.path(), true);
+    let peer = Peer {
+        name: "acme".to_string(),
+        web_base_url: "https://1.2.3.4".to_string(),
+        git_base_url: "ssh://1.2.3.4".to_string(),
+        rate_limit_override: Some(100),
+        banned: true,
+        ..Default::default()
+    };
+    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+        .await
+        .unwrap();
+    assert!(allowed(&state, "1.2.3.4", None).await);
+    assert!(!allowed(&state, "1.2.3.4", None).await);
+}
+
 /// Behind a reverse proxy core may key every caller by the proxy's own
 /// internal address: a peer's name pointed there must not boost them all.
 #[tokio::test]
