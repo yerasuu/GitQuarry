@@ -231,6 +231,76 @@ async fn a_deleted_repo_cannot_be_moved() {
     assert!(gq.ctx.resolve_repo(REPO).await.unwrap().is_some());
 }
 
+async fn set_quota_and_size(gq: &Instance, username: &str, quota_bytes: u64, repo_bytes: u64) {
+    gitquarry_core::auth::domain::user::set_storage_quota(
+        &gq.ctx,
+        username,
+        Some(quota_bytes),
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
+    let resolved = gq.resolved().await;
+    let (config, etag) = resolved.remote.get_repo_config().await.unwrap();
+    gitquarry_core::storage::settings::put_repo_config(
+        gq.ctx.backend().as_ref(),
+        resolved.uid.as_str(),
+        &gitquarry_core::storage::entities::RepoConfig {
+            pack_bytes: repo_bytes,
+            ..config
+        },
+        etag.as_deref(),
+        &gq.ctx.cipher,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_move_into_a_namespace_without_room_for_the_repo_is_refused() {
+    let gq = Instance::new().await;
+    gq.user("bob", false).await;
+    set_quota_and_size(&gq, "bob", 100, 500).await;
+    let root = gq.login("root").await;
+
+    let page = move_to(&gq, &root, "bob").await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(
+        [gitquarry_i18n::Locale::Es, gitquarry_i18n::Locale::En]
+            .into_iter()
+            .any(|locale| page
+                .body
+                .contains(&gitquarry_i18n::shared::repo::move_over_quota(locale, 500))),
+        "{}",
+        page.body
+    );
+    assert!(gq.ctx.resolve_repo("bob/proj").await.unwrap().is_none());
+    assert!(gq.ctx.resolve_repo(REPO).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_rename_inside_the_namespace_ignores_its_quota() {
+    let gq = Instance::new().await;
+    set_quota_and_size(&gq, "alice", 100, 500).await;
+    let alice = gq.login("alice").await;
+
+    let page = gq
+        .save(
+            &alice,
+            &[
+                ("conf_action", "move_repo"),
+                ("new_namespace", "alice"),
+                ("new_local_name", "renamed"),
+                ("confirm_name", REPO),
+            ],
+        )
+        .await;
+
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert!(gq.ctx.resolve_repo("alice/renamed").await.unwrap().is_some());
+}
+
 const GROUP_REPO: &str = "org/secret";
 
 /// `org/secret`, in a group `bob` owns, with `mallory` holding only a

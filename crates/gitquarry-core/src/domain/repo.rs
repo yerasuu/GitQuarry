@@ -247,7 +247,8 @@ pub async fn create(
 /// a live repo; `Err` if a concurrent edit to this repo's own config lost
 /// the race (the name claim is rolled back in that case, so nothing is left
 /// stranded pointing at a repo still called `current_full_name` everywhere
-/// else) or the repo is soft-deleted or claimed by a purge.
+/// else), the repo is soft-deleted or claimed by a purge, or it doesn't fit
+/// in the new owner's storage quota (in `locale`, see [`MoveOverQuota`]).
 pub async fn rename(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -266,8 +267,11 @@ pub async fn rename(
         new_display_name,
         None,
     )
-    .await?
-    {
+    .await
+    .map_err(|e| match MoveOverQuota::of(&e) {
+        Some(refused) => anyhow::anyhow!(refused.message(locale)),
+        None => e,
+    })? {
         None => Ok(None),
         Some(Cas::Ok) => Ok(Some(new_full_name.to_string())),
         Some(Cas::Conflict) => bail!("{}", gitquarry_i18n::shared::cas_conflict(locale)),
@@ -281,7 +285,8 @@ pub async fn rename(
 ///
 /// # Errors
 ///
-/// The repo is soft-deleted or claimed by a purge, or storage failed.
+/// The repo is soft-deleted or claimed by a purge, a [`MoveOverQuota`], or
+/// storage failed.
 pub async fn rename_over(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -301,6 +306,61 @@ pub async fn rename_over(
         Some(etag),
     )
     .await
+}
+
+/// A move [`rename`]/[`rename_over`] refused because the repo would take
+/// its new owner past their storage quota. Only a move that changes the
+/// owner is weighed: a rename under the same owner adds nothing to it.
+/// `Display` is the [`gitquarry_i18n::Locale::DEFAULT`] sentence;
+/// [`rename`] answers in its caller's locale instead.
+#[derive(Debug)]
+pub struct MoveOverQuota {
+    pub repo_bytes: u64,
+}
+
+impl MoveOverQuota {
+    /// The [`MoveOverQuota`] `err` carries, if it is one.
+    pub fn of(err: &anyhow::Error) -> Option<&MoveOverQuota> {
+        err.downcast_ref()
+    }
+
+    pub fn message(&self, locale: gitquarry_i18n::Locale) -> String {
+        gitquarry_i18n::shared::repo::move_over_quota(locale, self.repo_bytes)
+    }
+}
+
+impl std::fmt::Display for MoveOverQuota {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(gitquarry_i18n::Locale::DEFAULT))
+    }
+}
+
+impl std::error::Error for MoveOverQuota {}
+
+/// `Err(MoveOverQuota)` if moving the repo described by `config` to
+/// `new_owner` would take that owner past their limit. Like
+/// [`crate::domain::release::check_asset_quota`] the size is known up front,
+/// so it is weighed against the room left rather than the push gate's
+/// "already over".
+async fn check_move_quota(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    config: &RepoConfig,
+    new_owner: &OwnerRef,
+) -> Result<()> {
+    if config.owner.as_ref() == Some(new_owner) {
+        return Ok(());
+    }
+    let backend = ctx.backend();
+    let Some(limit) = access::quota_limit(backend.as_ref(), &ctx.cipher, new_owner).await? else {
+        return Ok(());
+    };
+    let repo_bytes = storage::settings::repo_bytes(backend.as_ref(), &ctx.cipher, &resolved.uid, config).await?;
+    let used = storage::settings::sum_owner_repo_bytes(backend.as_ref(), &ctx.cipher, new_owner).await?;
+    if used.saturating_add(repo_bytes) > limit {
+        return Err(MoveOverQuota { repo_bytes }.into());
+    }
+    Ok(())
 }
 
 /// `expected_etag: None` takes whatever config is current at the read.
@@ -335,6 +395,7 @@ async fn relocate(
     if crate::auth::access::namespace_reserved(ctx.backend().as_ref(), &ctx.cipher, new_full_name).await? {
         return Ok(None);
     }
+    check_move_quota(ctx, resolved, &current_config, &new_owner).await?;
     let claimed = storage::settings::claim_repo_name_self_healing(
         ctx.backend().as_ref(),
         &ctx.cipher,

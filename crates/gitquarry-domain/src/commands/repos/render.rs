@@ -41,6 +41,7 @@ fn outcome(outcome: &ItemOutcome) -> (&'static str, Option<&str>) {
         ItemOutcome::Applied => ("applied", None),
         ItemOutcome::Conflict => ("conflict", None),
         ItemOutcome::TargetTaken => ("target_taken", None),
+        ItemOutcome::OverQuota => ("over_quota", None),
         ItemOutcome::Failed(why) => ("failed", Some(why)),
     }
 }

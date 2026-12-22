@@ -221,6 +221,16 @@ msg!(
 );
 
 msg!(
+    /// `domain::repo::MoveOverQuota`: the moved repo doesn't fit in what is
+    /// left of the destination owner's storage quota. Names only the repo's
+    /// own size: the destination's usage and limit aren't the actor's to see.
+    move_over_quota(repo_bytes: u64) {
+        Locale::Es => "el repo ({repo_bytes} bytes) no cabe en la cuota de almacenamiento del namespace de destino",
+        Locale::En => "the repo ({repo_bytes} bytes) doesn't fit in the destination namespace's storage quota",
+    }
+);
+
+msg!(
     /// `webui::repo_settings::move_repo`: `domain::repo::can_move_out_of`
     /// refused the repo's own namespace, which the actor already sees in
     /// the repo's name. Checked before the destination, so it says nothing

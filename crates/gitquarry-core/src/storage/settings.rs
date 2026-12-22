@@ -302,14 +302,24 @@ pub async fn sum_owner_repo_bytes(backend: &dyn Backend, cipher: &Cipher, owner:
     let mut total = 0u64;
     for uid in uids {
         if let Ok((config, _etag)) = get_repo_config(backend, uid.as_str(), cipher).await {
-            let releases = super::remote::release_bytes(backend, cipher, uid.as_str()).await?;
-            total = total
-                .saturating_add(config.pack_bytes)
-                .saturating_add(config.lfs_bytes)
-                .saturating_add(releases);
+            total = total.saturating_add(repo_bytes(backend, cipher, &uid, &config).await?);
         }
     }
     Ok(total)
+}
+
+/// One repo's share of [`sum_owner_repo_bytes`], `config` being its current
+/// `RepoConfig`.
+///
+/// # Errors
+///
+/// A release or trash record that can't be read or decrypted.
+pub(crate) async fn repo_bytes(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, config: &RepoConfig) -> Result<u64> {
+    let releases = super::remote::release_bytes(backend, cipher, uid.as_str()).await?;
+    Ok(config
+        .pack_bytes
+        .saturating_add(config.lfs_bytes)
+        .saturating_add(releases))
 }
 
 fn visible_index() -> Collection {

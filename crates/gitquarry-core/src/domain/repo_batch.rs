@@ -125,6 +125,9 @@ pub enum ItemOutcome {
     Conflict,
     /// The move destination was claimed after the plan was made.
     TargetTaken,
+    /// The repo doesn't fit in what is left of the destination owner's
+    /// storage quota ([`repo::MoveOverQuota`]).
+    OverQuota,
     /// A storage failure on this repo; the rest of the batch still ran.
     Failed(String),
 }
@@ -367,10 +370,12 @@ async fn apply_one(ctx: &AppContext, plan: &Plan, item: &PlanItem) -> anyhow::Re
                 current.display_name,
                 etag,
             )
-            .await?
+            .await
             {
-                Some(cas) => cas,
-                None => return Ok(ItemOutcome::TargetTaken),
+                Ok(Some(cas)) => cas,
+                Ok(None) => return Ok(ItemOutcome::TargetTaken),
+                Err(e) if repo::MoveOverQuota::of(&e).is_some() => return Ok(ItemOutcome::OverQuota),
+                Err(e) => return Err(e),
             }
         }
     };
