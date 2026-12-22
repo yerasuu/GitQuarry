@@ -165,3 +165,73 @@ async fn an_answer_to_a_token_is_never_cached_nor_shared_with_anonymous_callers(
         assert_eq!(page.headers["cache-control"], "no-store", "{uri}");
     }
 }
+
+/// Lists one public repo, and fails to look at the token's own.
+async fn core_failing_on_token_repos() -> String {
+    let app = axum::Router::new()
+        .route(
+            "/_internal/repos/public",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!([{ "name": "acme/demo", "description": null }]))
+            }),
+        )
+        .route(
+            "/_internal/repos/authorize-and-summarize",
+            axum::routing::post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/_internal", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+/// The caller takes the list for complete: one that lacks a repo only because
+/// it couldn't be read says the token lost it.
+#[tokio::test]
+async fn a_token_s_listing_is_an_error_when_its_repos_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &core_failing_on_token_repos().await);
+    let (token, secret) = gitquarry_federation::domain::token::create(
+        state.backend.as_ref(),
+        &state.cipher,
+        "alice",
+        "listing",
+        [gitquarry_wire::Uid::from("uid-secret".to_string())]
+            .into_iter()
+            .collect(),
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let app = router(Arc::clone(&state));
+    let with = |secret: &str| {
+        Request::get("/_api/repos")
+            .header("authorization", format!("Bearer {secret}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let page = send(&app, with(&secret)).await;
+    assert_eq!(page.status, StatusCode::BAD_GATEWAY, "{}", page.body);
+
+    let key = s3db::list_all_keys(state.backend.as_ref(), "")
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|key| key.ends_with(&format!("{}.json", token.uid)) && !key.contains("/index/"))
+        .expect("the token's record");
+    let (_, etag) = state.backend.get(&key).await.unwrap();
+    state
+        .backend
+        .put_cas(&key, b"not a sealed record".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+    let page = send(&app, with(&secret)).await;
+    assert_eq!(page.status, StatusCode::BAD_GATEWAY, "{}", page.body);
+
+    // One that resolves to nothing still sees what everyone does.
+    let page = send(&app, with("token_unknown")).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("acme/demo"));
+}

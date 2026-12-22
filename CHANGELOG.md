@@ -156,6 +156,8 @@ serves for the running version.
 - Federation tells core's own "not found" from a bare 404 (a wrong
   `core_internal_url`, a core of another version): the PR API and the token form
   answer that they can't tell, not that the repo or merge request doesn't exist.
+- `/_api/repos` with a token answers 502 when one of the token's repos can't be
+  read, instead of a 200 that leaves it out.
 - Downloading a package file whose content is gone from the bucket answers a
   404 that says so and how to get it back, instead of a 500, and a `HEAD` for
   it answers 404 too, instead of 200.

@@ -13,6 +13,7 @@
 
 use crate::access;
 use crate::state::{FederationState, State_};
+use anyhow::Context;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -131,14 +132,14 @@ pub(crate) async fn handler_banned_peers_get(State(state): State_) -> Response {
 pub(crate) async fn handler_repos_get(State(state): State_, headers: HeaderMap) -> Response {
     match visible_repos(&state, &headers).await {
         Ok(repos) => json_response(StatusCode::OK, &repos),
-        Err(e) => core_unavailable(&e),
+        Err(e) => listing_unavailable(&e),
     }
 }
 
 pub(crate) async fn handler_repo_get(State(state): State_, Path(name): Path<String>, headers: HeaderMap) -> Response {
     let repos = match visible_repos(&state, &headers).await {
         Ok(repos) => repos,
-        Err(e) => return core_unavailable(&e),
+        Err(e) => return listing_unavailable(&e),
     };
     match repos.into_iter().find(|r| r.name == name) {
         Some(repo) => json_response(StatusCode::OK, &repo),
@@ -147,11 +148,11 @@ pub(crate) async fn handler_repo_get(State(state): State_, Path(name): Path<Stri
 }
 
 /// A peer reads an empty listing as "nothing public here" and may drop what
-/// it mirrored, so an unreachable core is an error the handlers turn into a
-/// 502, never `[]`.
+/// it mirrored, so an unreachable core, or a token's repo that can't be read,
+/// is an error the handlers turn into a 502, never a shorter list.
 async fn visible_repos(state: &FederationState, headers: &HeaderMap) -> anyhow::Result<Vec<RepoSummary>> {
     let mut repos = state.core.public_repos().await?;
-    for extra in token_repos(state, headers).await {
+    for extra in token_repos(state, headers).await? {
         if !repos.iter().any(|r| r.name == extra.name) {
             repos.push(extra);
         }
@@ -160,8 +161,8 @@ async fn visible_repos(state: &FederationState, headers: &HeaderMap) -> anyhow::
     Ok(repos)
 }
 
-fn core_unavailable(error: &anyhow::Error) -> Response {
-    tracing::error!(target: "gitquarry_federation::web::api", error = %format!("{error:#}"), "core listing failed");
+fn listing_unavailable(error: &anyhow::Error) -> Response {
+    tracing::error!(target: "gitquarry_federation::web::api", error = %format!("{error:#}"), "couldn't list the repos");
     json_error(StatusCode::BAD_GATEWAY, "repo listing unavailable, try again later")
 }
 
@@ -171,19 +172,19 @@ fn core_unavailable(error: &anyhow::Error) -> Response {
 /// `git::http`/web-UI private-repo read gate — a read-only *and* a
 /// read+write token both clear it, so `token.write` never matters here
 /// (only for the higher-tier PR-proxy write actions — see `web::api_pulls`).
-async fn token_repos(state: &FederationState, headers: &HeaderMap) -> Vec<RepoSummary> {
+async fn token_repos(state: &FederationState, headers: &HeaderMap) -> anyhow::Result<Vec<RepoSummary>> {
     let Some(secret) = bearer_token(headers) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let Ok(Some((owner, token))) = access::resolve_by_token(state.backend.as_ref(), &state.cipher, &secret).await
-    else {
-        return Vec::new();
+    let resolved = access::resolve_by_token(state.backend.as_ref(), &state.cipher, &secret)
+        .await
+        .context("looking the token up")?;
+    let Some((owner, token)) = resolved else {
+        return Ok(Vec::new());
     };
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(token.repos.len());
     for uid in &token.repos {
-        if let Ok(Some(summary)) = state.core.authorize_and_summarize(&owner, uid, "reporter").await {
-            out.push(summary);
-        }
+        out.extend(state.core.authorize_and_summarize(&owner, uid, "reporter").await?);
     }
-    out
+    Ok(out)
 }
