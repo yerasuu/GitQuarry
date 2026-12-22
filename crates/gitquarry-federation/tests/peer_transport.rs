@@ -265,11 +265,15 @@ async fn a_stored_http_sister_is_sent_no_ban_event_or_secret() {
 }
 
 async fn link_credential(state: &FederationState, uid: &Uid) {
+    let peer = access::get_peer(state.backend.as_ref(), &state.cipher, "acme")
+        .await
+        .unwrap()
+        .unwrap();
     access::set_peer_credential(
         state.backend.as_ref(),
         &state.cipher,
         uid,
-        "acme",
+        &peer,
         "token_secret",
         "test",
     )

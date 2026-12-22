@@ -78,6 +78,10 @@ serves for the running version.
   Cloud metadata addresses stay refused unless listed exactly.
 - The tracker refuses to bind a non-loopback address unless
   `allow_non_loopback = true` is set.
+- Unlinking a federation peer deletes every user's credential for it and its
+  sister secret. A credential is only sent to the peer link it was pasted
+  for: a peer deleted and linked again under the same name, or whose address
+  changed, needs its credentials pasted again.
 
 ## [0.7.0] — 2026-12-19
 

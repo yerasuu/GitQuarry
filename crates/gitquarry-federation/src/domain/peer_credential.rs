@@ -4,6 +4,7 @@
 
 use crate::access;
 use crate::access::PeerCredential;
+use crate::entities::Peer;
 use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
 use s3db::{Backend, Cipher};
@@ -20,25 +21,26 @@ pub async fn set(
     label: &str,
 ) -> Result<()> {
     access::validate_peer_credential(secret, label)?;
-    if access::get_peer(backend, cipher, peer_name).await?.is_none() {
+    let Some(peer) = access::get_peer(backend, cipher, peer_name).await? else {
         bail!("no such linked peer: {peer_name}");
-    }
-    access::set_peer_credential(backend, cipher, user_uid, peer_name, secret, label).await
+    };
+    access::set_peer_credential(backend, cipher, user_uid, &peer, secret, label).await
 }
 
 pub async fn list(backend: &dyn Backend, cipher: &Cipher, user_uid: &Uid) -> Result<Vec<(String, PeerCredential)>> {
     access::list_peer_credentials(backend, cipher, user_uid).await
 }
 
-/// The one credential a PR-proxy call against `peer_name` needs to act as
-/// `user_uid`. `None` if this user never linked one for this peer.
+/// The one credential a PR-proxy call against `peer` needs to act as
+/// `user_uid`. `None` if this user never linked one for this very link (see
+/// [`access::get_peer_credential`]).
 pub async fn get(
     backend: &dyn Backend,
     cipher: &Cipher,
     user_uid: &Uid,
-    peer_name: &str,
+    peer: &Peer,
 ) -> Result<Option<PeerCredential>> {
-    access::get_peer_credential(backend, cipher, user_uid, peer_name).await
+    access::get_peer_credential(backend, cipher, user_uid, peer).await
 }
 
 /// # Errors

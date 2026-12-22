@@ -107,10 +107,10 @@ pub(crate) async fn handler_peers_post(
                 Err(e) => Some(e.to_string()),
             }
         }
-        "delete_peer" => {
-            domain::peer::delete(state.backend.as_ref(), &state.cipher, form.name.trim()).await;
-            None
-        }
+        "delete_peer" => match domain::peer::delete(state.backend.as_ref(), &state.cipher, form.name.trim()).await {
+            Ok(()) => None,
+            Err(e) => Some(format!("{e:#}")),
+        },
         "set_access_level" => match parse_access_level(form.access_level.trim()) {
             None => Some(format!("invalid access level: {}", form.access_level)),
             Some(level) => {

@@ -212,7 +212,7 @@ pub(crate) async fn handler_credential_lookup(
     if let Err(e) = require_secure_transport(&peer.web_base_url, state.peer_transport) {
         return (StatusCode::FORBIDDEN, e.to_string()).into_response();
     }
-    match access::get_peer_credential(state.backend.as_ref(), &state.cipher, &user_uid, &peer_name).await {
+    match access::get_peer_credential(state.backend.as_ref(), &state.cipher, &user_uid, &peer).await {
         Ok(Some(credential)) => json_response(
             StatusCode::OK,
             &CredentialLookup {

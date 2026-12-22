@@ -119,6 +119,15 @@ pub struct Peer {
     /// one decision.
     #[serde(default)]
     pub synced_from_sister: Option<String>,
+    /// Random, minted for each link ([`crate::domain::peer::add`], a
+    /// sister's ban stub) and never reused: what every
+    /// [`crate::access::PeerCredential`] is bound to, so a peer unlinked and
+    /// linked again under the same name never inherits the secrets users,
+    /// or a sister handshake, gave the previous link. Empty only on a peer
+    /// stored before this field existed, which only an equally old
+    /// credential matches.
+    #[serde(default)]
+    pub link_id: String,
 }
 
 /// Fine-grained personal access token (federation layer 4) — created by a

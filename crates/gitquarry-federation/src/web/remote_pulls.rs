@@ -66,11 +66,10 @@ pub(crate) async fn handler_comment_post(
     if peer.access_level != PeerAccessLevel::Full {
         return json_error(StatusCode::FORBIDDEN, "peer isn't allowed to receive PR-proxy writes");
     }
-    let credential =
-        match domain::peer_credential::get(state.backend.as_ref(), &state.cipher, &user_uid, &form.peer).await {
-            Ok(Some(credential)) => credential,
-            _ => return json_error(StatusCode::FORBIDDEN, "no linked credential for this peer"),
-        };
+    let credential = match domain::peer_credential::get(state.backend.as_ref(), &state.cipher, &user_uid, &peer).await {
+        Ok(Some(credential)) => credential,
+        _ => return json_error(StatusCode::FORBIDDEN, "no linked credential for this peer"),
+    };
     match instance_client::post_comment(
         &peer.web_base_url,
         &form.repo,

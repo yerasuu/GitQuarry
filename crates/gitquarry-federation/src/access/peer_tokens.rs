@@ -20,12 +20,16 @@
 //! "an opaque secret linking this instance to another one" shape, no need
 //! for a second mechanism.
 
+use crate::entities::Peer;
 use crate::time::now_secs;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::format_unix_secs;
-use s3db::{Backend, Cipher, Collection};
+use s3db::{Backend, Cipher, Collection, list_all_keys};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+const PEER_TOKENS_PREFIX: &str = ".conf/peer-tokens/";
 
 const MAX_SECRET_LEN: usize = 512;
 const MAX_PEER_LABEL_LEN: usize = 128;
@@ -42,6 +46,40 @@ pub struct PeerCredential {
     pub label: String,
     #[serde(default)]
     pub linked_at: String,
+    /// The [`Peer::link_id`] and `web_base_url` of the link this secret was
+    /// given for. Both empty on a credential stored before they existed.
+    #[serde(default)]
+    pub peer_link_id: String,
+    #[serde(default)]
+    pub peer_web_base_url: String,
+}
+
+impl PeerCredential {
+    /// Whether this secret may be sent to `peer`: only to the link it was
+    /// stored for, at the address it had then. A credential from before the
+    /// binding existed is only honoured for a peer equally old, since a
+    /// peer linked by this code always has a `link_id` and the old record
+    /// can't say which link it came from.
+    fn issued_for(&self, peer: &Peer) -> bool {
+        if self.peer_link_id.is_empty() && self.peer_web_base_url.is_empty() {
+            return peer.link_id.is_empty();
+        }
+        self.peer_link_id == peer.link_id && same_base_url(&self.peer_web_base_url, &peer.web_base_url)
+    }
+}
+
+/// Equal once parsed, so a trailing slash or the case of the scheme and
+/// host doesn't make the same address look like another one. An address
+/// that doesn't parse is compared as written.
+fn same_base_url(a: &str, b: &str) -> bool {
+    let canonical = |url: &str| {
+        let url = url.trim();
+        reqwest::Url::parse(url)
+            .map_or_else(|_| url.to_string(), String::from)
+            .trim_end_matches('/')
+            .to_string()
+    };
+    canonical(a) == canonical(b)
 }
 
 /// Validates a credential's secret/label before storing — not a format
@@ -68,30 +106,48 @@ fn peer_tokens_collection(user_uid: &Uid) -> Collection {
 /// Upsert, not create-only: unlike [`crate::entities::AccessToken`] (minted
 /// once, secret never re-enterable), a peer credential is exactly the kind
 /// of thing a user re-pastes after rotating it on B's side — always
-/// overwrites whatever was there for this `(user_uid, peer_name)` pair.
+/// overwrites whatever was there for this `(user_uid, peer.name)` pair, and
+/// binds it to `peer`'s current link (see [`PeerCredential::peer_link_id`]).
 pub async fn set_peer_credential(
     backend: &dyn Backend,
     cipher: &Cipher,
     user_uid: &Uid,
-    peer_name: &str,
+    peer: &Peer,
     secret: &str,
     label: &str,
 ) -> Result<()> {
     let (_existing, etag) = peer_tokens_collection(user_uid)
-        .get::<PeerCredential>(backend, cipher, peer_name)
+        .get::<PeerCredential>(backend, cipher, &peer.name)
         .await?;
     let credential = PeerCredential {
         secret: secret.to_string(),
         label: label.to_string(),
         linked_at: format_unix_secs(now_secs()),
+        peer_link_id: peer.link_id.clone(),
+        peer_web_base_url: peer.web_base_url.clone(),
     };
     peer_tokens_collection(user_uid)
-        .put(backend, cipher, peer_name, &credential, etag.as_deref())
+        .put(backend, cipher, &peer.name, &credential, etag.as_deref())
         .await?;
     Ok(())
 }
 
+/// The credential `user_uid` holds for `peer`, only if it was stored for
+/// this very link: `None` for one left behind by an earlier peer of the same
+/// name, or by this one before its address changed, which must never reach
+/// whoever answers there now.
 pub async fn get_peer_credential(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    user_uid: &Uid,
+    peer: &Peer,
+) -> Result<Option<PeerCredential>> {
+    Ok(stored_credential(backend, cipher, user_uid, &peer.name)
+        .await?
+        .filter(|credential| credential.issued_for(peer)))
+}
+
+async fn stored_credential(
     backend: &dyn Backend,
     cipher: &Cipher,
     user_uid: &Uid,
@@ -113,7 +169,7 @@ pub async fn list_peer_credentials(
     let names = peer_tokens_collection(user_uid).list_names(backend).await?;
     let mut out = Vec::with_capacity(names.len());
     for name in names {
-        if let Some(credential) = get_peer_credential(backend, cipher, user_uid, &name).await? {
+        if let Some(credential) = stored_credential(backend, cipher, user_uid, &name).await? {
             out.push((name, credential));
         }
     }
@@ -147,4 +203,29 @@ pub async fn delete_peer_credential(
     super::history::forget_deleted_history(backend, &collection)
         .await
         .context("credential unlinked, but a sealed copy of its secret is still in the bucket")
+}
+
+/// Deletes the credential every user, and the sister handshake under the
+/// instance's own pseudo-user, holds for `peer_name`, archived copies
+/// included: what unlinking that peer leaves nothing of.
+///
+/// # Errors
+///
+/// A bucket error listing the credentials, or the first one that couldn't
+/// be deleted (see [`delete_peer_credential`]); those not reached yet stay
+/// for a retry.
+pub async fn purge_peer_credentials(backend: &dyn Backend, cipher: &Cipher, peer_name: &str) -> Result<()> {
+    let entry = format!("/{peer_name}.json");
+    let holders: BTreeSet<String> = list_all_keys(backend, PEER_TOKENS_PREFIX)
+        .await
+        .context("listing the credentials held for the peer")?
+        .iter()
+        .filter_map(|key| key.strip_prefix(PEER_TOKENS_PREFIX)?.strip_suffix(&entry))
+        .filter(|uid| !uid.contains('/'))
+        .map(str::to_string)
+        .collect();
+    for uid in holders {
+        delete_peer_credential(backend, cipher, &Uid::from(uid), peer_name).await?;
+    }
+    Ok(())
 }

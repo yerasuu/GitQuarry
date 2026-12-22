@@ -87,7 +87,7 @@ pub async fn request(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resu
     peer.sister_requested = true;
     peer.put(backend, cipher, etag.as_deref()).await?;
     let secret = access::generate_secret();
-    access::set_peer_credential(backend, cipher, &instance_uid(), name, &secret, "sister handshake").await?;
+    access::set_peer_credential(backend, cipher, &instance_uid(), &peer, &secret, "sister handshake").await?;
     Ok(secret)
 }
 
@@ -106,7 +106,7 @@ pub async fn verify_staged_secret(
     if peer.auto_linked || !(peer.sister_requested || peer.sister_confirmed) {
         return Ok(false);
     }
-    let stored = access::get_peer_credential(backend, cipher, &instance_uid(), peer_name).await?;
+    let stored = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await?;
     Ok(stored.is_some_and(|c| secrets_match(&c.secret, secret)))
 }
 
@@ -154,7 +154,7 @@ pub async fn receive_handshake(
     // ever reach — putting it after that gate would make the idempotent-
     // retry path this comment documents permanently unreachable.
     if peer.sister_confirmed {
-        let current = access::get_peer_credential(backend, cipher, &instance_uid(), announcer_name).await?;
+        let current = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await?;
         return Ok(current.is_some_and(|c| secrets_match(&c.secret, secret)));
     }
     if !peer.sister_requested {
@@ -171,15 +171,7 @@ pub async fn receive_handshake(
     };
     // Secret first: a peer marked confirmed while still holding this side's
     // own staged secret would fail every sister call until re-handshaken.
-    access::set_peer_credential(
-        backend,
-        cipher,
-        &instance_uid(),
-        announcer_name,
-        secret,
-        "sister handshake",
-    )
-    .await?;
+    access::set_peer_credential(backend, cipher, &instance_uid(), &peer, secret, "sister handshake").await?;
     peer.sister_confirmed = true;
     peer.sister_requested = false;
     if peer.put(backend, cipher, etag.as_deref()).await? == Cas::Conflict {
@@ -197,17 +189,18 @@ pub async fn confirm_after_handshake(backend: &dyn Backend, cipher: &Cipher, nam
     };
     peer.sister_confirmed = true;
     peer.put(backend, cipher, etag.as_deref()).await?;
-    access::set_peer_credential(backend, cipher, &instance_uid(), name, secret, "sister handshake").await
+    access::set_peer_credential(backend, cipher, &instance_uid(), &peer, secret, "sister handshake").await
 }
 
 /// The secret this instance shares with `sister_name`, if any — what
 /// authenticates every outbound sister call.
 pub async fn credential_for(backend: &dyn Backend, cipher: &Cipher, sister_name: &str) -> Result<Option<String>> {
-    Ok(
-        access::get_peer_credential(backend, cipher, &instance_uid(), sister_name)
-            .await?
-            .map(|c| c.secret),
-    )
+    let Some(sister) = access::get_peer(backend, cipher, sister_name).await? else {
+        return Ok(None);
+    };
+    Ok(access::get_peer_credential(backend, cipher, &instance_uid(), &sister)
+        .await?
+        .map(|c| c.secret))
 }
 
 /// Finds which currently-`sister_confirmed` peer `secret` belongs to —
@@ -220,7 +213,7 @@ pub async fn sister_by_secret(backend: &dyn Backend, cipher: &Cipher, secret: &s
         if !peer.sister_confirmed {
             continue;
         }
-        if let Some(stored) = access::get_peer_credential(backend, cipher, &instance_uid(), &peer.name).await?
+        if let Some(stored) = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await?
             && secrets_match(&stored.secret, secret)
         {
             return Ok(Some(peer));
@@ -273,6 +266,7 @@ pub async fn apply_ban_event(
                 name: event.peer_name.clone(),
                 git_base_url: event.git_base_url.clone(),
                 access_level: PeerAccessLevel::BrowseOnly,
+                link_id: Uid::new().to_string(),
                 ..Default::default()
             });
             peer.banned = true;

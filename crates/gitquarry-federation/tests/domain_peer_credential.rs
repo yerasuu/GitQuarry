@@ -21,6 +21,17 @@ async fn seed_peer(backend: &dyn Backend, cipher: &Cipher, name: &str) {
     access::put_peer(backend, cipher, &peer, None).await.unwrap();
 }
 
+/// The credential `user_uid` holds for the peer currently linked as `name`.
+async fn held(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    user_uid: &Uid,
+    name: &str,
+) -> Option<gitquarry_federation::access::PeerCredential> {
+    let peer = access::get_peer(backend, cipher, name).await.unwrap().unwrap();
+    get(backend, cipher, user_uid, &peer).await.unwrap()
+}
+
 #[tokio::test]
 async fn set_rejects_a_peer_name_that_isnt_actually_linked() {
     let dir = tempfile::tempdir().unwrap();
@@ -52,13 +63,13 @@ async fn set_then_get_roundtrips_and_a_second_set_overwrites() {
     set(backend, &cipher, &user_uid, "acme", "token_first", "first label")
         .await
         .unwrap();
-    let credential = get(backend, &cipher, &user_uid, "acme").await.unwrap().unwrap();
+    let credential = held(backend, &cipher, &user_uid, "acme").await.unwrap();
     assert_eq!(credential.secret, "token_first");
 
     set(backend, &cipher, &user_uid, "acme", "token_second", "second label")
         .await
         .unwrap();
-    let credential = get(backend, &cipher, &user_uid, "acme").await.unwrap().unwrap();
+    let credential = held(backend, &cipher, &user_uid, "acme").await.unwrap();
     assert_eq!(credential.secret, "token_second");
     assert_eq!(credential.label, "second label");
 }
@@ -82,8 +93,8 @@ async fn list_and_delete_roundtrip() {
     );
 
     delete(backend, &cipher, &user_uid, "acme").await.unwrap();
-    assert!(get(backend, &cipher, &user_uid, "acme").await.unwrap().is_none());
-    assert!(get(backend, &cipher, &user_uid, "other").await.unwrap().is_some());
+    assert!(held(backend, &cipher, &user_uid, "acme").await.is_none());
+    assert!(held(backend, &cipher, &user_uid, "other").await.is_some());
 }
 
 /// Every key under `.conf/` whose name or opened object contains `secret`.
@@ -152,6 +163,6 @@ async fn deleting_a_credential_purges_the_copy_an_earlier_deletion_left() {
         keys_holding(backend, &cipher, "token_337_old").await,
         Vec::<String>::new()
     );
-    let kept = get(backend, &cipher, &user_uid, "kept").await.unwrap().unwrap();
+    let kept = held(backend, &cipher, &user_uid, "kept").await.unwrap();
     assert_eq!(kept.secret, "token_337_kept", "a live credential is left alone");
 }

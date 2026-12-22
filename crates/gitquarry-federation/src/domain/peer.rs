@@ -9,6 +9,7 @@ use crate::sister::{self, BanAction, BanEventWire};
 use crate::time::now_secs;
 use crate::validate::{PeerTransport, validate_git_base_url, validate_web_base_url};
 use anyhow::{Result, bail};
+use gitquarry_wire::Uid;
 use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cas, Cipher};
 
@@ -62,6 +63,7 @@ pub async fn add(
         linked_at: format_unix_secs(now_secs()),
         access_level,
         auto_linked,
+        link_id: Uid::new().to_string(),
         ..Default::default()
     };
     let cas = access::put_peer(backend, cipher, &peer, None).await?;
@@ -91,12 +93,22 @@ pub async fn set_access_level(
     Ok(())
 }
 
-/// Best-effort, a no-op if `name` doesn't exist — unlinking a peer never
-/// touches core's own `_remote/<peer>/*` mirrors (federation layer 2);
-/// those stay on disk as a disposable cache until core's own mirror GC
-/// reclaims them.
-pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) {
+/// Unlinks `name` after purging every credential held for it: each user's
+/// and the sister handshake secret. A no-op for a name that isn't linked,
+/// apart from that purge. Never touches core's own `_remote/<peer>/*`
+/// mirrors (federation layer 2); those stay on disk as a disposable cache
+/// until core's own mirror GC reclaims them.
+///
+/// # Errors
+///
+/// A credential that couldn't be purged, with the peer still linked so the
+/// unlink can be retried. Even then a later link under the same name never
+/// receives it: credentials are bound to [`Peer::link_id`].
+pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<()> {
+    access::validate_peer_name(name)?;
+    access::purge_peer_credentials(backend, cipher, name).await?;
     access::delete_peer_object(backend, cipher, name).await;
+    Ok(())
 }
 
 /// `Err` if `reason` is empty/whitespace-only — a ban's reason is always
