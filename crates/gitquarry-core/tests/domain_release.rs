@@ -175,6 +175,34 @@ async fn create_and_edit_roundtrip_the_prerelease_flag() {
 }
 
 #[tokio::test]
+async fn updated_at_moves_on_a_change_and_not_on_a_save_that_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let resolved = test_resolved(&ctx);
+    put_tag(&resolved, "v1.0").await;
+    let locale = gitquarry_i18n::Locale::Es;
+    create(&ctx, &resolved, "v1.0", "First", "notes", false, false, "alice", locale)
+        .await
+        .unwrap();
+    let (mut release, etag) = resolved.remote.get_release("v1.0").await.unwrap();
+    assert!(release.updated_at.is_some_and(|t| t > 1));
+
+    release.updated_at = Some(1);
+    let written = resolved.remote.put_release(&release, etag.as_deref()).await.unwrap();
+    assert_eq!(written, Cas::Ok);
+    edit(&resolved, "v1.0", "First", "notes", false, false, locale)
+        .await
+        .unwrap();
+    assert_eq!(resolved.remote.get_release("v1.0").await.unwrap().0.updated_at, Some(1));
+
+    edit(&resolved, "v1.0", "Second", "notes", false, false, locale)
+        .await
+        .unwrap();
+    let release = resolved.remote.get_release("v1.0").await.unwrap().0;
+    assert!(release.updated_at.is_some_and(|t| t > 1));
+}
+
+#[tokio::test]
 async fn add_asset_then_remove_asset_roundtrips() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());

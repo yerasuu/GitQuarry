@@ -222,6 +222,7 @@ fn release_shell(meta: &ReleaseMeta, assets: Vec<AssetMeta>) -> ReleaseMeta {
         created_by: meta.created_by.clone(),
         is_prerelease: meta.is_prerelease,
         is_draft: meta.is_draft,
+        updated_at: meta.updated_at,
     }
 }
 

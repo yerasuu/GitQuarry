@@ -72,6 +72,7 @@ async fn put_release(r: &Repo, tag: &str, title: &str, is_draft: bool, assets: V
         created_by: "alice".to_string(),
         is_prerelease: false,
         is_draft,
+        updated_at: None,
     };
     r.resolved.remote.put_release(&release, None).await.unwrap();
 }

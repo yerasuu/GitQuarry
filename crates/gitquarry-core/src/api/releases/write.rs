@@ -127,6 +127,7 @@ pub(in crate::api) async fn create(
                     created_by: username.to_string(),
                     is_prerelease: input.prerelease,
                     is_draft: input.draft,
+                    updated_at: None,
                 };
                 let created_at = preview.created_at.clone();
                 let release = gate.release(preview);

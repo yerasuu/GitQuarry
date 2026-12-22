@@ -86,6 +86,7 @@ async fn release_and_asset_roundtrip_and_delete_cleanly() {
         created_by: "alice".to_string(),
         is_prerelease: false,
         is_draft: false,
+        updated_at: None,
     };
     assert_eq!(remote.put_release(&release, None).await.unwrap(), Cas::Ok);
     // Creating again without the fresh etag must not silently overwrite.
@@ -378,4 +379,12 @@ async fn list_release_tags_does_not_mistake_a_legacy_meta_json_asset_for_a_relea
         remote.list_release_tags().await.unwrap(),
         vec!["v1".to_string(), "v1/rc1".to_string()]
     );
+}
+
+#[test]
+fn a_release_meta_written_before_updated_at_reads_and_writes_back_the_same() {
+    let old = r#"{"tag":"v1.0","title":"First","notes":"n","assets":[],"created_at":"2024-01-01T00:00:00Z","created_by":"alice","is_prerelease":false,"is_draft":false}"#;
+    let release: ReleaseMeta = serde_json::from_str(old).unwrap();
+    assert_eq!(release.updated_at, None);
+    assert_eq!(serde_json::to_string(&release).unwrap(), old);
 }

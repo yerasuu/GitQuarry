@@ -133,6 +133,24 @@ pub struct ReleaseMeta {
     /// draft releases have.
     #[serde(default)]
     pub is_draft: bool,
+    /// Unix seconds of the last write that changed the title, notes or a
+    /// flag, `None` on a release no one has edited since this was recorded.
+    /// Asset uploads leave it alone. Left out when `None`, so a release
+    /// written before it existed reads and re-serializes byte for byte the
+    /// same. Not part of what a mirror digests: it is when, not what.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
+}
+
+impl ReleaseMeta {
+    /// Records now as [`Self::updated_at`]; every write that changes a
+    /// release's fields calls it.
+    pub fn mark_edited(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.updated_at = Some(now);
+    }
 }
 /// How many objects [`Remote::copy_all_to`] re-encrypts at once. Bounded,
 /// not all-at-once: a repo with thousands of small objects (many old packs)

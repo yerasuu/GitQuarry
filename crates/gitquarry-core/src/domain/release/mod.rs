@@ -283,7 +283,7 @@ pub async fn create(
     if !tag_exists(resolved, tag).await? {
         return Err(not_a_tag(tag, locale));
     }
-    let release = ReleaseMeta {
+    let mut release = ReleaseMeta {
         tag: tag.to_string(),
         title: title.to_string(),
         notes: notes.to_string(),
@@ -292,7 +292,9 @@ pub async fn create(
         created_by: created_by.to_string(),
         is_prerelease,
         is_draft,
+        updated_at: None,
     };
+    release.mark_edited();
     let cas = resolved.remote.put_release(&release, None).await?;
     if cas == Cas::Ok && !is_draft {
         crate::events::emit(
@@ -326,6 +328,12 @@ async fn edited(
     let Some(etag) = etag else {
         return Err(release_not_found(tag, locale));
     };
+    // A save that changes nothing is not an edit: bumping the time would let
+    // it win a mirror's `newest_wins` over a real edit on the forge.
+    let changed = edit.title.is_some_and(|t| t != release.title)
+        || edit.notes.is_some_and(|n| n != release.notes)
+        || edit.is_prerelease.is_some_and(|p| p != release.is_prerelease)
+        || edit.is_draft.is_some_and(|d| d != release.is_draft);
     if let Some(title) = edit.title {
         release.title = title.to_string();
     }
@@ -339,6 +347,9 @@ async fn edited(
         release.is_draft = is_draft;
     }
     check_text(&release.title, &release.notes, locale)?;
+    if changed {
+        release.mark_edited();
+    }
     Ok((release, etag))
 }
 

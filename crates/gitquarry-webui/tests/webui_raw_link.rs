@@ -46,6 +46,7 @@ async fn seeded() -> (tempfile::TempDir, Work, Router, String) {
         created_by: "alice".to_string(),
         is_prerelease: false,
         is_draft: false,
+        updated_at: None,
     };
     resolved.remote.put_release(&release, None).await.unwrap();
 
