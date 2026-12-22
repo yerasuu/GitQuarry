@@ -324,7 +324,7 @@ Purpose: a credential issued for one forge never reaches another.
 | Object | Today | Gap |
 |---|---|---|
 | Tags | own planning (§2.5, #257): patterns, moves with a lease, re-tags, tree/blob tags; deletions as for branches (§7.2); conflict levels (§6.2, #298) | none |
-| Deletions | refs: propagated in both directions under `Confirm`/`Auto`, recorded, kept by `repack` and restorable by command (§7.2, §8.1, #258, #286) | releases (#268); settings UI, preview and a restore button in the tab (#261) |
+| Deletions | refs: propagated in both directions under `Confirm`/`Auto`, recorded, kept by `repack` and restorable by command (§7.2, §8.1, #258, #286); releases under `Auto`, local ones to the trash (§9.5, #523) | releases under `Confirm` (§9.5); settings UI, preview and a restore button in the tab (#261) |
 | Divergence | the difference view (#295), a forced sync of one ref from the tab, recorded and restorable (§8.3, #296), and automatic conflict levels for branches and tags through the same path (§6.2, #298) | CLI (#297); conflict levels for releases and assets (they don't sync yet) |
 | Releases | local only (`ReleaseMeta`, assets, `releases/<tag>/`) | no remote counterpart, no link, no API client |
 | Rate limits | none | a throttled forge fails every tick |
@@ -1016,16 +1016,34 @@ pacing lives in a public `Pacing` (`ForgeHttp`, plan M1): at least 1 s
 between writes, 60 s maximum wait for a rate limit, injected with
 `GitHubForge::with_pacing` so tests can collapse it (decision D5).
 
-### 9.5 Release deletions (planned: task #268)
+### 9.5 Release deletions (#523, plan M9) `[V]` (`releases/delete.rs`)
 
-With release deletion enabled: link present and release missing on one side
-means delete on the other **if it has not changed since the last sync** (digest
-equals the link's); if it changed, conflict, nothing is deleted. To the remote:
-`DELETE /releases/{id}` (this does not delete the tag; the tag follows its own
-rule of §7). To local: through the trash of §8.2, never by
-`domain::release::delete`. It counts against the per-run cap, leaves an audit
-entry (`mirror.release.delete`), and obeys the orphan rule of §7.10. In `Confirm`
-mode the local deletion goes to the same queue and preview as refs.
+Under the mirror's `deletions` mode, with no switch of its own (decision D4
+of #510): a synced link and the release missing on one side means delete on
+the other **only if it has not changed since the last sync** (digest equals
+the link's, and on the forge the same release id); otherwise conflict and
+nothing is deleted. Tags outside the patterns, `Off`, or a direction that
+can't write the surviving side leave it alone and say why.
+
+- To the remote: `DELETE /releases/{id}` with the id the link recorded
+  (this does not delete the tag; the tag follows its own rule of §7). Planned
+  only from a fresh listing: a pass that may delete on the forge sends no
+  `if-none-match`. A 422 (immutable release) is a lasting status, not a
+  retry: sweeps don't ask again, a manual sync does.
+- To local: `Remote::trash_release` (§8.2), never `domain::release::delete`,
+  after checking the release is still at the etag its digest was read from.
+  Restorable from the trash.
+- Shares the per-run cap with the ref phase of the same run (§7.6): more
+  candidates than what is left blocks them all and is audited once
+  (`mirror.deletion.blocked`). Each deletion is audited as
+  `mirror.release.delete` with actor `mirror:<id>`.
+- `Confirm` does not queue release deletions yet: the queue of §7.3 holds
+  refs (its entries are named by ref and sha, and `gitquarry repack` reads
+  their sha as a commit), so under `Confirm` nothing is deleted and the
+  status says so.
+- Unlike refs, an empty forge listing is no circuit breaker: deleting the
+  last release is ordinary, and a token that can't see the repo already fails
+  the ref phase.
 
 ## 10. Accepted design: seeing and forcing a divergence (built: tasks #295, #296; planned: #297)
 
