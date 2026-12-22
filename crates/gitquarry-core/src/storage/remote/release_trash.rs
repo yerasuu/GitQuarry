@@ -21,7 +21,8 @@ use crate::crypto::Cipher;
 use crate::storage::{Backend, Cas, cas_retry_backoff, get_json, list_all_keys, put_json};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 use tracing::warn;
@@ -562,12 +563,18 @@ impl Remote {
 /// owner's storage quota. `repo` is the bare uid, as
 /// `storage::settings::get_repo_config` takes it.
 ///
+/// An object the tag's live release lists is not counted: a restore whose
+/// record update was lost, or that a retry found already done, leaves the
+/// record unrestored while the release is live again.
+///
 /// # Errors
 ///
-/// A record that can't be read or decrypted, like
+/// A record or a live release that can't be read or decrypted, like
 /// [`Remote::list_release_trash`].
 pub(crate) async fn trashed_bytes(backend: &dyn Backend, cipher: &Cipher, repo: &str) -> Result<u64> {
-    let dir = format!("{}/{repo}/{TRASH_PREFIX}/", crate::storage::REPOS_PREFIX);
+    let repo_dir = format!("{}/{repo}", crate::storage::REPOS_PREFIX);
+    let dir = format!("{repo_dir}/{TRASH_PREFIX}/");
+    let mut live = BTreeMap::new();
     let mut total = 0u64;
     for key in list_all_keys(backend, &dir).await? {
         if !key.ends_with(RECORD_SUFFIX) {
@@ -576,13 +583,31 @@ pub(crate) async fn trashed_bytes(backend: &dyn Backend, cipher: &Cipher, repo: 
         let (record, _etag): (TrashedRelease, _) = get_json(backend, &key, cipher)
             .await
             .with_context(|| format!("reading release trash record {key}"))?;
-        if record.status != TrashStatus::Restored {
-            total = record
-                .meta
-                .assets
-                .iter()
-                .fold(total, |sum, a| sum.saturating_add(a.size));
+        if record.status == TrashStatus::Restored {
+            continue;
         }
+        let listed = match live.entry(record.meta.tag) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let release_key = format!("{repo_dir}/{RELEASES_PREFIX}/{}/{RELEASE_META_SUFFIX}", entry.key());
+                let (release, _etag): (ReleaseMeta, _) = get_json(backend, &release_key, cipher)
+                    .await
+                    .with_context(|| format!("reading release {}", entry.key()))?;
+                entry.insert(
+                    release
+                        .assets
+                        .iter()
+                        .map(|a| a.object_name().to_string())
+                        .collect::<BTreeSet<_>>(),
+                )
+            }
+        };
+        total = record
+            .meta
+            .assets
+            .iter()
+            .filter(|a| !listed.contains(a.object_name()))
+            .fold(total, |sum, a| sum.saturating_add(a.size));
     }
     Ok(total)
 }
