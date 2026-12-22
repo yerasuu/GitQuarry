@@ -39,3 +39,53 @@ async fn a_deleted_repo_shows_restore_and_purge_instead() {
     assert!(html.contains(r#"value="purge_repo""#), "{html}");
     assert!(html.contains(r#"placeholder="alice/proj""#), "{html}");
 }
+
+async fn purge_actions(gq: &Instance) -> Vec<String> {
+    gitquarry_core::storage::audit::list_recent(&gq.ctx.backend(), &gq.ctx.cipher)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.target == REPO && e.action.starts_with("repo.purge"))
+        .map(|e| e.action)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_force_purge_audits_its_start_and_its_success() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    gq.save(&root, &[("conf_action", "delete_repo"), ("confirm_name", REPO)])
+        .await;
+    let purged = gq
+        .save(&root, &[("conf_action", "purge_repo"), ("confirm_name", REPO)])
+        .await;
+    assert_eq!(purged.status, StatusCode::SEE_OTHER, "{}", purged.body);
+
+    let mut actions = purge_actions(&gq).await;
+    actions.sort();
+    assert_eq!(actions, ["repo.purge", "repo.purge.start"]);
+}
+
+/// A repo that was never soft-deleted can't be purged: the refusal still
+/// leaves the start entry and a failed one carrying the error.
+#[tokio::test]
+async fn a_refused_force_purge_audits_the_failure() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let purged = gq
+        .save(&root, &[("conf_action", "purge_repo"), ("confirm_name", REPO)])
+        .await;
+    assert_ne!(purged.status, StatusCode::SEE_OTHER, "{}", purged.body);
+
+    let mut actions = purge_actions(&gq).await;
+    actions.sort();
+    assert_eq!(actions, ["repo.purge.failed", "repo.purge.start"]);
+    let failed = gitquarry_core::storage::audit::list_recent(&gq.ctx.backend(), &gq.ctx.cipher)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.action == "repo.purge.failed")
+        .and_then(|e| e.detail)
+        .unwrap();
+    assert!(failed.contains("error=repo isn't deleted"), "{failed}");
+}

@@ -254,16 +254,21 @@ pub(crate) async fn handler_repo_conf_post(
             gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(locale, &name),
         ),
         "purge_repo" => {
-            gitquarry_core::domain::repo::purge(&ctx, &resolved, &name).await?;
-            gitquarry_core::storage::audit::record(
-                ctx.backend().as_ref(),
-                &ctx.cipher,
-                actor,
-                "repo.purge",
-                &name,
-                None,
-            )
-            .await;
+            // Audited before the wipe too, as `gitquarry repos purge` does: a wipe that fails half-way
+            // or a process killed during one still leaves a record that it began.
+            let backend = ctx.backend();
+            let audit = |action: &'static str, detail: Option<String>| {
+                gitquarry_core::storage::audit::record(backend.as_ref(), &ctx.cipher, actor, action, &name, detail)
+            };
+            let plan = format!("uid={}", resolved.uid);
+            audit("repo.purge.start", Some(plan.clone())).await;
+            match gitquarry_core::domain::repo::purge(&ctx, &resolved, &name).await {
+                Ok(()) => audit("repo.purge", Some(plan)).await,
+                Err(e) => {
+                    audit("repo.purge.failed", Some(format!("{plan} error={e:#}"))).await;
+                    return Err(e.into());
+                }
+            }
             return Ok(Redirect::to("/").into_response());
         }
         "restore_repo" => {
