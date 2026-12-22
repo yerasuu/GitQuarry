@@ -169,3 +169,114 @@ async fn oversized_new_blobs_ignores_a_blob_already_covered_by_have_tips() {
     let oversized = oversized_new_blobs(&git_dir, &next, &[base], 100).await.unwrap();
     assert!(oversized.is_empty());
 }
+
+/// Object ids inside a pack, from its `.idx` via `git show-index`.
+fn pack_object_ids(pack: &PackFiles) -> Vec<String> {
+    let listing = std::process::Command::new("git")
+        .args(["show-index"])
+        .stdin(std::fs::File::open(&pack.idx_path).unwrap())
+        .output()
+        .unwrap();
+    assert!(listing.status.success());
+    let mut ids: Vec<String> = String::from_utf8(listing.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| line.split(' ').nth(1).unwrap().to_string())
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn pack_objects_for_tips_packs_every_new_tip_into_one_pack() {
+    let dir = tempfile::tempdir().unwrap();
+    let git_dir = dir.path().join("repo.git");
+    std::fs::create_dir_all(&git_dir).unwrap();
+    git(&git_dir, &["init", "--quiet", "--bare"]).await;
+    let base = commit_with_files(&git_dir, None, &[("f.txt", "base\n")], "base").await;
+    let one = commit_with_files(&git_dir, Some(&base), &[("f.txt", "one\n")], "one").await;
+    let two = commit_with_files(&git_dir, Some(&base), &[("f.txt", "two\n")], "two").await;
+    let out = tempfile::tempdir().unwrap();
+
+    let pack = pack_objects_for_tips(&git_dir, [one.as_str(), two.as_str()], &[base], out.path())
+        .await
+        .unwrap()
+        .expect("two new commits make a pack");
+    // Each new commit brings its commit, tree and blob; nothing of `base`.
+    let ids = pack_object_ids(&pack);
+    assert_eq!(ids.len(), 6, "{ids:?}");
+    assert!(ids.contains(&one) && ids.contains(&two));
+}
+
+#[tokio::test]
+async fn pack_objects_for_tips_makes_no_pack_when_nothing_is_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let git_dir = dir.path().join("repo.git");
+    std::fs::create_dir_all(&git_dir).unwrap();
+    git(&git_dir, &["init", "--quiet", "--bare"]).await;
+    let base = commit_with_files(&git_dir, None, &[("f.txt", "base\n")], "base").await;
+    let out = tempfile::tempdir().unwrap();
+
+    let pack = pack_objects_for_tips(&git_dir, [base.as_str()], std::slice::from_ref(&base), out.path())
+        .await
+        .unwrap();
+    assert!(pack.is_none());
+    let leftover_packs = std::fs::read_dir(out.path())
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "pack")
+        })
+        .count();
+    assert_eq!(leftover_packs, 0, "no header-only pack left");
+}
+
+#[tokio::test]
+async fn pack_objects_for_tips_refuses_a_tip_that_isnt_a_sha() {
+    let dir = tempfile::tempdir().unwrap();
+    let git_dir = dir.path().join("repo.git");
+    std::fs::create_dir_all(&git_dir).unwrap();
+    git(&git_dir, &["init", "--quiet", "--bare"]).await;
+    let base = commit_with_files(&git_dir, None, &[("f.txt", "base\n")], "base").await;
+    let out = tempfile::tempdir().unwrap();
+
+    for tip in ["--all", "^HEAD", "HEAD"] {
+        assert!(
+            pack_objects_for_tips(&git_dir, [tip], std::slice::from_ref(&base), out.path())
+                .await
+                .is_err(),
+            "{tip}"
+        );
+    }
+    assert!(
+        pack_objects_for_tips(&git_dir, [base.as_str()], &["--all".to_string()], out.path())
+            .await
+            .is_err()
+    );
+}
+
+/// The exclusions ride on stdin: thousands of existing tips, past what a
+/// single argv holds once each is a `^<sha>` argument, still pack only the
+/// new commit.
+#[tokio::test]
+async fn pack_objects_for_tips_takes_thousands_of_existing_tips() {
+    let dir = tempfile::tempdir().unwrap();
+    let git_dir = dir.path().join("repo.git");
+    std::fs::create_dir_all(&git_dir).unwrap();
+    git(&git_dir, &["init", "--quiet", "--bare"]).await;
+    let base = commit_with_files(&git_dir, None, &[("f.txt", "base\n")], "base").await;
+    let next = commit_with_files(&git_dir, Some(&base), &[("f.txt", "base\n")], "next").await;
+    let mut have_tips = vec![base.clone(); 60_000];
+    have_tips.push(base);
+    let out = tempfile::tempdir().unwrap();
+
+    let pack = pack_objects_for_tips(&git_dir, [next.as_str()], &have_tips, out.path())
+        .await
+        .unwrap()
+        .expect("the new commit makes a pack");
+    assert_eq!(pack_object_ids(&pack), vec![next]);
+}

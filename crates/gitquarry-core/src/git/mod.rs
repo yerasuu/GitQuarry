@@ -64,6 +64,63 @@ async fn run(git_dir: Option<&Path>, args: &[&OsStr]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
+/// [`run`] with `input` fed to git's stdin. The write runs alongside the
+/// read: a command that starts printing before it has read all its input
+/// would otherwise fill the stdout pipe while we are still blocked on stdin.
+async fn run_with_stdin(git_dir: &Path, args: &[&OsStr], input: &[u8]) -> Result<Vec<u8>> {
+    let mut child = Command::from(gitquarry_config::child_command("git"))
+        .env("GIT_DIR", git_dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("couldn't run git {}", describe(args)))?;
+    let mut stdin = child.stdin.take().context("git stdin was not piped")?;
+    let feed = async move {
+        let written = stdin.write_all(input).await;
+        // Dropping closes the pipe: git reads stdin until EOF.
+        drop(stdin);
+        written
+    };
+    let (written, out) = tokio::join!(feed, child.wait_with_output());
+    let out = out.with_context(|| format!("waiting for git {}", describe(args)))?;
+    if !out.status.success() {
+        bail!(
+            "git {} failed: {}",
+            describe(args),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    written.with_context(|| format!("writing stdin of git {}", describe(args)))?;
+    Ok(out.stdout)
+}
+
+/// The stdin of a `--stdin` rev walk (`rev-list --stdin`, `pack-objects
+/// --revs`): `new_tips` as they are, each of `have_tips` behind `^`, one
+/// per line.
+///
+/// stdin rather than argv because a push lists every existing tip, and
+/// thousands of refs at ~42 bytes each outgrow the OS argument limit.
+/// stdin has no `--end-of-options`: git takes a line starting with `-` as
+/// an option and one starting with `^` as an exclusion, so every entry
+/// must be a full sha.
+fn rev_walk_input<'a>(new_tips: impl IntoIterator<Item = &'a str>, have_tips: &[String]) -> Result<Vec<u8>> {
+    let mut input = Vec::with_capacity((have_tips.len() + 1) * 66);
+    for tip in new_tips {
+        crate::validate::validate_sha(tip)?;
+        input.extend_from_slice(tip.as_bytes());
+        input.push(b'\n');
+    }
+    for tip in have_tips {
+        crate::validate::validate_sha(tip)?;
+        input.push(b'^');
+        input.extend_from_slice(tip.as_bytes());
+        input.push(b'\n');
+    }
+    Ok(input)
+}
+
 /// Same as [`run`] but refuses to buffer more than `max_bytes` of stdout,
 /// killing the child the moment it goes over.
 ///
@@ -600,19 +657,61 @@ pub async fn pack_objects_for_push(
     have_tips: &[String],
     out_dir: &Path,
 ) -> Result<Option<PackFiles>> {
-    // Tips to exclude go as `^<rev>` instead of `--not <revs...>`: `--not`
-    // is an option and git requires options to come before positional
-    // arguments, which is exactly what `--end-of-options` forbids. `^abc`
-    // doesn't start with `-`, so it coexists with `--end-of-options`.
-    let exclusions: Vec<String> = have_tips.iter().map(|tip| format!("^{tip}")).collect();
-    let mut rev_list_args: Vec<&OsStr> = vec![
-        OsStr::new("rev-list"),
-        OsStr::new("--objects"),
-        OsStr::new("--end-of-options"),
-        OsStr::new(new_sha),
-    ];
-    rev_list_args.extend(exclusions.iter().map(OsStr::new));
-    pack_objects_from_rev_list(git_dir, &rev_list_args, out_dir).await
+    pack_objects_for_tips(git_dir, [new_sha], have_tips, out_dir).await
+}
+
+/// [`pack_objects_for_push`] for several new tips at once: one pack holding
+/// every object reachable from any of `new_tips` and from none of
+/// `have_tips`, so a push of many refs costs one walk and one upload.
+/// Returns None when that set is empty, never an empty pack.
+///
+/// # Errors
+///
+/// Any tip that isn't a full hex sha is refused before git runs (see
+/// [`rev_walk_input`]), as is a tip missing from `git_dir`.
+pub async fn pack_objects_for_tips<'a>(
+    git_dir: &Path,
+    new_tips: impl IntoIterator<Item = &'a str>,
+    have_tips: &[String],
+    out_dir: &Path,
+) -> Result<Option<PackFiles>> {
+    let input = rev_walk_input(new_tips, have_tips)?;
+    let prefix = out_dir.join("pack");
+    // `--revs` walks inside pack-objects itself, so the object list is
+    // never buffered here the way a separate `rev-list --objects` is.
+    let args = [OsStr::new("pack-objects"), OsStr::new("--revs"), prefix.as_os_str()];
+    let out = run_with_stdin(git_dir, &args, &input).await?;
+    let pack = pack_files(out_dir, &out)?;
+    if pack_object_count(&pack.pack_path).await? == 0 {
+        // pack-objects writes a header-only pack for an empty walk. Removed
+        // so nothing reusing `out_dir` takes it for a real one; the `.rev`
+        // is there when `pack.writeReverseIndex` is on (git's default).
+        let _ = tokio::fs::remove_file(&pack.pack_path).await;
+        let _ = tokio::fs::remove_file(&pack.idx_path).await;
+        let _ = tokio::fs::remove_file(pack.pack_path.with_extension("rev")).await;
+        return Ok(None);
+    }
+    Ok(Some(pack))
+}
+
+/// Object count from a pack's 12-byte header (`PACK`, version, count, all
+/// big-endian; gitformat-pack(5)).
+async fn pack_object_count(pack_path: &Path) -> Result<u32> {
+    use tokio::io::AsyncReadExt;
+
+    let mut header = [0u8; 12];
+    tokio::fs::File::open(pack_path)
+        .await
+        .with_context(|| format!("opening {}", pack_path.display()))?
+        .read_exact(&mut header)
+        .await
+        .with_context(|| format!("reading the header of {}", pack_path.display()))?;
+    let (magic, rest) = header.split_at(4);
+    if magic != b"PACK" {
+        bail!("{} is not a git pack", pack_path.display());
+    }
+    let count: [u8; 4] = rest[4..8].try_into().context("pack header count")?;
+    Ok(u32::from_be_bytes(count))
 }
 
 /// Packs every object reachable from any ref (`git rev-list --all
@@ -640,15 +739,9 @@ pub async fn oversized_new_blobs(
     have_tips: &[String],
     max_size: u64,
 ) -> Result<Vec<(String, u64)>> {
-    let exclusions: Vec<String> = have_tips.iter().map(|tip| format!("^{tip}")).collect();
-    let mut rev_list_args: Vec<&OsStr> = vec![
-        OsStr::new("rev-list"),
-        OsStr::new("--objects"),
-        OsStr::new("--end-of-options"),
-        OsStr::new(new_sha),
-    ];
-    rev_list_args.extend(exclusions.iter().map(OsStr::new));
-    let objects = run(Some(git_dir), &rev_list_args).await?;
+    let input = rev_walk_input([new_sha], have_tips)?;
+    let rev_list_args = [OsStr::new("rev-list"), OsStr::new("--objects"), OsStr::new("--stdin")];
+    let objects = run_with_stdin(git_dir, &rev_list_args, &input).await?;
     if objects.trim_ascii().is_empty() {
         return Ok(Vec::new());
     }
@@ -686,7 +779,7 @@ pub async fn oversized_new_blobs(
         .write_all(shas.as_bytes())
         .await
         .context("writing object list to git cat-file --batch-check")?;
-    drop(stdin); // batch-check reads until EOF, same reasoning as pack-objects above.
+    drop(stdin); // batch-check reads until EOF and only then answers.
 
     let out = child
         .wait_with_output()
@@ -726,14 +819,8 @@ pub async fn oversized_new_blobs(
 /// branch's history, which would re-check commits a prior, already-accepted
 /// push already covered.
 pub async fn new_commit_shas(git_dir: &Path, new_sha: &str, have_tips: &[String]) -> Result<Vec<String>> {
-    let exclusions: Vec<String> = have_tips.iter().map(|tip| format!("^{tip}")).collect();
-    let mut rev_list_args: Vec<&OsStr> = vec![
-        OsStr::new("rev-list"),
-        OsStr::new("--end-of-options"),
-        OsStr::new(new_sha),
-    ];
-    rev_list_args.extend(exclusions.iter().map(OsStr::new));
-    let out = run(Some(git_dir), &rev_list_args).await?;
+    let input = rev_walk_input([new_sha], have_tips)?;
+    let out = run_with_stdin(git_dir, &[OsStr::new("rev-list"), OsStr::new("--stdin")], &input).await?;
     Ok(String::from_utf8_lossy(&out).lines().map(str::to_string).collect())
 }
 
@@ -748,42 +835,23 @@ async fn pack_objects_from_rev_list(
     }
 
     let prefix = out_dir.join("pack");
-    let mut child = Command::from(gitquarry_config::child_command("git"))
-        .env("GIT_DIR", git_dir)
-        .arg("pack-objects")
-        .arg(&prefix)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("couldn't run git pack-objects")?;
+    let out = run_with_stdin(git_dir, &[OsStr::new("pack-objects"), prefix.as_os_str()], &objects).await?;
+    pack_files(out_dir, &out).map(Some)
+}
 
-    let mut stdin = child.stdin.take().context("pack-objects stdin")?;
-    stdin
-        .write_all(&objects)
-        .await
-        .context("writing object list to git pack-objects")?;
-    // Close stdin explicitly: pack-objects reads until EOF and without this
-    // it would hang waiting for more input while we wait for its output.
-    drop(stdin);
-
-    let out = child.wait_with_output().await.context("waiting for git pack-objects")?;
-    if !out.status.success() {
-        bail!(
-            "git pack-objects failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+/// The files `pack-objects <out_dir>/pack` wrote, named by the pack sha it
+/// printed.
+fn pack_files(out_dir: &Path, stdout: &[u8]) -> Result<PackFiles> {
+    let sha = String::from_utf8_lossy(stdout).trim().to_string();
     if sha.is_empty() {
         bail!("git pack-objects returned no pack sha");
     }
     let base_name = format!("pack-{sha}");
-    Ok(Some(PackFiles {
+    Ok(PackFiles {
         pack_path: out_dir.join(format!("{base_name}.pack")),
         idx_path: out_dir.join(format!("{base_name}.idx")),
         base_name,
-    }))
+    })
 }
 
 /// Base names (no extension) of the packs already present in the local
