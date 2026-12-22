@@ -129,6 +129,12 @@ snapshot. `restore <snapshot-id>` writes back whatever the snapshot holds
 one of its packs fails; `restore --repo` takes git, LFS and releases from the
 replica even when the snapshot has them.
 
+An external mirror's release links (`mirrors/<id>/release-links/*`) are backed
+up with the rest of the mirror's state. They are the memory that tells a release
+deleted on one side from one that is new, so losing them is not data loss: on
+the next sync every release looks new and is copied to the side that lacks it,
+which is the safe side, and a deletion made before the loss is not propagated.
+
 The web UI ships no TLS of its own. Put it behind a reverse proxy for anything
 that is not localhost.
 
