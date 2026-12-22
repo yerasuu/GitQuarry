@@ -303,6 +303,14 @@ pub struct RepoConfig {
     /// the actual irreversible wipe this field used to trigger directly.
     #[serde(default)]
     pub deleted_at: Option<u64>,
+    /// Unix seconds of when `domain::repo::purge_over` claimed this repo for
+    /// its wipe, written by CAS at the etag the purge was planned against
+    /// before any object goes. While set, `domain::repo::restore` refuses,
+    /// so a restore racing a purge loses instead of landing on a repo whose
+    /// data is about to vanish. Stays set if the wipe fails half-way; only
+    /// running the purge again finishes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge_started_at: Option<u64>,
     /// Unix seconds of when this repo was created, forked, made from a
     /// template or seeded from a peer (`domain::repo::create`/`fork`/
     /// `create_from_template`, `domain::remote_fork::seed_from_remote`);

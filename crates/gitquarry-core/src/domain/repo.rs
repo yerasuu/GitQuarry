@@ -399,6 +399,9 @@ async fn set_deleted_at_over(
     match (deletion, current.deleted_at.is_some()) {
         (Deletion::Delete, true) => bail!("repo already deleted"),
         (Deletion::Restore, false) => bail!("repo isn't deleted"),
+        (Deletion::Restore, true) if current.purge_started_at.is_some() => {
+            bail!("repo is being purged and can't be restored; run the purge again to finish it")
+        }
         _ => {}
     }
     let config = RepoConfig {
@@ -436,35 +439,96 @@ async fn set_deleted_at_over(
 /// (`mirror::deleted_repo_sweep`) — or, skipping that wait, an instance
 /// admin's "force purge now" (`webui::repo_settings`'s `purge_repo` action,
 /// gated on `User::is_admin` since it throws away the recovery window
-/// [`delete`] exists to provide). `Err` if the repo isn't currently
-/// soft-deleted — this is never a way to skip [`delete`] itself.
+/// [`delete`] exists to provide). Wipes whatever the config says when it is
+/// read here; a caller that checked the repo first (its grace, a reviewed
+/// plan) wants [`purge_over`] instead.
+///
+/// # Errors
+///
+/// The repo isn't currently soft-deleted — this is never a way to skip
+/// [`delete`] itself — the config kept changing under every attempt, or the
+/// wipe failed.
 pub async fn purge(ctx: &AppContext, resolved: &ResolvedRepo, full_name: &str) -> Result<()> {
-    // Read before wiping: `delete_all` takes `config.json` with it, and the
-    // owner-index cleanup below needs to know which owner to unclaim from.
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
-    if config.deleted_at.is_none() {
+    const MAX_ATTEMPTS: u32 = 5;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let (current, etag) = resolved.remote.get_repo_config().await?;
+        let Some(etag) = etag else {
+            bail!("repo isn't deleted");
+        };
+        match purge_at(ctx, resolved, full_name, current, &etag).await? {
+            Cas::Ok => return Ok(()),
+            Cas::Conflict => storage::cas_retry_backoff(attempt).await,
+        }
+    }
+    bail!("repo config kept changing concurrently; nothing was purged")
+}
+
+/// [`purge`] only if the config is still the one the caller read at `etag`
+/// (to check its grace, or to show it in a reviewed plan). `Conflict` means
+/// it changed since — restored, deleted again, written in any way — and
+/// nothing was deleted. Before the first object goes, the config is
+/// claimed by CAS at `etag` (`RepoConfig::purge_started_at`), and
+/// [`restore`] refuses a claimed repo: a restore racing the wipe either
+/// lands first and turns this into `Conflict`, or fails.
+///
+/// # Errors
+///
+/// The repo isn't soft-deleted, or the wipe failed (some objects may be
+/// gone; the claim stays, so the repo can only be purged again).
+pub async fn purge_over(ctx: &AppContext, resolved: &ResolvedRepo, full_name: &str, etag: &str) -> Result<Cas> {
+    let (current, current_etag) = resolved.remote.get_repo_config().await?;
+    if current_etag.as_deref() != Some(etag) {
+        return Ok(Cas::Conflict);
+    }
+    purge_at(ctx, resolved, full_name, current, etag).await
+}
+
+async fn purge_at(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    full_name: &str,
+    current: RepoConfig,
+    etag: &str,
+) -> Result<Cas> {
+    if current.deleted_at.is_none() {
         bail!("repo isn't deleted");
     }
-    resolved.remote.delete_all().await?;
-    storage::settings::release_repo_name(ctx.backend().as_ref(), full_name).await;
-    if let Some(owner) = &config.owner {
-        storage::settings::remove_owner_index(ctx.backend().as_ref(), &ctx.cipher, owner, &resolved.uid).await;
+    let claimed = RepoConfig {
+        purge_started_at: current.purge_started_at.or_else(|| Some(now_secs())),
+        ..current
+    };
+    let backend = ctx.backend();
+    if storage::settings::put_repo_config(
+        backend.as_ref(),
+        resolved.uid.as_str(),
+        &claimed,
+        Some(etag),
+        &ctx.cipher,
+    )
+    .await?
+        == Cas::Conflict
+    {
+        return Ok(Cas::Conflict);
     }
-    storage::settings::set_visible_index(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, false).await;
-    storage::settings::set_deleted_index(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, false).await;
+    resolved.remote.delete_all().await?;
+    storage::settings::release_repo_name(backend.as_ref(), full_name).await;
+    if let Some(owner) = &claimed.owner {
+        storage::settings::remove_owner_index(backend.as_ref(), &ctx.cipher, owner, &resolved.uid).await;
+    }
+    storage::settings::set_visible_index(backend.as_ref(), &ctx.cipher, &resolved.uid, false).await;
+    storage::settings::set_deleted_index(backend.as_ref(), &ctx.cipher, &resolved.uid, false).await;
     // `delete_all` above took the repo's own `mirrors/` objects with it, but
     // this index lives outside the repo prefix: left behind, it makes the
     // external-mirror sweep resolve and list a uid that no longer exists,
     // once per tick, forever — one leaked entry per purged repo.
-    let _ =
-        storage::settings::set_mirrors_enabled_index(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, false).await;
-    access::clear_repo_permission_index(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid).await?;
+    let _ = storage::settings::set_mirrors_enabled_index(backend.as_ref(), &ctx.cipher, &resolved.uid, false).await;
+    access::clear_repo_permission_index(backend.as_ref(), &ctx.cipher, &resolved.uid).await?;
     // Outside the repo prefix too, like the mirrors index above.
     if let Err(e) = crate::webhooks::delivery::unmark_repo(ctx, &resolved.uid).await {
         tracing::warn!(target: "gitquarry::webhooks", repo = %resolved.uid, error = %format!("{e:#}"),
             "couldn't remove a purged repo from the webhook queue index");
     }
-    Ok(())
+    Ok(Cas::Ok)
 }
 
 /// Collections a repo duplication (`fork`/`create_from_template`, both
@@ -559,6 +623,7 @@ pub async fn fork(
         visibility: source_config.visibility,
         archived: false,
         deleted_at: None,
+        purge_started_at: None,
         created_at: Some(now_secs()),
         updated_at: None,
         // A byte-for-byte copy landing right now is itself a content change
@@ -692,6 +757,7 @@ pub async fn create_from_template(
         visibility: source_config.visibility,
         archived: false,
         deleted_at: None,
+        purge_started_at: None,
         created_at: Some(now_secs()),
         updated_at: None,
         // Same reasoning as `fork`'s own doc comment on this field: a

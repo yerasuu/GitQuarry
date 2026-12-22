@@ -311,6 +311,9 @@ async fn undelete(live: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<()> 
         .context("reading the restored repo config")?;
     let config = RepoConfig {
         deleted_at: None,
+        // A backup taken mid-purge carries the claim; kept, it would make
+        // any later soft delete of the restored repo impossible to undo.
+        purge_started_at: None,
         ..current
     };
     match settings::put_repo_config(live, uid.as_str(), &config, etag.as_deref(), cipher)

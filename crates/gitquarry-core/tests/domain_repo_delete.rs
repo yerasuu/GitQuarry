@@ -139,6 +139,79 @@ async fn purge_on_a_live_repo_is_rejected() {
 }
 
 #[tokio::test]
+async fn purge_over_a_stale_etag_conflicts_and_deletes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let resolved = repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    repo::delete(&ctx, &resolved, "team/proj").await.unwrap();
+    let (_config, planned) = resolved.remote.get_repo_config().await.unwrap();
+
+    // Restored and deleted again after the plan was read: same state, new
+    // deletion, and nobody reviewed purging this one.
+    repo::restore(&ctx, &resolved).await.unwrap();
+    repo::delete(&ctx, &resolved, "team/proj").await.unwrap();
+
+    let outcome = repo::purge_over(&ctx, &resolved, "team/proj", &planned.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(outcome, storage::Cas::Conflict);
+    assert!(resolved.remote.exists().await.unwrap());
+    let (config, current) = resolved.remote.get_repo_config().await.unwrap();
+    assert!(config.deleted_at.is_some());
+    assert!(config.purge_started_at.is_none());
+
+    let outcome = repo::purge_over(&ctx, &resolved, "team/proj", &current.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(outcome, storage::Cas::Ok);
+    assert!(!resolved.remote.exists().await.unwrap());
+}
+
+#[tokio::test]
+async fn restore_is_refused_while_a_purge_claims_the_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let resolved = repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    repo::delete(&ctx, &resolved, "team/proj").await.unwrap();
+    // The state a purge leaves between its claim and the end of its wipe,
+    // or after a wipe that failed half-way.
+    let (current, etag) = resolved.remote.get_repo_config().await.unwrap();
+    let claimed = gitquarry_core::storage::entities::RepoConfig {
+        purge_started_at: Some(now_secs()),
+        ..current
+    };
+    storage::settings::put_repo_config(
+        ctx.backend().as_ref(),
+        resolved.uid.as_str(),
+        &claimed,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
+
+    assert!(repo::restore(&ctx, &resolved).await.is_err());
+    let (current, etag) = resolved.remote.get_repo_config().await.unwrap();
+    assert!(
+        repo::restore_over(&ctx, &resolved, current, &etag.unwrap())
+            .await
+            .is_err()
+    );
+    let (config, _etag) = resolved.remote.get_repo_config().await.unwrap();
+    assert!(config.deleted_at.is_some());
+
+    // Running the purge again is what finishes a claimed repo.
+    repo::purge(&ctx, &resolved, "team/proj").await.unwrap();
+    assert!(!resolved.remote.exists().await.unwrap());
+}
+
+#[tokio::test]
 async fn sweep_purges_only_repos_past_their_grace_window() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));

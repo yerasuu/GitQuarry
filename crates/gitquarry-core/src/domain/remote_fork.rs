@@ -87,6 +87,7 @@ pub async fn seed_from_remote(
         visibility: Visibility::Public,
         archived: false,
         deleted_at: None,
+        purge_started_at: None,
         created_at: Some(super::repo::now_secs()),
         updated_at: None,
         last_push: None,
