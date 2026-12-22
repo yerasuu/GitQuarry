@@ -13,7 +13,7 @@ use crate::state::State_;
 use crate::web::session::{escape_html, forwarded_csrf, forwarded_user, forwarded_user_uid};
 use crate::{access, domain};
 use axum::extract::{Form, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -55,12 +55,19 @@ async fn load_page_data(
     }
 }
 
+/// A page that lists tokens, or shows a new secret once, must not be kept by
+/// a browser or an intermediary: core's own `no-store` only covers
+/// responses to a request with a session cookie.
+fn no_store(html: String) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], Html(html)).into_response()
+}
+
 pub(crate) async fn handler_tokens_get(State(state): State_, headers: HeaderMap) -> Response {
     let (Some(username), Some(user_uid)) = (forwarded_user(&headers), forwarded_user_uid(&headers)) else {
         return unauthorized();
     };
     let data = load_page_data(&state, &username, &user_uid).await;
-    Html(render_page(&data, &forwarded_csrf(&headers), None, None)).into_response()
+    no_store(render_page(&data, &forwarded_csrf(&headers), None, None))
 }
 
 #[derive(Deserialize)]
@@ -132,13 +139,12 @@ pub(crate) async fn handler_tokens_post(
     };
 
     let data = load_page_data(&state, &username, &user_uid).await;
-    Html(render_page(
+    no_store(render_page(
         &data,
         &forwarded_csrf(&headers),
         Some(message),
         pending_secret.as_deref(),
     ))
-    .into_response()
 }
 
 fn core_unavailable(error: &anyhow::Error) -> String {

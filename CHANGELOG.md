@@ -93,6 +93,7 @@ serves for the running version.
 - A banned federation peer can't be deleted: the ban goes with the record, so
   unban first. A peer's repo listing (`/_api/repos`) answers 502 while core is
   unreachable, instead of an empty list that reads as "nothing public".
+  The federation token page is sent with `Cache-Control: no-store`.
 - Asset download redirects are followed by hand: at most 3 hops, `https` on
   the default port to a DNS name whose resolved addresses are all public, the
   connection pinned to those addresses, no token on any hop, proxies ignored.

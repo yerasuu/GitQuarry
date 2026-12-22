@@ -272,3 +272,19 @@ async fn a_repo_the_user_cannot_use_reads_like_one_that_does_not_exist() {
     );
     assert!(tokens_of_alice(&state).await.is_empty());
 }
+
+#[tokio::test]
+async fn token_pages_and_the_secret_they_show_are_never_cached() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core().await);
+    let router = router(Arc::clone(&state));
+    let get = as_alice(Request::get("/_account/tokens")).body(Body::empty()).unwrap();
+    let created = as_alice(Request::post("/_account/tokens"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("action=create&label=peer+A&repos=alice%2Fdemo"))
+        .unwrap();
+    for req in [get, created] {
+        let page = send(&router, req).await;
+        assert_eq!(page.headers.get("cache-control").unwrap(), "no-store", "{}", page.body);
+    }
+}
