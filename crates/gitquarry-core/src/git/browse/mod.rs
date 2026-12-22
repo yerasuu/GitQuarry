@@ -30,6 +30,7 @@ pub use submodules::*;
 pub use tree::*;
 
 use anyhow::{Context, Result};
+use std::ffi::OsStr;
 use std::path::Path;
 use tokio::process::Command;
 
@@ -84,42 +85,126 @@ pub async fn resolve_commit(git_dir: &Path, rev: &str) -> Result<Option<String>>
     Ok((!sha.is_empty()).then_some(sha))
 }
 
-/// Nothing is at `path` in the tree of `rev`, or `rev` itself names nothing:
-/// whoever asked followed a stale or mistyped link, which a caller tells
-/// apart from a git failure by downcasting to this.
+/// What the reader named isn't there: `rev` names nothing in this repo, its
+/// tree has nothing at `path`, or what it has isn't what was asked for (a
+/// submodule read as a file). Whoever asked followed a stale or mistyped
+/// link, which a caller tells apart from a git failure by downcasting to this.
 #[derive(Debug)]
 pub struct NoSuchPath {
     rev: String,
+    /// Empty when it is `rev` that names nothing.
     path: String,
+    /// The type git gives the entry that is there instead, if one is.
+    found: Option<String>,
+}
+
+impl NoSuchPath {
+    fn rev(rev: &str) -> Self {
+        Self {
+            rev: rev.to_string(),
+            path: String::new(),
+            found: None,
+        }
+    }
 }
 
 impl std::fmt::Display for NoSuchPath {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "'{}' doesn't exist at '{}'", self.path, self.rev)
+        let Self { rev, path, found } = self;
+        let kind = match found.as_deref() {
+            _ if path.is_empty() => return write!(f, "'{rev}' is not a branch, tag or commit of this repo"),
+            None => return write!(f, "'{path}' doesn't exist at '{rev}'"),
+            Some("commit") => "submodule",
+            Some("tree") => "folder",
+            Some(_) => "file",
+        };
+        write!(f, "'{path}' is a {kind} at '{rev}'")
     }
 }
 
 impl std::error::Error for NoSuchPath {}
 
-/// `error`, from a git command that reads `rev:path`, or [`NoSuchPath`] when
-/// that names nothing. Asked only after a failure, so a path that is there
-/// costs no extra process, and by resolving the name without reading the
-/// object, so a damaged one is still reported as the failure it is.
-async fn unless_missing(git_dir: &Path, rev: &str, path: &str, error: anyhow::Error) -> anyhow::Error {
-    let spec = format!("{rev}:{path}");
-    let resolved = Command::from(gitquarry_config::child_command("git"))
-        .env("GIT_DIR", git_dir)
-        .args(["rev-parse", "--verify", "-q", "--end-of-options", &spec])
-        .output()
-        .await;
-    match resolved {
-        Ok(out) if !out.status.success() => NoSuchPath {
-            rev: rev.to_string(),
-            path: path.to_string(),
-        }
-        .into(),
-        _ => error,
+/// `error`, from a git command that reads `rev:path` as a `wanted` (`blob` or
+/// `tree`), or [`NoSuchPath`] when that names nothing or something else. Asked
+/// only after a failure, so a path that is there costs no extra process, and
+/// by resolving the name without reading the object, so a damaged one is
+/// still reported as the failure it is.
+async fn unless_missing(git_dir: &Path, rev: &str, path: &str, wanted: &str, error: anyhow::Error) -> anyhow::Error {
+    let found = match resolve_name(git_dir, &format!("{rev}:{path}")).await {
+        Ok(None) => None,
+        Ok(Some(_)) => match kind_in_tree(git_dir, rev, path).await {
+            Some(kind) if kind != wanted => Some(kind),
+            _ => return error,
+        },
+        // git couldn't be asked, so the failure at hand is all there is to say.
+        Err(_) => return error,
+    };
+    NoSuchPath {
+        rev: rev.to_string(),
+        path: path.to_string(),
+        found,
     }
+    .into()
+}
+
+/// The type of the entry at `path` as its parent tree records it, which for a
+/// submodule is all this repo has: its commit is an object of another one.
+async fn kind_in_tree(git_dir: &Path, rev: &str, path: &str) -> Option<String> {
+    if path.is_empty() {
+        return None;
+    }
+    let pathspec = format!(":(literal){path}");
+    let args = ["ls-tree", "-z", "--end-of-options", rev, "--", &pathspec].map(OsStr::new);
+    let out = crate::git::run_text(Some(git_dir), &args).await.ok()?;
+    // "<mode> <type> <sha>\t<path>\0"
+    out.split_whitespace().nth(1).map(str::to_string)
+}
+
+/// `error`, from a git command that reads the history or the tree of `revs`
+/// (one revision, or a `..`/`...` range of two), or [`NoSuchPath`] when one of
+/// them names nothing. Asked only after a failure, as [`unless_missing`] is.
+async fn unless_unknown_rev(git_dir: &Path, revs: &str, error: anyhow::Error) -> anyhow::Error {
+    // A revision holds no `..` and starts with no `.` (`validate_rev`, git's
+    // own ref names), so what is left of a `...` is its third dot.
+    for rev in revs.split("..").map(|rev| rev.trim_start_matches('.')) {
+        let missing = match resolve_name(git_dir, rev).await {
+            Ok(None) => true,
+            // git resolves a full object id to itself without looking for the
+            // object. One a ref leads to is not asked about: its absence is
+            // damage, not a mistyped link.
+            Ok(Some(sha)) => sha.eq_ignore_ascii_case(rev) && !object_exists(git_dir, rev).await,
+            // As in `unless_missing`: git couldn't be asked.
+            Err(_) => return error,
+        };
+        if missing {
+            return NoSuchPath::rev(rev).into();
+        }
+    }
+    error
+}
+
+/// The object id `name` stands for, `None` when git can't resolve it.
+async fn resolve_name(git_dir: &Path, name: &str) -> std::io::Result<Option<String>> {
+    let out = Command::from(gitquarry_config::child_command("git"))
+        .env("GIT_DIR", git_dir)
+        .args(["rev-parse", "--verify", "-q", "--end-of-options", name])
+        .output()
+        .await?;
+    Ok(out
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
+}
+
+/// `true` as well when git couldn't be asked, so the caller keeps the failure
+/// it already has.
+async fn object_exists(git_dir: &Path, sha: &str) -> bool {
+    Command::from(gitquarry_config::child_command("git"))
+        .env("GIT_DIR", git_dir)
+        .args(["cat-file", "-e", "--end-of-options", sha])
+        .output()
+        .await
+        .map_or(true, |out| out.status.success())
 }
 
 /// Bytes the repo at `git_dir` holds in its object store, packed and

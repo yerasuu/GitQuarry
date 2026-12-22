@@ -23,8 +23,12 @@ pub struct BlameLine {
 /// ever passes a `rev`/`path` that already went through
 /// [`crate::validate::validate_rev`]/[`crate::validate::validate_tree_path`], both of
 /// which reject a leading `-`.
+///
+/// # Errors
+///
+/// [`super::NoSuchPath`] when no file is there, or git failing.
 pub async fn blame(git_dir: &Path, rev: &str, path: &str) -> Result<Vec<BlameLine>> {
-    let out = run_text(
+    let out = match run_text(
         Some(git_dir),
         &[
             OsStr::new("blame"),
@@ -34,7 +38,11 @@ pub async fn blame(git_dir: &Path, rev: &str, path: &str) -> Result<Vec<BlameLin
             OsStr::new(path),
         ],
     )
-    .await?;
+    .await
+    {
+        Ok(out) => out,
+        Err(e) => return Err(super::unless_missing(git_dir, rev, path, "blob", e).await),
+    };
     Ok(parse_blame_porcelain(&out))
 }
 

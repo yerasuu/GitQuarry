@@ -2,7 +2,7 @@
 
 use super::log::{CommitInfo, log};
 use crate::git::run;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::ffi::OsStr;
 use std::path::Path;
 
@@ -34,10 +34,11 @@ pub async fn show_commit(git_dir: &Path, sha: &str) -> Result<(CommitInfo, Strin
 async fn commit_info(git_dir: &Path, sha: &str) -> Result<CommitInfo> {
     let mut found = log(git_dir, sha, 1, None).await?;
     super::mark_signed(git_dir, &mut found).await?;
+    // `git log` prints nothing, and succeeds, for the id of a tree or a blob.
     found
         .into_iter()
         .next()
-        .with_context(|| format!("commit {sha} not found"))
+        .ok_or_else(|| super::NoSuchPath::rev(sha).into())
 }
 
 /// `git show`'s arguments for one commit's patch, shared by the capped and
@@ -101,12 +102,16 @@ pub async fn diffstat(git_dir: &Path, sha: &str) -> Result<String> {
 /// same way [`show_commit_capped`] does for one commit.
 pub async fn diff_range(git_dir: &Path, base: &str, head: &str, max_bytes: u64) -> Result<(String, bool)> {
     let range = format!("{base}...{head}");
-    let (out, truncated) = crate::git::run_truncating(
+    let (out, truncated) = match crate::git::run_truncating(
         Some(git_dir),
         &[OsStr::new("diff"), OsStr::new("--end-of-options"), OsStr::new(&range)],
         max_bytes,
     )
-    .await?;
+    .await
+    {
+        Ok(out) => out,
+        Err(e) => return Err(super::unless_unknown_rev(git_dir, &range, e).await),
+    };
     Ok((String::from_utf8_lossy(&out).into_owned(), truncated))
 }
 
@@ -115,7 +120,7 @@ pub async fn diff_range(git_dir: &Path, base: &str, head: &str, max_bytes: u64) 
 /// across a large enough range.
 pub async fn diffstat_range(git_dir: &Path, base: &str, head: &str, max_bytes: u64) -> Result<(String, bool)> {
     let range = format!("{base}...{head}");
-    let (out, truncated) = crate::git::run_truncating(
+    let (out, truncated) = match crate::git::run_truncating(
         Some(git_dir),
         &[
             OsStr::new("diff"),
@@ -125,7 +130,11 @@ pub async fn diffstat_range(git_dir: &Path, base: &str, head: &str, max_bytes: u
         ],
         max_bytes,
     )
-    .await?;
+    .await
+    {
+        Ok(out) => out,
+        Err(e) => return Err(super::unless_unknown_rev(git_dir, &range, e).await),
+    };
     Ok((String::from_utf8_lossy(&out).into_owned(), truncated))
 }
 
@@ -157,7 +166,7 @@ pub async fn diff_range_name_only(git_dir: &Path, base: &str, head: &str) -> Res
 
 /// `git format-patch --stdout -1 <sha>`: the commit as a mailable patch.
 pub async fn format_patch(git_dir: &Path, sha: &str) -> Result<String> {
-    let out = run(
+    let out = match run(
         Some(git_dir),
         &[
             OsStr::new("format-patch"),
@@ -167,7 +176,11 @@ pub async fn format_patch(git_dir: &Path, sha: &str) -> Result<String> {
             OsStr::new(sha),
         ],
     )
-    .await?;
+    .await
+    {
+        Ok(out) => out,
+        Err(e) => return Err(super::unless_unknown_rev(git_dir, sha, e).await),
+    };
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 

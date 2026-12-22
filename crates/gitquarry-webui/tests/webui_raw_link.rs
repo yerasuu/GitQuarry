@@ -145,6 +145,71 @@ async fn a_path_that_names_no_file_is_a_404_on_every_view_of_one() {
     }
 }
 
+/// Every view that starts from a ref or a commit the reader names, given one
+/// the repo doesn't have.
+#[tokio::test]
+async fn an_unknown_ref_or_commit_is_a_404_on_every_view() {
+    let (_root, _work, app, _) = seeded().await;
+    let sha = "1234567890".repeat(4);
+    for url in [
+        "/team/proj?ref=gone".to_string(),
+        "/team/proj?view=summary&ref=gone".to_string(),
+        "/team/proj?view=activity&ref=gone".to_string(),
+        "/team/proj?view=tree&ref=gone".to_string(),
+        "/team/proj?view=tree&path=src&ref=gone".to_string(),
+        "/team/proj?view=log&ref=gone".to_string(),
+        "/team/proj?view=log&q=initial&ref=gone".to_string(),
+        "/team/proj?view=stats&ref=gone".to_string(),
+        "/team/proj?view=compare&base=gone&head=main".to_string(),
+        "/team/proj?view=compare&base=main&head=gone".to_string(),
+        "/_raw/snapshot/team/proj?ref=gone".to_string(),
+        format!("/team/proj?ref={sha}"),
+        format!("/team/proj?view=log&ref={sha}"),
+        format!("/team/proj?view=commit&sha={sha}"),
+        format!("/_raw/patch/team/proj?sha={sha}"),
+        format!("/_raw/rawdiff/team/proj?sha={sha}"),
+    ] {
+        let Page { status, body, .. } = Session::get_as(&app, &url, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{url}: {body}");
+        assert!(!body.contains("fatal:"), "{url}: {body}");
+    }
+}
+
+/// A submodule's commit lives in another repo, so its entry has neither
+/// content nor a listing here, and a folder and a file are not each other.
+#[tokio::test]
+async fn an_entry_of_another_kind_is_a_404_that_says_what_it_is() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(root.path()));
+    let resolved = gitquarry_core::domain::repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let work = Work::new().await;
+    work.commit(&[("src/lib.rs", "")], "initial commit").await;
+    let gitlink = format!("160000,{},vendor/lib", "1234567890".repeat(4));
+    git(work.path(), &["update-index", "--add", "--cacheinfo", &gitlink]).await;
+    git(work.path(), &["commit", "-q", "-m", "add a submodule"]).await;
+    work.push(&resolved, "refs/heads/main").await;
+    let app = gitquarry_webui::webui::router(ctx);
+
+    for (url, what) in [
+        ("/team/proj?view=blob&path=vendor/lib", "submodule"),
+        ("/team/proj/blob/main/vendor/lib", "submodule"),
+        ("/team/proj?view=blame&path=vendor/lib", "submodule"),
+        ("/team/proj?view=tree&path=vendor/lib", "submodule"),
+        ("/_raw/plain/team/proj?path=vendor/lib", "submodule"),
+        ("/team/proj?view=tree&path=src/lib.rs", "file"),
+        ("/team/proj?view=blame&path=src", "folder"),
+    ] {
+        let Page { status, body, .. } = Session::get_as(&app, url, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{url}: {body}");
+        assert!(body.contains(&format!("is a {what}")), "{url}: {body}");
+    }
+    let Page { status, body, .. } = Session::get_as(&app, "/team/proj?view=tree&path=vendor", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
 /// The tree page names the last commit of each row, whatever its name.
 #[tokio::test]
 async fn the_tree_page_shows_the_last_commit_of_a_name_git_quotes() {

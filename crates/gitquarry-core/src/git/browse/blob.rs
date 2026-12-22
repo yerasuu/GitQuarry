@@ -9,7 +9,8 @@ use std::path::Path;
 ///
 /// # Errors
 ///
-/// [`super::NoSuchPath`] when nothing is there, or git failing.
+/// [`super::NoSuchPath`] when nothing is there or it is a submodule, or git
+/// failing.
 pub async fn blob_size(git_dir: &Path, rev: &str, path: &str) -> Result<u64> {
     let spec = format!("{rev}:{path}");
     let out = match run_text(
@@ -24,7 +25,7 @@ pub async fn blob_size(git_dir: &Path, rev: &str, path: &str) -> Result<u64> {
     .await
     {
         Ok(out) => out,
-        Err(e) => return Err(super::unless_missing(git_dir, rev, path, e).await),
+        Err(e) => return Err(super::unless_missing(git_dir, rev, path, "blob", e).await),
     };
     out.parse()
         .with_context(|| format!("size of {spec} isn't a number: {out}"))

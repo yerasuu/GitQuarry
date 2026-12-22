@@ -77,14 +77,27 @@ fn log_args_dated<'a>(
     args
 }
 
+/// [`run_text`] for a command that walks `revs`, failing with
+/// [`super::NoSuchPath`] when that names nothing.
+async fn run_walk(git_dir: &Path, revs: &str, args: &[&OsStr]) -> Result<String> {
+    match run_text(Some(git_dir), args).await {
+        Ok(out) => Ok(out),
+        Err(e) => Err(super::unless_unknown_rev(git_dir, revs, e).await),
+    }
+}
+
 /// Commit history from `rev`, optionally scoped to `path`. `limit ==
 /// usize::MAX` means "no cap" — `-n` takes a C `long`, so passing the
 /// sentinel through as a literal `-n18446744073709551615` overflows it and
 /// git rejects the whole command with "not an integer"; drop the flag instead.
+///
+/// # Errors
+///
+/// [`super::NoSuchPath`] when `rev` names nothing, or git failing.
 pub async fn log(git_dir: &Path, rev: &str, limit: usize, path: Option<&str>) -> Result<Vec<CommitInfo>> {
     let limit_flag = (limit != usize::MAX).then(|| format!("-n{limit}"));
     let args = log_args(limit_flag.as_deref(), rev, path);
-    let out = run_text(Some(git_dir), &args).await?;
+    let out = run_walk(git_dir, rev, &args).await?;
     Ok(out.lines().filter_map(parse_log_line).collect())
 }
 
@@ -168,8 +181,12 @@ fn parse_shortstat_line(line: &str) -> Option<CommitStats> {
 /// right after each commit's own formatted line, so a single pass over the
 /// output either extends the last-pushed entry (a shortstat line) or
 /// starts a new one (a commit line).
-async fn run_log_with_stats(git_dir: &Path, args: &[&OsStr]) -> Result<Vec<(CommitInfo, Option<CommitStats>)>> {
-    let out = run_text(Some(git_dir), args).await?;
+async fn run_log_with_stats(
+    git_dir: &Path,
+    rev: &str,
+    args: &[&OsStr],
+) -> Result<Vec<(CommitInfo, Option<CommitStats>)>> {
+    let out = run_walk(git_dir, rev, args).await?;
     let mut rows: Vec<(CommitInfo, Option<CommitStats>)> = Vec::new();
     for line in out.lines() {
         if let Some(commit) = parse_log_line(line) {
@@ -211,7 +228,7 @@ pub async fn log_page_with_stats(
     let mut args = log_args(Some(&limit_flag), rev, path);
     args.insert(3, OsStr::new(&skip_flag));
     args.insert(1, OsStr::new("--shortstat"));
-    run_log_with_stats(git_dir, &args).await
+    run_log_with_stats(git_dir, rev, &args).await
 }
 
 /// Same as [`search_log`] plus a `--shortstat` change total per commit —
@@ -228,7 +245,7 @@ pub async fn search_log_with_stats(
     let mut args = log_args(Some(&limit_flag), rev, path);
     args.splice(3..3, [OsStr::new("-i"), OsStr::new(&grep)]);
     args.insert(1, OsStr::new("--shortstat"));
-    run_log_with_stats(git_dir, &args).await
+    run_log_with_stats(git_dir, rev, &args).await
 }
 
 /// Same as [`log`] but skipping the first `skip` entries, for pagination.
@@ -245,7 +262,7 @@ pub async fn log_page(
     // positional rev — same slot log_args leaves the format/date/limit in.
     let mut args = log_args(Some(&limit_flag), rev, path);
     args.insert(3, OsStr::new(&skip_flag));
-    let out = run_text(Some(git_dir), &args).await?;
+    let out = run_walk(git_dir, rev, &args).await?;
     Ok(out.lines().filter_map(parse_log_line).collect())
 }
 
@@ -264,7 +281,7 @@ pub async fn log_page_timestamped(
     let skip_flag = format!("--skip={skip}");
     let mut args = log_args_dated("--date=iso-strict", Some(&limit_flag), revs, path);
     args.insert(3, OsStr::new(&skip_flag));
-    let out = run_text(Some(git_dir), &args).await?;
+    let out = run_walk(git_dir, revs, &args).await?;
     Ok(out.lines().filter_map(parse_log_line).collect())
 }
 
@@ -282,7 +299,7 @@ pub async fn commit_count(git_dir: &Path, rev: &str, path: Option<&str>) -> Resu
         args.push(OsStr::new("--"));
         args.push(OsStr::new(p));
     }
-    let out = run_text(Some(git_dir), &args).await?;
+    let out = run_walk(git_dir, rev, &args).await?;
     out.parse()
         .with_context(|| format!("commit count is not a number: {out}"))
 }
@@ -301,14 +318,15 @@ pub async fn search_log(
     let grep = format!("--grep={query}");
     let mut args = log_args(Some(&limit_flag), rev, path);
     args.splice(3..3, [OsStr::new("-i"), OsStr::new(&grep)]);
-    let out = run_text(Some(git_dir), &args).await?;
+    let out = run_walk(git_dir, rev, &args).await?;
     Ok(out.lines().filter_map(parse_log_line).collect())
 }
 
 /// Commit counts per author (`git shortlog -sn`), for the stats tab.
 pub async fn shortlog_counts(git_dir: &Path, rev: &str) -> Result<Vec<(u64, String)>> {
-    let out = run_text(
-        Some(git_dir),
+    let out = run_walk(
+        git_dir,
+        rev,
         &[
             OsStr::new("shortlog"),
             OsStr::new("-sn"),

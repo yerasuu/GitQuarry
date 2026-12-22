@@ -33,7 +33,8 @@ fn tree_spec(rev: &str, path: &str) -> String {
 ///
 /// # Errors
 ///
-/// [`super::NoSuchPath`] when nothing is there, or git failing.
+/// [`super::NoSuchPath`] when nothing is there or it isn't a folder, or git
+/// failing.
 pub async fn ls_tree(git_dir: &Path, rev: &str, path: &str) -> Result<Vec<TreeEntry>> {
     list_tree(git_dir, rev, path, false).await
 }
@@ -84,7 +85,7 @@ async fn list_tree(git_dir: &Path, rev: &str, path: &str, sized: bool) -> Result
     args.extend([OsStr::new("--end-of-options"), OsStr::new(&spec)]);
     let out = match run(Some(git_dir), &args).await {
         Ok(out) => out,
-        Err(e) => return Err(super::unless_missing(git_dir, rev, path, e).await),
+        Err(e) => return Err(super::unless_missing(git_dir, rev, path, "tree", e).await),
     };
 
     let mut entries = Vec::new();
@@ -192,8 +193,12 @@ fn language_for_extension(ext: &str) -> Option<&'static str> {
 /// blob's size, unlike [`ls_tree`]/[`search_filenames`], so there's no
 /// second `cat-file`/[`super::blob::blob_size`] call per file). See
 /// [`language_for_extension`] for what counts as a "language" here.
+///
+/// # Errors
+///
+/// [`super::NoSuchPath`] when `rev` names nothing, or git failing.
 pub async fn language_stats(git_dir: &Path, rev: &str) -> Result<Vec<(String, u64)>> {
-    let out = run(
+    let out = match run(
         Some(git_dir),
         &[
             OsStr::new("ls-tree"),
@@ -204,7 +209,11 @@ pub async fn language_stats(git_dir: &Path, rev: &str) -> Result<Vec<(String, u6
             OsStr::new(rev),
         ],
     )
-    .await?;
+    .await
+    {
+        Ok(out) => out,
+        Err(e) => return Err(super::unless_unknown_rev(git_dir, rev, e).await),
+    };
     let mut totals: HashMap<&'static str, u64> = HashMap::new();
     for line in String::from_utf8_lossy(&out).split_terminator('\0') {
         // "<mode> <type> <sha> <size>\t<path>"

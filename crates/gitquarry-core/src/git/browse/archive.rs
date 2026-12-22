@@ -42,9 +42,14 @@ pub const MAX_ARCHIVE_BYTES: u64 = 512 << 20;
 /// `git archive` output for `rev` in `fmt` (must be `"tar"` or `"zip"`, both
 /// natively supported by git — no external compressor needed), capped at
 /// [`MAX_ARCHIVE_BYTES`].
+///
+/// # Errors
+///
+/// [`super::NoSuchPath`] when `rev` names nothing, git failing, or an archive
+/// over the cap.
 pub async fn archive(git_dir: &Path, rev: &str, fmt: &str) -> Result<Vec<u8>> {
     let format_flag = format!("--format={fmt}");
-    run_capped(
+    match run_capped(
         Some(git_dir),
         &[
             OsStr::new("archive"),
@@ -55,6 +60,10 @@ pub async fn archive(git_dir: &Path, rev: &str, fmt: &str) -> Result<Vec<u8>> {
         MAX_ARCHIVE_BYTES,
     )
     .await
+    {
+        Ok(out) => Ok(out),
+        Err(e) => Err(super::unless_unknown_rev(git_dir, rev, e).await),
+    }
 }
 
 /// One archive for `rev` in `fmt` (`"tar.gz"` or `"zip"`) — the single
