@@ -159,11 +159,45 @@ scripts/deploy/verify-release.sh --release-dir DIR --tag vX.Y.Z \
   allowed-signers format can bound a key in time; for the sums signature
   `ssh-keygen -Y verify` checks them against the current time.
 
+## Rebuilding a release
+
+A release carries `gitquarry-X.Y.Z-vendor.tar.gz`: every dependency source
+`Cargo.lock` pins, `s3db` included. With it and a checkout of the tag, a build
+needs neither `git.yerasuu.com` nor crates.io. In the `rust:` image the
+`binaries` job of `.github/workflows/release.yml` names (the toolchain, C
+compiler and libc are all part of the sha256):
+
+```sh
+mkdir -p target/vendor-bundle
+tar -xzf gitquarry-X.Y.Z-vendor.tar.gz -C target/vendor-bundle
+scripts/release-build.sh --vendor target/vendor-bundle
+sha256sum target/release/gitquarry   # equals the one in the release tarball
+```
+
+The image builds from the same sources, given the builder's base image is
+already present or pullable:
+
+```sh
+docker build -f deploy/Dockerfile \
+    --build-context vendor=target/vendor-bundle \
+    --build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" .
+```
+
+Its runtime stage still needs Debian's apt mirrors, and installs whatever they
+serve that day, so the image digest is not reproducible; the binaries in it
+are built from pinned inputs.
+
+`scripts/check-reproducible.sh` builds twice and compares;
+`--against DIR` compares one build with the binaries in `DIR`, such as an
+unpacked release tarball. `scripts/vendor.sh DIR` makes the same bundle from
+any checkout while the dependencies are still reachable.
+
 ## Not covered
 
-- **Reproducible builds.** Nothing rebuilds the artifact to check it matches
-  the commit; the owner's signature vouches for the build, and the
-  provenance record is what a later rebuild would compare against.
+- **Rebuild on verify.** `verify-release.sh` does not rebuild the artifact
+  to check it matches the commit; the owner's signature vouches for the
+  build. The release workflow's `reproducible` job and the steps above are
+  separate, manual evidence.
 - **The owner's machine or key.** A stolen release key can sign anything.
   Keep it with a passphrase or on a hardware token (`ed25519-sk`).
 - **Image digests at runtime.** An image archive is covered if it is a file

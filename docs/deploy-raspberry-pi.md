@@ -186,6 +186,7 @@ no environment, no secret and no push.
 | Job | Runs on | What it protects |
 |---|---|---|
 | `verify` | amd64 | The tag equals `[workspace.package] version` and has `tag-changelog/vX.Y.Z.md`; a dispatch is never a publish, even on a tag. |
+| `vendor` | amd64, in the `binaries` image | Writes every dependency source once (`scripts/vendor.sh`); all the builds below run offline from it, and the release publishes it. |
 | `preflight` | amd64, env `docker` | Fails in seconds, naming what is missing, if a secret or `DOCKERHUB_IMAGE` is unset or malformed. |
 | `image` / `image-dry-run` | native amd64 and arm64 | One build definition (`.github/actions/build-image`). Publish: login, push by digest, no tag. Dry run: no login, loaded locally, then `scripts/smoke-image.sh`. |
 | `merge` | amd64, env `docker` | Creates `X.Y.Z` only, checks it holds exactly amd64 and arm64, attests build provenance for the index digest. |
@@ -194,6 +195,7 @@ no environment, no secret and no push.
 | `sbom` | amd64 | SPDX SBOM per platform image (syft via `anchore/sbom-action`), attested on GitHub against the platform digest, attached to the release. |
 | `scan` | amd64 | Grype (`anchore/scan-action`) over each SBOM, SARIF to the Security tab. Informational only: never fails and nothing waits for it. |
 | `binaries` | native, in `rust:1.98-bookworm` | Tarballs linked against bookworm's glibc, hardened and checked. |
+| `reproducible` | native, in `rust:1.98-bookworm` | Builds the binaries again and fails on a sha256 different from the tarballs'. Nothing waits for it. |
 | `release` | amd64 | Waits for `smoke`, `sbom` and `binaries`; `SHA256SUMS` over every asset, provenance attestation for every asset, the GitHub release with the tag-changelog as notes. |
 
 A failed smoke test leaves `X.Y.Z` published on Docker Hub, but `latest` and
@@ -203,8 +205,10 @@ can be retried with "Re-run failed jobs"; the published digest doesn't change.
 
 Every action is pinned by commit SHA with its version in a comment;
 Dependabot (`.github/dependabot.yml`) proposes one grouped update a week for
-the actions and one for the Dockerfile's base images. A `rust:` bump must also
-move `RUST_VERSION` in `ci.yml` and the `binaries` job's container. `ci.yml`
+the actions and one for the Dockerfile's base images, digest and tag together.
+A `rust:` bump must also move `RUST_VERSION` in `ci.yml` and, by hand, the
+digest-pinned container of the `vendor`, `binaries` and `reproducible` jobs
+(Dependabot does not update those). `ci.yml`
 also runs `cargo audit` (accepted advisories in `.cargo/audit.toml`) on every
 pull request and push.
 

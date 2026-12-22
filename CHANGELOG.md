@@ -41,6 +41,13 @@ serves for the running version.
 
 ### Added
 
+- Releases carry `gitquarry-X.Y.Z-vendor.tar.gz`, every dependency source the
+  build needs, so a tag can be rebuilt with neither `git.yerasuu.com` nor
+  crates.io reachable (`scripts/release-build.sh --vendor`, or
+  `docker build --build-context vendor=DIR`). The release workflow builds from
+  it, pins its base images by digest and checks that a second build of the
+  binaries gives the same sha256.
+
 - `tracker:read` and `tracker:write` tokens now reach the issue tracker area of
   `/_api/v1` (`GET /_api/v1/repos/{uid}/tracker` reports the permission); the
   issue routes follow. A missing or unreachable tracker answers

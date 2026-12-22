@@ -17,6 +17,9 @@ inputs:
   source-date-epoch:
     description: Commit time of the source, in seconds.
     required: true
+  vendor:
+    description: Directory with the unpacked vendor archive (scripts/vendor.sh); the build is offline.
+    required: true
   push:
     description: "'true' pushes by digest, anything else loads locally."
     required: false
@@ -44,9 +47,10 @@ runs:
         file: deploy/Dockerfile
         platforms: linux/${{ inputs.arch }}
         labels: ${{ steps.meta.outputs.labels }}
+        build-contexts: |
+          vendor=${{ inputs.vendor }}
         build-args: |
           SOURCE_DATE_EPOCH=${{ inputs.source-date-epoch }}
-          S3DB_MIRROR=https://github.com/yerasuu/s3db
         outputs: >-
           ${{ inputs.push == 'true'
             && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', inputs.image)
