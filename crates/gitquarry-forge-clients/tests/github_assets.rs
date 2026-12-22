@@ -219,6 +219,7 @@ async fn downloads_that_break_size_or_digest_leave_nothing_behind() {
         matches!(asset_error(&err), AssetError::SizeMismatch { expected: 5, actual: 4 }),
         "{err:#}"
     );
+    assert!(!format!("{err:#}").contains('4'), "body length in the message: {err:#}");
     assert_empty(scratch.path());
 
     fake.download_override(Some(b"jello"));

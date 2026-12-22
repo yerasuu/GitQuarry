@@ -30,7 +30,8 @@ pub enum AssetError {
     TooLarge { limit: u64 },
     /// Fewer or more bytes moved than declared. `actual` is the count when
     /// the transfer stopped, which for an overlong upload source is only
-    /// the first byte past `expected`.
+    /// the first byte past `expected`. The `Display` text leaves it out, so
+    /// a caller storing that text does not record it.
     SizeMismatch { expected: u64, actual: u64 },
     /// The sha256 of the bytes that moved is not the forge's digest. After
     /// an upload the asset exists on the forge as `asset_id` all the same;
@@ -48,8 +49,11 @@ impl std::fmt::Display for AssetError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AssetError::TooLarge { limit } => write!(f, "release asset is larger than {limit} bytes"),
-            AssetError::SizeMismatch { expected, actual } => {
-                write!(f, "release asset moved {actual} bytes, expected {expected}")
+            // `actual` stays out: this text ends up in stored sync status,
+            // and the count a redirect target sent would tell whoever reads
+            // it the length of a body they could not otherwise fetch.
+            AssetError::SizeMismatch { expected, .. } => {
+                write!(f, "release asset did not move the {expected} bytes expected")
             }
             AssetError::DigestMismatch {
                 asset_id,
