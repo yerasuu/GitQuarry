@@ -122,11 +122,6 @@ async fn check_branch(
 fn refusal(refusal: Refusal, branch: &str) -> ApiError {
     match refusal {
         Refusal::Stale(_) => stale(branch),
-        Refusal::Raced(_) => ApiError::new(
-            ErrorCode::EditConflict,
-            "another push changed the repo while this commit landed; nothing was written",
-        )
-        .with_hint("read the branch's head again and retry under a new Idempotency-Key"),
         Refusal::Policy(message) => ApiError::new(ErrorCode::Forbidden, message),
     }
 }

@@ -55,9 +55,6 @@ pub(crate) struct RefUpdate {
 pub(crate) enum Refusal {
     /// A ref's `old` is no longer what `refs.json` holds.
     Stale(String),
-    /// Another writer's `refs.json` update won the compare-and-swap.
-    #[allow(dead_code)]
-    Raced(String),
     /// The repo's state or one of its rules refuses it.
     Policy(String),
 }
@@ -65,7 +62,7 @@ pub(crate) enum Refusal {
 impl Refusal {
     pub(crate) fn message(&self) -> &str {
         match self {
-            Refusal::Stale(message) | Refusal::Raced(message) | Refusal::Policy(message) => message,
+            Refusal::Stale(message) | Refusal::Policy(message) => message,
         }
     }
 }
