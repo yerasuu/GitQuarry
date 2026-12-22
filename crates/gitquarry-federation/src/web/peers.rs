@@ -198,6 +198,10 @@ pub(crate) async fn handler_peers_post(
             }
         },
         "request_sister" => request_sister(&state, form.name.trim()).await,
+        "end_sister" => match crate::sister::end(state.backend.as_ref(), &state.cipher, form.name.trim()).await {
+            Ok(()) => None,
+            Err(e) => Some(explain("ending the sister status", &e)),
+        },
         other => Some(format!("unknown action: {other}")),
     };
     // Any of these can change whose address carries which override, and
@@ -323,10 +327,16 @@ fn sister_control(csrf: &str, name: &str, peer: &Peer) -> String {
         return "<span class=\"muted\">n/a (auto-linked)</span>".to_string();
     }
     if peer.sister_confirmed {
-        return "<span class=\"muted\">sisters</span>".to_string();
+        return format!(
+            "<span class=\"muted\">sisters</span><br>{}",
+            end_sister_control(csrf, name, "end sister status")
+        );
     }
     if peer.sister_requested {
-        return "<span class=\"muted\">requested, awaiting other side</span>".to_string();
+        return format!(
+            "<span class=\"muted\">requested, awaiting other side</span><br>{}",
+            end_sister_control(csrf, name, "withdraw")
+        );
     }
     format!(
         "<form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
@@ -334,6 +344,16 @@ fn sister_control(csrf: &str, name: &str, peer: &Peer) -> String {
          <input type=\"hidden\" name=\"action\" value=\"request_sister\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
          <button type=\"submit\">request sister status</button></form>"
+    )
+}
+
+fn end_sister_control(csrf: &str, name: &str, label: &str) -> String {
+    format!(
+        "<form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+         <input type=\"hidden\" name=\"action\" value=\"end_sister\">\
+         <input type=\"hidden\" name=\"name\" value=\"{name}\">\
+         <button type=\"submit\">{label}</button></form>"
     )
 }
 

@@ -178,7 +178,7 @@ grants the `/_peers` page without instance admin. Only an admin grants it.
 There is no `/_profile/<user>/tokens` and no `/_peers/{name}/ban`: tokens live at
 `/_account/tokens`, and every `/_peers` mutation is one `POST /_peers` with an
 `action` field (`add_peer`, `delete_peer`, `set_access_level`, `ban_peer`,
-`unban_peer`, `set_rate_limit`, `request_sister`).
+`unban_peer`, `set_rate_limit`, `request_sister`, `end_sister`).
 
 ### Served by federation (`listen`, reached only through core)
 
@@ -316,6 +316,11 @@ Two instances can converge on one ban list:
    record of that decision stays: `/_peers` shows it as "not linked", it is
    never called, and deleting it or linking the peer drops the decision (a
    gossip auto-link keeps it).
+
+`end_sister` ends the relationship on this side (or withdraws a request) and
+keeps the peer linked, and banned if it was: the secret is deleted and the bans
+that sister brought are lifted. It is how to be rid of a banned sister without
+the sync resuming between its unban and its deletion.
 
 Sister secrets are stored as an instance-level credential under the system uid
 sentinel and compared in constant time. They never expire or rotate (section 11).

@@ -18,6 +18,10 @@
 //! sentinel that type's own doc comment describes) since this credential
 //! belongs to the *instance*, not any one of its users.
 
+mod end;
+
+pub use end::{deactivate, end, lift_bans_from};
+
 use crate::access;
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::time::now_secs;
@@ -28,7 +32,7 @@ use crate::validate::{
 use anyhow::Result;
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::format_unix_secs;
-use s3db::{Backend, Cas, Cipher};
+use s3db::{Backend, Cipher};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
@@ -285,7 +289,7 @@ impl BanBudget {
             None => access::list_all_peers(backend, cipher)
                 .await?
                 .iter()
-                .filter(|p| p.banned && p.synced_from_sister.as_deref() == Some(sister_name))
+                .filter(|p| p.is_banned_by_sister(sister_name))
                 .count(),
         };
         if standing >= MAX_BANS_PER_SISTER {
@@ -413,9 +417,9 @@ async fn apply_one(
             peer
         }
         (BanAction::Unban, Some(peer)) => {
-            if peer.banned && peer.synced_from_sister.as_deref() == Some(sister_name) {
+            if peer.is_banned_by_sister(sister_name) {
                 // A lost race is caught by the next tick, as below.
-                let _ = lift(backend, cipher, peer, etag.as_deref()).await?;
+                let _ = end::lift(backend, cipher, peer, etag.as_deref()).await?;
             }
             return Ok(Applied::Done);
         }
@@ -426,53 +430,6 @@ async fn apply_one(
     // this codebase already has.
     let _ = peer.put(backend, cipher, etag.as_deref()).await?;
     Ok(Applied::Done)
-}
-
-/// Clears a sister's ban from `peer`, or removes the record if the ban was
-/// all there was to it.
-async fn lift(backend: &dyn Backend, cipher: &Cipher, mut peer: Peer, etag: Option<&str>) -> Result<Cas> {
-    if peer.is_stub() {
-        Peer::delete(backend, cipher, &peer.name).await?;
-        return Ok(Cas::Ok);
-    }
-    peer.banned = false;
-    peer.ban_reason = None;
-    peer.banned_at = None;
-    peer.banned_by = String::new();
-    peer.access_level = PeerAccessLevel::BrowseOnly;
-    peer.synced_from_sister = None;
-    peer.put(backend, cipher, etag).await
-}
-
-/// Lifts every ban standing here on `sister_name`'s word, as if it had lifted
-/// them itself: for unlinking it, after which nothing would ever lift them. A
-/// ban another sister also holds comes back with that one's next
-/// reconciliation.
-///
-/// # Errors
-///
-/// A bucket error, or a peer changed at the same time; the bans not reached
-/// yet stay for a retry.
-pub async fn lift_bans_from(backend: &dyn Backend, cipher: &Cipher, sister_name: &str) -> Result<()> {
-    let from_sister = |p: &Peer| p.banned && p.synced_from_sister.as_deref() == Some(sister_name);
-    for listed in access::list_all_peers(backend, cipher)
-        .await?
-        .into_iter()
-        .filter(from_sister)
-    {
-        let (peer, etag) = Peer::get(backend, cipher, &listed.name).await?;
-        let Some(peer) = peer.filter(from_sister) else {
-            continue;
-        };
-        if lift(backend, cipher, peer, etag.as_deref()).await? == Cas::Conflict {
-            return Err(UserError::new(format!(
-                "'{}' changed while the bans of '{sister_name}' were being lifted, retry",
-                listed.name
-            ))
-            .into());
-        }
-    }
-    Ok(())
 }
 
 /// `format_unix_secs`'s shape, `YYYY-MM-DDTHH:MM:SSZ`.
@@ -606,7 +563,7 @@ pub async fn reconcile_with_sister(
     let locally_synced_from_this_sister = access::list_all_peers(backend, cipher)
         .await?
         .into_iter()
-        .filter(|p| p.banned && p.synced_from_sister.as_deref() == Some(sister.name.as_str()));
+        .filter(|p| p.is_banned_by_sister(&sister.name));
     for peer in locally_synced_from_this_sister {
         if !remote_names.contains(peer.name.as_str()) {
             apply_ban_event(

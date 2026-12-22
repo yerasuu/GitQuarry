@@ -145,6 +145,11 @@ impl Peer {
     pub fn is_stub(&self) -> bool {
         self.web_base_url.is_empty()
     }
+
+    /// Whether the ban standing here is `sister_name`'s, to lift or refresh.
+    pub(crate) fn is_banned_by_sister(&self, sister_name: &str) -> bool {
+        self.banned && self.synced_from_sister.as_deref() == Some(sister_name)
+    }
 }
 
 /// Fine-grained personal access token (federation layer 4) — created by a

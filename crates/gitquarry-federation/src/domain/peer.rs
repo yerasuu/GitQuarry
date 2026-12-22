@@ -151,16 +151,19 @@ pub async fn set_rate_limit_override(
 /// receives it: credentials are bound to [`Peer::link_id`].
 pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<()> {
     access::validate_peer_name(name).map_err(UserError::from_check)?;
-    if access::get_peer(backend, cipher, name)
-        .await?
-        .is_some_and(|peer| peer.banned)
-    {
+    if let Some(peer) = access::get_peer(backend, cipher, name).await?.filter(|p| p.banned) {
+        let how = if peer.sister_confirmed {
+            "end its sister status, so that the ban sync doesn't resume, and unban it"
+        } else {
+            "unban it"
+        };
         return Err(UserError::new(format!(
-            "'{name}' is banned: unban it before deleting it, or the ban is lost"
+            "'{name}' is banned: {how} before deleting it, or the ban is lost"
         ))
         .into());
     }
-    // The secret goes first, so the sister can't bring back a ban lifted next.
+    // First, so the sister can't bring back a ban lifted next.
+    sister::deactivate(backend, cipher, name).await?;
     access::purge_peer_credentials(backend, cipher, name).await?;
     sister::lift_bans_from(backend, cipher, name).await?;
     access::delete_peer_object(backend, cipher, name).await;
