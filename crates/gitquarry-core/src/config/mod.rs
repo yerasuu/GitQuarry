@@ -106,7 +106,8 @@ pub struct TrackerSection {
     pub internal_bind: String,
     /// Lets `internal_bind` be a non-loopback address. Off by default: the
     /// loopback API speaks plain HTTP with a bearer token, so exposing it is
-    /// a deliberate choice, logged as a warning at startup.
+    /// a deliberate choice that needs a private network or TLS in front, and
+    /// is logged as a warning at startup.
     #[serde(default)]
     pub allow_non_loopback: bool,
     /// Shared secret gating that server, manually kept identical to
@@ -181,7 +182,12 @@ fn require_loopback(section: &str, bind: &str, allow_non_loopback: bool, path: &
                 path.display()
             );
         }
-        tracing::warn!(section, %bind, "internal_bind is not loopback: allow_non_loopback is set");
+        tracing::warn!(
+            section,
+            %bind,
+            "internal_bind is not loopback: it speaks plain HTTP and requests carry the internal secret, \
+             so only expose it on a private network or behind TLS"
+        );
     }
     Ok(())
 }

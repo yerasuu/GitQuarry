@@ -97,9 +97,11 @@ since it was written:
 - `gitquarry-core`'s `tracker` feature is a dependency-free behaviour flag (core never links
   tracker); the `gitquarry-webui` and `gitquarry-server` `tracker` features turn it on.
 - The `[tracker]` section is `config::TrackerSection { internal_bind, internal_token,
-  internal_token_previous, tracker_url }`; tracker's own file is `gitquarry-tracker.toml`
+  internal_token_previous, tracker_url, allow_non_loopback }`; tracker's own file is `gitquarry-tracker.toml`
   (`GITQUARRY_TRACKER_CONFIG`), keys `listen`, `core_internal_url`, `internal_token`,
-  `internal_token_previous`, `shutdown_grace_secs` plus the bucket and `passphrase`.
+  `internal_token_previous`, `allow_non_loopback`, `shutdown_grace_secs` plus the bucket and
+  `passphrase`. `allow_non_loopback` exposes plain HTTP that carries `internal_token`: it needs a
+  private network or TLS ([configuration.md](configuration.md)).
 
 ## Design decisions (settled, not open)
 

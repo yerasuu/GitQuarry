@@ -36,7 +36,8 @@ pub struct Config {
     pub listen: String,
     /// Lets `listen` be a non-loopback address. Off by default: the listener
     /// speaks plain HTTP behind one bearer token, so exposing it is a
-    /// deliberate choice.
+    /// deliberate choice that needs a private network or TLS in front, and is
+    /// logged as a warning at startup.
     #[serde(default)]
     pub allow_non_loopback: bool,
     pub core_internal_url: String,
@@ -106,7 +107,11 @@ impl Config {
                 path.display()
             );
         }
-        tracing::warn!(listen = %self.listen, "listen is not loopback: allow_non_loopback is set");
+        tracing::warn!(
+            listen = %self.listen,
+            "listen is not loopback: it speaks plain HTTP and requests carry the internal secret, \
+             so only expose it on a private network or behind TLS"
+        );
         Ok(())
     }
 

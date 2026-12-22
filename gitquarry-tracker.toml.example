@@ -26,7 +26,9 @@ passphrase = "local-test-passphrase-not-secret"
 
 ## This process's own bind. Must be an ip:port in the loopback range
 ## (127.0.0.1 or [::1]); anything else stops startup unless
-## allow_non_loopback = true (then it starts with a warning).
+## allow_non_loopback = true (then it starts with a warning). This listener
+## is plain HTTP and every request carries internal_token, so off loopback it
+## needs a private network or TLS (see docs/configuration.md).
 listen = "127.0.0.1:8093"
 # allow_non_loopback = true
 

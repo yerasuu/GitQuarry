@@ -181,6 +181,17 @@ must be loopback unless `allow_non_loopback = true` is set (in `[tracker]` and i
 `gitquarry-tracker.toml` (`passphrase`, a loopback `listen`, `core_internal_url`,
 `internal_token`, and optionally `shutdown_grace_secs`, default 120, 1 to 3600).
 
+`allow_non_loopback` does not encrypt anything: both listeners speak plain HTTP,
+and every request between core and the tracker carries `internal_token`, enough
+for whoever reads it off the network to call either API as any user. Run core
+and the tracker on different hosts only over a private network nobody else is on
+(a WireGuard tunnel, a dedicated VLAN), or over TLS: leave both listeners on
+loopback without `allow_non_loopback`, put a TLS-terminating proxy in front of
+each, and use its `https://` address in `tracker_url` and `core_internal_url`.
+Firewall the ports to the other host either way. `[federation]` and
+`[artifacts]` have no such option: core's `internal_bind` for them is always
+loopback.
+
 The optional `gitquarry-artifacts` binary (package registry; CI artifacts are
 not wired in yet) reads its own `gitquarry-artifacts.toml`, found as `GITQUARRY_ARTIFACTS_CONFIG`
 > cwd > git root > user config dir. It needs `passphrase` (the bucket's own),

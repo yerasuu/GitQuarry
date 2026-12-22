@@ -156,7 +156,9 @@ serves for the running version.
   connection pinned to those addresses, no token on any hop, proxies ignored.
   Cloud metadata addresses stay refused unless listed exactly.
 - The tracker refuses to bind a non-loopback address unless
-  `allow_non_loopback = true` is set.
+  `allow_non_loopback = true` is set. Those listeners are plain HTTP and carry
+  the internal secret, so off loopback they need a private network or TLS; the
+  startup warning now says so.
 - Unlinking a federation peer deletes every user's credential for it and its
   sister secret. A credential is only sent to the peer link it was pasted
   for: a peer deleted and linked again under the same name, or whose address

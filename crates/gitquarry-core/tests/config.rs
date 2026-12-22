@@ -1,4 +1,5 @@
 use gitquarry_core::config::*;
+use std::sync::{Arc, Mutex};
 
 fn load(toml: &str) -> anyhow::Result<Config> {
     let dir = tempfile::tempdir().unwrap();
@@ -711,4 +712,51 @@ fn mirrors_former_global_ranges_are_refused_even_empty() {
             "{old}: {text}"
         );
     }
+}
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The warnings logged while `f` runs.
+fn warnings(f: impl FnOnce()) -> String {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).finish();
+    tracing::subscriber::with_default(subscriber, f);
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    text.lines().filter(|line| line.contains("WARN")).collect()
+}
+
+#[test]
+fn a_non_loopback_tracker_bind_warns_that_the_internal_secret_travels_unencrypted() {
+    let toml = |bind: &str, extra: &str| {
+        format!(
+            r#"{MIRRORS_BASE}
+            [tracker]
+            internal_bind = "{bind}"
+            internal_token = "t"
+            tracker_url = "http://127.0.0.1:9092"
+            {extra}
+            "#
+        )
+    };
+    let logs = warnings(|| {
+        load(&toml("0.0.0.0:8091", "allow_non_loopback = true")).unwrap();
+    });
+    assert!(logs.contains("plain HTTP") && logs.contains("TLS"), "{logs}");
+    let logs = warnings(|| {
+        load(&toml("127.0.0.1:8091", "")).unwrap();
+    });
+    assert_eq!(logs, "");
 }
