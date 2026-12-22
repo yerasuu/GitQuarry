@@ -20,9 +20,11 @@ use maud::{Markup, PreEscaped, html};
 /// unchanged; the destination's `RepoConfig.owner` is set to
 /// `new_namespace` regardless of what `owner` said before the move, so it
 /// never disagrees with where the repo now lives.
-/// A move to another namespace also needs `me` to be allowed there
-/// ([`domain::repo::transfer_target`]); the caller has already required
-/// `Owner` tier on the source. `me` is `None` only for the bootstrap-grant
+/// A move to another namespace also needs `me` to be allowed to take the
+/// repo out of its current one ([`domain::repo::can_move_out_of`]: the
+/// `Owner` tier the caller already required on the repo is not enough) and
+/// to put it in the new one ([`domain::repo::transfer_target`]), checked in
+/// that order. `me` is `None` only for the bootstrap-grant
 /// holder, who acts as the operator, so any existing namespace is fine.
 /// `Ok(Err(msg))` for a rejected move (bad confirm text, a namespace `me`
 /// may not use or that doesn't exist, same-repo destination, name already
@@ -49,6 +51,10 @@ pub(super) async fn move_repo(
         // A rename inside the repo's own namespace keeps its owner, which a
         // repo-level `Owner` may not manage (a group repo granted to them).
         Some(me) if current_namespace != Some(new_namespace) => {
+            let source = current_namespace.unwrap_or(name);
+            if !domain::repo::can_move_out_of(ctx, me, source).await? {
+                return Ok(Err(gitquarry_i18n::shared::repo::move_out_not_allowed(locale, source)));
+            }
             domain::repo::transfer_target(ctx, me, new_namespace).await?
         }
         _ => domain::repo::resolve_owner_ref(ctx, new_namespace).await?,
@@ -102,7 +108,9 @@ pub(crate) struct MoveTargets {
 impl MoveTargets {
     /// `me` is `None` for the bootstrap-grant holder (operator), who keeps
     /// the full list. The repo's own namespace is always kept: a rename
-    /// inside it is allowed to a repo-level `Owner` who manages nothing there.
+    /// inside it is allowed to a repo-level `Owner` who manages nothing there,
+    /// and it is the only one such an actor gets, since they may not take
+    /// the repo out of it ([`domain::repo::can_move_out_of`]).
     ///
     /// # Errors
     ///
@@ -131,17 +139,19 @@ impl MoveTargets {
                 .filter(|g| g.role_of(&me.uid) >= Some(gitquarry_core::auth::entities::Permission::Owner))
                 .map(|g| g.name)
                 .collect();
+        let may_leave = domain::repo::can_move_out_of(ctx, me, current.unwrap_or(repo_name)).await?;
         let managed = |g: &str| {
             Some(g) == current
-                || owned
-                    .iter()
-                    .any(|o| g == o || g.strip_prefix(o.as_str()).is_some_and(|rest| rest.starts_with('/')))
+                || (may_leave
+                    && owned
+                        .iter()
+                        .any(|o| g == o || g.strip_prefix(o.as_str()).is_some_and(|rest| rest.starts_with('/'))))
         };
         Ok(Self {
             users: users
                 .iter()
                 .map(|u| u.username.as_str())
-                .filter(|u| *u == me.username || Some(*u) == current)
+                .filter(|u| (may_leave && *u == me.username) || Some(*u) == current)
                 .map(str::to_owned)
                 .collect(),
             groups: group_names.iter().filter(|g| managed(g)).cloned().collect(),

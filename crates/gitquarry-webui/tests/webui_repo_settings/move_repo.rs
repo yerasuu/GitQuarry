@@ -196,7 +196,8 @@ async fn the_move_form_offers_a_non_admin_only_the_destinations_they_may_use() {
 }
 
 /// A rename inside the repo's own namespace stays possible for a repo-level
-/// `Owner` who manages nothing there, so that option must remain.
+/// `Owner` who manages nothing there, so that option must remain; their own
+/// namespace must not, since they may not take the repo out of `alice`.
 #[tokio::test]
 async fn the_move_form_keeps_the_current_namespace_for_a_repo_owner() {
     let gq = Instance::new().await;
@@ -207,7 +208,7 @@ async fn the_move_form_keeps_the_current_namespace_for_a_repo_owner() {
     let html = refused_move_page(&gq, &carol).await;
 
     assert!(html.contains(r#"<option value="alice""#), "{html}");
-    assert!(html.contains(r#"<option value="carol""#), "{html}");
+    assert!(!html.contains(r#"<option value="carol""#), "{html}");
     assert!(!html.contains(r#"<option value="root">"#), "{html}");
 }
 
@@ -228,4 +229,161 @@ async fn a_deleted_repo_cannot_be_moved() {
     assert!(page.body.contains("restore it first"), "{}", page.body);
     assert!(gq.ctx.resolve_repo("root/proj").await.unwrap().is_none());
     assert!(gq.ctx.resolve_repo(REPO).await.unwrap().is_some());
+}
+
+const GROUP_REPO: &str = "org/secret";
+
+/// `org/secret`, in a group `bob` owns, with `mallory` holding only a
+/// repo-level `Owner` grant on it.
+async fn group_repo(gq: &Instance) {
+    gq.user("bob", false).await;
+    gq.user("mallory", false).await;
+    group_owned_by(gq, "org", "bob").await;
+    let owner = gitquarry_core::domain::repo::resolve_owner_ref(&gq.ctx, "org")
+        .await
+        .unwrap();
+    gitquarry_core::domain::repo::create(
+        &gq.ctx,
+        GROUP_REPO,
+        None,
+        owner,
+        None,
+        gitquarry_core::storage::entities::Visibility::Public,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let uid = gq.ctx.resolve_repo(GROUP_REPO).await.unwrap().unwrap().uid;
+    gitquarry_core::domain::repo::set_permission(
+        &gq.ctx,
+        &uid,
+        "mallory",
+        Some(gitquarry_core::auth::entities::Permission::Owner),
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
+}
+
+async fn move_group_repo(gq: &Instance, session: &Session, namespace: &str, local_name: &str) -> Page {
+    gq.post(
+        &format!("/{GROUP_REPO}"),
+        session,
+        &[
+            ("conf_action", "move_repo"),
+            ("new_namespace", namespace),
+            ("new_local_name", local_name),
+            ("confirm_name", GROUP_REPO),
+        ],
+    )
+    .await
+}
+
+fn refused_out_of(page: &Page, namespace: &str) {
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(
+        [gitquarry_i18n::Locale::Es, gitquarry_i18n::Locale::En]
+            .into_iter()
+            .any(|locale| page
+                .body
+                .contains(&gitquarry_i18n::shared::repo::move_out_not_allowed(locale, namespace))),
+        "{}",
+        page.body
+    );
+}
+
+/// The group would lose the repo to whoever holds a repo-level `Owner`
+/// grant on it. The refusal names only the source, so it reads the same
+/// whether the destination exists or not.
+#[tokio::test]
+async fn a_repo_owner_who_does_not_manage_the_group_cannot_move_its_repo_out() {
+    let gq = Instance::new().await;
+    group_repo(&gq).await;
+    let mallory = gq.login("mallory").await;
+
+    let into_own = move_group_repo(&gq, &mallory, "mallory", "secret").await;
+    let into_nothing = move_group_repo(&gq, &mallory, "ghost", "secret").await;
+
+    refused_out_of(&into_own, "org");
+    refused_out_of(&into_nothing, "org");
+    assert!(!into_own.body.contains("mallory/secret"), "{}", into_own.body);
+    assert!(!into_nothing.body.contains("ghost"), "{}", into_nothing.body);
+    assert!(gq.ctx.resolve_repo(GROUP_REPO).await.unwrap().is_some());
+    assert!(gq.ctx.resolve_repo("mallory/secret").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_repo_owner_who_does_not_manage_the_group_can_still_rename_inside_it() {
+    let gq = Instance::new().await;
+    group_repo(&gq).await;
+    let mallory = gq.login("mallory").await;
+
+    let page = move_group_repo(&gq, &mallory, "org", "renamed").await;
+
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert!(gq.ctx.resolve_repo("org/renamed").await.unwrap().is_some());
+    assert!(gq.ctx.resolve_repo(GROUP_REPO).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn the_group_manager_can_move_its_repo_out() {
+    let gq = Instance::new().await;
+    group_repo(&gq).await;
+    let bob = gq.login("bob").await;
+
+    let page = move_group_repo(&gq, &bob, "bob", "secret").await;
+
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert!(gq.ctx.resolve_repo("bob/secret").await.unwrap().is_some());
+    assert!(gq.ctx.resolve_repo(GROUP_REPO).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn the_group_manager_still_cannot_move_its_repo_where_they_may_not() {
+    let gq = Instance::new().await;
+    group_repo(&gq).await;
+    let bob = gq.login("bob").await;
+
+    let page = move_group_repo(&gq, &bob, "mallory", "secret").await;
+
+    refusal(&page, "mallory");
+    assert!(gq.ctx.resolve_repo(GROUP_REPO).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn an_admin_can_move_a_group_repo_out() {
+    let gq = Instance::new().await;
+    group_repo(&gq).await;
+    let root = gq.login("root").await;
+
+    let page = move_group_repo(&gq, &root, "mallory", "secret").await;
+
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert!(gq.ctx.resolve_repo("mallory/secret").await.unwrap().is_some());
+}
+
+/// The move form re-rendered for a repo-level `Owner` offers only the
+/// group the repo already lives in.
+#[tokio::test]
+async fn the_move_form_offers_a_group_repos_owner_only_its_group() {
+    let gq = Instance::new().await;
+    group_repo(&gq).await;
+    let mallory = gq.login("mallory").await;
+
+    let page = gq
+        .post(
+            &format!("/{GROUP_REPO}"),
+            &mallory,
+            &[
+                ("conf_action", "move_repo"),
+                ("new_namespace", "org"),
+                ("new_local_name", "secret"),
+                ("confirm_name", "wrong/name"),
+            ],
+        )
+        .await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains(r#"<option value="org""#), "{}", page.body);
+    assert!(!page.body.contains(r#"<option value="mallory""#), "{}", page.body);
 }

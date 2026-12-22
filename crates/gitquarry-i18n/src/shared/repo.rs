@@ -221,6 +221,17 @@ msg!(
 );
 
 msg!(
+    /// `webui::repo_settings::move_repo`: `domain::repo::can_move_out_of`
+    /// refused the repo's own namespace, which the actor already sees in
+    /// the repo's name. Checked before the destination, so it says nothing
+    /// about `new_namespace`.
+    move_out_not_allowed(namespace: &str) {
+        Locale::Es => "no puedes sacar el repo de '{namespace}': hace falta gestionar ese namespace; dentro de él sí puedes renombrarlo",
+        Locale::En => "you can't move the repo out of '{namespace}': that takes managing the namespace; you can still rename it inside it",
+    }
+);
+
+msg!(
     /// `webui::repo::releases::require_write_target`: `me`'s effective
     /// permission on the repo is below `Write` — shared by every release
     /// mutation (create/edit/delete/asset upload/asset delete), all of

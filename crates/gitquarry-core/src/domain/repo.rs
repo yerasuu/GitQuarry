@@ -129,6 +129,28 @@ pub async fn transfer_target(ctx: &AppContext, me: &User, namespace: &str) -> Re
     fork_owner(ctx, me, namespace).await
 }
 
+/// Whether `me` may take a repo out of `namespace`, the source side of a
+/// move to another namespace: a global admin, `me` for their own username,
+/// or a manager of the group `namespace` names (an `Owner` of an ancestor
+/// group counts). A repo-level `Owner` grant alone is not enough, because
+/// the move hands the repo to a new owner and the namespace's owner loses
+/// it; a rename inside the same namespace keeps the owner and doesn't need
+/// this. Meant to be checked before [`transfer_target`], so a refusal here
+/// says nothing about the destination.
+///
+/// For a repo with no namespace segment, pass its whole name, as
+/// [`namespace_owner`] does.
+///
+/// # Errors
+///
+/// Storage failures reading the user, the group or its ancestors.
+pub async fn can_move_out_of(ctx: &AppContext, me: &User, namespace: &str) -> Result<bool> {
+    if me.is_admin || namespace == me.username {
+        return Ok(true);
+    }
+    access::can_manage_group_for(ctx.backend().as_ref(), &ctx.cipher, &me.username, namespace).await
+}
+
 /// The display name and full name of a new repo typed as `name` under
 /// `namespace`: `name` checked by `validate::validate_repo_display_name`,
 /// slugged by [`slugify_repo_name`], and the result checked by
