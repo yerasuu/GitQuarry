@@ -110,11 +110,17 @@ pub async fn set_access_level(
 ///
 /// # Errors
 ///
+/// A banned peer: deleting its record would erase the ban, and the peer
+/// could be linked again as if never banned. Unban it first.
+///
 /// A credential that couldn't be purged, with the peer still linked so the
 /// unlink can be retried. Even then a later link under the same name never
 /// receives it: credentials are bound to [`Peer::link_id`].
 pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<()> {
     access::validate_peer_name(name)?;
+    if access::get_peer(backend, cipher, name).await?.is_some_and(|peer| peer.banned) {
+        bail!("'{name}' is banned: unban it before deleting it, or the ban is lost");
+    }
     access::purge_peer_credentials(backend, cipher, name).await?;
     access::delete_peer_object(backend, cipher, name).await;
     Ok(())

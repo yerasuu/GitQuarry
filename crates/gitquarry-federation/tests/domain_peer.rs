@@ -155,3 +155,28 @@ async fn add_refuses_to_re_add_a_banned_peer_without_an_explicit_unban() {
     assert!(err.to_string().contains("previously banned"));
     assert!(err.to_string().contains("abuse"));
 }
+
+#[tokio::test]
+async fn delete_refuses_a_banned_peer_so_the_ban_survives() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    seed_peer(backend, &cipher, "acme").await;
+    ban(backend, &cipher, "acme", "abuse", "alice", PeerTransport::SecureOnly)
+        .await
+        .unwrap();
+
+    assert!(delete(backend, &cipher, "acme").await.is_err());
+    let peer = access::get_peer(backend, &cipher, "acme").await.unwrap().unwrap();
+    assert!(peer.banned);
+    assert_eq!(peer.ban_reason.as_deref(), Some("abuse"));
+
+    assert!(
+        unban(backend, &cipher, "acme", PeerTransport::SecureOnly)
+            .await
+            .unwrap()
+    );
+    delete(backend, &cipher, "acme").await.unwrap();
+    assert!(access::get_peer(backend, &cipher, "acme").await.unwrap().is_none());
+}

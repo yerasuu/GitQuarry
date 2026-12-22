@@ -90,6 +90,8 @@ serves for the running version.
   request, so a fresh comment shows). The error pages of a peer's repo no
   longer show the git command line or the peer's address; the detail goes to
   the log.
+- A banned federation peer can't be deleted: the ban goes with the record, so
+  unban first.
 - Asset download redirects are followed by hand: at most 3 hops, `https` on
   the default port to a DNS name whose resolved addresses are all public, the
   connection pinned to those addresses, no token on any hop, proxies ignored.
