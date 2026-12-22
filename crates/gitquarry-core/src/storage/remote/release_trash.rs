@@ -343,37 +343,77 @@ impl Remote {
     /// [`TrashRefusal::Busy`]; a storage or decrypt failure otherwise.
     pub async fn trash_asset(&self, tag: &str, filename: &str, cause: TrashCause<'_>) -> Result<TrashId> {
         for attempt in 1..=WRITE_ATTEMPTS {
-            let (mut meta, etag) = self.get_release(tag).await?;
-            if etag.is_none() {
-                return Err(TrashRefusal::NoRelease { tag: tag.to_string() }.into());
-            }
-            let Some(index) = meta.assets.iter().position(|a| a.filename == filename) else {
-                return Err(TrashRefusal::NoAsset {
-                    tag: tag.to_string(),
-                    filename: filename.to_string(),
-                }
-                .into());
-            };
-            let asset = meta.assets.remove(index);
-            let record = TrashedRelease {
-                meta: release_shell(&meta, vec![asset]),
-                kind: TrashKind::Asset,
-                deleted_at: now_secs(),
-                deleted_by: cause.deleted_by.to_string(),
-                reason: cause.reason.to_string(),
-                origin: cause.origin.to_string(),
-                status: TrashStatus::Trashed,
-            };
-            let id = self.put_new_record(&record).await?;
-            if self.put_release(&meta, etag.as_deref()).await? == Cas::Ok {
+            if let Some(id) = self.trash_asset_once(tag, filename, None, cause).await? {
                 return Ok(id);
             }
-            self.drop_record(&id).await?;
             if attempt < WRITE_ATTEMPTS {
                 cas_retry_backoff(attempt).await;
             }
         }
         Err(TrashRefusal::Busy { tag: tag.to_string() }.into())
+    }
+
+    /// [`Self::trash_asset`] of the asset only while its recorded sha256 is
+    /// `expected_sha256` (compared ignoring case), for a caller that decided
+    /// on that content: one attempt, no read again.
+    ///
+    /// # Errors
+    ///
+    /// [`TrashRefusal::NoRelease`] or [`TrashRefusal::NoAsset`];
+    /// [`TrashRefusal::Changed`] when the asset holds other content or the
+    /// release changes before the write; otherwise as [`Self::trash_asset`].
+    pub async fn trash_asset_at(
+        &self,
+        tag: &str,
+        filename: &str,
+        expected_sha256: &str,
+        cause: TrashCause<'_>,
+    ) -> Result<TrashId> {
+        self.trash_asset_once(tag, filename, Some(expected_sha256), cause)
+            .await?
+            .ok_or_else(|| TrashRefusal::Changed { tag: tag.to_string() }.into())
+    }
+
+    /// `None` when the asset's content is not `expected_sha256`, or the
+    /// release changed between the read and the write; the record is dropped
+    /// then.
+    async fn trash_asset_once(
+        &self,
+        tag: &str,
+        filename: &str,
+        expected_sha256: Option<&str>,
+        cause: TrashCause<'_>,
+    ) -> Result<Option<TrashId>> {
+        let (mut meta, etag) = self.get_release(tag).await?;
+        if etag.is_none() {
+            return Err(TrashRefusal::NoRelease { tag: tag.to_string() }.into());
+        }
+        let Some(index) = meta.assets.iter().position(|a| a.filename == filename) else {
+            return Err(TrashRefusal::NoAsset {
+                tag: tag.to_string(),
+                filename: filename.to_string(),
+            }
+            .into());
+        };
+        if expected_sha256.is_some_and(|expected| !meta.assets[index].sha256.eq_ignore_ascii_case(expected)) {
+            return Ok(None);
+        }
+        let asset = meta.assets.remove(index);
+        let record = TrashedRelease {
+            meta: release_shell(&meta, vec![asset]),
+            kind: TrashKind::Asset,
+            deleted_at: now_secs(),
+            deleted_by: cause.deleted_by.to_string(),
+            reason: cause.reason.to_string(),
+            origin: cause.origin.to_string(),
+            status: TrashStatus::Trashed,
+        };
+        let id = self.put_new_record(&record).await?;
+        if self.put_release(&meta, etag.as_deref()).await? == Cas::Ok {
+            return Ok(Some(id));
+        }
+        self.drop_record(&id).await?;
+        Ok(None)
     }
 
     /// Every record, or only those of `tag`, in id order (per tag, oldest

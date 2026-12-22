@@ -187,7 +187,7 @@ pub(super) async fn download(
         target
             .resolved
             .remote
-            .trash_asset(target.tag, name, cause)
+            .trash_asset_at(target.tag, name, &replaced.sha256, cause)
             .await
             .with_context(|| format!("moving the replaced asset {name} to the release trash"))?;
     }

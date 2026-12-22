@@ -9,7 +9,7 @@
 //!
 //! An asset linked and then deleted on one side (§9.3) follows the same
 //! rules and shares the same cap: a local one goes to the release trash
-//! (`Remote::trash_asset`), and a run's asset and release deletions are
+//! (`Remote::trash_asset_at`), and a run's asset and release deletions are
 //! applied or held back together.
 
 use super::assets::{self, AssetSkip};
@@ -436,7 +436,8 @@ impl Target<'_> {
             Doomed::LocalAsset { sha256 } => {
                 // At the content the deletion was judged on, so an asset
                 // replaced here since the plan is never what goes to the
-                // trash. The window left is the one up to the trash's CAS.
+                // trash; `trash_asset_at` closes the window between this read
+                // and the trash's CAS.
                 let current = release::find_asset(self.resolved, tag, name, gitquarry_i18n::Locale::DEFAULT).await?;
                 if current.sha256.to_ascii_lowercase() != *sha256 {
                     bail!("the asset {name} changed here during the sync; retried on the next pass");
@@ -447,7 +448,7 @@ impl Target<'_> {
                     reason: &reason,
                     origin: actor,
                 };
-                let id = self.resolved.remote.trash_asset(tag, name, cause).await?;
+                let id = self.resolved.remote.trash_asset_at(tag, name, sha256, cause).await?;
                 format!(
                     "{}: release {tag} asset {name} on local, to the trash as {id}",
                     self.mirror.id

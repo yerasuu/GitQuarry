@@ -184,6 +184,34 @@ async fn trash_at_an_etag_is_refused_once_the_release_moved_on() {
 }
 
 #[tokio::test]
+async fn trash_asset_at_a_sha256_is_refused_once_the_asset_was_replaced() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket.path());
+    let remote = remote(&backend);
+    add_asset(&remote, "v12", "a.bin", b"a", dir.path()).await;
+    let decided = "0".repeat(64);
+    let (mut release, etag) = remote.get_release("v12").await.unwrap();
+    release.assets[0].sha256 = "1".repeat(64);
+    assert_eq!(remote.put_release(&release, etag.as_deref()).await.unwrap(), Cas::Ok);
+
+    let stale = remote
+        .trash_asset_at("v12", "a.bin", &decided, CAUSE)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(refusal(&stale), TrashRefusal::Changed { .. }));
+    assert_eq!(remote.get_release("v12").await.unwrap().0.assets.len(), 1);
+    assert!(remote.list_release_trash(Some("v12")).await.unwrap().is_empty());
+    let id = remote
+        .trash_asset_at("v12", "a.bin", &"1".repeat(64), CAUSE)
+        .await
+        .unwrap();
+    assert!(remote.get_release("v12").await.unwrap().0.assets.is_empty());
+    assert_eq!(remote.list_release_trash(Some("v12")).await.unwrap()[0].id, id);
+}
+
+#[tokio::test]
 async fn two_assets_trashed_in_the_same_second_get_their_own_records() {
     let bucket = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
