@@ -962,10 +962,13 @@ release (the list of §9.4) and link:
   or the GHES equivalent), never from the `upload_url` the server returns, so a
   server cannot pick the destination.
 - Download with `Accept: application/octet-stream`; the answer can be 200 or
-  302. Redirects are followed **by hand**, only to https and only to a fixed list
-  of GitHub asset hosts; the client never follows redirects by itself (§2.8). A
-  separate client without the 15 s total timeout, with connect and read
-  timeouts.
+  302. Redirects are followed **by hand**, at most 3, only to https on the
+  default port and a DNS name (no IP literal, no `localhost`): GitHub's CDN
+  hosts are not a fixed list, so any such host is accepted, but no hop carries
+  the token. The client never follows redirects by itself (§2.8). A separate
+  client without the 15 s total timeout, with connect and read timeouts and a
+  per-transfer limit sized to the asset (`gitquarry_forge_clients::github`'s
+  `assets` module).
 - sha256 is computed while transferring. To the remote: download the sealed
   object to a temp file (`Remote::download_asset`; a decrypt failure is a hard
   error, nothing is uploaded), recompute, compare with `AssetMeta::sha256`

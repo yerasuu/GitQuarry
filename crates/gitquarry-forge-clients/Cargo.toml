@@ -12,13 +12,14 @@ anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-reqwest = { workspace = true }
-tokio = { workspace = true, features = ["sync", "time"] }
+futures = { workspace = true }
+reqwest = { workspace = true, features = ["stream"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["sync", "time", "fs", "io-util"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
-futures = { workspace = true }
 gitquarry-test-support = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
 

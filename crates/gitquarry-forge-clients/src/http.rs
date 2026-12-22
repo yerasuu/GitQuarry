@@ -12,6 +12,13 @@ use tokio::time::Instant;
 use tracing::warn;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// Asset transfers run for as long as their size needs, so they have no
+/// whole-request timeout of their own (see [`transfer_timeout`]); a peer
+/// that stops sending for this long is dropped instead.
+const TRANSFER_STALL: Duration = Duration::from_secs(60);
+/// The slowest rate an asset transfer is given time for. 2 GiB at this
+/// rate is a little over two hours.
+const MIN_TRANSFER_RATE: u64 = 256 * 1024;
 /// GitHub's floor for a rate-limited answer that names no wait of its own.
 const UNNAMED_LIMIT_WAIT: Duration = Duration::from_secs(60);
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
@@ -142,8 +149,33 @@ pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Res
     serde_json::from_slice(&body).with_context(|| format!("{url} returned malformed JSON"))
 }
 
+/// Which answers [`ForgeHttp::send`] hands back instead of turning them
+/// into a [`ForgeError::Status`].
+#[derive(Clone, Copy)]
+pub(crate) enum Expect {
+    Success,
+    /// A 3xx too, for an asset download the caller follows by hand.
+    SuccessOrRedirect,
+}
+
+/// The whole-request timeout of a transfer of `bytes`: one stall window
+/// plus the time [`MIN_TRANSFER_RATE`] needs, so a peer trickling a few
+/// bytes per minute cannot hold the sweep forever.
+pub(crate) fn transfer_timeout(bytes: u64) -> Duration {
+    TRANSFER_STALL.saturating_add(Duration::from_secs(bytes / MIN_TRANSFER_RATE))
+}
+
+/// `url` without its query and fragment, for an error message: the query
+/// of a CDN's signed URL is the credential that opens it.
+pub(crate) fn without_query(url: &reqwest::Url) -> String {
+    format!("{}{}", url.origin().ascii_serialization(), url.path())
+}
+
 pub(crate) struct ForgeHttp {
     client: reqwest::Client,
+    /// [`Self::client`] without the whole-request timeout, for asset
+    /// bodies; each request sets [`transfer_timeout`] for its size.
+    transfer: reqwest::Client,
     token: String,
     /// End of the last modifying request. Held across the whole write so
     /// writes from one client go out one at a time, as GitHub's secondary
@@ -173,8 +205,14 @@ impl ForgeHttp {
             // sits in — after that check already passed.
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
+        let transfer = reqwest::Client::builder()
+            .connect_timeout(REQUEST_TIMEOUT)
+            .read_timeout(TRANSFER_STALL)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
         Ok(ForgeHttp {
             client,
+            transfer,
             token: token.to_string(),
             last_write: Mutex::new(None),
             pacing,
@@ -198,6 +236,55 @@ impl ForgeHttp {
     /// this tick. Rate-limit answers are retried for every method,
     /// since the forge refused them before acting.
     pub(crate) async fn send(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response, ForgeError> {
+        self.send_on(&self.client, req, Expect::Success).await
+    }
+
+    /// [`Self::send`] on the transfer client, for a request whose body or
+    /// answer is an asset. A streamed body cannot be replayed, so such a
+    /// request gets one attempt whatever [`Pacing::max_attempts`] says.
+    pub(crate) async fn send_transfer(
+        &self,
+        req: reqwest::RequestBuilder,
+        expect: Expect,
+    ) -> Result<reqwest::Response, ForgeError> {
+        self.send_on(&self.transfer, req, expect).await
+    }
+
+    /// One GET of a URL a forge redirected to, built here so no caller can
+    /// add the token to it: the target is a CDN whose signed query is the
+    /// whole credential. A 2xx or 3xx is `Ok`; anything else is an error
+    /// that names the URL without its query and leaves the body out.
+    pub(crate) async fn fetch_without_credentials(
+        &self,
+        url: reqwest::Url,
+        user_agent: &str,
+        timeout: Duration,
+    ) -> Result<reqwest::Response, ForgeError> {
+        let shown = without_query(&url);
+        let resp = self
+            .transfer
+            .get(url)
+            .header(reqwest::header::USER_AGENT, user_agent)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|e| ForgeError::Transport(format!("{shown}: {}", e.without_url())))?;
+        let status = resp.status();
+        if status.is_success() || status.is_redirection() {
+            return Ok(resp);
+        }
+        Err(ForgeError::Status {
+            status: status.as_u16(),
+            body: format!("{shown} returned {status}"),
+        })
+    }
+
+    async fn send_on(
+        &self,
+        client: &reqwest::Client,
+        req: reqwest::RequestBuilder,
+        expect: Expect,
+    ) -> Result<reqwest::Response, ForgeError> {
         let mut next = req.build().map_err(|e| ForgeError::Transport(e.to_string()))?;
         let method = next.method().clone();
         let url = next.url().to_string();
@@ -208,9 +295,9 @@ impl ForgeHttp {
         loop {
             attempt = attempt.saturating_add(1);
             let replay = next.try_clone();
-            let outcome = self.execute_paced(next, &method).await;
+            let outcome = self.execute_paced(client, next, &method).await;
             let step = match outcome {
-                Ok(resp) => self.classify(resp, repeatable, &url, attempt).await,
+                Ok(resp) => self.classify(resp, expect, repeatable, &url, attempt).await,
                 Err(e) => self.classify_transport(&e, repeatable, attempt),
             };
             match step {
@@ -262,22 +349,35 @@ impl ForgeHttp {
         Ok(Conditional::Fresh { value: resp, etag })
     }
 
-    async fn execute_paced(&self, req: reqwest::Request, method: &Method) -> reqwest::Result<reqwest::Response> {
+    async fn execute_paced(
+        &self,
+        client: &reqwest::Client,
+        req: reqwest::Request,
+        method: &Method,
+    ) -> reqwest::Result<reqwest::Response> {
         if matches!(*method, Method::GET | Method::HEAD) {
-            return self.client.execute(req).await;
+            return client.execute(req).await;
         }
         let mut last = self.last_write.lock().await;
         if let Some(prev) = *last {
             tokio::time::sleep_until(prev + self.pacing.min_write_gap).await;
         }
-        let result = self.client.execute(req).await;
+        let result = client.execute(req).await;
         *last = Some(Instant::now());
         result
     }
 
-    async fn classify(&self, resp: reqwest::Response, repeatable: bool, url: &str, attempt: u32) -> Step {
+    async fn classify(
+        &self,
+        resp: reqwest::Response,
+        expect: Expect,
+        repeatable: bool,
+        url: &str,
+        attempt: u32,
+    ) -> Step {
         let status = resp.status();
-        if status.is_success() || status == StatusCode::NOT_MODIFIED {
+        let redirect_ok = matches!(expect, Expect::SuccessOrRedirect) && status.is_redirection();
+        if status.is_success() || status == StatusCode::NOT_MODIFIED || redirect_ok {
             return Step::Done(Ok(resp));
         }
         let headers = resp.headers().clone();

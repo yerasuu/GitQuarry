@@ -1,24 +1,33 @@
 //! [`ReleaseApi`] over GitHub's REST releases endpoints
-//! (`docs/external-mirror-concept.md` §9.2, §9.4). No asset transfer here:
-//! assets are only read back as part of a release.
+//! (`docs/external-mirror-concept.md` §9.2, §9.4). Asset transfers live in
+//! [`super::assets`]; here assets are only read back as part of a release.
 
 use super::{GitHubForge, MAX_PAGES, PER_PAGE};
 use crate::http::read_json;
 use crate::{
-    Conditional, DeleteOutcome, ForgeError, ReleaseApi, ReleaseCaps, ReleaseFields, RemoteAsset, RemoteRelease,
+    Conditional, DeleteOutcome, DownloadedAsset, ForgeError, ReleaseApi, ReleaseCaps, ReleaseFields, RemoteAsset,
+    RemoteRelease,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::{Method, Url};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
+use tokio::io::AsyncRead;
 
 impl GitHubForge {
     /// `<api_base>/repos/<owner>/<repo>/<segments...>`, each segment
     /// percent-encoded on its own: a tag may hold `/`, `?` or `#`, and
     /// splicing it into a string would address a different endpoint.
-    fn repo_api_url(&self, segments: &[&str]) -> Result<Url> {
-        let mut url = Url::parse(&self.api_base).with_context(|| format!("GitHub API base {}", self.api_base))?;
+    pub(super) fn repo_api_url(&self, segments: &[&str]) -> Result<Url> {
+        self.repo_url_on(&self.api_base, segments)
+    }
+
+    /// [`Self::repo_api_url`] on another base of the same forge (its
+    /// uploads host).
+    pub(super) fn repo_url_on(&self, base: &str, segments: &[&str]) -> Result<Url> {
+        let mut url = Url::parse(base).with_context(|| format!("GitHub API base {base}"))?;
         url.path_segments_mut()
-            .map_err(|()| anyhow!("GitHub API base {} cannot take a path", self.api_base))?
+            .map_err(|()| anyhow!("GitHub API base {base} cannot take a path"))?
             .pop_if_empty()
             .extend(["repos", self.owner.as_str(), self.repo.as_str()])
             .extend(segments);
@@ -69,7 +78,7 @@ struct GhRelease {
 }
 
 #[derive(Debug, Deserialize)]
-struct GhAsset {
+pub(super) struct GhAsset {
     id: u64,
     name: String,
     size: u64,
@@ -238,6 +247,24 @@ impl ReleaseApi for GitHubForge {
             Err(ForgeError::Status { status: 422, .. }) => Ok(DeleteOutcome::Immutable),
             Err(e) => Err(e.into()),
         }
+    }
+
+    async fn upload_asset(
+        &self,
+        release_id: u64,
+        name: &str,
+        source: Box<dyn AsyncRead + Send + Unpin>,
+        size: u64,
+    ) -> Result<RemoteAsset> {
+        self.upload_release_asset(release_id, name, source, size).await
+    }
+
+    async fn download_asset(&self, asset: &RemoteAsset, scratch: &Path) -> Result<DownloadedAsset> {
+        self.download_release_asset(asset, scratch).await
+    }
+
+    async fn delete_asset(&self, asset_id: u64) -> Result<DeleteOutcome> {
+        self.delete_release_asset(asset_id).await
     }
 
     fn capabilities(&self) -> ReleaseCaps {

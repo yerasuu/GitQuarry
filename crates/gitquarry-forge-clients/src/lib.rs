@@ -12,6 +12,7 @@
 //! (CLAUDE.md's no-speculative-abstraction rule: validate against one real
 //! target before multiplying it by three).
 
+mod asset;
 pub mod codeberg;
 pub mod github;
 pub mod gitlab;
@@ -19,6 +20,7 @@ mod http;
 mod release;
 pub mod stamp;
 
+pub use asset::{AssetError, DownloadedAsset, MAX_ASSET_BYTES, check_asset_name};
 pub use http::{Conditional, ForgeError, Pacing, next_link};
 pub use release::{DeleteOutcome, ReleaseApi, ReleaseCaps, ReleaseFields, RemoteAsset, RemoteRelease};
 

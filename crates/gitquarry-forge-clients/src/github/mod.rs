@@ -2,6 +2,7 @@
 //! real-account [`super::ForgeApi`] implementation. GitLab/Codeberg follow
 //! the same shape once this one's anti-loop bookkeeping is proven.
 
+mod assets;
 mod release;
 
 use super::http::{ForgeHttp, read_json};
@@ -17,6 +18,9 @@ use tracing::warn;
 /// `api.github.com` sent an Enterprise mirror's token to github.com and
 /// asked it about a repo path that only exists on the private instance.
 const DOTCOM_API_BASE: &str = "https://api.github.com";
+/// github.com takes asset uploads on their own host; an Enterprise Server
+/// instance under `/api/uploads` next to `/api/v3`.
+const DOTCOM_UPLOADS_BASE: &str = "https://uploads.github.com";
 /// GitHub rejects requests with no `User-Agent` outright (403) — unlike
 /// every other outbound call this codebase makes (loopback IPC
 /// instances, which don't gate on it), this one's mandatory.
@@ -33,6 +37,11 @@ const MAX_PAGES: u32 = 20;
 
 pub struct GitHubForge {
     api_base: String,
+    /// Derived from `api_base`, never from a release's `upload_url`: the
+    /// token goes with every upload, so its host is ours to decide, not
+    /// the forge's answer's.
+    uploads_base: String,
+    asset_redirects: assets::AssetRedirects,
     owner: String,
     repo: String,
     http: ForgeHttp,
@@ -54,8 +63,11 @@ impl GitHubForge {
         super::check_path_segment("repository owner", &owner)?;
         super::check_path_segment("repository name", &repo)?;
         let http = ForgeHttp::new(token, pacing).context("building the GitHub HTTP client")?;
+        let api_base = api_base_for(remote_url);
         Ok(GitHubForge {
-            api_base: api_base_for(remote_url),
+            uploads_base: uploads_base_for(&api_base),
+            api_base,
+            asset_redirects: assets::AssetRedirects::Public,
             owner,
             repo,
             http,
@@ -93,10 +105,16 @@ impl GitHubForge {
     }
 
     fn request(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
+        self.request_accepting(method, url, "application/vnd.github+json")
+    }
+
+    /// [`Self::request`] with its own `Accept`: GitHub answers an asset's
+    /// URL with its JSON or with its bytes depending on this header alone.
+    fn request_accepting(&self, method: Method, url: &str, accept: &str) -> reqwest::RequestBuilder {
         self.http
             .request(method, url)
             .bearer_auth(self.http.token())
-            .header("Accept", "application/vnd.github+json")
+            .header("Accept", accept)
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", USER_AGENT)
     }
@@ -112,6 +130,13 @@ pub fn api_base_for(remote_url: &str) -> String {
     match host.trim_start_matches("www.") {
         "github.com" => DOTCOM_API_BASE.to_string(),
         _ => format!("{scheme}://{host}/api/v3"),
+    }
+}
+
+fn uploads_base_for(api_base: &str) -> String {
+    match api_base.strip_suffix("/api/v3") {
+        Some(host) => format!("{host}/api/uploads"),
+        None => DOTCOM_UPLOADS_BASE.to_string(),
     }
 }
 
