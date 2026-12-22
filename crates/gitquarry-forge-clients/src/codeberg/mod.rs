@@ -5,11 +5,16 @@
 //! `state`/`open`/`closed` rather than a separate `"merged"` state string,
 //! MR comments modeled as issue comments.
 
+mod assets;
+mod release;
+
 use super::http::{ForgeHttp, read_json};
 use super::{ForgeApi, ForgeError, MrPatch, NewRemoteMr, Pacing, RemoteComment, RemoteMr, RemoteMrState};
 use anyhow::{Context, Result, bail};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Mutex;
 use tracing::warn;
 
 /// One request's page size, and how many pages a list call will walk
@@ -28,6 +33,18 @@ pub struct CodebergForge {
     owner: String,
     repo: String,
     http: ForgeHttp,
+    asset_redirects: crate::RedirectPolicy,
+    /// Where each attachment id seen in a release answer lives: Gitea's
+    /// attachment routes name the release, but [`crate::RemoteAsset`] carries
+    /// only the attachment id.
+    attachments: Mutex<HashMap<u64, Attachment>>,
+}
+
+/// What an attachment id needs to be fetched or deleted.
+#[derive(Clone)]
+struct Attachment {
+    release_id: u64,
+    uuid: String,
 }
 
 impl CodebergForge {
@@ -49,6 +66,8 @@ impl CodebergForge {
             owner,
             repo,
             http,
+            asset_redirects: crate::RedirectPolicy::default(),
+            attachments: Mutex::new(HashMap::new()),
         })
     }
 
