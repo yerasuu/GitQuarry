@@ -371,7 +371,13 @@ async fn the_bus_consumer_queues_only_subscribed_events() {
         &s.resolver,
     )
     .await;
-    s.ctx.events.register(s.engine.consumer());
+    // The consumer queues from a detached task that writes the record before
+    // the pointer a poll reads, so seeing the record doesn't mean it is done.
+    // Its engine gets a context of its own, whose tasks can be drained: a
+    // draining context would no longer deliver.
+    let queuing = sibling(&s.ctx, s._dir.path());
+    let producer = Engine::new(Arc::clone(&queuing), s.resolver.clone(), s.clock.clone());
+    s.ctx.events.register(producer.consumer());
 
     events::emit(&s.ctx, push(uid));
     events::emit(
@@ -400,12 +406,10 @@ async fn the_bus_consumer_queues_only_subscribed_events() {
             merge_commit_sha: Some("b".repeat(40)),
         },
     );
-    for _ in 0..250 {
-        if summaries(&s.ctx, uid, &id).await.len() == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    queuing.shutdown.begin_drain();
+    queuing.shutdown.wait_idle().await;
+    assert_eq!(summaries(&s.ctx, uid, &id).await.len(), 2);
+    assert_eq!(s.engine.recover().await.unwrap(), 1);
     assert_eq!(drain(&s.engine, &s.clock).await, 2);
 
     let mut seen: Vec<(String, serde_json::Value)> = rx
