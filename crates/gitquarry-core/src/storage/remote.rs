@@ -8,9 +8,14 @@ use std::path::Path;
 use std::sync::Arc;
 use tracing::warn;
 
+mod pack_catalog;
 mod release_trash;
 mod repo_store;
 
+pub use pack_catalog::{
+    CatalogPack, PACK_CATALOG_FORMAT, PACK_CATALOG_SUFFIX, PackCatalog, PackKind, PackTier, RetiredPack,
+    UnsupportedPackCatalog,
+};
 pub(crate) use release_trash::release_bytes;
 pub use release_trash::{TrashCause, TrashEntry, TrashId, TrashKind, TrashRefusal, TrashStatus, TrashedRelease};
 pub(crate) use repo_store::RepoStore;
@@ -225,6 +230,17 @@ impl Remote {
             .strip_prefix(&format!("{}/", super::REPOS_PREFIX))
             .unwrap_or(&self.prefix);
         super::settings::get_repo_config(self.backend.as_ref(), repo, &self.cipher).await
+    }
+
+    /// The pack catalog and its etag, `None` when the repo has none. Advisory in this release: the
+    /// live pack set is still [`Self::list_pack_names`].
+    ///
+    /// # Errors
+    ///
+    /// A catalog that doesn't decrypt, doesn't decode or has a format this binary doesn't read
+    /// ([`UnsupportedPackCatalog`]); never answered as `None`.
+    pub async fn get_pack_catalog(&self) -> Result<Option<(PackCatalog, String)>> {
+        self.store().get_pack_catalog().await
     }
 
     /// true if the repo already exists in the bucket (has a manifest).

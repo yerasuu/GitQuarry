@@ -1,6 +1,7 @@
-//! A repo's git data in the bucket: the pack set under `objects/pack/` and the manifest `refs.json`.
+//! A repo's git data in the bucket: the pack set under `objects/pack/`, the manifest `refs.json` and
+//! the pack catalog `packs.json` (read only in this release, see [`super::pack_catalog`]).
 //!
-//! Every read and write of either goes through [`RepoStore`]; [`Remote`]'s methods of the same names
+//! Every read and write of them goes through [`RepoStore`]; [`Remote`]'s methods of the same names
 //! are its public face. The exceptions work on whole prefixes, not on packs or the manifest as such:
 //! [`Remote::copy_all_to`], [`Remote::delete_all`], and the key classifiers of backup, fsck and
 //! `maintenance::repack::pack_stats`, which must follow any layout change made here.
@@ -13,17 +14,18 @@
 //!   on its etag. A conflict is
 //!   handed back to the caller and never retried here: each writer has its own merge rule (the push hook
 //!   merges disjoint refs, others re-read and re-check).
-//! - **The live pack set is a LIST** of `objects/pack/`: there is no catalog yet, so a pack becomes live as
-//!   soon as its `.pack` lands. Packs are immutable and named by their content hash.
+//! - **The live pack set is a LIST** of `objects/pack/`: the catalog is advisory and nothing writes it yet,
+//!   so a pack becomes live as soon as its `.pack` lands. Packs are immutable and named by their content hash.
 //! - **Deletion.** A pack is deleted only once every object it holds is in another listed pack (the repack
 //!   confirms its new packs in a fresh listing first). There is no retired prefix yet: the grace period
 //!   before a physical delete is the catalog's job (#588, phase 3) and belongs in this module.
 //! - **AAD is the object's own key.** Moving a pack to another key is a decrypt and re-seal, never a byte
 //!   copy, so a retirement by key prefix would cost a full rewrite.
 
+use super::pack_catalog::{PACK_CATALOG_SUFFIX, PackCatalog};
 use super::{Remote, list_all_keys};
 use crate::storage::{Cas, get_json, put_json};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use futures::stream::{self, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -83,6 +85,27 @@ impl<'a> RepoStore<'a> {
             &remote.cipher,
         )
         .await
+    }
+
+    /// The pack catalog and its etag, `None` when the repo has none (every repo written before the
+    /// catalog existed). Not cached: the etag a later catalog CAS needs must be the stored one.
+    ///
+    /// # Errors
+    ///
+    /// The object exists but doesn't open under its own key, isn't a catalog, or is of a format this
+    /// binary doesn't read (`UnsupportedPackCatalog`). None of these is ever read as "no catalog".
+    pub(crate) async fn get_pack_catalog(&self) -> Result<Option<(PackCatalog, String)>> {
+        let key = self.remote.key(PACK_CATALOG_SUFFIX);
+        let (sealed, etag) = self.remote.backend.get(&key).await?;
+        let Some(etag) = etag else {
+            return Ok(None);
+        };
+        let plain = self
+            .remote
+            .cipher
+            .open(&key, &sealed)
+            .with_context(|| format!("decrypting {key}"))?;
+        Ok(Some((PackCatalog::decode(&key, &plain)?, etag)))
     }
 
     /// `true` if the repo has a manifest. Reads the etag `get` already
