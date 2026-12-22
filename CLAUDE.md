@@ -163,6 +163,25 @@ the range, never by feel:
 - Changes to `.gitignore`, `.conf/` or the passphrase: warn about
   the impact, don't assume.
 
+## Findings
+
+Applies to every feature, with no exception for the optional modules.
+
+- Whatever a test, analysis, audit, review or browser check turns up is
+  documented on the board (area and type tags; `cwe-N` and `sev-*` for
+  security) and then fixed, with a test that fails before the fix. A
+  finding is not closed by reporting it, nor parked as "low" without an
+  owner decision.
+- Improvements noticed on the way get their own task and are carried
+  out, not left as a note.
+- Hardening is the goal of testing a sensitive feature (federation,
+  auth, storage, the loopback modules): exercise every function and
+  interaction, hostile and broken peers and inputs included, then fix
+  what fails.
+- A fix that needs a choice that is the owner's (a public interface,
+  config shape, deleting data) is asked with `kb ask`; work on the rest
+  continues meanwhile.
+
 ## Board tags
 
 Every `kb` entry carries tags from this fixed set; add a new one only when
