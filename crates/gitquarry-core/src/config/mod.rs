@@ -446,7 +446,9 @@ struct RawConfig {
     #[serde(default)]
     allow_push_create: bool,
     /// Whether `X-Forwarded-For`'s last hop may be taken as the client
-    /// address for anonymous git rate limiting. Off by default, and it has
+    /// address for rate limiting: anonymous git, failed logins and API
+    /// credentials, and the client named to federation for its public
+    /// routes (`webui::federation_proxy`). Off by default, and it has
     /// to stay off unless a reverse proxy in front of this server always
     /// sets or appends that header: a client that can set it freely rotates
     /// its own rate-limit bucket at will, which is strictly worse than the

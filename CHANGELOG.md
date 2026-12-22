@@ -161,6 +161,11 @@ serves for the running version.
   most 30 s and checks the instances the other side answers with 16 at a
   time rather than one after another; the tick announces to its sampled
   peers at once.
+- Federation's public rate limit (`/_api/*`, `/_federation/*`) counts each
+  client as core's own limits do: behind a reverse proxy with
+  `trust_forwarded_for = true`, the address the proxy names rather than the
+  proxy's own, which every caller used to share; an IPv6 client counts as
+  its /64.
 
 ## [0.7.0] — 2026-12-19
 

@@ -173,6 +173,54 @@ async fn a_public_api_call_forwards_its_bearer_token_and_nothing_session_related
     }
 }
 
+/// The client federation is told about for `request`, sent from `socket`.
+async fn forwarded_client(trust_forwarded_for: bool, socket: SocketAddr, forwarded: Option<&str>) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, mut rx) = spawn_fake_federation().await;
+    let ctx = Arc::new(AppContext {
+        trust_forwarded_for,
+        ..federated(dir.path(), url)
+    });
+    let app = gitquarry_webui::webui::router(ctx);
+    let mut request = Request::builder().uri("/_api/instance");
+    if let Some(forwarded) = forwarded {
+        request = request.header("x-forwarded-for", forwarded);
+    }
+    let mut request = request.body(Body::empty()).unwrap();
+    request.extensions_mut().insert(ConnectInfo(socket));
+    gitquarry_test_support::send(&app, request).await;
+    let got = received(&mut rx);
+    assert_eq!(got.headers.get_all("x-forwarded-for").iter().count(), 1);
+    got.header("x-forwarded-for").unwrap().to_string()
+}
+
+/// Federation rate-limits public callers by the client core names, so that
+/// name is the one core's own limits use (FED-P-005, FED-P-006): behind a
+/// reverse proxy that `trust_forwarded_for` vouches for, the last hop it
+/// appended, not the proxy's own address that every caller shares; and an
+/// IPv6 client as its /64, which one host routinely holds whole.
+#[tokio::test]
+async fn federation_is_told_the_client_core_s_own_limits_count() {
+    let proxy = SocketAddr::from(([10, 0, 0, 1], 4242));
+    assert_eq!(
+        forwarded_client(true, proxy, Some("198.51.100.1")).await,
+        "198.51.100.1"
+    );
+    assert_eq!(
+        forwarded_client(true, proxy, Some("192.0.2.9, 198.51.100.2")).await,
+        "198.51.100.2"
+    );
+    assert_eq!(
+        forwarded_client(true, proxy, Some("2001:db8:1:2::1")).await,
+        "2001:db8:1:2::/64"
+    );
+    assert_eq!(forwarded_client(true, proxy, None).await, "10.0.0.1");
+    // Without a proxy vouching for the header, a client's claim is ignored.
+    assert_eq!(forwarded_client(false, proxy, Some("198.51.100.1")).await, "10.0.0.1");
+    let v6: SocketAddr = "[2001:db8:1:2::77]:4242".parse().unwrap();
+    assert_eq!(forwarded_client(false, v6, None).await, "2001:db8:1:2::/64");
+}
+
 /// Regression: a proxied `x-www-form-urlencoded` POST used to arrive at
 /// federation with no `Content-Type` at all, and axum's `Form` extractor
 /// there 415s without it.

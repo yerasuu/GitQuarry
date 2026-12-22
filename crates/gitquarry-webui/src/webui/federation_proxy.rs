@@ -24,22 +24,23 @@ use super::{AppError, State_, csrf_field, require_csrf};
 use crate::auth::web::login;
 use crate::settings::web::require_admin_or_federation_moderator;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::FederationLink;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
-use std::net::SocketAddr;
 
 const USER_HEADER: &str = "x-gitquarry-user";
 const USER_UID_HEADER: &str = "x-gitquarry-user-uid";
 const CSRF_HEADER: &str = "x-gitquarry-csrf";
-/// The real client address — federation's own loopback bind never sees
-/// anything but *this* process's address otherwise, since it's never
-/// reachable except through this proxy (see this module's own doc
-/// comment). Federation's `PeerRateLimiter` reads this in preference to
-/// its own `ConnectInfo`, same "trust the reverse proxy's header" pattern
-/// `X-Forwarded-For` always is.
+/// The client federation's `PeerRateLimiter` counts a public request
+/// against — federation's own loopback bind never sees anything but *this*
+/// process's address, since it's never reachable except through this proxy
+/// (see this module's own doc comment). Always set here, never passed on
+/// from the client: it is [`gitquarry_core::api::limits::client`], the key
+/// core's own limits use, so a reverse proxy in front of core
+/// (`trust_forwarded_for`) doesn't fold every caller into its one address
+/// and an IPv6 host can't rotate through its /64.
 const CLIENT_IP_HEADER: &str = "x-forwarded-for";
 /// The first segment of every route [`proxy_public`] serves.
 const PUBLIC_PREFIXES: [&str; 2] = ["_api", "_federation"];
@@ -135,11 +136,7 @@ async fn capped_body(req: Request) -> Result<Bytes, Box<Response>> {
         .map_err(|_| Box::new((StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response()))
 }
 
-pub(crate) async fn proxy_public(
-    State(ctx): State_,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
+pub(crate) async fn proxy_public(State(ctx): State_, req: Request) -> Response {
     let Some(federation) = &ctx.federation else {
         return federation_unavailable();
     };
@@ -162,7 +159,10 @@ pub(crate) async fn proxy_public(
         Err(e) => return e.into_response(),
     };
     let mut headers = passthrough_headers(req.headers());
-    headers.push((CLIENT_IP_HEADER, addr.ip().to_string()));
+    headers.push((
+        CLIENT_IP_HEADER,
+        gitquarry_core::api::limits::client(&ctx, req.headers(), req.extensions()),
+    ));
     let body = match capped_body(req).await {
         Ok(body) => body,
         Err(resp) => return *resp,
