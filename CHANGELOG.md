@@ -21,6 +21,10 @@ serves for the running version.
 
 ### Added
 
+- `tracker:read` and `tracker:write` tokens now reach the issue tracker area of
+  `/_api/v1` (`GET /_api/v1/repos/{uid}/tracker` reports the permission); the
+  issue routes follow. A missing or unreachable tracker answers
+  `tracker_unavailable` (503).
 - The tracker records an issue's history as events (title, labels,
   assignees, milestone, state, parent and dependencies, who closed it and
   why). A merge request that closes an issue adds a `ClosedByMergeRequest`

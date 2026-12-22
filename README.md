@@ -122,7 +122,7 @@ What it is not: a CI/CD system (parked on `feature/cicd`), a hosted service, or 
 ## For AI agents and automation
 
 - HTTP API at `/_api/v1`, addressed by repo `uid`; `GET /_api/v1` lists every route and `GET /_api/v1/openapi.json` is the OpenAPI 3.1 document, with the scope and repo permission each operation needs.
-- API tokens carry scopes (11: `repo:read|write|admin`, `packages:read|write`, `account:read|write`, `admin:read|write`, and `tracker:read|write` reserved) and an optional per-repo ceiling; mint them at `/_account/pat`.
+- API tokens carry scopes (11: `repo:read|write|admin`, `packages:read|write`, `account:read|write`, `admin:read|write`, and `tracker:read|write` for the issue tracker area, whose REST routes are still being added) and an optional per-repo ceiling; mint them at `/_account/pat`.
 - Every write takes `?dry_run=true`, an `Idempotency-Key` header (the first answer is replayed) and, where it applies, `If-Match` for optimistic concurrency. Batch reads fetch several resources in one request.
 - Errors carry one of 24 stable codes, a fixed HTTP status and a hint; lists are paged and rate limits are advertised in `RateLimit-*` headers.
 - `gq` is the command-line client: `--json` on every command, no prompts unless stdin is a terminal, stable exit codes. Build it with `cargo build --release -p gitquarry-cli`; it is not in the server image.
