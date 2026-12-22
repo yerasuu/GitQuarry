@@ -191,6 +191,11 @@ async fn the_digest_survives_a_round_trip() {
     let updated = forge.update_release(created.id, &edited).await.unwrap();
     assert_eq!(updated.fields.digest(), edited.digest());
     assert_ne!(updated.fields.digest(), sent.digest());
+
+    let reread = forge.get_release(created.id).await.unwrap().unwrap();
+    assert_eq!(reread.fields.digest(), edited.digest());
+    forge.delete_release(created.id).await.unwrap();
+    assert!(forge.get_release(created.id).await.unwrap().is_none());
 }
 
 #[test]

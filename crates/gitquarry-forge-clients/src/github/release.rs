@@ -202,6 +202,15 @@ impl ReleaseApi for GitHubForge {
         Ok(Some(release).filter(|r| !r.fields.draft))
     }
 
+    async fn get_release(&self, id: u64) -> Result<Option<RemoteRelease>> {
+        let url = self.repo_api_url(&["releases", &id.to_string()])?.to_string();
+        match self.http.send(self.request(Method::GET, &url)).await {
+            Ok(resp) => Ok(Some(read_json::<GhRelease>(resp, &url).await?.into())),
+            Err(ForgeError::Status { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     async fn create_release(&self, tag: &str, fields: &ReleaseFields) -> Result<RemoteRelease> {
         check_tag(tag)?;
         if !self.tag_exists(tag).await? {

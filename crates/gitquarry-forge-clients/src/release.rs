@@ -111,6 +111,12 @@ pub trait ReleaseApi: Send + Sync {
     /// a caller looking for one goes through [`Self::list_releases`].
     async fn get_release_by_tag(&self, tag: &str) -> Result<Option<RemoteRelease>>;
 
+    /// The release with this id, drafts included, `None` if there is none.
+    /// What a caller re-reads right before [`Self::update_release`], which
+    /// takes no precondition on GitHub: comparing this against what it
+    /// planned from is the only way to notice a forge-side edit in between.
+    async fn get_release(&self, id: u64) -> Result<Option<RemoteRelease>>;
+
     /// Creates a release for a tag that already exists on the forge.
     ///
     /// # Errors
