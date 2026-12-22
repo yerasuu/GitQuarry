@@ -403,6 +403,14 @@ fn tracker_routes(router: Router<Arc<AppContext>>) -> Router<Arc<AppContext>> {
         )
         .route("/_issues/bulk", axum::routing::post(repo::issues::handler_bulk_post))
         .route(
+            "/_issues/filters",
+            axum::routing::post(repo::issues::handler_filter_save_post),
+        )
+        .route(
+            "/_issues/filters/delete",
+            axum::routing::post(repo::issues::handler_filter_delete_post),
+        )
+        .route(
             "/_issues/comment",
             axum::routing::post(repo::issues::handler_comment_post),
         )

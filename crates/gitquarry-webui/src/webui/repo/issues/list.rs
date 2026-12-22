@@ -436,6 +436,10 @@ pub async fn render_issues_list(
         _ => t::no_matches_hint(locale),
     };
     let csrf_html = csrf_field(headers);
+    let saved = match &query.me {
+        Some(_) => super::saved_filters::of_repo(ctx, headers, &target.uid).await,
+        None => Vec::new(),
+    };
     let label_names: Vec<&str> = config.labels.iter().map(|label| label.name.as_str()).collect();
     let orphan_label = query
         .label
@@ -550,6 +554,7 @@ pub async fn render_issues_list(
                 a id="quick-clear" href=(format!("/{}?view=issues", url_encode(repo_name))) { (t::quick_clear_filters(locale)) }
             }
         }
+        (super::saved_filters::panel(repo_name, &query.q, logged_in && query.q_error.is_none(), &saved, &csrf_html, locale))
         p class="muted" id="issue-count" { (t::issue_count(locale, total)) }
         @if can_bulk_manage {
             form method="post" action="/_issues/bulk" {

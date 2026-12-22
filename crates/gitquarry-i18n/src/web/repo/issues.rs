@@ -186,6 +186,12 @@ msg!(quick_filters_label() { Locale::Es => "filtros rapidos", Locale::En => "qui
 msg!(quick_assigned_to_me() { Locale::Es => "asignados a mi", Locale::En => "assigned to me" });
 msg!(quick_created_by_me() { Locale::Es => "creados por mi", Locale::En => "created by me" });
 msg!(quick_clear_filters() { Locale::Es => "quitar filtros", Locale::En => "clear filters" });
+msg!(saved_filters_label() { Locale::Es => "filtros guardados", Locale::En => "saved filters" });
+msg!(save_filter_name_label() { Locale::Es => "nombre del filtro", Locale::En => "filter name" });
+msg!(save_filter_button() { Locale::Es => "guardar este filtro", Locale::En => "save this filter" });
+msg!(delete_filter_button() { Locale::Es => "borrar", Locale::En => "delete" });
+msg!(filter_saved() { Locale::Es => "filtro guardado", Locale::En => "filter saved" });
+msg!(filter_deleted() { Locale::Es => "filtro borrado", Locale::En => "filter deleted" });
 msg!(active_filter(query: &str) { Locale::Es => "filtro activo: {query}", Locale::En => "active filter: {query}" });
 msg!(query_invalid(detail: &str) {
     Locale::Es => "consulta no valida: {detail}",
