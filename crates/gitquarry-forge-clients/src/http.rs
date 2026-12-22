@@ -19,6 +19,13 @@ const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 /// can't overflow the `SystemTime` it is turned into.
 const LONGEST_WAIT: Duration = Duration::from_secs(86_400);
 
+/// Largest JSON answer read into memory. A forge page is a few hundred KiB at
+/// most; the cap stops a hostile or broken one from filling the server's RAM
+/// inside the 15 s request timeout.
+const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
+/// Largest slice of an error body kept for the error message.
+const MAX_ERROR_BYTES: usize = 64 * 1024;
+
 /// How hard a client presses on a forge. Public so the sync can pass its
 /// own bound and tests can collapse the waits.
 #[derive(Debug, Clone)]
@@ -104,6 +111,35 @@ pub fn next_link(headers: &HeaderMap) -> Option<String> {
             let url = target.trim().strip_prefix('<')?.strip_suffix('>')?;
             is_next.then(|| url.to_string())
         })
+}
+
+/// Reads at most `cap` bytes of `resp`'s body; the flag says more was left.
+async fn read_capped(mut resp: reqwest::Response, cap: usize) -> reqwest::Result<(Vec<u8>, bool)> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        let room = cap - out.len();
+        if chunk.len() > room {
+            out.extend_from_slice(&chunk[..room]);
+            return Ok((out, true));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok((out, false))
+}
+
+/// Deserializes a 2xx body, failing once it passes [`MAX_JSON_BYTES`].
+pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response, url: &str) -> anyhow::Result<T> {
+    use anyhow::Context;
+    if resp.content_length().is_some_and(|len| len > MAX_JSON_BYTES as u64) {
+        anyhow::bail!("{url} answered with more than {MAX_JSON_BYTES} bytes");
+    }
+    let (body, truncated) = read_capped(resp, MAX_JSON_BYTES)
+        .await
+        .with_context(|| format!("{url} body could not be read"))?;
+    if truncated {
+        anyhow::bail!("{url} answered with more than {MAX_JSON_BYTES} bytes");
+    }
+    serde_json::from_slice(&body).with_context(|| format!("{url} returned malformed JSON"))
 }
 
 pub(crate) struct ForgeHttp {
@@ -237,7 +273,12 @@ impl ForgeHttp {
             return Step::Done(Ok(resp));
         }
         let headers = resp.headers().clone();
-        let body = resp.text().await.unwrap_or_default();
+        // A truncated error body still explains the failure; the cap only
+        // keeps a hostile forge from streaming megabytes into the message.
+        let body = read_capped(resp, MAX_ERROR_BYTES)
+            .await
+            .map(|(bytes, _)| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
         if let Some(wait) = rate_limit_wait(status, &headers, &body, attempt) {
             let until = SystemTime::now() + wait;
             warn!(%url, status = status.as_u16(), wait_secs = wait.as_secs(), "forge rate limit");

@@ -18,6 +18,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
+futures = { workspace = true }
 gitquarry-test-support = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
 

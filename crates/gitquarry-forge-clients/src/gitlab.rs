@@ -4,7 +4,7 @@
 //! [`super::ForgeApi`] shape `github.rs` already validated against a real
 //! account.
 
-use super::http::ForgeHttp;
+use super::http::{ForgeHttp, read_json};
 use super::{ForgeApi, ForgeError, MrPatch, NewRemoteMr, Pacing, RemoteComment, RemoteMr, RemoteMrState};
 use anyhow::{Context, Result, bail};
 use reqwest::Method;
@@ -193,16 +193,10 @@ struct GlNewNote<'a> {
     body: &'a str,
 }
 
-async fn json<T: for<'de> Deserialize<'de>>(resp: reqwest::Response, url: &str) -> Result<T> {
-    resp.json()
-        .await
-        .with_context(|| format!("{url} returned malformed JSON"))
-}
-
 impl GitLabForge {
     async fn get_json<T: for<'de> Deserialize<'de>>(&self, url: &str) -> Result<T> {
         let resp = self.http.send(self.request(Method::GET, url)).await?;
-        json(resp, url).await
+        read_json(resp, url).await
     }
 }
 
@@ -254,7 +248,7 @@ impl ForgeApi for GitLabForge {
             description: &new.body,
         });
         let resp = self.http.send(req).await?;
-        Ok(json::<GlMergeRequest>(resp, &url).await?.into())
+        Ok(read_json::<GlMergeRequest>(resp, &url).await?.into())
     }
 
     async fn update_merge_request(&self, number: u64, patch: MrPatch) -> Result<()> {
@@ -325,7 +319,7 @@ impl ForgeApi for GitLabForge {
             .http
             .send(self.request(Method::POST, &url).json(&GlNewNote { body }))
             .await?;
-        let note: GlNote = json(resp, &url).await?;
+        let note: GlNote = read_json(resp, &url).await?;
         Ok(RemoteComment {
             id: note.id,
             author: note.author.username,

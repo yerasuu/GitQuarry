@@ -184,3 +184,30 @@ fn next_link_picks_the_next_relation() {
     assert_eq!(next_link(&headers).as_deref(), Some("https://api.github.com/x?page=3"));
     assert_eq!(next_link(&reqwest::header::HeaderMap::new()), None);
 }
+
+#[tokio::test]
+async fn a_json_answer_past_the_cap_is_refused() {
+    let app = axum::Router::new().fallback(|| async {
+        // No content-length is known up front for a streamed body.
+        let chunks = (0..20).map(|_| Ok::<_, std::convert::Infallible>(vec![b' '; 1024 * 1024]));
+        axum::body::Body::from_stream(futures::stream::iter(chunks))
+    });
+    let url = serve(app).await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+
+    let err = forge.get_merge_request(7).await.unwrap_err();
+
+    assert!(err.to_string().contains("more than"), "{err:#}");
+}
+
+#[tokio::test]
+async fn an_error_body_is_cut_to_a_bounded_message() {
+    let app = axum::Router::new().fallback(|| async { (StatusCode::NOT_FOUND, "x".repeat(1024 * 1024)) });
+    let url = serve(app).await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+
+    let err = forge.accept_merge_request(7).await.unwrap_err();
+
+    let msg = err.to_string();
+    assert!(msg.len() < 70 * 1024, "message of {} bytes", msg.len());
+}

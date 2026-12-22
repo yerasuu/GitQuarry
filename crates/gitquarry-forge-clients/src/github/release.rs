@@ -2,7 +2,8 @@
 //! (`docs/external-mirror-concept.md` §9.2, §9.4). No asset transfer here:
 //! assets are only read back as part of a release.
 
-use super::{GitHubForge, MAX_PAGES, PER_PAGE, json};
+use super::{GitHubForge, MAX_PAGES, PER_PAGE};
+use crate::http::read_json;
 use crate::{
     Conditional, DeleteOutcome, ForgeError, ReleaseApi, ReleaseCaps, ReleaseFields, RemoteAsset, RemoteRelease,
 };
@@ -152,7 +153,7 @@ impl ReleaseApi for GitHubForge {
             Conditional::Fresh { value, etag } => (value, etag),
         };
         let mut next = self.checked_next(crate::next_link(resp.headers()))?;
-        let mut out: Vec<RemoteRelease> = json::<Vec<GhRelease>>(resp, &url)
+        let mut out: Vec<RemoteRelease> = read_json::<Vec<GhRelease>>(resp, &url)
             .await?
             .into_iter()
             .map(RemoteRelease::from)
@@ -185,7 +186,7 @@ impl ReleaseApi for GitHubForge {
             Err(ForgeError::Status { status: 404, .. }) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let release = RemoteRelease::from(json::<GhRelease>(resp, &url).await?);
+        let release = RemoteRelease::from(read_json::<GhRelease>(resp, &url).await?);
         // GitHub resolves only published releases by tag; a server that
         // answers with a draft anyway would break the contract callers
         // rely on to tell drafts apart.
@@ -211,7 +212,7 @@ impl ReleaseApi for GitHubForge {
             make_latest: "legacy",
         });
         let resp = self.http.send(req).await?;
-        Ok(json::<GhRelease>(resp, &url).await?.into())
+        Ok(read_json::<GhRelease>(resp, &url).await?.into())
     }
 
     async fn update_release(&self, id: u64, fields: &ReleaseFields) -> Result<RemoteRelease> {
@@ -223,7 +224,7 @@ impl ReleaseApi for GitHubForge {
             prerelease: fields.prerelease,
         });
         let resp = self.http.send(req).await?;
-        Ok(json::<GhRelease>(resp, &url).await?.into())
+        Ok(read_json::<GhRelease>(resp, &url).await?.into())
     }
 
     async fn delete_release(&self, id: u64) -> Result<DeleteOutcome> {

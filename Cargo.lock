@@ -2064,6 +2064,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "futures",
  "gitquarry-test-support",
  "reqwest 0.13.5",
  "serde",

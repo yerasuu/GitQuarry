@@ -5,7 +5,7 @@
 //! `state`/`open`/`closed` rather than a separate `"merged"` state string,
 //! MR comments modeled as issue comments.
 
-use super::http::ForgeHttp;
+use super::http::{ForgeHttp, read_json};
 use super::{ForgeApi, ForgeError, MrPatch, NewRemoteMr, Pacing, RemoteComment, RemoteMr, RemoteMrState};
 use anyhow::{Context, Result, bail};
 use reqwest::Method;
@@ -201,16 +201,10 @@ struct GtNewComment<'a> {
     body: &'a str,
 }
 
-async fn json<T: for<'de> Deserialize<'de>>(resp: reqwest::Response, url: &str) -> Result<T> {
-    resp.json()
-        .await
-        .with_context(|| format!("{url} returned malformed JSON"))
-}
-
 impl CodebergForge {
     async fn get_json<T: for<'de> Deserialize<'de>>(&self, url: &str) -> Result<T> {
         let resp = self.http.send(self.request(Method::GET, url)).await?;
-        json(resp, url).await
+        read_json(resp, url).await
     }
 }
 
@@ -257,7 +251,7 @@ impl ForgeApi for CodebergForge {
             base: &new.base,
         });
         let resp = self.http.send(req).await?;
-        Ok(json::<GtPullRequest>(resp, &url).await?.into())
+        Ok(read_json::<GtPullRequest>(resp, &url).await?.into())
     }
 
     async fn update_merge_request(&self, number: u64, patch: MrPatch) -> Result<()> {
@@ -312,6 +306,6 @@ impl ForgeApi for CodebergForge {
             .http
             .send(self.request(Method::POST, &url).json(&GtNewComment { body }))
             .await?;
-        Ok(json::<GtComment>(resp, &url).await?.into())
+        Ok(read_json::<GtComment>(resp, &url).await?.into())
     }
 }

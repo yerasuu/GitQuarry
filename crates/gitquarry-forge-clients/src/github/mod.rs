@@ -4,7 +4,7 @@
 
 mod release;
 
-use super::http::ForgeHttp;
+use super::http::{ForgeHttp, read_json};
 use super::{Conditional, ForgeApi, ForgeError, MrPatch, NewRemoteMr, Pacing, RemoteComment, RemoteMr, RemoteMrState};
 use anyhow::{Context, Result, bail};
 use reqwest::Method;
@@ -78,7 +78,7 @@ impl GitHubForge {
         {
             Conditional::NotModified => Ok(Conditional::NotModified),
             Conditional::Fresh { value, etag } => Ok(Conditional::Fresh {
-                value: json::<GhPullRequest>(value, &url).await?.into(),
+                value: read_json::<GhPullRequest>(value, &url).await?.into(),
                 etag,
             }),
         }
@@ -241,17 +241,11 @@ struct GhNewComment<'a> {
     body: &'a str,
 }
 
-async fn json<T: for<'de> Deserialize<'de>>(resp: reqwest::Response, url: &str) -> Result<T> {
-    resp.json()
-        .await
-        .with_context(|| format!("{url} returned malformed JSON"))
-}
-
 impl GitHubForge {
     async fn get_json<T: for<'de> Deserialize<'de>>(&self, url: &str) -> Result<(T, Option<String>)> {
         let resp = self.http.send(self.request(Method::GET, url)).await?;
         let next = super::next_link(resp.headers());
-        Ok((json(resp, url).await?, next))
+        Ok((read_json(resp, url).await?, next))
     }
 
     /// The next page's URL, refused unless it stays on this forge's API:
@@ -318,7 +312,7 @@ impl ForgeApi for GitHubForge {
             base: &new.base,
         });
         let resp = self.http.send(req).await?;
-        Ok(json::<GhPullRequest>(resp, &url).await?.into())
+        Ok(read_json::<GhPullRequest>(resp, &url).await?.into())
     }
 
     async fn update_merge_request(&self, number: u64, patch: MrPatch) -> Result<()> {
@@ -382,6 +376,6 @@ impl ForgeApi for GitHubForge {
             .http
             .send(self.request(Method::POST, &url).json(&GhNewComment { body }))
             .await?;
-        Ok(json::<GhComment>(resp, &url).await?.into())
+        Ok(read_json::<GhComment>(resp, &url).await?.into())
     }
 }
