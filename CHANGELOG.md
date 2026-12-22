@@ -92,6 +92,14 @@ serves for the running version.
   host name for the host key (`HostKeyAlias`), in batch mode. For those
   fetches it sets its own `core.sshCommand`, overriding one in the server
   user's git config.
+- Browsing a peer's repo (`/_remote/<peer>/<repo>`) no longer lets an
+  anonymous visitor make the server fetch: a visitor sees what is already
+  mirrored and is sent to the login page otherwise. Only repos the peer lists
+  as public open at all. A mirror is fetched at most once a minute, at most 4
+  fetches from peers run at once (a request waits up to 30 s for one, then
+  gets a 503), each git run against a peer is killed after 10 minutes or once
+  the pack it receives passes 1 GiB, a peer gets at most 256 mirrors, and a
+  failed first fetch leaves no mirror behind.
 
 ## [0.7.0] — 2026-12-19
 

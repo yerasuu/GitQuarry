@@ -820,10 +820,10 @@ impl AppContext {
     /// at add time, `repo_name` by the caller's own
     /// `validate::sanitize_path` before this is ever called), so it can
     /// never collide with a local mirror's own uid-keyed path or lock —
-    /// uids are opaque hex, never containing `/`. Synced unconditionally on
-    /// every call, same as `sync_bare_repo_from_s3` — no separate
-    /// staleness check, `git fetch --prune` is already a cheap no-op when
-    /// nothing changed on the peer's side.
+    /// uids are opaque hex, never containing `/`. Fetched unless it was
+    /// fetched within [`crate::mirror::peer::PEER_REFETCH_INTERVAL`], with at
+    /// most a few fetches from peers running at once and each one bounded
+    /// ([`crate::git::PeerFetchLimits`]).
     ///
     /// Takes a bare `(peer_label, git_base_url)` pair rather than a
     /// `crate::federation::entities::Peer` — after the core/federation
@@ -831,6 +831,13 @@ impl AppContext {
     /// core no longer keeps that type around just to call this; every
     /// caller that still has an old `Peer` value passes its two fields
     /// explicitly instead.
+    ///
+    /// # Errors
+    ///
+    /// The URL refused by [`crate::peer_guard::check`], a new mirror past
+    /// [`crate::mirror::peer::MAX_MIRRORS_PER_PEER`] for this peer,
+    /// [`crate::mirror::peer::PeerFetchBusy`], or a failed fetch. A mirror
+    /// this call created and couldn't fill is removed again.
     pub async fn open_remote_mirror_at(
         &self,
         peer_label: &str,
@@ -838,11 +845,63 @@ impl AppContext {
         repo_name: &str,
     ) -> Result<PeerMirror> {
         let rel = format!("_remote/{peer_label}/{repo_name}");
+        let path = self.mirror_path(&rel)?;
+        let existed = tokio::fs::try_exists(path.join("HEAD")).await.unwrap_or(false);
+        if !existed {
+            let peer_root = self.mirror_path(&format!("_remote/{peer_label}"))?;
+            if crate::mirror::peer::count_mirrors(&peer_root).await >= crate::mirror::peer::MAX_MIRRORS_PER_PEER {
+                bail!(
+                    "this server already mirrors {} repos of {peer_label}",
+                    crate::mirror::peer::MAX_MIRRORS_PER_PEER
+                );
+            }
+        }
         let url = format!("{}/{repo_name}", git_base_url.trim_end_matches('/'));
         let peer = crate::peer_guard::check(&url, self.peer_transport()).await?;
         let sync = crate::mirror::FromRemoteUrl { peer: &peer };
-        let (path, guard) = self.open_mirror_common(&rel, sync, Access::Query).await?;
-        Ok(PeerMirror { path, _guard: guard })
+        match self.open_mirror_common(&rel, sync, Access::Query).await {
+            Ok((path, guard)) => Ok(PeerMirror { path, _guard: guard }),
+            Err(e) => {
+                if !existed {
+                    self.discard_empty_peer_mirror(&rel, &path).await;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// [`Self::open_remote_mirror_at`] without the fetch, for a visitor who
+    /// may only read what is already mirrored: `None` when nothing is, and
+    /// nothing is created.
+    ///
+    /// # Errors
+    ///
+    /// `peer_label`/`repo_name` making a path outside `mirrors_root`.
+    pub async fn open_existing_remote_mirror(&self, peer_label: &str, repo_name: &str) -> Result<Option<PeerMirror>> {
+        let rel = format!("_remote/{peer_label}/{repo_name}");
+        let path = self.mirror_path(&rel)?;
+        let guard = self.locks.lock(&rel).await;
+        if !tokio::fs::try_exists(path.join("HEAD")).await.unwrap_or(false) {
+            return Ok(None);
+        }
+        // Best-effort for the reason `open_mirror_read` gives.
+        if let Err(e) = crate::mirror::gc::touch_last_access_if_stale(&path).await {
+            warn!(error = %e, "couldn't touch mirror last-access marker");
+        }
+        Ok(Some(PeerMirror { path, _guard: guard }))
+    }
+
+    /// Removes the mirror a failed first fetch left at `path`, unless another
+    /// request filled it in the meantime: without this every failed name
+    /// would stay on disk, and count against the peer's limit, until `gc`.
+    async fn discard_empty_peer_mirror(&self, rel: &str, path: &Path) {
+        let _guard = self.locks.lock(rel).await;
+        if crate::git::list_refs(path).await.is_ok_and(|refs| !refs.is_empty()) {
+            return;
+        }
+        if let Err(e) = tokio::fs::remove_dir_all(path).await {
+            warn!(path = %path.display(), error = %e, "couldn't remove a peer mirror whose first fetch failed");
+        }
     }
 
     /// How core may reach a peer: [`FederationLink::peer_transport`], and

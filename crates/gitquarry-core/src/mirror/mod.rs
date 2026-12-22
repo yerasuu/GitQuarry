@@ -12,6 +12,7 @@ pub mod deleted_repo_sweep;
 pub mod gc;
 mod hook;
 mod hygiene;
+pub mod peer;
 pub mod policy;
 pub mod recent;
 
@@ -383,7 +384,7 @@ async fn apply_pushed_head(bare_repo: &Path) -> Result<()> {
 /// actual git plumbing (`--prune`, HEAD-symref discovery) lives in
 /// [`git::fetch_remote_url`].
 pub async fn sync_bare_repo_from_remote_url(bare_repo: &Path, peer: &crate::peer_guard::CheckedPeerUrl) -> Result<()> {
-    git::fetch_remote_url(bare_repo, peer).await
+    git::fetch_remote_url(bare_repo, peer, &git::PeerFetchLimits::default()).await
 }
 
 /// How a local bare mirror gets its refs/packs made current — the one seam
@@ -426,10 +427,16 @@ pub(crate) struct FromRemoteUrl<'a> {
 
 impl SyncStrategy for FromRemoteUrl<'_> {
     async fn sync(&self, bare_repo: &Path) -> Result<()> {
+        if peer::fetched_recently(bare_repo).await {
+            return Ok(());
+        }
+        let _slot = peer::fetch_slot().await?;
+        peer::mark_fetch_attempt(bare_repo).await?;
         sync_bare_repo_from_remote_url(bare_repo, self.peer).await
     }
 
     async fn object_format(&self) -> Result<git::ObjectFormat> {
+        let _slot = peer::fetch_slot().await?;
         git::remote_object_format(self.peer).await
     }
 }

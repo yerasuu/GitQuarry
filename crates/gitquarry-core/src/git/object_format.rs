@@ -82,7 +82,8 @@ pub async fn remote_object_format(peer: &CheckedPeerUrl) -> Result<ObjectFormat>
         .git_args()
         .chain([OsStr::new("ls-remote"), OsStr::new("--end-of-options"), OsStr::new(url)])
         .collect();
-    let out = run_text(None, &args).await?;
+    let out = super::peer_fetch::run_peer(None, &args, &super::PeerFetchLimits::default()).await?;
+    let out = String::from_utf8_lossy(&out);
     let Some(oid) = out.lines().find_map(|line| line.split_whitespace().next()) else {
         return Ok(ObjectFormat::Sha1);
     };

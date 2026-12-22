@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use gitquarry_core::app::{AppContext, FederationLink};
 use gitquarry_core::peer_guard::PeerTransport;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
-use gitquarry_test_support::{Session, Work, ctx};
+use gitquarry_test_support::{Session, Work, ctx, user};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -67,21 +67,33 @@ async fn git_peer(root: &Path) -> String {
     serve(gitquarry_webui::webui::router(peer)).await
 }
 
-/// A federation process that knows one peer, `instance-b`, at these URLs.
+/// A federation process that knows one peer, `instance-b`, at these URLs,
+/// listing `acme/demo` as public.
 async fn federation_knowing(web_base_url: String, git_base_url: String) -> String {
     let peer = serde_json::json!({
         "web_base_url": web_base_url,
         "git_base_url": git_base_url,
         "banned": false,
     });
-    serve(axum::Router::new().route(
-        "/_internal-out/peer/instance-b",
-        axum::routing::get(move || async move { axum::Json(peer) }),
-    ))
+    let listing =
+        serde_json::json!([{"peer_name": "instance-b", "repos": [{"name": "acme/demo", "description": null}]}]);
+    serve(
+        axum::Router::new()
+            .route(
+                "/_internal-out/peer/instance-b",
+                axum::routing::get(move || async move { axum::Json(peer) }),
+            )
+            .route(
+                "/_internal-out/peer-repos",
+                axum::routing::get(move || async move { axum::Json(listing) }),
+            ),
+    )
     .await
 }
 
-fn instance(root: &Path, federation: String, peer_transport: PeerTransport) -> axum::Router {
+/// This instance, with `alice` logged in: only a logged-in visit makes it
+/// fetch a peer's repo.
+async fn instance(root: &Path, federation: String, peer_transport: PeerTransport) -> (axum::Router, Session) {
     let ctx = AppContext {
         federation: Some(FederationLink {
             base_url: federation,
@@ -91,7 +103,10 @@ fn instance(root: &Path, federation: String, peer_transport: PeerTransport) -> a
         }),
         ..ctx(root)
     };
-    gitquarry_webui::webui::router(Arc::new(ctx))
+    user(&ctx, "alice", false).await;
+    let app = gitquarry_webui::webui::router(Arc::new(ctx));
+    let alice = Session::login(&app, "alice").await;
+    (app, alice)
 }
 
 #[tokio::test]
@@ -99,9 +114,9 @@ async fn a_peer_on_an_internal_address_is_never_contacted_by_default() {
     let (addr, hits) = counting_listener().await;
     let federation = federation_knowing(format!("https://{addr}"), format!("https://{addr}")).await;
     let dir = tempfile::tempdir().unwrap();
-    let app = instance(dir.path(), federation, PeerTransport::SecureOnly);
+    let (app, alice) = instance(dir.path(), federation, PeerTransport::SecureOnly).await;
 
-    let page = Session::get_as(&app, "/_remote/instance-b/acme/demo?view=merges", None).await;
+    let page = alice.get(&app, "/_remote/instance-b/acme/demo?view=merges").await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
     assert!(page.body.contains("allow_insecure_peers"), "{}", page.body);
     assert_eq!(hits.load(Ordering::SeqCst), 0, "the internal peer was contacted");
@@ -122,9 +137,9 @@ async fn the_pr_tab_does_not_follow_a_peer_redirect() {
     .await;
     let federation = federation_knowing(web_base_url, git_base_url).await;
     let dir_a = tempfile::tempdir().unwrap();
-    let app = instance(dir_a.path(), federation, PeerTransport::AllowInsecure);
+    let (app, alice) = instance(dir_a.path(), federation, PeerTransport::AllowInsecure).await;
 
-    let page = Session::get_as(&app, "/_remote/instance-b/acme/demo?view=merges", None).await;
+    let page = alice.get(&app, "/_remote/instance-b/acme/demo?view=merges").await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
     assert!(page.body.contains("302"), "{}", page.body);
     assert_eq!(hits.load(Ordering::SeqCst), 0, "the redirect was followed");

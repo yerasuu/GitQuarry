@@ -29,7 +29,7 @@ use crate::webui::{AppError, State_, effective_density, effective_locale, effect
 use anyhow::Result;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::git;
 use gitquarry_core::validate;
@@ -75,11 +75,36 @@ pub(crate) async fn handler_remote_repo(
         )));
     }
 
+    // Only what the peer itself lists as public, so a name nobody published
+    // never becomes a fetch or a directory here.
+    if !peer_lists(federation, &peer_name, &repo_name).await {
+        return Err(AppError::not_found(anyhow::anyhow!(
+            "{}",
+            gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &repo_name)
+        )));
+    }
+    let viewer = login::current_user(&ctx, &headers).await;
+    // A visitor reads what is already mirrored and never makes this server
+    // fetch: fetching is outbound traffic and disk spent on someone's behalf,
+    // so it takes an account.
+    let mirror = match &viewer {
+        Some(_) => ctx
+            .open_remote_mirror_at(&peer_name, &peer.git_base_url, &repo_name)
+            .await
+            .map_err(remote_fetch_error)?,
+        None => match ctx
+            .open_existing_remote_mirror(&peer_name, &repo_name)
+            .await
+            .map_err(AppError::bad_request)?
+        {
+            Some(mirror) => mirror,
+            None => {
+                let here = format!("/_remote/{peer_name}/{repo_name}");
+                return Ok(Redirect::to(&format!("/_login?return_to={}", webui::url_encode(&here))).into_response());
+            }
+        },
+    };
     let topnav = login::topnav(&ctx, &headers).await;
-    let mirror = ctx
-        .open_remote_mirror_at(&peer_name, &peer.git_base_url, &repo_name)
-        .await
-        .map_err(AppError::bad_request)?;
     // Combined so every link `render_tree`/`render_blob`/`render_log`/
     // `render_blame`/their own internal breadcrumbs build (they only ever
     // take a plain `repo_name: &str`) stays under `/_remote/<peer>/<repo>`
@@ -118,7 +143,6 @@ pub(crate) async fn handler_remote_repo(
     let density = effective_density(&ctx, &headers).await;
     let body = match view {
         "summary" => {
-            let viewer = login::current_user(&ctx, &headers).await;
             render_remote_summary(
                 &ctx,
                 &mirror.path,
@@ -160,7 +184,6 @@ pub(crate) async fn handler_remote_repo(
             let peer_api = gitquarry_core::peer_guard::check(&peer.web_base_url, federation.peer_transport)
                 .await
                 .map_err(AppError::bad_request)?;
-            let viewer = login::current_user(&ctx, &headers).await;
             let credential = match &viewer {
                 Some(u) => federation_client::lookup_credential(federation, &peer_name, &u.uid).await,
                 None => None,
@@ -200,6 +223,28 @@ pub(crate) async fn handler_remote_repo(
     };
     let header = render_remote_header(&peer_name, &repo_name, &link_name, rev, active_tab, locale);
     Ok(Html(layout(&repo_name, &header, &body, &topnav, theme, density, locale)).into_response())
+}
+
+/// Whether `peer_name` lists `repo_name` among its public repos, as
+/// federation last read them (cached there for a minute). An unreachable
+/// federation lists nothing.
+async fn peer_lists(federation: &gitquarry_core::app::FederationLink, peer_name: &str, repo_name: &str) -> bool {
+    federation_client::peer_repos(federation)
+        .await
+        .into_iter()
+        .any(|(peer, repos)| peer == peer_name && repos.iter().any(|repo| repo.name == repo_name))
+}
+
+/// Every fetch slot taken is this server being busy, not a bad request.
+fn remote_fetch_error(error: anyhow::Error) -> AppError {
+    if error
+        .chain()
+        .any(|cause| cause.is::<gitquarry_core::mirror::peer::PeerFetchBusy>())
+    {
+        AppError::service_unavailable(error)
+    } else {
+        AppError::bad_request(error)
+    }
 }
 
 /// Minimal chrome for a remote repo page — deliberately not

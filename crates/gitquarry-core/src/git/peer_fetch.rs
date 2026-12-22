@@ -1,0 +1,181 @@
+//! git runs against a linked peer's URL (federation layer 2). The peer
+//! decides how long it takes to answer and how much it sends, so every run
+//! here is bounded in time and in the size of the pack it writes.
+
+use super::{describe, list_refs, set_head};
+use crate::peer_guard::CheckedPeerUrl;
+use anyhow::{Context, Result, anyhow, bail};
+use std::ffi::OsStr;
+use std::path::Path;
+use std::time::Duration;
+use tokio::process::Command;
+
+/// What one fetch from a peer may cost this server.
+#[derive(Debug, Clone, Copy)]
+pub struct PeerFetchLimits {
+    /// Wall-clock time for each git run against the peer, after which git is
+    /// killed: a peer that trickles bytes or never answers would otherwise
+    /// hold the mirror's lock, and the search that shares it, for as long
+    /// as it likes.
+    pub timeout: Duration,
+    /// Largest file the fetch may write, which with `fetch.unpackLimit=1` is
+    /// the one pack it receives.
+    pub max_pack_bytes: u64,
+}
+
+impl Default for PeerFetchLimits {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(600),
+            max_pack_bytes: 1024 * 1024 * 1024,
+        }
+    }
+}
+
+/// Mirrors a linked peer's entire ref set into `bare_repo` via a real `git
+/// fetch` against its own URL — federation layer 2's remote-content sync
+/// (`docs/federation-concept.md`). `--prune --prune-tags` makes local refs
+/// match the peer's exactly (added, moved, or removed), same "sync = full
+/// reconciliation, not just fast-forward" semantics
+/// `mirror::sync_bare_repo_from_s3` gets for free from its own
+/// manifest-diff loop.
+///
+/// The URL is peer-controlled, so it goes after `--end-of-options` like
+/// every other untrusted arg this module passes to git, and every run against
+/// it carries [`CheckedPeerUrl::git_args`].
+///
+/// # Errors
+///
+/// git failing, or a run going past `limits`: then git is killed and the
+/// partial pack it left is removed, so a refused fetch changes nothing.
+pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> Result<()> {
+    let args: Vec<&OsStr> = peer
+        .git_args()
+        .chain([
+            // Always one pack, never loose objects, so the size limit on a
+            // single file bounds the whole fetch.
+            OsStr::new("-c"),
+            OsStr::new("fetch.unpackLimit=1"),
+            // A peer that stops sending is dropped after a minute rather
+            // than at the end of the whole timeout.
+            OsStr::new("-c"),
+            OsStr::new("http.lowSpeedLimit=1000"),
+            OsStr::new("-c"),
+            OsStr::new("http.lowSpeedTime=60"),
+            OsStr::new("fetch"),
+            OsStr::new("--prune"),
+            OsStr::new("--prune-tags"),
+            OsStr::new("--end-of-options"),
+            OsStr::new(peer.url()),
+            OsStr::new("+refs/*:refs/*"),
+        ])
+        .collect();
+    if let Err(e) = run_peer(Some(bare_repo), &args, limits).await {
+        if remove_partial_packs(bare_repo).await >= limits.max_pack_bytes {
+            bail!(
+                "fetching {} was stopped: the peer sent more than {} bytes",
+                peer.url(),
+                limits.max_pack_bytes
+            );
+        }
+        return Err(e);
+    }
+
+    if let Some(target) = remote_head_symref(peer, limits).await?
+        && list_refs(bare_repo).await?.iter().any(|r| r == &target)
+    {
+        set_head(bare_repo, &target).await?;
+    }
+    Ok(())
+}
+
+/// `git ls-remote --symref <url> HEAD`'s target ref, if the peer advertises
+/// one — `None` if it doesn't (a missing/unreadable HEAD symref just leaves
+/// `bare_repo`'s existing HEAD, whatever it already was, untouched), never
+/// an error over this alone: a peer not advertising a symref is a shrug, not
+/// a failed sync.
+async fn remote_head_symref(peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> Result<Option<String>> {
+    let args: Vec<&OsStr> = peer
+        .git_args()
+        .chain([
+            OsStr::new("ls-remote"),
+            OsStr::new("--symref"),
+            OsStr::new("--end-of-options"),
+            OsStr::new(peer.url()),
+            OsStr::new("HEAD"),
+        ])
+        .collect();
+    let out = run_peer(None, &args, limits).await?;
+    Ok(String::from_utf8_lossy(&out).lines().find_map(|line| {
+        line.strip_prefix("ref: ")
+            .and_then(|rest| rest.split('\t').next())
+            .map(str::to_string)
+    }))
+}
+
+/// `git <args>` killed once it runs past `limits.timeout` or writes a file
+/// larger than `limits.max_pack_bytes`. The size limit is the process's
+/// `RLIMIT_FSIZE`, set by `sh`'s `ulimit` right before it `exec`s git (this
+/// crate forbids the `unsafe` a `pre_exec` would need): git and every helper
+/// it starts inherit it, and the kernel stops the write that crosses it, so
+/// the limit holds however fast the peer sends. The arguments reach git as
+/// `"$@"`, never through the shell's parser.
+pub(super) async fn run_peer(git_dir: Option<&Path>, args: &[&OsStr], limits: &PeerFetchLimits) -> Result<Vec<u8>> {
+    // POSIX `ulimit -f` counts 512-byte blocks.
+    let blocks = limits.max_pack_bytes.div_ceil(512).max(1).to_string();
+    let mut cmd = Command::from(gitquarry_config::child_command("sh"));
+    if let Some(dir) = git_dir {
+        cmd.env("GIT_DIR", dir);
+    }
+    cmd.args([
+        OsStr::new("-c"),
+        OsStr::new("ulimit -f \"$1\" || exit 125; shift; exec git \"$@\""),
+        OsStr::new("sh"),
+        OsStr::new(&blocks),
+    ])
+    .args(args)
+    .stdin(std::process::Stdio::null())
+    // Dropping the output future on timeout drops the child, and this reaps it.
+    .kill_on_drop(true);
+    let out = tokio::time::timeout(limits.timeout, cmd.output())
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "git {} didn't finish within {}s and was killed",
+                describe(args),
+                limits.timeout.as_secs()
+            )
+        })?
+        .with_context(|| format!("couldn't run git {}", describe(args)))?;
+    if !out.status.success() {
+        bail!(
+            "git {} failed: {}",
+            describe(args),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(out.stdout)
+}
+
+/// What a stopped `index-pack` leaves in `objects/pack`: its temporary pack
+/// and index, never referenced by anything and never cleaned by git itself
+/// until a `gc` that mirrors don't run. Returns the size of the largest one,
+/// which is the size limit when that is what stopped it.
+async fn remove_partial_packs(bare_repo: &Path) -> u64 {
+    let mut largest = 0;
+    let Ok(mut entries) = tokio::fs::read_dir(bare_repo.join("objects/pack")).await else {
+        return largest;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if !entry.file_name().to_string_lossy().starts_with("tmp_") {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata().await {
+            largest = largest.max(meta.len());
+        }
+        if let Err(e) = tokio::fs::remove_file(entry.path()).await {
+            tracing::warn!(path = %entry.path().display(), error = %e, "couldn't remove a partial peer pack");
+        }
+    }
+    largest
+}

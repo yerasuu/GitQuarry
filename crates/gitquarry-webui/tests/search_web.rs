@@ -272,10 +272,18 @@ async fn a_peer_repo_is_searched_from_its_mirror_and_never_synced_by_search() {
     let html = search(&ctx_a, "?q=fresh").await;
     assert!(!html.contains("fresh.txt"), "search fetched from the peer: {html}");
 
-    ctx_a
-        .open_remote_mirror_at("instance-b", &peer_url, "acme/demo")
+    // Opening it again this soon wouldn't fetch (one fetch a minute per
+    // mirror), so the resync is the fetch itself.
+    let peer = gitquarry_core::peer_guard::check(&format!("{peer_url}/acme/demo"), ctx_a.peer_transport())
         .await
         .unwrap();
+    gitquarry_core::git::fetch_remote_url(
+        &ctx_a.mirrors_root.join("_remote/instance-b/acme/demo"),
+        &peer,
+        &gitquarry_core::git::PeerFetchLimits::default(),
+    )
+    .await
+    .unwrap();
     let html = search(&ctx_a, "?q=fresh").await;
     assert!(
         html.contains(">fresh.txt<"),

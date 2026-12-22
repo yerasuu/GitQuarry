@@ -1,0 +1,183 @@
+//! What one `git fetch` against a peer may cost this server (FED-M-007,
+//! FED-M-008): bounded in time and in the size of the pack it writes, and
+//! leaving nothing half-written behind, against real sockets.
+
+use gitquarry_core::git::{PeerFetchLimits, fetch_remote_url};
+use gitquarry_core::peer_guard::{PeerTransport, check};
+use gitquarry_core::storage::entities::{RepoConfig, Visibility};
+use gitquarry_test_support::{Work, ctx, git};
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Another instance serving a public `acme/demo` whose one commit holds
+/// `bytes` of data that doesn't compress, over git smart-HTTP.
+async fn git_peer(root: &Path, bytes: usize) -> String {
+    let peer = Arc::new(ctx(root));
+    let resolved = peer.create_repo("acme/demo").await.unwrap().unwrap();
+    let config = RepoConfig {
+        uid: resolved.uid.clone(),
+        full_name: "acme/demo".to_string(),
+        visibility: Visibility::Public,
+        ..Default::default()
+    };
+    gitquarry_core::storage::settings::put_repo_config(
+        peer.backend().as_ref(),
+        resolved.uid.as_str(),
+        &config,
+        None,
+        &peer.cipher,
+    )
+    .await
+    .unwrap();
+    gitquarry_core::storage::settings::set_visible_index(peer.backend().as_ref(), &peer.cipher, &resolved.uid, true)
+        .await;
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let noise: String = (0..bytes)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            char::from(b'!' + (state % 90) as u8)
+        })
+        .collect();
+    let work = Work::new().await;
+    work.commit(&[("noise.txt", noise.as_str())], "init").await;
+    work.push(&resolved, "refs/heads/main").await;
+
+    let app = axum::Router::new()
+        .fallback(|| async { axum::http::StatusCode::NOT_FOUND })
+        .layer(axum::middleware::from_fn_with_state(
+            peer,
+            gitquarry_core::git::http::middleware,
+        ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+            .await
+            .unwrap()
+    });
+    format!("http://{addr}/acme/demo")
+}
+
+async fn bare(root: &Path) -> std::path::PathBuf {
+    let path = root.join("mirror.git");
+    std::fs::create_dir_all(&path).unwrap();
+    git(&path, &["init", "--bare", "-q"]).await;
+    path
+}
+
+fn leftovers(bare: &Path) -> Vec<String> {
+    std::fs::read_dir(bare.join("objects/pack"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("tmp_"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_pack_over_the_cap_is_refused_and_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = git_peer(&dir.path().join("peer"), 400 * 1024).await;
+    let mirror = bare(dir.path()).await;
+    let peer = check(&url, PeerTransport::AllowInsecure).await.unwrap();
+
+    let limits = PeerFetchLimits {
+        max_pack_bytes: 64 * 1024,
+        ..PeerFetchLimits::default()
+    };
+    let err = fetch_remote_url(&mirror, &peer, &limits).await.unwrap_err();
+
+    assert!(format!("{err:#}").contains("65536"), "{err:#}");
+    assert_eq!(git(&mirror, &["for-each-ref"]).await, "");
+    assert_eq!(leftovers(&mirror), Vec::<String>::new());
+
+    // The same fetch under the default cap goes through, so the refusal
+    // above is the cap and not a peer that can't be fetched at all.
+    fetch_remote_url(&mirror, &peer, &PeerFetchLimits::default())
+        .await
+        .unwrap();
+    assert!(git(&mirror, &["for-each-ref"]).await.contains("refs/heads/main"));
+}
+
+/// A peer that accepts the connection and never answers.
+#[tokio::test]
+async fn a_peer_that_never_answers_is_given_up_on_at_the_timeout() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let mirror = bare(dir.path()).await;
+    let peer = check(&format!("http://{addr}/acme/demo"), PeerTransport::AllowInsecure)
+        .await
+        .unwrap();
+
+    let limits = PeerFetchLimits {
+        timeout: Duration::from_secs(2),
+        ..PeerFetchLimits::default()
+    };
+    let started = Instant::now();
+    let err = fetch_remote_url(&mirror, &peer, &limits).await.unwrap_err();
+
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert!(format!("{err:#}").contains("2s"), "{err:#}");
+}
+
+/// A peer that answers every request with a 404, counting them.
+async fn missing_peer() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    let app = axum::Router::new().fallback(move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async { axum::http::StatusCode::NOT_FOUND }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), hits)
+}
+
+#[tokio::test]
+async fn a_name_the_peer_does_not_have_leaves_no_mirror_behind() {
+    let (peer, hits) = missing_peer().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::lab_peers(dir.path());
+
+    for name in ["acme/aaaa1", "acme/aaaa2", "aaaa3"] {
+        assert!(ctx.open_remote_mirror_at("instance-b", &peer, name).await.is_err());
+        assert!(
+            !ctx.mirrors_root.join("_remote/instance-b").join(name).exists(),
+            "{name}"
+        );
+    }
+    assert!(hits.load(std::sync::atomic::Ordering::SeqCst) > 0);
+}
+
+#[tokio::test]
+async fn a_peer_with_as_many_mirrors_as_allowed_gets_no_new_one() {
+    let (peer, hits) = missing_peer().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::lab_peers(dir.path());
+    let max = gitquarry_core::mirror::peer::MAX_MIRRORS_PER_PEER;
+    for n in 0..max {
+        let mirror = ctx.mirrors_root.join(format!("_remote/instance-b/acme/r{n}"));
+        std::fs::create_dir_all(&mirror).unwrap();
+        std::fs::write(mirror.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+
+    let err = ctx
+        .open_remote_mirror_at("instance-b", &peer, "acme/one-more")
+        .await
+        .unwrap_err();
+
+    assert!(err.to_string().contains(&max.to_string()), "{err:#}");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(!ctx.mirrors_root.join("_remote/instance-b/acme/one-more").exists());
+}

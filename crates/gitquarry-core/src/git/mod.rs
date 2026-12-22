@@ -25,14 +25,15 @@ pub mod codeowners;
 pub mod http;
 pub(crate) mod lfs;
 mod object_format;
+mod peer_fetch;
 pub mod signing;
 pub mod ssh;
 pub(crate) mod tree_edit;
 
 pub use lfs::LfsLimits;
 pub use object_format::{ObjectFormat, object_format, remote_object_format};
+pub use peer_fetch::{PeerFetchLimits, fetch_remote_url};
 
-use crate::peer_guard::CheckedPeerUrl;
 use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -318,65 +319,6 @@ pub async fn fetch_local(dest_git_dir: &Path, src_git_dir: &Path, src_rev: &str,
     )
     .await?;
     Ok(())
-}
-
-/// Mirrors a linked peer's entire ref set into `bare_repo` via a real `git
-/// fetch` against its own `git://`/`ssh://` URL — federation layer 2's
-/// remote-content sync (`docs/federation-concept.md`), model on
-/// [`fetch_local`] above but against an actual network URL instead of
-/// another local mirror path. `--prune --prune-tags` makes local refs match
-/// the peer's exactly (added, moved, or removed), same "sync = full
-/// reconciliation, not just fast-forward" semantics
-/// `mirror::sync_bare_repo_from_s3` gets for free from its own
-/// manifest-diff loop.
-///
-/// The URL is peer-controlled, so it goes after `--end-of-options` like
-/// every other untrusted arg this module passes to git, and every run against
-/// it carries [`CheckedPeerUrl::git_args`].
-pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl) -> Result<()> {
-    let args: Vec<&OsStr> = peer
-        .git_args()
-        .chain([
-            OsStr::new("fetch"),
-            OsStr::new("--prune"),
-            OsStr::new("--prune-tags"),
-            OsStr::new("--end-of-options"),
-            OsStr::new(peer.url()),
-            OsStr::new("+refs/*:refs/*"),
-        ])
-        .collect();
-    run(Some(bare_repo), &args).await?;
-
-    if let Some(target) = remote_head_symref(peer).await?
-        && list_refs(bare_repo).await?.iter().any(|r| r == &target)
-    {
-        set_head(bare_repo, &target).await?;
-    }
-    Ok(())
-}
-
-/// `git ls-remote --symref <url> HEAD`'s target ref, if the peer advertises
-/// one — `None` if it doesn't (a missing/unreadable HEAD symref just leaves
-/// `bare_repo`'s existing HEAD, whatever it already was, untouched), never
-/// an error over this alone: a peer not advertising a symref is a shrug, not
-/// a failed sync.
-async fn remote_head_symref(peer: &CheckedPeerUrl) -> Result<Option<String>> {
-    let args: Vec<&OsStr> = peer
-        .git_args()
-        .chain([
-            OsStr::new("ls-remote"),
-            OsStr::new("--symref"),
-            OsStr::new("--end-of-options"),
-            OsStr::new(peer.url()),
-            OsStr::new("HEAD"),
-        ])
-        .collect();
-    let out = run_text(None, &args).await?;
-    Ok(out.lines().find_map(|line| {
-        line.strip_prefix("ref: ")
-            .and_then(|rest| rest.split('\t').next())
-            .map(str::to_string)
-    }))
 }
 
 #[derive(Debug, PartialEq, Eq)]
