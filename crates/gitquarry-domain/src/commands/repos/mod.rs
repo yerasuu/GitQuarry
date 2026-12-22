@@ -7,6 +7,7 @@
 mod args;
 mod purge;
 mod render;
+mod usage;
 
 use super::operator;
 use anyhow::{Context, Result, bail};
@@ -36,6 +37,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
         Command::List => {
             let rows = gitquarry_core::domain::repo_select::select(&ctx, &args.selector).await?;
             emit(&args, render::rows_table(&rows), render::rows_json(&rows));
+        }
+        Command::Usage { top } => {
+            let rows = gitquarry_core::domain::repo_select::select(&ctx, &args.selector).await?;
+            let usage = usage::report(&ctx, &rows, *top).await?;
+            emit(&args, render::usage_table(&usage), render::usage_json(&usage));
         }
         Command::Act(action) => act(&ctx, &args, action).await?,
         Command::Purge => purge_command(&ctx, &args).await?,

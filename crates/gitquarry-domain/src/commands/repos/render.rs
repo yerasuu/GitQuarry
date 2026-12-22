@@ -2,6 +2,7 @@
 //! header row, or one JSON document, so a script can read either without
 //! scraping prose.
 
+use super::usage::Usage;
 use gitquarry_core::domain::repo_batch::{ApplyReport, ItemOutcome, Plan, SkipReason, Skipped};
 use gitquarry_core::domain::repo_select::RepoRow;
 use gitquarry_core::storage::entities::OwnerRef;
@@ -9,7 +10,11 @@ use serde_json::{Value, json};
 use std::fmt::Write;
 
 fn owner(row: &RepoRow) -> String {
-    match &row.owner {
+    owner_label(row.owner.as_ref())
+}
+
+fn owner_label(owner: Option<&OwnerRef>) -> String {
+    match owner {
         Some(OwnerRef::User(uid)) => format!("user:{uid}"),
         Some(OwnerRef::Group(uid)) => format!("group:{uid}"),
         None => "-".to_string(),
@@ -145,5 +150,54 @@ pub(super) fn report_json(report: &ApplyReport) -> Value {
             json!({"uid": r.uid.as_str(), "name": r.full_name, "result": name, "error": why})
         }).collect::<Vec<_>>(),
         "skipped": skipped_json(&report.skipped),
+    })
+}
+
+fn percent(used: u64, limit: u64) -> Option<u64> {
+    (limit > 0).then(|| (u128::from(used) * 100 / u128::from(limit)) as u64)
+}
+
+pub(super) fn usage_table(usage: &Usage) -> String {
+    let mut out = String::from("kind\towner\trepos\tselected_bytes\tused_bytes\tquota_bytes\tpercent\n");
+    for o in &usage.owners {
+        let num = |n: Option<u64>| n.map_or_else(|| "-".to_string(), |n| n.to_string());
+        let pct = o.used.zip(o.limit).and_then(|(u, l)| percent(u, l));
+        let _ = writeln!(
+            out,
+            "owner\t{}\t{}\t{}\t{}\t{}\t{}",
+            owner_label(o.owner.as_ref()),
+            o.repos,
+            o.selected_bytes,
+            num(o.used),
+            num(o.limit),
+            num(pct)
+        );
+    }
+    let _ = writeln!(out, "kind\tuid\tname\towner\tlast_push\tbytes");
+    for row in &usage.top {
+        let _ = writeln!(
+            out,
+            "top\t{}\t{}\t{}\t{}\t{}",
+            row.uid,
+            row.full_name,
+            owner(row),
+            stamp(row.last_push),
+            row.total_bytes()
+        );
+    }
+    out
+}
+
+pub(super) fn usage_json(usage: &Usage) -> Value {
+    json!({
+        "owners": usage.owners.iter().map(|o| json!({
+            "owner": owner_label(o.owner.as_ref()),
+            "repos": o.repos,
+            "selected_bytes": o.selected_bytes,
+            "used_bytes": o.used,
+            "quota_bytes": o.limit,
+            "percent": o.used.zip(o.limit).and_then(|(u, l)| percent(u, l)),
+        })).collect::<Vec<_>>(),
+        "top": rows_json(&usage.top)["repos"],
     })
 }

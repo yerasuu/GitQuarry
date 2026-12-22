@@ -35,6 +35,10 @@ selectors:
 
 options:
   --bucket NAME
+  --usage                 list only: per-owner totals against the owner's quota
+                          and the largest repos of the selection, instead of
+                          the repo list
+  --top N                 with --usage: how many largest repos to show (10)
   --json                  one JSON document on stdout instead of the table
   --apply                 write; without it nothing is written and the plan
                           and its digest are printed
@@ -54,6 +58,7 @@ progress notes go to stderr.";
 #[derive(Debug)]
 pub(super) enum Command {
     List,
+    Usage { top: usize },
     Act(BatchAction),
     Purge,
 }
@@ -82,6 +87,7 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
     let (mut json, mut apply, mut understand_purge) = (false, false, false);
     let mut grace = Grace::Respect;
     let mut plan_digest = None;
+    let (mut usage, mut top) = (false, None);
     let mut positional: Option<String> = None;
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().cloned().with_context(|| format!("{flag} needs a value"));
@@ -104,6 +110,14 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
             }
             "--name" => selector.name_glob = Some(value("--name")?),
             "--uid" => selector.uids.push(parse_repo_uid(&value("--uid")?)?),
+            "--usage" => usage = true,
+            "--top" => {
+                let raw = value("--top")?;
+                top = Some(
+                    raw.parse::<usize>()
+                        .with_context(|| format!("--top: {raw:?} is not a number"))?,
+                );
+            }
             "--json" => json = true,
             "--apply" => apply = true,
             "--plan-digest" => plan_digest = Some(value("--plan-digest")?),
@@ -149,7 +163,13 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
     } else if grace == Grace::Ignore {
         bail!("--ignore-grace only goes with purge");
     }
-    if apply && matches!(command, Command::List) {
+    let command = match command {
+        Command::List if usage => Command::Usage { top: top.unwrap_or(10) },
+        _ if usage => bail!("--usage only goes with list, not '{verb}'"),
+        _ if top.is_some() => bail!("--top only goes with --usage"),
+        other => other,
+    };
+    if apply && matches!(command, Command::List | Command::Usage { .. }) {
         bail!("list writes nothing; --apply goes with an action");
     }
     if apply && plan_digest.is_none() {

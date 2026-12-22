@@ -19,11 +19,11 @@ use crate::storage::entities::OwnerRef;
 use crate::storage::settings::sum_owner_repo_bytes;
 use anyhow::Result;
 
-/// `owner`'s own configured limit, `None` if unset or `owner`'s `User`/
+/// `owner`'s own configured limit (also what usage reports compare against), `None` if unset or `owner`'s `User`/
 /// `Group` record no longer resolves (a stale `RepoConfig::owner` uid —
 /// treated the same as "no limit" rather than an error, matching every
 /// other stale-hint tolerance in this codebase).
-async fn quota_limit(backend: &dyn Backend, cipher: &Cipher, owner: &OwnerRef) -> Result<Option<u64>> {
+pub async fn quota_limit(backend: &dyn Backend, cipher: &Cipher, owner: &OwnerRef) -> Result<Option<u64>> {
     Ok(match owner {
         OwnerRef::User(uid) => resolve_user_uid(backend, cipher, uid)
             .await?

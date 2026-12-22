@@ -399,3 +399,52 @@ async fn a_purge_digest_confirms_only_the_bucket_it_was_planned_on() {
         ["bob/c"]
     );
 }
+
+#[tokio::test]
+async fn usage_reports_owner_totals_against_their_quota_and_the_largest_repos() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    let ctx = instance(dir.path()).await;
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await;
+    gitquarry_core::auth::domain::user::set_storage_quota(&ctx, "alice", Some(1000), gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    let owner = gitquarry_core::storage::entities::OwnerRef::User(alice.uid.clone());
+    for (name, owner, bytes) in [
+        ("alice/big", Some(owner.clone()), 600),
+        ("alice/small", Some(owner), 100),
+        ("bob/free", None, 5),
+    ] {
+        let repo = gitquarry_core::domain::repo::create(&ctx, name, None, owner, None, Visibility::Public)
+            .await
+            .unwrap()
+            .unwrap();
+        gitquarry_core::storage::settings::bump_pack_bytes(ctx.backend().as_ref(), &ctx.cipher, &repo.uid, bytes).await;
+    }
+    drop(ctx);
+
+    let report = json(&repos(&config, &["list", "--usage", "--top", "2"]));
+    let owners = report["owners"].as_array().unwrap();
+    let alice = owners
+        .iter()
+        .find(|o| o["owner"].as_str().unwrap().starts_with("user:"))
+        .unwrap();
+    assert_eq!(alice["repos"], 2);
+    assert_eq!(alice["used_bytes"], 700);
+    assert_eq!(alice["quota_bytes"], 1000);
+    assert_eq!(alice["percent"], 70);
+    let free = owners.iter().find(|o| o["owner"] == "-").unwrap();
+    assert!(free["used_bytes"].is_null() && free["quota_bytes"].is_null());
+    let top: Vec<&str> = report["top"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(top, ["alice/big", "alice/small"]);
+
+    let narrowed = json(&repos(&config, &["list", "--usage", "--name", "bob/*"]));
+    assert_eq!(narrowed["owners"].as_array().unwrap().len(), 1);
+    assert!(!repos(&config, &["archive", "--usage"]).status.success());
+    assert!(!repos(&config, &["list", "--top", "3"]).status.success());
+}

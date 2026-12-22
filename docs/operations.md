@@ -195,7 +195,19 @@ with `--json` one JSON document (`plan_digest`, `items`/`results`,
 `skipped`, or `repos` for `list`). Notes and errors go to stderr, so a
 script can capture the digest from stdout and feed it back.
 
+`repos list --usage` (read-only) reports instead of listing: one `owner` row
+per owner in the selection with its repo count and `selected_bytes` (pack
+plus LFS of the selected repos), then `used_bytes` against `quota_bytes` and
+the `percent` used. `used_bytes` and `quota_bytes` are the figures the push
+quota gate uses (the whole owner, release trash included; no quota is `-`),
+so the report agrees with what gets refused; repos without an owner have
+none. Below come the `--top N` largest repos of the selection (default 10).
+Selectors narrow it, so `--inactive-since 365d --usage` shows what idle
+repos hold. With `--json`: `owners` and `top`.
+
 ```sh
+gitquarry repos list --usage --top 20
+gitquarry repos list --usage --inactive-since 365d
 gitquarry repos archive --inactive-since 365d --namespace old-team
 gitquarry repos archive --inactive-since 365d --namespace old-team \
   --apply --plan-digest "$DIGEST"
