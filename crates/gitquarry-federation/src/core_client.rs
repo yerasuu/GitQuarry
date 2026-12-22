@@ -6,9 +6,28 @@
 //! `gitquarry-core`'s `internal_api` module enforces.
 
 use anyhow::{Context, Result, bail};
+use axum::http::StatusCode;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::{MergeRequestMeta, MrDetail, RepoSummary, Uid};
 use serde::{Deserialize, Serialize};
+
+/// Core understood the request and refused it: a missing merge request, a
+/// branch that doesn't exist. Told apart from every other failure (an
+/// unreachable core, a rejected `internal_token`, a storage error) because
+/// it is the caller's to fix and its sentence is written for them.
+#[derive(Debug)]
+pub struct CoreRefusal {
+    pub status: StatusCode,
+    pub message: String,
+}
+
+impl std::fmt::Display for CoreRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CoreRefusal {}
 
 #[derive(Clone)]
 pub struct CoreClient {
@@ -47,6 +66,11 @@ impl CoreClient {
         Ok(url)
     }
 
+    /// # Errors
+    ///
+    /// A [`CoreRefusal`] when core answers 404 or 422 with its own JSON
+    /// error; the same status without one comes from something that isn't
+    /// core's internal API, and is a failure like any other.
     async fn post_json<Req: Serialize, Resp: for<'de> Deserialize<'de>>(
         &self,
         segments: &[&str],
@@ -61,6 +85,23 @@ impl CoreClient {
             .send()
             .await
             .with_context(|| format!("couldn't reach core at {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            #[derive(Deserialize)]
+            struct Refused {
+                error: String,
+            }
+            if matches!(status, StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY)
+                && let Ok(refused) = resp.json::<Refused>().await
+            {
+                return Err(CoreRefusal {
+                    status,
+                    message: refused.error,
+                }
+                .into());
+            }
+            bail!("core at {url} returned {status}");
+        }
         resp.json()
             .await
             .with_context(|| format!("core's response from {url} wasn't valid JSON"))

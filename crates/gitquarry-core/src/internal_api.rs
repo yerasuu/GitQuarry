@@ -85,6 +85,23 @@ fn json_error(status: StatusCode, message: &str) -> Response {
     gitquarry_wire::ipc::json_error(status, message)
 }
 
+/// A failed merge request operation. 404 and 422 mean the request itself was
+/// refused, with a sentence federation may show whoever made it; anything
+/// else is this server's failure, whose text can name bucket keys or git's
+/// command line and so stays in the log.
+fn merge_request_error(what: &'static str, error: &anyhow::Error) -> Response {
+    match merge_request::Rejection::of(error) {
+        Some(refused) if refused.kind() == merge_request::RejectionKind::NotFound => {
+            json_error(StatusCode::NOT_FOUND, &refused.to_string())
+        }
+        Some(refused) => json_error(StatusCode::UNPROCESSABLE_ENTITY, &refused.to_string()),
+        None => {
+            tracing::error!(target: "gitquarry::internal_api", what, error = %format!("{error:#}"), "merge request operation failed");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        }
+    }
+}
+
 fn repo_summary(config: &storage::entities::RepoConfig) -> RepoSummary {
     RepoSummary {
         name: config.full_name.clone(),
@@ -361,7 +378,7 @@ pub async fn handler_mr_create(State(ctx): State<Arc<AppContext>>, body: Bytes) 
     };
     match merge_request::create(&ctx, &target, new, Locale::DEFAULT).await {
         Ok(mr) => json_response(StatusCode::OK, &mr),
-        Err(e) => json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => merge_request_error("create", &e),
     }
 }
 
@@ -383,7 +400,7 @@ pub async fn handler_mr_comment(State(ctx): State<Arc<AppContext>>, body: Bytes)
     };
     match merge_request::add_comment(&ctx, &target, req.number, &req.author, &req.body, Locale::DEFAULT).await {
         Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
-        Err(e) => json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => merge_request_error("comment", &e),
     }
 }
 
@@ -432,7 +449,7 @@ pub async fn handler_mr_merge(State(ctx): State<Arc<AppContext>>, body: Bytes) -
                 conflicting_paths,
             },
         ),
-        Err(e) => json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => merge_request_error("merge", &e),
     }
 }
 

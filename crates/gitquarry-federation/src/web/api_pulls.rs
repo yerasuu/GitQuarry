@@ -13,6 +13,7 @@
 //! the owner's real, live permission. Both must pass.
 
 use crate::access;
+use crate::core_client::CoreRefusal;
 use crate::entities::AccessToken;
 use crate::state::State_;
 use axum::body::Bytes;
@@ -151,6 +152,15 @@ fn upstream_error(status: StatusCode, what: &str, error: &anyhow::Error) -> Resp
     json_error(status, &format!("{what} failed, try again later"))
 }
 
+/// A refusal core made on purpose goes to the caller as it is; anything else
+/// is a dependency failure.
+fn core_error(error: &anyhow::Error) -> Response {
+    match error.downcast_ref::<CoreRefusal>() {
+        Some(refused) => json_error(refused.status, &refused.message),
+        None => upstream_error(StatusCode::BAD_GATEWAY, "core request", error),
+    }
+}
+
 pub(crate) async fn handler_list_get(
     State(state): State_,
     headers: HeaderMap,
@@ -237,7 +247,7 @@ pub(crate) async fn handler_create_post(State(state): State_, headers: HeaderMap
         .await
     {
         Ok(pr) => json_response(StatusCode::OK, &pr),
-        Err(e) => upstream_error(StatusCode::BAD_GATEWAY, "core request", &e),
+        Err(e) => core_error(&e),
     }
 }
 
@@ -263,7 +273,7 @@ pub(crate) async fn handler_comment_post(State(state): State_, headers: HeaderMa
         .await
     {
         Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
-        Err(e) => upstream_error(StatusCode::BAD_GATEWAY, "core request", &e),
+        Err(e) => core_error(&e),
     }
 }
 
@@ -289,6 +299,6 @@ pub(crate) async fn handler_merge_post(State(state): State_, headers: HeaderMap,
         .await
     {
         Ok(outcome) => json_response(StatusCode::OK, &outcome),
-        Err(e) => upstream_error(StatusCode::BAD_GATEWAY, "core request", &e),
+        Err(e) => core_error(&e),
     }
 }

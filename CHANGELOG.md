@@ -81,6 +81,13 @@ serves for the running version.
 - Webhook payloads leave out `head_sha` and `merge_commit_sha` when they
   aren't known.
 
+### Fixed
+
+- `POST /_api/pulls` with a branch that doesn't exist answers 422 with the
+  reason instead of 200 with an empty merge request, and a comment or merge on
+  a merge request that doesn't exist answers 404 instead of 502. Any other
+  error from core is a 502, never a success.
+
 ### Security
 
 - A federation access token now always expires: a blank lifetime means 90

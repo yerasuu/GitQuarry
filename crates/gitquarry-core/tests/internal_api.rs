@@ -211,3 +211,29 @@ async fn fork_from_remote_rejects_a_namespace_the_acting_user_doesnt_control() {
     assert_eq!(json["ok"], false);
     assert!(json["reason"].as_str().unwrap().contains("doesn't control"));
 }
+
+/// Federation passes a 404 or 422 on to whoever called it and turns the rest
+/// into "try again later", so a refused merge request must be one of those.
+#[tokio::test]
+async fn a_refused_merge_request_is_told_apart_from_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    ctx.create_repo("acme/demo").await.unwrap().unwrap();
+    let bytes = |json: serde_json::Value| Bytes::from(serde_json::to_vec(&json).unwrap());
+
+    let create = bytes(serde_json::json!({
+        "repo": "acme/demo", "source_repo": "acme/demo", "source_branch": "nope",
+        "target_branch": "main", "title": "t", "description": "", "author": "alice"
+    }));
+    let (status, json) = body_status(handler_mr_create(State(Arc::clone(&ctx)), create).await).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{json}");
+    assert!(json["error"].as_str().unwrap().contains("nope"), "{json}");
+
+    let comment = bytes(serde_json::json!({ "repo": "acme/demo", "number": 9, "author": "alice", "body": "hi" }));
+    let (status, _) = body_status(handler_mr_comment(State(Arc::clone(&ctx)), comment).await).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let merge = bytes(serde_json::json!({ "repo": "acme/demo", "number": 9, "merged_by": "alice" }));
+    let (status, _) = body_status(handler_mr_merge(State(ctx), merge).await).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

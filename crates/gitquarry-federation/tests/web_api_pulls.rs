@@ -208,3 +208,90 @@ async fn a_core_failure_does_not_reach_the_caller_as_core_text() {
     assert!(!resp.body.contains("127.0.0.1"), "{}", resp.body);
     assert!(!resp.body.contains("_internal"), "{}", resp.body);
 }
+
+/// A core that refuses what it is asked with `status` and a JSON error, the
+/// way `internal_api` answers a merge request it rejects.
+async fn refusing_core(status: StatusCode, message: &'static str) -> String {
+    let refuse = move || async move { (status, axum::Json(serde_json::json!({ "error": message }))) };
+    let app = axum::Router::new()
+        .route(
+            "/_internal/repos/uid-for-name",
+            axum::routing::get(|| async { axum::Json(serde_json::json!({ "uid": DEMO_UID })) }),
+        )
+        .route(
+            "/_internal/authorize",
+            axum::routing::post(|| async { axum::Json(serde_json::json!({ "ok": true })) }),
+        )
+        .route("/_internal/merge-requests", axum::routing::post(refuse))
+        .route("/_internal/merge-requests/comment", axum::routing::post(refuse))
+        .route("/_internal/merge-requests/merge", axum::routing::post(refuse));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/_internal", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+/// Every write of the API, as `alice` with a token that may write.
+async fn every_write_against(core: &str) -> Vec<(StatusCode, String)> {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), core);
+    let repos = [Uid::from(DEMO_UID.to_string())].into_iter().collect();
+    let (_, secret) = domain::token::create(
+        state.backend.as_ref(),
+        &state.cipher,
+        "alice",
+        "writer",
+        repos,
+        true,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut answers = Vec::new();
+    for (path, body) in [
+        (
+            "/_api/pulls",
+            serde_json::json!({ "repo": "alice/demo", "source_branch": "nope", "target_branch": "main" }),
+        ),
+        (
+            "/_api/pulls/comment",
+            serde_json::json!({ "repo": "alice/demo", "number": 99, "body": "hi" }),
+        ),
+        (
+            "/_api/pulls/merge",
+            serde_json::json!({ "repo": "alice/demo", "number": 99 }),
+        ),
+    ] {
+        let page = send(&router(Arc::clone(&state)), post_json(path, &secret, body)).await;
+        answers.push((page.status, page.body));
+    }
+    answers
+}
+
+#[tokio::test]
+async fn what_core_refuses_is_a_client_error_with_its_reason() {
+    for status in [StatusCode::NOT_FOUND, StatusCode::UNPROCESSABLE_ENTITY] {
+        let core = refusing_core(status, "no such thing").await;
+        for (answered, body) in every_write_against(&core).await {
+            assert_eq!(answered, status, "{body}");
+            assert_eq!(body, r#"{"error":"no such thing"}"#);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_core_error_is_never_a_success_nor_shown() {
+    for status in [
+        StatusCode::BAD_REQUEST,
+        StatusCode::UNAUTHORIZED,
+        StatusCode::CONFLICT,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    ] {
+        let core = refusing_core(status, "s3://bucket/key").await;
+        for (answered, body) in every_write_against(&core).await {
+            assert_eq!(answered, StatusCode::BAD_GATEWAY, "{body}");
+            assert!(!body.contains("s3://"), "{body}");
+        }
+    }
+}
