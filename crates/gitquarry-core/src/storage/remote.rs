@@ -416,15 +416,10 @@ impl Remote {
         self.store().list_pack_names().await
     }
 
-    /// Uploads `.pack` then `.idx`. That order matters: git only considers a
-    /// pack valid once it sees the `.idx`, so a concurrent reader that sees
-    /// the `.idx` already has the `.pack` guaranteed complete.
+    /// Uploads `.pack` then `.idx`, sealed. A manifest that names the
+    /// pack's objects may be written only once this returns.
     pub async fn upload_pack(&self, base_name: &str, pack_path: &Path, idx_path: &Path) -> Result<()> {
-        self.upload_file(&format!("{PACK_PREFIX}/{base_name}.pack"), pack_path)
-            .await?;
-        self.upload_file(&format!("{PACK_PREFIX}/{base_name}.idx"), idx_path)
-            .await?;
-        Ok(())
+        self.store().upload_pack(base_name, pack_path, idx_path).await
     }
 
     /// Deletes one pack's `.pack` and `.idx` — used by `crate::maintenance::repack` to

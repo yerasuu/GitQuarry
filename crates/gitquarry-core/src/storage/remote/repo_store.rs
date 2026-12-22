@@ -22,6 +22,7 @@ use crate::storage::{Cas, get_json, put_json};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 /// Name of the object that acts as a repo's source of truth: refs + HEAD.
 /// Always updated via compare-and-swap on its etag.
@@ -93,5 +94,18 @@ impl<'a> RepoStore<'a> {
             })
             .collect();
         Ok(names.into_iter().collect())
+    }
+
+    /// Uploads `.pack` then `.idx`. That order matters: git only considers a
+    /// pack valid once it sees the `.idx`, so a concurrent reader that sees
+    /// the `.idx` already has the `.pack` guaranteed complete.
+    pub(crate) async fn upload_pack(&self, base_name: &str, pack_path: &Path, idx_path: &Path) -> Result<()> {
+        self.remote
+            .upload_file(&format!("{PACK_PREFIX}/{base_name}.pack"), pack_path)
+            .await?;
+        self.remote
+            .upload_file(&format!("{PACK_PREFIX}/{base_name}.idx"), idx_path)
+            .await?;
+        Ok(())
     }
 }
