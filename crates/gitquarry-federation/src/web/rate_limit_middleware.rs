@@ -1,8 +1,9 @@
 //! Applies [`crate::rate_limit::PeerRateLimiter`] to `web::public_routes`
 //! (section 6). See `rate_limit`'s own module doc comment for where the
 //! caller IP this keys on actually comes from (`X-Forwarded-For`, set by
-//! `gitquarry-core`'s proxy — never this process's own `ConnectInfo`,
-//! which would just see core's loopback address).
+//! `gitquarry-core`'s proxy to the client its own limits count — never this
+//! process's own `ConnectInfo`, which would just see core's loopback
+//! address).
 
 use crate::access;
 use crate::state::FederationState;
@@ -29,55 +30,39 @@ fn client_ip(req: &Request) -> String {
         .to_string()
 }
 
-/// Extracts the host portion of a peer's stored base URL — no general URL
-/// parser (this workspace has none), just enough to strip a scheme and a
-/// trailing `:port`/path for the plain string comparison
-/// [`peer_override_for_ip`] does against a caller's IP.
-fn url_host(url: &str) -> &str {
-    let rest = url.split("://").nth(1).unwrap_or(url);
-    rest.split(['/', ':']).next().unwrap_or(rest)
-}
-
-/// `Some(max)` if `ip` textually matches a *linked* peer's own
-/// `web_base_url`/`git_base_url` host and that peer has a
-/// `rate_limit_override` set — see `entities::Peer::rate_limit_override`'s
-/// own doc comment on why this is a heuristic, not a guarantee.
-async fn peer_override_for_ip(state: &FederationState, ip: &str) -> Option<u32> {
-    let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher)
-        .await
-        .ok()?;
-    peers
-        .into_iter()
-        .find(|p| url_host(&p.web_base_url) == ip || url_host(&p.git_base_url) == ip)
-        .and_then(|p| p.rate_limit_override)
-}
-
 /// Takes the already-extracted bearer/IP strings, never the `Request`
 /// itself — holding a `&Request` across the `await`s below would make the
 /// enclosing future non-`Send` (its body type isn't `Sync`), which
 /// `axum::middleware::from_fn`'s boxed future requires.
 async fn check(state: &FederationState, bearer: Option<String>, ip: String) -> bool {
+    let (public_max, public_window) = (state.rate_limit_public_max, state.rate_limit_public_window);
     if let Some(secret) = bearer
-        && let Ok(Some((owner, _token))) =
-            access::resolve_by_token(state.backend.as_ref(), &state.cipher, &secret).await
+        && state.rate_limiter.may_look_up_token(&ip, public_max, public_window)
     {
-        return state
+        if let Ok(Some((owner, _token))) =
+            access::resolve_by_token(state.backend.as_ref(), &state.cipher, &secret).await
+        {
+            return state
+                .rate_limiter
+                .check_token(&owner, state.rate_limit_token_max, state.rate_limit_token_window);
+        }
+        state
             .rate_limiter
-            .check_token(&owner, state.rate_limit_token_max, state.rate_limit_token_window);
+            .record_unresolved_token(&ip, public_max, public_window);
     }
     // No bearer token, or one that didn't resolve — the public bucket,
     // keyed by IP either way: a garbage `Authorization` header must not
     // let a caller dodge the public ceiling entirely.
     let max = if state.rate_limit_peer_override_by_ip {
-        peer_override_for_ip(state, &ip)
+        state
+            .peer_overrides
+            .for_ip(state.backend.as_ref(), &state.cipher, &ip)
             .await
-            .unwrap_or(state.rate_limit_public_max)
+            .unwrap_or(public_max)
     } else {
-        state.rate_limit_public_max
+        public_max
     };
-    state
-        .rate_limiter
-        .check_public(&ip, max, state.rate_limit_public_window)
+    state.rate_limiter.check_public(&ip, max, public_window)
 }
 
 type BoxResponseFuture = Pin<Box<dyn Future<Output = Response> + Send>>;

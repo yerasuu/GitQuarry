@@ -166,6 +166,11 @@ serves for the running version.
   `trust_forwarded_for = true`, the address the proxy names rather than the
   proxy's own, which every caller used to share; an IPv6 client counts as
   its /64.
+- Federation's public rate limit no longer reads the bucket for each
+  request: the peers' rate limit overrides are read at most every 30 s (an
+  override changed on `/_peers` applies within that), and a client that sent
+  as many unknown bearer tokens as the public limit allows has its tokens
+  ignored until the window frees up.
 
 ## [0.7.0] — 2026-12-19
 

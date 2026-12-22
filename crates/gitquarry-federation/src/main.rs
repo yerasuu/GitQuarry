@@ -115,6 +115,7 @@ async fn run() -> Result<()> {
         rate_limit_token_max: config.rate_limit_token_max,
         rate_limit_token_window: Duration::from_secs(config.rate_limit_token_window_secs),
         rate_limit_peer_override_by_ip: config.rate_limit_peer_override_by_ip,
+        peer_overrides: Default::default(),
         peer_transport,
         peer_repos: Default::default(),
     });

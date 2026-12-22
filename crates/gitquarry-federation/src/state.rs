@@ -4,7 +4,7 @@
 
 use crate::core_client::CoreClient;
 use crate::gossip::GossipTable;
-use crate::rate_limit::PeerRateLimiter;
+use crate::rate_limit::{PeerOverrides, PeerRateLimiter};
 use crate::validate::PeerTransport;
 use gitquarry_wire::RepoSummary;
 use s3db::{Backend, BackendConfig, Cipher};
@@ -37,6 +37,7 @@ pub struct FederationState {
     /// `config::Config::rate_limit_peer_override_by_ip` — see that field's
     /// own doc comment on the attribution tradeoff this toggles.
     pub rate_limit_peer_override_by_ip: bool,
+    pub peer_overrides: Arc<PeerOverrides>,
     /// `config::Config::peer_transport`, passed to every peer validation and
     /// outbound peer call.
     pub peer_transport: PeerTransport,

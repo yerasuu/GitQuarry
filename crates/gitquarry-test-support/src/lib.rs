@@ -177,6 +177,7 @@ pub fn federation_state(root: &Path, core_url: &str) -> Arc<gitquarry_federation
         rate_limit_token_max: 120,
         rate_limit_token_window: Duration::from_secs(60),
         rate_limit_peer_override_by_ip: true,
+        peer_overrides: Default::default(),
         // Every fake peer the tests stand up is plain http on loopback; a
         // test about the https-only default sets `SecureOnly` itself.
         peer_transport: gitquarry_federation::validate::PeerTransport::AllowInsecure,
