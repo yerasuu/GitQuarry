@@ -2,6 +2,7 @@
 //! header row, or one JSON document, so a script can read either without
 //! scraping prose.
 
+use super::reconcile;
 use super::usage::Usage;
 use gitquarry_core::domain::repo_batch::{ApplyReport, ItemOutcome, Plan, SkipReason, Skipped};
 use gitquarry_core::domain::repo_select::RepoRow;
@@ -199,5 +200,52 @@ pub(super) fn usage_json(usage: &Usage) -> Value {
             "percent": o.used.zip(o.limit).and_then(|(u, l)| percent(u, l)),
         })).collect::<Vec<_>>(),
         "top": rows_json(&usage.top)["repos"],
+    })
+}
+
+fn reconcile_state(state: &reconcile::State) -> (&'static str, Option<&str>) {
+    match state {
+        reconcile::State::InSync => ("in_sync", None),
+        reconcile::State::Drifted => ("drifted", None),
+        reconcile::State::Corrected => ("corrected", None),
+        reconcile::State::Purging => ("purging", None),
+        reconcile::State::Conflict => ("conflict", None),
+        reconcile::State::Failed(why) => ("failed", Some(why)),
+    }
+}
+
+pub(super) fn reconcile_table(entries: &[reconcile::Entry]) -> String {
+    let mut out = String::from("uid\tname\trecorded\tactual\tdelta\tstate\n");
+    for e in entries {
+        let (state, why) = reconcile_state(&e.state);
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}\t{}\t{:+}\t{state}{}",
+            e.row.uid,
+            e.row.full_name,
+            e.recorded,
+            e.actual,
+            e.delta(),
+            why.map_or_else(String::new, |w| format!(": {w}"))
+        );
+    }
+    out
+}
+
+pub(super) fn reconcile_json(entries: &[reconcile::Entry], applied: bool) -> Value {
+    json!({
+        "applied": applied,
+        "repos": entries.iter().map(|e| {
+            let (state, why) = reconcile_state(&e.state);
+            json!({
+                "uid": e.row.uid.as_str(),
+                "name": e.row.full_name,
+                "recorded_bytes": e.recorded,
+                "actual_bytes": e.actual,
+                "delta_bytes": e.delta(),
+                "state": state,
+                "error": why,
+            })
+        }).collect::<Vec<_>>(),
     })
 }

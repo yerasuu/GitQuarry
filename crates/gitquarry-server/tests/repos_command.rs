@@ -448,3 +448,95 @@ async fn usage_reports_owner_totals_against_their_quota_and_the_largest_repos() 
     assert!(!repos(&config, &["archive", "--usage"]).status.success());
     assert!(!repos(&config, &["list", "--top", "3"]).status.success());
 }
+
+#[tokio::test]
+async fn reconcile_usage_reports_drift_and_corrects_it_only_with_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    let ctx = instance(dir.path()).await;
+    let mut uids = Vec::new();
+    for (name, lfs_objects, recorded) in [
+        ("alice/drifted", vec![b"abc".to_vec(), vec![7u8; 5000]], 99_999),
+        ("alice/empty-object", vec![Vec::new()], 0),
+        ("alice/clean", vec![b"xy".to_vec()], 2),
+        ("alice/purging", vec![b"zzzz".to_vec()], 500),
+    ] {
+        let repo = gitquarry_core::domain::repo::create(&ctx, name, None, None, None, Visibility::Public)
+            .await
+            .unwrap()
+            .unwrap();
+        for (i, body) in lfs_objects.iter().enumerate() {
+            let file = dir.path().join("object");
+            std::fs::write(&file, body).unwrap();
+            repo.remote
+                .upload_lfs_object(&format!("{i:064x}"), &file)
+                .await
+                .unwrap();
+        }
+        gitquarry_core::storage::settings::bump_lfs_bytes(ctx.backend().as_ref(), &ctx.cipher, &repo.uid, recorded)
+            .await;
+        uids.push(repo.uid);
+    }
+    let backend = ctx.backend();
+    let (mut purging, etag) =
+        gitquarry_core::storage::settings::get_repo_config(backend.as_ref(), uids[3].as_str(), &ctx.cipher)
+            .await
+            .unwrap();
+    purging.deleted_at = Some(1);
+    purging.purge_started_at = Some(2);
+    gitquarry_core::storage::settings::put_repo_config(
+        backend.as_ref(),
+        uids[3].as_str(),
+        &purging,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
+    drop(backend);
+    drop(ctx);
+
+    let row = |report: &Value, name: &str| {
+        report["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    let plan = json(&repos(&config, &["reconcile-usage"]));
+    assert_eq!(plan["applied"], false);
+    let drifted = row(&plan, "alice/drifted");
+    assert_eq!(drifted["recorded_bytes"], 99_999);
+    assert_eq!(drifted["actual_bytes"], 5003);
+    assert_eq!(drifted["delta_bytes"], 5003 - 99_999);
+    assert_eq!(drifted["state"], "drifted");
+    assert_eq!(row(&plan, "alice/empty-object")["state"], "in_sync");
+    assert_eq!(row(&plan, "alice/clean")["state"], "in_sync");
+    assert_eq!(row(&plan, "alice/purging")["state"], "purging");
+    assert_eq!(
+        row(&json(&repos(&config, &["reconcile-usage"])), "alice/drifted")["recorded_bytes"],
+        99_999
+    );
+
+    assert!(
+        !repos(&config, &["reconcile-usage", "--apply", "--plan-digest", "00"])
+            .status
+            .success()
+    );
+    let done = json(&repos(&config, &["reconcile-usage", "--apply", "--name", "alice/*"]));
+    assert_eq!(row(&done, "alice/drifted")["state"], "corrected");
+    assert_eq!(row(&done, "alice/purging")["state"], "purging");
+
+    let after = json(&repos(&config, &["reconcile-usage"]));
+    assert_eq!(row(&after, "alice/drifted")["recorded_bytes"], 5003);
+    assert_eq!(row(&after, "alice/drifted")["state"], "in_sync");
+    assert_eq!(row(&after, "alice/purging")["recorded_bytes"], 500);
+
+    let ctx = instance(dir.path()).await;
+    let audit = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    assert_eq!(audit.iter().filter(|e| e.action == "repo.reconcile_usage").count(), 1);
+}

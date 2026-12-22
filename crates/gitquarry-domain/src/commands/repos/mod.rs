@@ -6,6 +6,7 @@
 
 mod args;
 mod purge;
+mod reconcile;
 mod render;
 mod usage;
 
@@ -45,6 +46,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         }
         Command::Act(action) => act(&ctx, &args, action).await?,
         Command::Purge => purge_command(&ctx, &args).await?,
+        Command::Reconcile => reconcile_command(&ctx, &args).await?,
     }
     Ok(())
 }
@@ -96,6 +98,31 @@ async fn act(ctx: &AppContext, args: &Args, action: &repo_batch::BatchAction) ->
                 plan.digest
             );
         }
+    }
+    Ok(())
+}
+
+async fn reconcile_command(ctx: &AppContext, args: &Args) -> Result<()> {
+    let rows = gitquarry_core::domain::repo_select::select(ctx, &args.selector).await?;
+    let entries = reconcile::run(ctx, rows, args.apply, &operator::actor()).await;
+    emit(
+        args,
+        render::reconcile_table(&entries),
+        render::reconcile_json(&entries, args.apply),
+    );
+    if !args.apply {
+        let drifted = entries.iter().filter(|e| e.state == reconcile::State::Drifted).count();
+        if drifted > 0 {
+            // stderr, not tracing, because the hint is part of the CLI's answer.
+            eprintln!("(dry-run -- {drifted} repo(s) drifted; run again with --apply to write the measured bytes)");
+        }
+    }
+    let unresolved = entries.iter().filter(|e| e.unresolved()).count();
+    if unresolved > 0 {
+        bail!(
+            "{unresolved} of {} repo(s) were not reconciled (conflict or failure)",
+            entries.len()
+        );
     }
     Ok(())
 }

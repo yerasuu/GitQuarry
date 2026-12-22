@@ -13,6 +13,7 @@ use gitquarry_core::validate;
 pub(super) const USAGE: &str = "\
 usage:
   gitquarry repos list|archive|unarchive|delete|restore|purge [SELECTORS] [OPTIONS]
+  gitquarry repos reconcile-usage [SELECTORS] [--apply] [--json]
   gitquarry repos move NAMESPACE [SELECTORS] [OPTIONS]
   gitquarry repos visibility public|limited|private|unlisted [SELECTORS] [OPTIONS]
 
@@ -48,6 +49,11 @@ options:
   --ignore-grace          purge only: also take repos still in their grace
                           window (by default only those past it)
 
+'reconcile-usage' compares each repo's recorded LFS bytes with what its LFS
+objects hold; without --apply it only prints the drift, with --apply it
+writes the measured value (no --plan-digest: each write is checked against
+the config it read, and the value is measured again at write time).
+
 Actions refuse to run when the selection changed since the plan was made.
 'purge' acts only on soft-deleted repos (it forces --deleted and refuses
 --not-deleted) whose grace window has run out unless --ignore-grace,
@@ -61,6 +67,7 @@ pub(super) enum Command {
     Usage { top: usize },
     Act(BatchAction),
     Purge,
+    Reconcile,
 }
 
 #[derive(Debug)]
@@ -145,6 +152,7 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
         ("move", Some(namespace)) => Command::Act(BatchAction::Move { namespace }),
         ("visibility", Some(value)) => Command::Act(BatchAction::SetVisibility(parse_visibility(&value)?)),
         ("purge", _) => Command::Purge,
+        ("reconcile-usage", _) => Command::Reconcile,
         (other, _) => bail!("unknown subcommand: {other}\n\n{USAGE}"),
     };
 
@@ -172,10 +180,14 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
     if apply && matches!(command, Command::List | Command::Usage { .. }) {
         bail!("list writes nothing; --apply goes with an action");
     }
-    if apply && plan_digest.is_none() {
+    if matches!(command, Command::Reconcile) {
+        if plan_digest.is_some() {
+            bail!("reconcile-usage takes no --plan-digest: it measures again when it writes");
+        }
+    } else if apply && plan_digest.is_none() {
         bail!("--apply needs --plan-digest: run the same command without --apply and pass the digest it prints");
     }
-    if !apply && plan_digest.is_some() {
+    if !apply && plan_digest.is_some() && !matches!(command, Command::Reconcile) {
         bail!("--plan-digest only goes with --apply");
     }
 
