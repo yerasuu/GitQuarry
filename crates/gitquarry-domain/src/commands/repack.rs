@@ -1,39 +1,17 @@
-//! `gitquarry repack <repo>`: operator command that consolidates a repo's
-//! accumulated small packs (one per push — see the "no remote repack"
-//! limitation in the README) into a single new one. Downloads every pack
-//! into a throwaway local mirror, runs `git repack -a -d` there
-//! ([`gitquarry_core::git::repack`]), uploads whatever new pack(s) that produced,
-//! confirms they're on the remote, then deletes the old ones — same
-//! "confirm before delete" discipline as `migrate-repos-prefix` and
-//! `webui::repo_settings`'s move/delete. Never touches `refs.json`: only the
-//! pack storage underneath the same refs changes, so there's nothing here
-//! that could make a client see different content, just fewer/bigger files
-//! backing it.
-//!
-//! Not automatic, and not safe to run against a repo mid-push from another
-//! process: it only reads packs and refs at the start, so a push that lands
-//! after that read (and before the old packs get deleted) has its own new
-//! pack survive untouched (not deleted, since it wasn't in the "old" set)
-//! but isn't included in the new consolidated one either — not corruption,
-//! just a smaller win than a repack run when the repo is quiet.
-//!
-//! `git repack -a -d` leaves out every object no ref reaches, so the objects
-//! of a ref an external mirror deleted would go with the first repack after
-//! the deletion, and with them the mirror's promise that the ref can be
-//! restored (`docs/external-mirror-concept.md` §8.1); the same goes for a sha
-//! a forced sync overwrote (§8.3). The caller names what must survive anyway
-//! ([`KeptObject`]); this crate can't read mirrors itself,
-//! `gitquarry-mirror-external` depends on core alone.
+//! `gitquarry repack <repo>`: the operator command over
+//! [`gitquarry_core::maintenance::repack`], which does the work and documents
+//! what is kept and why. This side parses the flags, opens the bucket and
+//! reports.
 
 use anyhow::{Context, Result, bail};
+use gitquarry_core::app::Locks;
 use gitquarry_core::crypto::Cipher;
+use gitquarry_core::maintenance::repack::{self as core_repack, KeptObject, RepackOutcome};
 use gitquarry_core::storage::Backend;
-use gitquarry_core::storage::remote::Remote;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{config, git, storage, validate};
-use std::path::Path;
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::info;
 
 const USAGE: &str = "\
 usage:
@@ -64,20 +42,8 @@ process: a push that lands during the repack isn't lost (its new pack
 isn't deleted, it wasn't in the 'old' set), but it also isn't included in
 the consolidated pack -- it resolves itself on the next repack.";
 
-/// An object [`run`] keeps although no ref of the manifest reaches it, with
-/// everything it reaches.
-#[derive(Debug)]
-pub struct KeptObject {
-    pub sha: String,
-    /// Who needs it, for the operator's log.
-    pub reason: String,
-}
-
-/// The command. `kept_objects` is called once the throwaway mirror holds
-/// the manifest's refs, never before: a ref deleted after that read is
-/// still in the mirror, and one deleted before it has its record written
-/// first (the deleting side records before it deletes), so no object is
-/// missed between the two reads.
+/// The command. `kept_objects` is handed to
+/// [`core_repack::repack_repo`] unchanged; see there for when it is called.
 ///
 /// # Errors
 ///
@@ -134,139 +100,56 @@ pub async fn run(
     let repo_uid = storage::settings::resolve_repo_name(backend.as_ref(), &cipher, &repo)
         .await?
         .with_context(|| format!("repo '{repo}' doesn't exist in bucket '{bucket}'"))?;
-    let remote = Remote::new(
-        Arc::clone(&backend),
-        format!("{}/{repo_uid}", storage::REPOS_PREFIX),
-        Arc::clone(&cipher),
-    );
-
-    let old_packs = remote.list_pack_names().await?;
-    let (pack_count, total_bytes) = pack_stats(backend.as_ref(), &repo_uid).await?;
-    if old_packs.len() <= 1 {
-        info!("gitquarry: '{repo}' already has {pack_count} pack(s), nothing to consolidate.");
+    let before = core_repack::pack_stats(backend.as_ref(), &repo_uid).await?;
+    if before.count <= 1 {
+        info!(
+            "gitquarry: '{repo}' already has {} pack(s), nothing to consolidate.",
+            before.count
+        );
         return Ok(());
     }
     info!(
-        "gitquarry: '{repo}' has {pack_count} packs ({} total).",
-        human_bytes(total_bytes)
+        "gitquarry: '{repo}' has {} packs ({} total).",
+        before.count,
+        human_bytes(before.bytes)
     );
     if !apply {
         info!("(dry-run -- run again with --apply to consolidate)");
         return Ok(());
     }
 
-    let tmp = tempfile::tempdir().context("creating temp directory")?;
-    let mirror_path = tmp.path();
-    git::init_bare(
-        mirror_path,
-        gitquarry_core::mirror::stored_object_format(&remote).await?,
-    )
-    .await?;
-    gitquarry_core::mirror::sync_bare_repo_from_s3(&remote, mirror_path).await?;
-    let kept = kept_objects(backend.as_ref(), &cipher, &repo_uid).await?;
-    let kept_count = keep(mirror_path, &kept).await?;
-    if kept_count > 0 {
-        info!(
-            "gitquarry: keeping the objects of {kept_count} deleted or overwritten ref(s) that can still be restored."
-        );
-    }
-    info!("gitquarry: running git repack...");
-    git::repack(mirror_path, max_pack_size_bytes).await?;
-
-    let new_packs = git::local_pack_names(mirror_path).await?;
-    let dest_dir = git::objects_pack_dir(mirror_path);
-    for base_name in &new_packs {
-        if old_packs.contains(base_name) {
-            continue;
+    // No server shares this process, so these locks guard nothing but this
+    // run; the usage text's warning about concurrent pushes is what covers
+    // a server running elsewhere.
+    let locks = Locks::default();
+    match core_repack::repack_repo(&backend, &cipher, &repo_uid, max_pack_size_bytes, &locks, kept_objects).await? {
+        RepackOutcome::AlreadyPacked(stats) => {
+            info!(
+                "gitquarry: '{repo}' already has {} pack(s), nothing to consolidate.",
+                stats.count
+            );
         }
-        remote
-            .upload_pack(
-                base_name,
-                &dest_dir.join(format!("{base_name}.pack")),
-                &dest_dir.join(format!("{base_name}.idx")),
-            )
-            .await?;
-    }
-
-    // Confirm every new pack actually landed before deleting anything old —
-    // same "verify before delete" care as `migrate-repos-prefix`.
-    let uploaded = remote.list_pack_names().await?;
-    for base_name in &new_packs {
-        if !uploaded.contains(base_name) {
-            bail!(
-                "new pack '{base_name}' doesn't appear in the bucket after uploading -- nothing old was deleted, retry"
+        RepackOutcome::Repacked {
+            before,
+            after,
+            deleted,
+            kept,
+        } => {
+            if kept > 0 {
+                info!(
+                    "gitquarry: keeping the objects of {kept} deleted or overwritten ref(s) that can still be restored."
+                );
+            }
+            info!(
+                "gitquarry: done -- {} packs ({}) -> {} packs ({}), {deleted} old one(s) deleted.",
+                before.count,
+                human_bytes(before.bytes),
+                after.count,
+                human_bytes(after.bytes),
             );
         }
     }
-
-    let mut deleted = 0usize;
-    for base_name in &old_packs {
-        if new_packs.contains(base_name) {
-            continue;
-        }
-        remote.delete_pack(base_name).await?;
-        deleted += 1;
-    }
-
-    let (new_count, new_bytes) = pack_stats(backend.as_ref(), &repo_uid).await?;
-    info!(
-        "gitquarry: done -- {pack_count} packs ({}) -> {new_count} packs ({}), {deleted} old one(s) deleted.",
-        human_bytes(total_bytes),
-        human_bytes(new_bytes),
-    );
-
-    // Corrects any drift in the best-effort `pack_bytes` counter
-    // (`mirror::hook` only ever adds to it) with the real, just-measured
-    // total — see `RepoConfig::pack_bytes`'s own doc comment.
-    let (mut config, etag) = storage::settings::get_repo_config(backend.as_ref(), repo_uid.as_str(), &cipher).await?;
-    if config.pack_bytes != new_bytes {
-        config.pack_bytes = new_bytes;
-        storage::settings::put_repo_config(backend.as_ref(), repo_uid.as_str(), &config, etag.as_deref(), &cipher)
-            .await?;
-    }
     Ok(())
-}
-
-/// Prefix of the refs [`keep`] writes. Only ever in the throwaway mirror,
-/// which is deleted with its temporary directory: the manifest never names
-/// them, so no reader sees them.
-const KEEP_REF_PREFIX: &str = "refs/gitquarry-keep/";
-
-/// Points a ref of the throwaway mirror at each kept object, so that
-/// `git repack -a -d` keeps it and all it reaches, and returns how many.
-///
-/// A ref per object rather than `git repack --keep-unreachable`: that keeps
-/// every unreachable object of the repo, every force-pushed-away commit
-/// included, and packs them into the new pack for good, so the repack would
-/// stop shrinking anything; a ref keeps exactly what a restore needs, for
-/// as long as the record that names it exists.
-///
-/// An object already gone is logged and skipped rather than failing the
-/// repack: nothing can restore that ref any more, and refusing would block
-/// every repack of the repo until the record expires.
-async fn keep(mirror_path: &Path, kept: &[KeptObject]) -> Result<usize> {
-    let mut count = 0;
-    for (i, object) in kept.iter().enumerate() {
-        if validate::validate_sha(&object.sha).is_err() || !git::objects_complete(mirror_path, &object.sha).await? {
-            warn!(sha = %object.sha, reason = %object.reason, "objects to keep are already missing, so that ref can't be restored");
-            continue;
-        }
-        git::update_ref(mirror_path, &format!("{KEEP_REF_PREFIX}{i}"), &object.sha).await?;
-        count += 1;
-    }
-    Ok(count)
-}
-
-/// Count and total `.pack` bytes under a repo's `objects/pack/` — cheap,
-/// straight from the backend's own per-object size, no per-pack extra
-/// round trip.
-async fn pack_stats(backend: &dyn Backend, repo_uid: &storage::uid::Uid) -> Result<(usize, u64)> {
-    let prefix = format!("{}/{repo_uid}/objects/pack/", storage::REPOS_PREFIX);
-    let objects = backend.list_prefix(&prefix).await?;
-    let packs = objects.iter().filter(|(k, _)| k.ends_with(".pack"));
-    let count = packs.clone().count();
-    let total = packs.map(|(_, size)| *size).sum();
-    Ok((count, total))
 }
 
 pub fn human_bytes(bytes: u64) -> String {

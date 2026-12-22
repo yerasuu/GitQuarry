@@ -1,0 +1,199 @@
+use anyhow::{Result, bail};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::crypto::Cipher;
+use gitquarry_core::maintenance::repack::{KeptObject, RepackOutcome, repack_repo};
+use gitquarry_core::storage::Backend;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::{git, mirror, storage};
+use gitquarry_test_support::{Work, ctx};
+use std::path::Path;
+use std::time::Duration;
+
+const MAIN: &str = "refs/heads/main";
+
+async fn nothing_kept(_: &dyn Backend, _: &Cipher, _: &Uid) -> Result<Vec<KeptObject>> {
+    Ok(Vec::new())
+}
+
+/// `main` across two pushes, so two packs. Also returns a commit that was
+/// pushed but that no ref of the manifest reaches any more.
+async fn two_packs(ctx: &AppContext) -> (ResolvedRepo, Work, String, String) {
+    let repo = ctx.create_repo("alice/repo").await.unwrap().unwrap();
+    let work = Work::new().await;
+    work.commit(&[("a.txt", "a\n")], "first").await;
+    gitquarry_test_support::git(work.path(), &["checkout", "-q", "-b", "side"]).await;
+    let orphan = work.commit(&[("side.txt", "side\n")], "side").await;
+    work.push(&repo, MAIN).await;
+    gitquarry_test_support::git(work.path(), &["checkout", "-q", "main"]).await;
+    gitquarry_test_support::git(work.path(), &["branch", "-q", "-D", "side"]).await;
+    let head = work.commit(&[("b.txt", "b\n")], "second").await;
+    work.push(&repo, MAIN).await;
+    assert_eq!(repo.remote.list_pack_names().await.unwrap().len(), 2);
+    (repo, work, head, orphan)
+}
+
+/// A bare repo synced from the bucket alone, so it holds exactly what the
+/// repo's packs hold now.
+async fn fresh_copy(repo: &ResolvedRepo, dir: &Path) {
+    git::init_bare(dir, mirror::stored_object_format(&repo.remote).await.unwrap())
+        .await
+        .unwrap();
+    mirror::sync_bare_repo_from_s3(&repo.remote, dir).await.unwrap();
+}
+
+#[tokio::test]
+async fn repack_consolidates_the_packs_and_records_the_real_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, _work, head, orphan) = two_packs(&ctx).await;
+
+    let outcome = repack_repo(
+        &ctx.backend,
+        &ctx.cipher,
+        &repo.uid,
+        git::DEFAULT_MAX_PACK_SIZE_BYTES,
+        &ctx.locks,
+        nothing_kept,
+    )
+    .await
+    .unwrap();
+
+    let RepackOutcome::Repacked {
+        before, after, kept, ..
+    } = outcome
+    else {
+        panic!("expected a repack, got {outcome:?}");
+    };
+    assert_eq!((before.count, after.count, kept), (2, 1, 0));
+    assert_eq!(repo.remote.list_pack_names().await.unwrap().len(), 1);
+    let (config, _) = storage::settings::get_repo_config(ctx.backend.as_ref(), repo.uid.as_str(), &ctx.cipher)
+        .await
+        .unwrap();
+    assert_eq!(config.pack_bytes, after.bytes);
+
+    let copy = tempfile::tempdir().unwrap();
+    fresh_copy(&repo, copy.path()).await;
+    assert!(git::objects_complete(copy.path(), &head).await.unwrap());
+    assert!(!git::objects_complete(copy.path(), &orphan).await.unwrap());
+}
+
+#[tokio::test]
+async fn repack_keeps_what_the_caller_names_although_no_ref_reaches_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, _work, _head, orphan) = two_packs(&ctx).await;
+    let kept = async |_: &dyn Backend, _: &Cipher, _: &Uid| {
+        Ok(vec![
+            KeptObject {
+                sha: orphan.clone(),
+                reason: "test".to_string(),
+            },
+            KeptObject {
+                sha: "0".repeat(40),
+                reason: "already gone".to_string(),
+            },
+        ])
+    };
+
+    let outcome = repack_repo(
+        &ctx.backend,
+        &ctx.cipher,
+        &repo.uid,
+        git::DEFAULT_MAX_PACK_SIZE_BYTES,
+        &ctx.locks,
+        kept,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        matches!(outcome, RepackOutcome::Repacked { kept: 1, .. }),
+        "{outcome:?}"
+    );
+    let copy = tempfile::tempdir().unwrap();
+    fresh_copy(&repo, copy.path()).await;
+    assert!(git::objects_complete(copy.path(), &orphan).await.unwrap());
+}
+
+#[tokio::test]
+async fn repack_of_a_single_pack_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let repo = ctx.create_repo("alice/repo").await.unwrap().unwrap();
+    let work = Work::new().await;
+    work.commit(&[("a.txt", "a\n")], "first").await;
+    work.push(&repo, MAIN).await;
+    let packs = repo.remote.list_pack_names().await.unwrap();
+
+    let outcome = repack_repo(
+        &ctx.backend,
+        &ctx.cipher,
+        &repo.uid,
+        git::DEFAULT_MAX_PACK_SIZE_BYTES,
+        &ctx.locks,
+        nothing_kept,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        matches!(outcome, RepackOutcome::AlreadyPacked(stats) if stats.count == 1),
+        "{outcome:?}"
+    );
+    assert_eq!(repo.remote.list_pack_names().await.unwrap(), packs);
+}
+
+#[tokio::test]
+async fn repack_leaves_every_old_pack_when_the_kept_objects_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, _work, _head, _orphan) = two_packs(&ctx).await;
+    let packs = repo.remote.list_pack_names().await.unwrap();
+    let failing =
+        async |_: &dyn Backend, _: &Cipher, _: &Uid| -> Result<Vec<KeptObject>> { bail!("records unreadable") };
+
+    let result = repack_repo(
+        &ctx.backend,
+        &ctx.cipher,
+        &repo.uid,
+        git::DEFAULT_MAX_PACK_SIZE_BYTES,
+        &ctx.locks,
+        failing,
+    )
+    .await;
+
+    assert!(result.is_err());
+    assert_eq!(repo.remote.list_pack_names().await.unwrap(), packs);
+}
+
+/// A push of this process holds the repo's lock for its whole request
+/// (`AppContext::open_mirror`), so a repack waiting on it can't list the
+/// packs before that push's own pack is in.
+#[tokio::test]
+async fn repack_waits_for_the_repo_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, _work, _head, _orphan) = two_packs(&ctx).await;
+    let packs = repo.remote.list_pack_names().await.unwrap();
+    let push = ctx.locks.lock(repo.uid.as_str()).await;
+
+    let repack = repack_repo(
+        &ctx.backend,
+        &ctx.cipher,
+        &repo.uid,
+        git::DEFAULT_MAX_PACK_SIZE_BYTES,
+        &ctx.locks,
+        nothing_kept,
+    );
+    tokio::pin!(repack);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut repack)
+            .await
+            .is_err()
+    );
+    assert_eq!(repo.remote.list_pack_names().await.unwrap(), packs);
+
+    drop(push);
+    let outcome = repack.await.unwrap();
+    assert!(matches!(outcome, RepackOutcome::Repacked { .. }), "{outcome:?}");
+}

@@ -1,0 +1,192 @@
+//! Consolidates a repo's accumulated small packs (one per push — see the "no
+//! remote repack" limitation in the README) into as few new ones as fit
+//! under a size cap. Downloads every pack into a throwaway local mirror,
+//! runs `git repack -a -d` there ([`crate::git::repack`]), uploads whatever
+//! new pack(s) that produced, confirms they're on the remote, then deletes
+//! the old ones — same "confirm before delete" discipline as
+//! `migrate-repos-prefix` and `webui::repo_settings`'s move/delete. Never
+//! touches the manifest: only the pack storage underneath the same refs
+//! changes, so a client never sees different content, just fewer/bigger
+//! files backing it.
+//!
+//! `git repack -a -d` leaves out every object no ref reaches, so the objects
+//! of a ref an external mirror deleted would go with the first repack after
+//! the deletion, and with them the mirror's promise that the ref can be
+//! restored (`docs/external-mirror-concept.md` §8.1); the same goes for a sha
+//! a forced sync overwrote (§8.3). The caller names what must survive anyway
+//! ([`KeptObject`]); core can't read mirrors itself,
+//! `gitquarry-mirror-external` depends on core, not the other way round.
+
+use crate::app::Locks;
+use crate::crypto::Cipher;
+use crate::storage::Backend;
+use crate::storage::remote::Remote;
+use crate::storage::uid::Uid;
+use crate::{git, storage, validate};
+use anyhow::{Context, Result, bail};
+use std::path::Path;
+use std::sync::Arc;
+use tracing::{info, warn};
+
+/// An object [`repack_repo`] keeps although no ref of the manifest reaches
+/// it, with everything it reaches.
+#[derive(Debug)]
+pub struct KeptObject {
+    pub sha: String,
+    /// Who needs it, for the operator's log.
+    pub reason: String,
+}
+
+/// How many `.pack` files a repo has in the bucket and what they weigh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackStats {
+    pub count: usize,
+    pub bytes: u64,
+}
+
+#[derive(Debug)]
+pub enum RepackOutcome {
+    /// One pack or none: nothing was written or deleted.
+    AlreadyPacked(PackStats),
+    Repacked {
+        before: PackStats,
+        after: PackStats,
+        /// Old packs removed from the bucket.
+        deleted: usize,
+        /// [`KeptObject`]s whose objects were still there and survived.
+        kept: usize,
+    },
+}
+
+/// Repacks `repo_uid` holding its exclusive lock in `mirror_locks` from the
+/// first pack listing to the last delete, so a push or mirror sync of this
+/// process can't land a pack in between and see it consolidated away or
+/// left out. Another process sharing the bucket is not covered: a push of
+/// its that lands mid-repack keeps its own pack (it isn't in the old set,
+/// so it isn't deleted) but isn't folded into the new one until the next
+/// repack.
+///
+/// `kept_objects` is called once the throwaway mirror holds the manifest's
+/// refs, never before: a ref deleted after that read is still in the mirror,
+/// and one deleted before it has its record written first (the deleting side
+/// records before it deletes), so no object is missed between the two reads.
+/// It runs with the lock held, so it must not take this repo's lock itself.
+///
+/// Afterwards the repo's best-effort `pack_bytes` counter is overwritten with
+/// the measured total, correcting the drift `mirror::hook` (which only ever
+/// adds) accumulates.
+///
+/// # Errors
+///
+/// Any failure before the new packs are confirmed in the bucket leaves every
+/// old pack in place. That includes a failure of `kept_objects`: what it
+/// couldn't read might need keeping.
+pub async fn repack_repo(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    repo_uid: &Uid,
+    max_pack_size_bytes: u64,
+    mirror_locks: &Locks,
+    kept_objects: impl AsyncFn(&dyn Backend, &Cipher, &Uid) -> Result<Vec<KeptObject>>,
+) -> Result<RepackOutcome> {
+    let _guard = mirror_locks.lock(repo_uid.as_str()).await;
+    let remote = Remote::new(
+        Arc::clone(backend),
+        format!("{}/{repo_uid}", storage::REPOS_PREFIX),
+        Arc::clone(cipher),
+    );
+
+    let old_packs = remote.list_pack_names().await?;
+    let before = pack_stats(backend.as_ref(), repo_uid).await?;
+    if old_packs.len() <= 1 {
+        return Ok(RepackOutcome::AlreadyPacked(before));
+    }
+
+    let tmp = tempfile::tempdir().context("creating temp directory")?;
+    let mirror_path = tmp.path();
+    git::init_bare(mirror_path, crate::mirror::stored_object_format(&remote).await?).await?;
+    crate::mirror::sync_bare_repo_from_s3(&remote, mirror_path).await?;
+    let kept = kept_objects(backend.as_ref(), cipher, repo_uid).await?;
+    let kept = keep(mirror_path, &kept).await?;
+    info!(repo = %repo_uid, packs = before.count, kept, "running git repack");
+    git::repack(mirror_path, max_pack_size_bytes).await?;
+
+    let new_packs = git::local_pack_names(mirror_path).await?;
+    let dest_dir = git::objects_pack_dir(mirror_path);
+    for base_name in new_packs.iter().filter(|name| !old_packs.contains(*name)) {
+        remote
+            .upload_pack(
+                base_name,
+                &dest_dir.join(format!("{base_name}.pack")),
+                &dest_dir.join(format!("{base_name}.idx")),
+            )
+            .await?;
+    }
+
+    let uploaded = remote.list_pack_names().await?;
+    if let Some(missing) = new_packs.iter().find(|name| !uploaded.contains(*name)) {
+        bail!("new pack '{missing}' doesn't appear in the bucket after uploading -- nothing old was deleted, retry");
+    }
+
+    let mut deleted = 0;
+    for base_name in old_packs.iter().filter(|name| !new_packs.contains(*name)) {
+        remote.delete_pack(base_name).await?;
+        deleted += 1;
+    }
+
+    let after = pack_stats(backend.as_ref(), repo_uid).await?;
+    let (mut config, etag) = storage::settings::get_repo_config(backend.as_ref(), repo_uid.as_str(), cipher).await?;
+    if config.pack_bytes != after.bytes {
+        config.pack_bytes = after.bytes;
+        storage::settings::put_repo_config(backend.as_ref(), repo_uid.as_str(), &config, etag.as_deref(), cipher)
+            .await?;
+    }
+    Ok(RepackOutcome::Repacked {
+        before,
+        after,
+        deleted,
+        kept,
+    })
+}
+
+/// Counted straight from the backend's own per-object sizes in one listing,
+/// no per-pack round trip.
+pub async fn pack_stats(backend: &dyn Backend, repo_uid: &Uid) -> Result<PackStats> {
+    let prefix = format!("{}/{repo_uid}/objects/pack/", storage::REPOS_PREFIX);
+    let objects = backend.list_prefix(&prefix).await?;
+    let packs = objects.iter().filter(|(k, _)| k.ends_with(".pack"));
+    Ok(PackStats {
+        count: packs.clone().count(),
+        bytes: packs.map(|(_, size)| *size).sum(),
+    })
+}
+
+/// Prefix of the refs [`keep`] writes. Only ever in the throwaway mirror,
+/// which is deleted with its temporary directory: the manifest never names
+/// them, so no reader sees them.
+const KEEP_REF_PREFIX: &str = "refs/gitquarry-keep/";
+
+/// Points a ref of the throwaway mirror at each kept object, so that
+/// `git repack -a -d` keeps it and all it reaches, and returns how many.
+///
+/// A ref per object rather than `git repack --keep-unreachable`: that keeps
+/// every unreachable object of the repo, every force-pushed-away commit
+/// included, and packs them into the new pack for good, so the repack would
+/// stop shrinking anything; a ref keeps exactly what a restore needs, for
+/// as long as the record that names it exists.
+///
+/// An object already gone is logged and skipped rather than failing the
+/// repack: nothing can restore that ref any more, and refusing would block
+/// every repack of the repo until the record expires.
+async fn keep(mirror_path: &Path, kept: &[KeptObject]) -> Result<usize> {
+    let mut count = 0;
+    for (i, object) in kept.iter().enumerate() {
+        if validate::validate_sha(&object.sha).is_err() || !git::objects_complete(mirror_path, &object.sha).await? {
+            warn!(sha = %object.sha, reason = %object.reason, "objects to keep are already missing, so that ref can't be restored");
+            continue;
+        }
+        git::update_ref(mirror_path, &format!("{KEEP_REF_PREFIX}{i}"), &object.sha).await?;
+        count += 1;
+    }
+    Ok(count)
+}

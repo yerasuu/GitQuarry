@@ -349,7 +349,7 @@ pub struct RepoConfig {
     /// (`mirror::hook::run_pre_receive_hook`), never decremented from there.
     /// Unlike [`Self::lfs_bytes`], this one *does* get corrected exactly:
     /// `gitquarry repack <repo> --apply` already computes the real on-disk
-    /// pack total (`commands::repack::pack_stats`) to report its own
+    /// pack total (`maintenance::repack::pack_stats`) to report its own
     /// before/after, and overwrites this field with that real number —
     /// drift self-heals downward the next time someone repacks. Summed with
     /// `lfs_bytes` per owner by `auth::access::quota::check`; see that

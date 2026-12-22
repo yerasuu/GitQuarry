@@ -970,7 +970,7 @@ pub const DEFAULT_MAX_PACK_SIZE_BYTES: u64 = 1024 * 1024 * 1024;
 /// `git repack -a -d --max-pack-size=<max_pack_size_bytes>`: repacks every
 /// object reachable from any ref into as few new packs as fit under that
 /// cap, and deletes the now-redundant old ones from the local
-/// `objects/pack/` dir — used by `crate::repack` to consolidate a repo's
+/// `objects/pack/` dir — used by `crate::maintenance::repack` to consolidate a repo's
 /// accumulated small packs (one per push, see the "no repack remoto"
 /// limitation in the README) into fewer ones before re-uploading, without
 /// ever collapsing a large repo's whole history into one unbounded pack.

@@ -17,6 +17,7 @@ pub mod domain;
 pub mod events;
 pub mod git;
 pub mod internal_api;
+pub mod maintenance;
 pub mod migrations;
 pub mod mirror;
 pub mod peer_guard;

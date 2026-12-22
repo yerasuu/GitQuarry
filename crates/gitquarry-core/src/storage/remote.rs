@@ -365,7 +365,7 @@ impl Remote {
         Ok(())
     }
 
-    /// Deletes one pack's `.pack` and `.idx` — used by `crate::repack` to
+    /// Deletes one pack's `.pack` and `.idx` — used by `crate::maintenance::repack` to
     /// remove the packs a consolidation made redundant, once the new
     /// consolidated pack is confirmed uploaded. Unlike [`Self::delete_all`]
     /// this doesn't touch anything else under the repo's prefix (`refs.json`,
