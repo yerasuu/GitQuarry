@@ -252,17 +252,33 @@ impl ForgeHttp {
 
     /// One GET of a URL a forge redirected to, built here so no caller can
     /// add the token to it: the target is a CDN whose signed query is the
-    /// whole credential. A 2xx or 3xx is `Ok`; anything else is an error
-    /// that names the URL without its query and leaves the body out.
+    /// whole credential. The connection goes to `pinned` and nowhere else,
+    /// with no proxy, while `Host`, SNI and certificate checks keep the
+    /// URL's host. A 2xx or 3xx is `Ok`; anything else is an error that
+    /// names the URL without its query and leaves the body out.
     pub(crate) async fn fetch_without_credentials(
         &self,
         url: reqwest::Url,
+        pinned: &[std::net::SocketAddr],
         user_agent: &str,
         timeout: Duration,
     ) -> Result<reqwest::Response, ForgeError> {
         let shown = without_query(&url);
-        let resp = self
-            .transfer
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(REQUEST_TIMEOUT)
+            .read_timeout(TRANSFER_STALL)
+            .redirect(reqwest::redirect::Policy::none())
+            // A proxy would resolve the name itself and connect wherever
+            // that lands, past the addresses checked for `pinned`.
+            .no_proxy();
+        // An IP literal is dialled as written, and `pinned` is that address.
+        if let Some(domain) = url.domain() {
+            builder = builder.resolve_to_addrs(domain, pinned);
+        }
+        let client = builder
+            .build()
+            .map_err(|e| ForgeError::Transport(format!("{shown}: building the client: {e}")))?;
+        let resp = client
             .get(url)
             .header(reqwest::header::USER_AGENT, user_agent)
             .timeout(timeout)

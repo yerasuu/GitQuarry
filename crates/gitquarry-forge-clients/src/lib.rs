@@ -17,11 +17,14 @@ pub mod codeberg;
 pub mod github;
 pub mod gitlab;
 mod http;
+mod redirect;
 mod release;
 pub mod stamp;
 
 pub use asset::{AssetError, DownloadedAsset, MAX_ASSET_BYTES, check_asset_name};
+pub use gitquarry_wire::address::Cidr;
 pub use http::{Conditional, ForgeError, Pacing, next_link};
+pub use redirect::{RedirectPolicy, Resolver, SystemResolver};
 pub use release::{DeleteOutcome, ReleaseApi, ReleaseCaps, ReleaseFields, RemoteAsset, RemoteRelease};
 
 use anyhow::{Result, bail};

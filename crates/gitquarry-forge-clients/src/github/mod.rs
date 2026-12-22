@@ -41,7 +41,7 @@ pub struct GitHubForge {
     /// token goes with every upload, so its host is ours to decide, not
     /// the forge's answer's.
     uploads_base: String,
-    asset_redirects: assets::AssetRedirects,
+    asset_redirects: crate::RedirectPolicy,
     owner: String,
     repo: String,
     http: ForgeHttp,
@@ -67,7 +67,7 @@ impl GitHubForge {
         Ok(GitHubForge {
             uploads_base: uploads_base_for(&api_base),
             api_base,
-            asset_redirects: assets::AssetRedirects::Public,
+            asset_redirects: crate::RedirectPolicy::default(),
             owner,
             repo,
             http,

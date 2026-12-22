@@ -13,9 +13,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 futures = { workspace = true }
+gitquarry-wire = { workspace = true }
 reqwest = { workspace = true, features = ["stream"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["sync", "time", "fs", "io-util"] }
+tokio = { workspace = true, features = ["sync", "time", "fs", "io-util", "net"] }
 tracing = { workspace = true }
 
 [dev-dependencies]

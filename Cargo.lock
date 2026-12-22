@@ -2069,6 +2069,7 @@ dependencies = [
  "axum",
  "futures",
  "gitquarry-test-support",
+ "gitquarry-wire",
  "reqwest 0.13.5",
  "serde",
  "serde_json",

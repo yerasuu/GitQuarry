@@ -2,15 +2,78 @@
 //! streaming upload to the uploads tree, download through a redirect to a
 //! signed URL on a second host, the redirect rule, and every check that
 //! must leave nothing behind.
+//!
+//! Redirect targets resolve through [`Names`], never the system resolver:
+//! `cdn.fake.invalid` is the fake's download host on 127.0.0.1, which the
+//! test forge's policy vouches for as an operator's own network would be.
 
 use gitquarry_forge_clients::github::GitHubForge;
-use gitquarry_forge_clients::{AssetError, DeleteOutcome, Pacing, ReleaseApi, ReleaseFields, RemoteAsset};
+use gitquarry_forge_clients::{
+    AssetError, Cidr, DeleteOutcome, Pacing, RedirectPolicy, ReleaseApi, ReleaseFields, RemoteAsset, Resolver,
+};
 use gitquarry_test_support::fake_github::FakeGitHub;
 use gitquarry_test_support::git;
 use sha2::{Digest, Sha256};
 use std::io::Cursor;
+use std::net::IpAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
+
+const CDN: &str = "cdn.fake.invalid";
+
+/// Resolves [`CDN`] to whatever it was last set to, and every other name
+/// to nothing; counts the lookups.
+struct Names {
+    cdn: RwLock<Vec<IpAddr>>,
+    lookups: AtomicUsize,
+}
+
+impl Names {
+    fn new() -> Arc<Self> {
+        Arc::new(Names {
+            cdn: RwLock::new(vec!["127.0.0.1".parse().unwrap()]),
+            lookups: AtomicUsize::new(0),
+        })
+    }
+
+    fn set(&self, ips: &[&str]) {
+        *self.cdn.write().unwrap() = ips.iter().map(|ip| ip.parse().unwrap()).collect();
+    }
+}
+
+#[async_trait::async_trait]
+impl Resolver for Names {
+    async fn lookup(&self, host: &str) -> std::io::Result<Vec<IpAddr>> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        if host == CDN {
+            return Ok(self.cdn.read().unwrap().clone());
+        }
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unknown test name"))
+    }
+}
+
+fn policy(names: &Arc<Names>, cidrs: &[&str]) -> RedirectPolicy {
+    let cidrs: Vec<Cidr> = cidrs.iter().map(|c| c.parse().unwrap()).collect();
+    RedirectPolicy::new(Arc::clone(names) as Arc<dyn Resolver>, cidrs)
+}
+
+fn forge_for(fake: &FakeGitHub, policy: RedirectPolicy) -> GitHubForge {
+    GitHubForge::with_pacing(&fake.repo_url("acme", "demo"), &fake.token, quick_pacing())
+        .unwrap()
+        .with_asset_redirects(policy)
+}
+
+/// The fake's signed download URL for `asset`, on `host` instead of its
+/// 127.0.0.1 literal.
+fn cdn_url(fake: &FakeGitHub, scheme: &str, host: &str, asset: u64) -> String {
+    let port = fake.download_base.rsplit_once(':').unwrap().1;
+    format!(
+        "{scheme}://{host}:{port}/releases/assets/{asset}?{}",
+        fake.signed_query()
+    )
+}
 
 fn quick_pacing() -> Pacing {
     Pacing {
@@ -20,16 +83,14 @@ fn quick_pacing() -> Pacing {
     }
 }
 
-/// A fake forge with one release on tag `v1`, and a client for it that
-/// may follow the fake's loopback redirects.
+/// A fake forge with one release on tag `v1`, and a client for it whose
+/// policy vouches for 127.0.0.1, where the fake's download host listens.
 async fn forge_with_release() -> (FakeGitHub, GitHubForge, u64) {
     let fake = FakeGitHub::start("acme", "demo").await;
     let tree = git(&fake.git_dir, &["mktree"]).await;
     let commit = git(&fake.git_dir, &["commit-tree", &tree, "-m", "init"]).await;
     git(&fake.git_dir, &["tag", "v1", &commit]).await;
-    let forge = GitHubForge::with_pacing(&fake.repo_url("acme", "demo"), &fake.token, quick_pacing())
-        .unwrap()
-        .allow_loopback_asset_redirects_for_tests();
+    let forge = forge_for(&fake, policy(&Names::new(), &["127.0.0.1/32"]));
     let fields = ReleaseFields {
         title: "one".to_string(),
         ..ReleaseFields::default()
@@ -150,6 +211,8 @@ async fn three_redirects_are_followed_and_a_fourth_is_refused() {
 async fn redirects_outside_the_rule_are_refused_before_any_request() {
     let (fake, forge, release) = forge_with_release().await;
     let uploaded = upload(&forge, release, "a.bin", b"hello").await.unwrap();
+    let names = Names::new();
+    let forge = forge_for(&fake, policy(&names, &[]));
     let scratch = tempfile::tempdir().unwrap();
     for (location, why) in [
         ("http://cdn.example.com/a?X-Amz-Signature=s", "not https"),
@@ -168,10 +231,15 @@ async fn redirects_outside_the_rule_are_refused_before_any_request() {
         assert_eq!(fake.requests().len(), before + 1, "{location}: followed");
         assert_empty(scratch.path());
     }
+    assert_eq!(
+        names.lookups.load(Ordering::SeqCst),
+        0,
+        "resolved a name already refused"
+    );
 }
 
 #[tokio::test]
-async fn a_plain_http_cdn_is_refused_without_the_test_switch() {
+async fn a_plain_http_cdn_is_refused_by_the_default_policy() {
     let (fake, _, release) = forge_with_release().await;
     let strict = GitHubForge::with_pacing(&fake.repo_url("acme", "demo"), &fake.token, quick_pacing()).unwrap();
     let uploaded = upload(&strict, release, "a.bin", b"hello").await.unwrap();
@@ -196,6 +264,119 @@ async fn a_cdn_refusal_names_no_signed_query() {
     assert!(err.to_string().contains("403"), "{err:#}");
     assert!(!format!("{err:#}").contains("forged-secret"));
     assert_no_secrets(&fake, &err);
+    assert_empty(scratch.path());
+}
+
+#[tokio::test]
+async fn every_hop_is_resolved_and_dialled_on_the_checked_address() {
+    let (fake, _, release) = forge_with_release().await;
+    let names = Names::new();
+    let forge = forge_for(&fake, policy(&names, &["127.0.0.1/32"]));
+    let uploaded = upload(&forge, release, "a.bin", b"hello").await.unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    // Two hops of the fake's own on the CDN name, after the API's redirect:
+    // `.invalid` never resolves, so reaching the fake at all means the
+    // connection went to the address the policy checked.
+    let port = fake.download_base.rsplit_once(':').unwrap().1;
+    let location = format!(
+        "http://{CDN}:{port}/hop/2/releases/assets/{}?{}",
+        uploaded.id,
+        fake.signed_query()
+    );
+    fake.redirect_override(Some(&location));
+    let got = forge.download_asset(&uploaded, scratch.path()).await.unwrap();
+    assert_eq!(std::fs::read(got.path()).unwrap(), b"hello");
+    assert_eq!(names.lookups.load(Ordering::SeqCst), 3);
+    let cdn = fake.requests().into_iter().rfind(|r| r.method == "DOWNLOAD").unwrap();
+    assert_eq!(cdn.headers["host"], format!("{CDN}:{port}"));
+    assert!(!cdn.headers.contains_key("authorization"), "token sent to the CDN");
+    assert!(!cdn.headers.contains_key("cookie"));
+}
+
+#[tokio::test]
+async fn a_name_resolving_inside_the_network_is_refused_before_any_request() {
+    let (fake, forge, release) = forge_with_release().await;
+    let uploaded = upload(&forge, release, "a.bin", b"hello").await.unwrap();
+    let names = Names::new();
+    let strict = forge_for(&fake, policy(&names, &[]));
+    let scratch = tempfile::tempdir().unwrap();
+    fake.redirect_override(Some(&format!("https://{CDN}/a?X-Amz-Signature=s")));
+    for (ips, class) in [
+        (&["127.0.0.1"][..], "loopback"),
+        (&["::1"], "loopback"),
+        (&["0.0.0.0"], "unspecified"),
+        (&["10.0.0.7"], "private"),
+        (&["172.16.0.1"], "private"),
+        (&["192.168.1.1"], "private"),
+        (&["fd00::1"], "private"),
+        (&["100.64.0.1"], "CGNAT"),
+        (&["169.254.10.1"], "link-local"),
+        (&["fe80::1"], "link-local"),
+        (&["169.254.169.254"], "metadata"),
+        (&["224.0.0.1"], "multicast"),
+        (&["ff02::1"], "multicast"),
+        (&["192.0.2.1"], "documentation"),
+        (&["2001:db8::1"], "documentation"),
+        (&["198.18.0.1"], "benchmarking"),
+        (&["::ffff:127.0.0.1"], "loopback"),
+        (&["::ffff:10.0.0.1"], "private"),
+        (&["::ffff:169.254.169.254"], "metadata"),
+        (&["::10.0.0.1"], "private"),
+        (&["64:ff9b::a00:1"], "private"),
+        // One forbidden address among public ones: the client may pick it.
+        (&["1.1.1.1", "10.0.0.1"], "private"),
+    ] {
+        names.set(ips);
+        let before = fake.requests().len();
+        let err = strict.download_asset(&uploaded, scratch.path()).await.unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains(class) && text.contains("refused"), "{ips:?}: {text}");
+        for ip in ips {
+            assert!(!text.contains(ip), "{ips:?}: resolved address in the message: {text}");
+        }
+        assert_no_secrets(&fake, &err);
+        assert_eq!(fake.requests().len(), before + 1, "{ips:?}: followed");
+        assert_empty(scratch.path());
+    }
+}
+
+#[tokio::test]
+async fn a_vouched_network_relaxes_nothing_outside_it() {
+    let (fake, forge, release) = forge_with_release().await;
+    let uploaded = upload(&forge, release, "a.bin", b"hello").await.unwrap();
+    let names = Names::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let vouched = forge_for(&fake, policy(&names, &["127.0.0.1/32", "169.254.0.0/16"]));
+    for (ips, location, why) in [
+        // Outside the vouched range, plain http is still refused...
+        (&["10.0.0.7"][..], cdn_url(&fake, "http", CDN, uploaded.id), "not https"),
+        // ...and so is the address itself on https.
+        (&["10.0.0.7"], format!("https://{CDN}/a"), "forbidden address: private"),
+        // A range around the metadata address does not open it.
+        (
+            &["169.254.169.254"],
+            format!("https://{CDN}/a"),
+            "forbidden address: cloud metadata",
+        ),
+        (
+            &["127.0.0.1", "10.0.0.7"],
+            format!("https://{CDN}/a"),
+            "forbidden address: private",
+        ),
+        (
+            &["127.0.0.1"],
+            cdn_url(&fake, "http", "unknown.fake.invalid", uploaded.id),
+            "could not be resolved",
+        ),
+    ] {
+        names.set(ips);
+        fake.redirect_override(Some(&location));
+        let before = fake.requests().len();
+        let err = vouched.download_asset(&uploaded, scratch.path()).await.unwrap_err();
+        assert!(format!("{err:#}").contains(why), "{location} -> {ips:?}: {err:#}");
+        assert_no_secrets(&fake, &err);
+        assert_eq!(fake.requests().len(), before + 1, "{location}: followed");
+    }
     assert_empty(scratch.path());
 }
 
