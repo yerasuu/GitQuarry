@@ -7,7 +7,8 @@ use crate::config::Limits;
 use crate::error::Refused;
 use crate::storage::blob::{self, HashedSource};
 use crate::storage::package::{self, PackageFile, PackageMeta, PackageVersionMeta};
-use crate::storage::{quota, reclaim, record};
+use crate::storage::reclaim::{self, Removals};
+use crate::storage::{quota, record};
 use crate::validate::validate_filename;
 use anyhow::Result;
 use gitquarry_wire::artifacts::NamespaceOwner;
@@ -101,6 +102,7 @@ fn now_stamp() -> String {
 pub async fn publish_version(
     backend: &dyn Backend,
     cipher: &Cipher,
+    removals: &Removals,
     limits: &Limits,
     format: &str,
     name: &str,
@@ -217,11 +219,13 @@ pub async fn publish_version(
         }
         slot = true;
         store_blobs(backend, cipher, new.owner, &blobs, &mut charged).await?;
-        match package::put_package_version(backend, cipher, format, name, &version_meta, None).await? {
+        let put = package::put_package_version(backend, cipher, format, name, &version_meta, None).await;
+        removals.published(format, name, new.version)?;
+        match put? {
             Cas::Ok => stored_record = true,
             Cas::Conflict => return Err(Refused::VersionExists.into()),
         }
-        let settled = settle(backend, cipher, format, name, new.owner, &blobs).await;
+        let settled = settle(backend, cipher, removals, format, name, new.owner, &blobs).await;
         if settled.is_err() {
             stored_record = !withdraw(backend, cipher, format, name, new.version).await;
         }
@@ -269,11 +273,13 @@ pub async fn publish_version(
 async fn settle(
     backend: &dyn Backend,
     cipher: &Cipher,
+    removals: &Removals,
     format: &str,
     name: &str,
     owner: &NamespaceOwner,
     blobs: &[(&HashedSource<'_>, bool)],
 ) -> Result<()> {
+    removals.claim(backend, cipher).await?;
     let (meta, _) = package::get_package(backend, cipher, format, name).await?;
     if meta.is_none_or(|meta| meta.deleting || meta.owner.as_ref() != Some(owner)) {
         return Err(Refused::PackageBeingDeleted.into());
@@ -299,7 +305,6 @@ async fn settle(
 /// removal failed and they are still in use.
 async fn withdraw(backend: &dyn Backend, cipher: &Cipher, format: &str, name: &str, version: &str) -> bool {
     let removed = package::remove_package_version(backend, cipher, format, name, version).await;
-    reclaim::record_withdrawn();
     match removed {
         Ok(gone) => gone.is_some(),
         Err(err) => {

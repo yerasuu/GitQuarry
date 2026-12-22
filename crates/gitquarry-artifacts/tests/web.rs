@@ -6,6 +6,7 @@ use axum::routing::post;
 use gitquarry_artifacts::config::Limits;
 use gitquarry_artifacts::core_client::CoreClient;
 use gitquarry_artifacts::state::ArtifactsState;
+use gitquarry_artifacts::storage::reclaim::Removals;
 use gitquarry_artifacts::web::router;
 use gitquarry_wire::artifacts::{
     CALLER_HEADER, NAMESPACE_HEADER, NamespaceOwner, NamespacePermissionRequest, OWNER_HEADER, PermissionLevel,
@@ -1540,6 +1541,7 @@ mod npm {
             domain::publish_version(
                 env.state.backend.as_ref(),
                 &env.state.cipher,
+                &Removals::default(),
                 &LIMITS,
                 "npm",
                 "@alice/squat",

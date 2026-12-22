@@ -84,7 +84,8 @@ formats with `DELETE /_api/v1/packages/<namespace>/<format>/<name>` and
   none of the owner's versions uses it. A failure after the record is gone
   leaves usage too high, never too low.
 - **Blobs**: one is deleted once no version of any package uses it, after
-  reading every version record in the bucket (kept in memory between deletes).
+  reading every version record in the bucket (kept in memory between deletes,
+  and read again once another process has published: `artifacts/quota/claim`).
   In any doubt it stays, and stays charged: a version record that doesn't
   decrypt, another owner still charged for it, or another reclaim of it that
   doesn't finish.
@@ -135,6 +136,7 @@ formats with `DELETE /_api/v1/packages/<namespace>/<format>/<name>` and
 | `artifacts/pkg/<format>/meta`, `.../tags`, `.../<name>/versions` | Package, dist-tag and version records (`s3db` collections) | `Entities` |
 | `artifacts/quota/usage/<owner>`, `artifacts/quota/charges/<sha256>/<owner>` | Per-owner byte counter and per-blob charge marker | `Entities` |
 | `artifacts/quota/reclaiming/<sha256>` | A delete is deciding whether the blob goes; one left by a process that died is ignored after 10 minutes | `Entities` |
+| `artifacts/quota/claim/current` | The last process that published, or that read the version records for a delete; deleting it is safe | `Entities` |
 
 New entities use `s3db` (`Collection::new_owned`); the blobs use
 `Backend::put_stream`/`get_stream` with `Cipher::seal_stream`/`open_stream`.

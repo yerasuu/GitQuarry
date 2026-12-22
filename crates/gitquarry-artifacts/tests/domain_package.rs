@@ -3,6 +3,7 @@ use gitquarry_artifacts::domain::package::{self, NewPackageFile, NewPackageVersi
 use gitquarry_artifacts::error::Refused;
 use gitquarry_artifacts::storage::package as storage_package;
 use gitquarry_artifacts::storage::quota;
+use gitquarry_artifacts::storage::reclaim::Removals;
 use gitquarry_wire::Uid;
 use gitquarry_wire::artifacts::NamespaceOwner;
 use s3db::{LocalBackend, LocalEngine, LocalParams};
@@ -39,6 +40,7 @@ async fn publish_version_stores_files_as_content_addressed_blobs() {
     let published = package::publish_version(
         backend.as_ref(),
         &cipher,
+        &Removals::default(),
         &LIMITS,
         "npm",
         "left-pad",
@@ -87,13 +89,29 @@ async fn publish_version_rejects_republishing_the_same_version() {
             uploaded_by: "alice",
         }
     }
-    package::publish_version(backend.as_ref(), &cipher, &LIMITS, "npm", "pkg", new(&tarball))
-        .await
-        .unwrap();
+    package::publish_version(
+        backend.as_ref(),
+        &cipher,
+        &Removals::default(),
+        &LIMITS,
+        "npm",
+        "pkg",
+        new(&tarball),
+    )
+    .await
+    .unwrap();
 
-    let err = package::publish_version(backend.as_ref(), &cipher, &LIMITS, "npm", "pkg", new(&tarball))
-        .await
-        .unwrap_err();
+    let err = package::publish_version(
+        backend.as_ref(),
+        &cipher,
+        &Removals::default(),
+        &LIMITS,
+        "npm",
+        "pkg",
+        new(&tarball),
+    )
+    .await
+    .unwrap_err();
     let refused = err.downcast_ref::<Refused>().unwrap();
     assert_eq!(refused, &Refused::VersionExists);
     assert_eq!(refused.status(), axum::http::StatusCode::CONFLICT);
@@ -117,6 +135,7 @@ async fn of_concurrent_publishes_of_one_version_exactly_one_wins() {
             let published = package::publish_version(
                 backend.as_ref(),
                 &cipher,
+                &Removals::default(),
                 &LIMITS,
                 "npm",
                 "pkg",
@@ -184,6 +203,7 @@ async fn publishing_into_an_existing_package_keeps_its_entry() {
     package::publish_version(
         backend.as_ref(),
         &cipher,
+        &Removals::default(),
         &LIMITS,
         "npm",
         "pkg",
@@ -215,10 +235,12 @@ async fn publishing_into_another_namespaces_package_is_refused() {
     let tarball = dir.path().join("pkg.tgz");
     tokio::fs::write(&tarball, b"v1").await.unwrap();
     let other = NamespaceOwner::Group(Uid::from("b".repeat(32)));
+    let removals = Removals::default();
     let publish = |owner, version| {
         package::publish_version(
             backend.as_ref(),
             &cipher,
+            &removals,
             &LIMITS,
             "npm",
             "pkg",
@@ -266,6 +288,7 @@ async fn a_file_over_max_blob_bytes_is_refused_and_nothing_is_stored() {
     let err = package::publish_version(
         backend.as_ref(),
         &cipher,
+        &Removals::default(),
         &limits,
         "npm",
         "pkg",
@@ -313,6 +336,7 @@ async fn publish_padded(
     package::publish_version(
         backend,
         cipher,
+        &Removals::default(),
         &LIMITS,
         "npm",
         name,
@@ -413,6 +437,7 @@ async fn publish_capped(
     package::publish_version(
         backend,
         cipher,
+        &Removals::default(),
         limits,
         "npm",
         "pkg",

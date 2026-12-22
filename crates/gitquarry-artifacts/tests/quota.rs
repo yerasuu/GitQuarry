@@ -2,6 +2,7 @@ use gitquarry_artifacts::config::Limits;
 use gitquarry_artifacts::domain::package::{self, NewPackageFile, NewPackageVersion};
 use gitquarry_artifacts::error::Refused;
 use gitquarry_artifacts::storage::quota;
+use gitquarry_artifacts::storage::reclaim::Removals;
 use gitquarry_wire::Uid;
 use gitquarry_wire::artifacts::NamespaceOwner;
 use s3db::{Backend, LocalBackend, LocalEngine, LocalParams};
@@ -73,6 +74,7 @@ async fn publish_with(
     package::publish_version(
         backend,
         cipher,
+        &Removals::default(),
         limits,
         "npm",
         publish.name,

@@ -352,6 +352,7 @@ pub(crate) async fn handler_publish(
         domain::publish_version(
             state.backend.as_ref(),
             &state.cipher,
+            &state.removals,
             &state.limits,
             FORMAT,
             &name,

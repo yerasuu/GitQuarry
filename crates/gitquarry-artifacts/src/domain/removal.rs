@@ -9,7 +9,7 @@
 
 use crate::error::Refused;
 use crate::storage::package::{self, PackageVersionMeta};
-use crate::storage::reclaim::{self, Removals, StoredVersions};
+use crate::storage::reclaim::{self, Removals};
 use crate::storage::{quota, record};
 use anyhow::Result;
 use gitquarry_wire::artifacts::NamespaceOwner;
@@ -56,7 +56,7 @@ pub async fn delete_version(
         return Err(Refused::NoSuchPackage.into());
     }
     let mut blobs = BTreeSet::new();
-    if !remove_version(backend, cipher, &mut stored, target, version, removed, &mut blobs).await? {
+    if !remove_version(backend, cipher, target, version, removed, &mut blobs).await? {
         return Err(Refused::NoSuchPackage.into());
     }
     let slot = package::release_version(backend, cipher, target.format, target.name, target.owner).await;
@@ -100,7 +100,7 @@ pub async fn delete_package(
         let mut blobs = BTreeSet::new();
         let mut outcome = Ok(());
         for version in &page.items {
-            let gone = remove_version(backend, cipher, &mut stored, target, version, removed, &mut blobs).await;
+            let gone = remove_version(backend, cipher, target, version, removed, &mut blobs).await;
             if let Err(err) = gone {
                 outcome = Err(err);
                 break;
@@ -124,14 +124,12 @@ pub async fn delete_package(
 async fn remove_version(
     backend: &dyn Backend,
     cipher: &Cipher,
-    stored: &mut StoredVersions,
     target: &Target<'_>,
     version: &str,
     removed: &mut Removed,
     blobs: &mut BTreeSet<String>,
 ) -> Result<bool> {
     let gone = package::remove_package_version(backend, cipher, target.format, target.name, version).await?;
-    stored.forget(target.format, target.name, version)?;
     let Some(gone) = gone else {
         return Ok(false);
     };

@@ -248,10 +248,10 @@ and the web UI) before it starts the new colour with its own modules.
 
 ### Why: two module processes on one bucket (kb #373)
 
-Same release, two processes: safe by construction, except for deleting
-packages.
+Same release, two processes: safe by construction.
 
-- Neither module keeps state outside the bucket, but for that exception: each
+- Neither module keeps state outside the bucket that another process can
+  make wrong (for deletes, see the last point): each
   builds a plain backend, no write spool and no cache (`gitquarry-tracker/src/main.rs`
   and `gitquarry-artifacts/src/main.rs`, `s3db::build_backend` then
   `get_or_create_cipher`), so nothing local is shared or locked.
@@ -267,13 +267,17 @@ packages.
   usage and version counts go through `storage/cas.rs` `update`, a
   time-bounded CAS loop (`storage/quota.rs` module docs: concurrent
   publishes never lose an update).
-- **The exception: run one `gitquarry-artifacts` per bucket.** To decide
-  whether a blob is still used it keeps what each version record says in
-  memory (`storage/reclaim.rs` `StoredVersions`). A version that another
-  process deletes and publishes again with a record of the same size goes
-  unnoticed, and a blob only that version uses could be deleted. Publishes,
-  downloads and the quota are safe from two processes; the deploy here never
-  runs two.
+- Deleting packages: to decide whether a blob is still used, artifacts keeps
+  what each version record says in memory (`storage/reclaim.rs`
+  `StoredVersions`). A publish leaves its process's claim in
+  `artifacts/quota/claim/current`, and a delete that finds another claim than
+  the one it read the records under reads them all again. While two processes
+  publish, deletes are slower for it; if the records can't be read within two
+  minutes, or the claim can't be read, the blobs stay stored and charged. No
+  process holds the bucket: one that is killed never keeps another from
+  starting, publishing or deleting, except for the blobs it was reclaiming
+  (up to 10 minutes). Tested with two real processes by
+  `crates/gitquarry-artifacts/tests/two_processes.rs`.
 
 Two releases, one process each: not proven, and refused here.
 
@@ -285,6 +289,9 @@ Two releases, one process each: not proven, and refused here.
   an older module that rewrites an object a newer one wrote drops the new
   fields with a valid CAS (the same loss release-compat.md lists for
   0.6.1's core against 0.7.0's tracker fields).
+- A `gitquarry-artifacts` from before package deletion (0.7.0 and earlier)
+  makes no claim and waits for no reclaim when it publishes, so a newer one
+  deleting on the same bucket could remove a blob it is about to reuse.
 - The tracker's issue index names its own layout (`issue_index.rs`,
   `BUILT_NAME = "built-v1"`, "an index built by another version reads as
   not built and is rebuilt"). Two layouts on one bucket would each see the

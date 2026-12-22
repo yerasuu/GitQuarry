@@ -73,6 +73,7 @@ pub(crate) async fn handler_put(
         let published = domain::publish_version(
             state.backend.as_ref(),
             &state.cipher,
+            &state.removals,
             &state.limits,
             FORMAT,
             &name,

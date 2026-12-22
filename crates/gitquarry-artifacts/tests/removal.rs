@@ -70,7 +70,16 @@ impl Bucket {
             format_metadata: serde_json::json!({ "readme": "é", "weight": 1.5, "count": -300 }),
             uploaded_by: "alice",
         };
-        package::publish_version(self.backend.as_ref(), &self.cipher, &LIMITS, "npm", name, new).await?;
+        package::publish_version(
+            self.backend.as_ref(),
+            &self.cipher,
+            &self.removals,
+            &LIMITS,
+            "npm",
+            name,
+            new,
+        )
+        .await?;
         Ok(())
     }
 
@@ -487,4 +496,60 @@ async fn a_storm_of_publishes_and_deletes_of_one_blob_loses_nothing_and_adds_up(
         assert_eq!(bucket.used(owner).await, 0);
     }
     assert!(!bucket.has_blob(b"bytes").await);
+}
+
+/// A version whose record went without its remover getting to claim anything
+/// (it was killed right after), published again by the process that deletes
+/// next or by another one.
+#[tokio::test]
+async fn a_version_republished_after_its_remover_died_keeps_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = Bucket::new(dir.path());
+    let other = Bucket {
+        removals: Arc::default(),
+        ..bucket.clone()
+    };
+    let alice = user('a');
+    for (name, publisher) in [("own", &bucket), ("others", &other)] {
+        let content = format!("new {name}");
+        let old = format!("old {name}");
+        bucket.publish(&alice, name, "1.0.0", old.as_bytes()).await.unwrap();
+        bucket.publish(&alice, "copy", name, content.as_bytes()).await.unwrap();
+        bucket.publish(&alice, "scratch", name, b"scratch").await.unwrap();
+        // Reads every version, so `bucket` knows `name` as a user of `old`.
+        bucket.delete_version(&alice, "scratch", name).await.unwrap();
+
+        let record = format!("artifacts/pkg/npm/{name}/versions/1.0.0.json");
+        assert_eq!(bucket.backend.delete(&record).await.unwrap().confirmed, 1);
+        publisher
+            .publish(&alice, name, "1.0.0", content.as_bytes())
+            .await
+            .unwrap();
+        bucket.delete_version(&alice, "copy", name).await.unwrap();
+        assert!(bucket.has_blob(content.as_bytes()).await, "published by {name}");
+    }
+}
+
+#[tokio::test]
+async fn a_claim_that_does_not_decrypt_stops_publishes_and_keeps_every_blob() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = Bucket::new(dir.path());
+    let alice = user('a');
+    bucket.publish(&alice, "pkg", "1.0.0", b"bytes").await.unwrap();
+    let claim = "artifacts/quota/claim/current.json";
+    let (_, etag) = bucket.backend.get(claim).await.unwrap();
+    bucket
+        .backend
+        .put_cas(claim, b"garbage".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+
+    let refused = bucket.publish(&alice, "pkg", "2.0.0", b"bytes").await.unwrap_err();
+    assert!(format!("{refused:#}").contains("artifacts/quota/claim"), "{refused:#}");
+    assert_eq!(
+        bucket.keys("artifacts/pkg/npm/pkg/versions/2").await,
+        Vec::<String>::new()
+    );
+    bucket.delete_version(&alice, "pkg", "1.0.0").await.unwrap();
+    bucket.download(b"bytes").await;
 }

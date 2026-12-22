@@ -19,21 +19,30 @@
 //! any reclaim already over has left a state the publish can check. If it
 //! does see one, it waits for that state.
 //!
+//! What a process has read of the version records it keeps in memory, and
+//! that goes stale when a version is removed and published again. The same
+//! order covers it: between storing its record and looking for the mark, a
+//! publish says that it stored one ([`Removals::published`] to its own
+//! process, [`Removals::claim`] to the others), and a reclaim looks for that
+//! after it has written the mark. So any number of processes of one release
+//! may publish and delete on one bucket, and one that dies leaves nothing
+//! the others must wait for but its marks.
+//!
 //! Whenever it isn't certain that nothing uses a blob (a version record that
 //! doesn't decrypt, a package entry that is missing, a mark another process
 //! holds), the blob and its charge stay. That leaves usage above the truth,
 //! never a version without its file.
 
-use crate::storage::cas::Contended;
+use crate::storage::cas::{self, Contended};
 use crate::storage::{blob, package, quota};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use futures::{StreamExt, TryStreamExt};
 use gitquarry_wire::artifacts::NamespaceOwner;
-use s3db::{Backend, Cas, Cipher, Collection};
+use s3db::{Backend, Cas, Cipher, Collection, Update};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
@@ -41,6 +50,11 @@ use tokio::time::Instant;
 /// Under `artifacts/quota/`, which backups already copy: a mark restored
 /// from one is stale and cleared like any other.
 const MARKS: Collection = Collection::new("artifacts/quota/reclaiming");
+
+/// One record, [`CLAIM_NAME`], also under the backed-up prefix: a restored
+/// claim is one no running process made, so none trusts its memory over it.
+const CLAIMS: Collection = Collection::new("artifacts/quota/claim");
+const CLAIM_NAME: &str = "current";
 
 /// How long a reclaim may act on its marks.
 const HOLD: Duration = Duration::from_secs(120);
@@ -65,6 +79,11 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
+/// Each `RandomState` is keyed afresh from the system's randomness.
+fn random() -> u64 {
+    RandomState::new().hash_one(0)
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Mark {
     /// Random, so a holder never takes away the mark of whoever replaced it.
@@ -81,7 +100,7 @@ impl Mark {
     fn new() -> Self {
         let taken_at = unix_now();
         Mark {
-            holder: RandomState::new().hash_one(taken_at),
+            holder: random(),
             taken_at,
         }
     }
@@ -163,13 +182,23 @@ struct Stored {
     seen: u64,
 }
 
-/// How many publishes of this process took back the record they had just
-/// written, which breaks what [`StoredVersions`] relies on.
-static WITHDRAWN: AtomicU64 = AtomicU64::new(0);
+/// Which process last stored a version, or read the stored ones. While the
+/// record still holds the claim a process made before it read them, no other
+/// process has published anything it could have missed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Claim {
+    #[serde(default)]
+    process: u64,
+    /// Different every time, so that a process which claims again after
+    /// another one did can tell it from its earlier claim.
+    #[serde(default)]
+    id: u64,
+}
 
-/// To be called by a publish after it removes its own version record.
-pub(crate) fn record_withdrawn() {
-    WITHDRAWN.fetch_add(1, Ordering::SeqCst);
+struct Process {
+    id: u64,
+    /// The records this process stored since its last pass.
+    published: std::sync::Mutex<HashSet<String>>,
 }
 
 /// Which blobs each stored version uses, by the key of its record. Every
@@ -177,31 +206,38 @@ pub(crate) fn record_withdrawn() {
 /// hasn't read before: a record never changes once written, so what was read
 /// holds for as long as its key is listed with the same size.
 ///
-/// The exception is a version that was removed and published again between
-/// two passes. A delete drops it with [`Self::forget`], and a publish that
-/// withdraws its record makes the next pass read everything. Another process
-/// doing either isn't noticed, which is why only one artifacts process may
-/// run on a bucket (docs/deploy-bluegreen.md, Modules).
-#[derive(Default)]
+/// The exception is a version that was removed and published again since.
+/// The ones this process published are read again, and once another process
+/// has published anything, all of them are (see the module doc).
 pub(crate) struct StoredVersions {
+    process: Arc<Process>,
     records: HashMap<String, Stored>,
     pass: u64,
-    withdrawn: u64,
+    /// The claim `records` was read under; `None` before the first pass.
+    claim: Option<Claim>,
 }
 
 impl StoredVersions {
     /// # Errors
     ///
-    /// A failed listing, or a record that can't be read or doesn't decrypt:
-    /// what it uses is unknown, so nothing may be reclaimed.
+    /// The claim can't be read or made, a failed listing, or a record that
+    /// can't be read or doesn't decrypt: what is used is unknown, so nothing
+    /// may be reclaimed.
     async fn refresh(&mut self, backend: &dyn Backend, cipher: &Cipher) -> Result<()> {
         self.pass += 1;
-        // Read before the listing, so one withdrawn during it counts for the
-        // next pass.
-        let withdrawn = WITHDRAWN.load(Ordering::SeqCst);
-        if self.withdrawn != withdrawn {
+        // Both before the listing, and dropping what they rule out at once, so
+        // that a pass that stops part-way leaves nothing stale behind.
+        for key in self.process.take_published() {
+            self.records.remove(&key);
+        }
+        let read_under = self.claim;
+        let claim = self
+            .process
+            .claim(backend, cipher, |current| read_under == Some(*current))
+            .await?;
+        if read_under != Some(claim) {
             self.records.clear();
-            self.withdrawn = withdrawn;
+            self.claim = Some(claim);
         }
         let mut after = None;
         loop {
@@ -241,11 +277,6 @@ impl StoredVersions {
         Ok(())
     }
 
-    pub(crate) fn forget(&mut self, format: &str, name: &str, version: &str) -> Result<()> {
-        self.records.remove(&package::version_key(format, name, version)?);
-        Ok(())
-    }
-
     /// The packages with a version that uses `sha256`, as `(format, name)`.
     fn users(&self, sha256: &str) -> BTreeSet<(&str, &str)> {
         self.records
@@ -257,15 +288,88 @@ impl StoredVersions {
     }
 }
 
+impl Process {
+    fn take_published(&self) -> HashSet<String> {
+        std::mem::take(&mut *self.published.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Makes a new claim unless `keep` accepts the current one, and returns
+    /// the one that then stands.
+    async fn claim(&self, backend: &dyn Backend, cipher: &Cipher, keep: impl Fn(&Claim) -> bool) -> Result<Claim> {
+        let new = Claim {
+            process: self.id,
+            id: random(),
+        };
+        cas::update::<Claim, _>(&CLAIMS, backend, cipher, CLAIM_NAME, |current| {
+            if keep(current) {
+                return Ok(Update::Keep);
+            }
+            *current = new;
+            Ok(Update::Write)
+        })
+        .await
+        .context("claiming the stored versions (artifacts/quota/claim)")
+    }
+}
+
 /// Runs a process's deletes one at a time, and keeps what they have learnt
 /// about the stored versions between them. One per process, shared by every
-/// delete.
-#[derive(Default)]
-pub struct Removals(Mutex<StoredVersions>);
+/// publish and delete: a publish through another one counts as another
+/// process's, which is safe but makes the next delete read every record.
+pub struct Removals {
+    process: Arc<Process>,
+    stored: Mutex<StoredVersions>,
+}
+
+impl Default for Removals {
+    fn default() -> Self {
+        let process = Arc::new(Process {
+            id: random(),
+            published: std::sync::Mutex::default(),
+        });
+        Removals {
+            stored: Mutex::new(StoredVersions {
+                process: Arc::clone(&process),
+                records: HashMap::new(),
+                pass: 0,
+                claim: None,
+            }),
+            process,
+        }
+    }
+}
 
 impl Removals {
     pub(crate) async fn begin(&self) -> tokio::sync::MutexGuard<'_, StoredVersions> {
-        self.0.lock().await
+        self.stored.lock().await
+    }
+
+    /// To be called by a publish once it has tried to store its version
+    /// record, whatever came of it: a write that failed may still have landed.
+    pub(crate) fn published(&self, format: &str, name: &str, version: &str) -> Result<()> {
+        let key = package::version_key(format, name, version)?;
+        self.process
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key);
+        Ok(())
+    }
+
+    /// Tells the other processes on the bucket that this one stored a version.
+    /// To be called by a publish after it stored the record and before
+    /// [`wait_unmarked`]; in any other order it proves nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Contended`], or a storage failure. Another process may then delete
+    /// the version's blobs, so it must be withdrawn.
+    pub(crate) async fn claim(&self, backend: &dyn Backend, cipher: &Cipher) -> Result<()> {
+        let process = self.process.id;
+        self.process
+            .claim(backend, cipher, |current| current.process == process)
+            .await?;
+        Ok(())
     }
 }
 

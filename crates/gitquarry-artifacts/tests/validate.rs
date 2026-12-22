@@ -2,6 +2,7 @@ use gitquarry_artifacts::config::Limits;
 use gitquarry_artifacts::domain::package::{self as domain, NewPackageFile, NewPackageVersion};
 use gitquarry_artifacts::storage::blob;
 use gitquarry_artifacts::storage::package::{self, PackageFile, PackageMeta, PackageVersionMeta};
+use gitquarry_artifacts::storage::reclaim::Removals;
 use gitquarry_wire::Uid;
 use gitquarry_wire::artifacts::NamespaceOwner;
 use s3db::{Cas, LocalBackend, LocalEngine, LocalParams};
@@ -284,9 +285,17 @@ async fn publish_refuses_a_bad_filename_before_uploading_any_blob() {
         uploaded_by: "alice",
     };
     assert!(
-        domain::publish_version(backend.as_ref(), &cipher, &LIMITS, "npm", "pkg", new)
-            .await
-            .is_err()
+        domain::publish_version(
+            backend.as_ref(),
+            &cipher,
+            &Removals::default(),
+            &LIMITS,
+            "npm",
+            "pkg",
+            new
+        )
+        .await
+        .is_err()
     );
     assert!(
         package::get_package(backend.as_ref(), &cipher, "npm", "pkg")
