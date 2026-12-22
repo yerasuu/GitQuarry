@@ -80,3 +80,18 @@ async fn a_hosts_file_others_can_read_is_refused() {
     assert_eq!(run.json()["error"]["code"], "config");
     assert!(run.stderr.contains("chmod 600"), "{}", run.stderr);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redirect_to_another_origin_is_not_followed_with_the_token() {
+    let server = Server::start().await;
+    let target = format!("{}/_api/v1/whoami", server.url);
+    let app = axum::Router::new().fallback(move || async move { axum::response::Redirect::temporary(&target) });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let elsewhere = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    // The target would accept the token, so success means it was sent there.
+    let env = [("GQ_HOST", elsewhere.as_str()), ("GQ_TOKEN", server.token.as_str())];
+    let run = server.gq_with(&["auth", "status", "--json"], &env, None).await;
+    assert_ne!(run.code, 0, "{}", run.stdout);
+}
