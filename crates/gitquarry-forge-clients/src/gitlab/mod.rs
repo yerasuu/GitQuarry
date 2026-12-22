@@ -4,11 +4,15 @@
 //! [`super::ForgeApi`] shape `github.rs` already validated against a real
 //! account.
 
+mod release;
+
 use super::http::{ForgeHttp, read_json};
 use super::{ForgeApi, ForgeError, MrPatch, NewRemoteMr, Pacing, RemoteComment, RemoteMr, RemoteMrState};
 use anyhow::{Context, Result, bail};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Mutex;
 use tracing::warn;
 
 /// One request's page size, and how many pages a list call will walk
@@ -30,6 +34,10 @@ pub struct GitLabForge {
     /// id; a mirror only ever has the path, never the id).
     project_path: String,
     http: ForgeHttp,
+    /// Tag of each release id handed out: GitLab addresses a release by tag
+    /// and gives it no id, so [`ReleaseApi`] ids are derived from the tag and
+    /// this maps them back.
+    release_tags: Mutex<HashMap<u64, String>>,
 }
 
 impl GitLabForge {
@@ -56,6 +64,7 @@ impl GitLabForge {
             api_base,
             project_path,
             http,
+            release_tags: Mutex::new(HashMap::new()),
         })
     }
 
