@@ -5,13 +5,13 @@
 //! `state`/`open`/`closed` rather than a separate `"merged"` state string,
 //! MR comments modeled as issue comments.
 
-use super::{ForgeApi, MrPatch, NewRemoteMr, RemoteComment, RemoteMr, RemoteMrState};
+use super::http::ForgeHttp;
+use super::{ForgeApi, ForgeError, MrPatch, NewRemoteMr, Pacing, RemoteComment, RemoteMr, RemoteMrState};
 use anyhow::{Context, Result, bail};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
 use tracing::warn;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// One request's page size, and how many pages a list call will walk
 /// before giving up. Unpaginated single-page listings silently truncated
 /// every MR thread past the first page — a repo's comment history is
@@ -27,34 +27,28 @@ pub struct CodebergForge {
     api_base: String,
     owner: String,
     repo: String,
-    token: String,
-    client: reqwest::Client,
+    http: ForgeHttp,
 }
 
 impl CodebergForge {
     /// `remote_url` is `https://<host>/<owner>/<repo>[.git]` — already
     /// validated by `validate::validate_mirror_url` at save time.
     pub fn new(remote_url: &str, token: &str) -> Result<Self> {
+        Self::with_pacing(remote_url, token, Pacing::default())
+    }
+
+    /// [`Self::new`] with the caller's own rate-limit and write pacing.
+    pub fn with_pacing(remote_url: &str, token: &str, pacing: Pacing) -> Result<Self> {
         super::check_authority(remote_url)?;
         let (api_base, owner, repo) = parse_api_base_and_repo(remote_url)?;
         super::check_path_segment("repository owner", &owner)?;
         super::check_path_segment("repository name", &repo)?;
-        let client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            // No redirect following. The instance's host allowlist is what
-            // decides where a mirror may make this server open connections;
-            // a 302 from an allowed host would otherwise pick a different
-            // destination — including one inside the network the server
-            // sits in — after that check already passed.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .context("building the Codeberg HTTP client")?;
+        let http = ForgeHttp::new(token, pacing).context("building the Codeberg HTTP client")?;
         Ok(CodebergForge {
             api_base,
             owner,
             repo,
-            token: token.to_string(),
-            client,
+            http,
         })
     }
 
@@ -66,10 +60,10 @@ impl CodebergForge {
         format!("{}/repos/{}/{}/issues{suffix}", self.api_base, self.owner, self.repo)
     }
 
-    fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
-        self.client
+    fn request(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
+        self.http
             .request(method, url)
-            .header("Authorization", format!("token {}", self.token))
+            .header("Authorization", format!("token {}", self.http.token()))
     }
 }
 
@@ -207,14 +201,17 @@ struct GtNewComment<'a> {
     body: &'a str,
 }
 
-async fn ok_json<T: for<'de> Deserialize<'de>>(forge: &CodebergForge, resp: reqwest::Response, url: &str) -> Result<T> {
-    let status = resp.status();
-    if !status.is_success() {
-        bail!("{}", super::error_body(resp, url, &forge.token).await);
-    }
+async fn json<T: for<'de> Deserialize<'de>>(resp: reqwest::Response, url: &str) -> Result<T> {
     resp.json()
         .await
         .with_context(|| format!("{url} returned malformed JSON"))
+}
+
+impl CodebergForge {
+    async fn get_json<T: for<'de> Deserialize<'de>>(&self, url: &str) -> Result<T> {
+        let resp = self.http.send(self.request(Method::GET, url)).await?;
+        json(resp, url).await
+    }
 }
 
 #[async_trait::async_trait]
@@ -225,12 +222,7 @@ impl ForgeApi for CodebergForge {
         let mut out = Vec::new();
         for page in 1..=MAX_PAGES {
             let url = self.pulls_url(&format!("?state=all&sort=recentupdate&limit={PER_PAGE}&page={page}"));
-            let resp = self
-                .request(reqwest::Method::GET, &url)
-                .send()
-                .await
-                .with_context(|| format!("couldn't reach {url}"))?;
-            let mrs: Vec<GtPullRequest> = ok_json(self, resp, &url).await?;
+            let mrs: Vec<GtPullRequest> = self.get_json(&url).await?;
             let last_page = mrs.len() < PER_PAGE;
             let before = out.len();
             out.extend(
@@ -249,31 +241,23 @@ impl ForgeApi for CodebergForge {
 
     async fn get_merge_request(&self, number: u64) -> Result<Option<RemoteMr>> {
         let url = self.pulls_url(&format!("/{number}"));
-        let resp = self
-            .request(reqwest::Method::GET, &url)
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+        match self.get_json::<GtPullRequest>(&url).await {
+            Ok(mr) => Ok(Some(mr.into())),
+            Err(e) if matches!(e.downcast_ref(), Some(ForgeError::Status { status: 404, .. })) => Ok(None),
+            Err(e) => Err(e),
         }
-        Ok(Some(ok_json::<GtPullRequest>(self, resp, &url).await?.into()))
     }
 
     async fn create_merge_request(&self, new: NewRemoteMr) -> Result<RemoteMr> {
         let url = self.pulls_url("");
-        let resp = self
-            .request(reqwest::Method::POST, &url)
-            .json(&GtNewPr {
-                title: &new.title,
-                body: &new.body,
-                head: &new.head,
-                base: &new.base,
-            })
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        Ok(ok_json::<GtPullRequest>(self, resp, &url).await?.into())
+        let req = self.request(Method::POST, &url).json(&GtNewPr {
+            title: &new.title,
+            body: &new.body,
+            head: &new.head,
+            base: &new.base,
+        });
+        let resp = self.http.send(req).await?;
+        Ok(json::<GtPullRequest>(resp, &url).await?.into())
     }
 
     async fn update_merge_request(&self, number: u64, patch: MrPatch) -> Result<()> {
@@ -285,35 +269,19 @@ impl ForgeApi for CodebergForge {
             Some(RemoteMrState::Closed) => Some("closed"),
             Some(RemoteMrState::Merged) | None => None,
         };
-        let resp = self
-            .request(reqwest::Method::PATCH, &url)
-            .json(&GtPatchPr {
-                title: patch.title.as_deref(),
-                body: patch.body.as_deref(),
-                state,
-            })
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            bail!("{}", super::error_body(resp, &url, &self.token).await);
-        }
+        let req = self.request(Method::PATCH, &url).json(&GtPatchPr {
+            title: patch.title.as_deref(),
+            body: patch.body.as_deref(),
+            state,
+        });
+        self.http.send(req).await?;
         Ok(())
     }
 
     async fn accept_merge_request(&self, number: u64) -> Result<RemoteMr> {
         let url = self.pulls_url(&format!("/{number}/merge"));
-        let resp = self
-            .request(reqwest::Method::POST, &url)
-            .json(&GtMergeOptions { do_: "merge" })
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            bail!("{}", super::error_body(resp, &url, &self.token).await);
-        }
+        let req = self.request(Method::POST, &url).json(&GtMergeOptions { do_: "merge" });
+        self.http.send(req).await?;
         // The merge endpoint's own response body isn't the full MR object —
         // re-fetch, same as `github.rs`/`gitlab.rs`.
         self.get_merge_request(number)
@@ -327,12 +295,7 @@ impl ForgeApi for CodebergForge {
         let mut out = Vec::new();
         for page in 1..=MAX_PAGES {
             let url = self.issues_url(&format!("/{number}/comments?limit={PER_PAGE}&page={page}"));
-            let resp = self
-                .request(reqwest::Method::GET, &url)
-                .send()
-                .await
-                .with_context(|| format!("couldn't reach {url}"))?;
-            let comments: Vec<GtComment> = ok_json(self, resp, &url).await?;
+            let comments: Vec<GtComment> = self.get_json(&url).await?;
             let last_page = comments.len() < PER_PAGE;
             out.extend(comments.into_iter().map(RemoteComment::from));
             if last_page {
@@ -346,11 +309,9 @@ impl ForgeApi for CodebergForge {
     async fn add_comment(&self, number: u64, body: &str) -> Result<RemoteComment> {
         let url = self.issues_url(&format!("/{number}/comments"));
         let resp = self
-            .request(reqwest::Method::POST, &url)
-            .json(&GtNewComment { body })
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        Ok(ok_json::<GtComment>(self, resp, &url).await?.into())
+            .http
+            .send(self.request(Method::POST, &url).json(&GtNewComment { body }))
+            .await?;
+        Ok(json::<GtComment>(resp, &url).await?.into())
     }
 }

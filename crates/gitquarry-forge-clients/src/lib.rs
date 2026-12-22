@@ -39,22 +39,6 @@ use anyhow::{Result, bail};
 /// away from.
 pub const PUBLIC_FORGE_HOSTS: [&str; 3] = ["github.com", "gitlab.com", "codeberg.org"];
 
-/// Every adapter here splices a repo's owner/name straight into a REST
-/// path, unescaped. Forge account and repository names are already limited
-/// to this alphabet on all three providers, so anything outside it can't
-/// name a real repo — but it *can* smuggle a `?`, `#` or `/` into the URL
-/// and turn the request into one against a different endpoint. Rejected at
-/// construction instead of escaped at every use site, same call
-/// `mirror-external`'s `validate_mirror_token` already makes for the token.
-/// The error body a failed forge response carries; the token is redacted
-/// before it reaches any log or returned error, because a hostile forge
-/// can echo an `Authorization` header back inside its body.
-pub(crate) async fn error_body(resp: reqwest::Response, url: &str, token: &str) -> String {
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
-    redact(&format!("{url} returned {status}: {body}"), token)
-}
-
 pub(crate) fn redact(line: &str, token: &str) -> String {
     if token.is_empty() {
         return line.to_string();
@@ -62,6 +46,13 @@ pub(crate) fn redact(line: &str, token: &str) -> String {
     line.replace(token, "<redacted>")
 }
 
+/// Every adapter here splices a repo's owner/name straight into a REST
+/// path, unescaped. Forge account and repository names are already limited
+/// to this alphabet on all three providers, so anything outside it can't
+/// name a real repo — but it *can* smuggle a `?`, `#` or `/` into the URL
+/// and turn the request into one against a different endpoint. Rejected at
+/// construction instead of escaped at every use site, same call
+/// `mirror-external`'s `validate_mirror_token` already makes for the token.
 pub(crate) fn check_path_segment(kind: &str, value: &str) -> Result<()> {
     if value.is_empty()
         || !value
