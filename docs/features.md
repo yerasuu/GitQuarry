@@ -63,7 +63,8 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   `gitquarry-tracker` process behind the repo pages, enabled by `[tracker]`.
 - **Package registry (optional)** — a separate `gitquarry-artifacts` process
   serving raw files and an npm registry at `/_packages/<namespace>/...`, with
-  per-owner quotas and token scopes, enabled by `[artifacts]`.
+  per-owner quotas, deletes (`npm unpublish` or the API) and token scopes,
+  enabled by `[artifacts]`.
 - **Ops** — audit log, `/_healthz`, `/_readyz` and `/_metrics`, server settings editable
   from the UI with conflict detection, scheduled backups (bucket replica plus
   config snapshots), automatic data migrations, idle- and size-based mirror

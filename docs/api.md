@@ -105,6 +105,24 @@ owner is `last_owner`; an admin can't revoke their own admin flag or delete
 their own account here. Every write is in the audit log and the token's
 own trail.
 
+Packages of the registry, on an instance with `[artifacts]`:
+
+| Request | What it does |
+| --- | --- |
+| `DELETE /_api/v1/packages/{namespace}/{format}/{package}` | Delete a package with all its versions; its name is then free for any namespace |
+| `DELETE /_api/v1/packages/{namespace}/{format}/{package}/versions/{version}` | Delete one version; the package keeps its name |
+
+`{namespace}` is a username or a group path and `{format}` is `raw` or `npm`;
+each is one path segment, so `team/sub` is sent as `team%2Fsub` and
+`@alice/pad` as `@alice%2Fpad`. Both need `packages:write` and a token owner
+who is at least a maintainer of the namespace, and can't be undone. The answer
+is `{format, name, versions, package_removed, freed_bytes}`: the versions
+deleted, and what the namespace's quota usage went down by (`null` in a dry
+run). A package, version or namespace that is missing and one the owner can't
+read are the same `not_found`. If a package's delete fails part-way, the
+package takes no publish until the delete is sent again and finishes. After `artifacts_unreachable` the delete may
+still be running: a dry run shows what is left.
+
 `GET /_api/v1/repos?full_name=team/api`
 finds a name's uid: a page holding that one repo, or an empty one when the
 token can't read it. A uid the token can't see, whether it doesn't name it,
@@ -457,7 +475,7 @@ when `gitquarry-artifacts` does.
 | `unauthenticated` | 401 | No bearer credential was sent. |
 | `invalid_token` | 401 | Malformed, unknown, revoked or expired token, or its owner is gone. |
 | `forbidden` | 403 | The token's scopes, ceiling, paths or owner's permission don't allow it. |
-| `not_found` | 404 | No such endpoint, repo, revision, path, merge request, release, user, group or token for this token. |
+| `not_found` | 404 | No such endpoint, repo, revision, path, merge request, release, package, user, group or token for this token. |
 | `method_not_allowed` | 405 | The endpoint doesn't take that method. |
 | `invalid_cursor` | 400 | A `cursor` this server did not issue for this listing. |
 | `invalid_parameter` | 400 | A parameter, header, path or body field is missing or invalid. |
@@ -476,8 +494,8 @@ when `gitquarry-artifacts` does.
 | `token_scope_full` | 409 | Adding the repos passes the most repos one token may name. |
 | `rate_limited` | 429 | Over the rate limit; `Retry-After` says when to retry. |
 | `internal` | 500 | Server-side failure; details only in the server log. |
-| `artifacts_unreachable` | 502 | `/_packages/*` couldn't reach `gitquarry-artifacts`. |
-| `artifacts_unavailable` | 503 | `/_packages/*` on an instance without `[artifacts]`. |
+| `artifacts_unreachable` | 502 | `/_packages/*` or `/_api/v1/packages` couldn't reach `gitquarry-artifacts`, or it failed. |
+| `artifacts_unavailable` | 503 | `/_packages/*` or `/_api/v1/packages` on an instance without `[artifacts]`. |
 | `tracker_unavailable` | 503 | A tracker endpoint on an instance without `[tracker]`, or `gitquarry-tracker` didn't answer core. |
 
 ### Rate limits, replays and paging

@@ -21,18 +21,22 @@ npm / curl / browser ──> core public port ──/_packages/<ns>/...──> g
                           (webui::artifacts_proxy)                          │
                                 ▲                                           │ POST /_internal/artifacts/namespace-permission
                                 └──────── core `internal_bind` (artifacts_api) <──┘
+                                                                            │ POST /_internal/artifacts/package-removal
+API client ──/_api/v1/packages/...──> core (api::packages) ──DELETE /_internal/packages/...──> gitquarry-artifacts
                                                                     both sides: the shared `internal_token`
                                                     storage: the bucket core uses, prefix `artifacts/`
 ```
 
 | Piece | Where | What it does |
 |---|---|---|
-| Binary and library | `crates/gitquarry-artifacts` | `config`, `core_client`, `state`, `validate`, `domain::package`, `storage::{blob,cas,package,quota,record}`, `web::{raw,npm,caller,error,files,idle_body}`. |
+| Binary and library | `crates/gitquarry-artifacts` | `config`, `core_client`, `state`, `validate`, `domain::{package,removal}`, `storage::{blob,cas,package,quota,reclaim,record}`, `web::{raw,npm,removal,caller,error,files,idle_body}`. |
 | Config | `gitquarry-artifacts.toml` (`gitquarry-artifacts.toml.example`) | Resolved `GITQUARRY_ARTIFACTS_CONFIG` > cwd > git root > user config dir; never merged with another file. Storage keys, `passphrase` (the bucket's), `listen` (must be loopback), `core_internal_url`, `internal_token`, and the limits below. |
 | Core side of the link | `[artifacts]` in `gitquarry.toml` (`config::ArtifactsSection`) | `internal_bind`, `internal_token`, `artifacts_url`. Absent means off: `/_packages/*` answers 503 `artifacts_unavailable`. |
 | Public surface | `gitquarry-webui` `webui::artifacts_proxy` | `/_packages/{*rest}` on the one public port; authenticates, drops client copies of the identity headers, forwards segment by segment (`webui::loopback_url`), streams bodies both ways with a 300 s idle timeout. |
 | Permission lookup | `gitquarry-core` `artifacts_api` | `POST /_internal/artifacts/namespace-permission` answers yes or no through `access::effective_namespace_permission_for_user`; artifacts never sees a user's permission. |
-| Wire types | `gitquarry-wire::artifacts` | `NamespaceOwner`, `PermissionLevel`, request and response of the permission call, and the header names. |
+| Deletes over the API | `gitquarry-core` `api::packages` | `DELETE /_api/v1/packages/...` checks `packages:write` and calls artifacts' `DELETE /_internal/packages/{format}/{name}[/versions/{version}]`, which the public proxy never forwards to. |
+| Audit of deletes | `gitquarry-core` `artifacts_api` | `POST /_internal/artifacts/package-removal`: artifacts reports what it deleted, a delete that failed part-way included, and core writes the instance's audit trail. |
+| Wire types | `gitquarry-wire::artifacts` | `NamespaceOwner`, `PermissionLevel`, request and response of the permission call, `PackageRemoval`, `PackageRemovalReport`, and the header names. |
 
 Artifacts opens no public port and authenticates nobody itself: it trusts the
 identity headers only on a request that carries the internal token
@@ -54,9 +58,45 @@ URLs). Core and artifacts must run the same release.
   segment `@scope%2fname`; `Accept: application/vnd.npm.install-v1+json` gets
   the abbreviated packument.
 
-Versions are immutable. No route deletes a package or a version yet; the
-storage layer can delete a package (its version records go, no quota is
-refunded) and blobs are never deleted.
+- `npm unpublish`: `PUT /npm/<name>/-rev/<rev>` (the packument without one
+  version), `DELETE /npm/<name>/-rev/<rev>` (the package) and
+  `DELETE /npm/<name>/-/<filename>/-rev/<rev>`, which only confirms that the
+  tarball went with its version. `<rev>` is the full packument's `_rev`, a
+  hash of its versions and dist-tags; an old one is 409 `stale_revision`, and
+  a `PUT` that leaves out anything but exactly one version is a 400.
+
+Versions are immutable, but can be deleted: with `npm unpublish`, or in both
+formats with `DELETE /_api/v1/packages/<namespace>/<format>/<name>` and
+`.../versions/<version>` ([api.md](api.md)).
+
+## Deleting
+
+- **Version**: its record goes first, by compare-and-swap, so of several
+  deletes only one gives the bytes back. Then its dist-tags (`latest` moves to
+  the highest version left, a release before a prerelease) and its blobs. The
+  package keeps its name with no versions left, and the deleted version may be
+  published again.
+- **Package**: it is marked `deleting`, which refuses publishes with 409
+  `package_deleting`, then its versions go, then the package, which frees its
+  name for any namespace. If that fails part-way the mark stays: sending the
+  delete again finishes it.
+- **Quota**: the owner gets back every deleted record, and a blob's bytes once
+  none of the owner's versions uses it. A failure after the record is gone
+  leaves usage too high, never too low.
+- **Blobs**: one is deleted once no version of any package uses it, after
+  reading every version record in the bucket (kept in memory between deletes).
+  In any doubt it stays, and stays charged: a version record that doesn't
+  decrypt, another owner still charged for it, or another reclaim of it that
+  doesn't finish.
+- **A publish of the same bytes at the same time**: the reclaim marks the blob
+  (`artifacts/quota/reclaiming/<sha256>`) before it reads the records; the
+  publish writes its record, waits for the mark to go, and uploads and charges
+  the blob again if it is gone (`storage::reclaim` has the whole argument).
+- A download that had started on a blob being deleted may fail with a 500.
+- A delete runs to its end if the client hangs up. Each is audited as
+  `package.delete` or `package.delete_version`, with the versions, and logged
+  by artifacts with the bytes freed; one over the API is in the token's own
+  trail too.
 
 ## Authorization
 
@@ -67,7 +107,12 @@ refunded) and blobs are never deleted.
   credentials are not taken.
 - Effective permission is the lower of the token's ceiling
   (`ApiPrincipal::packages_ceiling`) and the owner's own tier over the
-  namespace: `Reporter` to download, `Developer` to publish. A user is `Owner`
+  namespace: `Reporter` to download, `Developer` to publish, `Maintainer` to
+  delete. Deleting asks for more than publishing because it can't be undone,
+  takes versions other members published, and can give the name away. The
+  token still needs only `packages:write`, the highest `packages:*` scope. A
+  package, version or namespace that doesn't exist and one the caller can't
+  read answer a delete with the same 404. A user is `Owner`
   of their own namespace; over a group, the highest role in its ancestor chain.
   There is no default-permission fallback and no admin bypass.
 - A package belongs to the namespace (a user or a group, `OwnerRef`), not to a
@@ -89,6 +134,7 @@ refunded) and blobs are never deleted.
 | `artifacts/blobs/<sha256>` | Stream-sealed, content-addressed blob; sha256 re-checked on upload, download and dedup | `Lfs` |
 | `artifacts/pkg/<format>/meta`, `.../tags`, `.../<name>/versions` | Package, dist-tag and version records (`s3db` collections) | `Entities` |
 | `artifacts/quota/usage/<owner>`, `artifacts/quota/charges/<sha256>/<owner>` | Per-owner byte counter and per-blob charge marker | `Entities` |
+| `artifacts/quota/reclaiming/<sha256>` | A delete is deciding whether the blob goes; one left by a process that died is ignored after 10 minutes | `Entities` |
 
 New entities use `s3db` (`Collection::new_owned`); the blobs use
 `Backend::put_stream`/`get_stream` with `Cipher::seal_stream`/`open_stream`.
@@ -128,7 +174,8 @@ Errors are `{"code", "message", "hint"}`; the codes are listed in
 | Backup inventory classes for `artifacts/*` (kb note #28) | Done |
 | Audit (#207) and its fixes: backslash traversal in the proxies, version records in the quota, packument bounds, scope = namespace, transfer concurrency and idle timeout | Done |
 | Anonymous reads of public packages | Not done: needs package visibility |
-| `/_api/v1/packages` JSON endpoints (list, versions, delete, usage) | Decided (#205), not implemented; they would add per-token limits and the OpenAPI entry on the `/_api/v1` platform, under the same `packages:*` scopes |
+| Deleting: `DELETE /_api/v1/packages/...` (#205) and `npm unpublish`, quota refund, blob reclaim | Done |
+| The rest of `/_api/v1/packages` (list, versions, usage) | Decided (#205), not implemented; same platform and `packages:*` scopes as the delete |
 | Halving a download's temporary disk (#234) | Not done: needs an s3db reader/writer variant of `Backend::get_stream` and `Cipher::open_stream`, tagged in s3db and repinned here |
 | CI artifacts handoff | Not done: `gitquarry-ci` is not on `develop` (`feature/cicd` is parked), so no job uploads artifacts here |
 | Other ecosystems (Docker/OCI, Maven, PyPI, Helm, NuGet), package visibility, federation read-only browsing | Not designed beyond a sketch; each would be a new format next to `raw` and `npm` |
@@ -136,8 +183,9 @@ Errors are `{"code", "message", "hint"}`; the codes are listed in
 ## Verification
 
 - `cargo test -p gitquarry-artifacts -p gitquarry-webui -p gitquarry-wire`:
-  publish, dedup of identical bytes, download, quota, version cap, scope rule
-  and permission denial, with a fake core in the tests.
+  publish, dedup of identical bytes, download, quota, version cap, scope rule,
+  permission denial, and deletes racing publishes, with a fake core in the
+  tests.
 - Live: `npm publish` and `npm install` with a real npm client through core's
   proxy (audit #207).
 - `cargo clippy --all`, `cargo fmt --check`, `scripts/check-practices.sh`;

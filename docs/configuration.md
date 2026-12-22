@@ -211,8 +211,13 @@ tarball still costs its record. A record has to fit in one storage object
 anything is stored or charged.
 
 A package holding `max_versions_per_package` versions refuses the next with
-409 `too_many_versions`; versions can't be deleted one by one, so only deleting
-the package or raising the limit makes room.
+409 `too_many_versions`; deleting versions or raising the limit makes room.
+
+Deleting a version or a package gives its bytes back to the quota, except for
+a file another version of the same owner still uses. `npm unpublish` does it
+for npm, and `DELETE /_api/v1/packages/...` for both formats
+([api.md](api.md)); either needs a maintainer of the namespace. There is no
+undo.
 
 The packument (`GET .../npm/<name>`) is sent a version at a time, after a
 first pass that checks its size against `max_packument_bytes` (default 64 MiB)
@@ -228,8 +233,9 @@ so it stays well under the cap that a full one may reach. npm 11 sends that
 for the full document (`application/json`). So that a package whose full
 document is over the cap still installs, a request with `npm-command: install`
 (or `ci`) that would get the 413 is answered with the abbreviated form
-instead; `npm view` and other clients still get the 413 and must raise
-`max_packument_bytes` or keep the package's version count down.
+instead; `npm view`, `npm unpublish` and other clients still get the 413 and
+must raise `max_packument_bytes` or keep the package's version count down
+(`DELETE /_api/v1/packages/...` works whatever the size).
 
 Every download and publish works through files in `TMPDIR`, up to about twice
 `max_blob_bytes` each, so `max_concurrent_downloads` (default 16) and
@@ -268,9 +274,11 @@ nested group's `/` written `%2F`) and `<format>` is `raw` or `npm`:
 | `/_packages/<namespace>/raw/<name>/<version>/<filename>` | `GET`, `HEAD`, `PUT` (upload, optional `x-checksum-sha256`) |
 | `/_packages/<namespace>/npm/<name>` | `GET` (packument), `PUT` (`npm publish`) |
 | `/_packages/<namespace>/npm/<name>/-/<filename>` | `GET`, `HEAD` (tarball) |
+| `/_packages/<namespace>/npm/<name>/-rev/<rev>` | `PUT`, `DELETE` (`npm unpublish` of a version, of the package) |
+| `/_packages/<namespace>/npm/<name>/-/<filename>/-rev/<rev>` | `DELETE` (the last step of `npm unpublish`) |
 
 Authenticate with an API personal access token from `/_account/pat` (kind
-"API") holding `packages:read` (download) or `packages:write` (publish), sent
+"API") holding `packages:read` (download) or `packages:write` (publish, delete), sent
 as `Authorization: Bearer`; such a token needs no repo. API tokens carry
 scopes (`repo:read`, `repo:write`, `repo:admin`, `tracker:read`,
 `tracker:write`, `packages:read`, `packages:write`, `account:read`,
@@ -278,7 +286,7 @@ scopes (`repo:read`, `repo:write`, `repo:admin`, `tracker:read`,
 paths; they work on `/_api/v1` and `/_packages/*` and are refused by git, and
 git tokens are refused by both. What it may do is the
 lower of its scope and your own permission over the namespace (reporter to
-download, developer to publish). A logged-in browser session works too, with
+download, developer to publish, maintainer to delete). A logged-in browser session works too, with
 your own permission. Anonymous requests get 401, public packages included,
 until packages have a visibility of their own. For npm:
 

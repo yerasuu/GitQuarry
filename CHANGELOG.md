@@ -49,6 +49,14 @@ serves for the running version.
   assignees, milestone, state, parent and dependencies, who closed it and
   why). A merge request that closes an issue adds a `ClosedByMergeRequest`
   event instead of a comment.
+- Packages and versions can be deleted: `npm unpublish`, and for both formats
+  `DELETE /_api/v1/packages/{namespace}/{format}/{package}` and
+  `.../versions/{version}` (`packages:write`, with `?dry_run=true`). The
+  user must be at least a maintainer of the namespace. The namespace's quota
+  gets the bytes back, **files no version uses any more are deleted from the
+  bucket**, and each delete is in the audit log. Upgrade core and
+  `gitquarry-artifacts` together, and run one `gitquarry-artifacts` per
+  bucket.
 - The issue list takes a query (`is:open label:x assignee:me`) with quick
   filters, and the issue forms have a Write/Preview markdown composer.
 - `gq issue`, `gq milestone` and `gq board` drive the issue tracker from the
@@ -107,6 +115,8 @@ serves for the running version.
 - An assignee, reviewer or required reviewer who no longer holds a grant on
   the repo no longer makes saving the merge request, issue or repo setting
   fail: stored names are kept, and only newly added ones need a grant.
+- A publish refused for the quota or the version limit said to delete
+  packages or versions, which nothing could do; it now says how.
 - `POST /_api/pulls` with a branch that doesn't exist answers 422 with the
   reason instead of 200 with an empty merge request, and a comment or merge on
   a merge request that doesn't exist answers 404 instead of 502. Any other

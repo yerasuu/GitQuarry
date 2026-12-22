@@ -226,10 +226,11 @@ and the web UI) before it starts the new colour with its own modules.
 
 ### Why: two module processes on one bucket (kb #373)
 
-Same release, two processes: safe by construction.
+Same release, two processes: safe by construction, except for deleting
+packages.
 
-- Neither module keeps state outside the bucket: each builds a plain
-  backend, no write spool and no cache (`gitquarry-tracker/src/main.rs`
+- Neither module keeps state outside the bucket, but for that exception: each
+  builds a plain backend, no write spool and no cache (`gitquarry-tracker/src/main.rs`
   and `gitquarry-artifacts/src/main.rs`, `s3db::build_backend` then
   `get_or_create_cipher`), so nothing local is shared or locked.
 - Every read-modify-write is a compare-and-swap on the object's etag. The
@@ -244,6 +245,13 @@ Same release, two processes: safe by construction.
   usage and version counts go through `storage/cas.rs` `update`, a
   time-bounded CAS loop (`storage/quota.rs` module docs: concurrent
   publishes never lose an update).
+- **The exception: run one `gitquarry-artifacts` per bucket.** To decide
+  whether a blob is still used it keeps what each version record says in
+  memory (`storage/reclaim.rs` `StoredVersions`). A version that another
+  process deletes and publishes again with a record of the same size goes
+  unnoticed, and a blob only that version uses could be deleted. Publishes,
+  downloads and the quota are safe from two processes; the deploy here never
+  runs two.
 
 Two releases, one process each: not proven, and refused here.
 
