@@ -6,7 +6,7 @@ use crate::cli::WriteArgs;
 use crate::config::{Credentials, Token};
 use crate::error::{Error, Result};
 use crate::output::Output;
-use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, HeaderValue, RETRY_AFTER};
+use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, ETAG, HeaderValue, IF_MATCH, RETRY_AFTER};
 use reqwest::{Method, Response, StatusCode, Url, redirect};
 use serde_json::Value;
 use std::fmt;
@@ -157,6 +157,28 @@ impl Client {
     /// The JSON a `GET` answers. A 429 is waited out once when its
     /// `Retry-After` is short; reads are safe to repeat, writes never are.
     pub async fn get(&self, url: Url) -> Result<Value> {
+        json(self.read(url).await?).await
+    }
+
+    /// [`Self::get`] for a resource edited under `If-Match`: its `ETag`
+    /// header is added to the document as `etag` (unless the document has
+    /// one), since the header is the only place the version is, and a
+    /// script or an agent reads the document.
+    pub async fn get_versioned(&self, url: Url) -> Result<Value> {
+        let response = self.read(url).await?;
+        let etag = response
+            .headers()
+            .get(ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let mut body = json(response).await?;
+        if let (Some(etag), Some(fields)) = (etag, body.as_object_mut()) {
+            fields.entry("etag").or_insert(Value::String(etag));
+        }
+        Ok(body)
+    }
+
+    async fn read(&self, url: Url) -> Result<Response> {
         let response = self.send(self.request(Method::GET, url.clone())).await?;
         let response = match retry_wait(&response) {
             Some(wait) => {
@@ -167,18 +189,34 @@ impl Client {
             }
             None => response,
         };
-        json(checked(response).await?).await
+        checked(response).await
     }
 
     /// A JSON write: `body` (none sends an empty one), `?dry_run=true` under
     /// `--dry-run`, and an `Idempotency-Key`, the caller's or a fresh one.
-    pub async fn write(&self, method: Method, mut url: Url, body: Option<&Value>, write: &WriteArgs) -> Result<Value> {
+    pub async fn write(&self, method: Method, url: Url, body: Option<&Value>, write: &WriteArgs) -> Result<Value> {
+        self.write_matching(method, url, body, write, None).await
+    }
+
+    /// [`Self::write`] that applies only to the version `if_match` names,
+    /// as the `If-Match` header the server reads it from.
+    pub async fn write_matching(
+        &self,
+        method: Method,
+        mut url: Url,
+        body: Option<&Value>,
+        write: &WriteArgs,
+        if_match: Option<&str>,
+    ) -> Result<Value> {
         if write.dry_run {
             url.query_pairs_mut().append_pair("dry_run", "true");
         }
         let mut request = self
             .request(method, url)
             .header(IDEMPOTENCY_HEADER, idempotency_key(write)?);
+        if let Some(version) = if_match {
+            request = request.header(IF_MATCH, header_value(version)?);
+        }
         if let Some(body) = body {
             request = request.json(body);
         }
@@ -330,7 +368,8 @@ fn idempotency_key(write: &WriteArgs) -> Result<HeaderValue> {
 }
 
 fn header_value(raw: &str) -> Result<HeaderValue> {
-    HeaderValue::from_str(raw).map_err(|_| Error::usage("the idempotency key must be printable ASCII"))
+    HeaderValue::from_str(raw)
+        .map_err(|_| Error::usage("a header value (idempotency key, version) must be printable ASCII"))
 }
 
 /// `error` and its causes, joined: reqwest's own message alone rarely says

@@ -5,11 +5,13 @@ pub mod api;
 pub mod auth;
 pub mod code;
 pub mod group;
+pub mod issue;
 pub mod mr;
 pub mod release;
 pub mod repo;
 pub mod search;
 pub mod token;
+mod tracker;
 pub mod user;
 
 use crate::cli::{BodyArgs, Cli, Command, Global};
@@ -50,6 +52,7 @@ pub async fn run(cli: Cli, out: Output) -> Result<()> {
         Command::Token(command) => token::run(command, &ctx).await,
         Command::User(command) => user::run(command, &ctx).await,
         Command::Group(command) => group::run(command, &ctx).await,
+        Command::Issue(command) => issue::run(command, &ctx).await,
         Command::Api(args) => api::run(args, &ctx).await,
         Command::Completion { shell } => {
             output::completion(shell, &mut Cli::command());

@@ -6,6 +6,7 @@ mod auth;
 mod code;
 mod errors;
 mod group;
+mod issue;
 mod mr;
 mod release;
 mod repo;

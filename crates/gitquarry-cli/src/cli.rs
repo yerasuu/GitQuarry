@@ -3,12 +3,11 @@
 //! module under [`crate::commands`].
 
 use crate::client::RepoName;
-use crate::commands::{api, auth, code, group, mr, release, repo, search, token, user};
+use crate::commands::{api, auth, code, group, issue, mr, release, repo, search, token, user};
 use crate::error::EXIT_CODES_HELP;
 use clap::{Args, Parser, Subcommand};
 
-const ABOUT: &str =
-    "Work with a GitQuarry server from the command line: repos, code, merge requests, releases, users and groups.";
+const ABOUT: &str = "Work with a GitQuarry server from the command line: repos, code, merge requests, releases, issues, milestones, users and groups.";
 
 const LONG_ABOUT: &str = "\
 Work with a GitQuarry server from the command line: repos, code, merge requests, releases,
@@ -31,7 +30,9 @@ Examples:
   gq code search -R team/api \"fn handler\" --json
   gq search \"fix login\" --type merges --status all
   gq mr create -R team/api --source fix-login --target main --title \"Fix login\"
-  gq mr merge -R team/api 12 --strategy squash --yes";
+  gq mr merge -R team/api 12 --strategy squash --yes
+  gq issue list -R team/api --q \"is:open label:bug\" --json
+  gq issue create -R team/api --title \"Login fails\" --body-file steps.md";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -94,6 +95,9 @@ pub enum Command {
     /// Groups: list, view, create, edit, delete and manage members
     #[command(subcommand)]
     Group(group::Command),
+    /// Issues: list, view, create, edit, close, reopen, comment and batch
+    #[command(subcommand)]
+    Issue(issue::Command),
     /// Call any /_api/v1 endpoint and print its raw JSON; `gq api spec` prints the OpenAPI document,
     /// `gq api batch` runs several GETs in one request
     Api(api::Args),
@@ -127,6 +131,15 @@ pub struct WriteArgs {
     /// Key that makes a retry of this exact write safe (default: a fresh one per run)
     #[arg(long, value_name = "KEY")]
     pub idempotency_key: Option<String>,
+}
+
+/// The version an edit is held to.
+#[derive(Debug, Args)]
+pub struct IfMatchArgs {
+    /// Apply only if the item is still at this version (the `etag` of its `view`);
+    /// a newer one is exit 5 with code edit_conflict and nothing is written
+    #[arg(long, value_name = "VERSION")]
+    pub if_match: Option<String>,
 }
 
 /// Confirmation for a command that can't be undone.

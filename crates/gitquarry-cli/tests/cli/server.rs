@@ -8,7 +8,7 @@ use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_test_support::{Work, git};
+use gitquarry_test_support::{Work, git, serve_core_tracker_api, spawn_tracker};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,7 @@ pub struct Server {
     pub token: String,
     pub home: TempDir,
     alice: Uid,
+    tracker: bool,
     _bucket: TempDir,
     _work: Work,
 }
@@ -64,8 +65,28 @@ impl Server {
     /// `alice/proj` (alice is an instance admin): `main` with two commits,
     /// tag `v0.1` on the first, and `feature` one commit ahead of `main`.
     pub async fn start() -> Server {
+        Server::start_with(false).await
+    }
+
+    /// [`Self::start`] with a real `gitquarry-tracker` behind the API, and
+    /// tokens that also hold `tracker:read` and `tracker:write`.
+    pub async fn start_tracker() -> Server {
+        Server::start_with(true).await
+    }
+
+    async fn start_with(tracker: bool) -> Server {
         let bucket = tempfile::tempdir().unwrap();
-        let ctx = Arc::new(gitquarry_test_support::ctx(bucket.path()));
+        let base = gitquarry_test_support::ctx(bucket.path());
+        let (link, port) = if tracker {
+            let (_, link, port) = spawn_tracker(&base).await;
+            (Some(link), Some(port))
+        } else {
+            (None, None)
+        };
+        let ctx = Arc::new(AppContext { tracker: link, ..base });
+        if let Some(port) = port {
+            serve_core_tracker_api(Arc::clone(&ctx), port).await;
+        }
         gitquarry_test_support::user(&ctx, "alice", true).await;
         let alice = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
             .await
@@ -118,6 +139,7 @@ impl Server {
             token: String::new(),
             home: tempfile::tempdir().unwrap(),
             alice,
+            tracker,
             _bucket: bucket,
             _work: work,
         };
@@ -132,10 +154,12 @@ impl Server {
             let uid = self.ctx.resolve_repo(repo).await.unwrap().unwrap().uid;
             scopes.insert(uid, Permission::Owner);
         }
+        let mut scopes_held = vec![ApiScope::RepoRead, ApiScope::RepoWrite, ApiScope::RepoAdmin];
+        if self.tracker {
+            scopes_held.extend([ApiScope::TrackerRead, ApiScope::TrackerWrite]);
+        }
         let grant = ApiGrant {
-            scopes: [ApiScope::RepoRead, ApiScope::RepoWrite, ApiScope::RepoAdmin]
-                .into_iter()
-                .collect(),
+            scopes: scopes_held.into_iter().collect(),
             paths: BTreeMap::new(),
         };
         gitquarry_core::auth::domain::pat::create_api(&self.ctx, &self.alice, "cli", scopes, grant, Lifetime::Default)
