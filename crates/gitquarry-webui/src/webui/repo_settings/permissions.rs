@@ -5,6 +5,7 @@
 
 use super::{FlashOutcome, RepoConfForm};
 use crate::webui::{AppError, repo_link};
+use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user::check_named_user;
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::domain;
@@ -38,10 +39,20 @@ pub(super) async fn save_perm(
         }
     };
     // `None` is the bootstrap-grant holder, who acts as the operator.
-    if let Some(me) = me
-        && let Err(e) = check_named_user(ctx, me, &form.username, locale).await
-    {
-        return Ok(FlashOutcome::Invalid(e.to_string()));
+    if let Some(me) = me {
+        // Ahead of the tier check below, whose refusal also tells that the
+        // account exists.
+        if let Err(e) = check_named_user(ctx, me, &form.username, locale).await {
+            return Ok(FlashOutcome::Invalid(e.to_string()));
+        }
+        if holds_owner_managed_tier(ctx, name, &form.username).await?
+            && !access::can_manage_repo_members_for(ctx.backend().as_ref(), &ctx.cipher, &me.username, name).await?
+        {
+            return Err(AppError::forbidden(anyhow::anyhow!(
+                "{}",
+                gitquarry_i18n::shared::repo::insufficient_repo_permission(locale)
+            )));
+        }
     }
     let cas = match domain::repo::set_permission(ctx, &resolved.uid, &form.username, perm, locale).await {
         Ok(cas) => cas,
@@ -62,6 +73,19 @@ pub(super) async fn save_perm(
         }
         Cas::Conflict => FlashOutcome::Conflict,
     })
+}
+
+/// Whether `username` already holds `Maintainer`+ on `repo`, which only an
+/// `Owner` may change. `super::needs_owner_tier` only sees the *new* tier, so
+/// without this a `Maintainer` could demote or strip an `Owner` by submitting
+/// a lower one.
+async fn holds_owner_managed_tier(
+    ctx: &gitquarry_core::app::AppContext,
+    repo: &str,
+    username: &str,
+) -> Result<bool, AppError> {
+    let current = access::effective_permission_for(ctx.backend().as_ref(), &ctx.cipher, username, repo).await?;
+    Ok(current >= Some(Permission::Maintainer))
 }
 
 /// Same tier names as the radio labels in [`render_perm_grid`], just as

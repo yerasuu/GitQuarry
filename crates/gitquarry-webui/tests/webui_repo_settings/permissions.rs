@@ -169,3 +169,41 @@ async fn naming_many_unknown_users_ends_in_one_answer_for_every_name() {
     }
     assert!(!grant(&root, "carol").await.contains(REFUSED));
 }
+
+/// Refusing to touch a privileged account is an answer about it too: a
+/// `Maintainer` over the limit gets the same one for a name whose account
+/// already outranks them as for a name that matches nobody (CWE-204).
+#[tokio::test]
+async fn a_limited_maintainer_cannot_tell_a_privileged_account_from_a_missing_one() {
+    let gq = Instance::new().await;
+    gq.user_with_perm("mallory", Permission::Maintainer).await;
+    gq.user("dave", false).await;
+    let (backend, cipher) = (gq.ctx.backend(), &gq.ctx.cipher);
+    let (dave, etag) = gitquarry_core::auth::access::get_user(backend.as_ref(), cipher, "dave")
+        .await
+        .unwrap();
+    // Not on this repo's grid, so `mallory` has no other way to see it.
+    let dave = gitquarry_core::auth::entities::User {
+        default_permission: Some(Permission::Maintainer),
+        ..dave.unwrap()
+    };
+    gitquarry_core::auth::access::put_user(backend.as_ref(), cipher, &dave, etag.as_deref())
+        .await
+        .unwrap();
+    let mallory = gq.login("mallory").await;
+    let grant = async |name: &str| {
+        let fields = [("conf_action", "set_perm"), ("username", name), ("perm", "reporter")];
+        gq.save(&mallory, &fields).await
+    };
+
+    assert_eq!(grant("dave").await.status, StatusCode::FORBIDDEN);
+    for i in 0..MISSES_PER_MINUTE {
+        let page = grant(&format!("ghost{i}")).await;
+        assert!(!page.body.contains(REFUSED), "{}", page.body);
+    }
+    let missing = grant("ghost").await;
+    assert!(missing.body.contains(REFUSED), "{}", missing.body);
+    let existing = grant("dave").await;
+    assert_eq!(existing.status, missing.status, "{}", existing.body);
+    assert!(existing.body.contains(REFUSED), "{}", existing.body);
+}

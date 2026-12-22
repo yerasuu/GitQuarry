@@ -123,21 +123,6 @@ fn needs_owner_tier(form: &RepoConfForm) -> bool {
     }
 }
 
-/// Whether a `set_perm` targets someone who already holds `Maintainer`+ on
-/// `repo`. [`needs_owner_tier`] only sees the *new* tier, so without this a
-/// `Maintainer` could demote or strip an `Owner` by submitting a lower one.
-async fn touches_privileged_member(
-    ctx: &gitquarry_core::app::AppContext,
-    repo: &str,
-    form: &RepoConfForm,
-) -> Result<bool, AppError> {
-    if form.action != "set_perm" {
-        return Ok(false);
-    }
-    let current = access::effective_permission_for(ctx.backend().as_ref(), &ctx.cipher, &form.username, repo).await?;
-    Ok(matches!(current, Some(Permission::Maintainer | Permission::Owner)))
-}
-
 /// `None` if this request may proceed with the authority `form`'s action
 /// needs on `repo` ([`access::can_manage_repo_members_for`] or
 /// [`access::can_manage_repo_settings_for`], per [`needs_owner_tier`]), or
@@ -182,9 +167,7 @@ pub(crate) async fn require_repo_authority(
         // entirely is an instance-admin call, not something a repo's own
         // Owner tier grants — see `domain::repo::purge`'s doc comment.
         user.is_admin
-    } else if let Some(form) = form
-        && (needs_owner_tier(form) || touches_privileged_member(ctx, repo, form).await?)
-    {
+    } else if form.is_some_and(needs_owner_tier) {
         access::can_manage_repo_members_for(ctx.backend().as_ref(), &ctx.cipher, &user.username, repo).await?
     } else {
         access::can_manage_repo_settings_for(ctx.backend().as_ref(), &ctx.cipher, &user.username, repo).await?
@@ -211,6 +194,10 @@ pub(crate) async fn handler_repo_conf_post(
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
     let name = validate::sanitize_path(&raw_repo).map_err(AppError::bad_request)?;
+    // `None` only for the bootstrap-grant holder, who acts as the operator
+    // before any login exists (see `require_repo_authority`). Read before that
+    // gate: a session that ends after it would pass for the operator.
+    let me = login::current_user(&ctx, &headers).await;
     if let Some(resp) = require_repo_authority(&ctx, &headers, &name, Some(&form)).await? {
         return Ok(resp);
     }
@@ -222,9 +209,6 @@ pub(crate) async fn handler_repo_conf_post(
     };
     let users = access::list_all_users(&ctx.backend(), &ctx.cipher).await?;
     let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
-    // `None` only for the bootstrap-grant holder, who acts as the operator
-    // before any login exists (see `require_repo_authority`).
-    let me = login::current_user(&ctx, &headers).await;
     let move_targets = MoveTargets::for_actor(&ctx, me.as_ref(), &name, &users, &group_names).await?;
     let actor = me.as_ref().map_or("", |u| u.username.as_str());
 
