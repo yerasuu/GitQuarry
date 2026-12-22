@@ -1,5 +1,5 @@
 //! The real `gitquarry` binary with a proxy in its environment, as a host
-//! that needs one for S3 has: what it sends to its modules goes
+//! that needs one for S3 has: what it sends to its modules and to itself goes
 //! straight there, since the proxy would read each `internal_token` in clear.
 
 use gitquarry_core::app::AppContext;
@@ -140,4 +140,22 @@ async fn calls_to_the_modules_never_go_through_the_proxy_of_the_environment() {
     for token in TOKENS {
         assert!(tokens.iter().any(|t| t == token), "{token} not in {tokens:?}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn healthcheck_asks_the_server_and_not_the_proxy() {
+    let app = axum::Router::new().route("/_readyz", axum::routing::get(|| async { "ready" }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/_readyz", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let proxy = FakeProxy::start();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+        .args(["healthcheck", "--url", &url])
+        .envs(proxy.env())
+        .output()
+        .unwrap();
+
+    assert_eq!(proxy.requests(), [""; 0], "the proxy saw the probe");
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
 }

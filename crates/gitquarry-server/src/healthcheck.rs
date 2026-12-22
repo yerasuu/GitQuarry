@@ -43,6 +43,9 @@ pub async fn run(rest: &[String]) -> ExitCode {
         .timeout(args.timeout)
         // A redirect means something other than gitquarry answered.
         .redirect(reqwest::redirect::Policy::none())
+        // Docker can put its proxy settings in every container's environment;
+        // the proxy would answer for its own loopback, not this container's.
+        .no_proxy()
         .build()
     {
         Ok(client) => client,
