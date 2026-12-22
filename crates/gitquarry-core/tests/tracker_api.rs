@@ -113,6 +113,49 @@ async fn user_exists_tells_a_real_user_from_a_missing_one() {
     assert_eq!(json["exists"], false);
 }
 
+/// An issue author who types a username into the assignee field must get the
+/// same answer for an account that doesn't exist and one that exists but holds
+/// nothing on the repo, or the field probes the user list.
+#[tokio::test]
+async fn with_a_repo_only_people_holding_a_grant_on_it_exist() {
+    let server = Server::start().await;
+    for name in ["alice", "bob", "carol"] {
+        gitquarry_test_support::account(&server.ctx, name, None).await;
+    }
+    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
+    config.full_name = "alice/proj".to_string();
+    storage::settings::put_repo_config(
+        server.ctx.backend().as_ref(),
+        repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &server.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    gitquarry_core::auth::domain::user::set_repo_perm(
+        &server.ctx,
+        "bob",
+        "alice/proj",
+        Some(gitquarry_core::auth::entities::Permission::Reporter),
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
+    for (name, holds) in [("alice", true), ("bob", true), ("carol", false), ("nobody", false)] {
+        let (status, json) = server
+            .get("/users/exists", &[("username", name), ("uid", repo.uid.as_str())])
+            .await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        assert_eq!(json, serde_json::json!({ "exists": holds }), "{name}");
+    }
+    let (_, json) = server
+        .get("/users/exists", &[("username", "bob"), ("uid", "no-such-repo")])
+        .await;
+    assert_eq!(json, serde_json::json!({ "exists": false }));
+}
+
 #[tokio::test]
 async fn user_exists_for_a_user_that_does_not_decrypt_is_a_500() {
     let server = Server::start().await;

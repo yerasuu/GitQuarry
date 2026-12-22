@@ -37,6 +37,14 @@ use anyhow::Result;
 /// `RepoConfig::full_name` is always `<namespace>/<slug>` with a
 /// single-segment slug).
 fn effective_permission(user: &User, chain: &[Group], repo: &str, repo_uid: &Uid) -> Option<Permission> {
+    repo_grant(user, chain, repo, repo_uid).or(user.default_permission)
+}
+
+/// What [`effective_permission`] resolves before `default_permission`: the
+/// explicit per-repo grant, ownership of the personal namespace, or what the
+/// group chain grants. `None` means the user holds no grant on the repo, even
+/// when their default tier would let them read it.
+fn repo_grant(user: &User, chain: &[Group], repo: &str, repo_uid: &Uid) -> Option<Permission> {
     if let Some(perm) = user.repos.get(repo_uid) {
         return Some(*perm);
     }
@@ -53,7 +61,30 @@ fn effective_permission(user: &User, chain: &[Group], repo: &str, repo_uid: &Uid
             return inherited;
         }
     }
-    user.default_permission
+    None
+}
+
+/// Whether `user` holds a grant on `repo` itself (see [`repo_grant`]), as
+/// opposed to merely being able to read it through `default_permission` or
+/// being a global admin. What a caller uses to confine a name a requester
+/// typed (an assignee) to people with a stake in the repo, so the answer
+/// can't be used to tell whether an arbitrary account exists.
+///
+/// # Errors
+///
+/// When the repo's group chain can't be read.
+pub async fn holds_repo_grant(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    user: &User,
+    repo: &str,
+    repo_uid: &Uid,
+) -> Result<bool> {
+    let chain = match repo.rsplit_once('/') {
+        Some((ns, _)) => ancestor_group_chain(backend, cipher, ns).await?,
+        None => Vec::new(),
+    };
+    Ok(repo_grant(user, &chain, repo, repo_uid).is_some())
 }
 
 /// `true` if `user` can manage the innermost group of `chain` — add/remove

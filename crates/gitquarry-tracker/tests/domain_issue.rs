@@ -187,7 +187,9 @@ async fn edit_rejects_an_unknown_assignee() {
         gitquarry_i18n::Locale::En,
     )
     .await;
-    assert!(result.is_err());
+    let message = format!("{:#}", result.unwrap_err());
+    assert!(message.contains("can't be assigned"), "{message}");
+    assert!(!message.contains("no such user"), "{message}");
 }
 
 #[tokio::test]

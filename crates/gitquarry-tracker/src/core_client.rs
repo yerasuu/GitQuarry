@@ -145,10 +145,12 @@ impl CoreClient {
             .with_context(|| CoreUnavailable(format!("core's response from {url} wasn't valid JSON")))
     }
 
-    /// `GET /_internal/users/exists?username=` — the assignee-exists check
-    /// `domain::issue::edit` needs.
-    pub async fn user_exists(&self, username: &str) -> Result<bool> {
-        let url = self.url("/users/exists", &[("username", username)])?;
+    /// `GET /_internal/users/exists?username=&uid=` — whether `username` is an
+    /// account holding a grant on the repo `uid`, the only people an issue may
+    /// be assigned to. One answer for "no such account" and "no grant", so
+    /// the caller can't tell them apart.
+    pub async fn can_be_assigned(&self, uid: &str, username: &str) -> Result<bool> {
+        let url = self.url("/users/exists", &[("username", username), ("uid", uid)])?;
         let resp = self
             .get_request(&url)
             .send()

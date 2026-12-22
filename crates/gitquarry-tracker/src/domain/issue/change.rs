@@ -76,8 +76,8 @@ pub async fn change(
             None
         }
         IssueChange::SetAssignee(Some(username)) => {
-            if !state.core.user_exists(username).await? {
-                bail!(DomainError::Invalid(i18n::unknown_assignee(locale, username)));
+            if !state.core.can_be_assigned(target.uid.as_str(), username).await? {
+                bail!(DomainError::Invalid(i18n::invalid_assignee(locale, username)));
             }
             None
         }
@@ -96,8 +96,8 @@ pub async fn change(
                 )));
             }
             for username in usernames {
-                if !state.core.user_exists(username).await? {
-                    bail!(DomainError::Invalid(i18n::unknown_assignee(locale, username)));
+                if !state.core.can_be_assigned(target.uid.as_str(), username).await? {
+                    bail!(DomainError::Invalid(i18n::invalid_assignee(locale, username)));
                 }
             }
             None

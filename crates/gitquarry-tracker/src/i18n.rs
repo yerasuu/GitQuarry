@@ -51,9 +51,9 @@ gitquarry_i18n::msg!(
 );
 
 gitquarry_i18n::msg!(
-    unknown_assignee(username: &str) {
-        Locale::Es => "no existe el usuario \"{username}\"",
-        Locale::En => "no such user \"{username}\"",
+    invalid_assignee(username: &str) {
+        Locale::Es => "\"{username}\" no se puede asignar en este repo",
+        Locale::En => "\"{username}\" can't be assigned on this repo",
     }
 );
 

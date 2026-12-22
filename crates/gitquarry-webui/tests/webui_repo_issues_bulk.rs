@@ -105,6 +105,9 @@ async fn bulk_sets_and_clears_the_assignee() {
     let f = tracker_fixture(&[]).await;
     issues(&f, 2).await;
     gitquarry_test_support::user(&f.ctx, "bob", false).await;
+    user::set_repo_perm(&f.ctx, "bob", "team/proj", Some(Permission::Reporter), Locale::En)
+        .await
+        .unwrap();
     let (app, carol) = developer_session(&f).await;
 
     let page = bulk(
@@ -167,6 +170,25 @@ async fn bulk_reports_each_issue_it_could_not_change_and_changes_the_rest() {
     assert!(text.contains("#1 ("), "{text}");
     assert!(text.contains("#3 ("), "{text}");
     assert_eq!(stored(&f, 1).await.milestone, Some(open));
+}
+
+/// The assignee field must not tell an existing account with no stake in the
+/// repo from one that doesn't exist: both fail with the same words.
+#[tokio::test]
+async fn an_assignee_without_a_grant_fails_like_one_that_does_not_exist() {
+    let f = tracker_fixture(&[]).await;
+    issues(&f, 1).await;
+    gitquarry_test_support::user(&f.ctx, "stranger", false).await;
+    let (app, carol) = developer_session(&f).await;
+    let mut texts = Vec::new();
+    for name in ["stranger", "ghost"] {
+        let page = bulk(&app, &carol, &[("action", "set_assignee"), ("assignee", name)], &[1]).await;
+        let (ok, text) = flash(&page);
+        assert!(!ok, "{name}: {text}");
+        texts.push(text.replace(name, "<name>"));
+    }
+    assert_eq!(texts[0], texts[1]);
+    assert!(stored(&f, 1).await.assignees.is_empty());
 }
 
 #[tokio::test]

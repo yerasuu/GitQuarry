@@ -176,11 +176,12 @@ struct UserExistsResponse {
     exists: bool,
 }
 
-/// `GET /_internal/users/exists?username=` — `gitquarry-tracker`'s
-/// assignee-exists check at issue-edit time (used to be a direct
-/// `access::get_user` call when tracker was still in-process). Narrower
-/// than every other user-facing internal endpoint: no `Permission` check
-/// needed, existence is all an assignee field validates against.
+/// `GET /_internal/users/exists?username=&uid=` — `gitquarry-tracker`'s
+/// assignee check at issue-edit time. With `uid`, `exists` is true only for
+/// an account that holds a grant on that repo (see
+/// [`access::holds_repo_grant`]), so a missing account and one with no stake
+/// in the repo answer alike and an issue author can't probe usernames
+/// through the assignee field. Without `uid` it is plain existence.
 async fn handler_user_exists(
     State(ctx): State<Arc<AppContext>>,
     Query(params): Query<HashMap<String, String>>,
@@ -188,9 +189,25 @@ async fn handler_user_exists(
     let Some(username) = params.get("username") else {
         return json_error(StatusCode::BAD_REQUEST, "missing ?username=");
     };
-    match access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await {
-        Ok((user, _)) => json_response(StatusCode::OK, &UserExistsResponse { exists: user.is_some() }),
-        Err(e) => storage_failure("reading the user", &e),
+    let user = match access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await {
+        Ok((user, _)) => user,
+        Err(e) => return storage_failure("reading the user", &e),
+    };
+    let Some(user) = user else {
+        return json_response(StatusCode::OK, &UserExistsResponse { exists: false });
+    };
+    let Some(uid) = params.get("uid") else {
+        return json_response(StatusCode::OK, &UserExistsResponse { exists: true });
+    };
+    let config = match storage::settings::get_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
+        Ok((config, Some(_))) => config,
+        Ok((_, None)) => return json_response(StatusCode::OK, &UserExistsResponse { exists: false }),
+        Err(e) => return storage_failure("reading the repo config", &e),
+    };
+    let uid = Uid::from(uid.clone());
+    match access::holds_repo_grant(ctx.backend().as_ref(), &ctx.cipher, &user, &config.full_name, &uid).await {
+        Ok(exists) => json_response(StatusCode::OK, &UserExistsResponse { exists }),
+        Err(e) => storage_failure("reading the repo's groups", &e),
     }
 }
 

@@ -73,7 +73,7 @@ fn validate_body(body: &str) -> Result<()> {
 /// they stop sorting anything.
 const MAX_LABELS: usize = 32;
 
-/// Each assignee costs a round trip to core (`user_exists`) before anything
+/// Each assignee costs a round trip to core (`can_be_assigned`) before anything
 /// is written, so the cap also bounds how many calls one edit can make.
 const MAX_ASSIGNEES: usize = 16;
 
@@ -294,9 +294,9 @@ pub struct IssueEdit<'a> {
 /// `edit.labels_csv` must already exist in `target`'s label vocabulary
 /// (checked via `state.core.repo_labels`, no longer a direct `RepoConfig`
 /// read now that tracker is out-of-process), every assignee in
-/// `edit.assignees_csv` must resolve to a real user (`state.core.user_exists`,
-/// no longer a direct `access::get_user` call) — the first one that doesn't
-/// bails with a clear error naming it, before anything is written.
+/// `edit.assignees_csv` must name an account holding a grant on `target` (`state.core.can_be_assigned`,
+/// an unknown account and one without a grant fail alike) — the first one that doesn't
+/// bails with an error naming only what was typed, before anything is written.
 ///
 /// # Errors
 ///
@@ -349,8 +349,8 @@ pub async fn edit(
 
     let mut assignees = Vec::with_capacity(requested_assignees.len());
     for username in requested_assignees {
-        if !state.core.user_exists(username).await? {
-            bail!(DomainError::Invalid(i18n::unknown_assignee(locale, username)));
+        if !state.core.can_be_assigned(target.uid.as_str(), username).await? {
+            bail!(DomainError::Invalid(i18n::invalid_assignee(locale, username)));
         }
         assignees.push(username.to_string());
     }
