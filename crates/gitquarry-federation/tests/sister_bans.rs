@@ -3,13 +3,17 @@
 //! can't ban another sister, and a ban lands by name even when the URL it
 //! carries no longer passes today's rules.
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use gitquarry_federation::access;
 use gitquarry_federation::domain::peer;
 use gitquarry_federation::entities::Peer;
 use gitquarry_federation::sister::{self, BanAction, BanEventWire, SisterBanEntry};
 use gitquarry_federation::validate::PeerTransport::AllowInsecure;
-use gitquarry_test_support::{backend, cipher};
+use gitquarry_federation::web::router;
+use gitquarry_test_support::{backend, cipher, federation_state, send};
 use s3db::{Backend, Cipher};
+use std::sync::Arc;
 
 async fn link(backend: &dyn Backend, cipher: &Cipher, name: &str, git_base_url: &str) {
     let peer = Peer {
@@ -318,4 +322,65 @@ async fn a_sister_ban_makes_no_stub_under_a_misleading_name_but_still_reaches_a_
         .await
         .unwrap();
     assert!(is_banned(backend, &cipher, "Jos\u{e9} #1").await);
+}
+
+/// Over HTTP so the refusals and the origin are what a real admin gets.
+#[tokio::test]
+async fn a_local_ban_of_a_peer_a_sister_banned_becomes_this_instances_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    link(backend, cipher, "acme", "https://acme.example").await;
+    sister::apply_ban_event(backend, cipher, "sis", &ban("acme", "https://acme.example"))
+        .await
+        .unwrap();
+
+    let req = Request::post("/_peers")
+        .header("x-gitquarry-user", "alice")
+        .header("x-gitquarry-csrf", "csrf-from-core")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("csrf=csrf-from-core&action=ban_peer&name=acme&reason=ours"))
+        .unwrap();
+    assert_eq!(send(&router(Arc::clone(&state)), req).await.status, StatusCode::OK);
+
+    let stored = access::get_peer(backend, cipher, "acme").await.unwrap().unwrap();
+    assert_eq!(stored.synced_from_sister, None);
+    assert_eq!(stored.banned_by, "alice");
+    let lifted = BanEventWire {
+        action: BanAction::Unban,
+        ..ban("acme", "https://acme.example")
+    };
+    sister::apply_ban_event(backend, cipher, "sis", &lifted).await.unwrap();
+    assert!(is_banned(backend, cipher, "acme").await);
+}
+
+#[tokio::test]
+async fn lifting_a_ban_taken_over_from_a_sister_sticks() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    // `acme` is taken over while the sister's ban stands, `other` banned
+    // here after its sister ban had been lifted; `stranger` was never linked.
+    link(backend, &cipher, "acme", "https://acme.example").await;
+    link(backend, &cipher, "other", "https://other.example").await;
+    let listed = ["acme", "other", "stranger"].map(|name| entry(name, &format!("https://{name}.example")));
+    let sis = spawn_sister(backend, &cipher, listed.to_vec()).await;
+    let reconcile = || sister::reconcile_with_sister(backend, &cipher, &sis, "shared", AllowInsecure);
+    reconcile().await.unwrap();
+    assert!(peer::unban(backend, &cipher, "other", AllowInsecure).await.unwrap());
+
+    for name in ["acme", "other", "stranger"] {
+        assert!(
+            peer::ban(backend, &cipher, name, "ours", "admin", AllowInsecure)
+                .await
+                .unwrap()
+        );
+        assert!(peer::unban(backend, &cipher, name, AllowInsecure).await.unwrap());
+    }
+    reconcile().await.unwrap();
+
+    for name in ["acme", "other", "stranger"] {
+        assert!(!is_banned(backend, &cipher, name).await, "{name}");
+    }
 }

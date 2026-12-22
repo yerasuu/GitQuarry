@@ -202,9 +202,12 @@ serves for the running version.
   Its ban reason is cut to 500 characters and `banned_by` to 64, with control
   characters replaced, and a `banned_at` that isn't a timestamp is replaced.
 - Unbanning a peer whose ban came from a sister now sticks: that sister's list
-  no longer bans it again at the next reconciliation. Banning it here, or
-  unlinking and linking it again, makes it follow sisters again. A local ban
-  reason is limited to 500 characters on one line, what sisters keep.
+  no longer bans it again at the next reconciliation. Unlinking and linking it
+  again makes it follow sisters again. A local ban reason is limited to 500
+  characters on one line, what sisters keep.
+- Banning a peer that a sister had already banned makes the ban this
+  instance's own: that sister can no longer lift it, the other sisters are
+  told, and lifting it later sticks even if the sister still lists its ban.
 - A user's credential for a peer is only sent to a peer linked at `full`
   access that isn't banned: the merge requests tab of a `browse_only` or
   `browse_and_fork` peer, or of a banned one, is read without it.

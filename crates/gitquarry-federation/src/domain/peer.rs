@@ -174,6 +174,10 @@ pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resul
 /// ban. Revokes browse/fork/PR-proxy immediately: every
 /// enforcement site checks `banned` before `access_level`, never a second
 /// code path that could forget to.
+///
+/// A ban a sister had put here becomes this instance's own: that sister can
+/// no longer lift it, the others are told of it, and once it is lifted here
+/// the sister's own doesn't take its place ([`Peer::sister_ban_overridden`]).
 pub async fn ban(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -192,27 +196,24 @@ pub async fn ban(
     peer.ban_reason = Some(reason.to_string());
     peer.banned_at = Some(format_unix_secs(now_secs()));
     peer.banned_by = banned_by.to_string();
-    peer.sister_ban_overridden = false;
-    peer.put(backend, cipher, etag.as_deref()).await?;
-    // Never propagate a ban this instance only learned about *from* a
-    // sister — that would echo it straight back, and `banned_by`/
-    // `ban_reason` wouldn't be this instance's own decision to push.
-    if peer.synced_from_sister.is_none() {
-        sister::push_ban_event(
-            backend,
-            cipher,
-            &BanEventWire {
-                peer_name: peer.name.clone(),
-                git_base_url: peer.git_base_url.clone(),
-                action: BanAction::Ban,
-                reason: peer.ban_reason.clone(),
-                banned_by: peer.banned_by.clone(),
-                banned_at: peer.banned_at.clone(),
-            },
-            transport,
-        )
-        .await;
+    if peer.synced_from_sister.take().is_some() {
+        peer.sister_ban_overridden = true;
     }
+    peer.put(backend, cipher, etag.as_deref()).await?;
+    sister::push_ban_event(
+        backend,
+        cipher,
+        &BanEventWire {
+            peer_name: peer.name.clone(),
+            git_base_url: peer.git_base_url.clone(),
+            action: BanAction::Ban,
+            reason: peer.ban_reason.clone(),
+            banned_by: peer.banned_by.clone(),
+            banned_at: peer.banned_at.clone(),
+        },
+        transport,
+    )
+    .await;
     Ok(true)
 }
 
@@ -225,9 +226,9 @@ pub async fn ban(
 ///
 /// Lifting a ban that came from a sister is this admin's decision against
 /// it: [`Peer::sister_ban_overridden`] keeps that sister's list from banning
-/// the peer again until it is banned here or linked anew. For a name nobody
-/// linked, only the record holding that decision is left ([`Peer::is_stub`]);
-/// with no decision to hold, none is.
+/// the peer again until it is linked anew. For a name nobody linked, only the
+/// record holding that decision is left ([`Peer::is_stub`]); with no decision
+/// to hold, none is.
 pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport: PeerTransport) -> Result<bool> {
     let (peer, etag) = Peer::get(backend, cipher, name).await?;
     let Some(mut peer) = peer else {
@@ -243,10 +244,10 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport
     peer.banned_by = String::new();
     peer.access_level = PeerAccessLevel::BrowseOnly;
     peer.synced_from_sister = None;
-    peer.sister_ban_overridden = was_synced_from_sister;
+    peer.sister_ban_overridden |= was_synced_from_sister;
     let git_base_url = peer.git_base_url.clone();
     let peer_name = peer.name.clone();
-    if peer.is_stub() && !was_synced_from_sister {
+    if peer.is_stub() && !peer.sister_ban_overridden {
         Peer::delete(backend, cipher, name).await?;
     } else {
         peer.put(backend, cipher, etag.as_deref()).await?;

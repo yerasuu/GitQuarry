@@ -310,7 +310,9 @@ Two instances can converge on one ban list:
    back from the sister it came from is not re-attributed.
 6. Unbanning a peer whose ban came from a sister sticks
    (`sister_ban_overridden`): that sister's list no longer re-bans it until it is
-   banned locally or unlinked and linked again. For a name nobody linked, a
+   unlinked and linked again. Banning it locally instead makes the ban this
+   instance's own (the sister can't lift it), and lifting that one sticks too.
+   For a name nobody linked, a
    record of that decision stays: `/_peers` shows it as "not linked", it is
    never called, and deleting it or linking the peer drops the decision (a
    gossip auto-link keeps it).
