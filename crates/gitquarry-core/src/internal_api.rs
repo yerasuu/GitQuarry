@@ -95,11 +95,29 @@ fn merge_request_error(what: &'static str, error: &anyhow::Error) -> Response {
             json_error(StatusCode::NOT_FOUND, &refused.to_string())
         }
         Some(refused) => json_error(StatusCode::UNPROCESSABLE_ENTITY, &refused.to_string()),
-        None => {
-            tracing::error!(target: "gitquarry::internal_api", what, error = %format!("{error:#}"), "merge request operation failed");
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-        }
+        None => internal_failure(what, error),
     }
+}
+
+/// This server's own failure. Never a 4xx: federation reads one as an answer
+/// about the repo or the account, and the error's text can name bucket keys,
+/// so it stays in the log.
+fn internal_failure(what: &'static str, error: &anyhow::Error) -> Response {
+    tracing::error!(target: "gitquarry::internal_api", what, error = %format!("{error:#}"), "internal API request failed");
+    json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+}
+
+/// A repo name that couldn't be looked up. Anyone on the internet can have
+/// federation ask for any name, and storage refuses some (one too long for a
+/// key): no repo has a name [`sanitize_path`] refuses, so that is a 404 and
+/// not an outage.
+///
+/// [`sanitize_path`]: crate::validate::sanitize_path
+fn lookup_failed(name: &str, error: &anyhow::Error) -> Response {
+    if crate::validate::sanitize_path(name).is_err() {
+        return json_error(StatusCode::NOT_FOUND, "no such repo");
+    }
+    internal_failure("looking a repo up by name", error)
 }
 
 fn repo_summary(config: &storage::entities::RepoConfig) -> RepoSummary {
@@ -142,7 +160,7 @@ pub async fn handler_authorize(State(ctx): State<Arc<AppContext>>, body: Bytes) 
     let ok = match access::effective_permission_for(ctx.backend().as_ref(), &ctx.cipher, &req.username, &req.repo).await
     {
         Ok(perm) => perm >= Some(req.require),
-        Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => return internal_failure("authorizing", &e),
     };
     json_response(StatusCode::OK, &AuthorizeResponse { ok })
 }
@@ -174,7 +192,7 @@ pub async fn handler_authorize_and_summarize(State(ctx): State<Arc<AppContext>>,
     let (config, etag) =
         match storage::settings::get_repo_config(ctx.backend().as_ref(), req.uid.as_str(), &ctx.cipher).await {
             Ok(result) => result,
-            Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+            Err(e) => return internal_failure("reading a repo's config", &e),
         };
     if etag.is_none() || config.deleted_at.is_some() {
         return json_response(StatusCode::OK, &AuthorizeAndSummarizeResponse { ok: false, repo: None });
@@ -184,7 +202,7 @@ pub async fn handler_authorize_and_summarize(State(ctx): State<Arc<AppContext>>,
             .await
         {
             Ok(perm) => perm >= Some(req.require),
-            Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+            Err(e) => return internal_failure("authorizing", &e),
         };
     json_response(
         StatusCode::OK,
@@ -234,14 +252,16 @@ fn listing_failed(error: &anyhow::Error) -> Response {
 /// (`owner/repo`) — matches `core_client::CoreClient::public_repo`'s own
 /// unencoded `/repos/public/{name}` path.
 pub async fn handler_public_repo(State(ctx): State<Arc<AppContext>>, Path(name): Path<String>) -> Response {
-    let Ok(Some(uid)) = storage::settings::resolve_repo_name(ctx.backend().as_ref(), &ctx.cipher, &name).await else {
-        return json_error(StatusCode::NOT_FOUND, "no such repo");
+    let uid = match storage::settings::resolve_repo_name(ctx.backend().as_ref(), &ctx.cipher, &name).await {
+        Ok(Some(uid)) => uid,
+        Ok(None) => return json_error(StatusCode::NOT_FOUND, "no such repo"),
+        Err(e) => return lookup_failed(&name, &e),
     };
-    let Ok((config, etag)) =
-        storage::settings::get_repo_config(ctx.backend().as_ref(), uid.as_str(), &ctx.cipher).await
-    else {
-        return json_error(StatusCode::NOT_FOUND, "no such repo");
-    };
+    let (config, etag) =
+        match storage::settings::get_repo_config(ctx.backend().as_ref(), uid.as_str(), &ctx.cipher).await {
+            Ok(found) => found,
+            Err(e) => return internal_failure("reading a repo's config", &e),
+        };
     if etag.is_none() || config.deleted_at.is_some() || config.visibility != Visibility::Public {
         return json_error(StatusCode::NOT_FOUND, "no such repo");
     }
@@ -282,18 +302,12 @@ async fn live_repo_or_404(ctx: &AppContext, repo: &str) -> Result<ResolvedRepo, 
     let resolved = match ctx.resolve_repo(repo).await {
         Ok(Some(resolved)) => resolved,
         Ok(None) => return Err(Box::new(json_error(StatusCode::NOT_FOUND, "no such repo"))),
-        Err(e) => return Err(Box::new(json_error(StatusCode::BAD_REQUEST, &e.to_string()))),
+        Err(e) => return Err(Box::new(lookup_failed(repo, &e))),
     };
     match resolved.remote.get_repo_config().await {
         Ok((config, _etag)) if config.deleted_at.is_none() => Ok(resolved),
         Ok(_) => Err(Box::new(json_error(StatusCode::NOT_FOUND, "no such repo"))),
-        Err(e) => {
-            tracing::error!(target: "gitquarry::internal_api", error = %format!("{e:#}"), "couldn't read a repo's config");
-            Err(Box::new(json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal error",
-            )))
-        }
+        Err(e) => Err(Box::new(internal_failure("reading a repo's config", &e))),
     }
 }
 
@@ -311,7 +325,7 @@ pub async fn handler_mr_list(
     };
     match merge_request::list(&ctx, &target, None).await {
         Ok(mrs) => json_response(StatusCode::OK, &mrs),
-        Err(e) => json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => internal_failure("listing merge requests", &e),
     }
 }
 
@@ -334,19 +348,19 @@ pub async fn handler_mr_detail(
     let mr = match merge_request::get(&ctx, &target, number).await {
         Ok(Some(mr)) => mr,
         Ok(None) => return json_error(StatusCode::NOT_FOUND, "no such merge request"),
-        Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => return internal_failure("reading a merge request", &e),
     };
     let comments = match merge_request::list_comments(&ctx, &target, number).await {
         Ok(comments) => comments.into_iter().map(|(_key, comment)| comment).collect(),
-        Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => return internal_failure("reading a merge request's comments", &e),
     };
     let reviews = match merge_request::list_reviews(&ctx, &target, number).await {
         Ok(reviews) => reviews,
-        Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => return internal_failure("reading a merge request's reviews", &e),
     };
     let head_sha = match merge_request::source_head(&ctx, &target, &mr).await {
         Ok(head_sha) => head_sha,
-        Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => return internal_failure("reading a merge request's head", &e),
     };
     json_response(
         StatusCode::OK,
@@ -386,7 +400,7 @@ pub async fn handler_mr_create(State(ctx): State<Arc<AppContext>>, body: Bytes) 
         match storage::settings::resolve_repo_name(ctx.backend().as_ref(), &ctx.cipher, &req.source_repo).await {
             Ok(Some(uid)) => uid,
             Ok(None) => return json_error(StatusCode::NOT_FOUND, "no such source repo"),
-            Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+            Err(e) => return lookup_failed(&req.source_repo, &e),
         };
     let new = merge_request::NewMergeRequest {
         source_repo: &source_uid,
@@ -590,7 +604,7 @@ async fn fork_from_remote(ctx: &AppContext, req: ForkFromRemoteRequest) -> Respo
         Ok(false) => {
             return fork_rejected(format!("{} doesn't control that namespace", req.acting_username));
         }
-        Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => return internal_failure("checking a fork's destination", &e),
     }
     let dest_owner = match req.dest_owner_kind.as_str() {
         "user" => OwnerRef::User(req.dest_owner_uid.clone()),

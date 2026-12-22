@@ -150,6 +150,9 @@ serves for the running version.
   reason instead of 200 with an empty merge request, and a comment or merge on
   a merge request that doesn't exist answers 404 instead of 502. Any other
   error from core is a 502, never a success.
+- Core's loopback API for federation answers 500 when storage fails, instead of a
+  400 with the storage error or a 404, so a bucket that can't be read no longer
+  passes for a public repo that doesn't exist.
 - Downloading a package file whose content is gone from the bucket answers a
   404 that says so and how to get it back, instead of a 500, and a `HEAD` for
   it answers 404 too, instead of 200.

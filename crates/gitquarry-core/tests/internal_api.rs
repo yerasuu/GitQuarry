@@ -260,3 +260,88 @@ async fn a_fork_whose_fetch_fails_says_so_without_git_s_output() {
     assert_eq!(json["ok"], false);
     assert_eq!(json["reason"], "couldn't copy the repo from the peer, try again later");
 }
+
+/// Overwrites every object whose key passes `pick` with bytes that don't open.
+async fn corrupt(ctx: &gitquarry_core::app::AppContext, pick: impl Fn(&str) -> bool) {
+    let backend = ctx.backend();
+    let keys = s3db::list_all_keys(backend.as_ref(), "").await.unwrap();
+    let picked: Vec<String> = keys.into_iter().filter(|key| pick(key)).collect();
+    assert!(!picked.is_empty(), "nothing to corrupt");
+    for key in picked {
+        let (_, etag) = backend.get(&key).await.unwrap();
+        backend
+            .put_cas(&key, b"not a sealed record".to_vec(), etag.as_deref())
+            .await
+            .unwrap();
+    }
+}
+
+fn query(pairs: &[(&str, &str)]) -> Query<HashMap<String, String>> {
+    Query(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
+}
+
+/// Federation reads a 404 as "no such repo" and shows a 404's text to whoever
+/// asked, so an unreadable bucket must be neither, nor quoted.
+#[tokio::test]
+async fn an_unreadable_repo_is_a_server_error_without_the_storage_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    gitquarry_test_support::account(&ctx, "alice", None).await;
+    let resolved = ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let config = storage::entities::RepoConfig {
+        uid: resolved.uid.clone(),
+        full_name: "alice/proj".to_string(),
+        visibility: Visibility::Public,
+        ..Default::default()
+    };
+    storage::settings::put_repo_config(
+        ctx.backend().as_ref(),
+        resolved.uid.as_str(),
+        &config,
+        None,
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let state = || State(Arc::clone(&ctx));
+    let public = || handler_public_repo(state(), axum::extract::Path("alice/proj".to_string()));
+    assert_eq!(public().await.status(), StatusCode::OK);
+
+    corrupt(&ctx, |key| {
+        key.contains(resolved.uid.as_str()) && key.ends_with("config.json")
+    })
+    .await;
+    let summarize = serde_json::json!({ "username": "alice", "uid": resolved.uid, "require": "reporter" });
+    let config_unreadable = [
+        public().await,
+        handler_authorize_and_summarize(state(), Bytes::from(summarize.to_string())).await,
+    ];
+
+    corrupt(&ctx, |key| key.contains("/repo-name/")).await;
+    let authorize = serde_json::json!({ "username": "alice", "repo": "alice/proj", "require": "reporter" });
+    let name_unreadable = [
+        public().await,
+        handler_authorize(state(), Bytes::from(authorize.to_string())).await,
+        handler_uid_for_name(state(), query(&[("name", "alice/proj")])).await,
+        handler_mr_list(state(), query(&[("repo", "alice/proj")])).await,
+        handler_mr_detail(state(), query(&[("repo", "alice/proj"), ("number", "1")])).await,
+    ];
+
+    for (i, resp) in config_unreadable.into_iter().chain(name_unreadable).enumerate() {
+        let (status, json) = body_status(resp).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "answer {i}: {json}");
+        assert_eq!(json["error"], "internal error", "answer {i}");
+    }
+}
+
+/// Anyone can send one: it is the caller's mistake, not an outage.
+#[tokio::test]
+async fn a_name_no_repo_can_have_is_not_found_even_when_storage_refuses_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let long = "x".repeat(4096);
+    let resp = handler_public_repo(State(Arc::clone(&ctx)), axum::extract::Path(long.clone())).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let resp = handler_uid_for_name(State(ctx), query(&[("name", &long)])).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
