@@ -125,6 +125,8 @@ One binary, `gitquarry` (`crates/gitquarry-server`), over `gitquarry-core` (ssh,
   create it with `git worktree add -b <type>/<topic> ../gitquarry-wt/<type>/<topic> develop`.
 - Once its branch is integrated into `develop`, remove the worktree (`git worktree remove`) and delete
   the branch (`git branch -d`), after checking its content is in `develop`.
+- Everything a worktree's work generates stays inside it: its own `target/` (never `CARGO_TARGET_DIR`
+  elsewhere), `TMPDIR=<worktree>/target/tmp`, labs, demo data and logs.
 
 ## Versioning
 
