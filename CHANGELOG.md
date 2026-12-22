@@ -199,6 +199,9 @@ serves for the running version.
   counts as its /64, as callers do.
 - A banned federation peer no longer keeps its own public rate limit: its
   callers get the instance's limit.
+- Banning a sister now cuts the ban sync with it, both ways: it is called no
+  more, not even with its own ban, its secret opens nothing here and its bans
+  and unbans are not applied. Unbanning it resumes the sync.
 
 ## [0.7.0] — 2026-12-19
 

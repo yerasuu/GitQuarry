@@ -284,7 +284,8 @@ Two instances can converge on one ban list:
    (`POST /_federation/sister/ban-event`, `Authorization: Bearer <secret>`), and
    every `sister_reconcile_interval_secs` the full list of each sister
    (`GET /_federation/sister/bans`) is merged in both directions, so a lost push
-   is repaired.
+   is repaired. Banning a sister suspends all of it, both ways, until it is
+   unbanned.
 4. A ban learned from a sister is stored with `synced_from_sister` and keeps the
    original `banned_by` and reason. A sister's ban of an unknown name creates a
    ban-only stub peer.

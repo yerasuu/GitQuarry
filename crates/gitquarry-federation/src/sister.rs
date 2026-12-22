@@ -38,6 +38,13 @@ fn instance_uid() -> Uid {
     Uid::default()
 }
 
+/// Whether ban sync runs with `peer`, in either direction. A ban suspends it
+/// without ending the relationship: both sides stay `sister_confirmed`, so an
+/// unban resumes the sync without another handshake.
+fn is_active_sister(peer: &Peer) -> bool {
+    peer.sister_confirmed && !peer.banned
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BanAction {
@@ -67,7 +74,7 @@ pub struct SisterBanEntry {
     pub banned_at: Option<String>,
 }
 
-/// Admin/moderator action: `Err` if `name` isn't linked at all, was
+/// Admin/moderator action: `Err` if `name` isn't linked at all, is banned, was
 /// auto-linked via gossip, or is already a sister. Raises the *local* flag
 /// and stages a fresh handshake secret for `name`, returned for the
 /// caller to offer in the handshake — the outbound HTTP call itself is the
@@ -80,6 +87,9 @@ pub async fn request(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resu
     let Some(mut peer) = peer else {
         bail!("no such linked peer: {name}");
     };
+    if peer.banned {
+        bail!("'{name}' is banned — unban it first");
+    }
     if peer.auto_linked {
         bail!("'{name}' was auto-linked via gossip — sister status requires a manually-linked peer");
     }
@@ -105,7 +115,7 @@ pub async fn verify_staged_secret(
     let Some(peer) = access::get_peer(backend, cipher, peer_name).await? else {
         return Ok(false);
     };
-    if peer.auto_linked || !(peer.sister_requested || peer.sister_confirmed) {
+    if peer.banned || peer.auto_linked || !(peer.sister_requested || peer.sister_confirmed) {
         return Ok(false);
     }
     let stored = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await?;
@@ -147,7 +157,7 @@ pub async fn receive_handshake(
     let Some(peer) = access::get_peer(backend, cipher, announcer_name).await? else {
         return Ok(false);
     };
-    if peer.auto_linked {
+    if peer.banned || peer.auto_linked {
         return Ok(false);
     }
     // Checked before the `sister_requested` gate below, deliberately:
@@ -168,7 +178,8 @@ pub async fn receive_handshake(
     // Re-read after the round trip so the CAS below can't clobber an admin
     // action (unlink, ban, a fresh request) that landed in the meantime.
     let (peer, etag) = Peer::get(backend, cipher, announcer_name).await?;
-    let Some(mut peer) = peer.filter(|p| p.sister_requested && !p.sister_confirmed && !p.auto_linked) else {
+    let Some(mut peer) = peer.filter(|p| p.sister_requested && !p.sister_confirmed && !p.auto_linked && !p.banned)
+    else {
         return Ok(false);
     };
     // Secret first: a peer marked confirmed while still holding this side's
@@ -189,15 +200,22 @@ pub async fn confirm_after_handshake(backend: &dyn Backend, cipher: &Cipher, nam
     let Some(mut peer) = peer else {
         bail!("no such linked peer: {name}");
     };
+    if peer.banned {
+        bail!("'{name}' was banned during the handshake");
+    }
     peer.sister_confirmed = true;
     peer.put(backend, cipher, etag.as_deref()).await?;
     access::set_peer_credential(backend, cipher, &instance_uid(), &peer, secret, "sister handshake").await
 }
 
 /// The secret this instance shares with `sister_name`, if any — what
-/// authenticates every outbound sister call.
+/// authenticates every outbound sister call. `None` while `sister_name` is
+/// banned, so a ban landing mid-round stops the calls that round had left.
 pub async fn credential_for(backend: &dyn Backend, cipher: &Cipher, sister_name: &str) -> Result<Option<String>> {
-    let Some(sister) = access::get_peer(backend, cipher, sister_name).await? else {
+    let Some(sister) = access::get_peer(backend, cipher, sister_name)
+        .await?
+        .filter(|p| !p.banned)
+    else {
         return Ok(None);
     };
     Ok(access::get_peer_credential(backend, cipher, &instance_uid(), &sister)
@@ -205,14 +223,14 @@ pub async fn credential_for(backend: &dyn Backend, cipher: &Cipher, sister_name:
         .map(|c| c.secret))
 }
 
-/// Finds which currently-`sister_confirmed` peer `secret` belongs to —
+/// Finds which currently-`sister_confirmed`, not banned peer `secret` belongs to —
 /// O(sister count), expected to stay tiny. What authenticates an inbound
 /// `/_federation/sister/ban-event` or `/_federation/sister/bans` call: the
 /// caller never states its own name, only proves it holds the shared
 /// secret.
 pub async fn sister_by_secret(backend: &dyn Backend, cipher: &Cipher, secret: &str) -> Result<Option<Peer>> {
     for peer in access::list_all_peers(backend, cipher).await? {
-        if !peer.sister_confirmed {
+        if !is_active_sister(&peer) {
             continue;
         }
         if let Some(stored) = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await?
@@ -434,13 +452,13 @@ fn stub_git_base_url(sister_name: &str, event: &BanEventWire) -> String {
     }
 }
 
-/// Pushes one local ban/unban to every currently-confirmed sister —
+/// Pushes one local ban/unban to every currently-confirmed, not banned sister —
 /// called right after `domain::peer::ban`/`unban` succeeds. Best-effort
 /// per sister: one unreachable sister must never block the others or the
 /// action that triggered this.
 pub async fn push_ban_event(backend: &dyn Backend, cipher: &Cipher, event: &BanEventWire, transport: PeerTransport) {
     let sisters = match access::list_all_peers(backend, cipher).await {
-        Ok(peers) => peers.into_iter().filter(|p| p.sister_confirmed).collect::<Vec<_>>(),
+        Ok(peers) => peers.into_iter().filter(is_active_sister).collect::<Vec<_>>(),
         Err(e) => {
             tracing::warn!(
                 target: "gitquarry_federation::sister",
@@ -474,6 +492,9 @@ pub async fn push_ban_event(backend: &dyn Backend, cipher: &Cipher, event: &BanE
 /// origin bans outward — [`push_ban_event`] already does that at the
 /// moment of the action; this only needs to catch what a lost push missed
 /// on the *pull* side, converging both directions over enough ticks.
+///
+/// The list is dropped if `sister` was banned, unlinked or linked anew while
+/// it was on its way.
 pub async fn reconcile_with_sister(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -482,6 +503,12 @@ pub async fn reconcile_with_sister(
     transport: PeerTransport,
 ) -> Result<()> {
     let remote_bans = crate::instance_client::fetch_sister_bans(&sister.web_base_url, secret, transport).await?;
+    let still_active = access::get_peer(backend, cipher, &sister.name)
+        .await?
+        .is_some_and(|now| is_active_sister(&now) && now.link_id == sister.link_id);
+    if !still_active {
+        return Ok(());
+    }
     let remote_names: std::collections::HashSet<&str> = remote_bans.iter().map(|b| b.peer_name.as_str()).collect();
 
     let mut budget = BanBudget::new(MAX_NEW_BANS_PER_ROUND);
@@ -546,7 +573,7 @@ pub async fn reconcile_with_sister(
 }
 
 /// Spawned once from `main.rs`, runs until the drain starts: every `interval_secs`,
-/// reconciles against each currently `sister_confirmed` peer. One
+/// reconciles against each currently `sister_confirmed`, not banned peer. One
 /// unreachable/failed sister is logged and skipped, never aborts the tick
 /// or blocks the others — same tolerance `gossip::run_periodic_tick`
 /// already has for one dead seed peer.
@@ -560,7 +587,7 @@ pub async fn run_periodic_reconcile_tick(
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(1)));
     while shutdown.next_tick(&mut interval).await {
         let sisters = match access::list_all_peers(backend.as_ref(), &cipher).await {
-            Ok(peers) => peers.into_iter().filter(|p| p.sister_confirmed).collect::<Vec<_>>(),
+            Ok(peers) => peers.into_iter().filter(is_active_sister).collect::<Vec<_>>(),
             Err(e) => {
                 tracing::warn!(target: "gitquarry_federation::sister", error = %format!("{e:#}"), "sister reconcile tick couldn't list peers");
                 continue;
