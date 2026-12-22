@@ -223,7 +223,8 @@ serves for the running version.
   for a secret nobody holds, instead of reading every linked peer on a call
   anyone can make. It goes through a new lookup, `.conf/index/sister-secret/`,
   written when a handshake is confirmed and, for sisters confirmed before, at
-  startup.
+  startup. A new ban from a sister is counted against its 500 with one listing
+  (`.conf/index/sister-bans/`) instead of the same.
 - A user's credential for a peer is only sent to a peer linked at `full`
   access that isn't banned: the merge requests tab of a `browse_only` or
   `browse_and_fork` peer, or of a banned one, is read without it.

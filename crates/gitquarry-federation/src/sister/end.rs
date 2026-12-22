@@ -120,15 +120,24 @@ pub(super) async fn lift_ban_of(
 /// Clears a sister's ban from `peer`, or removes the record if the ban was
 /// all there was to it.
 pub(super) async fn lift(backend: &dyn Backend, cipher: &Cipher, mut peer: Peer, etag: Option<&str>) -> Result<Cas> {
-    if peer.is_stub() {
+    let sister_name = peer.synced_from_sister.take();
+    let stored = if peer.is_stub() {
         Peer::delete(backend, cipher, &peer.name).await?;
-        return Ok(Cas::Ok);
+        Cas::Ok
+    } else {
+        clear_ban(&mut peer);
+        peer.put(backend, cipher, etag).await?
+    };
+    if let Some(sister_name) = sister_name.filter(|_| stored == Cas::Ok) {
+        sister_index::remove_sister_ban(backend, &sister_name, &peer.name).await;
     }
+    Ok(stored)
+}
+
+fn clear_ban(peer: &mut Peer) {
     peer.banned = false;
     peer.ban_reason = None;
     peer.banned_at = None;
     peer.banned_by = String::new();
     peer.access_level = PeerAccessLevel::BrowseOnly;
-    peer.synced_from_sister = None;
-    peer.put(backend, cipher, etag).await
 }

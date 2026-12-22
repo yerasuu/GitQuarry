@@ -2,7 +2,7 @@
 //! transport-agnostic, `anyhow::Result`, no CSRF/session/audit concerns
 //! (those stay in whichever web handler calls this).
 
-use crate::access;
+use crate::access::{self, sister_index};
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::instance_client::{check_git_base_url, verify_instance};
 use crate::sister::{self, BanAction, BanEventWire};
@@ -199,10 +199,14 @@ pub async fn ban(
     peer.ban_reason = Some(reason.to_string());
     peer.banned_at = Some(format_unix_secs(now_secs()));
     peer.banned_by = banned_by.to_string();
-    if peer.synced_from_sister.take().is_some() {
+    let taken_from = peer.synced_from_sister.take();
+    if taken_from.is_some() {
         peer.sister_ban_overridden = true;
     }
     access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
+    if let Some(sister_name) = taken_from {
+        sister_index::remove_sister_ban(backend, &sister_name, &peer.name).await;
+    }
     sister::push_ban_event(
         backend,
         cipher,
@@ -240,14 +244,13 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport
     if !peer.banned {
         return Ok(false);
     }
-    let was_synced_from_sister = peer.synced_from_sister.is_some();
+    let lifted_from = peer.synced_from_sister.take();
     peer.banned = false;
     peer.ban_reason = None;
     peer.banned_at = None;
     peer.banned_by = String::new();
     peer.access_level = PeerAccessLevel::BrowseOnly;
-    peer.synced_from_sister = None;
-    peer.sister_ban_overridden |= was_synced_from_sister;
+    peer.sister_ban_overridden |= lifted_from.is_some();
     let git_base_url = peer.git_base_url.clone();
     let peer_name = peer.name.clone();
     if peer.is_stub() && !peer.sister_ban_overridden {
@@ -255,7 +258,9 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport
     } else {
         access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
     }
-    if !was_synced_from_sister {
+    if let Some(sister_name) = lifted_from {
+        sister_index::remove_sister_ban(backend, &sister_name, name).await;
+    } else {
         sister::push_ban_event(
             backend,
             cipher,

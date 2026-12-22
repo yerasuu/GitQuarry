@@ -272,7 +272,7 @@ enum Applied {
 
 /// How many new bans the current call may still take from one sister, with
 /// that sister's standing bans counted only once one is needed: most events
-/// refresh a ban already here, and counting lists every peer.
+/// refresh a ban already here.
 struct BanBudget {
     standing: Option<usize>,
     new_left: usize,
@@ -286,17 +286,13 @@ impl BanBudget {
         }
     }
 
-    async fn take(&mut self, backend: &dyn Backend, cipher: &Cipher, sister_name: &str) -> Result<bool> {
+    async fn take(&mut self, backend: &dyn Backend, sister_name: &str) -> Result<bool> {
         if self.new_left == 0 {
             return Ok(false);
         }
         let standing = match self.standing {
             Some(n) => n,
-            None => access::list_all_peers(backend, cipher)
-                .await?
-                .iter()
-                .filter(|p| p.is_banned_by_sister(sister_name))
-                .count(),
+            None => sister_index::count_sister_bans(backend, sister_name).await?,
         };
         if standing >= MAX_BANS_PER_SISTER {
             self.standing = Some(standing);
@@ -405,8 +401,11 @@ async fn apply_one(
             {
                 return Ok(Applied::Done);
             }
-            if !refresh && !budget.take(backend, cipher, sister_name).await? {
-                return Ok(Applied::OverBudget);
+            if !refresh {
+                if !budget.take(backend, sister_name).await? {
+                    return Ok(Applied::OverBudget);
+                }
+                sister_index::add_sister_ban(backend, cipher, sister_name, &event.peer_name).await?;
             }
             let mut peer = existing.unwrap_or_else(|| Peer {
                 name: event.peer_name.clone(),
@@ -627,13 +626,14 @@ pub async fn reconcile_with_sister(
     Ok(())
 }
 
-/// Writes the lookups `sister`'s calls go through where they are missing: a
-/// sister confirmed by a version without them is refused until this has run.
-async fn index_sister(backend: &dyn Backend, cipher: &Cipher, sister: &Peer) -> Result<()> {
+/// Writes the lookups `sister`'s calls go through where they are missing, for
+/// what a version without them stored: until this has run, a sister confirmed
+/// by it is refused and its bans don't count against the cap.
+async fn index_sister(backend: &dyn Backend, cipher: &Cipher, sister: &Peer, peers: &[Peer]) -> Result<()> {
     if let Some(secret) = credential_for(backend, cipher, &sister.name).await? {
         sister_index::index_sister_secret(backend, cipher, &secret, &sister.name).await?;
     }
-    Ok(())
+    sister_index::align_sister_bans(backend, cipher, &sister.name, peers).await
 }
 
 /// Spawned once from `main.rs`, runs until the drain starts: every `interval_secs`,
@@ -660,14 +660,13 @@ pub async fn run_periodic_reconcile_tick(
         if let Err(e) = end::lift_orphaned_bans(backend.as_ref(), &cipher, &peers).await {
             tracing::warn!(target: "gitquarry_federation::sister", error = %format!("{e:#}"), "couldn't lift the bans of sisters that are gone");
         }
-        let sisters: Vec<Peer> = peers.into_iter().filter(is_active_sister).collect();
         // Before any of them is called, as a slow one would hold up the rest.
-        for sister in &sisters {
-            if let Err(e) = index_sister(backend.as_ref(), &cipher, sister).await {
-                tracing::warn!(target: "gitquarry_federation::sister", sister = %sister.name, error = %format!("{e:#}"), "couldn't index a sister's secret; its calls may be refused");
+        for sister in peers.iter().filter(|p| is_active_sister(p)) {
+            if let Err(e) = index_sister(backend.as_ref(), &cipher, sister, &peers).await {
+                tracing::warn!(target: "gitquarry_federation::sister", sister = %sister.name, error = %format!("{e:#}"), "couldn't update a sister's lookups; its calls may be refused");
             }
         }
-        for sister in sisters {
+        for sister in peers.into_iter().filter(is_active_sister) {
             let secret = match credential_for(backend.as_ref(), &cipher, &sister.name).await {
                 Ok(Some(secret)) => secret,
                 _ => continue,

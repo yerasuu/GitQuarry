@@ -1,12 +1,12 @@
 //! What a sister's call costs the bucket: a few reads however many peers are
-//! linked, even for a secret nobody holds, and a sister
-//! confirmed before the lookup existed counts all the same.
+//! linked, even for a secret nobody holds, and sisters confirmed and bans
+//! stored before the lookups existed count all the same.
 
 mod common;
 
 use common::CountingBackend;
 use gitquarry_federation::entities::Peer;
-use gitquarry_federation::sister;
+use gitquarry_federation::sister::{self, BanAction, BanEventWire};
 use gitquarry_federation::validate::PeerTransport::AllowInsecure;
 use gitquarry_federation::{access, domain};
 use gitquarry_test_support::{backend, cipher};
@@ -39,6 +39,17 @@ async fn make_sister(bucket: &dyn Backend, cipher: &Cipher, name: &str) {
         .unwrap();
 }
 
+fn event(peer_name: &str, action: BanAction) -> BanEventWire {
+    BanEventWire {
+        peer_name: peer_name.to_string(),
+        git_base_url: format!("https://{peer_name}.example"),
+        action,
+        reason: Some("abuse".to_string()),
+        banned_by: "bob".to_string(),
+        banned_at: None,
+    }
+}
+
 async fn found(bucket: &dyn Backend, cipher: &Cipher, secret: &str) -> Option<String> {
     sister::sister_by_secret(bucket, cipher, secret)
         .await
@@ -62,7 +73,7 @@ async fn one_reconcile_tick(bucket: &Arc<dyn Backend>, cipher: &Arc<Cipher>) {
         3600,
         AllowInsecure,
     ));
-    // The first one comes at once.
+    // The first one comes at once, and a drain lets it finish.
     tokio::time::sleep(Duration::from_millis(300)).await;
     shutdown.begin_drain();
     tick.await.unwrap();
@@ -132,4 +143,83 @@ async fn a_sister_confirmed_before_the_lookup_existed_is_found_after_the_first_t
     one_reconcile_tick(&bucket, &cipher).await;
 
     assert!(found(bucket.as_ref(), &cipher, "secret-sis").await.is_some());
+}
+
+/// A linked peer banned on `sis`'s word.
+fn banned_by_sis(name: &str) -> Peer {
+    Peer {
+        banned: true,
+        ban_reason: Some("abuse".to_string()),
+        synced_from_sister: Some("sis".to_string()),
+        ..named(name)
+    }
+}
+
+#[tokio::test]
+async fn a_new_ban_is_counted_without_reading_every_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bucket, cipher) = (CountingBackend::new(backend(dir.path())), cipher());
+    for i in 0..30 {
+        link(bucket.as_ref(), &cipher, named(&format!("peer{i}"))).await;
+    }
+
+    let before = bucket.reads();
+    sister::apply_ban_event(bucket.as_ref(), &cipher, "sis", &event("stranger", BanAction::Ban))
+        .await
+        .unwrap();
+    let reads = bucket.reads() - before;
+    assert!(reads <= 5, "{reads} reads for a new ban");
+}
+
+/// 498 bans from before the count existed and two that came and went since:
+/// room for exactly two more.
+#[tokio::test]
+async fn the_cap_counts_bans_stored_before_the_count_existed_and_no_lifted_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bucket, cipher) = (backend(dir.path()), cipher());
+    make_sister(bucket.as_ref(), &cipher, "sis").await;
+    for i in 0..498 {
+        link(bucket.as_ref(), &cipher, banned_by_sis(&format!("old{i}"))).await;
+    }
+    one_reconcile_tick(&bucket, &cipher).await;
+    let bucket = bucket.as_ref();
+    let apply = async |name: &str, action| sister::apply_ban_event(bucket, &cipher, "sis", &event(name, action)).await;
+
+    apply("lifted-by-it", BanAction::Ban).await.unwrap();
+    apply("lifted-by-it", BanAction::Unban).await.unwrap();
+    apply("lifted-here", BanAction::Ban).await.unwrap();
+    domain::peer::unban(bucket, &cipher, "lifted-here", AllowInsecure)
+        .await
+        .unwrap();
+    apply("taken-over", BanAction::Ban).await.unwrap();
+    domain::peer::ban(bucket, &cipher, "taken-over", "ours", "admin", AllowInsecure)
+        .await
+        .unwrap();
+
+    apply("new1", BanAction::Ban).await.unwrap();
+    apply("new2", BanAction::Ban).await.unwrap();
+    assert!(apply("new3", BanAction::Ban).await.is_err());
+}
+
+#[tokio::test]
+async fn a_count_left_over_from_a_ban_that_is_gone_is_corrected_at_the_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bucket, cipher) = (backend(dir.path()), cipher());
+    make_sister(bucket.as_ref(), &cipher, "sis").await;
+    sister::apply_ban_event(bucket.as_ref(), &cipher, "sis", &event("gone", BanAction::Ban))
+        .await
+        .unwrap();
+    // As a crash between the two writes would leave it.
+    Peer::delete(bucket.as_ref(), &cipher, "gone").await.unwrap();
+    let counted = async || {
+        list_all_keys(bucket.as_ref(), ".conf/index/sister-bans/")
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(counted().await, 1);
+
+    one_reconcile_tick(&bucket, &cipher).await;
+
+    assert_eq!(counted().await, 0);
 }
