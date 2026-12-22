@@ -234,12 +234,14 @@ pub async fn sister_by_secret(backend: &dyn Backend, cipher: &Cipher, secret: &s
 /// `sister_name`'s to clear. Like a local [`crate::domain::peer::unban`],
 /// it drops `access_level` to `BrowseOnly` instead of restoring it.
 ///
+/// The ban applies by name: the event's `git_base_url` is only kept on a new
+/// stub, and only if it passes today's rules (see [`stub_git_base_url`]).
+///
 /// # Errors
 ///
-/// `event.peer_name` and `event.git_base_url` come from another instance
-/// and end up as an S3 key segment, a filesystem path (core's
-/// `_remote/<peer>`) and a `git fetch` URL, so an invalid one is refused
-/// before anything is stored.
+/// `event.peer_name` comes from another instance and ends up as an S3 key
+/// segment and a filesystem path (core's `_remote/<peer>`), so an invalid one
+/// is refused before anything is stored.
 pub async fn apply_ban_event(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -258,13 +260,9 @@ pub async fn apply_ban_event(
             return Ok(());
         }
         (BanAction::Ban, existing) => {
-            // A ban stub is never dialed, so its URL's scheme is not this
-            // instance's concern: refusing an `http://` one would only drop
-            // the ban.
-            validate_git_base_url(&event.git_base_url, PeerTransport::AllowInsecure)?;
             let mut peer = existing.unwrap_or_else(|| Peer {
                 name: event.peer_name.clone(),
-                git_base_url: event.git_base_url.clone(),
+                git_base_url: stub_git_base_url(sister_name, event),
                 access_level: PeerAccessLevel::BrowseOnly,
                 link_id: Uid::new().to_string(),
                 ..Default::default()
@@ -295,6 +293,26 @@ pub async fn apply_ban_event(
     // this codebase already has.
     let _ = peer.put(backend, cipher, etag.as_deref()).await?;
     Ok(())
+}
+
+/// The URL a ban stub keeps: shown, never dialed, so it only has to be one
+/// this instance would show. A ban is by name, and one whose URL fails
+/// today's rules (older, laxer ones were in force where it was issued) still
+/// lands, without it.
+fn stub_git_base_url(sister_name: &str, event: &BanEventWire) -> String {
+    match validate_git_base_url(&event.git_base_url, PeerTransport::AllowInsecure) {
+        Ok(()) => event.git_base_url.clone(),
+        Err(e) => {
+            tracing::warn!(
+                target: "gitquarry_federation::sister",
+                sister = %sister_name,
+                peer = %event.peer_name,
+                error = %format!("{e:#}"),
+                "sister ban applied without its git URL"
+            );
+            String::new()
+        }
+    }
 }
 
 /// Pushes one local ban/unban to every currently-confirmed sister —

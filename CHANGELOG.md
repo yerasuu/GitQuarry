@@ -113,6 +113,10 @@ serves for the running version.
   before ones a linked peer vouches for, one linked peer vouches for at most
   64 entries, an instance hands out at most 64 entries per gossip answer, and
   only the first 64 entries of a seed's answer are checked.
+- A sister's ban always lands by peer name: one whose git URL fails today's
+  URL rules is no longer skipped at reconciliation, leaving the peer
+  unbanned. A peer known here keeps its own URL; a new ban entry is stored
+  without the URL, with a warning in the log.
 
 ## [0.7.0] — 2026-12-19
 
