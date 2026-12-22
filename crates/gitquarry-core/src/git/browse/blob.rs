@@ -6,9 +6,13 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 /// Blob size at `rev:path`, without pulling it into memory.
+///
+/// # Errors
+///
+/// [`super::NoSuchPath`] when nothing is there, or git failing.
 pub async fn blob_size(git_dir: &Path, rev: &str, path: &str) -> Result<u64> {
     let spec = format!("{rev}:{path}");
-    let out = run_text(
+    let out = match run_text(
         Some(git_dir),
         &[
             OsStr::new("cat-file"),
@@ -17,7 +21,11 @@ pub async fn blob_size(git_dir: &Path, rev: &str, path: &str) -> Result<u64> {
             OsStr::new(&spec),
         ],
     )
-    .await?;
+    .await
+    {
+        Ok(out) => out,
+        Err(e) => return Err(super::unless_missing(git_dir, rev, path, e).await),
+    };
     out.parse()
         .with_context(|| format!("size of {spec} isn't a number: {out}"))
 }

@@ -210,9 +210,15 @@ impl IntoResponse for AppError {
 
 impl<E: Into<anyhow::Error>> From<E> for AppError {
     fn from(e: E) -> Self {
+        let error = e.into();
+        // Here and not in each view because every one that opens a file or a
+        // folder of a repo can be handed a stale link.
+        if error.is::<gitquarry_core::git::browse::NoSuchPath>() {
+            return AppError::not_found(error);
+        }
         AppError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
-            error: e.into(),
+            error,
             redirect: None,
         }
     }

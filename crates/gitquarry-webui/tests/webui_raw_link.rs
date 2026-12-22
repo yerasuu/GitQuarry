@@ -125,3 +125,22 @@ async fn the_release_page_links_each_asset_download() {
     );
     assert_eq!(body, "asset bytes");
 }
+
+/// A link to a file since deleted, or a mistyped path or ref, is the reader's
+/// 404 and not a failure of the server.
+#[tokio::test]
+async fn a_path_that_names_no_file_is_a_404_on_every_view_of_one() {
+    let (_root, _work, app, _) = seeded().await;
+    for url in [
+        "/team/proj?view=blob&path=src/gone.rs",
+        "/team/proj?view=blob&path=src/lib.rs&ref=gone",
+        "/team/proj?view=blame&path=src/gone.rs",
+        "/team/proj?view=tree&path=gone",
+        "/_raw/plain/team/proj?path=src/gone.rs",
+        "/_raw/plain/team/proj/refs/heads/main/src/gone.rs",
+    ] {
+        let Page { status, body, .. } = Session::get_as(&app, url, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{url}: {body}");
+        assert!(!body.contains("fatal:"), "{url}: {body}");
+    }
+}

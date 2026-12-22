@@ -370,6 +370,8 @@ serves for the running version.
   matched no pattern before. File search links to them work instead of
   failing with a 500: in a repo already indexed, from its next push on.
 - A merge request from a branch into itself is refused.
+- A page or raw link to a file or folder that isn't in the repo answers 404
+  instead of 500, and no longer logs a server error.
 
 ## [0.7.0] — 2026-12-19
 

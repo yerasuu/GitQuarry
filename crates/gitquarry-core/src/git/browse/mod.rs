@@ -84,6 +84,44 @@ pub async fn resolve_commit(git_dir: &Path, rev: &str) -> Result<Option<String>>
     Ok((!sha.is_empty()).then_some(sha))
 }
 
+/// Nothing is at `path` in the tree of `rev`, or `rev` itself names nothing:
+/// whoever asked followed a stale or mistyped link, which a caller tells
+/// apart from a git failure by downcasting to this.
+#[derive(Debug)]
+pub struct NoSuchPath {
+    rev: String,
+    path: String,
+}
+
+impl std::fmt::Display for NoSuchPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "'{}' doesn't exist at '{}'", self.path, self.rev)
+    }
+}
+
+impl std::error::Error for NoSuchPath {}
+
+/// `error`, from a git command that reads `rev:path`, or [`NoSuchPath`] when
+/// that names nothing. Asked only after a failure, so a path that is there
+/// costs no extra process, and by resolving the name without reading the
+/// object, so a damaged one is still reported as the failure it is.
+async fn unless_missing(git_dir: &Path, rev: &str, path: &str, error: anyhow::Error) -> anyhow::Error {
+    let spec = format!("{rev}:{path}");
+    let resolved = Command::from(gitquarry_config::child_command("git"))
+        .env("GIT_DIR", git_dir)
+        .args(["rev-parse", "--verify", "-q", "--end-of-options", &spec])
+        .output()
+        .await;
+    match resolved {
+        Ok(out) if !out.status.success() => NoSuchPath {
+            rev: rev.to_string(),
+            path: path.to_string(),
+        }
+        .into(),
+        _ => error,
+    }
+}
+
 /// Bytes the repo at `git_dir` holds in its object store, packed and
 /// loose, as `git count-objects -v` reports them.
 pub async fn object_store_bytes(git_dir: &Path) -> Result<u64> {

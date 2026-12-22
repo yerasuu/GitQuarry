@@ -30,6 +30,10 @@ fn tree_spec(rev: &str, path: &str) -> String {
 }
 
 /// Contents of a tree at `rev` (root if `path` is empty).
+///
+/// # Errors
+///
+/// [`super::NoSuchPath`] when nothing is there, or git failing.
 pub async fn ls_tree(git_dir: &Path, rev: &str, path: &str) -> Result<Vec<TreeEntry>> {
     list_tree(git_dir, rev, path, false).await
 }
@@ -78,7 +82,10 @@ async fn list_tree(git_dir: &Path, rev: &str, path: &str, sized: bool) -> Result
         args.push(OsStr::new("-l"));
     }
     args.extend([OsStr::new("--end-of-options"), OsStr::new(&spec)]);
-    let out = run(Some(git_dir), &args).await?;
+    let out = match run(Some(git_dir), &args).await {
+        Ok(out) => out,
+        Err(e) => return Err(super::unless_missing(git_dir, rev, path, e).await),
+    };
 
     let mut entries = Vec::new();
     // "<mode> <type> <sha>[ <size>]\t<name>\0", the name raw under `-z`.
