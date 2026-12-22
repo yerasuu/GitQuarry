@@ -58,9 +58,14 @@ pub(crate) async fn lookup_peer(federation: &FederationLink, name: &str) -> Opti
     resp.json::<PeerLookup>().await.ok()
 }
 
+/// A viewer's credential together with the peer address federation bound it
+/// to. The pair comes from one federation read; core must use this address,
+/// never one from an earlier [`lookup_peer`], or a peer re-linked in between
+/// would get a secret minted for a different link.
 #[derive(Deserialize)]
-struct CredentialLookup {
-    secret: String,
+pub(crate) struct CredentialLookup {
+    pub secret: String,
+    pub web_base_url: String,
 }
 
 /// `GET /_internal-out/credential/{peer_name}` — the viewer's own linked
@@ -70,7 +75,11 @@ struct CredentialLookup {
 /// own doc comment on why only the *write* needs federation). `None` if
 /// nothing's linked, `peer_name` can't be one literal path segment, or
 /// federation is unreachable.
-pub(crate) async fn lookup_credential(federation: &FederationLink, peer_name: &str, user_uid: &Uid) -> Option<String> {
+pub(crate) async fn lookup_credential(
+    federation: &FederationLink,
+    peer_name: &str,
+    user_uid: &Uid,
+) -> Option<CredentialLookup> {
     let url = loopback_url::from_segments(&federation.base_url, &["_internal-out", "credential"], &[peer_name]).ok()?;
     let resp = federation
         .http
@@ -83,7 +92,7 @@ pub(crate) async fn lookup_credential(federation: &FederationLink, peer_name: &s
     if !resp.status().is_success() {
         return None;
     }
-    resp.json::<CredentialLookup>().await.ok().map(|c| c.secret)
+    resp.json::<CredentialLookup>().await.ok()
 }
 
 #[derive(Serialize)]

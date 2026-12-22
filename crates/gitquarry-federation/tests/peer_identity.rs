@@ -225,3 +225,29 @@ async fn an_unbound_credential_works_for_an_unbound_peer_and_for_no_newer_link()
     assert_eq!(comment_as(&state, &uid).await, StatusCode::FORBIDDEN);
     assert_eq!(first.bearers().len(), 1);
 }
+
+#[tokio::test]
+async fn the_credential_lookup_names_the_address_and_link_the_secret_is_bound_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let peer = spawn_fake_peer().await;
+    link(&state, &peer.url).await;
+    let alice = Uid::new();
+    domain::peer_credential::set(state.backend.as_ref(), &state.cipher, &alice, "acme", SECRET, "a")
+        .await
+        .unwrap();
+    let linked = gitquarry_federation::access::get_peer(state.backend.as_ref(), &state.cipher, "acme")
+        .await
+        .unwrap()
+        .unwrap();
+
+    let req = Request::get("/_internal-out/credential/acme")
+        .header("x-gitquarry-user-uid", alice.to_string())
+        .body(Body::empty())
+        .unwrap();
+    let page = send(&router(Arc::clone(&state)), req).await;
+    let body: serde_json::Value = serde_json::from_str(&page.body).unwrap();
+    assert_eq!(body["secret"], SECRET);
+    assert_eq!(body["web_base_url"], linked.web_base_url);
+    assert_eq!(body["link_id"], linked.link_id);
+}

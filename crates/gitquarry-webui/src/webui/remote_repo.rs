@@ -181,15 +181,20 @@ pub(crate) async fn handler_remote_repo(
         // (not inside the render fns) so they take an explicit
         // `viewer`/`credential` like `render_remote_summary` already does.
         "merges" | "merge" => {
-            let peer_api = gitquarry_core::peer_guard::check(&peer.web_base_url, federation.peer_transport)
-                .await
-                .map_err(AppError::bad_request)?;
             let credential = match &viewer {
                 Some(u) => federation_client::lookup_credential(federation, &peer_name, &u.uid).await,
                 None => None,
             };
+            // The credential's own address wins: federation bound the pair
+            // in one read, so a peer re-linked since `lookup_peer` can't
+            // receive a secret minted for another link.
+            let web_base_url = credential.as_ref().map_or(&peer.web_base_url, |c| &c.web_base_url);
+            let peer_api = gitquarry_core::peer_guard::check(web_base_url, federation.peer_transport)
+                .await
+                .map_err(AppError::bad_request)?;
+            let credential = credential.as_ref().map(|c| c.secret.as_str());
             if view == "merges" {
-                render_remote_pulls_list(&peer_api, &repo_name, &link_name, credential.as_deref(), locale).await?
+                render_remote_pulls_list(&peer_api, &repo_name, &link_name, credential, locale).await?
             } else {
                 let number = require_number(&params, locale)?;
                 render_remote_pull_detail(
@@ -198,7 +203,7 @@ pub(crate) async fn handler_remote_repo(
                     &repo_name,
                     number,
                     viewer.as_ref(),
-                    credential.as_deref(),
+                    credential,
                     &headers,
                     locale,
                 )

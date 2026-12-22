@@ -79,6 +79,11 @@ serves for the running version.
   text or internal addresses, and answers a repo that doesn't exist exactly
   like one the token doesn't cover (403). The token form likewise treats a
   repo the user can't use as nonexistent.
+- The merge-request tab of a peer's repo sends a viewer's peer credential to
+  the address federation bound it to, read together with the secret, instead
+  of one looked up separately a moment before. Federation's
+  `/_internal-out/credential/{peer}` answer gained `web_base_url` and
+  `link_id`, so core and federation must be upgraded together.
 - Asset download redirects are followed by hand: at most 3 hops, `https` on
   the default port to a DNS name whose resolved addresses are all public, the
   connection pinned to those addresses, no token on any hop, proxies ignored.

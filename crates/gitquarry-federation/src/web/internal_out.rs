@@ -128,6 +128,12 @@ pub(crate) async fn handler_peer_repos(State(state): State_) -> Response {
 #[derive(Serialize)]
 struct CredentialLookup {
     secret: String,
+    /// The address and link the secret is bound to, read in the same pass as
+    /// the secret: core sends the secret there and nowhere else, so a peer
+    /// re-linked between two calls can never end up with the old link's
+    /// credential or the new link's address.
+    web_base_url: String,
+    link_id: String,
 }
 
 #[derive(Deserialize)]
@@ -217,6 +223,8 @@ pub(crate) async fn handler_credential_lookup(
             StatusCode::OK,
             &CredentialLookup {
                 secret: credential.secret,
+                web_base_url: peer.web_base_url,
+                link_id: peer.link_id,
             },
         ),
         _ => (StatusCode::NOT_FOUND, "no linked credential for this peer").into_response(),

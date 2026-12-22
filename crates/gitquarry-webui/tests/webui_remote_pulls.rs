@@ -10,6 +10,7 @@ use gitquarry_test_support::{Session, Work, ctx, user};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A listener that only counts the TCP connections it receives: a count
@@ -143,4 +144,75 @@ async fn the_pr_tab_does_not_follow_a_peer_redirect() {
     assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
     assert!(page.body.contains("302"), "{}", page.body);
     assert_eq!(hits.load(Ordering::SeqCst), 0, "the redirect was followed");
+}
+
+/// A peer web server whose `/_api/pulls` answers `[]` and records the
+/// `Authorization` header of every call.
+async fn pulls_peer() -> (String, Arc<Mutex<Vec<Option<String>>>>) {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&calls);
+    let url = serve(axum::Router::new().route(
+        "/_api/pulls",
+        axum::routing::get(move |headers: axum::http::HeaderMap| {
+            let seen = Arc::clone(&seen);
+            async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                seen.lock().unwrap().push(auth);
+                axum::Json(serde_json::json!([]))
+            }
+        }),
+    ))
+    .await;
+    (url, calls)
+}
+
+/// Federation knowing `instance-b` at `web_base_url`, plus a credential for
+/// alice that says it belongs to `credential_url`.
+async fn federation_with_credential(web_base_url: String, git_base_url: String, credential_url: String) -> String {
+    let peer = serde_json::json!({
+        "web_base_url": web_base_url, "git_base_url": git_base_url, "banned": false,
+    });
+    let credential = serde_json::json!({
+        "secret": "s3cr3t", "web_base_url": credential_url, "link_id": "link-1",
+    });
+    let listing =
+        serde_json::json!([{"peer_name": "instance-b", "repos": [{"name": "acme/demo", "description": null}]}]);
+    serve(
+        axum::Router::new()
+            .route(
+                "/_internal-out/peer/instance-b",
+                axum::routing::get(move || async move { axum::Json(peer) }),
+            )
+            .route(
+                "/_internal-out/credential/instance-b",
+                axum::routing::get(move || async move { axum::Json(credential) }),
+            )
+            .route(
+                "/_internal-out/peer-repos",
+                axum::routing::get(move || async move { axum::Json(listing) }),
+            ),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn the_credential_only_goes_to_the_address_federation_bound_it_to() {
+    let dir_b = tempfile::tempdir().unwrap();
+    let git_base_url = git_peer(dir_b.path()).await;
+    let (old_peer, old_calls) = pulls_peer().await;
+    let (bound_peer, bound_calls) = pulls_peer().await;
+    let federation = federation_with_credential(old_peer, git_base_url, bound_peer).await;
+    let dir_a = tempfile::tempdir().unwrap();
+    let (app, alice) = instance(dir_a.path(), federation, PeerTransport::AllowInsecure).await;
+
+    let page = alice.get(&app, "/_remote/instance-b/acme/demo?view=merges").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(
+        old_calls.lock().unwrap().iter().all(Option::is_none),
+        "the credential went to the address the peer lookup returned"
+    );
+    assert_eq!(*bound_calls.lock().unwrap(), vec![Some("Bearer s3cr3t".to_string())]);
 }
