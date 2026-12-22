@@ -18,11 +18,12 @@
 //! literal suffix" as a router pattern; the suffix is stripped procedurally
 //! in [`classify`] instead.
 
-use crate::app::{AppContext, Attempt, Mirror};
+use crate::app::{AppContext, Attempt, Mirror, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::entities::{Permission, User};
 use crate::mirror;
-use crate::storage::entities::Visibility;
+use crate::storage::entities::{RepoConfig, Visibility};
+use crate::storage::uid::Uid;
 use crate::validate;
 use anyhow::{Context, Result, bail};
 use axum::body::{Body, Bytes};
@@ -183,16 +184,12 @@ pub async fn middleware(
     if !kind.valid_method(req.method()) {
         return next.run(req).await;
     }
-    // A suffix match alone doesn't make it git's: the browsing UI has its
-    // own paths that can end the same way (a file named `info/refs` under
-    // `/owner/repo/blob/main/`), and those must still reach it. Only a
-    // prefix that names a real repo is taken here.
     let Ok(name) = validate::sanitize_path(repo) else {
         return next.run(req).await;
     };
-    let resolved = match ctx.resolve_repo(&name).await {
-        Ok(Some(resolved)) => resolved,
-        Ok(None) => return next.run(req).await,
+    let speaks_git = speaks_git(kind, oid, &req);
+    let found = match existing_repo(&ctx, &name).await {
+        Ok(found) => found,
         Err(e) => {
             error!(error = %e, "git-http repo lookup failed");
             return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response();
@@ -200,7 +197,15 @@ pub async fn middleware(
     };
     let oid = oid.map(str::to_string);
     let client = client_key(&ctx, req.headers(), addr.ip());
-    match handle(&ctx, &name, resolved, kind, oid.as_deref(), client, req).await {
+    let result = match found {
+        // Sent on unless the repo is anyone's to read: a 400 about the
+        // malformed request would tell a private repo from a missing one.
+        Some(found) if !speaks_git && !found.config.visibility.is_readable_by_link() => return next.run(req).await,
+        Some(found) => handle(&ctx, &name, found, kind, oid.as_deref(), client, req).await,
+        None if !speaks_git => return next.run(req).await,
+        None => refuse_missing(&ctx, kind, &client, req).await,
+    };
+    match result {
         Ok(resp) => resp,
         Err(e) => match e.downcast_ref::<ClientError>() {
             Some(client_error) => client_error.response(kind),
@@ -210,6 +215,69 @@ pub async fn middleware(
             }
         },
     }
+}
+
+/// Whether a request [`classify`] matched comes from a git or git-lfs client.
+/// The suffix alone doesn't say so: the browsing UI has pages whose path can
+/// end the same way (a file named `info/refs` under
+/// `/owner/repo/blob/main/`), and those must still reach it. Decided from the
+/// request and never from whether the repo exists, which the answer must not
+/// give away.
+fn speaks_git(kind: Kind, oid: Option<&str>, req: &Request) -> bool {
+    // No page is ever asked for with Basic credentials.
+    if basic_credentials(req.headers()).is_some() || req.method() != Method::GET {
+        return true;
+    }
+    match kind {
+        Kind::InfoRefs => advertised_subcommand(req.uri().query()).is_ok(),
+        Kind::LfsObject => oid.is_some_and(|oid| validate::validate_lfs_oid(oid).is_ok()),
+        // The LFS spec has clients send this on every call to the API
+        // (<https://github.com/git-lfs/git-lfs/blob/main/docs/api/server-discovery.md>);
+        // a browser never does.
+        _ => req
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|accept| accept.contains("application/vnd.git-lfs")),
+    }
+}
+
+struct Found {
+    resolved: ResolvedRepo,
+    config: RepoConfig,
+}
+
+/// The repo called `name` and its config. `None` also for a soft-deleted one
+/// (`domain::repo::delete`), invisible over every transport until restored or
+/// purged.
+async fn existing_repo(ctx: &AppContext, name: &str) -> Result<Option<Found>> {
+    let Some(resolved) = ctx.resolve_repo(name).await? else {
+        return Ok(None);
+    };
+    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    Ok(config.deleted_at.is_none().then_some(Found { resolved, config }))
+}
+
+/// Answers a git or LFS request for a repo that doesn't exist step by step
+/// as [`handle`] answers one the caller can't read, so that neither tells
+/// them which names are taken: whoever sent no valid credential is asked for
+/// one, as git needs to ever send any, and whoever did gets a 404.
+async fn refuse_missing(ctx: &AppContext, kind: Kind, client_key: &str, req: Request) -> Result<Response> {
+    let headers = req.headers().clone();
+    if kind == Kind::LfsBatch {
+        read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS batch body").await?;
+    }
+    // The default uid is never a real repo's, so no token covers it.
+    let denial = match authenticate(ctx, &headers, client_key, &Uid::default()).await? {
+        Ok(_) => Denial::NotFound,
+        Err(denial) => denial,
+    };
+    Ok(match kind {
+        Kind::InfoRefs | Kind::UploadPack | Kind::ReceivePack => denial.into_git_response(),
+        Kind::LfsBatch | Kind::LfsObject | Kind::LfsLocks | Kind::LfsLocksVerify | Kind::LfsLockUnlock => {
+            crate::git::lfs::denial_response(denial)
+        }
+    })
 }
 
 /// A request the client got wrong, kept apart from server failures so it
@@ -275,20 +343,12 @@ fn advertised_subcommand(query: Option<&str>) -> Result<&'static str, ClientErro
 async fn handle(
     ctx: &Arc<AppContext>,
     name: &str,
-    resolved: crate::app::ResolvedRepo,
+    Found { resolved, config }: Found,
     kind: Kind,
     oid: Option<&str>,
     client_key: String,
     req: Request,
 ) -> Result<Response> {
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
-    // A soft-deleted repo (`domain::repo::delete`) is invisible over every
-    // transport until restored or purged, not just blocked on push like an
-    // archived one — same treatment as a repo that never existed.
-    if config.deleted_at.is_some() {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    }
-
     match kind {
         Kind::InfoRefs | Kind::UploadPack | Kind::ReceivePack => {
             let advertised = match kind {
@@ -438,7 +498,6 @@ async fn handle(
         }
         Kind::LfsObject => {
             let oid = oid.context("missing LFS oid")?;
-            validate::validate_lfs_oid(oid).map_err(|_| ClientError::BadRequest("invalid LFS oid"))?;
             let is_upload = req.method() == Method::PUT;
             let required = if is_upload {
                 Permission::Developer
@@ -460,6 +519,7 @@ async fn handle(
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
             };
             let _ = actor;
+            validate::validate_lfs_oid(oid).map_err(|_| ClientError::BadRequest("invalid LFS oid"))?;
             if is_upload {
                 // The pre-receive hook already blocks pushes to an archived
                 // repo, but LFS uploads never go through that hook (no git
@@ -598,7 +658,10 @@ enum Authz {
 #[derive(Debug)]
 pub(super) enum Denial {
     Unauthorized,
+    /// The caller can see the repo but not do this to it.
     Forbidden,
+    /// The caller is known and can't see the repo, or there is none.
+    NotFound,
     /// [`crate::app::LoginAttempts::begin`] refused the password attempt
     /// before checking it.
     TooManyAttempts,
@@ -615,6 +678,7 @@ impl Denial {
         match self {
             Denial::Unauthorized => unauthorized(),
             Denial::Forbidden => forbidden(),
+            Denial::NotFound => (StatusCode::NOT_FOUND, "repository not found").into_response(),
             Denial::TooManyAttempts => too_many_requests(),
             Denial::NeedsToken => unauthorized_with(NEEDS_TOKEN),
         }
@@ -642,7 +706,7 @@ async fn authorize(
     headers: &HeaderMap,
     client: &str,
     name: &str,
-    repo_uid: &crate::storage::uid::Uid,
+    repo_uid: &Uid,
     visibility: Visibility,
     required: Permission,
 ) -> Result<Authz> {
@@ -694,7 +758,10 @@ async fn authorize(
     };
     match perm {
         Some(p) if p >= required => Ok(Authz::Allowed(Some(username))),
-        _ => Ok(Authz::Denied(Denial::Forbidden)),
+        Some(p) if p >= Permission::Reporter => Ok(Authz::Denied(Denial::Forbidden)),
+        // Anyone can already see that a repo readable by link exists.
+        _ if visibility.is_readable_by_link() => Ok(Authz::Denied(Denial::Forbidden)),
+        _ => Ok(Authz::Denied(Denial::NotFound)),
     }
 }
 
@@ -731,7 +798,7 @@ async fn authenticate(
     ctx: &AppContext,
     headers: &HeaderMap,
     client: &str,
-    repo_uid: &crate::storage::uid::Uid,
+    repo_uid: &Uid,
 ) -> Result<Result<Credential, Denial>> {
     let Some((username, password)) = basic_credentials(headers) else {
         return Ok(Err(Denial::Unauthorized));
@@ -778,11 +845,7 @@ async fn authenticate(
 /// `repo_uid` outside the token's `scopes`) — deliberately not distinguished from "not a PAT
 /// at all", so a malformed token attempt just falls through to the next
 /// credential type instead of being treated as a login failure.
-async fn resolve_local_pat(
-    ctx: &AppContext,
-    secret: &str,
-    repo_uid: &crate::storage::uid::Uid,
-) -> Result<Option<Credential>> {
+async fn resolve_local_pat(ctx: &AppContext, secret: &str, repo_uid: &Uid) -> Result<Option<Credential>> {
     if !secret.starts_with("gqpat_") {
         return Ok(None);
     }
@@ -854,7 +917,7 @@ const FLUSH_PKT: &[u8] = b"0000";
 async fn info_refs_response(
     ctx: &AppContext,
     name: &str,
-    repo_uid: &crate::storage::uid::Uid,
+    repo_uid: &Uid,
     mirror: &Mirror,
     git_subcmd: &str,
     actor: Option<&str>,
@@ -897,7 +960,7 @@ async fn info_refs_response(
 fn upload_pack_response(
     ctx: &AppContext,
     name: &str,
-    repo_uid: &crate::storage::uid::Uid,
+    repo_uid: &Uid,
     mirror: Mirror,
     body: PackBody,
     actor: Option<&str>,
@@ -944,7 +1007,7 @@ fn upload_pack_response(
 async fn receive_pack_response(
     ctx: &AppContext,
     name: &str,
-    repo_uid: &crate::storage::uid::Uid,
+    repo_uid: &Uid,
     mirror: &Mirror,
     pack: tokio::fs::File,
     actor: Option<&str>,

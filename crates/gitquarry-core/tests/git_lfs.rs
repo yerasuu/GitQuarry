@@ -152,6 +152,7 @@ impl Server {
 
     async fn list_locks(&self, repo: &str, who: Option<&str>, query: &str) -> reqwest::Response {
         authed(self.client.get(format!("{}{query}", self.url(repo, "locks"))), who)
+            .header(header::ACCEPT, LFS_JSON)
             .send()
             .await
             .unwrap()

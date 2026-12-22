@@ -176,6 +176,7 @@ pub(super) fn denial_response(reason: super::http::Denial) -> Response {
         super::http::Denial::Unauthorized => unauthorized("credentials required"),
         super::http::Denial::NeedsToken => unauthorized(super::http::NEEDS_TOKEN),
         super::http::Denial::Forbidden => error_response(StatusCode::FORBIDDEN, "no permission"),
+        super::http::Denial::NotFound => error_response(StatusCode::NOT_FOUND, "repository not found"),
         super::http::Denial::TooManyAttempts => {
             error_response(StatusCode::TOO_MANY_REQUESTS, "too many failed attempts, slow down")
         }

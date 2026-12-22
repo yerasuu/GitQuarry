@@ -361,6 +361,10 @@ serves for the running version.
   relied on one of them to reach a peer, move a private CA (`http.sslCAInfo`)
   to the system trust store and an ssh key (`core.sshCommand`) to
   `~/.ssh/config`; `http.proxy` no longer applies to peers.
+- git and Git LFS over HTTP answer a private repo you can't read exactly like
+  one that doesn't exist: 401 without valid credentials, 404 with them.
+  Before, a missing repo was a 404 and a private one a 401 or 403, which told
+  anyone which names exist. Cloning a mistyped name now asks for a login.
 
 ## [0.7.0] — 2026-12-19
 

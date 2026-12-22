@@ -62,6 +62,9 @@ async fn create_repo(ctx: &AppContext, full_name: &str, visibility: Visibility) 
     resolved.uid
 }
 
+/// What every git-lfs client accepts, which tells its reads from a browser's.
+const LFS_JSON: &str = "application/vnd.git-lfs+json";
+
 /// Returns the base URL of a server that runs only the git middleware over
 /// a [`PASSTHROUGH`] fallback.
 async fn serve(ctx: Arc<AppContext>) -> String {
@@ -141,7 +144,8 @@ async fn git_and_lfs_endpoints_are_intercepted_with_the_method_each_expects() {
     ] {
         let url = format!("{base}/team/proj/{path}");
         for method in right {
-            let status = client.request(method.clone(), &url).send().await.unwrap().status();
+            let request = client.request(method.clone(), &url).header(header::ACCEPT, LFS_JSON);
+            let status = request.send().await.unwrap().status();
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
         }
         for method in wrong {
@@ -150,19 +154,10 @@ async fn git_and_lfs_endpoints_are_intercepted_with_the_method_each_expects() {
         }
     }
 
-    // A recognized suffix whose prefix names no repo is the browsing UI's
-    // to answer: a file called `info/refs` or `info/lfs/locks` viewed
-    // under `/team/proj/blob/main/` looks exactly like a git endpoint.
-    let status = upload_pack_refs(&client, &base, "nobody/here")
-        .send()
-        .await
-        .unwrap()
-        .status();
-    assert_eq!(status, PASSTHROUGH);
-
+    // Only ever a page's path when read without being git: see
+    // `a_page_path_that_ends_like_a_git_one_reaches_the_ui`.
     for path in [
         "/team/proj/blob/main/info/refs",
-        "/team/proj/blob/main/info/lfs/locks",
         "/team/proj",
         "/info/refs",
         "/team/proj/info/lfs/objects/a/b",
@@ -842,4 +837,90 @@ async fn an_unlisted_repo_clones_anonymously_but_refuses_a_push_without_a_grant(
     assert_eq!(push().send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     let stranger = push().basic_auth("bob", Some(PASSWORD)).send().await.unwrap().status();
     assert_eq!(stranger, StatusCode::FORBIDDEN);
+}
+
+/// Status, challenge and body: all a caller can tell two refusals apart by.
+async fn answer(request: reqwest::RequestBuilder) -> (StatusCode, Option<String>, String) {
+    let resp = request.send().await.unwrap();
+    let challenge = resp
+        .headers()
+        .get(header::WWW_AUTHENTICATE)
+        .map(|v| v.to_str().unwrap().to_string());
+    (resp.status(), challenge, resp.text().await.unwrap())
+}
+
+#[tokio::test]
+async fn a_repo_the_caller_cannot_read_answers_like_one_that_does_not_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    create_user(&ctx, "bob", Some(PASSWORD)).await;
+    create_repo(&ctx, "acme/secret", Visibility::Private).await;
+    create_repo(&ctx, "acme/limited", Visibility::Limited).await;
+    let base = serve(Arc::new(ctx)).await;
+    let client = reqwest::Client::new();
+    let oid = "a".repeat(64);
+    let object = format!("info/lfs/objects/{oid}");
+    let request = |repo: &str, method: &Method, path: &str| {
+        client
+            .request(method.clone(), format!("{base}/{repo}/{path}"))
+            .header(header::ACCEPT, LFS_JSON)
+    };
+
+    for (method, path) in [
+        (Method::GET, "info/refs?service=git-upload-pack"),
+        (Method::GET, "info/refs?service=git-receive-pack"),
+        (Method::POST, "git-upload-pack"),
+        (Method::POST, "git-receive-pack"),
+        (Method::POST, "info/lfs/objects/batch"),
+        (Method::GET, object.as_str()),
+        (Method::PUT, object.as_str()),
+        (Method::PUT, "info/lfs/objects/not-an-oid"),
+        (Method::GET, "info/lfs/locks"),
+        (Method::POST, "info/lfs/locks/verify"),
+        (Method::POST, "info/lfs/locks/1/unlock"),
+    ] {
+        let missing = answer(request("acme/missing", &method, path)).await;
+        // The challenge is what makes git ask for credentials at all.
+        assert_eq!(missing.0, StatusCode::UNAUTHORIZED, "{method} {path}");
+        assert_eq!(
+            missing.1.as_deref(),
+            Some("Basic realm=\"gitquarry\""),
+            "{method} {path}"
+        );
+        let as_bob = |repo: &str| answer(request(repo, &method, path).basic_auth("bob", Some(PASSWORD)));
+        let missing_for_bob = as_bob("acme/missing").await;
+        assert_eq!(missing_for_bob.0, StatusCode::NOT_FOUND, "{method} {path}");
+        for repo in ["acme/secret", "acme/limited"] {
+            assert_eq!(
+                answer(request(repo, &method, path)).await,
+                missing,
+                "{method} {repo} {path}"
+            );
+        }
+        assert_eq!(as_bob("acme/secret").await, missing_for_bob, "bob: {method} {path}");
+    }
+}
+
+/// A page of the browsing UI whose path happens to end like one of git's
+/// (a file named `info/refs`) still reaches it, whether or not the
+/// path before it is a private repo's name.
+#[tokio::test]
+async fn a_page_path_that_ends_like_a_git_one_reaches_the_ui() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    create_repo(&ctx, "acme/secret", Visibility::Private).await;
+    let base = serve(ctx).await;
+    let client = reqwest::Client::new();
+
+    for repo in ["acme/public/blob/main", "acme/secret", "acme/missing"] {
+        for path in [
+            "info/refs",
+            "info/refs?service=git-evil",
+            "info/lfs/locks",
+            "info/lfs/objects/readme",
+        ] {
+            let status = answer(client.get(format!("{base}/{repo}/{path}"))).await.0;
+            assert_eq!(status, PASSTHROUGH, "{repo}/{path}");
+        }
+    }
 }
