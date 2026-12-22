@@ -168,6 +168,7 @@ serves for the running version.
   those in `.gitquarry/ISSUE_TEMPLATE/`.
 - The `#` and `@` completion (`/_issues/suggest`, `/_users/suggest`) answers
   429 past 120 lookups a minute per account.
+- A deleted repository is no longer readable while it waits to be purged. Its pages, raw files and merge requests answered anyone who could read it before, on the web and through the federation API (`/_api/pulls`, `/_api/repos`). It now answers as a repository that doesn't exist, except to an admin on the web, and no list shows it.
 - Only a repo the peer lists as public can be forked from it. Before, anyone
   who knew the name of a peer's unlisted repo could fork it, which made a
   public, listed copy here.
