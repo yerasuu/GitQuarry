@@ -324,7 +324,7 @@ Purpose: a credential issued for one forge never reaches another.
 | Object | Today | Gap |
 |---|---|---|
 | Tags | own planning (§2.5, #257): patterns, moves with a lease, re-tags, tree/blob tags; deletions as for branches (§7.2); conflict levels (§6.2, #298) | none |
-| Deletions | refs: propagated in both directions under `Confirm`/`Auto`, recorded, kept by `repack` and restorable by command (§7.2, §8.1, #258, #286); releases under `Auto`, local ones to the trash (§9.5, #523) | releases under `Confirm` (§9.5); settings UI, preview and a restore button in the tab (#261) |
+| Deletions | refs: propagated in both directions under `Confirm`/`Auto`, recorded, kept by `repack` and restorable by command (§7.2, §8.1, #258, #286); releases under `Auto`, or once approved under `Confirm`, local ones to the trash (§9.5, #523) | settings UI, preview and a restore button in the tab (#261) |
 | Divergence | the difference view (#295), a forced sync of one ref from the tab, recorded and restorable (§8.3, #296), and automatic conflict levels for branches and tags through the same path (§6.2, #298) | CLI (#297); conflict levels for releases and assets (they don't sync yet) |
 | Releases | local only (`ReleaseMeta`, assets, `releases/<tag>/`) | no remote counterpart, no link, no API client |
 | Rate limits | none | a throttled forge fails every tick |
@@ -1112,10 +1112,25 @@ can't write the surviving side leave it alone and say why.
   candidates than what is left blocks them all and is audited once
   (`mirror.deletion.blocked`). Each deletion is audited as
   `mirror.release.delete` with actor `mirror:<id>`.
-- `Confirm` does not queue release deletions yet: the queue of §7.3 holds
-  refs (its entries are named by ref and sha, and `gitquarry repack` reads
-  their sha as a commit), so under `Confirm` nothing is deleted and the
-  status says so.
+- `Confirm` queues release and asset deletions in the queue of §7.3
+  (`deletion::release_queue`, `releases::confirm`), as entries of kind
+  `release` beside the refs': named `release-<side>-<hex tag>` and
+  `asset-<side>-<hex tag>-<hex name>`, so a tag and its release never share
+  an entry, and carrying the precondition the deletion was judged on (the
+  local release's etag, the local asset's sha256, or the forge id) in place
+  of a sha. Entries stored before carry no kind and load as refs; `gitquarry
+  repack` and the ref restore read ref entries only. An entry is approved or
+  discarded in the mirrors tab or with `gitquarry mirror approve|cancel
+  --release TAG [--asset NAME] --expect VALUE`, audited as
+  `mirror.deletion.approved`/`cancelled`; a later pass applies an approved
+  one only while the judgement still yields the same precondition, as the
+  approver, through `trash_release_at`/`trash_asset_at` at it (a release
+  that moved on is refused there and queued afresh). A discarded entry holds
+  under `Auto` too. Entries are kept while the pass doesn't reach their
+  release, dropped once it judges no such deletion, and capped at
+  `MAX_QUEUED_RELEASE_DELETIONS` (500) per mirror; the per-run cap and the
+  circuit breaker below hold before anything is queued. Status "the
+  deletion waits for approval in the mirror's queue".
 - Circuit breaker: when at least 3 linked releases still held here, and more
   than half of the linked ones, are missing from one fresh listing, every
   release deletion of the pass is held back, reported and audited once like
