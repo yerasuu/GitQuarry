@@ -1,7 +1,12 @@
 # Build context must be the repo root, not this directory (COPY below needs
 # Cargo.toml/Cargo.lock/crates/LICENSE/tag-changelog from there):
 # docker build -f deploy/Dockerfile .
-FROM rust:1.99-bookworm AS builder
+#
+# Both base images are pinned by the digest of their multi-arch index, so a tag
+# that moves can't change what a given commit builds; Dependabot moves digest
+# and tag together. The apt packages of the runtime stage are not pinned, so
+# the image digest is not reproducible.
+FROM rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS builder
 
 # Linker hardening, checked on the result by scripts/check-hardening.sh in the
 # release workflow: full RELRO (`-z relro -z now`) and a non-executable stack,
@@ -53,7 +58,7 @@ RUN if [ -n "$S3DB_MIRROR" ]; then \
     cargo install --path crates/gitquarry-artifacts --locked --root /usr/local --target-dir /usr/src/target && \
     cargo install --path crates/gitquarry-federation --locked --root /usr/local --target-dir /usr/src/target
 
-FROM debian:trixie-slim
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 # The refs/summary web views (crates/gitquarry-core/src/git/browse/refs.rs)
 # for-each-ref with `%(signature:grade)` -- bookworm's git 2.39 rejects
