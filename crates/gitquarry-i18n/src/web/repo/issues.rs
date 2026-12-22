@@ -155,3 +155,19 @@ msg!(assignees_picker_hint() {
 msg!(status_tab_count(label: &str, count: usize) { Locale::Es => "{label} ({count})", Locale::En => "{label} ({count})" });
 msg!(no_open_issues_hint() { Locale::Es => "(sin issues abiertos)", Locale::En => "(no open issues)" });
 msg!(no_closed_issues_hint() { Locale::Es => "(sin issues cerrados)", Locale::En => "(no closed issues)" });
+
+msg!(composer_write() { Locale::Es => "escribir", Locale::En => "write" });
+msg!(composer_preview() { Locale::Es => "vista previa", Locale::En => "preview" });
+msg!(composer_bold() { Locale::Es => "negrita", Locale::En => "bold" });
+msg!(composer_italic() { Locale::Es => "cursiva", Locale::En => "italic" });
+msg!(composer_code() { Locale::Es => "codigo", Locale::En => "code" });
+msg!(composer_link() { Locale::Es => "enlace", Locale::En => "link" });
+msg!(composer_list() { Locale::Es => "lista", Locale::En => "list" });
+msg!(composer_quote() { Locale::Es => "cita", Locale::En => "quote" });
+msg!(composer_preview_empty() { Locale::Es => "nada que previsualizar", Locale::En => "nothing to preview" });
+msg!(composer_preview_loading() { Locale::Es => "cargando...", Locale::En => "loading..." });
+msg!(composer_preview_failed() { Locale::Es => "no se pudo generar la vista previa", Locale::En => "the preview could not be rendered" });
+msg!(composer_preview_too_large(max: usize) {
+    Locale::Es => "el texto supera el maximo de {max} bytes para la vista previa",
+    Locale::En => "the text is over the {max}-byte preview limit",
+});

@@ -293,12 +293,13 @@ pub fn render_new_issue_form(
             }
             div class="field" {
                 label { (t::body_label(locale)) }
-                textarea name="body" rows="4" cols="60" { (if body.is_empty() { template.unwrap_or("") } else { body }) }
+                (composer::composer_textarea("issue-body", repo_name, if body.is_empty() { template.unwrap_or("") } else { body }, locale))
             }
             (choices.select(IssueField::Priority, priority, locale))
             (choices.select(IssueField::Kind, kind, locale))
             p { button type="submit" { (t::create_issue_button(locale)) } }
         }
+        (composer::composer_script())
     }
 }
 
@@ -441,7 +442,7 @@ pub async fn render_issue_detail(
                 }
                 div class="field" {
                     label { (t::body_label(locale)) }
-                    textarea name="body" rows="4" cols="60" { (issue.body) }
+                    (composer::composer_textarea("issue-edit-body", repo_name, &issue.body, locale))
                 }
                 div class="field" {
                     label { (t::labels_label(locale)) }
@@ -482,7 +483,7 @@ pub async fn render_issue_detail(
                             @if let Some(version) = &comment.version {
                                 input type="hidden" name="version" value=(version);
                             }
-                            textarea name="body" rows="4" cols="60" { (comment.body) }
+                            (composer::composer_textarea(&format!("comment-edit-body-{}", comment.id), repo_name, &comment.body, locale))
                             p { button type="submit" { (t::save_button(locale)) } }
                         }
                     }
@@ -503,10 +504,11 @@ pub async fn render_issue_detail(
                 (PreEscaped(&csrf_html))
                 input type="hidden" name="repo" value=(repo_name);
                 input type="hidden" name="number" value=(issue.number);
-                textarea name="body" rows="4" cols="60" {}
+                (composer::composer_textarea("comment-body", repo_name, "", locale))
                 p { button type="submit" { (t::comment_button(locale)) } }
             }
         }
+        (composer::composer_script())
         }
         (sidebar::Sidebar {
             issue: &issue,
@@ -526,10 +528,11 @@ pub async fn render_issue_detail(
     .into_string())
 }
 
+mod composer;
 mod handlers;
 
 pub(crate) use handlers::{
     handler_bulk_post, handler_close_post, handler_comment_delete_post, handler_comment_edit_post,
-    handler_comment_post, handler_create_post, handler_edit_post, handler_field_post, handler_relations_post,
-    handler_reopen_post, handler_transition_post,
+    handler_comment_post, handler_create_post, handler_edit_post, handler_field_post, handler_preview_post,
+    handler_relations_post, handler_reopen_post, handler_transition_post,
 };

@@ -373,6 +373,10 @@ fn tracker_routes(router: Router<Arc<AppContext>>) -> Router<Arc<AppContext>> {
 fn tracker_routes(router: Router<Arc<AppContext>>) -> Router<Arc<AppContext>> {
     router
         .route("/_issues", axum::routing::post(repo::issues::handler_create_post))
+        .route(
+            "/_markdown/preview",
+            axum::routing::post(repo::issues::handler_preview_post),
+        )
         .route("/_issues/edit", axum::routing::post(repo::issues::handler_edit_post))
         .route("/_issues/field", axum::routing::post(repo::issues::handler_field_post))
         .route(
@@ -486,6 +490,23 @@ pub(crate) fn board_js_url() -> &'static str {
     &URL
 }
 
+/// `GET /_assets/composer.js` — Write/Preview tabs and toolbar over the
+/// issue forms' textareas (see that file's own comment); only those pages
+/// load it.
+async fn handler_composer_js(headers: axum::http::HeaderMap) -> Response {
+    static ETAG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| asset_etag(COMPOSER_JS));
+    static_asset_response(&headers, "text/javascript; charset=utf-8", COMPOSER_JS, &ETAG, true)
+}
+const COMPOSER_JS: &str = include_str!("style/composer.js");
+
+/// The `<script src>` for [`handler_composer_js`] — see [`versioned_asset_url`].
+#[cfg(feature = "tracker")]
+pub(crate) fn composer_js_url() -> &'static str {
+    static URL: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| versioned_asset_url("/_assets/composer.js", COMPOSER_JS));
+    &URL
+}
+
 /// `GET /_assets/passkey.js` — the WebAuthn ceremonies (see that file's own
 /// comment). Its own file rather than part of `app.js` because only the
 /// pages with a passkey control load it.
@@ -560,6 +581,7 @@ pub fn asset_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/_assets/styler.js", get(handler_styler_js))
         .route("/_assets/passkey.js", get(handler_passkey_js))
         .route("/_assets/board.js", get(handler_board_js))
+        .route("/_assets/composer.js", get(handler_composer_js))
         .route("/_assets/hljs.js", get(handler_hljs_js))
         .route("/_assets/hljs-line-numbers.js", get(handler_hljs_line_numbers_js))
 }

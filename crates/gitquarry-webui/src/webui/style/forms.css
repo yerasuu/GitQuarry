@@ -37,3 +37,10 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 /* Narrow-viewport overrides live in their own `mobile.css` now — see that
    file's own doc comment for why. */
 
+/* The Write/Preview wrapper `composer.js` puts around a textarea. */
+.composer-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.composer-tab { background: none; border: 1px solid transparent; border-bottom: none; color: var(--muted); cursor: pointer; }
+.composer-tab[aria-selected="true"] { color: var(--fg); border-color: var(--border); background: var(--surface); }
+.composer-toolbar { display: flex; gap: 4px; margin-bottom: 4px; }
+.composer-tool { min-width: 2em; cursor: pointer; }
+.composer-preview { min-height: 6em; padding: 4px 8px; border: 1px solid var(--border); background: var(--surface); }

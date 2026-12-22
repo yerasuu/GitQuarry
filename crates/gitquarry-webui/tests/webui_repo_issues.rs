@@ -187,7 +187,7 @@ async fn new_issue_form_body_is_empty_without_a_template() {
     let f = tracker_fixture(&[]).await;
     let html = view(&f, "view=new_issue").await;
     assert!(
-        html.contains(r#"<textarea name="body" rows="4" cols="60"></textarea>"#),
+        html.contains(r#"<textarea name="body" id="issue-body""#) && html.contains(r#""></textarea>"#),
         "{html}"
     );
 }

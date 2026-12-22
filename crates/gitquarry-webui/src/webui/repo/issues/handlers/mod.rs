@@ -15,6 +15,7 @@ mod comments;
 mod create;
 mod edit;
 mod field;
+mod preview;
 mod relations;
 mod status;
 
@@ -23,6 +24,7 @@ pub(crate) use comments::{handler_comment_delete_post, handler_comment_edit_post
 pub(crate) use create::handler_create_post;
 pub(crate) use edit::handler_edit_post;
 pub(crate) use field::handler_field_post;
+pub(crate) use preview::handler_preview_post;
 pub(crate) use relations::handler_relations_post;
 pub(crate) use status::{handler_close_post, handler_reopen_post, handler_transition_post};
 
