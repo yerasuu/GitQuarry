@@ -143,18 +143,25 @@ async fn purge_reaches_only_soft_deleted_repos_and_needs_its_acknowledgement() {
     assert!(names(&live_only).is_empty());
     assert!(!repos(&config, &["purge", "--not-deleted"]).status.success());
 
-    let plan = json(&repos(&config, &["purge"]));
+    // Deleted a moment ago: still inside its grace window.
+    assert!(names(&json(&repos(&config, &["purge"]))).is_empty());
+    assert!(!repos(&config, &["archive", "--ignore-grace"]).status.success());
+    let plan = json(&repos(&config, &["purge", "--ignore-grace"]));
     assert_eq!(names(&plan), ["bob/c"]);
     let digest = plan["plan_digest"].as_str().unwrap();
 
-    let no_ack = repos(&config, &["purge", "--apply", "--plan-digest", digest]);
+    let no_ack = repos(
+        &config,
+        &["purge", "--ignore-grace", "--apply", "--plan-digest", digest],
+    );
     assert!(!no_ack.status.success());
-    let no_digest = repos(&config, &["purge", "--apply", "--i-understand-purge"]);
+    let no_digest = repos(&config, &["purge", "--ignore-grace", "--apply", "--i-understand-purge"]);
     assert!(!no_digest.status.success());
     let wrong = repos(
         &config,
         &[
             "purge",
+            "--ignore-grace",
             "--apply",
             "--plan-digest",
             &"0".repeat(64),
@@ -162,11 +169,24 @@ async fn purge_reaches_only_soft_deleted_repos_and_needs_its_acknowledgement() {
         ],
     );
     assert!(!wrong.status.success());
+    // The plan without --ignore-grace is a different (empty) one.
+    let graced = repos(
+        &config,
+        &["purge", "--apply", "--plan-digest", digest, "--i-understand-purge"],
+    );
+    assert!(!graced.status.success());
     assert_eq!(names(&json(&repos(&config, &["list", "--deleted"]))), ["bob/c"]);
 
     let done = json(&repos(
         &config,
-        &["purge", "--apply", "--plan-digest", digest, "--i-understand-purge"],
+        &[
+            "purge",
+            "--ignore-grace",
+            "--apply",
+            "--plan-digest",
+            digest,
+            "--i-understand-purge",
+        ],
     ));
     assert_eq!(done["results"][0]["result"], "purged");
     assert_eq!(names(&json(&repos(&config, &["list"]))), ["alice/a", "alice/b"]);
@@ -267,4 +287,34 @@ async fn soft_delete_past_grace(ctx: &AppContext, resolved: &gitquarry_core::app
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn purge_takes_repos_past_their_grace_and_refuses_more_than_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    let ctx = instance(dir.path()).await;
+    for i in 0..=gitquarry_core::domain::repo_batch::MAX_BATCH_ITEMS {
+        let resolved =
+            gitquarry_core::domain::repo::create(&ctx, &format!("old/r{i}"), None, None, None, Visibility::Public)
+                .await
+                .unwrap()
+                .unwrap();
+        soft_delete_past_grace(&ctx, &resolved).await;
+    }
+    let recent = gitquarry_core::domain::repo::create(&ctx, "new/r", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    gitquarry_core::domain::repo::delete(&ctx, &recent, "new/r")
+        .await
+        .unwrap();
+    drop((recent, ctx));
+
+    let over = repos(&config, &["purge"]);
+    assert!(!over.status.success());
+    assert!(String::from_utf8_lossy(&over.stderr).contains("narrow the selector"));
+    let plan = json(&repos(&config, &["purge", "--name", "old/r1?"]));
+    assert_eq!(names(&plan).len(), 10);
+    assert!(names(&json(&repos(&config, &["purge", "--namespace", "new"]))).is_empty());
 }

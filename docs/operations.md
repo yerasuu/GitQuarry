@@ -174,10 +174,21 @@ written leaves a `repo.batch.<action>` audit entry for `GITQUARRY_ACTOR`
 `purge` wipes soft-deleted repos for good, with the same code as the web UI's
 "force purge" (data, name claim and indexes). It only ever selects
 soft-deleted repos: the deleted filter is forced and `--not-deleted` is
-refused. Without `--apply` it lists them with a digest over their uids and
-config etags; performing it takes `--apply --plan-digest HEX
---i-understand-purge`, and the digest must still match. It cannot be undone
-except from a backup (`gitquarry restore --repo`).
+refused. By default it takes only those whose 30-day grace window has run
+out (the ones the background sweep would wipe anyway); `--ignore-grace`
+takes recently deleted ones too. More than 1000 repos at once is refused.
+Without `--apply` it lists them with a digest over their uids and config
+etags; performing it takes `--apply --plan-digest HEX
+--i-understand-purge`, and the digest must still match. Each repo is wiped
+only if its config is still the one the plan showed (a repo restored or
+deleted again since is reported as `conflict` and left alone), and a
+restore attempted while its wipe runs is refused. Each wipe leaves a
+`repo.purge.start` audit entry before it and a `repo.purge`,
+`repo.purge.conflict` or `repo.purge.failed` entry after it, naming the
+uid and plan digest. A failed wipe may have deleted part of the repo; it
+stays listed as deleted, cannot be restored, and planning and running the
+purge again finishes it. It cannot be undone except from a backup
+(`gitquarry restore --repo`).
 
 Stdout carries only the answer: a tab-separated table with a header row, or
 with `--json` one JSON document (`plan_digest`, `items`/`results`,

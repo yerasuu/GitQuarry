@@ -8,8 +8,14 @@
 //! Authorizes nothing: [`repo_select::select`] reads private repos too, and
 //! every caller must already have decided its actor may act on everything
 //! the selector can match (an instance admin, or a selector narrowed to what
-//! the actor may manage). Purge is not an action here on purpose; it stays a
-//! one-repo operator command.
+//! the actor may manage). Purge is not an action here on purpose: a
+//! [`BatchAction`] is something its opposite undoes, and purge isn't. The
+//! bulk purge lives in the operator CLI (`gitquarry repos purge`, in
+//! `gitquarry-domain`'s `commands::repos::purge`), which adds what makes it
+//! safe there: only soft-deleted repos past their grace window unless asked
+//! otherwise, an explicit acknowledgement on top of the digest, at most
+//! [`MAX_BATCH_ITEMS`] repos, each wiped only at its planned etag by
+//! [`repo::purge_over`], and audit entries around every wipe.
 
 use crate::app::{AppContext, ResolvedRepo};
 use crate::domain::repo::{self, ConfPatch};

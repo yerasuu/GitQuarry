@@ -7,6 +7,7 @@
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::repo;
+use gitquarry_core::domain::repo_batch::MAX_BATCH_ITEMS;
 use gitquarry_core::domain::repo_select::{RepoRow, Selector, select};
 use gitquarry_core::storage::{self, Cas};
 use sha2::{Digest, Sha256};
@@ -32,12 +33,40 @@ pub(super) struct PurgeResult {
     pub outcome: PurgeOutcome,
 }
 
+/// Whether [`candidates`] keeps repos still inside their grace window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Grace {
+    /// Only repos whose `repo::DELETE_GRACE_SECS` has run out: the ones the
+    /// deleted-repo sweep would wipe anyway, sooner.
+    Respect,
+    /// Every soft-deleted repo, throwing away the recovery window of those
+    /// deleted recently, as the web UI's force purge does for one repo.
+    Ignore,
+}
+
 /// Soft-deleted repos only: `selector` must carry the forced filter.
-pub(super) async fn candidates(ctx: &AppContext, selector: &Selector) -> Result<Vec<RepoRow>> {
+///
+/// # Errors
+///
+/// Reading the selection failed, or it holds more than
+/// [`MAX_BATCH_ITEMS`] repos: refused rather than truncated, as a batch
+/// plan is.
+pub(super) async fn candidates(ctx: &AppContext, selector: &Selector, grace: Grace) -> Result<Vec<RepoRow>> {
     if selector.deleted != Some(true) {
         bail!("purge selector must be limited to soft-deleted repos");
     }
-    select(ctx, selector).await
+    let rows: Vec<RepoRow> = select(ctx, selector)
+        .await?
+        .into_iter()
+        .filter(|row| grace == Grace::Ignore || row.deleted_at.is_some_and(|at| repo::grace_seconds_remaining(at) == 0))
+        .collect();
+    if rows.len() > MAX_BATCH_ITEMS {
+        bail!(
+            "{} repos selected for purge, more than {MAX_BATCH_ITEMS} at once; narrow the selector",
+            rows.len()
+        );
+    }
+    Ok(rows)
 }
 
 pub(super) fn digest(rows: &[RepoRow]) -> String {

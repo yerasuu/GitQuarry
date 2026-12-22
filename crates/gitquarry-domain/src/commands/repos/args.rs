@@ -2,6 +2,7 @@
 //! so every refusal that depends only on the command line happens before the
 //! bucket is opened.
 
+use super::purge::Grace;
 use anyhow::{Context, Result, bail};
 use gitquarry_core::domain::repo_batch::BatchAction;
 use gitquarry_core::domain::repo_select::Selector;
@@ -39,11 +40,14 @@ options:
   --plan-digest HEX       the digest of the plan --apply was reviewed against;
                           required with --apply, and refused on a mismatch
   --i-understand-purge    purge only: acknowledges that it can't be undone
+  --ignore-grace          purge only: also take repos still in their grace
+                          window (by default only those past it)
 
 Actions refuse to run when the selection changed since the plan was made.
 'purge' acts only on soft-deleted repos (it forces --deleted and refuses
---not-deleted), wipes their data for good, and needs --apply,
---plan-digest and --i-understand-purge. Stdout carries the table or JSON;
+--not-deleted) whose grace window has run out unless --ignore-grace,
+wipes their data for good, and needs --apply, --plan-digest and
+--i-understand-purge. Stdout carries the table or JSON;
 progress notes go to stderr.";
 
 #[derive(Debug)]
@@ -61,6 +65,7 @@ pub(super) struct Args {
     pub json: bool,
     pub apply: bool,
     pub plan_digest: Option<String>,
+    pub grace: Grace,
 }
 
 /// `None` when the user asked for help.
@@ -74,6 +79,7 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
     let mut bucket = None;
     let mut selector = Selector::default();
     let (mut json, mut apply, mut understand_purge) = (false, false, false);
+    let mut grace = Grace::Respect;
     let mut plan_digest = None;
     let mut positional: Option<String> = None;
     while let Some(arg) = it.next() {
@@ -101,6 +107,7 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
             "--apply" => apply = true,
             "--plan-digest" => plan_digest = Some(value("--plan-digest")?),
             "--i-understand-purge" => understand_purge = true,
+            "--ignore-grace" => grace = Grace::Ignore,
             "--help" | "-h" => return Ok(None),
             other if !other.starts_with('-') && positional.is_none() => positional = Some(other.to_string()),
             other => bail!("unexpected argument: {other}\n\n{USAGE}"),
@@ -138,6 +145,8 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
         }
     } else if understand_purge {
         bail!("--i-understand-purge only goes with purge");
+    } else if grace == Grace::Ignore {
+        bail!("--ignore-grace only goes with purge");
     }
     if apply && matches!(command, Command::List) {
         bail!("list writes nothing; --apply goes with an action");
@@ -156,6 +165,7 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
         json,
         apply,
         plan_digest,
+        grace,
     }))
 }
 
