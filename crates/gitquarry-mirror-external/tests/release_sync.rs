@@ -12,7 +12,7 @@ use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{self, SyncTrigger};
 use gitquarry_mirror_external::publish::MirrorToken;
 use gitquarry_mirror_external::release_link;
-use gitquarry_mirror_external::releases::{self, ReleaseSide};
+use gitquarry_mirror_external::releases::{self, ReleaseSide, ReleaseSkip};
 use gitquarry_test_support::fake_github::FakeGitHub;
 use gitquarry_test_support::{Work, ctx, git};
 use std::time::Duration;
@@ -228,6 +228,25 @@ async fn a_forge_release_is_imported_and_edits_flow_both_ways() {
     let report = w.pass(SyncTrigger::Sweep).await;
     assert!(report.updated.is_empty() && report.created.is_empty(), "{report:?}");
     assert_eq!(w.release_writes(), writes);
+}
+
+#[tokio::test]
+async fn a_release_deleted_on_the_forge_after_its_publishing_pass_is_seen_deleted() {
+    let w = world(&[]).await;
+    w.sweep().await;
+    w.local_release("v1", "One", false).await;
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(report.created, vec![("v1".to_string(), ReleaseSide::Remote)]);
+    // Back to the list the publishing pass read before its own create.
+    let id = w.fake.releases()[0].id;
+    w.forge().delete_release(id).await.unwrap();
+
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(
+        report.skipped,
+        vec![("v1".to_string(), ReleaseSkip::DeletedOn(ReleaseSide::Remote))],
+        "a 304 for the list before the pass's own write hid the deletion"
+    );
 }
 
 #[tokio::test]

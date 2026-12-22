@@ -260,8 +260,19 @@ pub(super) async fn run(
         }
     }
 
-    let etag = match (clean, remote_list.is_some()) {
-        (true, true) => list_etag,
+    // An ETag names one state of the list. Once this pass wrote to the
+    // forge, neither the one just read nor the stored one is the forge's
+    // state any more, and a later 304 for either would only mean the list
+    // went back to it: what a forge-side deletion of the release this pass
+    // created looks like. So a write drops it.
+    let wrote_forge = report
+        .created
+        .iter()
+        .chain(&report.updated)
+        .any(|(_, side)| *side == ReleaseSide::Remote);
+    let etag = match (wrote_forge, clean, remote_list.is_some()) {
+        (true, _, _) => None,
+        (false, true, true) => list_etag,
         _ => mirror.release_list_etag.clone(),
     };
     if status != mirror.release_status || etag != mirror.release_list_etag {
