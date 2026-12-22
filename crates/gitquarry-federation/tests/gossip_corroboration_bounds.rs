@@ -15,24 +15,25 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// Accepts connections and never answers, holding each one open.
-fn spawn_tarpit() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+/// Accepts connections on every loopback address and never answers, holding
+/// each one open.
+fn spawn_tarpit() -> u16 {
+    let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         let mut held = Vec::new();
         for stream in listener.incoming() {
             held.push(stream);
         }
     });
-    url
+    port
 }
 
-/// A real instance as far as `verify_instance` can tell, slow to answer,
-/// recording the most `/_api/instance` calls it ever had in flight at once.
-async fn spawn_slow_instance() -> (String, Arc<AtomicUsize>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+/// A real instance on every loopback address as far as `verify_instance` can
+/// tell, slow to answer, recording the most `/_api/instance` calls it ever had in flight at once.
+async fn spawn_slow_instance() -> (u16, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     let in_flight = Arc::new(AtomicUsize::new(0));
     let peak = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&peak);
@@ -53,16 +54,18 @@ async fn spawn_slow_instance() -> (String, Arc<AtomicUsize>) {
         }),
     );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (url, peak)
+    (port, peak)
 }
 
-/// A linked peer whose gossip list is 64 candidates, all at `candidate_url`.
-async fn spawn_peer_listing(candidate_url: &str) -> String {
+/// A linked peer listing 64 candidates of its own, each a loopback address of
+/// its own at `port`, since one instance is only ever dialed once.
+async fn spawn_peer_listing(peer: usize, port: u16) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let known: Vec<_> = (0..64)
+    let known: Vec<_> = (1..=64)
         .map(|i| {
-            serde_json::json!({ "name": format!("c{i}"), "web_base_url": candidate_url, "git_base_url": candidate_url })
+            let url = format!("http://127.0.{}.{i}:{port}", peer + 1);
+            serde_json::json!({ "name": format!("c{peer}-{i}"), "web_base_url": url, "git_base_url": url })
         })
         .collect();
     let body = serde_json::to_vec(&serde_json::json!({ "known_peers": known })).unwrap();
@@ -74,9 +77,9 @@ async fn spawn_peer_listing(candidate_url: &str) -> String {
     url
 }
 
-async fn link_peers(state: &FederationState, count: usize, candidate_url: &str) {
+async fn link_peers(state: &FederationState, count: usize, candidates_port: u16) {
     for i in 0..count {
-        let url = spawn_peer_listing(candidate_url).await;
+        let url = spawn_peer_listing(i, candidates_port).await;
         let peer = Peer {
             name: format!("peer{i}"),
             web_base_url: url.clone(),
@@ -99,7 +102,7 @@ async fn corroboration_dials_a_bounded_number_of_candidates_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
     let (instance, peak) = spawn_slow_instance().await;
-    link_peers(&state, 8, &instance).await;
+    link_peers(&state, 8, instance).await;
 
     tick(&state).await;
 
@@ -115,7 +118,7 @@ async fn corroboration_dials_a_bounded_number_of_candidates_at_once() {
 async fn corroboration_takes_at_most_its_budget() {
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
-    link_peers(&state, 4, &spawn_tarpit()).await;
+    link_peers(&state, 4, spawn_tarpit()).await;
 
     let began = Instant::now();
     tick(&state).await;

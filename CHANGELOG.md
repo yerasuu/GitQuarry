@@ -271,6 +271,14 @@ serves for the running version.
   `/_peers`: one linked this way before the upgrade stays linked.
 - Federation only auto-links when `own_web_base_url` and `own_git_base_url`
   are set: without them it can't tell itself from a candidate.
+- Gossip forgets: an entry nobody has reported for 24 h, and a linked peer's
+  vouch not repeated in that time, are dropped. An address that doesn't answer
+  is left alone for 5 minutes, doubling up to an hour, instead of being dialed
+  on every tick and announce; meanwhile it is not passed on, and after 5
+  failures in a row it is dropped unless a linked peer vouches for it. An
+  instance that comes back is noticed within the hour. One announce or gossip
+  list now causes one dial per instance (host and port), however many names or
+  paths it lists it under; it used to be up to 65.
 - Stopping federation no longer waits for gossip seeds it is still
   contacting at startup: the drain drops that round at once.
 - Federation's public rate limit (`/_api/*`, `/_federation/*`) counts each

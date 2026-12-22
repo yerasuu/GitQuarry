@@ -213,7 +213,8 @@ async fn an_http_seed_is_never_announced_to_by_default() {
         AllowInsecure,
     )
     .await;
-    assert_eq!(fake.hits(), 1);
+    // The announce, which this fake refuses, and the check that it is up.
+    assert_eq!(fake.hits(), 2);
 }
 
 /// A confirmed sister at `url` holding `secret`, plus a second peer to ban.

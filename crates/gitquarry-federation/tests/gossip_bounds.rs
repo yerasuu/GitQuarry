@@ -15,23 +15,23 @@ use std::time::{Duration, Instant};
 
 const EXE: &str = env!("CARGO_BIN_EXE_gitquarry-federation");
 
-/// Accepts connections and never answers, holding each one open.
-fn spawn_tarpit() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+/// Accepts connections on every loopback address and never answers, holding each one open.
+fn spawn_tarpit() -> u16 {
+    let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         let mut held = Vec::new();
         for stream in listener.incoming() {
             held.push(stream);
         }
     });
-    url
+    port
 }
 
-/// A real instance as far as `verify_instance` can tell, counting the dials.
-async fn spawn_instance() -> (String, Arc<AtomicUsize>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+/// A real instance on every loopback address as far as `verify_instance` can tell, counting the dials.
+async fn spawn_instance() -> (u16, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     let hits = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&hits);
     let app = axum::Router::new().route(
@@ -47,15 +47,19 @@ async fn spawn_instance() -> (String, Arc<AtomicUsize>) {
         }),
     );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (url, hits)
+    (port, hits)
 }
 
-/// A seed answering every announce with `count` candidates, all at `url`.
-async fn spawn_seed(count: usize, url: String) -> String {
+/// A seed answering every announce with `count` candidates, each a loopback
+/// address of its own at `port`, since one instance is only ever dialed once.
+async fn spawn_seed(count: u8, port: u16) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let seed_url = format!("http://{}", listener.local_addr().unwrap());
     let known: Vec<_> = (0..count)
-        .map(|i| serde_json::json!({ "name": format!("c{i}"), "web_base_url": url, "git_base_url": url }))
+        .map(|i| {
+            let url = format!("http://127.0.1.{i}:{port}");
+            serde_json::json!({ "name": format!("c{i}"), "web_base_url": url, "git_base_url": url })
+        })
         .collect();
     let body = serde_json::to_vec(&serde_json::json!({ "known_peers": known })).unwrap();
     let app = axum::Router::new().route(
@@ -77,18 +81,13 @@ fn me() -> GossipCandidateWire {
 #[tokio::test]
 async fn a_seed_answer_is_verified_only_up_to_the_relay_cap() {
     let (instance, hits) = spawn_instance().await;
-    let seed = spawn_seed(500, instance).await;
+    let seed = spawn_seed(250, instance).await;
     let table = Arc::new(GossipTable::default());
 
     bootstrap_seeds(&table, &[seed], &me(), AllowInsecure).await;
 
-    assert!(
-        hits.load(Ordering::Relaxed) <= 64,
-        "{} dials",
-        hits.load(Ordering::Relaxed)
-    );
-    assert!(table.snapshot().len() <= 64, "{} candidates", table.snapshot().len());
-    assert!(!table.snapshot().is_empty());
+    assert_eq!(hits.load(Ordering::Relaxed), 64);
+    assert_eq!(table.snapshot().len(), 64);
 }
 
 /// Every candidate hangs until the 10 s request timeout: dialled one after
@@ -108,7 +107,7 @@ async fn candidates_that_never_answer_cost_one_timeout_not_one_each() {
 #[test]
 fn a_seed_that_never_answers_does_not_hold_the_listener_back() {
     let dir = tempfile::tempdir().unwrap();
-    let seed = spawn_tarpit();
+    let seed = format!("http://127.0.0.1:{}", spawn_tarpit());
     let extra = format!(
         "instance_name = \"acme\"\nallow_insecure_peers = true\nown_web_base_url = \"http://127.0.0.1:1\"\n\
          own_git_base_url = \"http://127.0.0.1:1\"\nseed_peers = [\"{seed}\"]\nshutdown_grace_secs = 1"
@@ -139,7 +138,7 @@ fn a_seed_that_never_answers_does_not_hold_the_listener_back() {
 #[test]
 fn a_drain_does_not_wait_for_a_seed_that_never_answers() {
     let dir = tempfile::tempdir().unwrap();
-    let seed = spawn_tarpit();
+    let seed = format!("http://127.0.0.1:{}", spawn_tarpit());
     let extra = format!(
         "instance_name = \"acme\"\nallow_insecure_peers = true\nown_web_base_url = \"http://127.0.0.1:1\"\n\
          own_git_base_url = \"http://127.0.0.1:1\"\nseed_peers = [\"{seed}\"]\nshutdown_grace_secs = 30"

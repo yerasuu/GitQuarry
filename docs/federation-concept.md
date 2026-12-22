@@ -358,6 +358,11 @@ mirror sweep.
   vouches for gives way to one that a linked peer does. One instance (host and
   port of the web URL) has at most one entry nobody vouches for. A linked or banned name always
   gossips as that peer (or not at all).
+- Expiry: an entry nobody reported and that answered no announce for 24 h is
+  dropped, and so is a linked peer's vouch it hasn't repeated for 24 h. A URL
+  that fails is not dialed nor passed on for 5 min, doubling up to 1 h; after 5
+  failures in a row its entry is dropped unless a linked peer vouches for it.
+  One list or announce causes at most one dial per instance.
 - **Corroboration**: on each tick federation pulls every non-banned linked peer's
   own `GET /_federation/gossip/peers` and credits the verified entries to that
   peer. A list without `vouched: true` (an older version, which lists everything

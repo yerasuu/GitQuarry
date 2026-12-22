@@ -10,20 +10,13 @@
 //! feeding fabricated candidates can't poison this instance's
 //! [`crate::gossip::GossipTable`] with entries that don't actually answer.
 
-use crate::gossip::{AnnounceRequest, AnnounceResponse, verify_and_report};
+use crate::gossip::{AnnounceRequest, AnnounceResponse, MAX_RELAYED_CANDIDATES, ingest};
 use crate::state::State_;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
-
-/// Caps one announce's `known_peers` fan-out — an unauthenticated caller
-/// controls this list's length, so without a bound it could make this
-/// instance issue an unbounded number of concurrent outbound probes
-/// (`verify_instance` calls) from a single request. Matches the outbound
-/// `gossip.sample(32)` size elsewhere in this module, doubled for slack.
-const MAX_ANNOUNCE_CANDIDATES: usize = 64;
 
 fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
     let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
@@ -34,24 +27,22 @@ pub(crate) async fn handler_announce(State(state): State_, body: Bytes) -> Respo
     let Ok(mut req) = serde_json::from_slice::<AnnounceRequest>(&body) else {
         return (StatusCode::BAD_REQUEST, "invalid JSON body").into_response();
     };
-    req.known_peers.truncate(MAX_ANNOUNCE_CANDIDATES);
-
-    verify_and_report(&state.gossip, &req.instance, None, state.peer_transport).await;
 
     // `req.instance.name` is whatever the anonymous caller typed, so a relayed
     // entry carries no reporter: crediting it would let anyone speak as each
     // linked peer in turn and clear the auto-link bar alone. Corroboration
     // only comes from lists this instance fetches itself
     // (`gossip::run_auto_link_tick`).
-    let mut set = tokio::task::JoinSet::new();
-    let transport = state.peer_transport;
-    for candidate in req.known_peers {
-        let gossip = std::sync::Arc::clone(&state.gossip);
-        set.spawn(async move {
-            verify_and_report(&gossip, &candidate, None, transport).await;
-        });
-    }
-    while set.join_next().await.is_some() {}
+    req.known_peers.insert(0, req.instance);
+    // All at once: the caller gives up on the whole announce after 10 s, the
+    // time one candidate that hangs takes.
+    ingest(
+        &state.gossip,
+        req.known_peers,
+        MAX_RELAYED_CANDIDATES,
+        state.peer_transport,
+    )
+    .await;
 
     json_response(
         StatusCode::OK,
