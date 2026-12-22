@@ -215,3 +215,37 @@ async fn a_linked_peer_offers_the_link_form() {
     assert!(html.contains(r#"value="link_peer""#));
     assert!(html.contains(r#"<option value="acme">acme</option>"#));
 }
+
+async fn tokens_of_alice(state: &FederationState) -> Vec<gitquarry_federation::entities::AccessToken> {
+    domain::token::list_for_owner(state.backend.as_ref(), &state.cipher, "alice")
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_bad_lifetime_creates_no_token_instead_of_one_that_never_expires() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core().await);
+    for days in ["abc", "0", "-5", "1.5", "366", "99999999999", "4294967296"] {
+        let html = post(
+            &state,
+            &format!("action=create&label=peer+A&repos=alice%2Fdemo&expires_days={days}"),
+        )
+        .await;
+        assert!(!html.contains("your new token"), "{days}: {html}");
+    }
+    assert!(tokens_of_alice(&state).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_token_without_a_lifetime_gets_the_default_and_never_lasts_forever() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core().await);
+    let html = post(&state, "action=create&label=peer+A&repos=alice%2Fdemo").await;
+    assert!(html.contains("your new token"), "{html}");
+    let html = post(&state, "action=create&label=peer+B&repos=alice%2Fdemo&expires_days=365").await;
+    assert!(html.contains("your new token"), "{html}");
+    let tokens = tokens_of_alice(&state).await;
+    assert_eq!(tokens.len(), 2);
+    assert!(tokens.iter().all(|t| t.expires_at.is_some()));
+}

@@ -72,6 +72,9 @@ serves for the running version.
 
 ### Security
 
+- A federation access token now always expires: a blank lifetime means 90
+  days, the longest is 365, and a value that isn't a whole number of days in
+  that range is refused instead of creating a token that never expires.
 - Asset download redirects are followed by hand: at most 3 hops, `https` on
   the default port to a DNS name whose resolved addresses are all public, the
   connection pinned to those addresses, no token on any hop, proxies ignored.

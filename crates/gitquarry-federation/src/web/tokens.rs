@@ -141,6 +141,27 @@ pub(crate) async fn handler_tokens_post(
     .into_response()
 }
 
+/// Days a token lives when the form leaves the field empty.
+const DEFAULT_LIFETIME_DAYS: u32 = 90;
+/// The longest a token may live, the same ceiling personal API tokens get by default.
+const MAX_LIFETIME_DAYS: u32 = 365;
+
+/// A blank field means the default; anything else must be a whole number of
+/// days in `1..=MAX_LIFETIME_DAYS`. A value that fails to parse must not fall
+/// back to "no expiry", which would mint an immortal credential from a typo.
+fn requested_lifetime(raw: &str) -> Result<u32, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(DEFAULT_LIFETIME_DAYS);
+    }
+    match raw.parse::<u32>() {
+        Ok(days @ 1..=MAX_LIFETIME_DAYS) => Ok(days),
+        _ => Err(format!(
+            "the lifetime must be a whole number of days from 1 to {MAX_LIFETIME_DAYS}."
+        )),
+    }
+}
+
 /// Resolves every comma-separated repo name to a uid via core (a token
 /// scopes itself by uid — see `entities::AccessToken::repos`'s own doc
 /// comment) — existence-only, same as the single-binary predecessor's
@@ -165,9 +186,7 @@ async fn create_token(
             _ => return Err(format!("repo doesn't exist: {name}")),
         }
     }
-    let expires_in_days = (!form.expires_days.trim().is_empty())
-        .then(|| form.expires_days.trim().parse::<u32>().ok())
-        .flatten();
+    let expires_in_days = requested_lifetime(&form.expires_days)?;
     let write = form.write == "on";
     match domain::token::create(
         state.backend.as_ref(),
@@ -176,7 +195,7 @@ async fn create_token(
         form.label.trim(),
         repos,
         write,
-        expires_in_days,
+        Some(expires_in_days),
     )
     .await
     {
@@ -273,7 +292,7 @@ pub fn render_page(data: &PageData, csrf: &str, message: Option<String>, pending
          <p>label <input name=\"label\" size=\"40\"></p>\
          <p>repos (comma-separated) <input name=\"repos\" size=\"60\"></p>\
          <p><label><input type=\"checkbox\" name=\"write\"> read+write</label></p>\
-         <p>expires in days (optional) <input name=\"expires_days\" size=\"20\"></p>\
+         <p>expires in days (1-365, default 90) <input name=\"expires_days\" type=\"number\" min=\"1\" max=\"365\" size=\"20\"></p>\
          <button type=\"submit\">create</button></form>\
          <h4>linked peer credentials</h4>\
          <table class=\"list\"><tr><th>peer</th><th>label</th><th>linked</th><th></th></tr>{credential_rows}</table>\
