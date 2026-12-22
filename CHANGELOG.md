@@ -285,6 +285,9 @@ serves for the running version.
   anything: link more by hand, or lower it. To make an auto-linked peer a
   source, unlink it and link it again on `/_peers`; raising its access level
   doesn't.
+- Unlinking a federation peer now deletes its sister secret on the `files`
+  storage engine too, where it stayed in the bucket. For a peer unlinked before
+  this, link it again and delete it, or end the sister status on the other side.
 - Federation only auto-links when `own_web_base_url` and `own_git_base_url`
   are set: without them it can't tell itself from a candidate.
 - Gossip forgets: an entry nobody has reported for 24 h, and a linked peer's

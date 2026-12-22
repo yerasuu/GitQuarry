@@ -18,7 +18,9 @@
 //! Also reused, unchanged, for the sister-instance handshake secret
 //! exchange (`docs/federation-binary-split-concept.md` section 7) — same
 //! "an opaque secret linking this instance to another one" shape, no need
-//! for a second mechanism.
+//! for a second mechanism. It is filed under the instance's own, empty uid:
+//! `.conf/peer-tokens//<peer_name>.json`, which a listing of
+//! `.conf/peer-tokens/` on the `files` engine returns with a single slash.
 
 use crate::entities::Peer;
 use crate::time::now_secs;
@@ -34,6 +36,8 @@ const PEER_TOKENS_PREFIX: &str = ".conf/peer-tokens/";
 
 const MAX_SECRET_LEN: usize = 512;
 const MAX_PEER_LABEL_LEN: usize = 128;
+
+const COPY_LEFT: &str = "credential unlinked, but a sealed copy of its secret is still in the bucket";
 
 /// One linked credential: the opaque secret B minted, plus a display-only
 /// label — no `expires_at`/`repos`/`write` here, since B is the only party
@@ -203,9 +207,25 @@ pub async fn delete_peer_credential(
         .context(UserError::new("couldn't delete the credential, it is still linked"))?;
     super::history::forget_deleted_history(backend, &collection)
         .await
-        .context(UserError::new(
-            "credential unlinked, but a sealed copy of its secret is still in the bucket",
-        ))
+        .context(UserError::new(COPY_LEFT))?;
+    if *user_uid == Uid::default() {
+        delete_single_slash_secret(backend, peer_name)
+            .await
+            .context(UserError::new(COPY_LEFT))?;
+    }
+    Ok(())
+}
+
+/// The instance credential in a bucket copied from the `files` engine, which
+/// lists it with a single slash, to one that tells that key from the
+/// collection's own `//`. Straight on the bucket: it was sealed for the `//`
+/// key, so [`Collection::delete`] couldn't open it under this one.
+async fn delete_single_slash_secret(backend: &dyn Backend, peer_name: &str) -> Result<()> {
+    let deleted = backend.delete(&format!("{PEER_TOKENS_PREFIX}{peer_name}.json")).await?;
+    if deleted.confirmed < deleted.attempted {
+        bail!("the bucket didn't confirm the delete");
+    }
+    Ok(())
 }
 
 /// Deletes the credential every user, and the sister handshake under the
@@ -218,14 +238,18 @@ pub async fn delete_peer_credential(
 /// be deleted (see [`delete_peer_credential`]); those not reached yet stay
 /// for a retry.
 pub async fn purge_peer_credentials(backend: &dyn Backend, cipher: &Cipher, peer_name: &str) -> Result<()> {
-    let entry = format!("/{peer_name}.json");
+    let entry = format!("{peer_name}.json");
     let holders: BTreeSet<String> = list_all_keys(backend, PEER_TOKENS_PREFIX)
         .await
         .context("listing the credentials held for the peer")?
         .iter()
-        .filter_map(|key| key.strip_prefix(PEER_TOKENS_PREFIX)?.strip_suffix(&entry))
-        .filter(|uid| !uid.contains('/'))
-        .map(str::to_string)
+        .filter_map(|key| {
+            let rest = key.strip_prefix(PEER_TOKENS_PREFIX)?;
+            // No slash left is the instance's own, as the `files` engine lists it.
+            let (uid, name) = rest.split_once('/').unwrap_or(("", rest));
+            // There, its `.deleted/` also looks like a user's.
+            (name == entry && !uid.starts_with('.')).then(|| uid.to_string())
+        })
         .collect();
     for uid in holders {
         delete_peer_credential(backend, cipher, &Uid::from(uid), peer_name).await?;
