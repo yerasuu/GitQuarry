@@ -4,10 +4,17 @@
 //! not an option, since each is sealed with its own S3 key as AAD and a move
 //! would mean decrypting and re-sealing every byte.
 //!
-//! The objects a record in [`TrashStatus::Trashed`] lists belong to the
-//! trash: [`Remote::delete_release`] and [`Remote::purge_trashed`] never
-//! delete one that another trashed record of the tag or the tag's live
-//! release still lists.
+//! The objects a record in any status but [`TrashStatus::Restored`] lists
+//! belong to the trash: [`Remote::delete_release`] and
+//! [`Remote::purge_trashed`] never delete one that another such record of the
+//! tag or the tag's live release still lists.
+//!
+//! A restore and a purge of the same record exclude each other through the
+//! record itself: each first moves it by CAS on its etag to
+//! [`TrashStatus::Restoring`] or [`TrashStatus::Purging`], and neither
+//! proceeds from the other's state. Without that a restore landing between
+//! the purge's read of the live release and its deletes left a live release
+//! listing deleted objects.
 
 use super::{AssetMeta, RELEASE_META_SUFFIX, RELEASES_PREFIX, ReleaseMeta, Remote};
 use crate::crypto::Cipher;
@@ -87,6 +94,13 @@ pub enum TrashStatus {
     Trashed,
     /// Its metadata is live again; the objects belong to the release.
     Restored,
+    /// Claimed by a restore that may not have finished: the live release may
+    /// or may not list the objects yet. Never purged; a new restore takes it
+    /// over and settles it either way.
+    Restoring,
+    /// Claimed by a purge, which may have deleted some objects already.
+    /// Never restored; a new purge finishes it.
+    Purging,
     /// Written by a newer version. Read without failing, and treated as
     /// still owning its objects: neither restored nor purged by this one.
     #[serde(other)]
@@ -153,8 +167,9 @@ pub enum TrashRefusal {
         filename: String,
     },
     NoRecord(TrashId),
-    /// Restored already, or written by a newer version ([`TrashStatus::Unknown`]
-    /// or [`TrashKind::Unknown`]).
+    /// Restored already, claimed by the other of a restore or a purge, or
+    /// written by a newer version ([`TrashStatus::Unknown`] or
+    /// [`TrashKind::Unknown`]).
     NotTrashed(TrashId),
     /// The release kept changing for every attempt.
     Busy {
@@ -386,50 +401,82 @@ impl Remote {
         Ok((record, etag))
     }
 
+    /// Moves the record to `to` by CAS on its etag, from one of `from`, and
+    /// returns it as written. Any other status, or a kind written by a newer
+    /// version, is [`TrashRefusal::NotTrashed`].
+    async fn claim(&self, id: &TrashId, from: &[TrashStatus], to: TrashStatus) -> Result<TrashedRelease> {
+        let mut tag = String::new();
+        for attempt in 1..=WRITE_ATTEMPTS {
+            let (mut record, etag) = self.get_record(id).await?;
+            if !from.contains(&record.status) || record.kind == TrashKind::Unknown {
+                return Err(TrashRefusal::NotTrashed(id.clone()).into());
+            }
+            record.status = to;
+            if self.write_record(id, &record, Some(&etag)).await? == Cas::Ok {
+                return Ok(record);
+            }
+            tag = record.meta.tag;
+            if attempt < WRITE_ATTEMPTS {
+                cas_retry_backoff(attempt).await;
+            }
+        }
+        Err(TrashRefusal::Busy { tag }.into())
+    }
+
+    async fn write_record(&self, id: &TrashId, record: &TrashedRelease, etag: Option<&str>) -> Result<Cas> {
+        put_json(self.backend.as_ref(), &self.trash_key(id), record, etag, &self.cipher).await
+    }
+
     /// Puts a trashed release or asset back. A release is created with
     /// `put_release(None)`, so it never replaces a release made since; an
     /// asset is appended to the tag's live release by CAS.
     ///
+    /// The record is claimed as [`TrashStatus::Restoring`] before the
+    /// metadata is written, so a purge can't delete its objects meanwhile. A
+    /// record left `Restoring` by a restore that stopped is taken over.
+    ///
     /// `Cas::Conflict` is a refusal by the release's current state: the tag
     /// has a release again (release record), or it has none or already has
     /// an asset of that filename (asset record), or the release kept
-    /// changing. Nothing was written then.
-    ///
-    /// Once the metadata is live the record is marked
-    /// [`TrashStatus::Restored`]; if that write is lost the record still says
-    /// trashed, which only keeps its objects from being deleted.
+    /// changing. The record goes back to [`TrashStatus::Trashed`] then. A
+    /// conflict is also what a retry gets once an earlier attempt's metadata
+    /// did land; the record then says trashed while the live release lists
+    /// its objects, which only keeps them from being deleted.
     ///
     /// # Errors
     ///
-    /// [`TrashRefusal::NoRecord`] or [`TrashRefusal::NotTrashed`]; a storage
-    /// or decrypt failure otherwise.
+    /// [`TrashRefusal::NoRecord`], [`TrashRefusal::NotTrashed`] (also while
+    /// a purge holds it) or [`TrashRefusal::Busy`]; a storage or decrypt
+    /// failure otherwise. A failure after the claim leaves the record
+    /// `Restoring`, and a new restore settles it.
     pub async fn restore_release(&self, id: &TrashId) -> Result<Cas> {
-        let (mut record, record_etag) = self.get_record(id).await?;
-        if record.status != TrashStatus::Trashed {
-            return Err(TrashRefusal::NotTrashed(id.clone()).into());
-        }
+        let mut record = self
+            .claim(
+                id,
+                &[TrashStatus::Trashed, TrashStatus::Restoring],
+                TrashStatus::Restoring,
+            )
+            .await?;
         let restored = match record.kind {
             TrashKind::Release => self.put_release(&record.meta, None).await?,
             TrashKind::Asset => self.append_asset(&record.meta).await?,
             TrashKind::Unknown => return Err(TrashRefusal::NotTrashed(id.clone()).into()),
         };
-        if restored == Cas::Conflict {
-            return Ok(Cas::Conflict);
-        }
-        record.status = TrashStatus::Restored;
-        let marked = put_json(
-            self.backend.as_ref(),
-            &self.trash_key(id),
-            &record,
-            Some(&record_etag),
-            &self.cipher,
-        )
-        .await
-        .with_context(|| format!("release {} restored, but not its trash record {id}", record.meta.tag))?;
+        record.status = match restored {
+            Cas::Ok => TrashStatus::Restored,
+            Cas::Conflict => TrashStatus::Trashed,
+        };
+        let (_, etag) = self.get_record(id).await?;
+        let marked = self.write_record(id, &record, Some(&etag)).await.with_context(|| {
+            format!(
+                "release {} restore settled, but not its trash record {id}",
+                record.meta.tag
+            )
+        })?;
         if marked == Cas::Conflict {
-            warn!(tag = record.meta.tag, %id, "release restored, its trash record changed meanwhile");
+            warn!(tag = record.meta.tag, %id, "release restore settled, its trash record changed meanwhile");
         }
-        Ok(Cas::Ok)
+        Ok(restored)
     }
 
     async fn append_asset(&self, trashed: &ReleaseMeta) -> Result<Cas> {
@@ -466,39 +513,45 @@ impl Remote {
     /// record goes; any object the tag's live release or another trashed
     /// record still lists is kept too.
     ///
+    /// A trashed record is claimed as [`TrashStatus::Purging`] before
+    /// anything is read for the deletes, so no restore can start after that
+    /// read; a record left `Purging` is finished.
+    ///
     /// # Errors
     ///
-    /// [`TrashRefusal::NoRecord`], or [`TrashRefusal::NotTrashed`] for a
-    /// record a newer version wrote. If the backend doesn't confirm every
-    /// object delete the record is kept, so the purge can be retried.
+    /// [`TrashRefusal::NoRecord`], [`TrashRefusal::NotTrashed`] for a record
+    /// a newer version wrote or a restore holds, or [`TrashRefusal::Busy`]. If
+    /// the backend doesn't confirm every object delete the record is kept, so
+    /// the purge can be retried.
     pub async fn purge_trashed(&self, id: &TrashId) -> Result<()> {
         let (record, _etag) = self.get_record(id).await?;
-        if record.status == TrashStatus::Unknown || record.kind == TrashKind::Unknown {
-            return Err(TrashRefusal::NotTrashed(id.clone()).into());
+        if record.status == TrashStatus::Restored && record.kind != TrashKind::Unknown {
+            return self.drop_record(id).await;
         }
-        if record.status == TrashStatus::Trashed {
-            let tag = &record.meta.tag;
-            let mut kept = self.trashed_objects(tag, Some(id)).await?;
-            let (live, live_etag) = self
-                .get_release(tag)
-                .await
-                .with_context(|| format!("reading release {tag} before purging {id}"))?;
-            if live_etag.is_some() {
-                kept.extend(live.assets.iter().map(|a| a.object_name().to_string()));
-            }
-            let keys: Vec<String> = deletable_objects(&record.meta)
-                .filter(|object| !kept.contains(*object))
-                .map(|object| self.key(&format!("{RELEASES_PREFIX}/{tag}/assets/{object}")))
-                .collect();
-            if !keys.is_empty() {
-                let outcome = self.backend.delete_many(&keys).await?;
-                if outcome.confirmed < outcome.attempted {
-                    anyhow::bail!(
-                        "purging {id}: {} of {} asset objects not deleted, record kept for a retry",
-                        outcome.attempted - outcome.confirmed,
-                        outcome.attempted
-                    );
-                }
+        let record = self
+            .claim(id, &[TrashStatus::Trashed, TrashStatus::Purging], TrashStatus::Purging)
+            .await?;
+        let tag = &record.meta.tag;
+        let mut kept = self.trashed_objects(tag, Some(id)).await?;
+        let (live, live_etag) = self
+            .get_release(tag)
+            .await
+            .with_context(|| format!("reading release {tag} before purging {id}"))?;
+        if live_etag.is_some() {
+            kept.extend(live.assets.iter().map(|a| a.object_name().to_string()));
+        }
+        let keys: Vec<String> = deletable_objects(&record.meta)
+            .filter(|object| !kept.contains(*object))
+            .map(|object| self.key(&format!("{RELEASES_PREFIX}/{tag}/assets/{object}")))
+            .collect();
+        if !keys.is_empty() {
+            let outcome = self.backend.delete_many(&keys).await?;
+            if outcome.confirmed < outcome.attempted {
+                anyhow::bail!(
+                    "purging {id}: {} of {} asset objects not deleted, record kept for a retry",
+                    outcome.attempted - outcome.confirmed,
+                    outcome.attempted
+                );
             }
         }
         self.drop_record(id).await
