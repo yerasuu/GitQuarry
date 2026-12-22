@@ -12,6 +12,7 @@ mod comments;
 mod dto;
 mod events;
 mod issues;
+mod listing;
 mod milestones;
 mod push;
 
@@ -21,8 +22,8 @@ use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::IssueStatus;
 use crate::validate;
 use anyhow::{Context, Result};
-use axum::Router;
 use axum::routing::{get, post};
+use axum::{Extension, Router};
 use gitquarry_wire::ipc::{AcceptedTokens, require_internal_token};
 use gitquarry_wire::shutdown::{Grace, ModuleShutdown};
 use std::sync::Arc;
@@ -99,6 +100,7 @@ fn actor_from(raw: &str) -> Result<&str, Box<Response>> {
 }
 
 pub fn router(state: Arc<TrackerState>) -> Router {
+    let listings = Arc::new(listing::IssueListings::default());
     Router::new()
         .route("/_internal/health", get(handler_health))
         .route(
@@ -193,6 +195,11 @@ pub fn router(state: Arc<TrackerState>) -> Router {
             "/_internal/tracker/merge-request-merged",
             post(push::handler_merge_request_merged),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&listings),
+            listing::forget_on_write,
+        ))
+        .layer(Extension(listings))
         .with_state(state)
 }
 

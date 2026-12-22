@@ -2,14 +2,19 @@
 //! state/field id lookups.
 
 use super::dto::{issue_ref_dto, issue_refs_dto, issue_summary};
+use super::listing::IssueListings;
 use super::*;
+use crate::storage::issues::IssueMeta;
+use axum::Extension;
 
 // ---- issues ----
 
 /// `?numbers=1,2,3` reads only those issues, each with one get, instead of
-/// every issue of the repo: what a board needs for its cards.
+/// every issue of the repo: what a board needs for its cards. Without it
+/// the answer may come from [`IssueListings`].
 pub(super) async fn handler_issue_list(
     State(state): State<Arc<TrackerState>>,
+    Extension(listings): Extension<Arc<IssueListings>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
     let target = match target_from(&params) {
@@ -30,23 +35,25 @@ pub(super) async fn handler_issue_list(
         Ok(states) => states,
         Err(e) => return error_response(e),
     };
+    let wanted = |issue: &IssueMeta| status_filter.is_none_or(|status| issue.status(&states) == status);
     let listed = match numbers {
-        Some(numbers) => issue::get_many(&state, &target, &numbers).await.map(|mut issues| {
-            if let Some(status) = status_filter {
-                issues.retain(|issue| issue.status(&states) == status);
-            }
-            issues
-        }),
-        None => issue::list(&state, &target, status_filter).await,
-    };
-    match listed {
-        Ok(issues) => Json(
+        Some(numbers) => issue::get_many(&state, &target, &numbers).await.map(|issues| {
             issues
                 .into_iter()
+                .filter(|issue| wanted(issue))
                 .map(|issue| issue_summary(issue, &states))
-                .collect::<Vec<_>>(),
-        )
-        .into_response(),
+                .collect::<Vec<_>>()
+        }),
+        None => listings.issues(&state, &target).await.map(|issues| {
+            issues
+                .iter()
+                .filter(|issue| wanted(issue))
+                .map(|issue| issue_summary(issue.clone(), &states))
+                .collect()
+        }),
+    };
+    match listed {
+        Ok(issues) => Json(issues).into_response(),
         Err(e) => error_response(e),
     }
 }

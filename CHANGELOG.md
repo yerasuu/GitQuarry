@@ -111,6 +111,11 @@ serves for the running version.
 
 ### Security
 
+- `gitquarry-tracker` keeps a repo's issue list in memory for up to 10 seconds
+  instead of reading every issue on each request to the issue list, the `#`
+  completion and `GET /_api/v1/repos/{uid}/issues`. A change made through it
+  shows at once, one made to the bucket by another process within those 10
+  seconds, and access to the repo is still checked on every request.
 - Only a repo the peer lists as public can be forked from it. Before, anyone
   who knew the name of a peer's unlisted repo could fork it, which made a
   public, listed copy here.

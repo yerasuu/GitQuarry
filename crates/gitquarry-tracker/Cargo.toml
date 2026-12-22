@@ -15,7 +15,7 @@ s3db = { workspace = true, features = ["streaming"] }
 s3db-crypto = { workspace = true }
 
 futures = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "fs"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "fs", "sync"] }
 axum = { workspace = true }
 # Outbound calls to gitquarry-core's own loopback `/_internal/*` API.
 reqwest = { workspace = true }

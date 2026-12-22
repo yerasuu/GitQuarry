@@ -1,0 +1,156 @@
+//! Issue listings kept in memory for a moment: a listing reads and decrypts
+//! every issue of the repo, and the issue list, the `#` completion and the
+//! API's list each ask for one per request.
+//!
+//! Holds no permission decision. Core checks the requester's access to the
+//! repo before every call it makes here, so a revoked grant never gets as
+//! far as a kept listing.
+
+use crate::state::{TrackerState, TrackerTarget};
+use crate::storage::issues::{self, IssueMeta};
+use anyhow::Result;
+use axum::extract::{Query, Request, State};
+use axum::http::Method;
+use axum::middleware::Next;
+use axum::response::Response;
+use gitquarry_wire::Uid;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use tokio::sync::OnceCell;
+
+/// How long a listing answers without being read again. Every write through
+/// this process drops the repo's listing, so this only bounds what comes
+/// from elsewhere: another process on the bucket, or a write whose request
+/// was cut off while storage was still applying it.
+const TTL: Duration = Duration::from_secs(10);
+
+/// Text all kept listings hold together. The newest one stays whatever its
+/// size: the repo too big for the budget is the one whose scan costs most.
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+struct Loaded {
+    at: Instant,
+    bytes: usize,
+    issues: Arc<Vec<IssueMeta>>,
+}
+
+/// Empty while its scan runs; whoever asks meanwhile waits for that scan.
+type Slot = Arc<OnceCell<Loaded>>;
+
+#[derive(Default)]
+pub(super) struct IssueListings {
+    slots: Mutex<HashMap<Uid, Slot>>,
+}
+
+impl IssueListings {
+    /// A panic can't leave the map half-updated: each change to it is one
+    /// insert or remove.
+    fn lock(&self) -> MutexGuard<'_, HashMap<Uid, Slot>> {
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn slot(&self, uid: &Uid) -> Slot {
+        let mut slots = self.lock();
+        slots.retain(|_, slot| match slot.get() {
+            Some(loaded) => loaded.at.elapsed() < TTL,
+            // Nobody else holds it: its scan failed or its request went away.
+            None => Arc::strong_count(slot) > 1,
+        });
+        Arc::clone(slots.entry(uid.clone()).or_default())
+    }
+
+    /// Every issue of `target`, newest first, as of some moment after the
+    /// last write that finished before this call.
+    ///
+    /// # Errors
+    ///
+    /// When the bucket can't be listed; the next call tries again.
+    pub(super) async fn issues(&self, state: &TrackerState, target: &TrackerTarget) -> Result<Arc<Vec<IssueMeta>>> {
+        let slot = self.slot(&target.uid);
+        let loaded = slot
+            .get_or_try_init(|| async {
+                let issues = issues::list_issues(&state.backend, &state.cipher, &target.uid).await?;
+                let bytes = issues
+                    .iter()
+                    .map(|issue| size_of::<IssueMeta>() + issue.title.len() + issue.body.len())
+                    .sum();
+                anyhow::Ok(Loaded {
+                    at: Instant::now(),
+                    bytes,
+                    issues: Arc::new(issues),
+                })
+            })
+            .await?;
+        self.shed(&slot);
+        Ok(Arc::clone(&loaded.issues))
+    }
+
+    /// Drops the oldest listings until the rest fit [`MAX_BYTES`], never
+    /// `keep`.
+    fn shed(&self, keep: &Slot) {
+        let mut slots = self.lock();
+        let mut held: Vec<_> = slots
+            .iter()
+            .filter_map(|(uid, slot)| slot.get().map(|loaded| (loaded.at, loaded.bytes, uid.clone())))
+            .collect();
+        let mut total: usize = held.iter().map(|(_, bytes, _)| bytes).sum();
+        if total <= MAX_BYTES {
+            return;
+        }
+        held.sort_unstable_by_key(|(at, ..)| *at);
+        for (_, bytes, uid) in held {
+            if total <= MAX_BYTES {
+                break;
+            }
+            if slots.get(&uid).is_some_and(|slot| !Arc::ptr_eq(slot, keep)) {
+                slots.remove(&uid);
+                total -= bytes;
+            }
+        }
+    }
+
+    /// `None` drops every listing, for a write that doesn't say in its URL
+    /// which repo it touches.
+    fn forget(&self, uid: Option<&Uid>) {
+        let mut slots = self.lock();
+        match uid {
+            Some(uid) => {
+                slots.remove(uid);
+            }
+            None => slots.clear(),
+        }
+    }
+}
+
+/// Forgets when dropped, so a write whose request is cut off or panics
+/// midway still does.
+struct ForgetOnDrop<'a> {
+    listings: &'a IssueListings,
+    uid: Option<Uid>,
+}
+
+impl Drop for ForgetOnDrop<'_> {
+    fn drop(&mut self) {
+        self.listings.forget(self.uid.as_ref());
+    }
+}
+
+/// Drops the repo's kept listing once a write to it ends and before its
+/// answer leaves, whatever the outcome. Doing it at the end also discards a
+/// scan that started during the write and may have missed it; one that
+/// started before can still finish, but only answers requests that were
+/// already waiting for it.
+pub(super) async fn forget_on_write(State(listings): State<Arc<IssueListings>>, req: Request, next: Next) -> Response {
+    if req.method() == Method::GET {
+        return next.run(req).await;
+    }
+    let uid = Query::<HashMap<String, String>>::try_from_uri(req.uri())
+        .ok()
+        .and_then(|Query(params)| crate::validate::validate_uid(params.get("uid")?).ok());
+    let _forget = ForgetOnDrop {
+        listings: &listings,
+        uid,
+    };
+    next.run(req).await
+}
