@@ -200,7 +200,8 @@ There is no `/_profile/<user>/tokens` and no `/_peers/{name}/ban`: tokens live a
   mirrored, otherwise they are sent to the login page. A logged-in user triggers
   the fetch.
 - Limits (core): a mirror is re-fetched at most once a minute; at most 4 peer
-  fetches run at once (a request waits up to 30 s for a slot, then 503); each git
+  fetches run at once, one per peer plus a single second one shared by all
+  peers (a request waits up to 30 s for a slot, then 503); each git
   run is killed after 10 minutes or once the pack it writes passes 1 GiB; a peer
   gets at most 256 mirrors; a failed first fetch leaves no mirror behind. The
   mirror lives under the mirrors dir at `_remote/<peer>/<repo>` and ages out

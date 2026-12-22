@@ -14,10 +14,12 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 /// process, a connection and up to a pack's worth of disk.
 const MAX_CONCURRENT_PEER_FETCHES: usize = 4;
 
-/// Of those, how many one peer may hold: a peer that answers slowly, or not
-/// at all, keeps its slots until the fetch is given up on, and must not keep
-/// the other peers' repos from being fetched meanwhile.
-const MAX_CONCURRENT_FETCHES_PER_PEER: usize = 2;
+/// Of those, how many are a second fetch from a peer that already runs one,
+/// across every peer. A peer that answers slowly, or not at all, keeps its
+/// slots until the fetch is given up on, and must not keep the other peers'
+/// repos from being fetched meanwhile: with one each and a single spare, it
+/// takes three such peers, not two, to hold them all.
+const MAX_SECOND_FETCHES: usize = 1;
 
 /// How long a request waits for one of those before giving up with
 /// [`PeerFetchBusy`].
@@ -36,15 +38,17 @@ pub const MAX_MIRRORS_PER_PEER: usize = 256;
 /// connections, which every `AppContext` in the process shares.
 static PEER_FETCH_SLOTS: Semaphore = Semaphore::const_new(MAX_CONCURRENT_PEER_FETCHES);
 
-/// Each peer's own slots, by the name it is linked under, while any of them
-/// is taken or waited for.
+static SECOND_FETCH_SLOTS: Semaphore = Semaphore::const_new(MAX_SECOND_FETCHES);
+
+/// Each peer's own slot, by the name it is linked under, while it is taken or
+/// waited for.
 static PER_PEER_SLOTS: LazyLock<Mutex<HashMap<String, Arc<Semaphore>>>> = LazyLock::new(Mutex::default);
 
 /// Written into a peer mirror when a fetch into it starts; its mtime is the
 /// time of the last attempt.
 const FETCH_MARKER: &str = "gitquarry-peer-fetch";
 
-/// Every fetch slot, or every one this peer may hold, stayed taken for the whole wait: the server is
+/// Every fetch slot, or every one open to this peer, stayed taken for the whole wait: the server is
 /// busy, not the peer broken, so the caller can answer "try again later".
 #[derive(Debug)]
 pub struct PeerFetchBusy;
@@ -57,13 +61,19 @@ impl std::fmt::Display for PeerFetchBusy {
 
 impl std::error::Error for PeerFetchBusy {}
 
+/// What a peer's fetch counts against besides the shared slots.
+enum PeerShare {
+    Own { _slot: OwnedSemaphorePermit },
+    Second { _slot: SemaphorePermit<'static> },
+}
+
 /// The right to run one fetch from a peer, until dropped.
 pub(super) struct FetchSlot {
-    _peer: OwnedSemaphorePermit,
+    _share: PeerShare,
     _any: SemaphorePermit<'static>,
 }
 
-fn peer_slots(label: &str) -> Arc<Semaphore> {
+fn peer_slot(label: &str) -> Arc<Semaphore> {
     let mut peers = PER_PEER_SLOTS.lock().unwrap_or_else(PoisonError::into_inner);
     // Unlinked and renamed peers would otherwise stay for as long as the
     // process runs; one in use has a permit or a waiter holding its `Arc`.
@@ -71,7 +81,7 @@ fn peer_slots(label: &str) -> Arc<Semaphore> {
     Arc::clone(
         peers
             .entry(label.to_owned())
-            .or_insert_with(|| Arc::new(Semaphore::new(MAX_CONCURRENT_FETCHES_PER_PEER))),
+            .or_insert_with(|| Arc::new(Semaphore::new(1))),
     )
 }
 
@@ -79,11 +89,18 @@ fn peer_slots(label: &str) -> Arc<Semaphore> {
 ///
 /// [`PeerFetchBusy`] when no slot frees up within the wait.
 pub(super) async fn fetch_slot(label: &str) -> Result<FetchSlot> {
-    // The peer's own slot first: queueing for it must not hold a shared one.
+    // The peer's share first: queueing for it must not hold a shared slot.
     let slot = async {
-        let peer = peer_slots(label).acquire_owned().await.ok()?;
+        let share = tokio::select! {
+            biased;
+            own = peer_slot(label).acquire_owned() => PeerShare::Own { _slot: own.ok()? },
+            second = SECOND_FETCH_SLOTS.acquire() => PeerShare::Second { _slot: second.ok()? },
+        };
         let any = PEER_FETCH_SLOTS.acquire().await.ok()?;
-        Some(FetchSlot { _peer: peer, _any: any })
+        Some(FetchSlot {
+            _share: share,
+            _any: any,
+        })
     };
     tokio::time::timeout(PEER_FETCH_QUEUE_WAIT, slot)
         .await

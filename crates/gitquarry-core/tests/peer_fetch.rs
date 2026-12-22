@@ -11,6 +11,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Held by every test that keeps a peer hanging: the fetch slots are shared by
+/// the whole process, so two of these at once would starve each other.
+static HANGING_PEERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Another instance serving a public `acme/demo` whose one commit holds
 /// `bytes` of data that doesn't compress, over git smart-HTTP.
 async fn git_peer(root: &Path, bytes: usize) -> String {
@@ -142,6 +146,7 @@ async fn wait_for_processes(needle: &str, done: impl Fn(&[String]) -> bool) -> V
 /// leaves it connected to the peer.
 #[tokio::test]
 async fn an_abandoned_view_of_a_silent_peer_leaves_no_git_process_running() {
+    let _turn = HANGING_PEERS.lock().await;
     let addr = silent_peer().await.to_string();
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::lab_peers(dir.path()));
@@ -179,26 +184,29 @@ async fn listing_a_peers_refs_gives_up_on_a_stalled_connection() {
     assert!(line.contains("http.lowSpeedTime=60"), "{line}");
 }
 
-/// More views of a silent peer than there are fetch slots in the whole
+/// More views of silent peers than there are fetch slots in the whole
 /// process must still leave room for the other peers.
 #[tokio::test]
-async fn a_silent_peer_does_not_take_the_fetch_slots_of_the_others() {
+async fn two_silent_peers_do_not_take_the_fetch_slots_of_the_others() {
+    let _turn = HANGING_PEERS.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let good = git_peer(&dir.path().join("peer"), 1024).await;
     let good = good.strip_suffix("/acme/demo").unwrap();
-    let addr = silent_peer().await.to_string();
+    let addrs = [silent_peer().await.to_string(), silent_peer().await.to_string()];
     let ctx = Arc::new(gitquarry_test_support::lab_peers(&dir.path().join("here")));
-    let views: Vec<_> = (0..6)
+    let views: Vec<_> = (0..12)
         .map(|n| {
-            let (ctx, base) = (Arc::clone(&ctx), format!("http://{addr}"));
+            let (ctx, base) = (Arc::clone(&ctx), format!("http://{}", addrs[n % 2]));
             tokio::spawn(async move {
-                let name = format!("acme/r{n}");
-                ctx.open_remote_mirror_at("silent", &base, &name).await.is_ok()
+                let (peer, name) = (format!("silent-{}", n % 2), format!("acme/r{n}"));
+                ctx.open_remote_mirror_at(&peer, &base, &name).await.is_ok()
             })
         })
         .collect();
     let dialing = |lines: &[String]| lines.iter().any(|line| line.contains("remote-http"));
-    assert!(dialing(&wait_for_processes(&addr, dialing).await));
+    for addr in &addrs {
+        assert!(dialing(&wait_for_processes(addr, dialing).await));
+    }
     // Long enough for every view to have asked for its slot.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -211,7 +219,7 @@ async fn a_silent_peer_does_not_take_the_fetch_slots_of_the_others() {
         view.abort();
     }
 
-    assert!(fetched.expect("the fetch waited for the silent peer").is_ok());
+    assert!(fetched.expect("the fetch waited for the silent peers").is_ok());
 }
 
 #[tokio::test]
