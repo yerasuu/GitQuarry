@@ -100,7 +100,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry fsck --git [--repo NAME] [--tmp-dir PATH] [--timeout SECS]` | Check that every object a repo's refs reach is in the bucket's packs (`git fsck --connectivity-only` on a temporary copy rebuilt from the bucket), for one repo or all. Report only; exit 1 if a repo fails or can't be rebuilt. Each repo is downloaded whole under `--tmp-dir` (default the system temp dir, often a tmpfs; there is no free-space pre-check, so size it for the largest repo) and git is killed after `--timeout` seconds (default 900). Only meaningful on a quiet repo: a push or repack during the check can report a healthy repo as broken |
 | `gitquarry fsck --archived-credentials [--apply]` | Count, per collection, the sealed copies the storage archived of deleted users, personal and federation access tokens, peer credentials, external or publish mirrors and webhooks (counts only, never contents). `--apply` forgets them and counts again; exit 0 none left, 1 a copy is left or the bucket failed. Without `--apply` nothing changes |
 | `gitquarry repack <repo> [--max-pack-size BYTES] [--apply]` | Consolidate a repo's accumulated packs into as few as fit under the cap (1 GiB by default); keeps the objects of refs an external mirror deleted that can still be restored |
-| `gitquarry repos list\|archive\|unarchive\|delete\|restore\|move NAMESPACE\|visibility VALUE\|purge [SELECTORS] [--apply --plan-digest HEX] [--json]` | Bulk repo management, see [Bulk repo management](#bulk-repo-management) |
+| `gitquarry repos list\|archive\|unarchive\|delete\|restore\|move NAMESPACE\|visibility VALUE\|purge\|reconcile-usage [SELECTORS] [--apply --plan-digest HEX] [--json]` | Bulk repo management, see [Bulk repo management](#bulk-repo-management) |
 | `gitquarry mirror deletions --repo OWNER/NAME [--mirror ID]` | List each external mirror's queued deletions and the records of those it applied (`restorable`, `restored`, `expired`) |
 | `gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side local\|remote [--apply]` | Recreate a branch or tag a mirror deleted, at its recorded sha, on the side it was deleted from; never over a ref that exists again. Without `--apply` it only says what it would do |
 | `gitquarry mirror diff --repo OWNER/NAME --mirror ID --ref REF [--file PATH] [--local-offset N] [--remote-offset N]` | Show how a diverged branch or tag differs between this repo and the mirror's remote: both shas, merge base, each side's own commits and changed files (same limits as the web view); `--file` shows that path's patch on each side. Read-only |
@@ -205,7 +205,28 @@ none. Below come the `--top N` largest repos of the selection (default 10).
 Selectors narrow it, so `--inactive-since 365d --usage` shows what idle
 repos hold. With `--json`: `owners` and `top`.
 
+`repos reconcile-usage` corrects the `lfs_bytes` counter that the quota gate
+sums. Uploads only ever add to it, so an upload counted before it landed, or
+an LFS object removed out of band, leaves drift charged to the owner. For
+each selected repo it lists the repo's LFS objects in the bucket (one
+listing, nothing downloaded; the plaintext size is derived from each sealed
+object's size, and an object whose size fits no sealed stream makes that repo
+`failed` rather than guessed) and prints `recorded`, `actual` and `delta`
+with a `state`: `in_sync`, `drifted` (dry-run), `corrected`, `purging`,
+`conflict` or `failed`. Without `--apply` nothing is written. With `--apply`
+(no `--plan-digest`: every write is a CAS on the etag it read, after
+measuring again, so a concurrent upload makes the write conflict rather than
+be overwritten) each drifted repo is written and audited as
+`repo.reconcile_usage`; a repo whose config changes on five attempts in a row
+is reported as `conflict` and left alone, and a repo with a purge under way
+(`purging`) is never touched. Exit 1 if any repo ended in `conflict` or
+`failed`. `pack_bytes` is not touched here: `gitquarry repack` corrects it.
+With `--json`: `applied` and `repos` (`recorded_bytes`, `actual_bytes`,
+`delta_bytes`, `state`, `error`).
+
 ```sh
+gitquarry repos reconcile-usage --namespace alice
+gitquarry repos reconcile-usage --namespace alice --apply
 gitquarry repos list --usage --top 20
 gitquarry repos list --usage --inactive-since 365d
 gitquarry repos archive --inactive-since 365d --namespace old-team
