@@ -39,6 +39,9 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 # allow_http = false               # also accept http:// destinations
 # allow_hosts = []                 # exact host names trusted to resolve to private space
 # allow_cidrs = []                 # ranges or single addresses delivery may reach
+
+# [hooks]                         # the pre-receive hook's operator log
+# log_max_mib = 16                 # size at which gitquarry-hook.log rotates (default 16)
 ```
 
 Repo webhooks are delivered from the server itself, so a destination is
@@ -56,6 +59,11 @@ metadata endpoints (`169.254.169.254`, `100.100.100.200`, `192.0.0.192`,
 `fd00:ec2::254`) stay refused even inside an allowed range or behind an allowed
 name, unless `allow_cidrs` lists that exact address. A malformed entry stops
 startup; `gitquarry config check` prints the policy in force.
+
+`gitquarry-hook.log`, in each mirror's git directory, is the pre-receive hook's operator log, one append per
+push. Once it passes `log_max_mib` the file moves to `gitquarry-hook.log.1`,
+replacing the previous rotation, and a fresh log starts: two generations at
+most, so it never grows without bound. A push never fails because of rotation.
 
 Every secret, here and in the federation, tracker and artifacts configs
 (`passphrase`, `internal_token`, `internal_token_previous`, and a bucket's `access_key_id` and
