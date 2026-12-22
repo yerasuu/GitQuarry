@@ -23,6 +23,15 @@ fn git_data_classifies_as_git() {
     assert_eq!(classify("repos/abc123/objects/pack/pack-deadbeef.idx"), Class::Git);
 }
 
+/// The catalog is git data, and mutable: skipping it on a same-size match
+/// would leave the replica with a catalog that misses the newest packs.
+#[test]
+fn the_pack_catalog_is_mutable_git_data() {
+    assert_eq!(classify("repos/abc123/packs.json"), Class::Git);
+    assert!(!is_immutable("repos/abc123/packs.json"));
+    assert!(is_immutable("repos/abc123/objects/pack/pack-deadbeef.pack"));
+}
+
 #[test]
 fn lfs_objects_and_locks_are_different_classes() {
     assert_eq!(classify("repos/abc123/lfs/0123abcd"), Class::Lfs);

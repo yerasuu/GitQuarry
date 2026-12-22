@@ -27,7 +27,11 @@ pub enum Class {
     /// else: it's the one object that isn't sealed under the data key,
     /// because it's what holds that key.
     Bootstrap,
-    /// `refs.json` plus `objects/pack/*` — a repo's git data.
+    /// `refs.json`, the pack catalog `packs.json` and `objects/pack/*` — a
+    /// repo's git data. Retired packs stay under `objects/pack/` (the
+    /// catalog marks them, `storage::remote::PackCatalog::retired`) and are
+    /// carried like live ones: a restore of an older `refs.json` may need
+    /// them.
     Git,
     /// `lfs/<oid>` and `gitquarry-artifacts`' `artifacts/blobs/<sha256>` —
     /// content-addressed, so never rewritten. Artifact blobs share the LFS
@@ -178,7 +182,10 @@ fn classify_repo(rest: &str) -> Class {
     let Some((_uid, tail)) = rest.split_once('/') else {
         return Class::Unknown;
     };
-    if tail == crate::storage::remote::MANIFEST_SUFFIX || tail.starts_with("objects/pack/") {
+    if tail == crate::storage::remote::MANIFEST_SUFFIX
+        || tail == crate::storage::remote::PACK_CATALOG_SUFFIX
+        || tail.starts_with("objects/pack/")
+    {
         return Class::Git;
     }
     // `lfs/` before `lfs-locks/` reads like an ordering trap but isn't:
@@ -322,7 +329,8 @@ fn classify_index(rest: &str) -> Class {
 ///
 /// Deliberately per *key*, not per class: `Class::Git` covers both
 /// `objects/pack/*` (named after its own content hash, so a same-named pack
-/// is the same pack) and `refs.json` (rewritten on every single push).
+/// is the same pack) and `refs.json` and `packs.json` (rewritten by every
+/// push and repack).
 /// Getting this wrong in the permissive direction is the worst bug this
 /// system can have — a mutable object wrongly called immutable stops being
 /// copied the moment its size happens to match, and the replica goes
