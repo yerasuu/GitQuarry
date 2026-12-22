@@ -177,7 +177,6 @@ pub async fn merge_release_link(
             Cas::Ok => return Ok(()),
             Cas::Conflict if attempt < UPDATE_MAX_RETRIES => {
                 gitquarry_core::storage::cas_retry_backoff(attempt).await;
-                continue;
             }
             Cas::Conflict => break,
         }
@@ -215,8 +214,8 @@ pub async fn delete_release_link(
     mirror_id: &str,
     tag: &str,
 ) -> Result<()> {
-    let _ = release_links_collection(uid, mirror_id)
+    release_links_collection(uid, mirror_id)
         .delete(backend, cipher, &link_key(tag))
-        .await;
+        .await?;
     Ok(())
 }
