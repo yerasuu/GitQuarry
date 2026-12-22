@@ -137,6 +137,12 @@ no redirects. `allow_insecure_peers = true` in that `[federation]` section
 lifts it for a lab, like the key of the same name in
 `gitquarry-federation.toml`.
 
+An `ssh://` peer named by host is reached at the checked address, so
+`~/.ssh/config` blocks for its name, `core.sshCommand`, `GIT_SSH_COMMAND` and
+`SSH_AUTH_SOCK` do not apply to it; its host key must be in `known_hosts`
+under the name. See
+[federation-concept.md](federation-concept.md#ssh-configuration-for-ssh-peers).
+
 Federation itself reads `gitquarry-federation.toml` (see
 `deploy/gitquarry-federation.minio-test.toml.example`). Peers are reached over
 `https://` only (`ssh://` is also accepted for a git URL), because peer calls

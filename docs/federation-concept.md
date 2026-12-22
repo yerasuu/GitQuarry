@@ -245,12 +245,40 @@ another name: an instance that changed its name is deleted, then linked anew.
   whose URL fails today's rule is sent no request or credential and is marked on
   `/_peers`.
 - Core fetches from an `ssh://` peer at the checked address with
-  `HostKeyAlias`, batch mode, and its own `core.sshCommand`.
+  `HostKeyAlias`, batch mode, and its own `core.sshCommand` (see below).
 - Every git run against a peer ignores the server account's own git setup:
   system and user git config, credential helpers and `~/.netrc`. ssh keys and
   `~/.ssh/config` still apply.
 - A peer linked by gossip must have its git URL on the host of its web URL; an
   admin may link a peer whose git service is elsewhere.
+
+### ssh configuration for `ssh://` peers
+
+ssh would resolve the peer's name again, so under the secure transport core
+puts the first checked address in the URL and runs git with
+`core.sshCommand=ssh -o BatchMode=yes -o 'HostKeyAlias=<name>'`
+(`[<name>]:<port>` off port 22). For a peer whose URL names a host:
+
+- `Host` and `Match host` blocks in the server user's `~/.ssh/config` or in
+  `/etc/ssh/ssh_config` that match the name no longer apply, because ssh is
+  given the address. A `User`, `Port`, `IdentityFile`, `ProxyJump` or
+  `ProxyCommand` set there is lost. `Host *` blocks still apply. Put the user
+  and port in the peer's git URL, and keep the key in a default identity file
+  or under `Host *`.
+- `core.sshCommand` from git's own configuration is overridden.
+- The host key is looked up and recorded under the name, so `known_hosts`
+  needs an entry for `<name>` (or `[<name>]:<port>`), not for the address.
+  Batch mode cannot prompt: an unknown key or an encrypted identity file fails
+  the fetch.
+
+A URL that already names an IP address, and any peer under
+`allow_insecure_peers`, is not pinned: core sets no `core.sshCommand`, so the
+one in git's configuration and the matching `~/.ssh/config` blocks apply.
+
+Pinned or not, git runs against a peer with a cleared environment:
+`GIT_SSH_COMMAND`, `GIT_SSH` and `SSH_AUTH_SOCK` of the server process are not
+passed on, so a key held only by an ssh agent is not offered unless the ssh
+configuration names the agent's socket (`IdentityAgent`).
 
 ### Access levels
 
