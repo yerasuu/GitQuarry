@@ -70,3 +70,74 @@ async fn escapes_a_hostile_peer_name() {
     assert!(!html.contains("<script>alert"));
     assert!(html.contains("&lt;script&gt;alert(&#39;x&#39;)&amp;&quot;y&quot;&lt;/script&gt;"));
 }
+
+async fn post(state: &Arc<FederationState>, form: &str) -> String {
+    let req = Request::post("/_peers")
+        .header("x-gitquarry-user", "alice")
+        .header("x-gitquarry-csrf", "csrf-from-core")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(form.to_string()))
+        .unwrap();
+    send(&router(Arc::clone(state)), req).await.body
+}
+
+async fn stored_override(state: &FederationState, name: &str) -> Option<u32> {
+    access::get_peer(state.backend.as_ref(), &state.cipher, name)
+        .await
+        .unwrap()
+        .unwrap()
+        .rate_limit_override
+}
+
+/// A peer's own public rate limit is the moderator's to set (FED-D-018),
+/// and takes effect at the next request, not after a cache expires.
+#[tokio::test]
+async fn a_moderator_sets_and_clears_a_peers_rate_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(FederationState {
+        rate_limit_public_max: 1,
+        ..Arc::unwrap_or_clone(federation_state(dir.path(), "http://127.0.0.1:1"))
+    });
+    let peer = Peer {
+        name: "acme".to_string(),
+        web_base_url: "https://203.0.113.9".to_string(),
+        git_base_url: "https://203.0.113.9".to_string(),
+        ..Default::default()
+    };
+    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+        .await
+        .unwrap();
+    let from_acme = || async {
+        let req = Request::get("/_api/banned-peers")
+            .header("x-forwarded-for", "203.0.113.9")
+            .body(Body::empty())
+            .unwrap();
+        send(&router(Arc::clone(&state)), req).await.status
+    };
+    assert_eq!(from_acme().await, StatusCode::OK);
+    assert_eq!(from_acme().await, StatusCode::TOO_MANY_REQUESTS);
+
+    let html = post(
+        &state,
+        "csrf=csrf-from-core&action=set_rate_limit&name=acme&rate_limit=5",
+    )
+    .await;
+    assert_eq!(stored_override(&state, "acme").await, Some(5));
+    assert!(html.contains(r#"name="rate_limit" value="5""#), "{html}");
+    assert_eq!(from_acme().await, StatusCode::OK);
+
+    let html = post(
+        &state,
+        "csrf=csrf-from-core&action=set_rate_limit&name=acme&rate_limit=lots",
+    )
+    .await;
+    assert!(html.contains("invalid rate limit"), "{html}");
+    assert_eq!(stored_override(&state, "acme").await, Some(5));
+
+    post(
+        &state,
+        "csrf=csrf-from-core&action=set_rate_limit&name=acme&rate_limit=",
+    )
+    .await;
+    assert_eq!(stored_override(&state, "acme").await, None);
+}

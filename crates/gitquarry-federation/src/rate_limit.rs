@@ -120,8 +120,8 @@ impl PeerRateLimiter {
 }
 
 /// How long the linked peers' `rate_limit_override`s are reused before
-/// storage is read again: an override changed on `/_peers` applies within
-/// this.
+/// storage is read again. `/_peers` drops them at once
+/// ([`PeerOverrides::forget`]); this bounds how stale they get otherwise.
 const PEER_OVERRIDES_TTL: Duration = Duration::from_secs(30);
 
 /// Each linked peer's `rate_limit_override`, by the hosts of its URLs, read
@@ -160,6 +160,12 @@ impl PeerOverrides {
             by_host,
         });
         found
+    }
+
+    /// Drops what was read, so the next request reads the overrides again:
+    /// for a change made on this instance, which shouldn't wait out the TTL.
+    pub async fn forget(&self) {
+        *self.inner.write().await = None;
     }
 }
 

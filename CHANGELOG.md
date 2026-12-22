@@ -60,6 +60,9 @@ serves for the running version.
 - `[mirrors] asset_trusted_cidrs`: private ranges an asset download redirect
   may reach, for a forge whose asset storage is on a private network.
 - `gitquarry repos list --usage` and `gitquarry repos reconcile-usage`.
+- `/_peers` sets a linked peer's own public rate limit (requests per window
+  for callers at the address of its web or git URL); an empty field returns
+  it to the instance's limit. It applies to the next request.
 
 ### Changed
 
@@ -167,10 +170,9 @@ serves for the running version.
   proxy's own, which every caller used to share; an IPv6 client counts as
   its /64.
 - Federation's public rate limit no longer reads the bucket for each
-  request: the peers' rate limit overrides are read at most every 30 s (an
-  override changed on `/_peers` applies within that), and a client that sent
-  as many unknown bearer tokens as the public limit allows has its tokens
-  ignored until the window frees up.
+  request: the peers' rate limit overrides are read at most every 30 s, and
+  a client that sent as many unknown bearer tokens as the public limit allows
+  has its tokens ignored until the window frees up.
 
 ## [0.7.0] — 2026-12-19
 

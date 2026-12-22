@@ -24,6 +24,16 @@ fn parse_access_level(s: &str) -> Option<PeerAccessLevel> {
     }
 }
 
+/// `Some(None)` for an empty field (back to the instance's ceiling),
+/// `None` for anything that isn't a request count.
+fn parse_rate_limit(value: &str) -> Option<Option<u32>> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Some(None);
+    }
+    value.parse().ok().map(Some)
+}
+
 fn access_level_value(level: PeerAccessLevel) -> &'static str {
     match level {
         PeerAccessLevel::BrowseOnly => "browse_only",
@@ -77,6 +87,8 @@ pub(crate) struct PeersForm {
     access_level: String,
     #[serde(default)]
     reason: String,
+    #[serde(default)]
+    rate_limit: String,
 }
 
 pub(crate) async fn handler_peers_post(
@@ -150,9 +162,27 @@ pub(crate) async fn handler_peers_post(
             Ok(false) => Some(format!("'{}' isn't currently banned", form.name.trim())),
             Err(e) => Some(e.to_string()),
         },
+        "set_rate_limit" => match parse_rate_limit(&form.rate_limit) {
+            None => Some(format!("invalid rate limit: {}", form.rate_limit)),
+            Some(max) => {
+                match domain::peer::set_rate_limit_override(
+                    state.backend.as_ref(),
+                    &state.cipher,
+                    form.name.trim(),
+                    max,
+                )
+                .await
+                {
+                    Ok(()) => None,
+                    Err(e) => Some(e.to_string()),
+                }
+            }
+        },
         "request_sister" => request_sister(&state, form.name.trim()).await,
         other => Some(format!("unknown action: {other}")),
     };
+    // Any of these can change whose address carries which override.
+    state.peer_overrides.forget().await;
     let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher)
         .await
         .unwrap_or_default();
@@ -235,6 +265,18 @@ fn access_level_select(csrf: &str, name: &str, current: PeerAccessLevel) -> Stri
     )
 }
 
+fn rate_limit_control(csrf: &str, name: &str, current: Option<u32>) -> String {
+    let value = current.map(|max| max.to_string()).unwrap_or_default();
+    format!(
+        "<form method=\"post\" action=\"/_peers\" style=\"display:inline\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+         <input type=\"hidden\" name=\"action\" value=\"set_rate_limit\">\
+         <input type=\"hidden\" name=\"name\" value=\"{name}\">\
+         <input name=\"rate_limit\" value=\"{value}\" size=\"6\" inputmode=\"numeric\" placeholder=\"default\">\
+         <button type=\"submit\">set</button></form>"
+    )
+}
+
 fn ban_control(csrf: &str, name: &str, peer: &Peer) -> String {
     if peer.banned {
         format!(
@@ -299,12 +341,12 @@ fn render_page(peers: &[Peer], csrf: &str, message: Option<String>, transport: P
     let csrf = escape_html(csrf);
     let mut rows = String::new();
     if peers.is_empty() {
-        rows.push_str("<tr><td colspan=\"8\"><em>no linked instances yet.</em></td></tr>");
+        rows.push_str("<tr><td colspan=\"9\"><em>no linked instances yet.</em></td></tr>");
     }
     for peer in peers {
         let name = escape_html(&peer.name);
         rows.push_str(&format!(
-            "<tr><td>{name}{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>\
+            "<tr><td>{name}{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>\
              <form method=\"post\" action=\"/_peers\" style=\"display:inline\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"action\" value=\"delete_peer\">\
@@ -315,6 +357,7 @@ fn render_page(peers: &[Peer], csrf: &str, message: Option<String>, transport: P
             escape_html(&peer.git_base_url),
             escape_html(&peer.linked_at),
             access_level_select(&csrf, &name, peer.access_level),
+            rate_limit_control(&csrf, &name, peer.rate_limit_override),
             ban_control(&csrf, &name, peer),
             sister_control(&csrf, &name, peer),
         ));
@@ -325,7 +368,7 @@ fn render_page(peers: &[Peer], csrf: &str, message: Option<String>, transport: P
     format!(
         "<p class=\"muted\">stored under <code>.conf/peers/&lt;name&gt;.json</code>.</p>\
          {banner}\
-         <table class=\"list\"><tr><th>name</th><th>web url</th><th>git url</th><th>linked</th><th>access level</th><th>ban</th><th>sister</th><th></th></tr>{rows}</table>\
+         <table class=\"list\"><tr><th>name</th><th>web url</th><th>git url</th><th>linked</th><th>access level</th><th>public requests per window</th><th>ban</th><th>sister</th><th></th></tr>{rows}</table>\
          <h4>add a peer</h4>\
          <form method=\"post\" action=\"/_peers\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\

@@ -102,6 +102,25 @@ pub async fn set_access_level(
     Ok(())
 }
 
+/// Moderator/admin action: `max` public requests per window for callers
+/// attributed to `name` (`entities::Peer::rate_limit_override`), or the
+/// instance's own ceiling again with `None`. A no-op if `name` isn't linked,
+/// like [`set_access_level`].
+pub async fn set_rate_limit_override(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    name: &str,
+    max: Option<u32>,
+) -> Result<()> {
+    let (peer, etag) = Peer::get(backend, cipher, name).await?;
+    let Some(mut peer) = peer else {
+        return Ok(());
+    };
+    peer.rate_limit_override = max;
+    peer.put(backend, cipher, etag.as_deref()).await?;
+    Ok(())
+}
+
 /// Unlinks `name` after purging every credential held for it: each user's
 /// and the sister handshake secret. A no-op for a name that isn't linked,
 /// apart from that purge. Never touches core's own `_remote/<peer>/*`
