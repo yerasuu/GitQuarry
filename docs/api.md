@@ -156,6 +156,7 @@ request field can name another one.
 | `POST /_api/v1/repos/{uid}/issues/{number}/{close,reopen}` | Close or reopen it |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/comments` | List its comments, oldest first; comment `{body}` |
 | `PATCH`, `DELETE /_api/v1/repos/{uid}/issues/{number}/comments/{comment_id}` | Edit your own comment `{body}`; delete yours, or anyone's |
+| `GET /_api/v1/repos/{uid}/issues/{number}/timeline` | Its comments and events merged, oldest first; each entry is `{kind: "comment"\|"event", id, created_at, actor}` plus `body`, `etag` or the event's `type` and fields (`unknown` for a type this server can't name); `partial` is `true` when the tracker left older events out |
 | `GET`, `POST /_api/v1/repos/{uid}/milestones` | List milestones (`?status=open\|closed\|all`, `open` when absent); open one `{title, description, due_date, start_date}` |
 | `GET`, `PATCH /_api/v1/repos/{uid}/milestones/{number}` | One milestone; edit its title, description and dates |
 | `POST /_api/v1/repos/{uid}/milestones/{number}/{close,reopen}` | Close or reopen it |

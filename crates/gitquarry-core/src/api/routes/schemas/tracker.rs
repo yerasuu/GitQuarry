@@ -99,6 +99,40 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
         ),
         ("IssueCommentPage", page(reference("IssueComment"))),
         (
+            "IssueTimelineEntry",
+            json!({
+                "type": "object",
+                "required": ["kind", "id", "created_at", "actor"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["comment", "event"] },
+                    "id": { "type": "string", "description": "The thread id; entries are ordered by it." },
+                    "created_at": time(),
+                    "actor": { "type": ["string", "null"], "description": "The comment's author or the event's actor; `null` on an event recorded before actors were kept." },
+                    "body": { "type": "string", "description": "Of a `comment`." },
+                    "etag": { "type": ["string", "null"], "description": "Of a `comment`: what `If-Match` takes to edit it." },
+                    "type": {
+                        "type": "string",
+                        "enum": [
+                            "renamed", "labeled", "unlabeled", "assigned", "unassigned", "milestone_changed",
+                            "priority_changed", "kind_changed", "estimate_changed", "closed",
+                            "closed_by_merge_request", "reopened", "state_changed", "parent_changed",
+                            "blocks_added", "blocks_removed", "blocked_by_added", "blocked_by_removed", "unknown"
+                        ],
+                        "description": "Of an `event`; `unknown` is one a newer tracker records. The fields of the type follow: `from`/`to`, `label`, `user`, `state`, `number`, `issue`.",
+                    },
+                },
+                "additionalProperties": true,
+            }),
+        ),
+        (
+            "IssueTimelinePage",
+            object(json!({
+                "items": { "type": "array", "items": reference("IssueTimelineEntry") },
+                "next_cursor": { "type": ["string", "null"], "description": "Pass back as `cursor` for the next page; `null` on the last." },
+                "partial": { "type": "boolean", "description": "Older events exist beyond the cap the tracker reads and were left out." },
+            })),
+        ),
+        (
             "IssueCommentCreate",
             input(
                 &["body"],

@@ -141,6 +141,24 @@ pub(super) fn tracker_routes() -> Vec<Route> {
             ],
         ),
         Route::new(
+            "/repos/{uid}/issues/{number}/timeline",
+            "issue.timeline",
+            vec![
+                Op::get(
+                    "get_issue_timeline",
+                    tracker::timeline,
+                    Answer::json("IssueTimelinePage"),
+                )
+                .doc(
+                    "An issue's timeline",
+                    "Comments and events (renames, labels, assignments, closes, links) merged oldest first. \
+                         `partial` is true when the tracker left older events out.",
+                )
+                .needs(read)
+                .query(PAGE_QUERY),
+            ],
+        ),
+        Route::new(
             "/repos/{uid}/issues/{number}/comments/{comment_id}",
             "issue.comment",
             vec![
