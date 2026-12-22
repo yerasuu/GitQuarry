@@ -76,11 +76,20 @@ pub const LOOPBACK_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// without a bound one hung peer holds every webui request that reaches it.
 pub const LOOPBACK_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// reqwest drops `Authorization` when a redirect leaves the host, but knows
+/// nothing of [`INTERNAL_TOKEN_HEADER`] and would send it to any `Location`.
+/// An error rather than `Policy::none`, because core's public proxy routes
+/// relay what a module answers and would pass the redirect to the browser.
+fn refuse_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| attempt.error("internal calls don't follow redirects"))
+}
+
 /// The HTTP client for a core<->module loopback leg, with
 /// [`LOOPBACK_CONNECT_TIMEOUT`] and [`LOOPBACK_REQUEST_TIMEOUT`] applied:
 /// a request that exceeds either fails with `reqwest::Error::is_timeout`.
 /// It ignores the environment's proxy settings: a proxy would read
 /// `internal_token` in clear, and couldn't reach this host's loopback anyway.
+/// A redirect fails the request with `reqwest::Error::is_redirect`.
 ///
 /// # Errors
 ///
@@ -90,6 +99,7 @@ pub fn loopback_client() -> reqwest::Result<reqwest::Client> {
         .connect_timeout(LOOPBACK_CONNECT_TIMEOUT)
         .timeout(LOOPBACK_REQUEST_TIMEOUT)
         .no_proxy()
+        .redirect(refuse_redirects())
         .build()
 }
 
@@ -99,8 +109,8 @@ pub fn loopback_client() -> reqwest::Result<reqwest::Client> {
 /// reqwest's `read_timeout` can't stand in for an inactivity timeout: until
 /// the response headers arrive it is one fixed deadline from the start of
 /// the request, so it would cut a slow upload too. The caller must bound
-/// inactivity itself. Ignores the environment's proxy settings, like
-/// [`loopback_client`].
+/// inactivity itself. Ignores the environment's proxy settings and
+/// fails on a redirect, like [`loopback_client`].
 ///
 /// # Errors
 ///
@@ -109,6 +119,7 @@ pub fn streaming_loopback_client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(LOOPBACK_CONNECT_TIMEOUT)
         .no_proxy()
+        .redirect(refuse_redirects())
         .build()
 }
 

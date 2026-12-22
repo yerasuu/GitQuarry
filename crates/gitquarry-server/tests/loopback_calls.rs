@@ -1,6 +1,7 @@
-//! The real `gitquarry` binary with a proxy in its environment, as a host
-//! that needs one for S3 has: what it sends to its modules and to itself goes
-//! straight there, since the proxy would read each `internal_token` in clear.
+//! Where the real `gitquarry` binary's calls to its modules and to itself end
+//! up: at the configured address only. A proxy in its environment, as a host
+//! that needs one for S3 has, or a redirect would hand each `internal_token`
+//! to someone else.
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::config::Config;
@@ -83,6 +84,49 @@ async fn seed(root: &Path, modules_url: &str) {
 /// The binary, killed on drop.
 struct Server(Child);
 
+impl Server {
+    /// Starts it on `root`'s config with `env` added to its environment, and
+    /// waits until its web port, returned with it, accepts connections.
+    async fn start(root: &Path, env: &[(&str, String)]) -> (Self, u16) {
+        let web_port = free_port();
+        let log = root.join("server.log");
+        let child = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+            .arg("--web-bind")
+            .arg(format!("127.0.0.1:{web_port}"))
+            .arg("--ssh-bind")
+            .arg(format!("127.0.0.1:{}", free_port()))
+            .arg("--mirrors-dir")
+            .arg(root.join("mirrors"))
+            .env("GITQUARRY_CONFIG", root.join("gitquarry.toml"))
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .env("NO_COLOR", "1")
+            .envs(env.iter().map(|(name, value)| (name, value)))
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let mut server = Server(child);
+        let log = || std::fs::read_to_string(&log).unwrap_or_default();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while std::net::TcpStream::connect(("127.0.0.1", web_port)).is_err() {
+            let exited = server.0.try_wait().unwrap();
+            assert!(exited.is_none(), "exited at startup:\n{}", log());
+            assert!(Instant::now() < deadline, "never listened:\n{}", log());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        (server, web_port)
+    }
+}
+
+/// Readiness asks each module for its health over the same client every other
+/// call to that module uses.
+async fn readyz(web_port: u16) -> reqwest::StatusCode {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://127.0.0.1:{web_port}/_readyz");
+    client.get(url).send().await.unwrap().status()
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -97,49 +141,38 @@ async fn calls_to_the_modules_never_go_through_the_proxy_of_the_environment() {
     let (modules_url, tokens) = fake_modules().await;
     seed(root, &modules_url).await;
     let proxy = FakeProxy::start();
-    let web_port = free_port();
-    let log = root.join("server.log");
-    let mut server = Server(
-        Command::new(env!("CARGO_BIN_EXE_gitquarry"))
-            .arg("--web-bind")
-            .arg(format!("127.0.0.1:{web_port}"))
-            .arg("--ssh-bind")
-            .arg(format!("127.0.0.1:{}", free_port()))
-            .arg("--mirrors-dir")
-            .arg(root.join("mirrors"))
-            .env("GITQUARRY_CONFIG", root.join("gitquarry.toml"))
-            .env("XDG_DATA_HOME", root.join("data"))
-            .env("XDG_CACHE_HOME", root.join("cache"))
-            .env("NO_COLOR", "1")
-            .envs(proxy.env())
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&log).unwrap())
-            .spawn()
-            .unwrap(),
-    );
-    let log = || std::fs::read_to_string(&log).unwrap_or_default();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while std::net::TcpStream::connect(("127.0.0.1", web_port)).is_err() {
-        let exited = server.0.try_wait().unwrap();
-        assert!(exited.is_none(), "exited at startup:\n{}", log());
-        assert!(Instant::now() < deadline, "never listened:\n{}", log());
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let (_server, web_port) = Server::start(root, &proxy.env()).await;
 
-    // Readiness asks each module for its health over the same client every
-    // other call to that module uses.
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let ready = client
-        .get(format!("http://127.0.0.1:{web_port}/_readyz"))
-        .send()
-        .await
-        .unwrap();
+    let ready = readyz(web_port).await;
     assert_eq!(proxy.requests(), [""; 0], "the proxy saw core's calls");
-    assert_eq!(ready.status(), reqwest::StatusCode::OK, "{}", log());
+    assert_eq!(ready, reqwest::StatusCode::OK);
     let tokens = tokens.lock().unwrap();
     for token in TOKENS {
         assert!(tokens.iter().any(|t| t == token), "{token} not in {tokens:?}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redirect_at_a_module_address_takes_no_token_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (elsewhere, tokens) = fake_modules().await;
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
+        axum::response::Redirect::temporary(&format!("{elsewhere}{}", uri.path()))
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let modules_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    seed(root, &modules_url).await;
+    let (_server, web_port) = Server::start(root, &[]).await;
+
+    let ready = readyz(web_port).await;
+    assert_eq!(
+        *tokens.lock().unwrap(),
+        [""; 0],
+        "the redirect's target got core's tokens"
+    );
+    assert_eq!(ready, reqwest::StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test(flavor = "multi_thread")]

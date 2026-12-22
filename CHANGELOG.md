@@ -453,6 +453,7 @@ serves for the running version.
   before) and an account without an avatar now get exactly the 404 of an
   unknown user.
 - Calls between core and its modules ignore `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`. Before, with one set and no `NO_PROXY` for loopback, they went through the proxy with `internal_token` in clear: if that applied to you, rotate it (`gitquarry rotate internal-token`). A module URL on another host must now be reachable without a proxy. `gq` does the same for a server on loopback, whose token was exposed the same way.
+- Calls between core and its modules fail on a redirect. Before, they followed it and sent `internal_token` to whatever address it named. A module URL that answers with a redirect (`http://` to `https://`, for example) must be changed to the final address.
 
 ## [0.7.0] — 2026-12-19
 

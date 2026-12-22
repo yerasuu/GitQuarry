@@ -207,7 +207,8 @@ for the three in `gitquarry.toml`), since it is only safe over a private network
 like the above; use `https://` otherwise. `gitquarry-federation` also refuses a
 `core_internal_url` off loopback, `https://` included, without
 `allow_non_loopback = true`. These calls ignore `HTTP_PROXY`, `HTTPS_PROXY` and
-`ALL_PROXY`, so each address must be reachable directly.
+`ALL_PROXY` and fail on a redirect, so each address must be the final one and
+reachable directly.
 
 The optional `gitquarry-artifacts` binary (package registry; CI artifacts are
 not wired in yet) reads its own `gitquarry-artifacts.toml`, found as `GITQUARRY_ARTIFACTS_CONFIG`
