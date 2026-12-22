@@ -387,8 +387,8 @@ msg!(on_diverge_releases_hint() {
     Locale::En => "For releases, the level decides whose title, notes and flags stay when both sides edited the same release. The overwritten version is saved in the mirror's record of that release (the last 3) and audited; it doesn't count towards the refs' cap and has no restore button: you get it back by editing the release by hand. The forge's release is read again before it is overwritten and left alone if it changed since the listing. \"Newest wins\" compares when each release was created or published, decides only when they are more than 10 minutes apart and never for a release a mirror copied, and otherwise leaves the conflict.",
 });
 msg!(on_diverge_no_effect_yet() {
-    Locale::Es => "(se guarda, pero aún no tiene efecto: los adjuntos de releases no se sincronizan todavía)",
-    Locale::En => "(stored, but no effect yet: release assets don't sync yet)",
+    Locale::Es => "(se guarda, pero aún no tiene efecto: un conflicto en un adjunto sigue siendo manual)",
+    Locale::En => "(stored, but no effect yet: an asset conflict stays manual)",
 });
 msg!(on_diverge_auto_warning() {
     Locale::Es => "Atención: con un nivel automático en ramas, tags o releases, la siguiente sincronización puede sobrescribir un lado sin pedir confirmación. Cada sobrescritura de un ref se puede restaurar desde la lista de sobrescrituras forzadas mientras dure la retención; la versión que pierde una release se guarda en el registro del espejo para esa release.",

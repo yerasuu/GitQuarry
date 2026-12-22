@@ -73,7 +73,7 @@ async fn the_add_form_starts_with_everything_off() {
         "{html}"
     );
     assert_eq!(html.matches("no effect yet").count(), 1, "{html}");
-    assert!(html.contains("release assets don"), "{html}");
+    assert!(html.contains("an asset conflict stays manual"), "{html}");
     assert!(html.contains("For releases, the level decides"), "{html}");
 }
 
