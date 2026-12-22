@@ -1,0 +1,445 @@
+//! One release pass over a mirror: read both sides and the links, plan each
+//! tag, apply, then write every tag's status in one mirror write.
+
+use super::{ReleasePlan, ReleaseReport, ReleaseSide, ReleaseSkip, plan_release};
+use crate::access::{self, ExternalMirror, RefSyncStatus, ReleaseSyncState};
+use crate::engine::SyncTrigger;
+use crate::release_link::{self, ExternalReleaseLink};
+use anyhow::{Result, bail};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::remote::ReleaseMeta;
+use gitquarry_forge_clients::{Conditional, ForgeError, ReleaseApi, ReleaseFields, RemoteRelease};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tracing::{info, warn};
+
+/// The wait after a release's second consecutive failure; the first is
+/// retried on the next sweep. Doubles per failure up to [`MAX_RETRY_DELAY`],
+/// so a release the forge keeps refusing stops costing a request every
+/// fifteen minutes.
+const FIRST_RETRY_DELAY: Duration = Duration::from_secs(10 * 60);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn retry_delay(attempts: u32) -> Duration {
+    match attempts {
+        0 | 1 => Duration::ZERO,
+        n => FIRST_RETRY_DELAY
+            .saturating_mul(1 << (n - 2).min(16))
+            .min(MAX_RETRY_DELAY),
+    }
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn local_fields(meta: &ReleaseMeta) -> ReleaseFields {
+    ReleaseFields {
+        title: meta.title.clone(),
+        notes: meta.notes.clone(),
+        draft: meta.is_draft,
+        prerelease: meta.is_prerelease,
+    }
+}
+
+struct Local {
+    meta: ReleaseMeta,
+    etag: String,
+}
+
+/// The forge's side of one tag. After a 304 the list is the one the links
+/// were written from, so a linked release is what its link remembers.
+enum Remote<'a> {
+    Listed(&'a RemoteRelease),
+    Unchanged(&'a ExternalReleaseLink),
+}
+
+impl Remote<'_> {
+    fn digest(&self) -> String {
+        match self {
+            Remote::Listed(r) => r.fields.digest(),
+            Remote::Unchanged(link) => link.remote_digest.clone(),
+        }
+    }
+
+    fn id(&self) -> Result<u64> {
+        match self {
+            Remote::Listed(r) => Ok(r.id),
+            Remote::Unchanged(link) => link
+                .remote_id
+                .parse()
+                .map_err(|_| anyhow::anyhow!("release link holds no forge id ({:?})", link.remote_id)),
+        }
+    }
+}
+
+fn synced(link: &ExternalReleaseLink) -> bool {
+    !link.local_digest.is_empty() && !link.remote_digest.is_empty()
+}
+
+/// The tag itself has to be in sync on both sides: the ref phase recorded
+/// it in `last_synced` and nothing has made it diverge or fail since.
+fn tag_synced(mirror: &ExternalMirror, tag: &str) -> bool {
+    let name = format!("refs/tags/{tag}");
+    mirror.last_synced.contains_key(&name) && mirror.ref_status.get(&name) == Some(&RefSyncStatus::InSync)
+}
+
+/// The forge's rate limit outlasting what one request may wait, anywhere in
+/// the chain.
+fn rate_limited(e: &anyhow::Error) -> Option<String> {
+    e.chain()
+        .filter_map(|cause| cause.downcast_ref::<ForgeError>())
+        .find(|fe| matches!(fe, ForgeError::RateLimited { .. }))
+        .map(|fe| format!("release sync postponed: {fe}"))
+}
+
+fn skip_text(skip: ReleaseSkip) -> &'static str {
+    match skip {
+        ReleaseSkip::TagNotSynced => "tag not synced on both sides",
+        ReleaseSkip::Direction(ReleaseSide::Remote) => "the mirror's direction does not push",
+        ReleaseSkip::Direction(ReleaseSide::Local) => "the mirror's direction does not pull",
+        ReleaseSkip::DeletedOn(ReleaseSide::Remote) => "deleted on the forge; release deletions are not synced",
+        ReleaseSkip::DeletedOn(ReleaseSide::Local) => "deleted here; release deletions are not synced",
+    }
+}
+
+const CONFLICT_TEXT: &str = "changed on both sides since the last sync";
+
+pub(super) async fn run(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+    api: &dyn ReleaseApi,
+    trigger: SyncTrigger,
+) -> Result<ReleaseReport> {
+    let mut report = ReleaseReport::default();
+    let backend = ctx.backend();
+    let uid = &resolved.uid;
+
+    let listing = match api.list_releases(mirror.release_list_etag.as_deref()).await {
+        Ok(listing) => listing,
+        Err(e) => {
+            return match rate_limited(&e) {
+                Some(postponed) => {
+                    report.postponed = Some(postponed);
+                    Ok(report)
+                }
+                None => Err(e.context("listing the forge's releases")),
+            };
+        }
+    };
+    let (remote_list, list_etag) = match listing {
+        Conditional::Fresh { value, etag } => (Some(value), etag),
+        Conditional::NotModified => (None, mirror.release_list_etag.clone()),
+    };
+
+    let mut locals = BTreeMap::new();
+    for tag in resolved.remote.list_release_tags().await? {
+        let (meta, etag) = resolved.remote.get_release(&tag).await?;
+        if let Some(etag) = etag {
+            locals.insert(tag, Local { meta, etag });
+        }
+    }
+    let links: BTreeMap<String, ExternalReleaseLink> =
+        release_link::list_release_links(backend.as_ref(), &ctx.cipher, uid, &mirror.id)
+            .await?
+            .into_iter()
+            .map(|link| (link.tag.clone(), link))
+            .collect();
+
+    let mut remotes = BTreeMap::new();
+    let mut duplicated = BTreeSet::new();
+    match &remote_list {
+        Some(list) => {
+            for release in list {
+                if remotes.insert(release.tag.as_str(), Remote::Listed(release)).is_some() {
+                    duplicated.insert(release.tag.as_str());
+                }
+            }
+        }
+        None => {
+            for link in links.values().filter(|l| synced(l)) {
+                remotes.insert(link.tag.as_str(), Remote::Unchanged(link));
+            }
+        }
+    }
+
+    // A tag only the forge names is network input headed for the mirror
+    // record's status map: one that could never be a synced tag is
+    // dropped here rather than stored.
+    let mut ignored = 0usize;
+    let mut tags: BTreeSet<String> = locals.keys().chain(links.keys()).cloned().collect();
+    for &tag in remotes.keys() {
+        if tags.contains(tag) || crate::validate::validate_mirror_ref_name(&format!("refs/tags/{tag}")).is_ok() {
+            tags.insert(tag.to_string());
+        } else {
+            ignored += 1;
+        }
+    }
+    if ignored > 0 {
+        warn!(repo = %uid, mirror = %mirror.id, ignored, "forge listed releases on tags no ref could have");
+    }
+
+    let token = [mirror.token.expose()];
+    let redact = |e: &anyhow::Error| access::cap_error(&crate::git_remote::redact_secrets(&format!("{e:#}"), &token));
+    let mut status = mirror.release_status.clone();
+    status.retain(|tag, _| tags.contains(tag));
+    let mut clean = ignored == 0;
+    let now = now_unix();
+
+    for tag in &tags {
+        let tag = tag.as_str();
+        let link = links.get(tag);
+        if duplicated.contains(tag) {
+            let error = format!("the forge lists more than one release for tag {tag}");
+            status.insert(tag.to_string(), ReleaseSyncState::Error(error.clone()));
+            report.errors.push((tag.to_string(), error));
+            clean = false;
+            continue;
+        }
+        if !matches!(trigger, SyncTrigger::Manual) && link.is_some_and(|l| l.retry_after > now) {
+            report.backing_off.push(tag.to_string());
+            clean = false;
+            continue;
+        }
+        let local = locals.remove(tag);
+        let remote = remotes.get(tag);
+        let local_digest = local.as_ref().map(|l| local_fields(&l.meta).digest());
+        let remote_digest = remote.map(Remote::digest);
+        let plan = plan_release(
+            local_digest.as_deref(),
+            remote_digest.as_deref(),
+            link,
+            tag_synced(mirror, tag),
+            mirror.direction,
+        );
+        let target = Target {
+            ctx,
+            resolved,
+            mirror,
+            api,
+            tag,
+        };
+        match target.apply(plan, local, remote, link).await {
+            Ok(()) => match plan {
+                ReleasePlan::Forget => {
+                    status.remove(tag);
+                }
+                ReleasePlan::Conflict => {
+                    status.insert(tag.to_string(), ReleaseSyncState::Skipped(CONFLICT_TEXT.to_string()));
+                    report.conflicts.push(tag.to_string());
+                    clean = false;
+                }
+                ReleasePlan::Skip(skip) => {
+                    status.insert(tag.to_string(), ReleaseSyncState::Skipped(skip_text(skip).to_string()));
+                    report.skipped.push((tag.to_string(), skip));
+                    clean = false;
+                }
+                ReleasePlan::InSync | ReleasePlan::Link | ReleasePlan::Create(_) | ReleasePlan::Update(_) => {
+                    status.insert(tag.to_string(), ReleaseSyncState::InSync);
+                    match plan {
+                        ReleasePlan::Create(side) => report.created.push((tag.to_string(), side)),
+                        ReleasePlan::Update(side) => report.updated.push((tag.to_string(), side)),
+                        _ => {}
+                    }
+                }
+            },
+            Err(e) => {
+                clean = false;
+                if let Some(postponed) = rate_limited(&e) {
+                    report.postponed = Some(postponed);
+                    break;
+                }
+                let error = redact(&e);
+                warn!(repo = %uid, mirror = %mirror.id, tag, %error, "release sync failed");
+                target.record_failure(&error, now).await;
+                status.insert(tag.to_string(), ReleaseSyncState::Error(error.clone()));
+                report.errors.push((tag.to_string(), error));
+            }
+        }
+    }
+
+    let etag = match (clean, remote_list.is_some()) {
+        (true, true) => list_etag,
+        _ => mirror.release_list_etag.clone(),
+    };
+    if status != mirror.release_status || etag != mirror.release_list_etag {
+        access::update_mirror(backend.as_ref(), &ctx.cipher, uid, &mirror.id, "release status", |m| {
+            m.release_status = status.clone();
+            m.release_list_etag = etag.clone();
+        })
+        .await?;
+    }
+    if !report.created.is_empty() || !report.updated.is_empty() {
+        info!(
+            repo = %uid,
+            mirror = %mirror.id,
+            created = report.created.len(),
+            updated = report.updated.len(),
+            "releases synced"
+        );
+    }
+    Ok(report)
+}
+
+/// One tag's writes, with what every one of them needs.
+struct Target<'a> {
+    ctx: &'a AppContext,
+    resolved: &'a ResolvedRepo,
+    mirror: &'a ExternalMirror,
+    api: &'a dyn ReleaseApi,
+    tag: &'a str,
+}
+
+impl Target<'_> {
+    async fn apply(
+        &self,
+        plan: ReleasePlan,
+        local: Option<Local>,
+        remote: Option<&Remote<'_>>,
+        link: Option<&ExternalReleaseLink>,
+    ) -> Result<()> {
+        let tag = self.tag;
+        match plan {
+            ReleasePlan::InSync => {
+                if link.is_some_and(|l| l.attempts > 0 || l.last_error.is_some() || l.retry_after > 0) {
+                    let (Some(local), Some(remote)) = (local, remote) else {
+                        bail!("release {tag} in sync without both sides");
+                    };
+                    self.write_link(remote.id()?, local_fields(&local.meta).digest(), remote.digest())
+                        .await?;
+                }
+            }
+            ReleasePlan::Link => {
+                let (Some(local), Some(remote)) = (local, remote) else {
+                    bail!("release {tag} to link without both sides");
+                };
+                self.write_link(remote.id()?, local_fields(&local.meta).digest(), remote.digest())
+                    .await?;
+            }
+            ReleasePlan::Create(ReleaseSide::Remote) => {
+                let Some(local) = local else {
+                    bail!("release {tag} to push without a local one");
+                };
+                let fields = local_fields(&local.meta);
+                let created = self.api.create_release(tag, &fields).await?;
+                self.write_link(created.id, fields.digest(), created.fields.digest())
+                    .await?;
+            }
+            ReleasePlan::Update(ReleaseSide::Remote) => {
+                let (Some(local), Some(remote)) = (local, remote) else {
+                    bail!("release {tag} to push without both sides");
+                };
+                let fields = local_fields(&local.meta);
+                // GitHub's edit takes no precondition, so a forge-side edit
+                // landing between the listing and this call is overwritten;
+                // the window is one request long.
+                let updated = self.api.update_release(remote.id()?, &fields).await?;
+                self.write_link(updated.id, fields.digest(), updated.fields.digest())
+                    .await?;
+            }
+            ReleasePlan::Create(ReleaseSide::Local) => {
+                let Some(Remote::Listed(remote)) = remote else {
+                    bail!("release {tag} to pull without a listed remote one");
+                };
+                let fields = &remote.fields;
+                let cas = gitquarry_core::domain::release::create(
+                    self.ctx,
+                    self.resolved,
+                    tag,
+                    &fields.title,
+                    &fields.notes,
+                    fields.prerelease,
+                    fields.draft,
+                    &format!("mirror:{}", self.mirror.id),
+                    gitquarry_i18n::Locale::DEFAULT,
+                )
+                .await?;
+                if cas == Cas::Conflict {
+                    bail!("a release for {tag} was created here during the sync; retried on the next pass");
+                }
+                self.write_link(remote.id, fields.digest(), fields.digest()).await?;
+            }
+            ReleasePlan::Update(ReleaseSide::Local) => {
+                let (Some(Local { mut meta, etag }), Some(Remote::Listed(remote))) = (local, remote) else {
+                    bail!("release {tag} to pull without both sides listed");
+                };
+                let fields = &remote.fields;
+                meta.title.clone_from(&fields.title);
+                meta.notes.clone_from(&fields.notes);
+                meta.is_draft = fields.draft;
+                meta.is_prerelease = fields.prerelease;
+                // Against the etag the digest was taken from, not a fresh
+                // read: a local edit since then must fail here rather than
+                // be overwritten by the forge's older copy.
+                if self.resolved.remote.put_release(&meta, Some(&etag)).await? == Cas::Conflict {
+                    bail!("the release {tag} was edited here during the sync; retried on the next pass");
+                }
+                self.write_link(remote.id, fields.digest(), fields.digest()).await?;
+            }
+            ReleasePlan::Conflict | ReleasePlan::Skip(_) => {}
+            ReleasePlan::Forget => {
+                release_link::delete_release_link(
+                    self.ctx.backend().as_ref(),
+                    &self.ctx.cipher,
+                    &self.resolved.uid,
+                    &self.mirror.id,
+                    tag,
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Both digests as of this write: the link is the base the next pass
+    /// compares against, and a clean slate for the back-off.
+    async fn write_link(&self, remote_id: u64, local_digest: String, remote_digest: String) -> Result<()> {
+        let remote_id = remote_id.to_string();
+        release_link::merge_release_link(
+            self.ctx.backend().as_ref(),
+            &self.ctx.cipher,
+            &self.resolved.uid,
+            &self.mirror.id,
+            self.tag,
+            |link| {
+                link.remote_id.clone_from(&remote_id);
+                link.local_digest.clone_from(&local_digest);
+                link.remote_digest.clone_from(&remote_digest);
+                link.attempts = 0;
+                link.last_error = None;
+                link.retry_after = 0;
+            },
+        )
+        .await
+    }
+
+    /// Logged, not returned: the failure being recorded is already the
+    /// tag's outcome, and losing its bookkeeping only means the next sweep
+    /// retries without waiting.
+    async fn record_failure(&self, error: &str, now: u64) {
+        let written = release_link::merge_release_link(
+            self.ctx.backend().as_ref(),
+            &self.ctx.cipher,
+            &self.resolved.uid,
+            &self.mirror.id,
+            self.tag,
+            |link| {
+                link.attempts = link.attempts.saturating_add(1);
+                link.last_error = Some(error.to_string());
+                link.retry_after = now.saturating_add(retry_delay(link.attempts).as_secs());
+            },
+        )
+        .await;
+        if let Err(e) = written {
+            warn!(
+                repo = %self.resolved.uid,
+                mirror = %self.mirror.id,
+                tag = self.tag,
+                error = %format!("{e:#}"),
+                "couldn't record a release failure"
+            );
+        }
+    }
+}

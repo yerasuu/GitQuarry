@@ -10,6 +10,120 @@
 //! [`crate::engine::SyncTrigger::may_change_history_or_delete`]: the release
 //! API is far too slow for the pre-serve bound.
 
+mod pass;
 mod plan;
 
 pub use plan::{ReleasePlan, ReleaseSide, ReleaseSkip, plan_release};
+
+use crate::access::{self, ExternalMirror, ExternalMirrorProvider};
+use crate::engine::SyncTrigger;
+use anyhow::{Result, bail};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_forge_clients::{self as forge, ReleaseApi};
+
+/// What one release pass did, per tag.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ReleaseReport {
+    /// `(tag, side written)` for each release created.
+    pub created: Vec<(String, ReleaseSide)>,
+    /// `(tag, side written)` for each release whose fields were copied over.
+    pub updated: Vec<(String, ReleaseSide)>,
+    /// Releases changed on both sides, left alone.
+    pub conflicts: Vec<String>,
+    /// Releases left alone for a reason that is not a failure.
+    pub skipped: Vec<(String, ReleaseSkip)>,
+    /// `(tag, error)`, already redacted of the mirror's token.
+    pub errors: Vec<(String, String)>,
+    /// Releases not tried this pass because an earlier failure is still
+    /// backing off.
+    pub backing_off: Vec<String>,
+    /// The forge's rate limit stopped the pass; the rest waits for the next
+    /// one. The message says until when.
+    pub postponed: Option<String>,
+    /// The mirror's provider has no release sync, so nothing was tried.
+    pub unsupported: Option<String>,
+}
+
+impl ReleaseReport {
+    /// One line naming what did not sync, or `None`. Conflicts count, like
+    /// a diverged ref does for the ref phase; skips and back-offs don't.
+    pub fn failure_summary(&self) -> Option<String> {
+        if let Some(unsupported) = &self.unsupported {
+            return Some(unsupported.clone());
+        }
+        if let Some((tag, error)) = self.errors.first() {
+            let more = match self.errors.len() {
+                1 => String::new(),
+                n => format!(" (and {} more release(s) failed)", n - 1),
+            };
+            return Some(format!("release {tag}: {error}{more}"));
+        }
+        if let Some(postponed) = &self.postponed {
+            return Some(postponed.clone());
+        }
+        if !self.conflicts.is_empty() {
+            return Some(format!(
+                "release(s) changed on both sides since the last sync: {}",
+                self.conflicts.join(", ")
+            ));
+        }
+        None
+    }
+}
+
+/// One release pass for `mirror`, which only needs its id: the stored
+/// record is read again here, because the ref phase that ran just before
+/// updated which tags are in sync.
+///
+/// A provider without a release client (`Other`, and for now GitLab and
+/// Codeberg) is [`ReleaseReport::unsupported`], not an `Err`, so the
+/// phases around it still run. A release that fails is recorded on its
+/// link and retried with a growing back-off by later sweeps; a
+/// [`SyncTrigger::Manual`] run retries it at once.
+///
+/// # Errors
+///
+/// `trigger` is [`SyncTrigger::PreServe`]; the host allowlist no longer
+/// allows the mirror's host; the mirror is gone; the bucket or the forge's
+/// release list fails (a rate limit on the list is
+/// [`ReleaseReport::postponed`] instead).
+pub async fn sync_releases_once(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+    trigger: SyncTrigger,
+) -> Result<ReleaseReport> {
+    if !trigger.may_change_history_or_delete() {
+        bail!("releases are never synced before serving a request");
+    }
+    let (settings, _etag) =
+        gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+    crate::validate::check_host_allowed(&mirror.remote_url, &crate::validate::effective_allowed_hosts(&settings))?;
+    let (fresh, _etag) =
+        access::get_external_mirror(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, &mirror.id).await?;
+    let Some(mirror) = fresh else {
+        bail!("no such external mirror: {}", mirror.id);
+    };
+    let api: Box<dyn ReleaseApi> = match mirror.provider {
+        ExternalMirrorProvider::GitHub => Box::new(forge::github::GitHubForge::new(
+            &mirror.remote_url,
+            mirror.token.expose(),
+        )?),
+        ExternalMirrorProvider::GitLab | ExternalMirrorProvider::Codeberg => {
+            return Ok(ReleaseReport {
+                unsupported: Some(format!(
+                    "release sync is not available for {:?} mirrors yet",
+                    mirror.provider
+                )),
+                ..ReleaseReport::default()
+            });
+        }
+        ExternalMirrorProvider::Other => {
+            return Ok(ReleaseReport {
+                unsupported: Some("releases are not supported by this provider".to_string()),
+                ..ReleaseReport::default()
+            });
+        }
+    };
+    pass::run(ctx, resolved, &mirror, api.as_ref(), trigger).await
+}

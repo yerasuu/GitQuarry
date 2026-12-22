@@ -192,6 +192,23 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
             // this one rather than a second, separate problem.
             failure.get_or_insert(error);
         }
+        if mirror.sync_releases && trigger.may_change_history_or_delete() {
+            match crate::releases::sync_releases_once(ctx, resolved, &mirror, trigger).await {
+                Ok(report) => {
+                    if let Some(error) = report.failure_summary() {
+                        failure.get_or_insert(error);
+                    }
+                }
+                Err(e) => {
+                    let error = redacted(&e, &mirror);
+                    warn!(
+                        "release sync for mirror '{}' ({}) failed: {error}",
+                        mirror.label, mirror.id
+                    );
+                    failure.get_or_insert(error);
+                }
+            }
+        }
         record_sync_outcome(ctx, &resolved.uid, &mirror.id, failure).await;
     }
     Ok(())
@@ -254,6 +271,12 @@ pub async fn sync_one_mirror_now(
         }
         if mirror.sync_merge_requests {
             crate::mr_sync::sync_merge_requests_once(ctx, resolved, mirror).await?;
+        }
+        if mirror.sync_releases {
+            let report = crate::releases::sync_releases_once(ctx, resolved, mirror, SyncTrigger::Manual).await?;
+            if let Some(failure) = report.failure_summary() {
+                bail!("{failure}");
+            }
         }
         Ok(())
     }

@@ -1,0 +1,386 @@
+//! The release phase (§9.2) through the sweep that runs it, against
+//! `FakeGitHub`: the ref phase pushes and pulls the tags over the fake's
+//! smart-HTTP, then the release pass talks to its REST API.
+
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::{Cas, REPOS_PREFIX};
+use gitquarry_forge_clients::github::GitHubForge;
+use gitquarry_forge_clients::{Pacing, ReleaseApi, ReleaseFields};
+use gitquarry_i18n::Locale;
+use gitquarry_mirror_external::access::{ExternalMirror, ExternalMirrorProvider, ReleaseSyncState, SyncDirection};
+use gitquarry_mirror_external::domain;
+use gitquarry_mirror_external::engine::{self, SyncTrigger};
+use gitquarry_mirror_external::publish::MirrorToken;
+use gitquarry_mirror_external::release_link;
+use gitquarry_mirror_external::releases::{self, ReleaseSide};
+use gitquarry_test_support::fake_github::FakeGitHub;
+use gitquarry_test_support::{Work, ctx, git};
+use std::time::Duration;
+
+struct World {
+    _dir: tempfile::TempDir,
+    _work: Work,
+    ctx: AppContext,
+    repo: ResolvedRepo,
+    mirror: ExternalMirror,
+    fake: FakeGitHub,
+}
+
+/// A repo with `main` and tag `v1`, and a GitHub mirror of it on the fake
+/// with release sync on.
+async fn world(tag_patterns: &[&str]) -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let repo = ctx.create_repo("team/proj").await.unwrap().unwrap();
+    let work = Work::new().await;
+    work.commit(&[("f.txt", "one\n")], "one").await;
+    git(work.path(), &["tag", "v1"]).await;
+    work.push(&repo, "refs/heads/main").await;
+
+    let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
+        .await
+        .unwrap();
+    settings.mirror_extra_hosts.push("http://127.0.0.1".to_string());
+    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
+        .await
+        .unwrap();
+
+    let fake = FakeGitHub::start("acme", "demo").await;
+    let mirror = domain::create(
+        &ctx,
+        &repo.uid,
+        ExternalMirror {
+            remote_url: fake.repo_url("acme", "demo"),
+            token: MirrorToken::new(fake.token.clone()),
+            provider: ExternalMirrorProvider::GitHub,
+            direction: SyncDirection::Bidirectional,
+            enabled: true,
+            sync_releases: true,
+            label: "github".to_string(),
+            tag_patterns: tag_patterns.iter().map(|p| p.to_string()).collect(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    World {
+        _dir: dir,
+        _work: work,
+        ctx,
+        repo,
+        mirror,
+        fake,
+    }
+}
+
+fn fields(title: &str) -> ReleaseFields {
+    ReleaseFields {
+        title: title.to_string(),
+        notes: format!("notes of {title}"),
+        draft: false,
+        prerelease: false,
+    }
+}
+
+impl World {
+    async fn sweep(&self) {
+        engine::sync_repo_mirrors(&self.ctx, &self.repo, SyncTrigger::Sweep)
+            .await
+            .unwrap();
+    }
+
+    async fn pass(&self, trigger: SyncTrigger) -> releases::ReleaseReport {
+        releases::sync_releases_once(&self.ctx, &self.repo, &self.mirror, trigger)
+            .await
+            .unwrap()
+    }
+
+    async fn stored(&self) -> ExternalMirror {
+        domain::get(&self.ctx, &self.repo.uid, &self.mirror.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+    }
+
+    async fn local_release(&self, tag: &str, title: &str, prerelease: bool) {
+        gitquarry_core::domain::release::create(
+            &self.ctx,
+            &self.repo,
+            tag,
+            title,
+            &format!("notes of {title}"),
+            prerelease,
+            false,
+            "alice",
+            Locale::En,
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn local_title(&self, tag: &str) -> Option<String> {
+        let (release, etag) = self.repo.remote.get_release(tag).await.unwrap();
+        etag.map(|_| release.title)
+    }
+
+    async fn edit_local(&self, tag: &str, title: &str) {
+        gitquarry_core::domain::release::edit(
+            &self.repo,
+            tag,
+            title,
+            &format!("notes of {title}"),
+            false,
+            false,
+            Locale::En,
+        )
+        .await
+        .unwrap();
+    }
+
+    fn forge(&self) -> GitHubForge {
+        let pacing = Pacing {
+            min_write_gap: Duration::ZERO,
+            max_attempts: 1,
+            max_inline_wait: Duration::from_secs(5),
+        };
+        GitHubForge::with_pacing(&self.fake.repo_url("acme", "demo"), &self.fake.token, pacing).unwrap()
+    }
+
+    /// Release writes the forge received: creates and edits.
+    fn release_writes(&self) -> usize {
+        self.fake
+            .requests()
+            .iter()
+            .filter(|r| (r.method == "POST" || r.method == "PATCH") && r.path.contains("/releases"))
+            .count()
+    }
+
+    fn tag_checks(&self, tag: &str) -> usize {
+        self.fake
+            .requests()
+            .iter()
+            .filter(|r| r.path.ends_with(&format!("/git/ref/tags/{tag}")))
+            .count()
+    }
+}
+
+#[tokio::test]
+async fn a_local_release_is_published_once_and_then_left_alone() {
+    let w = world(&[]).await;
+    w.local_release("v1", "One", true).await;
+    w.sweep().await;
+
+    let remote = w.fake.releases();
+    assert_eq!(remote.len(), 1);
+    let body = &remote[0].body;
+    assert_eq!(body["tag_name"], "v1");
+    assert_eq!(body["name"], "One");
+    assert_eq!(body["body"], "notes of One");
+    assert_eq!(body["prerelease"], true);
+    assert_eq!(body["make_latest"], "legacy");
+    assert!(body.get("target_commitish").is_none());
+    let stored = w.stored().await;
+    assert_eq!(stored.release_status.get("v1"), Some(&ReleaseSyncState::InSync));
+    assert_eq!(stored.last_error, None);
+
+    w.sweep().await;
+    w.sweep().await;
+    assert_eq!(w.release_writes(), 1, "an unchanged release was written again");
+    let last_list = w
+        .fake
+        .requests()
+        .into_iter()
+        .rfind(|r| r.method == "GET" && r.path.ends_with("/releases"))
+        .unwrap();
+    assert_eq!(
+        last_list.headers.get("if-none-match"),
+        w.stored().await.release_list_etag.as_ref(),
+        "a clean pass's list etag was not offered back"
+    );
+}
+
+#[tokio::test]
+async fn a_forge_release_is_imported_and_edits_flow_both_ways() {
+    let w = world(&[]).await;
+    w.sweep().await;
+    let forge = w.forge();
+    let created = forge.create_release("v1", &fields("From forge")).await.unwrap();
+
+    w.sweep().await;
+    let (imported, _etag) = w.repo.remote.get_release("v1").await.unwrap();
+    assert_eq!(imported.title, "From forge");
+    assert_eq!(imported.notes, "notes of From forge");
+    assert_eq!(imported.created_by, format!("mirror:{}", w.mirror.id));
+    assert_eq!(w.release_writes(), 1, "the import echoed back to the forge");
+
+    w.edit_local("v1", "Local title").await;
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(report.updated, vec![("v1".to_string(), ReleaseSide::Remote)]);
+    assert_eq!(w.fake.releases()[0].body["name"], "Local title");
+
+    forge.update_release(created.id, &fields("Forge title")).await.unwrap();
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(report.updated, vec![("v1".to_string(), ReleaseSide::Local)]);
+    assert_eq!(w.local_title("v1").await.as_deref(), Some("Forge title"));
+
+    let writes = w.release_writes();
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert!(report.updated.is_empty() && report.created.is_empty(), "{report:?}");
+    assert_eq!(w.release_writes(), writes);
+}
+
+#[tokio::test]
+async fn a_release_changed_on_both_sides_is_left_alone_and_reported() {
+    let w = world(&[]).await;
+    w.local_release("v1", "One", false).await;
+    w.sweep().await;
+    let id = w.fake.releases()[0].id;
+
+    w.edit_local("v1", "Local edit").await;
+    w.forge().update_release(id, &fields("Forge edit")).await.unwrap();
+    w.sweep().await;
+
+    assert_eq!(w.local_title("v1").await.as_deref(), Some("Local edit"));
+    assert_eq!(w.fake.releases()[0].body["name"], "Forge edit");
+    let stored = w.stored().await;
+    assert!(
+        matches!(stored.release_status.get("v1"), Some(ReleaseSyncState::Skipped(_))),
+        "{:?}",
+        stored.release_status
+    );
+    assert!(
+        stored
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("changed on both sides"),
+        "{:?}",
+        stored.last_error
+    );
+}
+
+#[tokio::test]
+async fn a_release_on_a_tag_the_mirror_does_not_sync_is_not_imported() {
+    let w = world(&["v1"]).await;
+    w.sweep().await;
+    git(&w.fake.git_dir, &["tag", "v9", "main"]).await;
+    w.forge().create_release("v9", &fields("Nine")).await.unwrap();
+
+    w.sweep().await;
+
+    assert_eq!(w.local_title("v9").await, None);
+    let stored = w.stored().await;
+    assert!(
+        matches!(stored.release_status.get("v9"), Some(ReleaseSyncState::Skipped(_))),
+        "{:?}",
+        stored.release_status
+    );
+    assert_eq!(stored.last_error, None, "a skip is not a failure");
+}
+
+#[tokio::test]
+async fn a_rate_limited_listing_postpones_the_pass() {
+    let w = world(&[]).await;
+    w.sweep().await;
+    w.local_release("v1", "One", false).await;
+
+    w.fake.limit_next(3600);
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert!(report.postponed.is_some(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(w.fake.releases().is_empty());
+
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(report.created, vec![("v1".to_string(), ReleaseSide::Remote)]);
+}
+
+#[tokio::test]
+async fn a_failing_release_backs_off_until_a_manual_sync() {
+    let w = world(&[]).await;
+    w.sweep().await;
+    w.local_release("v1", "One", false).await;
+    // The forge loses the tag after the ref phase saw it in sync, so the
+    // create is refused before anything is written.
+    git(&w.fake.git_dir, &["tag", "-d", "v1"]).await;
+
+    let first = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(first.errors.len(), 1, "{first:?}");
+    assert!(!first.errors[0].1.contains(&w.fake.token));
+    let second = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(second.errors.len(), 1, "the first failure is retried on the next sweep");
+    assert_eq!(w.tag_checks("v1"), 2);
+
+    let third = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(third.backing_off, vec!["v1".to_string()]);
+    assert_eq!(w.tag_checks("v1"), 2, "a release backing off was tried");
+    let (link, _etag) =
+        release_link::get_release_link(w.ctx.backend().as_ref(), &w.ctx.cipher, &w.repo.uid, &w.mirror.id, "v1")
+            .await
+            .unwrap();
+    let link = link.unwrap();
+    assert_eq!(link.attempts, 2);
+    assert!(link.local_digest.is_empty(), "a failed create left a tombstone");
+    assert!(matches!(
+        w.stored().await.release_status.get("v1"),
+        Some(ReleaseSyncState::Error(_))
+    ));
+
+    let manual = w.pass(SyncTrigger::Manual).await;
+    assert_eq!(manual.errors.len(), 1);
+    assert_eq!(w.tag_checks("v1"), 3);
+    assert!(w.fake.releases().is_empty());
+}
+
+#[tokio::test]
+async fn releases_never_sync_before_serving() {
+    let w = world(&[]).await;
+    w.sweep().await;
+    w.local_release("v1", "One", false).await;
+
+    engine::sync_repo_mirrors(&w.ctx, &w.repo, SyncTrigger::PreServe)
+        .await
+        .unwrap();
+    assert!(w.fake.releases().is_empty());
+    assert!(
+        releases::sync_releases_once(&w.ctx, &w.repo, &w.mirror, SyncTrigger::PreServe)
+            .await
+            .is_err()
+    );
+}
+
+/// A mirror stored with release sync on a provider that has no release API
+/// (validation refuses it now; an older record can still hold it) reports
+/// that without stopping its refs from syncing.
+#[tokio::test]
+async fn an_other_provider_reports_unsupported_and_still_syncs_refs() {
+    let w = world(&[]).await;
+    let (mut mirror, etag) = domain::get(&w.ctx, &w.repo.uid, &w.mirror.id).await.unwrap().unwrap();
+    mirror.provider = ExternalMirrorProvider::Other;
+    let cas = s3db::Collection::new_owned(format!("{REPOS_PREFIX}/{}/mirrors", w.repo.uid))
+        .put(
+            w.ctx.backend().as_ref(),
+            &w.ctx.cipher,
+            &mirror.id,
+            &mirror,
+            Some(&etag),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cas, Cas::Ok);
+
+    w.sweep().await;
+
+    let tags = git(&w.fake.git_dir, &["tag", "--list"]).await;
+    assert!(tags.lines().any(|t| t == "v1"), "refs stopped syncing: {tags:?}");
+    let stored = w.stored().await;
+    assert!(
+        stored.last_error.as_deref().unwrap_or("").contains("not supported"),
+        "{:?}",
+        stored.last_error
+    );
+    let report = releases::sync_releases_once(&w.ctx, &w.repo, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+    assert!(report.unsupported.is_some());
+}

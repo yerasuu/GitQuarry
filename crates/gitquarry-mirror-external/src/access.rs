@@ -402,6 +402,12 @@ pub struct ExternalMirror {
     /// (not hex-encoded; the release-links collection is hex-encoded).
     #[serde(default)]
     pub release_status: BTreeMap<String, ReleaseSyncState>,
+    /// ETag of the forge's release list as of the last release pass that
+    /// left every release linked and in sync (§9.4). Only then does a 304
+    /// prove there is no remote release the links don't already describe;
+    /// any other pass leaves it as it was.
+    #[serde(default)]
+    pub release_list_etag: Option<String>,
     /// local MR number -> failed attempts at opening it on the external
     /// side. Capped at [`MAX_MR_EXPORT_ATTEMPTS`] so an MR the forge keeps
     /// rejecting (its branch was never pushed there, a permission it lacks)
@@ -926,7 +932,7 @@ pub async fn set_mirror_error(
 }
 
 /// `what` only names the touched entry in the give-up error.
-async fn update_mirror(
+pub(crate) async fn update_mirror(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,

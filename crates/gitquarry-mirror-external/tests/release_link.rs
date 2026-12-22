@@ -30,6 +30,7 @@ fn sample(tag: &str) -> ExternalReleaseLink {
         etag: String::new(),
         last_error: None,
         attempts: 0,
+        retry_after: 0,
     }
 }
 

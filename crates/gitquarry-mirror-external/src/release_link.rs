@@ -58,6 +58,10 @@ pub struct ExternalReleaseLink {
     pub last_error: Option<String>,
     #[serde(default)]
     pub attempts: u32,
+    /// Unix seconds before which the periodic sweep does not retry this
+    /// release after a failure; 0 when it is not backing off.
+    #[serde(default)]
+    pub retry_after: u64,
 }
 
 /// One asset of a linked release: what §9.3's sync compares and deletes.
