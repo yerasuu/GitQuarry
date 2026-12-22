@@ -9,11 +9,11 @@
 
 use crate::app::{AppContext, ResolvedRepo};
 use crate::domain;
-use crate::storage;
+use crate::storage::{self, Cas};
 use anyhow::Result;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::warn;
+use tracing::{debug, warn};
 
 /// Much coarser than [`super::gc::run_periodic_sweep`]'s interval:
 /// purging a repo is a rare, deliberate-consequence event, not a cache
@@ -40,7 +40,7 @@ async fn sweep_once(ctx: &AppContext) -> Result<()> {
             remote: ctx.remote_for_uid(&uid),
             uid: uid.clone(),
         };
-        let (config, _etag) = match resolved.remote.get_repo_config().await {
+        let (config, etag) = match resolved.remote.get_repo_config().await {
             Ok(c) => c,
             Err(e) => {
                 warn!(%uid, error = %e, "deleted-repo sweep: couldn't read config");
@@ -55,11 +55,16 @@ async fn sweep_once(ctx: &AppContext) -> Result<()> {
             storage::settings::set_deleted_index(backend.as_ref(), &ctx.cipher, &uid, false).await;
             continue;
         };
-        if domain::repo::grace_seconds_remaining(deleted_at) > 0 {
+        let Some(etag) = etag.filter(|_| domain::repo::grace_seconds_remaining(deleted_at) == 0) else {
             continue;
-        }
-        if let Err(e) = domain::repo::purge(ctx, &resolved, &config.full_name).await {
-            warn!(%uid, error = %e, "deleted-repo sweep: couldn't purge");
+        };
+        // At the etag whose grace was just checked: a repo restored and
+        // deleted again since has a fresh grace window, and the next tick
+        // judges that one.
+        match domain::repo::purge_over(ctx, &resolved, &config.full_name, &etag).await {
+            Ok(Cas::Ok) => {}
+            Ok(Cas::Conflict) => debug!(%uid, "deleted-repo sweep: config changed since its grace was checked"),
+            Err(e) => warn!(%uid, error = %e, "deleted-repo sweep: couldn't purge"),
         }
     }
     Ok(())
