@@ -160,6 +160,30 @@ async fn asset_restore_is_refused_when_the_filename_is_taken_again() {
 }
 
 #[tokio::test]
+async fn trash_at_an_etag_is_refused_once_the_release_moved_on() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket.path());
+    let remote = remote(&backend);
+    add_asset(&remote, "v11", "a.bin", b"a", dir.path()).await;
+    let (_, decided) = remote.get_release("v11").await.unwrap();
+    let decided = decided.unwrap();
+    add_asset(&remote, "v11", "b.bin", b"b", dir.path()).await;
+
+    let stale = remote.trash_release_at("v11", &decided, CAUSE).await.unwrap_err();
+
+    assert!(matches!(refusal(&stale), TrashRefusal::Changed { .. }));
+    let (release, current) = remote.get_release("v11").await.unwrap();
+    assert_eq!(release.assets.len(), 2);
+    assert!(remote.list_release_trash(Some("v11")).await.unwrap().is_empty());
+    let id = remote.trash_release_at("v11", &current.unwrap(), CAUSE).await.unwrap();
+    assert_eq!(remote.get_release("v11").await.unwrap().1, None);
+    assert_eq!(remote.list_release_trash(Some("v11")).await.unwrap()[0].id, id);
+    let gone = remote.trash_release_at("v11", &decided, CAUSE).await.unwrap_err();
+    assert!(matches!(refusal(&gone), TrashRefusal::NoRelease { .. }));
+}
+
+#[tokio::test]
 async fn two_assets_trashed_in_the_same_second_get_their_own_records() {
     let bucket = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();

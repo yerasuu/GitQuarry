@@ -176,6 +176,10 @@ pub enum TrashRefusal {
     Busy {
         tag: String,
     },
+    /// The release is no longer at the etag the caller expected.
+    Changed {
+        tag: String,
+    },
 }
 
 impl fmt::Display for TrashRefusal {
@@ -186,6 +190,7 @@ impl fmt::Display for TrashRefusal {
             TrashRefusal::NoRecord(id) => write!(f, "no release trash record {id}"),
             TrashRefusal::NotTrashed(id) => write!(f, "release trash record {id} is not in the trash"),
             TrashRefusal::Busy { tag } => write!(f, "release {tag} kept changing, retry"),
+            TrashRefusal::Changed { tag } => write!(f, "release {tag} changed since it was read"),
         }
     }
 }
@@ -264,37 +269,69 @@ impl Remote {
     /// [`Self::purge_trashed`] and [`Self::delete_release`] tolerate both.
     pub async fn trash_release(&self, tag: &str, cause: TrashCause<'_>) -> Result<TrashId> {
         for attempt in 1..=WRITE_ATTEMPTS {
-            let (mut meta, etag) = self.get_release(tag).await?;
-            let Some(etag) = etag else {
-                return Err(TrashRefusal::NoRelease { tag: tag.to_string() }.into());
-            };
-            // The restore writes back under `meta.tag`, never under the tag
-            // the record was trashed from, so the two must agree.
-            meta.tag = tag.to_string();
-            let record = TrashedRelease {
-                meta,
-                kind: TrashKind::Release,
-                deleted_at: now_secs(),
-                deleted_by: cause.deleted_by.to_string(),
-                reason: cause.reason.to_string(),
-                origin: cause.origin.to_string(),
-                status: TrashStatus::Trashed,
-            };
-            let id = self.put_new_record(&record).await?;
-            let deleted = self
-                .backend
-                .delete_cas(&self.release_key(tag), &etag)
-                .await
-                .with_context(|| format!("deleting release {tag} after trashing it as {id}"))?;
-            if deleted == Cas::Ok {
+            if let Some(id) = self.trash_release_once(tag, None, cause).await? {
                 return Ok(id);
             }
-            self.drop_record(&id).await?;
             if attempt < WRITE_ATTEMPTS {
                 cas_retry_backoff(attempt).await;
             }
         }
         Err(TrashRefusal::Busy { tag: tag.to_string() }.into())
+    }
+
+    /// [`Self::trash_release`] of the release only as it was at
+    /// `expected_etag`, for a caller that decided on that version: one
+    /// attempt, no read again.
+    ///
+    /// # Errors
+    ///
+    /// [`TrashRefusal::NoRelease`], or [`TrashRefusal::Changed`] when the
+    /// release is at another etag or changes before its delete; otherwise as
+    /// [`Self::trash_release`].
+    pub async fn trash_release_at(&self, tag: &str, expected_etag: &str, cause: TrashCause<'_>) -> Result<TrashId> {
+        self.trash_release_once(tag, Some(expected_etag), cause)
+            .await?
+            .ok_or_else(|| TrashRefusal::Changed { tag: tag.to_string() }.into())
+    }
+
+    /// `None` when the release is not at `expected_etag`, or changed between
+    /// the read and the delete; the record is dropped then.
+    async fn trash_release_once(
+        &self,
+        tag: &str,
+        expected_etag: Option<&str>,
+        cause: TrashCause<'_>,
+    ) -> Result<Option<TrashId>> {
+        let (mut meta, etag) = self.get_release(tag).await?;
+        let Some(etag) = etag else {
+            return Err(TrashRefusal::NoRelease { tag: tag.to_string() }.into());
+        };
+        if expected_etag.is_some_and(|expected| expected != etag) {
+            return Ok(None);
+        }
+        // The restore writes back under `meta.tag`, never under the tag
+        // the record was trashed from, so the two must agree.
+        meta.tag = tag.to_string();
+        let record = TrashedRelease {
+            meta,
+            kind: TrashKind::Release,
+            deleted_at: now_secs(),
+            deleted_by: cause.deleted_by.to_string(),
+            reason: cause.reason.to_string(),
+            origin: cause.origin.to_string(),
+            status: TrashStatus::Trashed,
+        };
+        let id = self.put_new_record(&record).await?;
+        let deleted = self
+            .backend
+            .delete_cas(&self.release_key(tag), &etag)
+            .await
+            .with_context(|| format!("deleting release {tag} after trashing it as {id}"))?;
+        if deleted == Cas::Ok {
+            return Ok(Some(id));
+        }
+        self.drop_record(&id).await?;
+        Ok(None)
     }
 
     /// Moves one asset of the release of `tag` to the trash: a record holding
