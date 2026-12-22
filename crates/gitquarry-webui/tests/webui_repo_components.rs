@@ -95,6 +95,9 @@ async fn unified_diff_headers_win_over_add_del() {
         html.contains(r#"<span class="diff-del-line">-<code class="language-plaintext">old one</code></span>"#),
         "{html}"
     );
+    // Block-level tinted lines end themselves; a newline after them renders as an extra blank line.
+    assert!(!html.contains("new one</code></span>\n"), "{html}");
+    assert!(!html.contains("old one</code></span>\n"), "{html}");
 }
 
 /// Each line is tagged with the language of the file it belongs to, which

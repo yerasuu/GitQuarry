@@ -470,6 +470,9 @@ pub(super) fn color_diff(diff: &str) -> String {
                 out.push_str(&super::diff::code_fragment(path, text));
                 if !class.is_empty() {
                     out.push_str("</span>");
+                    // `.diff-add-line`/`.diff-del-line` are `display: block`, which already ends the line; a
+                    // newline after them would add a blank line inside the `pre`.
+                    continue;
                 }
             }
         }
