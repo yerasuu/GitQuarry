@@ -6,6 +6,12 @@
 # that moves can't change what a given commit builds; Dependabot moves digest
 # and tag together. The apt packages of the runtime stage are not pinned, so
 # the image digest is not reproducible.
+
+# Empty by default. `--build-context vendor=DIR`, DIR made by scripts/vendor.sh
+# or unpacked from a release's vendor archive, replaces it, and the build then
+# runs offline from those sources.
+FROM scratch AS vendor
+
 FROM rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS builder
 
 # Linker hardening, checked on the result by scripts/check-hardening.sh in the
@@ -17,7 +23,7 @@ FROM rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81
 # -shared). The remaps keep the builder's paths out of panic messages and the
 # same on every build. Builder stage only: none of it reaches the runtime
 # image.
-ENV RUSTFLAGS="-C link-arg=-Wl,-z,relro,-z,now -C link-arg=-Wl,-z,noexecstack --remap-path-prefix=/usr/src/gitquarry=/build --remap-path-prefix=/usr/local/cargo=/cargo"
+ENV RUSTFLAGS="-C link-arg=-Wl,-z,relro,-z,now -C link-arg=-Wl,-z,noexecstack --remap-path-prefix=/usr/src/gitquarry=/build --remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/usr/src/vendor/vendor=/vendor"
 # The release workflow passes the tag commit's time; build scripts that stamp
 # a date read it instead of the clock.
 ARG SOURCE_DATE_EPOCH
@@ -38,6 +44,7 @@ COPY crates ./crates
 # they are not runtime assets.
 COPY LICENSE ./
 COPY tag-changelog ./tag-changelog
+COPY --from=vendor / /usr/src/vendor/
 
 # The shipped bin package is still named `gitquarry`, but it now lives in
 # `crates/gitquarry-server` — `gitquarry-core` went lib-only when the webui
@@ -50,13 +57,16 @@ COPY tag-changelog ./tag-changelog
 # runs if its `[tracker]`/`[artifacts]`/`[federation]` section is configured
 # and a process for it is started. A shared --target-dir reuses the
 # dependency builds between the four installs.
-RUN if [ -n "$S3DB_MIRROR" ]; then \
+RUN if [ -f /usr/src/vendor/.cargo/config.toml ]; then \
+        set -- --offline --config /usr/src/vendor/.cargo/config.toml; \
+    fi && \
+    if [ -n "$S3DB_MIRROR" ]; then \
         git config --global url."$S3DB_MIRROR".insteadOf https://git.yerasuu.com/yerasuu/s3db; \
     fi && \
-    cargo install --path crates/gitquarry-server --locked --root /usr/local --target-dir /usr/src/target && \
-    cargo install --path crates/gitquarry-tracker --locked --root /usr/local --target-dir /usr/src/target && \
-    cargo install --path crates/gitquarry-artifacts --locked --root /usr/local --target-dir /usr/src/target && \
-    cargo install --path crates/gitquarry-federation --locked --root /usr/local --target-dir /usr/src/target
+    cargo install --path crates/gitquarry-server --locked "$@" --root /usr/local --target-dir /usr/src/target && \
+    cargo install --path crates/gitquarry-tracker --locked "$@" --root /usr/local --target-dir /usr/src/target && \
+    cargo install --path crates/gitquarry-artifacts --locked "$@" --root /usr/local --target-dir /usr/src/target && \
+    cargo install --path crates/gitquarry-federation --locked "$@" --root /usr/local --target-dir /usr/src/target
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
