@@ -321,11 +321,14 @@ impl Remote {
     /// sure this is really what an operator wanted (see
     /// `webui::repo_settings`'s confirmation-by-typing-the-name).
     ///
-    /// The manifest and `config.json` go last, after everything else is
-    /// confirmed gone: [`list_repo_paths`] finds a repo by its manifest and
-    /// a selection reads its config, so while both stay a wipe that stopped
-    /// half-way is still listed as soft-deleted and claimed for purge, and
-    /// can be run again instead of leaving objects no listing reaches.
+    /// The manifest and then `config.json` go last, each in its own call,
+    /// after everything else is confirmed gone: [`list_repo_paths`] finds a
+    /// repo by its manifest and a selection reads its config, so while both
+    /// stay a wipe that stopped half-way is still listed as soft-deleted and
+    /// claimed for purge, and can be run again instead of leaving objects no
+    /// listing reaches. The config outlives the manifest because a manifest
+    /// without its config reads as a live repo with default settings, which
+    /// the deleted-repo sweep drops from the index and never purges.
     ///
     /// # Errors
     ///
@@ -333,12 +336,20 @@ impl Remote {
     /// best-effort `delete_many` answers that with a count, not an error).
     pub async fn delete_all(&self) -> Result<()> {
         let prefix = self.key("");
-        let last = [self.key(MANIFEST_SUFFIX), self.key(REPO_CONFIG_SUFFIX)];
-        let (last, rest): (Vec<_>, Vec<_>) = list_all_keys(self.backend.as_ref(), &prefix)
-            .await?
-            .into_iter()
-            .partition(|key| last.contains(key));
-        for keys in [rest, last] {
+        let manifest = self.key(MANIFEST_SUFFIX);
+        let config = self.key(REPO_CONFIG_SUFFIX);
+        let mut stages = [Vec::new(), Vec::new(), Vec::new()];
+        for key in list_all_keys(self.backend.as_ref(), &prefix).await? {
+            let stage = if key == manifest {
+                1
+            } else if key == config {
+                2
+            } else {
+                0
+            };
+            stages[stage].push(key);
+        }
+        for keys in stages {
             if keys.is_empty() {
                 continue;
             }

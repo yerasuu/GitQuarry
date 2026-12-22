@@ -316,3 +316,43 @@ async fn a_wipe_that_leaves_objects_fails_and_can_run_again() {
     let prefix = format!("repos/{}/", resolved.uid.as_str());
     assert!(ctx.backend().list_prefix(&prefix).await.unwrap().is_empty());
 }
+
+/// A manifest that outlives its config reads as a live repo with default
+/// settings, which the deleted-repo sweep drops and never purges.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_wipe_that_leaves_the_manifest_keeps_the_config_too() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    let ctx = gitquarry_core::app::AppContext {
+        backend: gitquarry_test_support::files_backend(&bucket),
+        ..gitquarry_test_support::ctx(dir.path())
+    };
+    let resolved = repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    repo::delete(&ctx, &resolved, "team/proj").await.unwrap();
+    let manifest = format!(
+        "repos/{}/{}.s3dblock",
+        resolved.uid.as_str(),
+        storage::remote::MANIFEST_SUFFIX
+    );
+    let lock = bucket.join(manifest);
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+
+    let failed = repo::purge(&ctx, &resolved, "team/proj").await;
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(failed.is_err());
+    assert!(resolved.remote.exists().await.unwrap());
+    let (config, etag) = resolved.remote.get_repo_config().await.unwrap();
+    assert!(etag.is_some());
+    assert!(config.deleted_at.is_some());
+    assert!(config.purge_started_at.is_some());
+
+    repo::purge(&ctx, &resolved, "team/proj").await.unwrap();
+    let prefix = format!("repos/{}/", resolved.uid.as_str());
+    assert!(ctx.backend().list_prefix(&prefix).await.unwrap().is_empty());
+}
