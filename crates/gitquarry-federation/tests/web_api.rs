@@ -157,3 +157,16 @@ async fn the_repo_listing_says_so_when_core_is_down_instead_of_listing_nothing()
         assert!(!page.body.contains("127.0.0.1"), "{}", page.body);
     }
 }
+
+/// What core answers to a `core_internal_url` without `/_internal`.
+#[tokio::test]
+async fn the_repo_listing_never_reads_a_404_from_core_as_no_repos() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let core = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, axum::Router::new()).await });
+    let dir = tempfile::tempdir().unwrap();
+
+    let page = send(&router(federation_state(dir.path(), &core)), get("/_api/repos")).await;
+
+    assert_eq!(page.status, axum::http::StatusCode::BAD_GATEWAY, "{}", page.body);
+}

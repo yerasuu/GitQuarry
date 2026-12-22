@@ -23,6 +23,8 @@
 ## source stops startup. A literal that starts with env:, file: or literal:
 ## is written with a literal: prefix ("literal:env:x" is the value env:x).
 
+## A key this file doesn't know stops startup.
+
 driver = "s3"
 bucket = "gitquarry-test"
 endpoint_url = "http://localhost:9090"
@@ -33,13 +35,17 @@ path_style = true
 passphrase = "local-test-passphrase-not-secret"
 
 ## Federation's own loopback bind -- core's [federation].federation_url
-## points here. 127.0.0.1 only, never a public listener of its own (see
-## CLAUDE.md's IPC section).
+## points here. Must be an ip:port in the loopback range (127.0.0.1 or
+## [::1]); anything else stops startup unless allow_non_loopback = true
+## (then it starts with a warning). The same key governs a
+## core_internal_url off loopback.
 listen = "127.0.0.1:8181"
+# allow_non_loopback = false
 
-## Where core's own /_internal/* API listens -- matches core's
-## [federation].internal_bind exactly.
-core_internal_url = "http://127.0.0.1:8091"
+## Where core's own /_internal/* API listens -- core's
+## [federation].internal_bind plus the /_internal path, without which
+## startup stops.
+core_internal_url = "http://127.0.0.1:8091/_internal"
 
 internal_token = "local-test-internal-token-not-secret"
 ## Optional, only while rotating internal_token: also accepted, never sent
@@ -48,9 +54,11 @@ internal_token = "local-test-internal-token-not-secret"
 
 ## Optional: only needed to let this instance initiate gossip (it always
 ## answers an incoming announce regardless). Set both to this instance's
-## own real public address to identify itself to peers it gossips with.
-# own_web_base_url = "http://localhost:8080"
-# own_git_base_url = "http://localhost:8080"
+## own real public address to identify itself to peers it gossips with:
+## https:// (the git one may be ssh://) and no internal address, unless
+## allow_insecure_peers = true.
+# own_web_base_url = "https://git.example.org"
+# own_git_base_url = "https://git.example.org"
 # seed_peers = ["https://some-other-instance.example"]
 
 ## Peers, gossip candidates and seed_peers must use https:// (ssh:// is also
@@ -79,6 +87,10 @@ internal_token = "local-test-internal-token-not-secret"
 ## `rate_limit_override` and always use the plain ceiling above, with no
 ## per-peer exceptions at all.
 # rate_limit_peer_override_by_ip = true
+
+## How often the ban lists of confirmed sister instances are read again, for
+## whatever a lost push missed.
+# sister_reconcile_interval_secs = 300
 
 ## SIGTERM/SIGINT: stop accepting, give requests already open this many
 ## seconds to finish, stop gossip and sister-reconcile passes, then exit.

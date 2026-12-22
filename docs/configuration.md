@@ -151,18 +151,21 @@ with `https://` or set the key. `shutdown_grace_secs` (default 120, 1 to 3600)
 is how long a SIGTERM lets in-flight requests finish.
 
 The other keys of `gitquarry-federation.toml`: `passphrase` (the bucket's),
-`listen` (keep it on loopback; unlike core's `internal_bind` it is not checked),
-`core_internal_url` (core's `internal_bind` address with the `/_internal` path,
-for example `http://127.0.0.1:8090/_internal`), `internal_token` and the
-optional `internal_token_previous`, `own_web_base_url` and `own_git_base_url`
-(this instance's public URLs, both needed to start gossip or a sister
-handshake), `seed_peers` (default none), `gossip_interval_secs` (300),
-`auto_link_min_sources` (3), `auto_link_min_age_secs` (86400),
+`listen` (an ip:port on loopback), `core_internal_url` (core's `internal_bind`
+address with the `/_internal` path, for example
+`http://127.0.0.1:8090/_internal`; also on loopback), `allow_non_loopback`
+(false; true lets those two leave loopback, with a warning at startup),
+`internal_token` and the optional `internal_token_previous`, `own_web_base_url`
+and `own_git_base_url` (this instance's public URLs, both needed to start
+gossip or a sister handshake; held to the same rule as a peer's, so `https://`
+and no internal address unless `allow_insecure_peers = true`), `seed_peers` (default none), `gossip_interval_secs` (300),
+`auto_link_min_sources` (3, at least 1), `auto_link_min_age_secs` (86400),
 `rate_limit_public_max` (60) and `rate_limit_public_window_secs` (60) for
 unauthenticated `/_api/*` and `/_federation/*` callers per client address,
 `rate_limit_token_max` (120) and `rate_limit_token_window_secs` (60) per token
 owner, `rate_limit_peer_override_by_ip` (true) and
-`sister_reconcile_interval_secs` (300). Behind a reverse proxy set
+`sister_reconcile_interval_secs` (300). A key it doesn't know stops startup.
+Behind a reverse proxy set
 `trust_forwarded_for = true` in `gitquarry.toml`, or every caller shares the
 proxy's address and one public rate limit; core and `gitquarry-federation` must
 be upgraded together. The full description is

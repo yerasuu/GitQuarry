@@ -19,13 +19,16 @@
 //! `allow_insecure_peers` is the one opt-in for `http://` peers
 //! ([`crate::validate::PeerTransport`]).
 
-use crate::validate::{PeerTransport, validate_web_base_url};
+use crate::validate::{PeerTransport, require_public_host, validate_git_base_url, validate_web_base_url};
 use anyhow::{Context, Result, bail};
 use gitquarry_config::{ConfigFile, Secret};
 use gitquarry_wire::ipc::AcceptedTokens;
 use gitquarry_wire::shutdown::Grace;
 use s3db::BackendConfig;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
+use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 const CONFIG_FILE: ConfigFile = ConfigFile {
@@ -72,6 +75,12 @@ pub struct Config {
     pub backend: BackendConfig,
     pub passphrase: Secret,
     pub listen: String,
+    /// Lets `listen` and `core_internal_url` be non-loopback addresses. Off by
+    /// default: both carry plain HTTP behind one shared token, so putting
+    /// them on a network is a deliberate choice.
+    #[serde(default)]
+    pub allow_non_loopback: bool,
+    /// Core's `internal_bind` with the `/_internal` path.
     pub core_internal_url: String,
     pub internal_token: Secret,
     /// During a rotation, the token `internal_token` replaces: still accepted
@@ -149,6 +158,10 @@ pub struct Config {
     /// process exits (`shutdown_grace_secs`, 1 to 3600, default 120).
     #[serde(rename = "shutdown_grace_secs", default)]
     pub shutdown_grace: Grace,
+    /// Every key no field above claimed, `backend`'s own included: serde has
+    /// no `deny_unknown_fields` next to a `flatten`.
+    #[serde(flatten)]
+    unclaimed: BTreeMap<String, IgnoredAny>,
 }
 
 impl Config {
@@ -186,12 +199,97 @@ impl Config {
                 path.display()
             );
         }
+        config.reject_unknown_keys(path)?;
+        config.require_loopback_listen(path)?;
+        config
+            .check_core_internal_url()
+            .with_context(|| format!("invalid `core_internal_url` in {}", path.display()))?;
+        if config.auto_link_min_sources == 0 {
+            bail!(
+                "`auto_link_min_sources` = 0 in {} would link any instance nobody vouches for (at least 1)",
+                path.display()
+            );
+        }
         let transport = config.peer_transport();
+        if let Some(url) = &config.own_web_base_url {
+            validate_web_base_url(url, transport)
+                .and_then(|()| require_public_host(url, transport))
+                .with_context(|| format!("invalid `own_web_base_url` in {}", path.display()))?;
+        }
+        if let Some(url) = &config.own_git_base_url {
+            validate_git_base_url(url, transport)
+                .and_then(|()| require_public_host(url, transport))
+                .with_context(|| format!("invalid `own_git_base_url` in {}", path.display()))?;
+        }
         for seed in &config.seed_peers {
             validate_web_base_url(seed, transport)
                 .with_context(|| format!("invalid `seed_peers` entry in {}", path.display()))?;
         }
         Ok(config)
+    }
+
+    /// A misspelt key would otherwise leave its default in force unnoticed.
+    fn reject_unknown_keys(&self, path: &Path) -> Result<()> {
+        let backend = serde_json::to_value(&self.backend).context("listing the storage keys")?;
+        let unknown: Vec<&str> = self
+            .unclaimed
+            .keys()
+            .filter(|key| backend.get(key.as_str()).is_none())
+            .map(String::as_str)
+            .collect();
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        bail!("unknown key in {}: {}", path.display(), unknown.join(", "));
+    }
+
+    fn require_loopback_listen(&self, path: &Path) -> Result<()> {
+        let addr: SocketAddr = self
+            .listen
+            .parse()
+            .with_context(|| format!("`listen` = {:?} in {} is not an ip:port", self.listen, path.display()))?;
+        if addr.ip().is_loopback() {
+            return Ok(());
+        }
+        if !self.allow_non_loopback {
+            bail!(
+                "`listen` = {} in {} is not a loopback address (use 127.0.0.1 or [::1], \
+                 or set `allow_non_loopback = true` to expose it on purpose)",
+                self.listen,
+                path.display()
+            );
+        }
+        tracing::warn!(listen = %self.listen, "listen is not loopback: allow_non_loopback is set");
+        Ok(())
+    }
+
+    /// Every call to core carries `internal_token` in clear, and a URL
+    /// without `/_internal` gets a 404 from core for each of them.
+    fn check_core_internal_url(&self) -> Result<()> {
+        let url = reqwest::Url::parse(&self.core_internal_url).context("not a URL")?;
+        if !matches!(url.scheme(), "http" | "https") {
+            bail!("expected http://, not {}://", url.scheme());
+        }
+        if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+            bail!("expected only an address and the /_internal path");
+        }
+        if url.path().trim_end_matches('/') != "/_internal" {
+            bail!("its path must be /_internal, as in http://127.0.0.1:8090/_internal");
+        }
+        let host = url.host_str().unwrap_or_default();
+        let loopback = host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        if loopback {
+            return Ok(());
+        }
+        if !self.allow_non_loopback {
+            bail!("{host} is not loopback (set `allow_non_loopback = true` to reach core over a network on purpose)");
+        }
+        tracing::warn!(host, "core_internal_url is not loopback: allow_non_loopback is set");
+        Ok(())
     }
 
     pub fn peer_transport(&self) -> PeerTransport {

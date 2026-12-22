@@ -95,6 +95,32 @@ pub fn require_secure_transport(url: &str, transport: PeerTransport) -> Result<(
     )
 }
 
+/// Refuses a URL whose host can only be internal: an address
+/// [`gitquarry_wire::address::classify`] names, or `localhost`. Resolves
+/// nothing, so a name that points inside passes; it is for a URL an operator
+/// writes, not for one about to be dialed (`instance_client` checks those).
+///
+/// # Errors
+///
+/// Under [`PeerTransport::SecureOnly`], such a host.
+pub fn require_public_host(url: &str, transport: PeerTransport) -> Result<()> {
+    if transport == PeerTransport::AllowInsecure {
+        return Ok(());
+    }
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|e| anyhow::anyhow!("invalid instance URL ({e})"))?;
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let name = host.trim_end_matches('.');
+    if name == "localhost" || name.ends_with(".localhost") {
+        bail!("{host} is this machine, not an address other instances can reach");
+    }
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>()
+        && let Some(class) = gitquarry_wire::address::classify(ip)
+    {
+        bail!("{ip} is a {class} address, which other instances refuse to dial");
+    }
+    Ok(())
+}
+
 fn has_secure_scheme(url: &str) -> bool {
     let url = url.trim();
     ["https://", "ssh://"]

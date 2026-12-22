@@ -288,7 +288,7 @@ rate_limit_token_max = 120         # requests por ventana, llamadas autenticadas
 rate_limit_token_window_secs = 60
 # [code] more keys: own_web_base_url, own_git_base_url, internal_token_previous,
 # rate_limit_peer_override_by_ip (true), sister_reconcile_interval_secs (300),
-# allow_insecure_peers (false), shutdown_grace_secs (120).
+# allow_insecure_peers (false), allow_non_loopback (false), shutdown_grace_secs (120).
 # See docs/federation-concept.md section 3.
 ```
 

@@ -119,13 +119,14 @@ core's bucket (`driver`, `bucket`, ...). Secret values accept `env:NAME`,
 | Key | Default | Meaning |
 |---|---|---|
 | `passphrase` | required | Must match the bucket's. Empty refused. |
-| `listen` | required | Loopback bind of federation. |
-| `core_internal_url` | required | Core's `/_internal` URL (see above). |
+| `listen` | required | `ip:port` federation binds, on loopback. |
+| `core_internal_url` | required | Core's `/_internal` URL (see above), on loopback. Any other path stops startup. |
+| `allow_non_loopback` | `false` | Lets `listen` and `core_internal_url` leave loopback; logged as a warning at startup. |
 | `internal_token` / `internal_token_previous` | required / none | As above. |
-| `own_web_base_url`, `own_git_base_url` | none | This instance's public URLs. Both are needed to initiate gossip and to take part in a sister handshake. Without them the instance still answers gossip but never initiates it, and answers a sister handshake with 503. If the git URL is not on the web URL's host a warning is logged, since other instances drop such an instance from gossip. |
+| `own_web_base_url`, `own_git_base_url` | none | This instance's public URLs. Both are needed to initiate gossip and to take part in a sister handshake. They follow the rule for a peer's URLs: `https://` (the git one may be `ssh://`) and no internal address or `localhost`, unless `allow_insecure_peers`. Without them the instance still answers gossip but never initiates it, and answers a sister handshake with 503. If the git URL is not on the web URL's host a warning is logged, since other instances drop such an instance from gossip. |
 | `seed_peers` | `[]` | Gossip bootstrap web URLs. An invalid one (or `http://` without the opt-in) stops startup. |
 | `gossip_interval_secs` | `300` | Period of the gossip and auto-link tick. |
-| `auto_link_min_sources` | `3` | Linked peers that must vouch for a candidate. |
+| `auto_link_min_sources` | `3` | Linked peers that must vouch for a candidate. `0` is refused. |
 | `auto_link_min_age_secs` | `86400` | Minimum time a candidate has been in the gossip table before auto-link. |
 | `rate_limit_public_max` | `60` | Requests per window, unauthenticated, per client address. |
 | `rate_limit_public_window_secs` | `60` | |
@@ -135,6 +136,8 @@ core's bucket (`driver`, `bucket`, ...). Secret values accept `env:NAME`,
 | `sister_reconcile_interval_secs` | `300` | Period of the sister ban-list reconciliation. |
 | `allow_insecure_peers` | `false` | Permits `http://` peers, gossip candidates and seeds, and internal addresses. Lab only; logged as a warning at startup. |
 | `shutdown_grace_secs` | `120` | 1 to 3600. |
+
+A key that is not in this table or among the storage driver's stops startup.
 
 There is no key for how often peers' repo lists are refreshed: federation fetches
 a peer's `/_api/repos` on demand and caches the answer for 60 s per peer (a
@@ -482,18 +485,14 @@ Not implemented (do not assume them):
 
 Weaknesses seen while verifying this document against the code (not fixed here):
 
-- Federation's own `listen` is not required to be loopback and `own_*_base_url`
-  is only checked for a same-host warning; core's `internal_bind` is enforced.
-  The whole federation router is guarded only by the shared token over plain
-  HTTP, so keep `listen` on `127.0.0.1`.
+- With `allow_non_loopback` the whole federation router is guarded only by the
+  shared token over plain HTTP.
 - The gossip and sister-handshake instance name is the **bucket label** (the
   storage bucket's name or local path), not a configured name, and a sister
   handshake finds the requester by that name among the receiver's linked peers.
   For gossip de-duplication and sisterhood to work, instances must link each
   other under the name the other announces. An instance announces that label to
   every instance it gossips with.
-- `core_internal_url` in `deploy/gitquarry-federation.minio-test.toml.example`
-  omits the `/_internal` segment the code needs.
 - `docs/federation-test-catalog.md` section 8 is the original list of suspected
   weaknesses; several (credential binding, URL rules, gossip and sister bounds,
   token lifetimes, error hiding, anonymous `/_remote`, rate-limit attribution)

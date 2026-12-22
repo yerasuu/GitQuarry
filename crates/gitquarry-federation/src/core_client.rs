@@ -194,8 +194,16 @@ impl CoreClient {
 
     /// `GET /_internal/repos/public` — every repo core currently exposes
     /// publicly.
+    ///
+    /// # Errors
+    ///
+    /// A 404 included: core always has this route, so one means the call
+    /// never reached it, and an empty list would pass a wrong
+    /// `core_internal_url` off as an instance with nothing public.
     pub async fn public_repos(&self) -> Result<Vec<RepoSummary>> {
-        Ok(self.get_json(&["repos", "public"], &[]).await?.unwrap_or_default())
+        self.get_json(&["repos", "public"], &[])
+            .await?
+            .context("core has no /repos/public (is core_internal_url right?)")
     }
 
     /// `GET /_internal/repos/public/{name}` — `None` if `name` doesn't

@@ -25,6 +25,14 @@ serves for the running version.
   open a merge request or comment through `/_api/pulls*`: it gets a 403.
   Create a read+write token for that, and link it again on the instances
   that use it as a peer credential.
+- `gitquarry-federation` refuses to start on a `gitquarry-federation.toml` it
+  used to accept: `listen` or `core_internal_url` off loopback (set
+  `allow_non_loopback = true` to keep it), a `core_internal_url` without the
+  `/_internal` path (the shipped example had that mistake, and `/_api/repos`
+  then listed nothing), an `own_web_base_url` or `own_git_base_url` that is not
+  `https://` (`ssh://` for git) or names an internal address without
+  `allow_insecure_peers`, `auto_link_min_sources = 0`, and any key it doesn't
+  know.
 
 ### Added
 
