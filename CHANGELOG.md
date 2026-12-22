@@ -314,7 +314,8 @@ serves for the running version.
   one caller's listing to another.
 - The peer secret on `/_account/tokens` is typed into a password field.
 - A federation access token now always expires: a blank lifetime means 90
-  days, the longest is 365, and a value that isn't a whole number of days in
+  days, the longest is the operator's `[api] max_token_lifetime_days` (365 by
+  default, 3650 when it is 0), and a value that isn't a whole number of days in
   that range is refused instead of creating a token that never expires.
 - The federation PR API (`/_api/pulls*`) no longer shows callers core's error
   text or internal addresses, and answers a repo that doesn't exist exactly

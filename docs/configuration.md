@@ -29,7 +29,7 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 # max_page_size = 100            # items per listing page (up to 100)
 # max_response_bytes = 1048576   # per response body (4096 to 8388608)
 # path_required_above_mib = 256  # log and search on a larger repo need a path (0 to 65536)
-# max_token_lifetime_days = 365  # most days a new or renewed access token may live; 0 = no maximum (up to 3650)
+# max_token_lifetime_days = 365  # most days a new or renewed access token (a federation one too) may live; 0 = no maximum (up to 3650)
 
 # [lfs]                            # Git LFS objects over HTTP
 # max_object_bytes = 2147483648    # largest upload, spooled to TMPDIR while hashed; 413 past it (1 MiB to 64 GiB)

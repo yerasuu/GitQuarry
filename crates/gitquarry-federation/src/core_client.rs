@@ -255,6 +255,20 @@ impl CoreClient {
         Ok(resp.map(|r| Uid::from(r.uid)))
     }
 
+    /// `GET /_internal/token-lifetime` — the most days a new token may live:
+    /// the operator sets it in core's config, which this process never reads.
+    pub async fn max_token_lifetime_days(&self) -> Result<u32> {
+        #[derive(Deserialize)]
+        struct Resp {
+            max_days: u32,
+        }
+        let resp: Resp = self
+            .get_json(&["token-lifetime"], &[])
+            .await?
+            .context("core answered 404 to /token-lifetime")?;
+        Ok(resp.max_days)
+    }
+
     /// `GET /_internal/merge-requests/list?repo=` — every MR on `repo`.
     ///
     /// # Errors

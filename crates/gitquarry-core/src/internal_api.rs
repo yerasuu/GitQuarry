@@ -21,6 +21,7 @@
 
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
+use crate::auth::domain::pat::MAX_LIFETIME_DAYS;
 use crate::auth::entities::Permission;
 use crate::domain::merge_request;
 use crate::domain::remote_fork::{EmptySource, SeedFromRemote, seed_from_remote};
@@ -65,6 +66,7 @@ fn router(ctx: Arc<AppContext>) -> Router {
         .route("/_internal/repos/public", get(handler_public_repos))
         .route("/_internal/repos/public/{*name}", get(handler_public_repo))
         .route("/_internal/repos/uid-for-name", get(handler_uid_for_name))
+        .route("/_internal/token-lifetime", get(handler_token_lifetime))
         .route("/_internal/merge-requests/list", get(handler_mr_list))
         .route(
             "/_internal/merge-requests",
@@ -105,6 +107,20 @@ fn merge_request_error(what: &'static str, error: &anyhow::Error) -> Response {
 fn internal_failure(what: &'static str, error: &anyhow::Error) -> Response {
     tracing::error!(target: "gitquarry::internal_api", what, error = %format!("{error:#}"), "internal API request failed");
     json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+}
+
+#[derive(Serialize)]
+struct TokenLifetimeResponse {
+    max_days: u32,
+}
+
+/// `GET /_internal/token-lifetime` — the longest a new federation token may
+/// live, in days: the operator's `[api] max_token_lifetime_days`, one setting
+/// for every token this instance mints. With that maximum lifted it is the
+/// longest any token may ask for, never "no expiry".
+pub async fn handler_token_lifetime(State(ctx): State<Arc<AppContext>>) -> Response {
+    let max_days = ctx.api_limits.max_token_lifetime_days().unwrap_or(MAX_LIFETIME_DAYS);
+    json_response(StatusCode::OK, &TokenLifetimeResponse { max_days })
 }
 
 /// A repo name that couldn't be looked up. Anyone on the internet can have

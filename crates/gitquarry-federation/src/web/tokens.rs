@@ -37,6 +37,8 @@ pub struct PageData {
     pub tokens: Vec<AccessToken>,
     pub peers: Vec<Peer>,
     pub peer_credentials: Vec<(String, access::PeerCredential)>,
+    /// `None` while core can't be asked: the form then names no maximum.
+    pub max_lifetime_days: Option<u32>,
 }
 
 async fn load_page_data(
@@ -45,7 +47,17 @@ async fn load_page_data(
     user_uid: &gitquarry_wire::Uid,
 ) -> anyhow::Result<PageData> {
     let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    // Only a hint on the form, checked again when a token is created: the page
+    // must stay up without core, since it is where a token is revoked.
+    let max_lifetime_days = match state.core.max_token_lifetime_days().await {
+        Ok(days) => Some(days),
+        Err(e) => {
+            tracing::warn!(target: "gitquarry_federation::web::tokens", error = %format!("{e:#}"), "couldn't ask core for the longest token lifetime");
+            None
+        }
+    };
     Ok(PageData {
+        max_lifetime_days,
         tokens: domain::token::list_for_owner(backend, cipher, username)
             .await
             .context("listing the tokens")?,
@@ -178,28 +190,25 @@ pub(crate) async fn handler_tokens_post(
 
 fn core_unavailable(error: &anyhow::Error) -> String {
     tracing::error!(target: "gitquarry_federation::web::tokens", error = %format!("{error:#}"), "core lookup failed while creating a token");
-    "couldn't check the repo, try again later.".to_string()
+    "couldn't check the token with this server, try again later.".to_string()
 }
 
-/// Days a token lives when the form leaves the field empty.
+/// Days a token lives when the form leaves the field empty, unless the
+/// operator's maximum is lower.
 const DEFAULT_LIFETIME_DAYS: u32 = 90;
-/// The longest a token may live, the same ceiling personal API tokens get by default.
-const MAX_LIFETIME_DAYS: u32 = 365;
 
 /// A blank field means the default; anything else must be a whole number of
-/// days in `1..=MAX_LIFETIME_DAYS`. A value that fails to parse must not fall
+/// days in `1..=max_days`. A value that fails to parse must not fall
 /// back to "no expiry", which would mint an immortal credential from a typo.
-fn requested_lifetime(raw: &str) -> Result<u32, String> {
+fn requested_lifetime(raw: &str, max_days: u32) -> Result<u32, String> {
     let raw = raw.trim();
     if raw.is_empty() {
-        return Ok(DEFAULT_LIFETIME_DAYS);
+        return Ok(DEFAULT_LIFETIME_DAYS.min(max_days));
     }
-    match raw.parse::<u32>() {
-        Ok(days @ 1..=MAX_LIFETIME_DAYS) => Ok(days),
-        _ => Err(format!(
-            "the lifetime must be a whole number of days from 1 to {MAX_LIFETIME_DAYS}."
-        )),
-    }
+    raw.parse()
+        .ok()
+        .filter(|days| (1..=max_days).contains(days))
+        .ok_or_else(|| format!("the lifetime must be a whole number of days from 1 to {max_days}."))
 }
 
 /// Resolves every comma-separated repo name to a uid via core (a token
@@ -213,12 +222,23 @@ async fn create_token(
     username: &str,
     form: &TokenForm,
 ) -> Result<String, String> {
+    let names: BTreeSet<&str> = form
+        .repos
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    if names.is_empty() {
+        return Err("a token needs at least one repo.".to_string());
+    }
+    let max_days = state
+        .core
+        .max_token_lifetime_days()
+        .await
+        .map_err(|e| core_unavailable(&e))?;
+    let expires_in_days = requested_lifetime(&form.expires_days, max_days)?;
     let mut repos = BTreeSet::new();
-    for name in form.repos.split(',') {
-        let name = name.trim();
-        if name.is_empty() {
-            continue;
-        }
+    for name in names {
         // A repo the user couldn't use anyway reads exactly like one that
         // doesn't exist: this form must not confirm which names exist.
         let not_found = || format!("repo doesn't exist: {name}");
@@ -235,7 +255,6 @@ async fn create_token(
             Err(e) => return Err(core_unavailable(&e)),
         }
     }
-    let expires_in_days = requested_lifetime(&form.expires_days)?;
     let write = form.write == "on";
     match domain::token::create(
         state.backend.as_ref(),
@@ -335,6 +354,12 @@ pub fn render_page(data: &PageData, csrf: &str, message: Option<&str>, pending_s
         )
     };
 
+    let (lifetime_range, lifetime_max) = match data.max_lifetime_days {
+        Some(max) => (format!("1-{max}, "), format!(" max=\"{max}\"")),
+        None => Default::default(),
+    };
+    let default_lifetime = DEFAULT_LIFETIME_DAYS.min(data.max_lifetime_days.unwrap_or(DEFAULT_LIFETIME_DAYS));
+
     format!(
         "{outcome}\
          <section class=\"card card-pad settings-section\"><h3>tokens</h3>\
@@ -346,7 +371,7 @@ pub fn render_page(data: &PageData, csrf: &str, message: Option<&str>, pending_s
          <div class=\"field\"><label for=\"token-label\">label</label><input id=\"token-label\" name=\"label\" size=\"40\"></div>\
          <div class=\"field\"><label for=\"token-repos\">repos (comma-separated)</label><input id=\"token-repos\" name=\"repos\" size=\"60\"></div>\
          <p><label><input type=\"checkbox\" name=\"write\"> read+write</label></p>\
-         <div class=\"field\"><label for=\"token-expires\">expires in days (1-365, default 90)</label><input id=\"token-expires\" name=\"expires_days\" type=\"number\" min=\"1\" max=\"365\"></div>\
+         <div class=\"field\"><label for=\"token-expires\">expires in days ({lifetime_range}default {default_lifetime})</label><input id=\"token-expires\" name=\"expires_days\" type=\"number\" min=\"1\"{lifetime_max}></div>\
          <button type=\"submit\">create</button></form></section>\
          <section class=\"card card-pad settings-section\"><h3>linked peer credentials</h3>\
          <div class=\"table-scroll\"><table class=\"list\"><tr><th>peer</th><th>label</th><th>linked</th><th></th></tr>{credential_rows}</table></div></section>\

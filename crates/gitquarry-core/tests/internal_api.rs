@@ -345,3 +345,21 @@ async fn a_name_no_repo_can_have_is_not_found_even_when_storage_refuses_it() {
     let resp = handler_uid_for_name(State(ctx), query(&[("name", &long)])).await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn federation_tokens_get_the_operator_s_maximum_lifetime() {
+    for (configured, told) in [(None, 365), (Some(30), 30), (Some(0), 3650)] {
+        let dir = tempfile::tempdir().unwrap();
+        let section = gitquarry_core::config::ApiSection {
+            max_token_lifetime_days: configured,
+            ..Default::default()
+        };
+        let ctx = Arc::new(gitquarry_core::app::AppContext {
+            api_limits: gitquarry_core::api::limits::ApiLimits::new(&section),
+            ..gitquarry_test_support::ctx(dir.path())
+        });
+        let (status, json) = body_status(handler_token_lifetime(State(ctx)).await).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["max_days"], told, "{configured:?}");
+    }
+}

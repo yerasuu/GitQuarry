@@ -384,3 +384,58 @@ async fn an_action_that_worked_says_so_and_shows_the_secret_when_the_page_fails(
     assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(page.body.contains("revoked."), "{}", page.body);
 }
+
+/// Alice's only token expires `days` from now, give or take an hour.
+async fn assert_the_only_token_lives(state: &FederationState, days: u64) {
+    let tokens = tokens_of_alice(state).await;
+    assert_eq!(tokens.len(), 1);
+    let expires = tokens[0].expires_at.as_deref().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let at = |secs| gitquarry_wire::time::format_unix_secs(now + days * 86_400 + secs - 3_600);
+    assert!(expires > at(0).as_str() && expires < at(7_200).as_str(), "{expires}");
+}
+
+#[tokio::test]
+async fn a_token_never_outlives_the_operator_s_maximum() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core_allowing(30).await);
+    let html = page(&state).await;
+    assert!(html.contains("1-30, default 30"), "{html}");
+    assert!(html.contains("max=\"30\""), "{html}");
+
+    let html = post(&state, "action=create&label=peer+A&repos=alice%2Fdemo&expires_days=31").await;
+    assert!(html.contains("from 1 to 30"), "{html}");
+    assert!(tokens_of_alice(&state).await.is_empty());
+
+    let html = post(&state, "action=create&label=peer+A&repos=alice%2Fdemo").await;
+    assert!(html.contains("your new token"), "{html}");
+    assert_the_only_token_lives(&state, 30).await;
+}
+
+#[tokio::test]
+async fn an_operator_who_allows_more_than_a_year_gets_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core_allowing(3650).await);
+    let html = post(
+        &state,
+        "action=create&label=peer+A&repos=alice%2Fdemo&expires_days=1000",
+    )
+    .await;
+    assert!(html.contains("your new token"), "{html}");
+    assert_the_only_token_lives(&state, 1000).await;
+}
+
+/// Revoking needs nothing from core, so the page must not either.
+#[tokio::test]
+async fn without_core_the_page_still_lists_tokens_but_creates_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1/_internal");
+    seed_token(&state, false).await;
+    assert!(page(&state).await.contains("value=\"revoke\""));
+    let html = post(&state, "action=create&label=peer+B&repos=alice%2Fdemo").await;
+    assert!(html.contains("try again later"), "{html}");
+    assert_eq!(tokens_of_alice(&state).await.len(), 1);
+}

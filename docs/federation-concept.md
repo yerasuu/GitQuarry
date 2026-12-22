@@ -174,7 +174,7 @@ grants the `/_peers` page without instance admin. Only an admin grants it.
 | `/_peers` GET/POST, `/_account/tokens` GET/POST, `POST /_remote_pulls/comment` | Proxied to federation after the gates above, with `X-Gitquarry-User`, `-User-Uid`, `-Csrf`. |
 | `/_api/instance`, `/_api/repos`, `/_api/repos/{*name}`, `/_api/pulls` (GET, POST), `/_api/pulls/detail`, `/_api/pulls/comment`, `/_api/pulls/merge`, `/_api/banned-peers` | Public passthrough to federation; `Authorization` rides through unchanged. |
 | `/_federation/gossip/announce`, `/_federation/gossip/peers`, `/_federation/sister/handshake`, `/_federation/sister/verify`, `/_federation/sister/ban-event`, `/_federation/sister/bans` | Public passthrough. Instance to instance, over the internet, not loopback-only. |
-| `/_internal/*` on `internal_bind` | Federation to core: `authorize`, `repos/authorize-and-summarize`, `repos/public[/{*name}]`, `repos/uid-for-name`, `merge-requests[/list|/comment|/merge]`, `repos/fork-from-remote`. |
+| `/_internal/*` on `internal_bind` | Federation to core: `authorize`, `repos/authorize-and-summarize`, `repos/public[/{*name}]`, `repos/uid-for-name`, `token-lifetime`, `merge-requests[/list|/comment|/merge]`, `repos/fork-from-remote`. |
 
 There is no `/_profile/<user>/tokens` and no `/_peers/{name}/ban`: tokens live at
 `/_account/tokens`, and every `/_peers` mutation is one `POST /_peers` with an
@@ -497,8 +497,10 @@ can act as them on chosen repos:
 - Scope: an explicit non-empty list of repos (stored by core uid). Each repo must
   exist and be usable by the creator, otherwise the form says it does not exist
   (no existence oracle). `write` off = read, on = read+write. Never "all repos".
-- Lifetime: blank means 90 days; otherwise a whole number of days from 1 to 365,
-  anything else is refused. A token always expires.
+- Lifetime: blank means 90 days; otherwise a whole number of days from 1 to
+  the operator's maximum, `[api] max_token_lifetime_days` in core's
+  `gitquarry.toml` (365 when the key is left out, 3650 when it is `0`), which is
+  also the default when lower. Anything else is refused. A token always expires.
 - Secret: `token_<40 hex>` (160 random bits), shown once; only its SHA-256 is
   stored. Resolution re-checks the stored hash against the record, so a stale
   index entry fails closed. Revoking deletes the token first (it dies at once),
