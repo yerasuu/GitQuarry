@@ -28,6 +28,7 @@ pub(super) fn issue_summary(issue: IssueMeta, states: &[WorkflowState]) -> Issue
         updated_at: issue.updated_at,
         closed_by: issue.closed_by,
         closed_at: issue.closed_at,
+        version: None,
     }
 }
 
@@ -59,6 +60,7 @@ pub(super) fn comment_dto(id: String, comment: IssueComment) -> IssueCommentDto 
         author: comment.author,
         body: comment.body,
         created_at: comment.created_at,
+        version: None,
     }
 }
 
@@ -79,6 +81,7 @@ pub(super) fn milestone_summary(m: MilestoneMeta) -> MilestoneSummaryDto {
         closed_issues: m.closed_issues,
         created_at: m.created_at,
         updated_at: m.updated_at,
+        version: None,
     }
 }
 

@@ -284,6 +284,7 @@ pub async fn edit_issue_comment(
         &EditIssueCommentRequest {
             actor: actor.to_string(),
             body: body.to_string(),
+            expected_version: None,
         },
     )
     .await
@@ -501,6 +502,7 @@ pub async fn edit_milestone(
             description: description.to_string(),
             due_date: due_date.to_string(),
             start_date: start_date.to_string(),
+            expected_version: None,
         },
     )
     .await

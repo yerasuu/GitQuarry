@@ -33,6 +33,11 @@ pub struct MilestoneSummaryDto {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+    /// As [`super::IssueSummary::version`], sent back as
+    /// [`EditMilestoneRequest::expected_version`]. It covers only what an
+    /// edit replaces, so a change of the issue counts doesn't move it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,6 +56,10 @@ pub struct EditMilestoneRequest {
     pub due_date: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub start_date: String,
+    /// As [`super::EditIssueRequest::expected_version`], against
+    /// [`MilestoneSummaryDto::version`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<String>,
 }
 
 use serde::{Deserialize, Serialize};

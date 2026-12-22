@@ -86,6 +86,11 @@ pub struct IssueSummary {
     pub closed_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<String>,
+    /// Opaque token naming the stored state this summary was read from; an
+    /// edit form sends it back as [`EditIssueRequest::expected_version`].
+    /// Only the single-issue read fills it, and an older tracker never does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// Another issue as an issue page lists it: enough to link it and say
@@ -143,6 +148,10 @@ pub struct IssueCommentDto {
     pub body: String,
     #[serde(default)]
     pub created_at: String,
+    /// As [`IssueSummary::version`], sent back as
+    /// [`EditIssueCommentRequest::expected_version`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,6 +186,12 @@ pub struct EditIssueRequest {
     pub priority: Option<String>,
     #[serde(default)]
     pub kind: Option<String>,
+    /// The [`IssueSummary::version`] the edit was made against: tracker
+    /// refuses it with [`super::TrackerErrorCode::EditConflict`] if the issue has
+    /// changed since. `None` writes over whatever is stored, which is what
+    /// a caller that predates versions gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<String>,
 }
 
 /// One field of an issue changed on its own
@@ -233,6 +248,10 @@ pub struct AddIssueCommentRequest {
 pub struct EditIssueCommentRequest {
     pub actor: String,
     pub body: String,
+    /// As [`EditIssueRequest::expected_version`], against
+    /// [`IssueCommentDto::version`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

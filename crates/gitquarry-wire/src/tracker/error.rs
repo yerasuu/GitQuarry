@@ -1,0 +1,27 @@
+/// The body of every non-2xx answer from tracker's loopback API.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackerErrorBody {
+    /// Written for the person who made the request on a 4xx, a fixed
+    /// sentence otherwise.
+    pub error: String,
+    /// Set only where a caller has to react to the refusal itself rather
+    /// than show its text; an older tracker never sends one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<TrackerErrorCode>,
+}
+
+/// Why tracker refused a request, for the refusals a caller acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum TrackerErrorCode {
+    /// `409`: the entity changed after the `version` the edit carried was
+    /// read, and nothing was written.
+    EditConflict,
+    /// A code from a newer tracker than this build knows, so a version skew
+    /// between the two binaries doesn't turn a refusal into a parse error.
+    #[serde(other)]
+    Unknown,
+}
+
+use serde::{Deserialize, Serialize};

@@ -6,6 +6,7 @@
 //! already did the permission check before reaching here).
 
 pub mod board;
+pub mod error;
 pub mod events;
 pub mod issues;
 pub mod milestones;
@@ -13,6 +14,7 @@ pub mod query;
 pub mod workflow;
 
 pub use board::*;
+pub use error::*;
 pub use events::*;
 pub use issues::*;
 pub use milestones::*;
