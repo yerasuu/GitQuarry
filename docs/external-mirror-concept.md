@@ -1071,9 +1071,17 @@ can't write the surviving side leave it alone and say why.
   only from a fresh listing: a pass that may delete on the forge sends no
   `if-none-match`. A 422 (immutable release) is a lasting status, not a
   retry: sweeps don't ask again, a manual sync does.
-- To local: `Remote::trash_release` (§8.2), never `domain::release::delete`,
-  after checking the release is still at the etag its digest was read from.
-  Restorable from the trash.
+- To local: `Remote::trash_release_at` (§8.2), never
+  `domain::release::delete`, at the etag its digest was read from: a release
+  edited here since is refused (`TrashRefusal::Changed`) and retried on the
+  next pass. Restorable from the trash.
+- A linked release missing from the forge's listing whose forge copy was last
+  seen as a draft is never taken for deleted: GitHub lists drafts only to a
+  token with push access. The link records the forge's draft flag
+  (`remote_draft`) on every write; a link from before it knows the flag only
+  when both digests agree (then it is the local one), and unknown counts as
+  a draft. Status "missing from the forge's listing but last seen there as a
+  draft".
 - Shares the per-run cap with the ref phase of the same run (§7.6): more
   candidates than what is left blocks them all and is audited once
   (`mirror.deletion.blocked`). Each deletion is audited as
@@ -1082,9 +1090,13 @@ can't write the surviving side leave it alone and say why.
   refs (its entries are named by ref and sha, and `gitquarry repack` reads
   their sha as a commit), so under `Confirm` nothing is deleted and the
   status says so.
-- Unlike refs, an empty forge listing is no circuit breaker: deleting the
-  last release is ordinary, and a token that can't see the repo already fails
-  the ref phase.
+- Circuit breaker: when at least 3 linked releases still held here, and more
+  than half of the linked ones, are missing from one fresh listing, every
+  release deletion of the pass is held back, reported and audited once like
+  the cap (`releases::pass::mass_vanish`): a token that lost access or a
+  forge answering an empty list looks like that, and the per-run cap alone
+  would empty this side a cap at a time. Deleting the last release or two is
+  ordinary and passes.
 
 ## 10. Accepted design: seeing and forcing a divergence (built: tasks #295, #296; planned: #297)
 
