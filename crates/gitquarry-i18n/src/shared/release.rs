@@ -112,6 +112,15 @@ msg!(
 );
 
 msg!(
+    /// `domain::release::check_text`: a release's title or notes passed
+    /// their byte cap.
+    release_text_too_large(field: &str, limit: usize) {
+        Locale::Es => "el {field} del release es demasiado grande (max {limit} bytes)",
+        Locale::En => "the release {field} is too large (max {limit} bytes)",
+    }
+);
+
+msg!(
     /// `webui::repo::releases::handler_upload_asset_post`: the multipart body
     /// itself failed to parse (malformed request, not a field-level error).
     invalid_multipart(error: impl std::fmt::Display) {

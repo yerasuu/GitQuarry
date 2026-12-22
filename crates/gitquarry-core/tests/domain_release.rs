@@ -560,3 +560,22 @@ async fn generate_notes_on_the_first_tag_has_no_previous_tag_to_diff_against() {
     assert!(!notes.contains("second"), "{notes}");
     assert!(!notes.contains("third"), "{notes}");
 }
+
+#[tokio::test]
+async fn create_rejects_a_title_or_notes_over_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let resolved = test_resolved(&ctx);
+    put_tag(&resolved, "v1").await;
+    let locale = gitquarry_i18n::Locale::En;
+    for (title, notes) in [
+        ("t".repeat(MAX_TITLE_BYTES + 1), String::new()),
+        (String::new(), "n".repeat(MAX_NOTES_BYTES + 1)),
+    ] {
+        let err = create(&ctx, &resolved, "v1", &title, &notes, false, false, "alice", locale)
+            .await
+            .unwrap_err();
+        assert_eq!(Rejection::of(&err).map(Rejection::kind), Some(RejectionKind::TooLarge));
+    }
+    assert!(resolved.remote.get_release("v1").await.unwrap().1.is_none());
+}

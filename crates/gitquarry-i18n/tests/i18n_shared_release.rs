@@ -73,3 +73,9 @@ fn asset_too_large_carries_the_limit() {
 fn missing_file_to_upload_differs_by_locale() {
     assert_ne!(missing_file_to_upload(Locale::Es), missing_file_to_upload(Locale::En));
 }
+
+#[test]
+fn release_text_too_large_carries_field_and_limit() {
+    let msg = release_text_too_large(Locale::En, "notes", 5);
+    assert!(msg.contains("notes") && msg.contains('5'));
+}

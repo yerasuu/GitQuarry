@@ -29,6 +29,30 @@ use gitquarry_i18n::shared::release as msg;
 use gitquarry_wire::time::now_stamp;
 use rejection::reject;
 
+/// Caps on a release's text. A forge's own limits sit well below these (GitHub
+/// notes stop near 125 KB), so they only bite on input no forge would send.
+pub const MAX_TITLE_BYTES: usize = 1024;
+pub const MAX_NOTES_BYTES: usize = 1024 * 1024;
+
+/// Refuses a title or notes over [`MAX_TITLE_BYTES`] / [`MAX_NOTES_BYTES`].
+/// Every write path of the module runs it, and a caller that writes a
+/// release some other way (the mirror's pull) must too.
+///
+/// # Errors
+///
+/// [`RejectionKind::TooLarge`] naming the field that is over.
+pub fn check_text(title: &str, notes: &str, locale: gitquarry_i18n::Locale) -> Result<()> {
+    for (field, text, limit) in [("title", title, MAX_TITLE_BYTES), ("notes", notes, MAX_NOTES_BYTES)] {
+        if text.len() > limit {
+            return Err(reject(
+                RejectionKind::TooLarge,
+                msg::release_text_too_large(locale, field, limit),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Lowercase hex — same tiny local helper `git::lfs` has, not worth a shared
 /// utility module for four lines.
 fn encode_hex(bytes: &[u8]) -> String {
@@ -255,6 +279,7 @@ pub async fn create(
     created_by: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
+    check_text(title, notes, locale)?;
     if !tag_exists(resolved, tag).await? {
         return Err(not_a_tag(tag, locale));
     }
@@ -313,6 +338,7 @@ async fn edited(
     if let Some(is_draft) = edit.is_draft {
         release.is_draft = is_draft;
     }
+    check_text(&release.title, &release.notes, locale)?;
     Ok((release, etag))
 }
 
