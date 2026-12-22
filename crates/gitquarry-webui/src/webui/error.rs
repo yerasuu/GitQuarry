@@ -86,10 +86,9 @@ impl AppError {
         }
     }
 
-    /// `[tracker]` compiled in (`feature = "tracker"`) but not configured for
-    /// this deploy — every issue/board/milestone route hits this before
-    /// forwarding anything to `ctx.tracker`.
-    #[cfg(feature = "tracker")]
+    /// The request can't be served right now: a module it needs isn't
+    /// configured, or the server is too busy. Unlike a 500, the message
+    /// reaches the client, so it must not carry internals.
     pub(crate) fn service_unavailable(error: anyhow::Error) -> Self {
         AppError {
             status: StatusCode::SERVICE_UNAVAILABLE,

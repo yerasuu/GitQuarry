@@ -51,6 +51,8 @@ jobs:
         run: git config --global url."https://github.com/yerasuu/s3db".insteadOf https://git.yerasuu.com/yerasuu/s3db
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      # `--all-features` never builds the web UI without its default `tracker`.
+      - run: cargo check -p gitquarry-webui --no-default-features
       - run: cargo test --workspace --all-features
 
   practices:
