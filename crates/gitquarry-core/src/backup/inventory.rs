@@ -359,6 +359,28 @@ pub fn is_immutable(key: &str) -> bool {
     key.starts_with(".conf/audit/") || key.starts_with(".conf/index/pat-audit/")
 }
 
+/// Whether `key` is a `gitquarry-artifacts` version record, which names the
+/// blobs of its files: `artifacts/pkg/<format>/<name>/versions/<version>`. No
+/// package can be named `meta` or `tags`, the collections beside it.
+pub(crate) fn is_package_version(key: &str) -> bool {
+    key.strip_prefix("artifacts/pkg/")
+        .and_then(|rest| rest.rsplit_once('/'))
+        .is_some_and(|(collection, _version)| collection.ends_with("/versions"))
+}
+
+/// Whether the object at `key` is useless without others it names, and so has
+/// to be read before them and written after them; see [`super::heads`].
+pub(crate) fn names_other_objects(key: &str) -> bool {
+    let repo_tail = key
+        .strip_prefix("repos/")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(_uid, tail)| tail);
+    matches!(
+        repo_tail,
+        Some(crate::storage::remote::MANIFEST_SUFFIX | crate::storage::remote::PACK_CATALOG_SUFFIX)
+    ) || is_package_version(key)
+}
+
 /// Which classes a run copies, derived from `ServerSettings`' own
 /// `backup_include_*` fields at the call site rather than read from them
 /// here: this crate's backup modules take a `Selection`, so a CLI run

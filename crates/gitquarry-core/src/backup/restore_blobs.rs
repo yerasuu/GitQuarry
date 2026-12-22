@@ -73,14 +73,6 @@ pub(crate) struct BlobRestore<'a> {
     pub(crate) seen: HashSet<String>,
 }
 
-/// A version record's key is `artifacts/pkg/<format>/<name>/versions/<version>`,
-/// and no package can be named `meta` or `tags`, the collections beside it.
-pub(crate) fn is_package_version(key: &str) -> bool {
-    key.strip_prefix("artifacts/pkg/")
-        .and_then(|rest| rest.rsplit_once('/'))
-        .is_some_and(|(collection, _version)| collection.ends_with("/versions"))
-}
-
 impl BlobRestore<'_> {
     /// Copies from the replica every blob the version record at `live_key`
     /// names that the live bucket lacks, adding to `report`, and to `failures`

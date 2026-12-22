@@ -19,6 +19,14 @@
 //! listing either side in full first, is what stops scaling at a few million
 //! objects.
 //!
+//! ## What is copied out of order
+//!
+//! `refs.json`, `packs.json` and the package version records are read before
+//! the walk and written after it, so a push or a publish during the run never
+//! leaves the replica naming a pack or a blob it lacks; see [`super::heads`].
+//! When a pack of a repo fails to copy, the replica keeps that repo's
+//! previous `refs.json`.
+//!
 //! ## What gets skipped
 //!
 //! Only keys that are present at the destination, the same size, **and**
@@ -35,6 +43,7 @@
 //! replica instead of instantly mirrored into it. Removing them is a
 //! separate, opt-in, grace-guarded prune.
 
+use crate::backup::heads::{self, BrokenRepos, Copied};
 use crate::backup::inventory::{self, Class, Selection};
 use crate::backup::pager::KeyPages;
 use crate::backup::report::BackupRun;
@@ -127,13 +136,16 @@ pub async fn sync(
 ) -> Result<()> {
     ensure_same_data_key(src.as_ref(), dest.as_ref()).await?;
 
+    let batch = concurrency.max(1) * 4;
+    let heads = heads::read(src, Some(dest), |class| selection.includes(class), batch, run).await?;
+    let mut broken = BrokenRepos::default();
+
     // The whole bucket, not a list of known prefixes: a prefix nobody
     // taught this module about is exactly the data `Class::Unknown` exists
     // to carry, and it can only be seen by looking everywhere.
     let mut src_keys = KeyPages::new(Arc::clone(src), "");
     let mut dest_keys = KeyPages::new(Arc::clone(dest), "");
 
-    let batch = concurrency.max(1) * 4;
     let mut pending: Vec<Work> = Vec::with_capacity(batch);
     let mut src_next = src_keys.next().await?;
     let mut dest_next = dest_keys.next().await?;
@@ -155,7 +167,7 @@ pub async fn sync(
         if let Some(work) = plan(&src_key, src_size, dest_size, selection, run) {
             pending.push(work);
             if pending.len() >= batch {
-                run_batch(src, dest, std::mem::take(&mut pending), run).await;
+                run_batch(src, dest, std::mem::take(&mut pending), &mut broken, run).await;
             }
         }
 
@@ -166,8 +178,17 @@ pub async fn sync(
     }
 
     if !pending.is_empty() {
-        run_batch(src, dest, pending, run).await;
+        run_batch(src, dest, pending, &mut broken, run).await;
     }
+
+    heads::write(heads, broken, batch, run, |key, sealed| {
+        let dest = Arc::clone(dest);
+        async move {
+            let outcome = put_small(dest.as_ref(), &key, sealed, true).await;
+            (key, outcome)
+        }
+    })
+    .await?;
     Ok(())
 }
 
@@ -182,10 +203,10 @@ struct Work {
 }
 
 /// Decides what to do with one source key, counting the "nothing to do"
-/// cases straight into `run`. `None` means no copy is needed.
+/// cases straight into `run`. `None` means the walk has no copy to make.
 fn plan(key: &str, size: u64, dest_size: Option<u64>, selection: Selection, run: &mut BackupRun) -> Option<Work> {
     let class = inventory::classify(key);
-    if !selection.includes(class) {
+    if !selection.includes(class) || inventory::names_other_objects(key) {
         return None;
     }
     if class == Class::Unknown {
@@ -205,7 +226,13 @@ fn plan(key: &str, size: u64, dest_size: Option<u64>, selection: Selection, run:
     })
 }
 
-async fn run_batch(src: &Arc<dyn Backend>, dest: &Arc<dyn Backend>, batch: Vec<Work>, run: &mut BackupRun) {
+async fn run_batch(
+    src: &Arc<dyn Backend>,
+    dest: &Arc<dyn Backend>,
+    batch: Vec<Work>,
+    broken: &mut BrokenRepos,
+    run: &mut BackupRun,
+) {
     let concurrent = batch.len();
     let mut results = stream::iter(batch.into_iter().map(|work| {
         let src = Arc::clone(src);
@@ -220,20 +247,24 @@ async fn run_batch(src: &Arc<dyn Backend>, dest: &Arc<dyn Backend>, batch: Vec<W
 
     while let Some((work, outcome)) = results.next().await {
         match outcome {
-            Ok(Some(bytes)) => run.count(work.class, Some(bytes)),
+            Ok(Copied::Written(bytes)) => run.count(work.class, Some(bytes)),
             // The destination already had these exact bytes -- reached only
             // on the small-object path, which compares content rather than
             // trusting size.
-            Ok(None) => run.count(work.class, None),
-            Err(e) => run.count_failure(work.class, &work.key, &format!("{e:#}")),
+            Ok(Copied::Unchanged) => run.count(work.class, None),
+            Ok(Copied::Vanished) => {
+                broken.lost(&work.key);
+                run.count(work.class, None);
+            }
+            Err(e) => {
+                broken.lost(&work.key);
+                run.count_failure(work.class, &work.key, &format!("{e:#}"));
+            }
         }
     }
 }
 
-/// Copies one object. `Ok(None)` means the destination already held
-/// identical bytes and nothing was written; `Ok(Some(n))` means `n` bytes
-/// were written.
-async fn copy_object(src: &dyn Backend, dest: &dyn Backend, work: &Work) -> Result<Option<u64>> {
+async fn copy_object(src: &dyn Backend, dest: &dyn Backend, work: &Work) -> Result<Copied> {
     if work.size <= INLINE_MAX_BYTES {
         return copy_small(src, dest, work).await;
     }
@@ -244,17 +275,23 @@ async fn copy_object(src: &dyn Backend, dest: &dyn Backend, work: &Work) -> Resu
 /// mutable object rewritten to the same value (very common — most config
 /// saves change one field, many change none) costs a read on each side and
 /// no write at all.
-async fn copy_small(src: &dyn Backend, dest: &dyn Backend, work: &Work) -> Result<Option<u64>> {
+async fn copy_small(src: &dyn Backend, dest: &dyn Backend, work: &Work) -> Result<Copied> {
     let (bytes, etag) = src.get(&work.key).await.context("reading the source object")?;
     if etag.is_none() {
         // Vanished between the listing and now (a repack, a purge). Not an
         // error: the source no longer has it, so neither does the backup.
-        return Ok(None);
+        return Ok(Copied::Vanished);
     }
-    let dest_etag = if work.at_dest {
-        let (dest_bytes, dest_etag) = dest.get(&work.key).await.context("reading the destination object")?;
+    put_small(dest, &work.key, bytes, work.at_dest).await
+}
+
+/// `at_dest` says whether the destination may already hold `key`; `false`
+/// spares the read.
+async fn put_small(dest: &dyn Backend, key: &str, bytes: Vec<u8>, at_dest: bool) -> Result<Copied> {
+    let dest_etag = if at_dest {
+        let (dest_bytes, dest_etag) = dest.get(key).await.context("reading the destination object")?;
         if dest_bytes == bytes {
-            return Ok(None);
+            return Ok(Copied::Unchanged);
         }
         dest_etag
     } else {
@@ -262,17 +299,17 @@ async fn copy_small(src: &dyn Backend, dest: &dyn Backend, work: &Work) -> Resul
     };
     let written = bytes.len() as u64;
     match dest
-        .put_cas(&work.key, bytes, dest_etag.as_deref())
+        .put_cas(key, bytes, dest_etag.as_deref())
         .await
         .context("writing the destination object")?
     {
-        crate::storage::Cas::Ok => Ok(Some(written)),
+        crate::storage::Cas::Ok => Ok(Copied::Written(written)),
         // Something else wrote this key at the destination between the read
         // above and this write. For a replica that's only possible if two
         // backups are running at once, and the other one wrote the same
         // source object -- so the bytes are already right and there's
         // nothing to retry.
-        crate::storage::Cas::Conflict => Ok(None),
+        crate::storage::Cas::Conflict => Ok(Copied::Unchanged),
     }
 }
 
@@ -281,7 +318,7 @@ async fn copy_small(src: &dyn Backend, dest: &dyn Backend, work: &Work) -> Resul
 /// doesn't offer one, and doesn't need to — reaching here means the size
 /// already differs or the object is mutable, both of which want an
 /// unconditional overwrite.
-async fn copy_streaming(src: &dyn Backend, dest: &dyn Backend, work: &Work) -> Result<Option<u64>> {
+async fn copy_streaming(src: &dyn Backend, dest: &dyn Backend, work: &Work) -> Result<Copied> {
     let tmp = tempfile::Builder::new()
         .prefix(".gitquarry-backup-")
         .tempfile()
@@ -294,5 +331,5 @@ async fn copy_streaming(src: &dyn Backend, dest: &dyn Backend, work: &Work) -> R
         .await
         .context("writing the destination object")?;
     let written = tokio::fs::metadata(&tmp).await.map(|m| m.len()).unwrap_or(work.size);
-    Ok(Some(written))
+    Ok(Copied::Written(written))
 }

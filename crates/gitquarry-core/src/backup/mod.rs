@@ -23,6 +23,7 @@
 //! only place that knows the bucket's full layout.
 
 pub mod dest;
+mod heads;
 pub mod inventory;
 mod pager;
 pub mod prune;

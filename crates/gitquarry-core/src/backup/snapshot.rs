@@ -32,10 +32,11 @@
 //! the cost of history, and it's why this is pointed at the small mutable set
 //! rather than at everything.
 
-use crate::backup::inventory::{self, Class, Selection};
+use crate::backup::heads::{self, BrokenRepos, Copied};
+use crate::backup::inventory::{self, Class, Selection, is_package_version};
 use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
-use crate::backup::restore_blobs::{BlobReport, BlobRestore, is_package_version};
+use crate::backup::restore_blobs::{BlobReport, BlobRestore};
 use crate::crypto::{Cipher, CompressionStrategy};
 use crate::storage::{Backend, Cas, get_json, put_json};
 use anyhow::{Context, Result, bail};
@@ -160,6 +161,11 @@ fn manifest_key(id: &str) -> Result<String> {
 /// data) or different ones; likewise the ciphers. Per-object failures are
 /// counted in `run` and don't stop the pass — the manifest just comes back
 /// `complete: false`.
+///
+/// With packs or blobs among the `classes`, what names them is read first and
+/// written last (see [`super::heads`]), and a repo with a pack that couldn't
+/// be captured is left without its `packs.json` and `refs.json`: restoring
+/// the snapshot then keeps the live ones.
 #[allow(clippy::too_many_arguments)] // Two (backend, cipher) pairs plus the id, classes and run: every one of them is a genuinely independent input, and bundling them into a struct would only move the same list somewhere less obvious.
 pub async fn capture(
     src: &Arc<dyn Backend>,
@@ -193,16 +199,27 @@ pub async fn capture(
         complete: true,
     };
 
+    let failures_before = run.failures_total;
+    let batch_size = concurrency.max(1);
+    let captures_named = classes.contains(&Class::Git) || classes.contains(&Class::Lfs);
+    let heads = if captures_named {
+        Some(heads::read(src, None, |class| classes.contains(&class), batch_size, run).await?)
+    } else {
+        None
+    };
+    let mut broken = BrokenRepos::default();
+
     // Paged, not one flat listing: the entity set is small on a small
     // instance and millions of objects on a large one, and this pass has to
     // keep working in the second case.
-    let batch_size = concurrency.max(1);
     let mut keys = KeyPages::new(Arc::clone(src), "");
     let mut batch: Vec<(String, u64)> = Vec::with_capacity(batch_size);
     loop {
         match keys.next().await? {
             Some((key, size)) => {
-                if !classes.contains(&inventory::classify(&key)) {
+                if !classes.contains(&inventory::classify(&key))
+                    || (captures_named && inventory::names_other_objects(&key))
+                {
                     continue;
                 }
                 batch.push((key, size));
@@ -242,20 +259,42 @@ pub async fn capture(
         while let Some((key, outcome)) = results.next().await {
             let class = inventory::classify(&key);
             match outcome {
-                Ok(Some(bytes)) => {
+                Ok(Copied::Written(bytes)) => {
                     manifest.objects += 1;
                     manifest.bytes += bytes;
                     run.count(class, Some(bytes));
                 }
-                Ok(None) => run.count(class, None),
+                Ok(Copied::Unchanged) => run.count(class, None),
+                Ok(Copied::Vanished) => {
+                    broken.lost(&key);
+                    run.count(class, None);
+                }
                 Err(e) => {
-                    manifest.complete = false;
+                    broken.lost(&key);
                     run.count_failure(class, &key, &format!("{e:#}"));
                 }
             }
         }
     }
 
+    if let Some(heads) = heads {
+        let (objects, bytes) = heads::write(heads, broken, batch_size, run, |key, sealed| {
+            let src_cipher = Arc::clone(src_cipher);
+            let dest = Arc::clone(dest);
+            let dest_cipher = Arc::clone(dest_cipher);
+            let dest_key = format!("{prefix}/{key}");
+            async move {
+                let sealed = Body::Memory(sealed);
+                let outcome = put_resealed(sealed, &src_cipher, dest.as_ref(), &dest_cipher, &key, &dest_key).await;
+                (key, outcome)
+            }
+        })
+        .await?;
+        manifest.objects += objects;
+        manifest.bytes += bytes;
+    }
+
+    manifest.complete = run.failures_total == failures_before;
     manifest.finished_at = now_secs();
     put_json(dest.as_ref(), &manifest_key(id)?, &manifest, None, dest_cipher)
         .await
@@ -264,8 +303,6 @@ pub async fn capture(
 }
 
 /// Opens one object under `src_key` and re-seals it under `dest_key`.
-/// `Ok(None)` means there was nothing to do — the object vanished mid-run,
-/// or this snapshot id already holds it (a re-run of the same id).
 async fn reseal(
     src: &dyn Backend,
     src_cipher: &Cipher,
@@ -274,12 +311,24 @@ async fn reseal(
     src_key: &str,
     dest_key: &str,
     size: u64,
-) -> Result<Option<u64>> {
+) -> Result<Copied> {
     let Some(sealed) = fetch(src, src_key, size).await.context("reading the source object")? else {
         // Deleted between the listing and now. The live bucket no longer has
         // it, so neither should the snapshot.
-        return Ok(None);
+        return Ok(Copied::Vanished);
     };
+    put_resealed(sealed, src_cipher, dest, dest_cipher, src_key, dest_key).await
+}
+
+/// The second half of [`reseal`], for an object already downloaded.
+async fn put_resealed(
+    sealed: Body,
+    src_cipher: &Cipher,
+    dest: &dyn Backend,
+    dest_cipher: &Cipher,
+    src_key: &str,
+    dest_key: &str,
+) -> Result<Copied> {
     let resealed = reseal_body(sealed, src_cipher, src_key, dest_cipher, dest_key)
         .await
         .context("re-sealing the source object for the snapshot")?;
@@ -295,15 +344,17 @@ async fn reseal(
                 .await
                 .context("writing the snapshot object")?
             {
-                Cas::Ok => Ok(Some(written)),
-                Cas::Conflict => Ok(None),
+                Cas::Ok => Ok(Copied::Written(written)),
+                Cas::Conflict => Ok(Copied::Unchanged),
             }
         }
         Body::File(path) => {
             dest.put_stream(dest_key, &path)
                 .await
                 .context("writing the snapshot object")?;
-            Ok(Some(tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0)))
+            Ok(Copied::Written(
+                tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0),
+            ))
         }
     }
 }
