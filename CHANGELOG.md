@@ -121,6 +121,7 @@ serves for the running version.
 - A new peer name is limited to ASCII letters, digits, spaces and `.`, `_`,
   `-`, `:`, starting with a letter or a digit, so it can't imitate another
   peer or break a link; peers already linked under other names keep working.
+  A sister's ban for an unknown peer is held to the same rule.
   From a peer's repo listing, a repo with an impossible name is dropped and
   long descriptions and topics are cut.
 - `/_api/*` and `/_federation/*` answers carry `Vary: Authorization`, and

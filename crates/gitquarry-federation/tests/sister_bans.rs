@@ -292,3 +292,30 @@ async fn reconcile_applies_a_ban_whose_url_fails_todays_rules() {
 
     assert!(is_banned(backend, &cipher, "legacy").await);
 }
+
+#[tokio::test]
+async fn a_sister_ban_makes_no_stub_under_a_misleading_name_but_still_reaches_a_linked_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    link(backend, &cipher, "Jos\u{e9} #1", "https://jose.example").await;
+
+    for name in ["\u{430}cme", "<b>acme", "acme\u{202e}gro", "-rf"] {
+        assert!(
+            sister::apply_ban_event(backend, &cipher, "sis", &ban(name, "https://x.example"))
+                .await
+                .is_err(),
+            "{name:?}"
+        );
+        assert!(
+            access::get_peer(backend, &cipher, name).await.unwrap().is_none(),
+            "{name:?}"
+        );
+    }
+
+    sister::apply_ban_event(backend, &cipher, "sis", &ban("Jos\u{e9} #1", "https://jose.example"))
+        .await
+        .unwrap();
+    assert!(is_banned(backend, &cipher, "Jos\u{e9} #1").await);
+}

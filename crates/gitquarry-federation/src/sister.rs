@@ -324,8 +324,9 @@ impl BanBudget {
 ///
 /// `event.peer_name` comes from another instance and ends up as an S3 key
 /// segment and a filesystem path (core's `_remote/<peer>`), so an invalid one
-/// is refused before anything is stored. A ban of a sister, or one past
-/// [`MAX_BANS_PER_SISTER`], is refused too.
+/// is refused before anything is stored; a name not known here, which would
+/// become a stub, is held to [`access::validate_new_peer_name`]. A ban of a
+/// sister, or one past [`MAX_BANS_PER_SISTER`], is refused too.
 pub async fn apply_ban_event(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -361,6 +362,9 @@ async fn apply_one(
         }
         (BanAction::Ban, Some(peer)) if peer.sister_ban_overridden => return Ok(Applied::Done),
         (BanAction::Ban, existing) => {
+            if existing.is_none() {
+                access::validate_new_peer_name(&event.peer_name)?;
+            }
             let refresh = existing.as_ref().is_some_and(|p| p.banned);
             let reason = event.reason.as_deref().map(|r| clamp_ban_text(r, MAX_BAN_REASON_CHARS));
             let banned_by = clamp_ban_text(&event.banned_by, MAX_BANNED_BY_CHARS);
