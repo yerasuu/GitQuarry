@@ -264,6 +264,17 @@ pub async fn list_issue_comments(tracker: &TrackerLink, uid: &Uid, number: u64) 
     .unwrap_or_default())
 }
 
+/// Oldest first, capped by the tracker; [`IssueEventsDto::partial`] says
+/// older ones were left out.
+pub async fn list_issue_events(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<IssueEventsDto> {
+    Ok(get(
+        tracker,
+        endpoint(tracker, uid, &["issues", &number.to_string(), "events"])?,
+    )
+    .await?
+    .unwrap_or_default())
+}
+
 pub async fn add_issue_comment(tracker: &TrackerLink, uid: &Uid, number: u64, actor: &str, body: &str) -> Result<()> {
     post_empty(
         tracker,
