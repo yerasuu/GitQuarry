@@ -442,7 +442,7 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 |---|---|---|---|---|---|
 | FED-L-001 | AE | Unknown token is 401 | n/a | 401 | `web_api_pulls.rs::an_unknown_token_is_still_unauthorized` |
 | FED-L-002 | AE | Core failure is not a verdict | Core down | 502, never 401/403/404 | `web_api_pulls.rs::an_unreachable_core_is_a_bad_gateway_not_an_access_verdict` |
-| FED-L-003 | AE | Reporter opens a same-repo MR | read-only token with reporter | Created | `web_api_pulls.rs::a_reporter_opens_a_same_repo_merge_request` |
+| FED-L-003 | AE | Reporter opens a same-repo MR | read+write token with reporter; a read-only one | Created; 403 | `web_api_pulls.rs::a_reporter_opens_a_same_repo_merge_request` |
 | FED-L-004 | AE | Cross-repo source needs read on the source | Token owner cannot read the source private fork | Refused | `web_api_pulls.rs::a_merge_request_from_a_private_fork_the_token_owner_cannot_read_is_refused` |
 | FED-L-005 | AM | Merge needs `write` token AND developer | read-only token merge; write token for a reporter owner | 403 both | none |
 | FED-L-006 | SEC | IDOR across repos | Token for repo X posts to repo Y (name), by uid trick `uid_for_name` | 403 "lacks sufficient access"; repo not in token | none |

@@ -21,6 +21,10 @@ serves for the running version.
 - `[mirrors] asset_trusted_cidrs` is refused at startup, because it opened its
   ranges to every forge. Declare them for the forge host that needs them:
   `[mirrors.forges."ghes.example.com"] asset_trusted_cidrs = ["10.0.0.0/8"]`.
+- A read-only federation token (created without "read+write") can no longer
+  open a merge request or comment through `/_api/pulls*`: it gets a 403.
+  Create a read+write token for that, and link it again on the instances
+  that use it as a peer credential.
 
 ### Added
 

@@ -420,7 +420,7 @@ can act as them on chosen repos:
   federation is unreachable the account is not deleted).
 - Never an escalation: core decides on every use (`POST /_internal/authorize`)
   against the owner's current permission; the token only adds a ceiling (`write`
-  off means at most Reporter) and a repo list.
+  off means reads only) and a repo list.
 - Also usable as a git credential over smart-HTTP (the token as the Basic-auth
   username, like `https://<token>@host/...`); not over ssh.
 
@@ -431,7 +431,7 @@ can act as them on chosen repos:
 | `GET /_api/instance`, `/_api/banned-peers` | public | same |
 | `GET /_api/repos[/name]` | public repos | plus private/limited repos the token lists and its owner can still read (Reporter) |
 | `GET /_api/pulls?repo=`, `/_api/pulls/detail?repo=&number=` | public repos only | a token that lists the repo |
-| `POST /_api/pulls` (JSON: repo, source_branch, target_branch, title, description, optional source_repo) | 401 | token covering the repo, owner at least Reporter |
+| `POST /_api/pulls` (JSON: repo, source_branch, target_branch, title, description, optional source_repo) | 401 | `write` token covering the repo, owner at least Reporter |
 | `POST /_api/pulls/comment` (repo, number, body) | 401 | same |
 | `POST /_api/pulls/merge` (repo, number, strategy) | 401 | `write` token and owner at least Developer |
 
@@ -491,8 +491,6 @@ Weaknesses seen while verifying this document against the code (not fixed here):
   For gossip de-duplication and sisterhood to work, instances must link each
   other under the name the other announces. An instance announces that label to
   every instance it gossips with.
-- A read-only (`write` off) token can still create a merge request and comment
-  through `/_api/pulls`, which require only Reporter; only merge needs `write`.
 - `core_internal_url` in `deploy/gitquarry-federation.minio-test.toml.example`
   omits the `/_internal` segment the code needs.
 - `docs/federation-test-catalog.md` section 8 is the original list of suspected

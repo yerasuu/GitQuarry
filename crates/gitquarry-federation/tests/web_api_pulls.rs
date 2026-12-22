@@ -58,9 +58,13 @@ async fn fake_core(created: Arc<AtomicU32>) -> String {
     base
 }
 
-/// A read-only token alice owns, scoped to both repos — so only core's own
+/// A read+write token alice owns, scoped to both repos — so only core's own
 /// permission decision stands between it and `bob/secret`.
 async fn alice_token(state: &gitquarry_federation::state::FederationState) -> String {
+    token_of_alice(state, true).await
+}
+
+async fn token_of_alice(state: &gitquarry_federation::state::FederationState, write: bool) -> String {
     let repos = [DEMO_UID, SECRET_UID]
         .into_iter()
         .map(|uid| Uid::from(uid.to_string()))
@@ -71,7 +75,7 @@ async fn alice_token(state: &gitquarry_federation::state::FederationState) -> St
         "alice",
         "pr api",
         repos,
-        false,
+        write,
         None,
     )
     .await
@@ -231,23 +235,11 @@ async fn refusing_core(status: StatusCode, message: &'static str) -> String {
     base
 }
 
-/// Every write of the API, as `alice` with a token that may write.
+/// Every write of the API, as alice with a read+write token.
 async fn every_write_against(core: &str) -> Vec<(StatusCode, String)> {
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), core);
-    let repos = [Uid::from(DEMO_UID.to_string())].into_iter().collect();
-    let (_, secret) = domain::token::create(
-        state.backend.as_ref(),
-        &state.cipher,
-        "alice",
-        "writer",
-        repos,
-        true,
-        None,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let secret = alice_token(&state).await;
     let mut answers = Vec::new();
     for (path, body) in [
         (
@@ -294,4 +286,37 @@ async fn a_core_error_is_never_a_success_nor_shown() {
             assert!(!body.contains("s3://"), "{body}");
         }
     }
+}
+
+/// Core sees a reporter either way, so only the token's own `write` keeps a
+/// read-only one from opening merge requests and commenting as its owner.
+#[tokio::test]
+async fn a_read_only_token_neither_opens_a_merge_request_nor_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let created = Arc::new(AtomicU32::new(0));
+    let state = federation_state(dir.path(), &fake_core(Arc::clone(&created)).await);
+    let secret = token_of_alice(&state, false).await;
+    for (path, body) in [
+        (
+            "/_api/pulls",
+            serde_json::json!({ "repo": "alice/demo", "source_branch": "topic", "target_branch": "main" }),
+        ),
+        (
+            "/_api/pulls/comment",
+            serde_json::json!({ "repo": "alice/demo", "number": 1, "body": "hi" }),
+        ),
+    ] {
+        let page = send(&router(Arc::clone(&state)), post_json(path, &secret, body)).await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{path}: {}", page.body);
+    }
+    assert_eq!(created.load(Ordering::SeqCst), 0);
+
+    // Reading a private repo is still what such a token is for: past the
+    // ceiling, this core just has no listing to give.
+    let list = send(
+        &router(Arc::clone(&state)),
+        get_with("/_api/pulls?repo=alice/demo", &secret),
+    )
+    .await;
+    assert_ne!(list.status, StatusCode::FORBIDDEN, "{}", list.body);
 }

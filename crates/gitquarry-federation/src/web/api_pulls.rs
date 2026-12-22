@@ -7,9 +7,9 @@
 //!
 //! Two checks, both required, mirroring the single-binary predecessor's
 //! `effective_permission_for_token`: (1) *locally*, `token.write`'s
-//! ceiling — a read-only token can never authorize a `Developer`+ action
-//! regardless of what its owner could otherwise do, so this never even
-//! calls core for that case; (2) via `POST /_internal/authorize` on core,
+//! ceiling — a read-only token never authorizes a write (opening a merge
+//! request, commenting, merging) regardless of what its owner could
+//! otherwise do, so this never even calls core for that case; (2) via `POST /_internal/authorize` on core,
 //! the owner's real, live permission. Both must pass.
 
 use crate::access;
@@ -23,28 +23,32 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-enum Tier {
-    Reporter,
-    Developer,
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Action {
+    Read,
+    /// Opening a merge request or commenting. Core asks no more of the owner
+    /// for it than for reading, so the token's `write` is the only thing
+    /// that tells the two apart.
+    Propose,
+    Merge,
 }
 
-impl Tier {
-    fn as_str(self) -> &'static str {
+impl Action {
+    /// The permission core must confirm the token's owner has.
+    fn required_permission(self) -> &'static str {
         match self {
-            Tier::Reporter => "reporter",
-            Tier::Developer => "developer",
+            Action::Read | Action::Propose => "reporter",
+            Action::Merge => "developer",
         }
     }
 }
 
-/// `token.write == false` caps a token at `Reporter` (read/propose-only,
-/// same floor `git::http`/the web UI require for private-repo read on
-/// core); `true` lifts the local ceiling entirely — the *real* cap in that
-/// case is whatever core's own `/_internal/authorize` says the owner
-/// genuinely has, never anything decided here.
-fn ceiling_covers(token: &AccessToken, required: Tier) -> bool {
-    token.write || required <= Tier::Reporter
+/// `token.write == false` leaves a token nothing but reads; `true` lifts the
+/// local ceiling entirely — the *real* cap in that case is whatever core's
+/// own `/_internal/authorize` says the owner genuinely has, never anything
+/// decided here.
+fn ceiling_covers(token: &AccessToken, action: Action) -> bool {
+    token.write || action == Action::Read
 }
 
 const NO_ACCESS: &str = "token lacks sufficient access to this repo";
@@ -63,7 +67,7 @@ async fn authorize(
     state: &crate::state::FederationState,
     headers: &HeaderMap,
     repo: &str,
-    required: Tier,
+    action: Action,
 ) -> Result<String, Box<Response>> {
     let Some(secret) = bearer_token(headers) else {
         return Err(Box::new(json_error(
@@ -87,7 +91,7 @@ async fn authorize(
             )));
         }
     };
-    if !ceiling_covers(&token, required) {
+    if !ceiling_covers(&token, action) {
         return Err(Box::new(json_error(StatusCode::FORBIDDEN, NO_ACCESS)));
     }
     let uid = match state.core.uid_for_name(repo).await {
@@ -100,7 +104,7 @@ async fn authorize(
     if !token.repos.contains(&uid) {
         return Err(Box::new(json_error(StatusCode::FORBIDDEN, NO_ACCESS)));
     }
-    match state.core.authorize(&owner, repo, required.as_str()).await {
+    match state.core.authorize(&owner, repo, action.required_permission()).await {
         Ok(true) => {}
         Ok(false) => {
             return Err(Box::new(json_error(StatusCode::FORBIDDEN, NO_ACCESS)));
@@ -114,7 +118,7 @@ async fn authorize(
 /// A `Public` repo needs no token at all — same visibility bypass core's
 /// own `git::http::authorize` already applies for reads. Only a
 /// `private`/`limited` repo (invisible to `core.public_repo`) actually
-/// requires one, and even then only `Reporter`-tier.
+/// requires one, and even then only to read.
 async fn authorize_read(
     state: &crate::state::FederationState,
     headers: &HeaderMap,
@@ -125,7 +129,7 @@ async fn authorize_read(
         Ok(None) => {}
         Err(e) => return Err(Box::new(upstream_error(StatusCode::BAD_GATEWAY, "repo lookup", &e))),
     }
-    authorize(state, headers, repo, Tier::Reporter).await.map(|_| ())
+    authorize(state, headers, repo, Action::Read).await.map(|_| ())
 }
 
 fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
@@ -216,7 +220,7 @@ pub(crate) async fn handler_create_post(State(state): State_, headers: HeaderMap
     let Ok(form) = serde_json::from_slice::<CreatePullBody>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    let owner = match authorize(&state, &headers, &form.repo, Tier::Reporter).await {
+    let owner = match authorize(&state, &headers, &form.repo, Action::Propose).await {
         Ok(owner) => owner,
         Err(resp) => return *resp,
     };
@@ -263,7 +267,7 @@ pub(crate) async fn handler_comment_post(State(state): State_, headers: HeaderMa
     let Ok(form) = serde_json::from_slice::<CommentBody>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    let owner = match authorize(&state, &headers, &form.repo, Tier::Reporter).await {
+    let owner = match authorize(&state, &headers, &form.repo, Action::Propose).await {
         Ok(owner) => owner,
         Err(resp) => return *resp,
     };
@@ -289,7 +293,7 @@ pub(crate) async fn handler_merge_post(State(state): State_, headers: HeaderMap,
     let Ok(form) = serde_json::from_slice::<MergeBody>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    let owner = match authorize(&state, &headers, &form.repo, Tier::Developer).await {
+    let owner = match authorize(&state, &headers, &form.repo, Action::Merge).await {
         Ok(owner) => owner,
         Err(resp) => return *resp,
     };
