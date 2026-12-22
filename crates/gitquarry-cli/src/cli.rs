@@ -3,7 +3,7 @@
 //! module under [`crate::commands`].
 
 use crate::client::RepoName;
-use crate::commands::{api, auth, code, group, issue, mr, release, repo, search, token, user};
+use crate::commands::{api, auth, code, group, issue, milestone, mr, release, repo, search, token, user};
 use crate::error::EXIT_CODES_HELP;
 use clap::{Args, Parser, Subcommand};
 
@@ -98,6 +98,9 @@ pub enum Command {
     /// Issues: list, view, create, edit, close, reopen, comment and batch
     #[command(subcommand)]
     Issue(issue::Command),
+    /// Milestones: list, view, create, edit, close and reopen
+    #[command(subcommand)]
+    Milestone(milestone::Command),
     /// Call any /_api/v1 endpoint and print its raw JSON; `gq api spec` prints the OpenAPI document,
     /// `gq api batch` runs several GETs in one request
     Api(api::Args),

@@ -6,6 +6,7 @@ pub mod auth;
 pub mod code;
 pub mod group;
 pub mod issue;
+pub mod milestone;
 pub mod mr;
 pub mod release;
 pub mod repo;
@@ -53,6 +54,7 @@ pub async fn run(cli: Cli, out: Output) -> Result<()> {
         Command::User(command) => user::run(command, &ctx).await,
         Command::Group(command) => group::run(command, &ctx).await,
         Command::Issue(command) => issue::run(command, &ctx).await,
+        Command::Milestone(command) => milestone::run(command, &ctx).await,
         Command::Api(args) => api::run(args, &ctx).await,
         Command::Completion { shell } => {
             output::completion(shell, &mut Cli::command());

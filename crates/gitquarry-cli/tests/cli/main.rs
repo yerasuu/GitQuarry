@@ -7,6 +7,7 @@ mod code;
 mod errors;
 mod group;
 mod issue;
+mod milestone;
 mod mr;
 mod release;
 mod repo;
