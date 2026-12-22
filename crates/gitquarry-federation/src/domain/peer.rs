@@ -110,7 +110,7 @@ pub async fn set_access_level(
         return Ok(());
     };
     peer.access_level = access_level;
-    peer.put(backend, cipher, etag.as_deref()).await?;
+    access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
     Ok(())
 }
 
@@ -129,7 +129,7 @@ pub async fn set_rate_limit_override(
         return Ok(());
     };
     peer.rate_limit_override = max;
-    peer.put(backend, cipher, etag.as_deref()).await?;
+    access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
     Ok(())
 }
 
@@ -199,7 +199,7 @@ pub async fn ban(
     if peer.synced_from_sister.take().is_some() {
         peer.sister_ban_overridden = true;
     }
-    peer.put(backend, cipher, etag.as_deref()).await?;
+    access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
     sister::push_ban_event(
         backend,
         cipher,
@@ -250,7 +250,7 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport
     if peer.is_stub() && !peer.sister_ban_overridden {
         Peer::delete(backend, cipher, name).await?;
     } else {
-        peer.put(backend, cipher, etag.as_deref()).await?;
+        access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
     }
     if !was_synced_from_sister {
         sister::push_ban_event(

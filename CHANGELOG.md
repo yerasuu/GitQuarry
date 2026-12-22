@@ -208,6 +208,9 @@ serves for the running version.
 - Banning a peer that a sister had already banned makes the ban this
   instance's own: that sister can no longer lift it, the other sisters are
   told, and lifting it later sticks even if the sister still lists its ban.
+- A ban, unban, access level, rate limit or sister change on `/_peers` that
+  another change to the same peer overtook now says so and asks to try again;
+  it was reported as saved without being stored.
 - A user's credential for a peer is only sent to a peer linked at `full`
   access that isn't banned: the merge requests tab of a `browse_only` or
   `browse_and_fork` peer, or of a banned one, is read without it.

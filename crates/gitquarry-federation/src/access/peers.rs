@@ -3,6 +3,7 @@
 //! resolve a `Peer` by anything other than its own `name`.
 
 use crate::entities::Peer;
+use crate::user_error::UserError;
 use anyhow::{Result, bail};
 use s3db::{Backend, Cas, Cipher};
 
@@ -68,6 +69,19 @@ pub async fn get_peer(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Res
 /// CAS-writes one peer's full record to its own key.
 pub async fn put_peer(backend: &dyn Backend, cipher: &Cipher, peer: &Peer, expected_etag: Option<&str>) -> Result<Cas> {
     peer.put(backend, cipher, expected_etag).await
+}
+
+/// Stores a change to `peer`, read earlier at `etag`.
+///
+/// # Errors
+///
+/// A bucket error, or the peer having changed since it was read: the change
+/// isn't stored, and the caller must not act as if it were.
+pub async fn update_peer(backend: &dyn Backend, cipher: &Cipher, peer: &Peer, etag: Option<&str>) -> Result<()> {
+    if peer.put(backend, cipher, etag).await? == Cas::Conflict {
+        return Err(UserError::new(format!("'{}' changed at the same time, try again", peer.name)).into());
+    }
+    Ok(())
 }
 
 /// Best-effort delete of a peer's own object.

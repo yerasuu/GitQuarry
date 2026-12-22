@@ -101,7 +101,7 @@ pub async fn request(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resu
         return Err(UserError::new(format!("'{name}' is already a sister")).into());
     }
     peer.sister_requested = true;
-    peer.put(backend, cipher, etag.as_deref()).await?;
+    access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
     let secret = access::generate_secret();
     access::set_peer_credential(backend, cipher, &instance_uid(), &peer, &secret, "sister handshake").await?;
     Ok(secret)
@@ -191,9 +191,7 @@ pub async fn receive_handshake(
     access::set_peer_credential(backend, cipher, &instance_uid(), &peer, secret, "sister handshake").await?;
     peer.sister_confirmed = true;
     peer.sister_requested = false;
-    if peer.put(backend, cipher, etag.as_deref()).await? == Cas::Conflict {
-        return Err(UserError::new(format!("'{announcer_name}' changed during the handshake, retry")).into());
-    }
+    access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
     Ok(true)
 }
 
@@ -208,7 +206,7 @@ pub async fn confirm_after_handshake(backend: &dyn Backend, cipher: &Cipher, nam
         return Err(UserError::new(format!("'{name}' was banned during the handshake")).into());
     }
     peer.sister_confirmed = true;
-    peer.put(backend, cipher, etag.as_deref()).await?;
+    access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
     access::set_peer_credential(backend, cipher, &instance_uid(), &peer, secret, "sister handshake").await
 }
 
