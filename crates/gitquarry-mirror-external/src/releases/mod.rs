@@ -139,7 +139,7 @@ fn asset_redirects(remote_url: &str, trusted: &[forge::Cidr]) -> forge::Redirect
 /// record is read again here, because the ref phase that ran just before
 /// updated which tags are in sync.
 ///
-/// A provider without a release client (`Other`, and for now GitLab) is [`ReleaseReport::unsupported`], not an `Err`, so the
+/// A provider without a release client (`Other`) is [`ReleaseReport::unsupported`], not an `Err`, so the
 /// phases around it still run. A release that fails is recorded on its
 /// link and retried with a growing back-off by later sweeps; a
 /// [`SyncTrigger::Manual`] run retries it at once.
@@ -182,15 +182,10 @@ pub async fn sync_releases_once(
             forge::codeberg::CodebergForge::new(&mirror.remote_url, mirror.token.expose())?
                 .with_asset_redirects(asset_redirects(&mirror.remote_url, &ctx.mirror_asset_cidrs)),
         ),
-        ExternalMirrorProvider::GitLab => {
-            return Ok(ReleaseReport {
-                unsupported: Some(format!(
-                    "release sync is not available for {:?} mirrors yet",
-                    mirror.provider
-                )),
-                ..ReleaseReport::default()
-            });
-        }
+        ExternalMirrorProvider::GitLab => Box::new(forge::gitlab::GitLabForge::new(
+            &mirror.remote_url,
+            mirror.token.expose(),
+        )?),
         ExternalMirrorProvider::Other => {
             return Ok(ReleaseReport {
                 unsupported: Some("releases are not supported by this provider".to_string()),
