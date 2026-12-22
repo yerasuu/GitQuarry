@@ -210,3 +210,22 @@ async fn the_move_form_keeps_the_current_namespace_for_a_repo_owner() {
     assert!(html.contains(r#"<option value="carol""#), "{html}");
     assert!(!html.contains(r#"<option value="root">"#), "{html}");
 }
+
+/// The refusal re-renders the settings page with its reason instead of the
+/// generic error page, and claims nothing.
+#[tokio::test]
+async fn a_deleted_repo_cannot_be_moved() {
+    let gq = Instance::new().await;
+    let resolved = gq.resolved().await;
+    gitquarry_core::domain::repo::delete(&gq.ctx, &resolved, REPO)
+        .await
+        .unwrap();
+    let root = gq.login("root").await;
+
+    let page = move_to(&gq, &root, "root").await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("restore it first"), "{}", page.body);
+    assert!(gq.ctx.resolve_repo("root/proj").await.unwrap().is_none());
+    assert!(gq.ctx.resolve_repo(REPO).await.unwrap().is_some());
+}

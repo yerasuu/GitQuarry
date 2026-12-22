@@ -225,7 +225,7 @@ pub async fn create(
 /// a live repo; `Err` if a concurrent edit to this repo's own config lost
 /// the race (the name claim is rolled back in that case, so nothing is left
 /// stranded pointing at a repo still called `current_full_name` everywhere
-/// else).
+/// else) or the repo is soft-deleted or claimed by a purge.
 pub async fn rename(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -256,6 +256,10 @@ pub async fn rename(
 /// against: if the config is no longer at `etag`, nothing is claimed or
 /// written and the answer is `Some(Cas::Conflict)`. `None` if
 /// `new_full_name` is already claimed or reserved by a group namespace.
+///
+/// # Errors
+///
+/// The repo is soft-deleted or claimed by a purge, or storage failed.
 pub async fn rename_over(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -292,6 +296,16 @@ async fn relocate(
     let (current_config, etag) = resolved.remote.get_repo_config().await?;
     if expected_etag.is_some_and(|expected| etag.as_deref() != Some(expected)) {
         return Ok(Some(Cas::Conflict));
+    }
+    // A purge wipes by uid, so a move between its claim and the end of the
+    // wipe would leave the new name claimed by an emptied repo, and a
+    // soft-deleted repo is only waiting for that purge. The CAS on `etag` below
+    // keeps a delete landing after this read from slipping through.
+    if current_config.purge_started_at.is_some() {
+        bail!("repo is being purged and can't be moved; run the purge again to finish it");
+    }
+    if current_config.deleted_at.is_some() {
+        bail!("repo is deleted and can't be moved; restore it first");
     }
     // Same rule `AppContext::create_repo` applies to a fresh repo: a repo
     // path and a group path share one URL space, so a rename can't move a

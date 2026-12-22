@@ -356,3 +356,62 @@ async fn a_wipe_that_leaves_the_manifest_keeps_the_config_too() {
     let prefix = format!("repos/{}/", resolved.uid.as_str());
     assert!(ctx.backend().list_prefix(&prefix).await.unwrap().is_empty());
 }
+
+/// A move between a purge's claim and the end of its wipe would leave the
+/// new name claimed by an emptied repo.
+#[tokio::test]
+async fn a_deleted_or_purging_repo_cannot_be_moved() {
+    use gitquarry_core::storage::entities::OwnerRef;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let owner = gitquarry_test_support::account(&ctx, "dest", None).await;
+    let resolved = repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    repo::delete(&ctx, &resolved, "team/proj").await.unwrap();
+
+    let moved = repo::rename(
+        &ctx,
+        &resolved,
+        "team/proj",
+        "dest/proj",
+        OwnerRef::User(owner.uid.clone()),
+        None,
+        gitquarry_i18n::Locale::En,
+    )
+    .await;
+    assert!(moved.is_err());
+    assert!(ctx.resolve_repo("dest/proj").await.unwrap().is_none());
+
+    let (current, etag) = resolved.remote.get_repo_config().await.unwrap();
+    let claimed = gitquarry_core::storage::entities::RepoConfig {
+        purge_started_at: Some(now_secs()),
+        ..current
+    };
+    storage::settings::put_repo_config(
+        ctx.backend().as_ref(),
+        resolved.uid.as_str(),
+        &claimed,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let (_, etag) = resolved.remote.get_repo_config().await.unwrap();
+    let moved = repo::rename_over(
+        &ctx,
+        &resolved,
+        "team/proj",
+        "dest/proj",
+        OwnerRef::User(owner.uid),
+        None,
+        &etag.unwrap(),
+    )
+    .await;
+    assert!(moved.is_err());
+    assert!(ctx.resolve_repo("dest/proj").await.unwrap().is_none());
+    let (config, _etag) = resolved.remote.get_repo_config().await.unwrap();
+    assert_eq!(config.full_name, "team/proj");
+}
