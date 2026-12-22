@@ -372,6 +372,9 @@ serves for the running version.
 - A merge request from a branch into itself is refused.
 - A page or raw link to a file or folder that isn't in the repo answers 404
   instead of 500, and no longer logs a server error.
+- A merge request that moves or renames a file asks for the review of the
+  `CODEOWNERS` of its old path as well as the new one; moving a file away used
+  to skip its owners.
 
 ## [0.7.0] — 2026-12-19
 

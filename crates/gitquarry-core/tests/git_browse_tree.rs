@@ -55,3 +55,19 @@ async fn names_git_would_quote_come_back_as_stored() {
     let stats = language_stats(&git_dir, "feature").await.unwrap();
     assert!(stats.contains(&("Rust".to_string(), 15)), "{stats:?}");
 }
+
+/// git reports a rename as its new path alone, which would let a change move
+/// a file out from under its `CODEOWNERS` pattern without that owner's review.
+#[tokio::test]
+async fn a_renamed_file_counts_as_a_change_to_its_old_path_too() {
+    let work = Work::new().await;
+    work.commit(&[("secure/key.rs", "one\ntwo\nthree\n")], "base").await;
+    git(work.path(), &["checkout", "-q", "-b", "feature"]).await;
+    git(work.path(), &["mv", "secure/key.rs", "moved.rs"]).await;
+    work.commit(&[], "move it").await;
+
+    assert_eq!(
+        diff_range_name_only(&work.git_dir(), "main", "feature").await.unwrap(),
+        ["moved.rs", "secure/key.rs"]
+    );
+}

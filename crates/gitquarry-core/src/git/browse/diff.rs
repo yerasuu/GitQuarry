@@ -130,7 +130,8 @@ pub async fn diffstat_range(git_dir: &Path, base: &str, head: &str, max_bytes: u
 }
 
 /// Every path touched by [`diff_range`]'s same three-dot range, as stored
-/// (never C-quoted, or no `git::codeowners` pattern would match it), no patch
+/// (never C-quoted, or no `git::codeowners` pattern would match it) and with
+/// both paths of a rename (the old one's owners have a say too), no patch
 /// body — what `git::codeowners` matches against, and what a
 /// required-reviewers/CODEOWNERS merge gate needs instead of the raw diff
 /// text every other caller in this file wants.
@@ -141,6 +142,7 @@ pub async fn diff_range_name_only(git_dir: &Path, base: &str, head: &str) -> Res
         &[
             OsStr::new("diff"),
             OsStr::new("--name-only"),
+            OsStr::new("--no-renames"),
             OsStr::new("-z"),
             OsStr::new("--end-of-options"),
             OsStr::new(&range),
