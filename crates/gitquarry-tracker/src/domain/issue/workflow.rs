@@ -6,7 +6,8 @@ use super::{first_state, workflow_states};
 use crate::domain::DomainError;
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
-use crate::storage::issues::{self, IssueStatus};
+use crate::storage::issue_events::IssueEventKind;
+use crate::storage::issues::{self, CloseReason, IssueStatus};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
@@ -65,7 +66,8 @@ fn closing_issue_numbers(text: &str) -> Vec<u64> {
 /// `number` doesn't exist, or it is already in that state. Milestone
 /// counters move, and `IssueClosed` (entering a terminal state) or
 /// `IssueReopened` (leaving one) is pushed, only when the move crosses
-/// between a non-terminal and a terminal state.
+/// between a non-terminal and a terminal state. Every move is recorded on
+/// the issue's event thread.
 pub async fn transition(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -85,14 +87,12 @@ pub async fn transition(
         to,
         required: None,
         actor: None,
+        merge_request: None,
         locale,
     })
     .await
 }
 
-/// `required`: the derived status the issue must be in first — `close` and
-/// `reopen` refuse an issue that already is what they would make it, even
-/// in another state of the same kind.
 /// The who/what `move_to` needs beyond the target state itself.
 struct Move<'a> {
     state: &'a TrackerState,
@@ -100,14 +100,21 @@ struct Move<'a> {
     number: u64,
     states: &'a [WorkflowState],
     to: &'a WorkflowState,
+    /// The derived status the issue must be in first — `close` and `reopen`
+    /// refuse an issue that already is what they would make it, even in
+    /// another state of the same kind.
     required: Option<IssueStatus>,
-    /// The actor to record on a close; `None` from reopen, which clears it.
+    /// Who made the move: recorded as the event's actor, and as `closed_by`
+    /// on a close by hand.
     actor: Option<&'a str>,
+    /// Set when merging this merge request is what closes the issue; it is
+    /// then `closed_by` (as `!N`) and the close reason.
+    merge_request: Option<u64>,
     locale: Locale,
 }
 
 /// Moves an issue to `to`, recording who did it: a terminal state stamps
-/// `closed_by`/`closed_at`, leaving one clears them again.
+/// `closed_by`/`closed_at`/`close_reason`, leaving one clears them again.
 async fn move_to(move_: &Move<'_>) -> Result<Cas> {
     let Move {
         state,
@@ -117,6 +124,7 @@ async fn move_to(move_: &Move<'_>) -> Result<Cas> {
         to,
         required,
         actor,
+        merge_request,
         locale,
     } = *move_;
     let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
@@ -128,13 +136,33 @@ async fn move_to(move_: &Move<'_>) -> Result<Cas> {
     }
     let was_open = issue.is_open(states);
     let milestone = issue.milestone;
+    let from = issue.state_id().to_string();
     issue.set_state(to);
+    let event = match (was_open, to.terminal) {
+        (true, true) => match merge_request {
+            Some(number) => IssueEventKind::ClosedByMergeRequest { number },
+            None => IssueEventKind::Closed { state: to.id.clone() },
+        },
+        (false, false) => IssueEventKind::Reopened { state: to.id.clone() },
+        (true, false) | (false, true) => IssueEventKind::StateChanged {
+            from,
+            to: to.id.clone(),
+        },
+    };
     if to.terminal && was_open {
-        issue.closed_by = actor.map(str::to_string);
+        issue.closed_by = match merge_request {
+            Some(number) => Some(format!("!{number}")),
+            None => actor.map(str::to_string),
+        };
         issue.closed_at = Some(now_stamp());
-    } else if !to.terminal && issue.closed_at.is_some() {
+        issue.close_reason = Some(match merge_request {
+            Some(number) => CloseReason::MergeRequest { number },
+            None => CloseReason::Manual,
+        });
+    } else if !to.terminal {
         issue.closed_by = None;
         issue.closed_at = None;
+        issue.close_reason = None;
     }
     issue.updated_at = now_stamp();
     let cas = issues::put_issue(
@@ -145,7 +173,11 @@ async fn move_to(move_: &Move<'_>) -> Result<Cas> {
         etag.as_deref(),
     )
     .await?;
-    if cas != Cas::Ok || was_open != to.terminal {
+    if cas != Cas::Ok {
+        return Ok(cas);
+    }
+    super::events::record(state, target, number, actor, vec![event]).await;
+    if was_open != to.terminal {
         return Ok(cas);
     }
     if let Some(milestone) = milestone {
@@ -168,13 +200,23 @@ async fn move_to(move_: &Move<'_>) -> Result<Cas> {
 }
 
 /// Moves an open issue to the repo's first terminal state, recording `actor`
-/// (a username, or `!N` for the auto-close a merged MR triggered) as who
-/// closed it and when.
+/// as who closed it and when.
 pub async fn close(
     state: &TrackerState,
     target: &TrackerTarget,
     number: u64,
     actor: &str,
+    locale: Locale,
+) -> Result<Cas> {
+    close_as(state, target, number, Some(actor), None, locale).await
+}
+
+async fn close_as(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    actor: Option<&str>,
+    merge_request: Option<u64>,
     locale: Locale,
 ) -> Result<Cas> {
     let states = workflow_states(state, target).await?;
@@ -186,7 +228,8 @@ pub async fn close(
         states: &states,
         to,
         required: Some(IssueStatus::Open),
-        actor: Some(actor),
+        actor,
+        merge_request,
         locale,
     })
     .await
@@ -205,6 +248,7 @@ pub async fn reopen(state: &TrackerState, target: &TrackerTarget, number: u64, l
         to,
         required: Some(IssueStatus::Closed),
         actor: None,
+        merge_request: None,
         locale,
     })
     .await
@@ -222,7 +266,9 @@ const CLOSE_MAX_RETRIES: u32 = 4;
 /// needed to fetch them). Best-effort per number, same tolerance the
 /// in-process version already had: a nonexistent or already-closed issue
 /// number is silently skipped, since the merge that triggered this already
-/// succeeded.
+/// succeeded. What closed the issue is recorded as a
+/// [`IssueEventKind::ClosedByMergeRequest`] event and the close reason, not
+/// as a comment.
 pub async fn close_referenced_by_merge_request(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -236,27 +282,8 @@ pub async fn close_referenced_by_merge_request(
     // that fails so the issue doesn't sit open unnoticed.
     for issue_number in closing_issue_numbers(&format!("{title} {description}")) {
         for attempt in 1..=CLOSE_MAX_RETRIES {
-            match close(state, target, issue_number, &format!("!{mr_number}"), locale).await {
-                Ok(Cas::Ok) => {
-                    // A system comment records what closed the issue even
-                    // if the merge itself was pruned later; best-effort —
-                    // the close already landed.
-                    let body = i18n::issue_closed_by_merge_request(locale, mr_number);
-                    if let Err(err) = super::comments::add_comment(
-                        state,
-                        target,
-                        issue_number,
-                        &format!("!{mr_number}"),
-                        &body,
-                        locale,
-                    )
-                    .await
-                    {
-                        tracing::warn!(repo = %target.uid, issue = issue_number,
-                            "could not leave the closing comment for MR !{mr_number}: {err:#}");
-                    }
-                    break;
-                }
+            match close_as(state, target, issue_number, None, Some(mr_number), locale).await {
+                Ok(Cas::Ok) => break,
                 Err(err) if err.is::<DomainError>() => {
                     // Same tolerance the handler documents: a closed or
                     // missing issue number is skipped, not retried.

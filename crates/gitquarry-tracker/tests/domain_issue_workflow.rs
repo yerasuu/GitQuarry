@@ -9,7 +9,8 @@ use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::issue::*;
 use gitquarry_tracker::domain::milestone;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
-use gitquarry_tracker::storage::issues::IssueStatus;
+use gitquarry_tracker::storage::issue_events::IssueEventKind;
+use gitquarry_tracker::storage::issues::{CloseReason, IssueStatus};
 use s3db::Cas;
 
 const WORKFLOW: &[(&str, bool)] = &[("todo", false), ("doing", false), ("done", true), ("wont-fix", true)];
@@ -208,11 +209,10 @@ async fn a_closing_keyword_closes_an_issue_in_a_custom_open_state() {
     assert!(closed.closed_at.is_some());
 }
 
-/// The auto-close leaves a system comment naming the MR, authored by the
-/// same `!N` actor stored on `closed_by`, so the thread shows what closed
-/// the issue even after the issue is reopened and closed again by hand.
+/// What closed the issue is the close reason and one
+/// `ClosedByMergeRequest` event, not a comment in the thread.
 #[tokio::test]
-async fn the_auto_close_leaves_a_system_comment_naming_the_merge_request() {
+async fn the_auto_close_records_the_merge_request_as_reason_and_event_not_a_comment() {
     let dir = tempfile::tempdir().unwrap();
     let (state, fake) = test_state(dir.path()).await;
     set_workflow(&fake, WORKFLOW);
@@ -222,10 +222,65 @@ async fn the_auto_close_leaves_a_system_comment_naming_the_merge_request() {
     close_referenced_by_merge_request(&state, &target, 12, "Fixes #1", "", Locale::En)
         .await
         .unwrap();
-    let comments = list_comments(&state, &target, issue.number).await.unwrap();
-    assert_eq!(comments.len(), 1);
-    assert_eq!(comments[0].1.author, "!12");
-    assert!(comments[0].1.body.contains("!12"), "{}", comments[0].1.body);
+    assert!(list_comments(&state, &target, issue.number).await.unwrap().is_empty());
+    let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
+    assert_eq!(closed.close_reason, Some(CloseReason::MergeRequest { number: 12 }));
+    let (listed, _) = events::list(&state, &target, issue.number).await.unwrap();
+    let kinds: Vec<_> = listed.into_iter().map(|(_id, event)| event.kind).collect();
+    assert_eq!(kinds, [IssueEventKind::ClosedByMergeRequest { number: 12 }]);
+}
+
+/// Each move is one event, named by whether it crossed between open and
+/// terminal; a close by hand is the `Manual` reason, cleared on reopen.
+#[tokio::test]
+async fn each_move_records_one_event_and_a_close_by_hand_is_manual() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    set_workflow(&fake, WORKFLOW);
+    let target = test_target();
+    let number = create(&state, &target, "Bug", "b", "alice").await.unwrap().number;
+
+    transition(&state, &target, number, "doing", Locale::En).await.unwrap();
+    close(&state, &target, number, "alice", Locale::En).await.unwrap();
+    let closed = get(&state, &target, number).await.unwrap().unwrap();
+    assert_eq!(closed.close_reason, Some(CloseReason::Manual));
+    transition(&state, &target, number, "wont-fix", Locale::En)
+        .await
+        .unwrap();
+    reopen(&state, &target, number, Locale::En).await.unwrap();
+    assert_eq!(get(&state, &target, number).await.unwrap().unwrap().close_reason, None);
+
+    let (listed, _) = events::list(&state, &target, number).await.unwrap();
+    let kinds: Vec<_> = listed.into_iter().map(|(_id, event)| event.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            IssueEventKind::StateChanged {
+                from: "todo".to_string(),
+                to: "doing".to_string()
+            },
+            IssueEventKind::Closed {
+                state: "done".to_string()
+            },
+            IssueEventKind::StateChanged {
+                from: "done".to_string(),
+                to: "wont-fix".to_string()
+            },
+            IssueEventKind::Reopened {
+                state: "todo".to_string()
+            },
+        ]
+    );
+}
+
+#[test]
+fn an_issue_stored_before_close_reasons_reads_without_one() {
+    let old: gitquarry_tracker::storage::issues::IssueMeta =
+        serde_json::from_str(r#"{"number":1,"state":"closed","closed_by":"!3"}"#).unwrap();
+    assert_eq!(old.close_reason, None);
+    let newer: gitquarry_tracker::storage::issues::IssueMeta =
+        serde_json::from_str(r#"{"number":1,"close_reason":{"type":"duplicate","of":2}}"#).unwrap();
+    assert_eq!(newer.close_reason, Some(CloseReason::Unknown));
 }
 
 /// A state deleted while an issue still pointed at it (the settings page

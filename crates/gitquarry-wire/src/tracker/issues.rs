@@ -86,11 +86,28 @@ pub struct IssueSummary {
     pub closed_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<String>,
+    /// Why the issue is closed; `None` while open and on an issue closed
+    /// before reasons were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_reason: Option<CloseReasonDto>,
     /// Opaque token naming the stored state this summary was read from; an
     /// edit form sends it back as [`EditIssueRequest::expected_version`].
     /// Only the single-issue read fills it, and an older tracker never does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+}
+
+/// Variants are only ever added; one this build doesn't know reads as
+/// [`Self::Unknown`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CloseReasonDto {
+    /// Closed by a user: the close action, a transition or a board move.
+    Manual,
+    /// Closed by merging merge request `number`.
+    MergeRequest { number: u64 },
+    #[serde(other)]
+    Unknown,
 }
 
 /// Another issue as an issue page lists it: enough to link it and say

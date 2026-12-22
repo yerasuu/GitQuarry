@@ -64,6 +64,22 @@ pub enum IssueEventKindDto {
         from: Option<u32>,
         to: Option<u32>,
     },
+    /// Closed by hand into the terminal `state`.
+    Closed {
+        state: String,
+    },
+    /// Closed by merging merge request `number`.
+    ClosedByMergeRequest {
+        number: u64,
+    },
+    Reopened {
+        state: String,
+    },
+    /// Between two open or two terminal states.
+    StateChanged {
+        from: String,
+        to: String,
+    },
     #[default]
     #[serde(other)]
     Unknown,

@@ -51,6 +51,24 @@ pub enum IssueEventKind {
         from: Option<u32>,
         to: Option<u32>,
     },
+    /// Moved by a user from an open state into the terminal `state`.
+    Closed {
+        state: String,
+    },
+    /// Moved into a terminal state because merge request `number` was
+    /// merged with `closes #N` in its text.
+    ClosedByMergeRequest {
+        number: u64,
+    },
+    /// Moved from a terminal state into the open `state`.
+    Reopened {
+        state: String,
+    },
+    /// Moved between two states that are both open or both terminal.
+    StateChanged {
+        from: String,
+        to: String,
+    },
     /// Never written; what any unrecognised `type` reads as.
     #[default]
     #[serde(other)]

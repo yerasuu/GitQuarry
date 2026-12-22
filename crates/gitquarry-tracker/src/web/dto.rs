@@ -4,7 +4,7 @@
 use crate::domain::{issue, milestone};
 use crate::storage::board::{Board, BoardCard, BoardColumn, CardRef};
 use crate::storage::issue_events::{IssueEvent, IssueEventKind};
-use crate::storage::issues::{IssueComment, IssueMeta, IssueStatus};
+use crate::storage::issues::{CloseReason, IssueComment, IssueMeta, IssueStatus};
 use crate::storage::milestones::{MilestoneMeta, MilestoneStatus};
 use gitquarry_wire::tracker::*;
 
@@ -29,6 +29,11 @@ pub(super) fn issue_summary(issue: IssueMeta, states: &[WorkflowState]) -> Issue
         updated_at: issue.updated_at,
         closed_by: issue.closed_by,
         closed_at: issue.closed_at,
+        close_reason: issue.close_reason.map(|reason| match reason {
+            CloseReason::Manual => CloseReasonDto::Manual,
+            CloseReason::MergeRequest { number } => CloseReasonDto::MergeRequest { number },
+            CloseReason::Unknown => CloseReasonDto::Unknown,
+        }),
         version: None,
     }
 }
@@ -76,6 +81,10 @@ pub(super) fn issue_event_dto(id: String, event: IssueEvent) -> IssueEventDto {
         IssueEventKind::PriorityChanged { from, to } => IssueEventKindDto::PriorityChanged { from, to },
         IssueEventKind::KindChanged { from, to } => IssueEventKindDto::KindChanged { from, to },
         IssueEventKind::EstimateChanged { from, to } => IssueEventKindDto::EstimateChanged { from, to },
+        IssueEventKind::Closed { state } => IssueEventKindDto::Closed { state },
+        IssueEventKind::ClosedByMergeRequest { number } => IssueEventKindDto::ClosedByMergeRequest { number },
+        IssueEventKind::Reopened { state } => IssueEventKindDto::Reopened { state },
+        IssueEventKind::StateChanged { from, to } => IssueEventKindDto::StateChanged { from, to },
         IssueEventKind::Unknown => IssueEventKindDto::Unknown,
     };
     IssueEventDto {

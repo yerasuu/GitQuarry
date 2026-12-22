@@ -27,6 +27,20 @@ pub enum IssueStatus {
     Closed,
 }
 
+/// Why an issue is in a terminal state, stored beside
+/// [`IssueMeta::closed_at`]. Variants are only ever added; one this build
+/// doesn't know reads as [`Self::Unknown`] instead of failing the issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CloseReason {
+    /// A user closed it: the close action, a transition or a board move.
+    Manual,
+    /// Merging merge request `number`, whose text said `closes #N`.
+    MergeRequest { number: u64 },
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct IssueMeta {
     #[serde(default)]
@@ -125,6 +139,10 @@ pub struct IssueMeta {
     /// same RFC-3339 stamp `created_at`/`updated_at` use; cleared on reopen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<String>,
+    /// Set and cleared with [`Self::closed_at`]. `None` on an issue closed
+    /// before reasons were recorded, as well as on an open one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_reason: Option<CloseReason>,
 }
 
 impl IssueMeta {

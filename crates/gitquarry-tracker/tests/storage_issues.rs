@@ -36,6 +36,7 @@ fn sample(number: u64) -> IssueMeta {
         updated_at: "2024-01-01T00:00:00Z".to_string(),
         closed_by: None,
         closed_at: None,
+        close_reason: None,
     }
 }
 
