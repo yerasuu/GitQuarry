@@ -713,8 +713,8 @@ by `validate_external_mirror`), read through
 (`purge_expired_applied`); a record without a readable date is kept. A record
 is restorable (`deletion::restorable`) while it is `Applied` and within that
 retention. An older binary ignores the field and drops it on its next rewrite
-of the mirror, falling back to 30 days. There is no form field for it yet
-(#261).
+of the mirror, falling back to 30 days. The mirrors tab sets it, in each
+mirror's sync settings; an empty field stores `None`.
 
 **What holds the objects.** The repo's packs in the bucket
 (`repos/<uid>/objects/pack/`). The sync never deletes or rewrites one, so a
