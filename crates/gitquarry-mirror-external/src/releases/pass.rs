@@ -87,6 +87,35 @@ fn synced(link: &ExternalReleaseLink) -> bool {
     !link.local_digest.is_empty() && !link.remote_digest.is_empty()
 }
 
+/// The fewest linked releases whose vanishing from one listing, when it is
+/// also more than half of them, holds back every release deletion.
+const MASS_VANISH_MIN: usize = 3;
+
+/// Why a fresh listing can't be trusted to delete from: most of the
+/// releases the mirror linked, and still held here, are missing from it at
+/// once. A token that lost push access (GitHub then hides drafts) or a
+/// forge answering an empty list looks like this, and every sweep would
+/// otherwise trash up to the cap here until nothing linked is left.
+fn mass_vanish(
+    links: &BTreeMap<String, ExternalReleaseLink>,
+    locals: &BTreeMap<String, Local>,
+    remotes: &BTreeMap<&str, Remote<'_>>,
+) -> Option<String> {
+    let linked = links.values().filter(|l| synced(l)).count();
+    let vanished = links
+        .values()
+        .filter(|l| synced(l) && locals.contains_key(&l.tag) && !remotes.contains_key(l.tag.as_str()))
+        .count();
+    (vanished >= MASS_VANISH_MIN && vanished * 2 > linked).then(|| {
+        format!(
+            "release deletions blocked: {vanished} of the {linked} releases this mirror linked are missing from \
+             the forge's listing at once, which a token that lost access or a forge answering an empty list \
+             also looks like; nothing was deleted. Check the mirror's token, or delete them by hand if they are \
+             really gone."
+        )
+    })
+}
+
 /// Whether the forge's copy of a linked release may be a draft, for a tag
 /// whose local release still digests as the link recorded (otherwise the
 /// deletion is a conflict and this goes unread). A link from before
@@ -214,6 +243,11 @@ pub(super) async fn run(
             }
         }
     }
+
+    let vanished = match remote_list {
+        Some(_) => mass_vanish(&links, &locals, &remotes),
+        None => None,
+    };
 
     // A tag only the forge names is network input headed for the mirror
     // record's status map: one that could never be a synced tag is
@@ -409,6 +443,7 @@ pub(super) async fn run(
             spent: deletions_spent,
             prior: &mirror.release_status,
             repo: &repo,
+            vanished,
         };
         delete::apply(run, candidates, &mut report, &mut status).await;
     }

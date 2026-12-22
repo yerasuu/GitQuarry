@@ -129,14 +129,19 @@ pub(super) struct Run<'a> {
     pub(super) prior: &'a BTreeMap<String, ReleaseSyncState>,
     /// The repo's name, the target its audit entries are recorded under.
     pub(super) repo: &'a str,
+    /// Why this pass's listing can't be trusted to delete from: most of
+    /// what the mirror linked vanished from it at once.
+    pub(super) vanished: Option<String>,
 }
 
 /// Applies `candidates` all or none, like the ref phase: more candidates
-/// than the cap the ref phase left hold every one back.
+/// than the cap the ref phase left, or a listing [`Run::vanished`] calls
+/// untrustworthy, hold every one back.
 ///
-/// Unlike refs, an empty forge listing is no circuit breaker: deleting a
-/// repo's last release is ordinary, and a token that could not see the
-/// repo already failed the ref phase and its listing.
+/// Unlike refs, an empty forge listing alone is no circuit breaker:
+/// deleting a repo's last release or two is ordinary. The cap alone isn't
+/// enough either, since it is per run and a listing that keeps hiding the
+/// same releases would empty this side a cap at a time.
 pub(super) async fn apply(
     run: Run<'_>,
     candidates: Vec<Candidate>,
@@ -149,8 +154,18 @@ pub(super) async fn apply(
     let (ctx, mirror) = (run.ctx, run.mirror);
     let actor = format!("mirror:{}", mirror.id);
     let cap = mirror.deletion_cap().saturating_sub(run.spent);
-    if u32::try_from(candidates.len()).unwrap_or(u32::MAX) > cap {
-        let message = blocked_message(cap, &candidates);
+    let over_cap = u32::try_from(candidates.len()).unwrap_or(u32::MAX) > cap;
+    let message = match run.vanished {
+        Some(reason) => Some(format!("{reason} Held back: {}", held_back(&candidates))),
+        None if over_cap => Some(format!(
+            "release deletions blocked: {} release(s) to delete is over the {cap} left of this mirror's cap this \
+             run; nothing was deleted. Raise max_deletions_per_run or delete them by hand. Held back: {}",
+            candidates.len(),
+            held_back(&candidates)
+        )),
+        None => None,
+    };
+    if let Some(message) = message {
         // A block that holds every sweep is audited when it starts or its
         // candidates change, not once per sweep.
         let blocked = ReleaseSyncState::Skipped(BLOCKED_TEXT.to_string());
@@ -218,7 +233,7 @@ pub(super) async fn apply(
     }
 }
 
-fn blocked_message(cap: u32, candidates: &[Candidate]) -> String {
+fn held_back(candidates: &[Candidate]) -> String {
     let mut list = String::new();
     for (i, c) in candidates.iter().enumerate() {
         let separator = if i == 0 { "" } else { ", " };
@@ -228,11 +243,7 @@ fn blocked_message(cap: u32, candidates: &[Candidate]) -> String {
         };
         let _ = write!(list, "{separator}{side} {}", c.tag);
     }
-    format!(
-        "release deletions blocked: {} release(s) to delete is over the {cap} left of this mirror's cap this run; \
-         nothing was deleted. Raise max_deletions_per_run or delete them by hand. Held back: {list}",
-        candidates.len()
-    )
+    list
 }
 
 impl Target<'_> {

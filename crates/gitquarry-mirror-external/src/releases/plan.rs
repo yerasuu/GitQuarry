@@ -28,7 +28,7 @@ pub enum ReleaseSkip {
     /// refs only, so nothing is deleted.
     DeletionNeedsConfirm,
     /// A deletion held back with every other one of the pass: over the
-    /// mirror's cap, or the forge listed no release at all.
+    /// mirror's cap, or most linked releases vanished from one listing.
     DeletionBlocked,
     /// Linked, missing from the forge's listing, and last seen there as a
     /// draft or not known not to be one. GitHub leaves drafts out of the

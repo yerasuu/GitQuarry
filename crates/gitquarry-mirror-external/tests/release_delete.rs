@@ -30,7 +30,7 @@ struct World {
     fake: FakeGitHub,
 }
 
-/// A repo with `main` and tags `v1` and `v2`, mirrored to the fake with
+/// A repo with `main` and tags `v1` to `v6`, mirrored to the fake with
 /// release sync on and `deletions`/`direction`/cap as given.
 async fn world(deletions: RefDeletionMode, direction: SyncDirection, cap: Option<u32>) -> World {
     let dir = tempfile::tempdir().unwrap();
@@ -38,8 +38,9 @@ async fn world(deletions: RefDeletionMode, direction: SyncDirection, cap: Option
     let repo = ctx.create_repo("team/proj").await.unwrap().unwrap();
     let work = Work::new().await;
     work.commit(&[("f.txt", "one\n")], "one").await;
-    git(work.path(), &["tag", "v1"]).await;
-    git(work.path(), &["tag", "v2"]).await;
+    for tag in ["v1", "v2", "v3", "v4", "v5", "v6"] {
+        git(work.path(), &["tag", tag]).await;
+    }
     work.push(&repo, "refs/heads/main").await;
 
     let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
@@ -462,4 +463,44 @@ async fn a_link_without_the_draft_flag_gets_it_once_the_forge_lists_the_release(
     assert_eq!(w.stored().await.release_list_etag, None);
     w.pass(SyncTrigger::Sweep).await;
     assert_eq!(w.link("v1").await.remote_draft, Some(false));
+}
+
+#[tokio::test]
+async fn most_linked_releases_vanishing_from_one_listing_delete_none() {
+    let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, Some(10)).await;
+    w.synced(&["v1", "v2", "v3", "v4"]).await;
+    for tag in ["v1", "v2", "v3"] {
+        w.delete_on_forge(tag).await;
+    }
+
+    w.sweep().await;
+    for tag in ["v1", "v2", "v3"] {
+        assert!(w.has_local(tag).await && w.has_link(tag).await, "{tag}");
+    }
+    assert!(w.repo.remote.list_release_trash(None).await.unwrap().is_empty());
+    let error = w.stored().await.last_error.unwrap_or_default();
+    assert!(error.contains("3 of the 4 releases"), "{error}");
+    assert!(error.contains("local v1, local v2, local v3"), "{error}");
+    assert_eq!(w.audited(engine_blocked()).await.len(), 1);
+
+    w.sweep().await;
+    assert_eq!(
+        w.audited(engine_blocked()).await.len(),
+        1,
+        "an unchanged block was audited again"
+    );
+    assert!(w.audited(releases::AUDIT_RELEASE_DELETED).await.is_empty());
+}
+
+#[tokio::test]
+async fn half_of_the_linked_releases_vanishing_still_deletes() {
+    let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, Some(10)).await;
+    w.synced(&["v1", "v2", "v3", "v4", "v5", "v6"]).await;
+    for tag in ["v1", "v2", "v3"] {
+        w.delete_on_forge(tag).await;
+    }
+
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(report.deletions_blocked, None, "{report:?}");
+    assert_eq!(report.deleted.len(), 3, "{report:?}");
 }
