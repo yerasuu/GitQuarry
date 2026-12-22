@@ -1988,6 +1988,7 @@ dependencies = [
  "flate2",
  "form_urlencoded",
  "futures",
+ "gitquarry-artifacts",
  "gitquarry-auth-crypto",
  "gitquarry-config",
  "gitquarry-federation",

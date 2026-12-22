@@ -20,6 +20,7 @@
 
 use anyhow::{Context, Result, bail};
 use gitquarry_core::backup::dest::{self, Dest, Resolved, Source};
+use gitquarry_core::backup::restore_blobs::BlobReport;
 use gitquarry_core::backup::restore_repo::{self, EntitySource};
 use gitquarry_core::backup::snapshot;
 use gitquarry_core::crypto::Cipher;
@@ -38,7 +39,9 @@ usage:
 Writes a snapshot's objects back over the live data, at their original
 keys: the config set, plus git data, LFS objects and release files when the
 snapshot holds them (--list shows its classes). A repo whose pack fails to
-restore keeps its live refs.json. Dry-run unless --apply is passed.
+restore keeps its live refs.json. A restored package whose files are not in
+the live bucket gets them from the replica at the same destination; the ones
+it doesn't hold are listed. Dry-run unless --apply is passed.
 
   --list        list the snapshots available and stop
   --repo UID    restore only this repo (e.g. one purged by mistake): its
@@ -206,6 +209,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
             "gitquarry: would restore {} object(s) ({} bytes) from snapshot {id} over the live data in {bucket}.",
             report.restored, report.bytes
         );
+        if report.blobs.copied > 0 {
+            info!(
+                "it would also copy {} missing package file(s) ({} bytes) from the replica.",
+                report.blobs.copied, report.blobs.bytes
+            );
+        }
+        warn_missing_blobs(&report.blobs);
         if !report.failures.is_empty() {
             warn!("objects that would fail ({}):", report.failures.len());
             for failure in &report.failures {
@@ -224,6 +234,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
         "gitquarry: restored {} object(s) ({} bytes) from snapshot {id}.",
         report.restored, report.bytes
     );
+    if report.blobs.copied > 0 {
+        info!(
+            "copied {} missing package file(s) ({} bytes) from the replica.",
+            report.blobs.copied, report.blobs.bytes
+        );
+    }
+    warn_missing_blobs(&report.blobs);
     if !report.failures.is_empty() {
         warn!("failures ({}):", report.failures.len());
         for failure in &report.failures {
@@ -244,10 +261,31 @@ pub async fn run(rest: &[String]) -> Result<()> {
         &super::operator::actor(),
         "instance.restore",
         &bucket,
-        Some(format!("snapshot {id}: {} object(s) restored", report.restored)),
+        Some(format!(
+            "snapshot {id}: {} object(s) restored, {} package file(s) copied from the replica, {} not found",
+            report.restored,
+            report.blobs.copied,
+            report.blobs.missing.len()
+        )),
     )
     .await;
     Ok(())
+}
+
+/// Doesn't fail the command: everything the backup holds was restored, and
+/// running it again wouldn't find these.
+fn warn_missing_blobs(blobs: &BlobReport) {
+    if blobs.missing.is_empty() {
+        return;
+    }
+    warn!(
+        "package files that neither the live bucket nor the backup holds ({}); downloading them answers 404 until \
+         they are published again:",
+        blobs.missing.len()
+    );
+    for missing in &blobs.missing {
+        warn!("  - {missing}");
+    }
 }
 
 async fn run_repo(

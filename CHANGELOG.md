@@ -110,6 +110,10 @@ serves for the running version.
   error from core is a 502, never a success.
 - Downloading a package file whose content is gone from the bucket answers a
   404 that says so and how to get it back, instead of a 500.
+- `gitquarry restore <snapshot-id>` copies from the replica the package files
+  that the restored packages need and the live bucket lacks, after verifying
+  them, and lists the ones the backup doesn't hold. It used to bring back
+  packages that could not be downloaded. A live file is never overwritten.
 
 ### Security
 

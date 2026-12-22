@@ -90,6 +90,9 @@ tracker = []
 gitquarry-test-support = { workspace = true }
 # tests/readiness.rs probes a real federation router's `/_internal/health`.
 gitquarry-federation = { path = "../gitquarry-federation" }
+# tests/backup_restore_blobs.rs publishes and downloads real packages, so a
+# change to that crate's keys or records breaks the test, not a restore.
+gitquarry-artifacts = { path = "../gitquarry-artifacts" }
 # tests/auth_domain_user_totp.rs derives TOTP codes on its own, independent
 # of gitquarry-auth-crypto (a real dependency that owns this in production).
 data-encoding = { workspace = true }

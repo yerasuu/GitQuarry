@@ -133,6 +133,15 @@ snapshot. `restore <snapshot-id>` writes back whatever the snapshot holds
 one of its packs fails; `restore --repo` takes git, LFS and releases from the
 replica even when the snapshot has them.
 
+A default snapshot holds package records but not the files they name, so
+`restore <snapshot-id>` copies from the replica at the same destination each
+package file the live bucket lacks, after checking that it decrypts and matches
+its sha256. A file that is already live is never overwritten. Files the
+destination doesn't hold either (always the case with `self`, which has no
+replica) are listed as a warning and don't fail the restore: downloading one
+answers 404 until the same bytes are published again. `restore --repo` restores
+no packages, which belong to a user or group and not to a repo.
+
 An external mirror's release links (`mirrors/<id>/release-links/*`) are backed
 up with the rest of the mirror's state. They are the memory that tells a release
 deleted on one side from one that is new, so losing them is not data loss: on

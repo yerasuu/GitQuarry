@@ -35,6 +35,7 @@
 use crate::backup::inventory::{self, Class, Selection};
 use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
+use crate::backup::restore_blobs::{BlobReport, BlobRestore, is_package_version};
 use crate::crypto::{Cipher, CompressionStrategy};
 use crate::storage::{Backend, Cas, get_json, put_json};
 use anyhow::{Context, Result, bail};
@@ -483,6 +484,9 @@ pub struct RestoreReport {
     pub bytes: u64,
     /// `key: error` lines for objects that couldn't be restored.
     pub failures: Vec<String>,
+    /// The package blobs brought back from the replica beside the snapshot,
+    /// not counted in `restored` or `bytes`.
+    pub blobs: BlobReport,
 }
 
 /// Writes snapshot `id` back over the live data at `dest`, re-sealed under
@@ -497,6 +501,11 @@ pub struct RestoreReport {
 /// `refs.json` only if every pack of that repo opened; otherwise the live
 /// ones are left as they are and the withheld ones are listed in the
 /// failures.
+///
+/// A restored package version whose blobs the live bucket lacks gets them
+/// from the replica at `snapshot`, each written before the version that
+/// needs it (see [`super::restore_blobs`]); a blob that is live is never
+/// overwritten.
 #[allow(clippy::too_many_arguments)] // Same as `capture`: two (backend, cipher) pairs are the real shape of this operation.
 pub async fn restore(
     snapshot: &Arc<dyn Backend>,
@@ -526,6 +535,15 @@ pub async fn restore(
     // exist (kb note #30, same rule as `restore_repo`), and the catalog
     // follows the refs (decision #588).
     let mut broken_repos: HashSet<String> = HashSet::new();
+    let mut blobs = BlobRestore {
+        backup: snapshot.as_ref(),
+        snapshot_prefix: &prefix,
+        snapshot_cipher,
+        live: dest,
+        live_cipher: dest_cipher,
+        dry_run,
+        seen: HashSet::new(),
+    };
     let mut keys = KeyPages::new(Arc::clone(snapshot), &prefix);
     while let Some((snapshot_key, size)) = keys.next().await? {
         let Some(live_key) = snapshot_key.strip_prefix(&prefix) else {
@@ -539,6 +557,14 @@ pub async fn restore(
             report
                 .failures
                 .push(format!("{live_key}: withheld, a pack of this repo failed to restore"));
+            continue;
+        }
+        if is_package_version(live_key)
+            && let Err(e) = blobs
+                .bring_back(live_key, &mut report.blobs, &mut report.failures)
+                .await
+        {
+            report.failures.push(format!("{live_key}: {e:#}"));
             continue;
         }
         let outcome = if dry_run {

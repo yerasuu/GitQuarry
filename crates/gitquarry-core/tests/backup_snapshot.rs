@@ -354,7 +354,8 @@ async fn artifact_blobs_and_their_package_records_survive_a_snapshot_restore() {
     put_stream_sealed(&src, &c, &small_key, &small).await;
     put_stream_sealed(&src, &c, &big_key, &big).await;
     let version_key = "artifacts/pkg/npm/left-pad/versions/1.0.0";
-    put_sealed(&src, &c, version_key, b"{\"version\":\"1.0.0\"}").await;
+    let version = rmp_serde::to_vec_named(&serde_json::json!({ "version": "1.0.0" })).unwrap();
+    put_sealed(&src, &c, version_key, &version).await;
 
     let mut run = fresh_run();
     let manifest = snapshot::capture(&src, &c, &src, &c, "snap1", &[Class::Lfs, Class::Entities], 2, &mut run)
@@ -371,10 +372,7 @@ async fn artifact_blobs_and_their_package_records_survive_a_snapshot_restore() {
 
     assert_eq!(read_stream_sealed(&dest, &c, &small_key).await, small);
     assert_eq!(read_stream_sealed(&dest, &c, &big_key).await, big);
-    assert_eq!(
-        read_sealed(&dest, &c, version_key).await.unwrap(),
-        b"{\"version\":\"1.0.0\"}"
-    );
+    assert_eq!(read_sealed(&dest, &c, version_key).await.unwrap(), version);
 }
 
 fn patterned(len: usize) -> Vec<u8> {
