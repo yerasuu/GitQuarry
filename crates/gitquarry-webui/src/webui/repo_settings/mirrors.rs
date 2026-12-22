@@ -20,6 +20,7 @@ use gitquarry_mirror_external::access::{
 use gitquarry_mirror_external::deletion::PendingDeletion;
 use gitquarry_mirror_external::domain::{self, DeleteConfirmation, MirrorRecords, RestorableRecords};
 use gitquarry_mirror_external::force::ForcedOverwrite;
+use gitquarry_mirror_external::release_link::ExternalReleaseLink;
 use maud::{Markup, PreEscaped, html};
 use std::collections::HashMap;
 
@@ -386,6 +387,7 @@ pub(crate) struct MirrorRows<'a> {
     pub mr_links: &'a HashMap<String, Vec<ExternalPrLink>>,
     pub deletion_records: &'a HashMap<String, Vec<PendingDeletion>>,
     pub forced_records: &'a HashMap<String, Vec<ForcedOverwrite>>,
+    pub release_links: &'a HashMap<String, Vec<ExternalReleaseLink>>,
 }
 
 pub(super) fn ref_status_pill(ref_name: &str, status: &RefSyncStatus, locale: gitquarry_i18n::Locale) -> Markup {
@@ -499,10 +501,7 @@ fn render_mirror_form(
                 input type="checkbox" name="sync_merge_requests" value="1" checked[m.sync_merge_requests];
                 " " (t::mirror_field_label_sync_merge_requests(locale))
             }
-            label {
-                input type="checkbox" name="sync_releases" value="1" checked[m.sync_releases];
-                " " (t::mirror_field_label_sync_releases(locale))
-            }
+            (super::release_status::render_sync_releases_field(m, provider != ExternalMirrorProvider::Other, locale))
             label {
                 (t::mirror_field_label_branch_patterns(locale)) " "
                 input name="branch_patterns" value=(csv(&m.branch_patterns)) size="40"
@@ -622,6 +621,7 @@ pub(crate) fn render_mirrors_section(
         mr_links,
         deletion_records,
         forced_records,
+        release_links,
     } = rows;
     let action_url = repo_link(repo_name, "settings", "").to_string();
     // The `id` sits on a wrapper outside the card rather than on the card
@@ -690,6 +690,13 @@ pub(crate) fn render_mirrors_section(
                             td colspan="5" {
                                 strong { (t::linked_mrs_heading(locale)) }
                                 (render_mr_links_table(mr_links.get(&mirror.id).map_or(&[][..], Vec::as_slice), locale))
+                            }
+                        }
+                    }
+                    @if mirror.sync_releases {
+                        tr {
+                            td colspan="5" {
+                                (super::release_status::render_release_status(mirror, release_links.get(&mirror.id).map_or(&[][..], Vec::as_slice), locale))
                             }
                         }
                     }

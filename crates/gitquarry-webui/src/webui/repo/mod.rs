@@ -839,6 +839,7 @@ pub(crate) async fn handler_repo(
         let mr_links_by_mirror = repo_settings::fetch_mr_links_by_mirror(&ctx, &resolved.uid, &mirrors_list).await?;
         let deletion_records = repo_settings::fetch_deletion_records(&ctx, &resolved.uid, &mirrors_list).await?;
         let forced_records = repo_settings::fetch_forced_records(&ctx, &resolved.uid, &mirrors_list).await?;
+        let release_links = repo_settings::fetch_release_links(&ctx, &resolved.uid, &mirrors_list).await?;
         let release_trash = repo_settings::fetch_release_trash(&resolved).await?;
         let publish_mirrors_list = repo_settings::list_publish_mirrors(&ctx, &resolved.uid).await?;
         let webhooks_list = gitquarry_core::domain::webhook::list(&ctx, &resolved.uid).await?;
@@ -870,6 +871,7 @@ pub(crate) async fn handler_repo(
                 mr_links: &mr_links_by_mirror,
                 deletion_records: &deletion_records,
                 forced_records: &forced_records,
+                release_links: &release_links,
                 release_trash: &release_trash,
                 publish_mirrors: &publish_mirrors_list,
                 webhooks: &webhooks_list,

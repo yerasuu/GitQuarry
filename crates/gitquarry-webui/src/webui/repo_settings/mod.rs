@@ -49,6 +49,7 @@ mod permissions;
 mod protected_branches;
 mod protected_tags;
 mod publish_mirrors;
+mod release_status;
 mod release_trash;
 mod require_signed_commits;
 mod required_reviewers;
@@ -408,6 +409,7 @@ pub(crate) async fn handler_repo_conf_post(
     let mr_links_by_mirror = mirrors::fetch_mr_links_by_mirror(&ctx, &resolved.uid, &mirrors_list).await?;
     let deletion_records = mirror_deletions::fetch_deletion_records(&ctx, &resolved.uid, &mirrors_list).await?;
     let forced_records = mirror_force::fetch_forced_records(&ctx, &resolved.uid, &mirrors_list).await?;
+    let release_links = release_status::fetch_release_links(&ctx, &resolved.uid, &mirrors_list).await?;
     let release_trash = release_trash::fetch_release_trash(&resolved).await?;
     let publish_mirrors_list = publish_mirrors::list_publish_mirrors(&ctx, &resolved.uid).await?;
     let webhooks_list = gitquarry_core::domain::webhook::list(&ctx, &resolved.uid).await?;
@@ -430,6 +432,7 @@ pub(crate) async fn handler_repo_conf_post(
                     mr_links: &mr_links_by_mirror,
                     deletion_records: &deletion_records,
                     forced_records: &forced_records,
+                    release_links: &release_links,
                 },
                 shown_delete.as_ref(),
                 &csrf_field(&headers),
@@ -476,6 +479,7 @@ pub(crate) async fn handler_repo_conf_post(
                         mr_links: &mr_links_by_mirror,
                         deletion_records: &deletion_records,
                         forced_records: &forced_records,
+                        release_links: &release_links,
                         release_trash: &release_trash,
                         publish_mirrors: &publish_mirrors_list,
                         webhooks: &webhooks_list,
@@ -532,6 +536,7 @@ pub(crate) async fn handler_repo_conf_post(
             mr_links: &mr_links_by_mirror,
             deletion_records: &deletion_records,
             forced_records: &forced_records,
+            release_links: &release_links,
             release_trash: &release_trash,
             publish_mirrors: &publish_mirrors_list,
             webhooks: &webhooks_list,
@@ -895,6 +900,7 @@ pub(crate) use mirror_deletions::fetch_deletion_records;
 pub(crate) use mirror_force::fetch_forced_records;
 pub(crate) use mirrors::fetch_mr_links_by_mirror;
 pub(crate) use publish_mirrors::list_publish_mirrors;
+pub(crate) use release_status::fetch_release_links;
 pub(crate) use release_trash::fetch_release_trash;
 pub(crate) use webhooks::{DeliveryLog, fetch_delivery_log};
 
@@ -918,6 +924,10 @@ pub(crate) struct RepoState<'a> {
     /// Every mirror's forced overwrites, keyed by mirror id — see
     /// `mirror_force::fetch_forced_records`.
     pub forced_records: &'a std::collections::HashMap<String, Vec<gitquarry_mirror_external::force::ForcedOverwrite>>,
+    /// Every release-syncing mirror's release links, keyed by mirror id --
+    /// see `release_status::fetch_release_links`.
+    pub release_links:
+        &'a std::collections::HashMap<String, Vec<gitquarry_mirror_external::release_link::ExternalReleaseLink>>,
     /// The repo's release trash, newest records included: it belongs to the
     /// repo, not to a mirror, but is the mirrors' release deletions that fill it.
     pub release_trash: &'a [gitquarry_core::storage::remote::TrashEntry],
@@ -1122,6 +1132,7 @@ pub(crate) fn render_settings_section(
         mr_links,
         deletion_records,
         forced_records,
+        release_links,
         release_trash,
         publish_mirrors,
         webhooks: webhooks_list,
@@ -1225,7 +1236,7 @@ pub(crate) fn render_settings_section(
             (mirrors::render_mirrors_section(
                 repo_name,
                 mirrors,
-                mirrors::MirrorRows { mr_links, deletion_records, forced_records },
+                mirrors::MirrorRows { mr_links, deletion_records, forced_records, release_links },
                 mirror_delete,
                 csrf,
                 locale,
