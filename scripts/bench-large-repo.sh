@@ -156,6 +156,12 @@ stop_server() {
     server_pid=
 }
 
+# Writes a secret to a 0600 file under $tmp for curl's `--data-urlencode name@file`:
+# a value on the command line is readable by any local user in /proc/*/cmdline.
+secret_file() {
+    (umask 077 && printf '%s' "$2" >"$tmp/$1")
+}
+
 # The config has no admin yet, so the server runs its setup wizard, which logs a
 # one-time token with the setup URL. The wizard keeps the stored engine and
 # passphrase when they are already in the config, which is why the script writes it.
@@ -169,6 +175,8 @@ setup_admin() {
     [ -n "$token" ] || { echo "bench: no setup token in the server log" >&2; exit 1; }
     local code driver=local
     [ "$latency" -gt 0 ] && driver=s3
+    secret_file s3secret "${GQ_BENCH_S3_SECRET_KEY:-}"
+    secret_file password "$password"
     code=$(curl -sS -o "$tmp/setup.html" -w '%{http_code}' -c "$jar" -b "$jar" -X POST "$base/_setup" \
         --data-urlencode "token=$token" \
         --data-urlencode "name=main" \
@@ -178,11 +186,11 @@ setup_admin() {
         --data-urlencode "s3_region=us-east-1" \
         --data-urlencode "s3_endpoint_url=http://127.0.0.1:$proxy_port" \
         --data-urlencode "s3_access_key_id=${GQ_BENCH_S3_ACCESS_KEY:-}" \
-        --data-urlencode "s3_secret_access_key=${GQ_BENCH_S3_SECRET_KEY:-}" \
+        --data-urlencode "s3_secret_access_key@$tmp/s3secret" \
         --data-urlencode "s3_path_style=on" \
         --data-urlencode "admin_username=$user" \
-        --data-urlencode "admin_password=$password" \
-        --data-urlencode "admin_password_confirm=$password")
+        --data-urlencode "admin_password@$tmp/password" \
+        --data-urlencode "admin_password_confirm@$tmp/password")
     if [ "$code" -ge 400 ]; then
         echo "bench: setup wizard refused the admin (HTTP $code):" >&2
         sed 's/<[^>]*>/ /g' "$tmp/setup.html" | tr -s ' ' >&2
@@ -199,10 +207,11 @@ login() {
     local csrf
     csrf=$(csrf_from "$base/_login")
     [ -n "$csrf" ] || { echo "bench: no login csrf token" >&2; exit 1; }
+    secret_file password "$password"
     curl -fsS -o /dev/null -c "$jar" -b "$jar" -X POST "$base/_login" \
         --data-urlencode "csrf=$csrf" \
         --data-urlencode "username=$user" \
-        --data-urlencode "password=$password" \
+        --data-urlencode "password@$tmp/password" \
         --data-urlencode "return_to=/"
 }
 
