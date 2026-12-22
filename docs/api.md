@@ -151,6 +151,65 @@ request field can name another one.
 | Request | What it does |
 | --- | --- |
 | `GET /_api/v1/repos/{uid}/tracker` | Whether the tracker answers, and the token's `permission` and `can` (`read`, `write`) there (`tracker:read`) |
+| `GET`, `POST /_api/v1/repos/{uid}/issues` | List issues (`?q=`, `?status=`), file one `{title, body, priority, kind}` |
+| `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind |
+| `POST /_api/v1/repos/{uid}/issues/{number}/{close,reopen}` | Close or reopen it |
+| `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/comments` | List its comments, oldest first; comment `{body}` |
+| `PATCH`, `DELETE /_api/v1/repos/{uid}/issues/{number}/comments/{comment_id}` | Edit your own comment `{body}`; delete yours, or anyone's |
+
+Reading needs `tracker:read` and reporter on the repo; every write needs
+`tracker:write` and developer (the lower of the token's ceiling and its
+owner's permission), so a reporter who files issues in the web UI can't
+through the API. Editing a comment is its author's alone, a developer's
+included (`forbidden` otherwise, as the tracker answers it); deleting one
+is its author's or any developer's, as the web UI lets moderators.
+
+`q` is the issue search syntax, at most 512 bytes and 16 terms:
+`is:open`/`is:closed`, `label:` (each one must match), `no:label`,
+`assignee:` (`me` is the token's owner, `none` nobody), `milestone:` (a
+number, a title or `none`), `author:` (`me` too),
+`sort:created-desc`/`created-asc`/`updated-desc`, and free words matched in
+the title or body ignoring ASCII case; quote a value with spaces. A query
+that doesn't parse is `invalid_parameter` with the byte it failed at.
+Without `is:`, `status=open|closed|all` picks (`open` when absent). A page
+is cut by position in the sorted list, so an issue filed or changed between
+two pages can shift where the next one starts.
+
+```sh
+curl -fsS -G -H "Authorization: Bearer $GQ_TOKEN" \
+  --data-urlencode 'q=is:open label:bug assignee:me sort:updated-desc' \
+  https://git.example.com/_api/v1/repos/$UID/issues
+curl -fsS -H "Authorization: Bearer $GQ_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"title": "Login fails on Safari", "body": "Steps: ..."}' \
+  https://git.example.com/_api/v1/repos/$UID/issues
+```
+
+An issue's `ETag` is the tracker's own version of it, and `If-Match` on its
+`PATCH` is handed to the tracker, which refuses a stale one in the same
+write that would apply it: **a stale `If-Match` is `edit_conflict` (409)
+here, not `precondition_failed`** (412 is only for a tag this server never
+issued). Without `If-Match` the edit still holds to the version the request
+read, since the tracker writes every field of the issue at once; a change
+landing in between is the same `edit_conflict`. A comment's version is its
+`etag` field in the list, taken the same way by its `PATCH`.
+
+```sh
+etag=$(curl -fsS -o /dev/null -D - -H "Authorization: Bearer $GQ_TOKEN" \
+  https://git.example.com/_api/v1/repos/$UID/issues/12 | sed -n 's/^etag: //Ip' | tr -d '\r')
+curl -fsS -X PATCH -H "Authorization: Bearer $GQ_TOKEN" -H "If-Match: $etag" \
+  -H 'Content-Type: application/json' -d '{"labels": ["bug"], "milestone": null}' \
+  https://git.example.com/_api/v1/repos/$UID/issues/12
+```
+
+A body field the endpoint doesn't document, `author` or `actor` among them,
+is `invalid_parameter`: the tracker records the token's owner as who filed,
+edited, closed or commented. Writes are audited as `issue.create`,
+`issue.edit`, `issue.close`, `issue.reopen`, `issue.comment`,
+`issue.comment.edit` and `issue.comment.delete`, and take `dry_run` and
+`Idempotency-Key` as every write does. A comment's answer to its `POST` has
+`id` `null`; listing the comments gives it. An issue `{number}` that is
+missing or not a plain number, and a `{comment_id}` that isn't one, are
+`not_found`.
 
 Without `[tracker]`, or when `gitquarry-tracker` doesn't answer, every
 tracker endpoint is `tracker_unavailable` (503), after the token and the
