@@ -961,13 +961,16 @@ release API calls are far too slow for it).
 same hazard #254 fixed for deletion: `releases/v1/` also holds `v1/rc1`). Fields:
 tag, remote id (u64 on GitHub and Gitea, the tag itself on GitLab),
 `local_digest` and `remote_digest` as of the last sync (title, notes, draft,
-prerelease, set of assets), asset map `filename -> {remote_id, sha256, size}`,
-the list's `etag`, last error and attempts. Written by CAS with retry, like
-`merge_mr_link`. **The link is the tombstone**: a release missing on one side
-with a link was deleted there; without a link it is new. The digest covers
-title, notes, draft, prerelease and the set of assets, so "changed since the
+prerelease), asset map `filename -> {remote_id, sha256, size}` plus each
+asset's own back-off, the list's `etag`, last error and attempts. Written by
+CAS with retry, like `merge_mr_link`. **The link is the tombstone**: a release
+missing on one side with a link was deleted there; without a link it is new.
+The digest covers title, notes, draft and prerelease, so "changed since the
 last sync" is a comparison, not a diff of fields (#510: there is no diff; the
-three-way works on whole-release digests).
+three-way works on whole-release digests). The assets are not in it (#526):
+they are compared per asset against the asset map (§9.3), so the digests
+stored before assets were synced stay valid, and an asset that fails or waits
+does not make its release's metadata a conflict.
 
 ### 9.2 Algorithm (planned: task #266)
 
@@ -991,7 +994,30 @@ release (the list of §9.4) and link:
   remote**.
 - Deletions follow §7 and the rules of §9.5.
 
-### 9.3 Assets (planned: tasks #270, #271)
+### 9.3 Assets (#526, plan M12) `[V]` (`releases/assets/`)
+
+Built as described below, for a release on both sides once its metadata
+synced. Per asset name, three-way against the link's asset map: the forge's
+content is its `digest`, or, without one, the entry's sha256 while the forge
+still holds the same asset id and size (GitHub never changes an asset's bytes
+under one id); present on both sides with no entry and no digest, the forge's
+bytes are downloaded only to compare. Each asset has its own back-off
+(`ExternalReleaseAsset::{attempts, retry_after}`) and its own state in
+`ExternalMirror::release_asset_status`, which holds only the assets not in
+sync. A pass moves at most `MAX_ASSET_TRANSFERS_PER_PASS` (32) assets and
+`MAX_ASSET_BYTES_PER_PASS` (4 GiB); the rest is "deferred" to the next pass.
+An import is weighed against the owner's quota before the download and again
+on the downloaded size before anything is stored, counting what the pass
+already imported; over it, the asset is skipped with the state "over quota"
+and retried by later passes. A local asset replaced by the forge's version
+goes to the release trash (`Remote::trash_asset`); a deletion follows §9.5's
+rules, cap included, shared with the release deletions of the run, and is
+audited as `mirror.release.asset.delete`. If a replacement removes one side's
+copy and then fails, the asset's entry is dropped so the next pass copies it
+again instead of reading the gap as a deletion. Asset download redirects may
+also reach the forge's own address when the mirror's host is an IP literal
+the operator allowed; `RedirectPolicy`'s `allow_cidrs` is not configurable
+yet.
 
 - Upload, download, list, delete without loading the file in memory
   ([GitHub REST: release assets](https://docs.github.com/en/rest/releases/assets)).
