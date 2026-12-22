@@ -632,38 +632,83 @@ fn the_tracker_internal_bind_may_be_non_loopback_only_with_the_flag() {
     assert!(err.to_string().contains("not an ip:port"), "{err}");
 }
 
-#[test]
-fn mirrors_asset_trusted_cidrs_default_to_none() {
-    let toml = r#"
-        [buckets.main]
-        driver = "local"
-        bucket = "/tmp/x"
-        passphrase = "hunter2"
-    "#;
-    let config = load(toml).unwrap();
-    assert!(config.mirrors().asset_trusted_cidrs.is_empty());
-    assert_eq!(config.mirrors().describe(), "asset_trusted_cidrs: none");
+const MIRRORS_BASE: &str = r#"
+    [buckets.main]
+    driver = "local"
+    bucket = "/tmp/x"
+    passphrase = "hunter2"
+"#;
+
+fn ranges(config: &Config, host: &str) -> Vec<String> {
+    let trust = &config.mirrors().asset_trust;
+    trust.for_host(host).iter().map(ToString::to_string).collect()
 }
 
 #[test]
-fn mirrors_asset_trusted_cidrs_parse_and_reject_nonsense() {
-    let base = r#"
-        [buckets.main]
-        driver = "local"
-        bucket = "/tmp/x"
-        passphrase = "hunter2"
-    "#;
+fn mirrors_asset_trust_defaults_to_none() {
+    let config = load(MIRRORS_BASE).unwrap();
+    assert!(ranges(&config, "ghes.example.com").is_empty());
+    assert_eq!(config.mirrors().asset_trust.to_string(), "asset_trusted_cidrs: none");
+}
+
+#[test]
+fn mirrors_asset_trust_belongs_to_the_exact_forge_host() {
     let config = load(&format!(
-        "{base}\n[mirrors]\nasset_trusted_cidrs = [\"10.0.0.0/8\", \"192.168.1.5\"]\n"
+        r#"{MIRRORS_BASE}
+        [mirrors.forges."GHES.example.com"]
+        asset_trusted_cidrs = ["10.0.0.0/8", "192.168.1.5"]
+        [mirrors.forges."[fd00:0::1]"]
+        asset_trusted_cidrs = ["fd00::/64"]
+        "#
     ))
     .unwrap();
+    assert_eq!(ranges(&config, "ghes.example.com"), ["10.0.0.0/8", "192.168.1.5/32"]);
+    assert_eq!(ranges(&config, "fd00::1"), ["fd00::/64"]);
+    for other in ["example.com", "a.ghes.example.com", "github.com", "fd00::2", ""] {
+        assert!(ranges(&config, other).is_empty(), "{other}");
+    }
     assert_eq!(
-        config.mirrors().describe(),
-        "asset_trusted_cidrs: 10.0.0.0/8, 192.168.1.5/32"
+        config.mirrors().asset_trust.to_string(),
+        "asset_trusted_cidrs: fd00::1 -> fd00::/64; ghes.example.com -> 10.0.0.0/8, 192.168.1.5/32"
     );
+}
+
+#[test]
+fn mirrors_reject_nonsense() {
+    let forge = |host: &str, cidr: &str| {
+        format!("{MIRRORS_BASE}\n[mirrors.forges.\"{host}\"]\nasset_trusted_cidrs = [{cidr}]\n")
+    };
     for bad in ["\"storage.internal\"", "\"10.0.0.1/8\"", "\"10.0.0.0/33\"", "\"\""] {
-        let err = load(&format!("{base}\n[mirrors]\nasset_trusted_cidrs = [{bad}]\n")).unwrap_err();
+        let err = load(&forge("ghes.example.com", bad)).unwrap_err();
         assert!(format!("{err:#}").contains("asset_trusted_cidrs"), "{bad}: {err:#}");
     }
-    assert!(load(&format!("{base}\n[mirrors]\nunknown = 1\n")).is_err());
+    for host in [
+        "",
+        "*.example.com",
+        "https://ghes.example.com",
+        "ghes.example.com:8443",
+        "ghes/x",
+    ] {
+        let err = load(&forge(host, "\"10.0.0.0/8\"")).unwrap_err();
+        assert!(format!("{err:#}").contains("one forge host"), "{host}: {err:#}");
+    }
+    let twice = format!(
+        "{}[mirrors.forges.\"GHES.example.com\"]\nasset_trusted_cidrs = []\n",
+        forge("ghes.example.com", "")
+    );
+    let err = load(&twice).unwrap_err();
+    assert!(format!("{err:#}").contains("already declared"), "{err:#}");
+    assert!(load(&format!("{MIRRORS_BASE}\n[mirrors]\nunknown = 1\n")).is_err());
+}
+
+#[test]
+fn mirrors_former_global_ranges_are_refused_even_empty() {
+    for old in ["[\"10.0.0.0/8\"]", "[]", "\"10.0.0.0/8\""] {
+        let err = load(&format!("{MIRRORS_BASE}\n[mirrors]\nasset_trusted_cidrs = {old}\n")).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("no longer accepted") && text.contains("[mirrors.forges."),
+            "{old}: {text}"
+        );
+    }
 }

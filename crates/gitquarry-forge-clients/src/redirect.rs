@@ -45,8 +45,10 @@ impl Resolver for SystemResolver {
 /// forbids (loopback, private, link-local, CGNAT, multicast, documentation
 /// and the rest, in their IPv4-mapped and other embedded IPv6 forms too).
 ///
-/// `allow_cidrs` names networks the operator vouches for, such as the
-/// storage of a GitHub Enterprise Server on a private network. A target whose
+/// `allow_cidrs` names networks the operator vouches for as targets of the one
+/// forge this policy is given to, such as the storage of a GitHub Enterprise
+/// Server on a private network; the caller must leave out ranges trusted for
+/// any other forge, since this one picks where in them to send us. A target whose
 /// addresses all fall in them may also use plain `http`, any port, or an IP
 /// literal, since the destination is then one the operator chose. A cloud
 /// metadata address is allowed only by an entry naming exactly that address

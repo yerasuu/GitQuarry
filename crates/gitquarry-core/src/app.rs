@@ -110,9 +110,9 @@ pub struct AppContext {
     /// `config::Config::webhooks`: where repo webhooks may point, checked
     /// when one is saved.
     pub webhooks: crate::webhooks::DestinationPolicy,
-    /// `config::MirrorsSection::asset_trusted_cidrs`: networks an external
-    /// mirror's release asset redirect may reach.
-    pub mirror_asset_cidrs: Vec<gitquarry_wire::address::Cidr>,
+    /// `config::MirrorsSection::asset_trust`: networks a release asset
+    /// redirect from each forge host may reach.
+    pub mirror_asset_trust: crate::config::AssetTrust,
     /// Clone/fetch flood tracker for `git::http`'s `info/refs`/`upload-pack`
     /// handlers — see [`GitRateLimiter`].
     pub git_rate_limiter: GitRateLimiter,

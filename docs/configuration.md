@@ -40,8 +40,8 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 # allow_hosts = []                 # exact host names trusted to resolve to private space
 # allow_cidrs = []                 # ranges or single addresses delivery may reach
 
-# [mirrors]                        # external mirror downloads
-# asset_trusted_cidrs = []         # private ranges a release asset redirect may reach
+# [mirrors.forges."ghes.example.com"]      # one external forge host, quoted
+# asset_trusted_cidrs = ["10.0.0.0/8"]     # private ranges its release asset redirects may reach
 
 # [hooks]                         # the pre-receive hook's operator log
 # log_max_mib = 16                 # size at which gitquarry-hook.log rotates (default 16)
@@ -66,13 +66,27 @@ startup; `gitquarry config check` prints the policy in force.
 Release assets of a GitHub mirror are downloaded from the address the forge
 redirects to, which must be on the public internet: `https`, the default port,
 a DNS name. A GitHub Enterprise Server whose asset storage is on a private
-network needs `[mirrors] asset_trusted_cidrs = ["10.0.0.0/8"]`. Only the listed
-ranges (CIDRs or single addresses, host bits zero) are allowed as redirect
-targets, and a target inside them may then use plain `http`, another port or an
-IP literal; every other private address stays refused, and a cloud metadata
-address only when listed exactly. Redirect hops connect straight to the
-resolved address and ignore `HTTP_PROXY`/`HTTPS_PROXY`. A malformed entry, a
-host name for instance, stops startup; `gitquarry config check` prints the list.
+network needs its ranges declared for its host:
+
+```toml
+[mirrors.forges."ghes.example.com"]
+asset_trusted_cidrs = ["10.0.0.0/8"]
+```
+
+The key is the host in the mirror's URL, quoted, without scheme, port or
+wildcard (an IP literal works, with or without brackets for IPv6). The ranges
+apply to redirects that come from mirrors of exactly that host and to no other
+forge, not even a subdomain, because the forge chooses where it redirects and
+what is fetched there is stored as the asset: declare a range only for a forge
+you trust with everything in it. Mirrors of the same host on different ports
+share its ranges. Only the listed ranges (CIDRs or single addresses, host bits
+zero) are allowed as redirect targets, and a target inside them may then use
+plain `http`, another port or an IP literal; every other private address stays
+refused, and a cloud metadata address only when listed exactly. Redirect hops
+connect straight to the resolved address and ignore `HTTP_PROXY`/`HTTPS_PROXY`.
+A malformed entry, a host name as a range for instance, stops startup, and so
+does the former `[mirrors] asset_trusted_cidrs`, which opened its ranges to
+every forge; `gitquarry config check` prints the ranges per host.
 
 `gitquarry-hook.log`, in each mirror's git directory, is the pre-receive hook's operator log, one append per
 push. Once it passes `log_max_mib` the file moves to `gitquarry-hook.log.1`,

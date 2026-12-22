@@ -252,12 +252,13 @@ A GitHub Enterprise Server (or any Gitea/Forgejo) whose asset storage is on a
 private network needs the operator to allow it in `gitquarry.toml`:
 
 ```toml
-[mirrors]
+[mirrors.forges."ghes.example.com"]
 asset_trusted_cidrs = ["10.0.0.0/8"]
 ```
 
-Only the listed ranges are allowed as targets, and inside them plain `http`,
-another port or an IP literal is accepted. Every other private address stays
+The ranges belong to that forge host: a redirect from a mirror of any other
+host can't use them. Only the listed ranges are allowed as targets, and inside
+them plain `http`, another port or an IP literal is accepted. Every other private address stays
 refused, and a cloud metadata address only when listed exactly. A mirror whose
 host is an IP literal the operator allowed may be redirected to that same
 address. See [configuration.md](configuration.md#external-mirror-settings)

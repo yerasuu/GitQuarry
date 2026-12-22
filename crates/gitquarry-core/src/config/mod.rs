@@ -6,12 +6,15 @@
 
 use anyhow::{Context, Result, bail};
 use gitquarry_config::{ConfigFile, Secret};
-use gitquarry_wire::address::Cidr;
 use gitquarry_wire::ipc::AcceptedTokens;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+mod mirrors;
+
+pub use mirrors::{AssetTrust, MirrorsSection};
 
 // Which storage driver a bucket uses, and that driver's connection
 // parameters, now live in the `s3db` crate (it needs them to build a
@@ -361,54 +364,6 @@ impl LfsSection {
             }
         }
         Ok(())
-    }
-}
-
-/// `[mirrors]`: what an external mirror's server-side downloads may reach.
-/// Optional; a malformed entry stops startup.
-///
-/// ```toml
-/// [mirrors]
-/// asset_trusted_cidrs = ["10.0.0.0/8"]
-/// ```
-#[derive(Debug, Clone, Default)]
-pub struct MirrorsSection {
-    /// Networks a release asset download may be redirected into, for a
-    /// GitHub Enterprise Server whose asset storage is on a private
-    /// network. Empty by default: redirect targets must be on the public
-    /// internet. Only these ranges lift that rule, and the HTTP(S)_PROXY
-    /// settings do not apply to redirect hops.
-    pub asset_trusted_cidrs: Vec<Cidr>,
-}
-
-impl MirrorsSection {
-    /// `asset_trusted_cidrs` as written, or `none`.
-    pub fn describe(&self) -> String {
-        if self.asset_trusted_cidrs.is_empty() {
-            return "asset_trusted_cidrs: none".to_string();
-        }
-        let list: Vec<String> = self.asset_trusted_cidrs.iter().map(ToString::to_string).collect();
-        format!("asset_trusted_cidrs: {}", list.join(", "))
-    }
-}
-
-impl<'de> Deserialize<'de> for MirrorsSection {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize, Default)]
-        #[serde(default, deny_unknown_fields)]
-        struct Section {
-            asset_trusted_cidrs: Vec<String>,
-        }
-        let section = Section::deserialize(deserializer)?;
-        let asset_trusted_cidrs = section
-            .asset_trusted_cidrs
-            .iter()
-            .map(|cidr| {
-                cidr.parse::<Cidr>()
-                    .map_err(|e| serde::de::Error::custom(format!("asset_trusted_cidrs: {e}")))
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(MirrorsSection { asset_trusted_cidrs })
     }
 }
 

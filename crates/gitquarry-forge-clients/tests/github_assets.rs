@@ -388,8 +388,9 @@ async fn downloads_that_break_size_or_digest_leave_nothing_behind() {
 
     fake.download_override(Some(b"hello, and then some more"));
     let err = forge.download_asset(&uploaded, scratch.path()).await.unwrap_err();
+    let longer = format!("{err:#} {err:?}");
     assert!(
-        matches!(asset_error(&err), AssetError::TooLarge { limit: 5 }),
+        matches!(asset_error(&err), AssetError::SizeMismatch { expected: 5 }),
         "{err:#}"
     );
     assert_empty(scratch.path());
@@ -397,21 +398,28 @@ async fn downloads_that_break_size_or_digest_leave_nothing_behind() {
     fake.download_override(Some(b"hell"));
     let err = forge.download_asset(&uploaded, scratch.path()).await.unwrap_err();
     assert!(
-        matches!(asset_error(&err), AssetError::SizeMismatch { expected: 5, actual: 4 }),
+        matches!(asset_error(&err), AssetError::SizeMismatch { expected: 5 }),
         "{err:#}"
     );
-    assert!(!format!("{err:#}").contains('4'), "body length in the message: {err:#}");
+    // One text for both, or the forge could find the length of a body it
+    // redirected us to by listing a different size on each sync.
+    assert_eq!(format!("{err:#} {err:?}"), longer);
     assert_empty(scratch.path());
 
     fake.download_override(Some(b"jello"));
     let err = forge.download_asset(&uploaded, scratch.path()).await.unwrap_err();
     match asset_error(&err) {
-        AssetError::DigestMismatch { asset_id, expected, .. } => {
+        AssetError::DigestMismatch { asset_id, expected } => {
             assert_eq!(*asset_id, uploaded.id);
             assert_eq!(expected, &sha256_hex(b"hello"));
         }
         other => panic!("expected a digest mismatch, got {other:?}"),
     }
+    let text = format!("{err:#} {err:?}");
+    assert!(
+        !text.contains(&sha256_hex(b"jello")),
+        "the body's digest leaked: {text}"
+    );
     assert_empty(scratch.path());
 
     // Without a digest from the forge, only the size is checked.
@@ -430,9 +438,9 @@ async fn an_upload_whose_digest_the_forge_misreports_is_flagged_with_its_id() {
     fake.misreport_digest(true);
     let err = upload(&forge, release, "a.bin", b"hello").await.unwrap_err();
     match asset_error(&err) {
-        AssetError::DigestMismatch { asset_id, actual, .. } => {
+        AssetError::DigestMismatch { asset_id, expected } => {
             assert_eq!(*asset_id, fake.assets()[0].id);
-            assert_eq!(actual, &sha256_hex(b"hello"));
+            assert_ne!(expected, &sha256_hex(b"hello"));
         }
         other => panic!("expected a digest mismatch, got {other:?}"),
     }
@@ -446,7 +454,7 @@ async fn an_upload_source_of_the_wrong_length_is_refused() {
         .await
         .unwrap_err();
     assert!(
-        matches!(asset_error(&short), AssetError::SizeMismatch { expected: 5, actual: 3 }),
+        matches!(asset_error(&short), AssetError::SizeMismatch { expected: 5 }),
         "{short:#}"
     );
     let long = forge
@@ -454,7 +462,7 @@ async fn an_upload_source_of_the_wrong_length_is_refused() {
         .await
         .unwrap_err();
     assert!(
-        matches!(asset_error(&long), AssetError::SizeMismatch { expected: 5, .. }),
+        matches!(asset_error(&long), AssetError::SizeMismatch { expected: 5 }),
         "{long:#}"
     );
     assert!(fake.assets().is_empty());

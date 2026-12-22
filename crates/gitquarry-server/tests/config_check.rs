@@ -352,16 +352,22 @@ fn the_webhooks_policy_is_reported_and_a_bad_cidr_fails_the_load() {
 fn mirrors_asset_trusted_cidrs_are_reported_and_a_hostname_fails() {
     let s = Setup::new();
     s.initialise(&s.config(PASSPHRASE, ""));
-    let good = s.config(PASSPHRASE, "\n[mirrors]\nasset_trusted_cidrs = [\"10.0.0.0/8\"]\n");
+    let good = s.config(
+        PASSPHRASE,
+        "\n[mirrors.forges.\"ghes.example.com\"]\nasset_trusted_cidrs = [\"10.0.0.0/8\"]\n",
+    );
 
     let out = s.check(&good, |_| {});
 
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    assert_has(&out, "ok mirrors: [mirrors] valid: asset_trusted_cidrs: 10.0.0.0/8");
+    assert_has(
+        &out,
+        "ok mirrors: [mirrors] valid: asset_trusted_cidrs: ghes.example.com -> 10.0.0.0/8",
+    );
 
     let bad = s.config(
         PASSPHRASE,
-        "\n[mirrors]\nasset_trusted_cidrs = [\"storage.internal\"]\n",
+        "\n[mirrors.forges.\"ghes.example.com\"]\nasset_trusted_cidrs = [\"storage.internal\"]\n",
     );
 
     let out = s.check(&bad, |_| {});
@@ -370,6 +376,28 @@ fn mirrors_asset_trusted_cidrs_are_reported_and_a_hostname_fails() {
     let fails = fail_lines(&out);
     assert!(
         fails.len() == 1 && fails[0].starts_with("fail load: ") && fails[0].contains("asset_trusted_cidrs"),
+        "{}",
+        text(&out)
+    );
+}
+
+/// The loader is the one the server starts with, so refusing here is
+/// refusing to start.
+#[test]
+fn the_former_global_asset_trusted_cidrs_fails_naming_the_new_shape() {
+    let s = Setup::new();
+    s.initialise(&s.config(PASSPHRASE, ""));
+    let old = s.config(PASSPHRASE, "\n[mirrors]\nasset_trusted_cidrs = [\"10.0.0.0/8\"]\n");
+
+    let out = s.check(&old, |_| {});
+
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let fails = fail_lines(&out);
+    assert!(
+        fails.len() == 1
+            && fails[0].starts_with("fail load: ")
+            && fails[0].contains("no longer accepted")
+            && fails[0].contains("[mirrors.forges."),
         "{}",
         text(&out)
     );

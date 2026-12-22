@@ -83,11 +83,7 @@ impl GitHubForge {
         };
         let asset = RemoteAsset::from(read_json::<GhAsset>(resp, &url).await?);
         if asset.size != size {
-            return Err(AssetError::SizeMismatch {
-                expected: size,
-                actual: asset.size,
-            }
-            .into());
+            return Err(AssetError::SizeMismatch { expected: size }.into());
         }
         if let Some(expected) = asset.sha256.as_deref()
             && !expected.eq_ignore_ascii_case(&sha256)
@@ -95,7 +91,6 @@ impl GitHubForge {
             return Err(AssetError::DigestMismatch {
                 asset_id: asset.id,
                 expected: expected.to_string(),
-                actual: sha256,
             }
             .into());
         }

@@ -243,7 +243,7 @@ async fn check(explicit: Option<PathBuf>, report: &mut Report) {
     report.line(
         Status::Ok,
         "mirrors",
-        format_args!("[mirrors] {state}: {}", config.mirrors().describe()),
+        format_args!("[mirrors] {state}: {}", config.mirrors().asset_trust),
     );
 }
 

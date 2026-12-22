@@ -4,6 +4,7 @@
 //! rules, held at the owner's quota and the pass's budget.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::config::{AssetTrust, MirrorsSection};
 use gitquarry_core::domain::release;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::remote::TrashKind;
@@ -361,6 +362,7 @@ async fn a_download_that_does_not_match_the_forge_digest_stores_nothing() {
     match w.asset_state("tool.tgz").await {
         Some(ReleaseSyncState::Error(e)) => {
             assert!(e.contains("sha256"), "{e}");
+            assert!(!e.contains(&sha256(b"forged byte")), "the body's digest leaked: {e}");
             assert!(!e.contains(&w.fake.signed_query()), "the signed URL leaked: {e}");
             assert!(!e.contains(&w.fake.token), "the token leaked: {e}");
         }
@@ -452,6 +454,62 @@ async fn a_redirect_to_a_private_address_is_refused() {
         }
         other => panic!("expected an error state, got {other:?}"),
     }
+}
+
+/// Serves `body` at any path of a second loopback address, which stands for
+/// a forge's private asset storage: the fake's own address is already
+/// reachable to a mirror whose host is that IP literal.
+async fn private_storage(body: &'static [u8]) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.2:0").await.unwrap();
+    let url = format!("http://{}/tool.tgz", listener.local_addr().unwrap());
+    let app = axum::Router::new().fallback(move || async move { body });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+fn trust(host: &str) -> AssetTrust {
+    let section = format!("[forges.\"{host}\"]\nasset_trusted_cidrs = [\"127.0.0.2/32\"]\n");
+    toml::from_str::<MirrorsSection>(&section).unwrap().asset_trust
+}
+
+#[tokio::test]
+async fn a_range_trusted_for_one_forge_does_not_open_it_to_another() {
+    let mut w = world(RefDeletionMode::Off).await;
+    w.sweep().await;
+    let id = w.forge_release().await;
+    w.upload_forge_asset(id, "tool.tgz", b"forge bytes").await;
+    let storage = private_storage(b"forge bytes").await;
+    w.fake.redirect_override(Some(&storage));
+
+    w.ctx.mirror_asset_trust = trust("ghes.example.com");
+    w.pass(SyncTrigger::Manual).await;
+    assert_eq!(w.local_asset("tool.tgz").await, None);
+    assert!(matches!(w.asset_state("tool.tgz").await, Some(ReleaseSyncState::Error(e)) if e.contains("refused")));
+
+    w.ctx.mirror_asset_trust = trust("127.0.0.1");
+    w.pass(SyncTrigger::Manual).await;
+    assert_eq!(w.local_asset("tool.tgz").await.as_deref(), Some(&b"forge bytes"[..]));
+}
+
+/// The status must not tell how long the body was, nor whether it was longer
+/// or shorter than listed: either would let the forge measure a body only
+/// this server can fetch.
+#[tokio::test]
+async fn a_size_mismatch_reads_the_same_whatever_the_body_length() {
+    let mut states = Vec::new();
+    for body in [&b"forge bytes and 13 more"[..], b"forge"] {
+        let w = world(RefDeletionMode::Off).await;
+        w.sweep().await;
+        let id = w.forge_release().await;
+        w.upload_forge_asset(id, "tool.tgz", b"forge bytes").await;
+        w.fake.download_override(Some(body));
+        w.sweep().await;
+        match w.asset_state("tool.tgz").await {
+            Some(ReleaseSyncState::Error(e)) => states.push(e),
+            other => panic!("expected an error state, got {other:?}"),
+        }
+    }
+    assert_eq!(states[0], states[1]);
 }
 
 #[tokio::test]

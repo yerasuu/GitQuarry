@@ -25,22 +25,19 @@ const CHUNK_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum AssetError {
-    /// The asset is over [`MAX_ASSET_BYTES`], or a download sent more than
-    /// the size the forge listed for it. Nothing past `limit` was kept.
+    /// The asset's declared size is over [`MAX_ASSET_BYTES`].
     TooLarge { limit: u64 },
-    /// Fewer or more bytes moved than declared. `actual` is the count when
-    /// the transfer stopped, which for an overlong upload source is only
-    /// the first byte past `expected`. The `Display` text leaves it out, so
-    /// a caller storing that text does not record it.
-    SizeMismatch { expected: u64, actual: u64 },
-    /// The sha256 of the bytes that moved is not the forge's digest. After
-    /// an upload the asset exists on the forge as `asset_id` all the same;
-    /// whether to delete it is the caller's call.
-    DigestMismatch {
-        asset_id: u64,
-        expected: String,
-        actual: String,
-    },
+    /// Fewer or more bytes moved than declared. Which of the two, and how
+    /// many, is left out on purpose: this ends up in stored sync status, and
+    /// a forge that redirects a download to an address only this server
+    /// reaches could otherwise learn the length of that body, from the count
+    /// itself or by listing another size each time.
+    SizeMismatch { expected: u64 },
+    /// The sha256 of the bytes that moved is not the forge's digest. What it
+    /// was instead is left out for the reason [`Self::SizeMismatch`] gives.
+    /// After an upload the asset exists on the forge as `asset_id` all the
+    /// same; whether to delete it is the caller's call.
+    DigestMismatch { asset_id: u64, expected: String },
     /// The name would not survive as one URL query value or one file name.
     InvalidName(String),
 }
@@ -49,19 +46,12 @@ impl std::fmt::Display for AssetError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AssetError::TooLarge { limit } => write!(f, "release asset is larger than {limit} bytes"),
-            // `actual` stays out: this text ends up in stored sync status,
-            // and the count a redirect target sent would tell whoever reads
-            // it the length of a body they could not otherwise fetch.
-            AssetError::SizeMismatch { expected, .. } => {
+            AssetError::SizeMismatch { expected } => {
                 write!(f, "release asset did not move the {expected} bytes expected")
             }
-            AssetError::DigestMismatch {
-                asset_id,
-                expected,
-                actual,
-            } => write!(
+            AssetError::DigestMismatch { asset_id, expected } => write!(
                 f,
-                "release asset {asset_id} has sha256 {actual}, the forge reports {expected}"
+                "release asset {asset_id} does not have the sha256 the forge reports, {expected}"
             ),
             AssetError::InvalidName(name) => write!(f, "invalid release asset name {name:?}"),
         }
@@ -145,10 +135,7 @@ impl UploadSource {
     }
 
     fn fail(&mut self) -> std::io::Error {
-        let err = AssetError::SizeMismatch {
-            expected: self.size,
-            actual: self.sent,
-        };
+        let err = AssetError::SizeMismatch { expected: self.size };
         let msg = err.to_string();
         if let Some(report) = self.report.take() {
             let _ = report.send(Err(err));
@@ -201,9 +188,9 @@ pub(crate) async fn spool_download(
     scratch: &Path,
 ) -> anyhow::Result<DownloadedAsset> {
     use anyhow::Context;
-    let limit = asset.size;
-    if resp.content_length().is_some_and(|len| len > limit) {
-        return Err(AssetError::TooLarge { limit }.into());
+    let expected = asset.size;
+    if resp.content_length().is_some_and(|len| len > expected) {
+        return Err(AssetError::SizeMismatch { expected }.into());
     }
     let dir =
         private_dir(scratch).with_context(|| format!("creating a scratch directory under {}", scratch.display()))?;
@@ -219,8 +206,8 @@ pub(crate) async fn spool_download(
         .map_err(|e| anyhow::anyhow!("reading release asset {}: {}", asset.id, e.without_url()))?
     {
         size += chunk.len() as u64;
-        if size > limit {
-            return Err(AssetError::TooLarge { limit }.into());
+        if size > expected {
+            return Err(AssetError::SizeMismatch { expected }.into());
         }
         hasher.update(&chunk);
         file.write_all(&chunk)
@@ -231,12 +218,8 @@ pub(crate) async fn spool_download(
         .await
         .with_context(|| format!("writing {}", path.display()))?;
     drop(file);
-    if size != limit {
-        return Err(AssetError::SizeMismatch {
-            expected: limit,
-            actual: size,
-        }
-        .into());
+    if size != expected {
+        return Err(AssetError::SizeMismatch { expected }.into());
     }
     let sha256 = hex(&hasher.finalize());
     if let Some(expected) = asset.sha256.as_deref()
@@ -245,7 +228,6 @@ pub(crate) async fn spool_download(
         return Err(AssetError::DigestMismatch {
             asset_id: asset.id,
             expected: expected.to_string(),
-            actual: sha256,
         }
         .into());
     }

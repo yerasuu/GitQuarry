@@ -167,8 +167,8 @@ pub trait ReleaseApi: Send + Sync {
     /// # Errors
     ///
     /// [`crate::AssetError::TooLarge`] if `asset.size` is over
-    /// [`crate::MAX_ASSET_BYTES`] or the forge sends more than it;
-    /// [`crate::AssetError::SizeMismatch`] if it sends less;
+    /// [`crate::MAX_ASSET_BYTES`]; [`crate::AssetError::SizeMismatch`] if
+    /// the forge sends more or fewer bytes than that;
     /// [`crate::AssetError::DigestMismatch`] if `asset.sha256` is set and the
     /// bytes do not match it; a redirect that breaks the provider's rules.
     /// Nothing is left under `scratch` on any error.

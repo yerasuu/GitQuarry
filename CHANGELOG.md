@@ -18,6 +18,9 @@ serves for the running version.
 - The loopback contract between core and the tracker changed: every issue
   write now carries the acting user (`IssueChangeRequest` is `{actor,
   change}`), so core and `gitquarry-tracker` must be upgraded together.
+- `[mirrors] asset_trusted_cidrs` is refused at startup, because it opened its
+  ranges to every forge. Declare them for the forge host that needs them:
+  `[mirrors.forges."ghes.example.com"] asset_trusted_cidrs = ["10.0.0.0/8"]`.
 
 ### Added
 
@@ -57,8 +60,9 @@ serves for the running version.
   restored or purged from the mirrors tab or with `gitquarry mirror
   releases-trash list|restore|purge` (`mirror restore --release TAG`).
   Nothing is purged automatically.
-- `[mirrors] asset_trusted_cidrs`: private ranges an asset download redirect
-  may reach, for a forge whose asset storage is on a private network.
+- `[mirrors.forges."HOST"] asset_trusted_cidrs`: private ranges an asset
+  download redirect from that forge may reach, for one whose asset storage is
+  on a private network.
 - `gitquarry repos list --usage` and `gitquarry repos reconcile-usage`.
 - `/_peers` sets a linked peer's own public rate limit (requests per window
   for callers at the address of its web or git URL); an empty field returns

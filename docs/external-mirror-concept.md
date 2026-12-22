@@ -1029,8 +1029,13 @@ audited as `mirror.release.asset.delete`. If a replacement removes one side's
 copy and then fails, the asset's entry is dropped so the next pass copies it
 again instead of reading the gap as a deletion. Asset download redirects may
 also reach the forge's own address when the mirror's host is an IP literal
-the operator allowed: `RedirectPolicy`'s `allow_cidrs` comes from
-`[mirrors] asset_trusted_cidrs` (empty by default; `docs/configuration.md`).
+the operator allowed: `RedirectPolicy`'s `allow_cidrs` is that address plus the
+ranges `[mirrors.forges."<host>"] asset_trusted_cidrs` declares for the
+mirror's own host (none by default; `docs/configuration.md`). A policy never
+sees another forge's ranges (`config::AssetTrust::for_host`): the forge picks
+the target, so a hostile one could otherwise have an internal answer stored as
+an asset. For the same reason a size or digest mismatch is recorded without
+the size or sha256 the body had, and one too long reads like one too short.
 The `assets` level of `on_diverge` is stored but has no effect: a conflict on
 an asset stays manual.
 

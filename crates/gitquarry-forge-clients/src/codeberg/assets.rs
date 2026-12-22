@@ -108,11 +108,7 @@ impl CodebergForge {
             );
         let asset = RemoteAsset::from(stored);
         if asset.size != size {
-            return Err(AssetError::SizeMismatch {
-                expected: size,
-                actual: asset.size,
-            }
-            .into());
+            return Err(AssetError::SizeMismatch { expected: size }.into());
         }
         Ok(asset)
     }

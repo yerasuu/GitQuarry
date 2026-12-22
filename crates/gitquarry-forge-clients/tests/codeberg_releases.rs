@@ -284,7 +284,7 @@ async fn a_download_that_breaks_the_listed_size_leaves_nothing_behind() {
     fake.download_override(Some(&[7; 2000]));
     let err = forge.download_asset(&uploaded, scratch.path()).await.unwrap_err();
     assert!(
-        matches!(err.downcast_ref(), Some(AssetError::TooLarge { .. })),
+        matches!(err.downcast_ref(), Some(AssetError::SizeMismatch { expected: 1000 })),
         "{err:#}"
     );
 

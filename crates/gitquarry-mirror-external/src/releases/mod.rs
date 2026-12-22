@@ -33,6 +33,7 @@ use crate::access::{self, ExternalMirror, ExternalMirrorProvider};
 use crate::engine::SyncTrigger;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::config::AssetTrust;
 use gitquarry_forge_clients::{self as forge, ReleaseApi};
 
 /// What one release pass did, per tag.
@@ -124,16 +125,19 @@ impl ReleaseReport {
 /// Where this mirror's asset downloads may be redirected: the public
 /// internet, plus the forge's own address when the operator allowed the
 /// mirror's host as an IP literal (`mirror_extra_hosts`, checked before
-/// this runs), plus `[mirrors] asset_trusted_cidrs`. Such a forge, a GitHub
+/// this runs), plus the ranges `[mirrors.forges.<host>]` declares for this
+/// very host, never another forge's. Such a forge, a GitHub
 /// Enterprise Server on a private network say, serves its asset bytes from
 /// that same machine, which the server already reaches with the mirror's
 /// token; a redirect there carries none. Any other private address stays
 /// refused unless the operator listed its range.
-fn asset_redirects(remote_url: &str, trusted: &[forge::Cidr]) -> forge::RedirectPolicy {
-    let own = crate::validate::mirror_host(remote_url)
-        .and_then(|host| host.parse::<std::net::IpAddr>().ok())
+fn asset_redirects(remote_url: &str, trust: &AssetTrust) -> forge::RedirectPolicy {
+    let host = crate::validate::mirror_host(remote_url).unwrap_or_default();
+    let own = host
+        .parse::<std::net::IpAddr>()
+        .ok()
         .and_then(|ip| ip.to_string().parse::<forge::Cidr>().ok());
-    let cidrs = own.into_iter().chain(trusted.iter().cloned()).collect();
+    let cidrs = own.into_iter().chain(trust.for_host(&host).iter().copied()).collect();
     forge::RedirectPolicy::new(std::sync::Arc::new(forge::SystemResolver), cidrs)
 }
 
@@ -178,11 +182,11 @@ pub async fn sync_releases_once(
     let api: Box<dyn ReleaseApi> = match mirror.provider {
         ExternalMirrorProvider::GitHub => Box::new(
             forge::github::GitHubForge::new(&mirror.remote_url, mirror.token.expose())?
-                .with_asset_redirects(asset_redirects(&mirror.remote_url, &ctx.mirror_asset_cidrs)),
+                .with_asset_redirects(asset_redirects(&mirror.remote_url, &ctx.mirror_asset_trust)),
         ),
         ExternalMirrorProvider::Codeberg => Box::new(
             forge::codeberg::CodebergForge::new(&mirror.remote_url, mirror.token.expose())?
-                .with_asset_redirects(asset_redirects(&mirror.remote_url, &ctx.mirror_asset_cidrs)),
+                .with_asset_redirects(asset_redirects(&mirror.remote_url, &ctx.mirror_asset_trust)),
         ),
         ExternalMirrorProvider::GitLab => Box::new(forge::gitlab::GitLabForge::new(
             &mirror.remote_url,
