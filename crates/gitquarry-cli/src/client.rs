@@ -3,7 +3,7 @@
 //! concatenation), and every non-2xx answer turned into an [`Error`].
 
 use crate::cli::WriteArgs;
-use crate::config::{Credentials, Token};
+use crate::config::{Credentials, Token, is_loopback};
 use crate::error::{Error, Result};
 use crate::output::Output;
 use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, ETAG, HeaderValue, IF_MATCH, RETRY_AFTER};
@@ -70,11 +70,17 @@ impl Client {
         let mut auth = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
             .map_err(|_| Error::config("the token holds characters an HTTP header can't carry"))?;
         auth.set_sensitive(true);
-        let http = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .user_agent(concat!("gq/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
-            .redirect(same_origin_redirects())
+            .redirect(same_origin_redirects());
+        // Plain http is accepted for loopback because the token never leaves
+        // this machine; through a proxy it would, in clear.
+        if is_loopback(&host) {
+            builder = builder.no_proxy();
+        }
+        let http = builder
             .build()
             .map_err(|e| Error::config(format!("cannot set up the HTTP client: {e}")))?;
         Ok(Client { http, host, auth, out })
