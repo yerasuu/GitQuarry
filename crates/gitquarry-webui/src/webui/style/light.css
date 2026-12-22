@@ -15,7 +15,7 @@
      background (`base.css`) — keeps `highlight.js`'s own `.hljs-*` token
      colors visible on top instead of a solid block. */
   --diff-add-bg: rgba(0, 119, 0, 0.12); --diff-del-bg: rgba(170, 0, 0, 0.10);
-  --sig-good: #2e7d32;
+  --sig-good: #2a7330;
   --flash-ok-bg: #f0f7ee; --flash-ok-fg: #1b5e20;
   --flash-err-bg: #fdf0ef; --flash-err-fg: var(--danger);
   --shadow: 0 1px 2px rgba(17, 17, 17, 0.06), 0 1px 6px rgba(17, 17, 17, 0.05);
@@ -32,4 +32,4 @@
      like the same color. Leaving `--danger` unset falls through to
      `vendor/styler.css`'s own `--danger: var(--danger-500)`. */
   --ok: var(--sig-good); --info: var(--link);
-  --warn: #8a5a00;
+  --warn: #7d5200;

@@ -5,7 +5,7 @@
   /* `#e0574f`, the mockup's brand red — see light.css's matching comment
      on why this is back from teal, and why `--danger` still isn't
      re-aliased to it. */
-  --accent: #e0574f; --link: #6ea8fe;
+  --accent: #ea6a62; --link: #6ea8fe;
   --diff-add: #4caf50; --diff-del: #ff6b6b; --diff-hunk: #6ea8fe;
   /* Low-alpha tints of the same hue, for `.diff-add-line`/`.diff-del-line`'s
      background — `--code-bg` is dark, so a low alpha keeps `highlight.js`'s
