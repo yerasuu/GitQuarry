@@ -46,6 +46,11 @@ pub struct PackageMeta {
     /// publish counts them (see [`reserve_version`]).
     #[serde(default)]
     pub version_count: Option<u64>,
+    /// Set for good before a delete of the package removes anything, so no
+    /// publish can add a version behind it. A delete that stopped part-way
+    /// leaves it set, and only sending the delete again gets past it.
+    #[serde(default)]
+    pub deleting: bool,
 }
 
 /// One content-addressed file belonging to a [`PackageVersionMeta`] — a
@@ -96,6 +101,34 @@ fn package_versions_collection(format: &str, name: &str) -> Result<Collection> {
     Ok(Collection::new_owned(format!("artifacts/pkg/{format}/{name}/versions")))
 }
 
+/// Every record of every package is under it.
+pub(crate) const RECORDS_PREFIX: &str = "artifacts/pkg/";
+const RECORD_SUFFIX: &str = ".json";
+
+/// The key of a version's record.
+pub(crate) fn version_key(format: &str, name: &str, version: &str) -> Result<String> {
+    validate_version(version)?;
+    package_versions_collection(format, name)?.key(version)
+}
+
+/// The `(format, name, version)` whose record is at `key`; `None` for any
+/// other key under [`RECORDS_PREFIX`].
+pub(crate) fn parse_version_key(key: &str) -> Option<(&str, &str, &str)> {
+    let (dir, file) = key.strip_prefix(RECORDS_PREFIX)?.rsplit_once('/')?;
+    let (format, name) = dir.strip_suffix("/versions")?.split_once('/')?;
+    Some((format, name, file.strip_suffix(RECORD_SUFFIX)?))
+}
+
+/// The sha256 of every file of the version whose record is at `key`; `None`
+/// if it isn't stored.
+pub(crate) async fn version_blobs(backend: &dyn Backend, cipher: &Cipher, key: &str) -> Result<Option<Vec<String>>> {
+    let Some((format, name, version)) = parse_version_key(key) else {
+        bail!("{key} is not the key of a version record");
+    };
+    let (meta, _) = get_package_version(backend, cipher, format, name, version).await?;
+    Ok(meta.map(|meta| meta.files.into_iter().map(|file| file.sha256).collect()))
+}
+
 pub async fn get_package(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -131,8 +164,9 @@ pub async fn put_package(
 ///
 /// # Errors
 ///
-/// [`Refused::TooManyVersions`] when every slot is taken, with nothing
-/// written; an invalid `format` or `name`, a stored entry that doesn't
+/// [`Refused::TooManyVersions`] when every slot is taken and
+/// [`Refused::PackageBeingDeleted`] once a delete of it has started, with
+/// nothing written; an invalid `format` or `name`, a stored entry that doesn't
 /// decrypt, or a write that keeps losing the compare-and-swap.
 pub(crate) async fn reserve_version(
     backend: &dyn Backend,
@@ -157,6 +191,8 @@ pub(crate) async fn reserve_version(
                 stored.version_count = Some(0);
             } else if stored.owner != meta.owner {
                 return Ok(Update::Keep);
+            } else if stored.deleting {
+                return Err(Refused::PackageBeingDeleted.into());
             }
             let taken = stored.version_count.unwrap_or(uncounted);
             if taken >= max_versions {
@@ -170,7 +206,7 @@ pub(crate) async fn reserve_version(
 }
 
 /// Gives back the slot [`reserve_version`] took for a version that wasn't
-/// written. Leaves an entry alone once `owner` no longer holds it, or once
+/// written, or that is deleted. Leaves an entry alone once `owner` no longer holds it, or once
 /// it is deleted.
 pub(crate) async fn release_version(
     backend: &dyn Backend,
@@ -195,6 +231,57 @@ pub(crate) async fn release_version(
     )
     .await?;
     Ok(())
+}
+
+/// Closes `name` to publishes, for good (see [`PackageMeta::deleting`]).
+/// `false`, with nothing written, if `owner` has no such package.
+pub(crate) async fn mark_deleting(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    format: &str,
+    name: &str,
+    owner: &NamespaceOwner,
+) -> Result<bool> {
+    validate_package_name(format, name)?;
+    let stored = cas::update(
+        &package_meta_collection(format)?,
+        backend,
+        cipher,
+        name,
+        |stored: &mut PackageMeta| {
+            if stored.name.is_empty() || stored.owner.as_ref() != Some(owner) || stored.deleting {
+                return Ok(Update::Keep);
+            }
+            stored.deleting = true;
+            Ok(Update::Write)
+        },
+    )
+    .await?;
+    Ok(stored.deleting && stored.owner.as_ref() == Some(owner))
+}
+
+/// Removes a version's record and returns what it held, or `None` if it
+/// isn't stored or another call removed it first, so what it cost is given
+/// back once.
+///
+/// # Errors
+///
+/// An invalid identifier, a record that doesn't decrypt (left where it is),
+/// or a storage failure, after which the record may be gone or not.
+pub(crate) async fn remove_package_version(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    format: &str,
+    name: &str,
+    version: &str,
+) -> Result<Option<PackageVersionMeta>> {
+    let (Some(meta), Some(etag)) = get_package_version(backend, cipher, format, name, version).await? else {
+        return Ok(None);
+    };
+    match backend.delete_cas(&version_key(format, name, version)?, &etag).await? {
+        Cas::Ok => Ok(Some(meta)),
+        Cas::Conflict => Ok(None),
+    }
 }
 
 /// The versions of `name` stored, by listing their keys a page at a time.
@@ -370,6 +457,23 @@ pub async fn put_tags(
         .await
 }
 
+/// Changes the tags of `name` through compare-and-swap; `mutate` as in
+/// `cas::update`.
+pub(crate) async fn update_tags<F>(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    format: &str,
+    name: &str,
+    mutate: F,
+) -> Result<()>
+where
+    F: FnMut(&mut PackageTags) -> Result<Update>,
+{
+    validate_package_name(format, name)?;
+    cas::update(&package_tags_collection(format)?, backend, cipher, name, mutate).await?;
+    Ok(())
+}
+
 /// Removes this package's metadata for good: every object under its
 /// versions collection, then its tags, then its `meta` entry. Not
 /// `Collection::delete`, which keeps a re-encrypted copy under `.history/`
@@ -380,12 +484,9 @@ pub async fn put_tags(
 /// listed by [`list_packages`] and a retry finishes it; already-missing
 /// objects count as removed, so calling this again is harmless.
 ///
-/// Blobs are left alone: they are content-addressed and shared by every
-/// version (of any package) that uploaded the same bytes, and nothing
-/// counts those references yet, so removing one here could break another
-/// package. Reclaiming unreferenced blobs is a garbage collector's job.
-/// For the same reason the owner's quota usage is left as it is: the bytes
-/// are still stored (see `storage::quota`).
+/// Neither the blobs nor the owner's quota usage change: this is the last
+/// step of `domain::removal::delete_package`, which has taken care of both
+/// for every version by the time it calls this.
 ///
 /// # Errors
 ///

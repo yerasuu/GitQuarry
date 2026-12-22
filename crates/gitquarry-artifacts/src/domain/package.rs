@@ -7,7 +7,7 @@ use crate::config::Limits;
 use crate::error::Refused;
 use crate::storage::blob::{self, HashedSource};
 use crate::storage::package::{self, PackageFile, PackageMeta, PackageVersionMeta};
-use crate::storage::{quota, record};
+use crate::storage::{quota, reclaim, record};
 use crate::validate::validate_filename;
 use anyhow::Result;
 use gitquarry_wire::artifacts::NamespaceOwner;
@@ -69,6 +69,13 @@ fn now_stamp() -> String {
 /// version isn't written, so concurrent publishes can't pass the limit
 /// together (see `PackageMeta::version_count`).
 ///
+/// A delete can remove a blob, or the whole package, between this finding it
+/// and storing the version. So once the version is stored its blobs are
+/// checked again and put back if needed, and a version stored in a package
+/// that is being deleted is withdrawn (see [`reclaim`]). That check is why
+/// this must run to its end: a caller whose own future can be dropped, as an
+/// HTTP handler's is when its client hangs up, runs it in a task of its own.
+///
 /// The owner's quota is charged for the version record as stored and for
 /// the blobs it hasn't paid for already (see [`quota`]), so republishing
 /// identical bytes under a new version costs only its record. A publish
@@ -89,7 +96,8 @@ fn now_stamp() -> String {
 /// [`Refused::TooManyVersions`] if the package's slots are all taken,
 /// before any blob is stored;
 /// [`Refused::PackageOwnedElsewhere`] if another namespace owns the name;
-/// an invalid identifier or owner uid; or a storage failure.
+/// [`Refused::PackageBeingDeleted`] once a delete of it has started; an
+/// invalid identifier or owner uid; or a storage failure.
 pub async fn publish_version(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -105,6 +113,7 @@ pub async fn publish_version(
         Some(stored) if stored.owner.as_ref() != Some(new.owner) => {
             return Err(Refused::PackageOwnedElsewhere.into());
         }
+        Some(PackageMeta { deleting: true, .. }) => return Err(Refused::PackageBeingDeleted.into()),
         Some(PackageMeta {
             version_count: Some(taken),
             ..
@@ -177,7 +186,7 @@ pub async fn publish_version(
     }
     // The record is charged as the bucket stores it, sealed; the blobs as
     // their plaintext size, which is what `quota_bytes` has always counted.
-    let record_cost = record_len + record::SEAL_OVERHEAD_BYTES;
+    let record_cost = record::stored_len(&version_meta)?;
     let reserved = needed.saturating_add(record_cost);
     quota::reserve(backend, cipher, new.owner, reserved, limits.quota_bytes).await?;
     let meta = PackageMeta {
@@ -185,11 +194,13 @@ pub async fn publish_version(
         created_at: stamp,
         owner: Some(new.owner.clone()),
         version_count: None,
+        deleting: false,
     };
     let mut charged = 0;
     let mut slot = false;
-    // `Ok` only once the record is stored, which is when its reservation and
-    // its version slot are used.
+    // Whether the record is stored, which is when its reservation and its
+    // version slot are used.
+    let mut stored_record = false;
     let written = async {
         let stored = package::reserve_version(
             backend,
@@ -207,19 +218,25 @@ pub async fn publish_version(
         slot = true;
         store_blobs(backend, cipher, new.owner, &blobs, &mut charged).await?;
         match package::put_package_version(backend, cipher, format, name, &version_meta, None).await? {
-            Cas::Ok => Ok(()),
-            Cas::Conflict => Err(Refused::VersionExists.into()),
+            Cas::Ok => stored_record = true,
+            Cas::Conflict => return Err(Refused::VersionExists.into()),
         }
+        let settled = settle(backend, cipher, format, name, new.owner, &blobs).await;
+        if settled.is_err() {
+            stored_record = !withdraw(backend, cipher, format, name, new.version).await;
+        }
+        settled
     }
     .await;
-    if written.is_ok() {
+    if stored_record {
         charged += record_cost;
     }
     let unused = reserved.saturating_sub(charged);
     let quota_released = quota::release(backend, cipher, new.owner, unused).await;
-    let slot_released = match written {
-        Err(_) if slot => package::release_version(backend, cipher, format, name, new.owner).await,
-        _ => Ok(()),
+    let slot_released = if slot && !stored_record {
+        package::release_version(backend, cipher, format, name, new.owner).await
+    } else {
+        Ok(())
     };
     // Giving back is bookkeeping that may only err high, like a publish that
     // dies before it: a failure here leaves usage or the version count above
@@ -237,6 +254,66 @@ pub async fn publish_version(
         );
     }
     written.map(|()| version_meta)
+}
+
+/// Makes the version just stored whole again if a delete got in between: see
+/// the module doc of [`reclaim`] for why it is enough to look now. What it
+/// charges anew was within the quota when this publish reserved it or an
+/// earlier one paid it, so it isn't held against the quota a second time.
+///
+/// # Errors
+///
+/// [`Refused::PackageBeingDeleted`] if the package is being deleted or is
+/// gone; a blob still being reclaimed after a long wait; or a storage
+/// failure. The version must then be withdrawn.
+async fn settle(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    format: &str,
+    name: &str,
+    owner: &NamespaceOwner,
+    blobs: &[(&HashedSource<'_>, bool)],
+) -> Result<()> {
+    let (meta, _) = package::get_package(backend, cipher, format, name).await?;
+    if meta.is_none_or(|meta| meta.deleting || meta.owner.as_ref() != Some(owner)) {
+        return Err(Refused::PackageBeingDeleted.into());
+    }
+    for (source, _) in blobs {
+        let sha256 = source.sha256();
+        reclaim::wait_unmarked(backend, cipher, sha256).await?;
+        if !blob::blob_exists(backend, sha256).await? {
+            blob::upload_blob(backend, cipher, source).await?;
+        }
+        if !quota::is_charged(backend, cipher, owner, sha256).await? {
+            quota::reserve(backend, cipher, owner, source.size(), u64::MAX).await?;
+            if !quota::charge(backend, cipher, owner, sha256, source.size()).await? {
+                quota::release(backend, cipher, owner, source.size()).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Takes back the version record this publish stored. `false` if this call
+/// didn't remove it: a delete did, and gave its bytes and slot back, or the
+/// removal failed and they are still in use.
+async fn withdraw(backend: &dyn Backend, cipher: &Cipher, format: &str, name: &str, version: &str) -> bool {
+    let removed = package::remove_package_version(backend, cipher, format, name, version).await;
+    reclaim::record_withdrawn();
+    match removed {
+        Ok(gone) => gone.is_some(),
+        Err(err) => {
+            tracing::error!(
+                target: "gitquarry_artifacts::domain",
+                format,
+                name,
+                version,
+                error = %format!("{err:#}"),
+                "couldn't withdraw a version whose publish failed"
+            );
+            false
+        }
+    }
 }
 
 /// Uploads each distinct blob and charges the ones marked owed, adding to
@@ -268,13 +345,4 @@ pub async fn fetch_version(
     Ok(package::get_package_version(backend, cipher, format, name, version)
         .await?
         .0)
-}
-
-/// Namespace-`Owner`-only in a real deployment (the HTTP adapter checks
-/// this via `core_client::CoreClient::namespace_permission` before calling
-/// here — this domain layer itself has no permission concept, same
-/// transport-agnostic split every other `domain::*` module in this
-/// codebase already follows).
-pub async fn delete_package(backend: &dyn Backend, format: &str, name: &str) -> Result<()> {
-    package::delete_package(backend, format, name).await
 }

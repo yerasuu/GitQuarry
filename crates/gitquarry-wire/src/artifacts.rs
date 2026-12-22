@@ -110,3 +110,38 @@ pub struct NamespacePermissionRequest {
 pub struct NamespacePermissionResponse {
     pub ok: bool,
 }
+
+/// How a delete answers for a package or version that doesn't exist, and for
+/// one in a namespace the caller can't read, word for word on both sides of
+/// the loopback: any difference would tell the two apart.
+pub const NO_SUCH_PACKAGE: &str = "no such package or version";
+pub const NO_SUCH_PACKAGE_HINT: &str =
+    "check the namespace, the package name and the version, and that you can read that namespace";
+
+/// What deleting a version or a package removed, or with `?dry_run=true`
+/// would remove: artifacts' answer on `DELETE /_internal/packages/...`, which
+/// core passes on to `/_api/v1` clients.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackageRemoval {
+    pub format: String,
+    pub name: String,
+    pub versions: Vec<String>,
+    /// Whether the package itself is gone, and its name free to take.
+    pub package_removed: bool,
+    /// What the owner's quota usage went down by; `None` for a dry run,
+    /// since it depends on what else uses the files.
+    pub freed_bytes: Option<u64>,
+}
+
+/// `POST /_internal/artifacts/package-removal`: for core's audit trail, after
+/// artifacts deleted something for `username`. Artifacts reports it rather
+/// than core recording the request it forwarded, because the delete goes on
+/// when the client, or core itself, stops waiting for the answer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackageRemovalReport {
+    pub username: String,
+    pub owner: NamespaceOwner,
+    pub removal: PackageRemoval,
+    /// `false` when the delete failed after removing what `removal` lists.
+    pub complete: bool,
+}

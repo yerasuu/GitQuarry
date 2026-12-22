@@ -219,10 +219,13 @@ pub async fn upload_blob(backend: &dyn Backend, cipher: &Cipher, source: &Hashed
     let key = blob_key(&source.sha256)?;
     if key_exists(backend, &key).await? {
         let check = tempfile::NamedTempFile::new().context("creating scratch tempfile")?;
-        fetch_verified(backend, cipher, &key, &source.sha256, check.path())
-            .await
-            .context("refusing to reuse the stored blob")?;
-        return Ok(());
+        match fetch_verified(backend, cipher, &key, &source.sha256, check.path()).await {
+            Ok(()) => return Ok(()),
+            // Deleted while it was being read (`storage::reclaim`): nothing
+            // is left to reuse, so it is stored like any new blob.
+            Err(_) if !key_exists(backend, &key).await? => {}
+            Err(err) => return Err(err.context("refusing to reuse the stored blob")),
+        }
     }
     let sealed = tempfile::NamedTempFile::new().context("creating scratch tempfile")?;
     cipher
@@ -233,6 +236,21 @@ pub async fn upload_blob(backend: &dyn Backend, cipher: &Cipher, source: &Hashed
         .put_stream(&key, sealed.path())
         .await
         .context("uploading blob")?;
+    Ok(())
+}
+
+/// Removes the blob for good; one already missing counts as removed. Only
+/// `storage::reclaim` may call this, since only it knows that no version
+/// uses the blob.
+///
+/// # Errors
+///
+/// `sha256_hex` is malformed, or the backend didn't confirm the removal.
+pub(crate) async fn delete_blob(backend: &dyn Backend, sha256_hex: &str) -> Result<()> {
+    let outcome = backend.delete(&blob_key(sha256_hex)?).await?;
+    if outcome.confirmed != outcome.attempted {
+        bail!("deleting blob {sha256_hex}: the backend didn't confirm it");
+    }
     Ok(())
 }
 

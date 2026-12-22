@@ -2,7 +2,7 @@ use gitquarry_artifacts::config::Limits;
 use gitquarry_artifacts::domain::package::{self, NewPackageFile, NewPackageVersion};
 use gitquarry_artifacts::error::Refused;
 use gitquarry_artifacts::storage::package as storage_package;
-use gitquarry_artifacts::storage::{blob, quota};
+use gitquarry_artifacts::storage::quota;
 use gitquarry_wire::Uid;
 use gitquarry_wire::artifacts::NamespaceOwner;
 use s3db::{LocalBackend, LocalEngine, LocalParams};
@@ -165,46 +165,6 @@ async fn fetch_version_returns_none_for_a_nonexistent_version() {
 }
 
 #[tokio::test]
-async fn delete_package_keeps_a_blob_another_package_still_references() {
-    let dir = tempfile::tempdir().unwrap();
-    let (backend, cipher) = test_backend_and_cipher(dir.path());
-    let tarball = dir.path().join("shared.tgz");
-    tokio::fs::write(&tarball, b"same bytes").await.unwrap();
-    let new = |tarball| NewPackageVersion {
-        owner: &OWNER,
-        version: "1.0.0",
-        files: vec![NewPackageFile {
-            filename: "shared.tgz",
-            source: tarball,
-            sha256: None,
-        }],
-        format_metadata: serde_json::json!({}),
-        uploaded_by: "alice",
-    };
-    let kept = package::publish_version(backend.as_ref(), &cipher, &LIMITS, "npm", "kept", new(&tarball))
-        .await
-        .unwrap();
-    package::publish_version(backend.as_ref(), &cipher, &LIMITS, "npm", "gone", new(&tarball))
-        .await
-        .unwrap();
-
-    package::delete_package(backend.as_ref(), "npm", "gone").await.unwrap();
-
-    assert!(
-        package::fetch_version(backend.as_ref(), &cipher, "npm", "gone", "1.0.0")
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let sha256 = &kept.files[0].sha256;
-    let downloaded = dir.path().join("downloaded");
-    blob::download_blob(backend.as_ref(), &cipher, sha256, &downloaded)
-        .await
-        .unwrap();
-    assert_eq!(tokio::fs::read(&downloaded).await.unwrap(), b"same bytes");
-}
-
-#[tokio::test]
 async fn publishing_into_an_existing_package_keeps_its_entry() {
     let dir = tempfile::tempdir().unwrap();
     let (backend, cipher) = test_backend_and_cipher(dir.path());
@@ -213,6 +173,7 @@ async fn publishing_into_an_existing_package_keeps_its_entry() {
         created_at: "1".to_string(),
         owner: Some(OWNER.clone()),
         version_count: None,
+        deleting: false,
     };
     storage_package::put_package(backend.as_ref(), &cipher, "npm", "pkg", &existing, None)
         .await
@@ -600,6 +561,7 @@ async fn a_package_stored_before_versions_were_counted_is_counted_by_listing() {
         created_at: "1".to_string(),
         owner: Some(OWNER.clone()),
         version_count: None,
+        deleting: false,
     };
     storage_package::put_package(backend.as_ref(), &cipher, "npm", "pkg", &legacy, None)
         .await

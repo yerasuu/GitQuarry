@@ -25,13 +25,10 @@
 //! failed, or the record of a version it didn't get to write. A publish that dies between reserving and releasing leaves its
 //! reservation counted, so usage can err high, never low.
 //!
-//! Deleting a package refunds nothing. Blobs are never deleted (see
-//! `storage::package::delete_package`), so the bytes are still in the bucket,
-//! and the charge records stay too, which keeps a later republish of the
-//! same content free. The version records are deleted, but what each cost is
-//! not kept anywhere, so their bytes stay counted: usage errs high there too. Whatever comes to reclaim an unreferenced blob has to
-//! remove the charge records under its sha256 and give each of those owners
-//! the blob's size back.
+//! Deleting a version gives back what its record cost, and what each of its
+//! blobs cost once no other version of the same owner uses it
+//! (`storage::reclaim`). An owner's refund doesn't depend on whether another
+//! owner still uses the blob, for the same reason the charge doesn't.
 
 use crate::error::Refused;
 use crate::storage::cas;
@@ -96,6 +93,38 @@ pub(crate) async fn is_charged(
     Ok(charge.is_some())
 }
 
+/// Whether any owner but `owner` is charged for this blob.
+pub(crate) async fn charged_to_others(backend: &dyn Backend, owner: &NamespaceOwner, sha256_hex: &str) -> Result<bool> {
+    let own = owner_name(owner)?;
+    // Two are enough: at most one of them is `owner`'s.
+    let (names, _) = charges_collection(sha256_hex)?
+        .list_names_page(backend, None, 2)
+        .await?;
+    Ok(names.iter().any(|name| *name != own))
+}
+
+/// Takes `owner`'s charge for this blob away and gives its bytes back,
+/// returning how many; 0 if it wasn't charged. The charge goes first and
+/// only the call that removed it gives the bytes back, so they are never
+/// given back twice.
+pub(crate) async fn refund(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    owner: &NamespaceOwner,
+    sha256_hex: &str,
+) -> Result<u64> {
+    let charges = charges_collection(sha256_hex)?;
+    let name = owner_name(owner)?;
+    let (Some(charge), Some(etag)) = charges.get::<Charge>(backend, cipher, &name).await? else {
+        return Ok(0);
+    };
+    if backend.delete_cas(&charges.key(&name)?, &etag).await? == Cas::Conflict {
+        return Ok(0);
+    }
+    release(backend, cipher, owner, charge.size).await?;
+    Ok(charge.size)
+}
+
 /// Adds `bytes` to `owner`'s usage unless that would pass `quota_bytes`.
 ///
 /// # Errors
@@ -133,7 +162,7 @@ pub(crate) async fn reserve(
     Ok(())
 }
 
-/// Gives back `bytes` that [`reserve`] counted and no charge took.
+/// Gives back `bytes` that [`reserve`] counted and nothing stored uses.
 pub(crate) async fn release(backend: &dyn Backend, cipher: &Cipher, owner: &NamespaceOwner, bytes: u64) -> Result<()> {
     if bytes == 0 {
         return Ok(());

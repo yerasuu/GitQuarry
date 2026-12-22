@@ -8,6 +8,7 @@ use crate::error::Refused;
 use crate::storage::cas::Contended;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use gitquarry_wire::artifacts::NO_SUCH_PACKAGE_HINT;
 use serde::Serialize;
 use std::borrow::Cow;
 use tokio::sync::TryAcquireError;
@@ -37,6 +38,10 @@ pub(crate) enum ErrorCode {
     TooManyVersions,
     /// The package name belongs to another namespace.
     PackageNameTaken,
+    /// A delete of the package has started and not finished.
+    PackageDeleting,
+    /// An npm unpublish based on a packument that is no longer current.
+    StaleRevision,
     /// An npm scope published through a namespace of another name.
     ScopeMismatch,
     /// Core couldn't be asked for the permission decision.
@@ -62,6 +67,8 @@ impl ErrorCode {
             ErrorCode::VersionExists => "version_exists",
             ErrorCode::TooManyVersions => "too_many_versions",
             ErrorCode::PackageNameTaken => "package_name_taken",
+            ErrorCode::PackageDeleting => "package_deleting",
+            ErrorCode::StaleRevision => "stale_revision",
             ErrorCode::ScopeMismatch => "scope_mismatch",
             ErrorCode::CoreUnavailable => "core_unavailable",
             ErrorCode::Busy => "busy",
@@ -78,7 +85,11 @@ impl ErrorCode {
             ErrorCode::RequestTooLarge | ErrorCode::QuotaExceeded | ErrorCode::PackumentTooLarge => {
                 StatusCode::PAYLOAD_TOO_LARGE
             }
-            ErrorCode::VersionExists | ErrorCode::TooManyVersions | ErrorCode::PackageNameTaken => StatusCode::CONFLICT,
+            ErrorCode::VersionExists
+            | ErrorCode::TooManyVersions
+            | ErrorCode::PackageNameTaken
+            | ErrorCode::PackageDeleting
+            | ErrorCode::StaleRevision => StatusCode::CONFLICT,
             ErrorCode::CoreUnavailable => StatusCode::BAD_GATEWAY,
             ErrorCode::Busy => StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
@@ -120,6 +131,10 @@ impl ApiError {
         ApiError::new(ErrorCode::InvalidParameter, err.to_string())
     }
 
+    pub(crate) fn code(&self) -> ErrorCode {
+        self.code
+    }
+
     pub(crate) fn not_found(what: &'static str) -> Self {
         ApiError::new(ErrorCode::NotFound, what)
     }
@@ -132,18 +147,24 @@ impl ApiError {
             Refused::VersionExists => ErrorCode::VersionExists,
             Refused::TooManyVersions { .. } => ErrorCode::TooManyVersions,
             Refused::PackageOwnedElsewhere => ErrorCode::PackageNameTaken,
+            Refused::PackageBeingDeleted => ErrorCode::PackageDeleting,
+            Refused::NoSuchPackage => ErrorCode::NotFound,
             Refused::DigestMismatch => ErrorCode::IntegrityMismatch,
         };
         let error = ApiError::new(code, refused.to_string());
         match refused {
             Refused::VersionExists => error.with_hint("publish it under a new version"),
             Refused::TooManyVersions { .. } => {
-                error.with_hint("delete the package or ask an operator to raise max_versions_per_package")
+                error.with_hint("delete old versions (npm unpublish, or DELETE under /_api/v1/packages; a maintainer of the namespace can) or ask an operator to raise max_versions_per_package")
             }
             Refused::ManifestTooLarge { .. } => error.with_hint("shorten the readme or other large manifest fields"),
             Refused::QuotaExceeded { .. } => {
-                error.with_hint("delete unused packages or ask an operator for more quota")
+                error.with_hint("delete unused packages or versions (npm unpublish, or DELETE under /_api/v1/packages; a maintainer of the namespace can) or ask an operator for more quota")
             }
+            Refused::PackageBeingDeleted => {
+                error.with_hint("retry once it is deleted; if this persists, the delete failed part-way: send it again")
+            }
+            Refused::NoSuchPackage => error.with_hint(NO_SUCH_PACKAGE_HINT),
             Refused::PackumentTooLarge { .. } => error.with_hint(
                 "ask an operator to raise max_packument_bytes, or keep the package's version count down; npm install is sent the abbreviated metadata instead, other clients can ask for application/vnd.npm.install-v1+json",
             ),

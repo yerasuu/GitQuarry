@@ -5,6 +5,7 @@
 //! [`Refused::status`]; any other error is a server fault.
 
 use axum::http::StatusCode;
+use gitquarry_wire::artifacts::NO_SUCH_PACKAGE;
 use std::fmt;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -20,12 +21,17 @@ pub enum Refused {
     VersionExists,
     /// The package already has `max_versions` versions
     /// (`max_versions_per_package`), counting publishes still running.
-    /// Versions can't be deleted one by one, so only deleting the package or
-    /// a higher limit lets another in.
+    /// Deleting one, or a higher limit, lets another in.
     TooManyVersions { max_versions: u64 },
     /// The package name is already taken by another namespace (or by an
     /// entry that records no owner): names are unique per format.
     PackageOwnedElsewhere,
+    /// What a delete names doesn't exist in the namespace it goes through;
+    /// the same whether the package, the version or neither does.
+    NoSuchPackage,
+    /// A delete of the package has started and not finished. One that failed
+    /// part-way stays so until the delete is sent again.
+    PackageBeingDeleted,
     /// The package's packument would be larger than `max_bytes`
     /// (`max_packument_bytes`). Only the full document carries every
     /// manifest whole, so the abbreviated one may still fit.
@@ -59,9 +65,11 @@ impl Refused {
             | Refused::ManifestTooLarge { .. }
             | Refused::QuotaExceeded { .. }
             | Refused::PackumentTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
-            Refused::VersionExists | Refused::TooManyVersions { .. } | Refused::PackageOwnedElsewhere => {
-                StatusCode::CONFLICT
-            }
+            Refused::VersionExists
+            | Refused::TooManyVersions { .. }
+            | Refused::PackageOwnedElsewhere
+            | Refused::PackageBeingDeleted => StatusCode::CONFLICT,
+            Refused::NoSuchPackage => StatusCode::NOT_FOUND,
             Refused::DigestMismatch => StatusCode::BAD_REQUEST,
         }
     }
@@ -80,6 +88,8 @@ impl fmt::Display for Refused {
                 write!(f, "this package already has the limit of {max_versions} versions")
             }
             Refused::PackageOwnedElsewhere => f.write_str("this package name is already taken by another namespace"),
+            Refused::NoSuchPackage => f.write_str(NO_SUCH_PACKAGE),
+            Refused::PackageBeingDeleted => f.write_str("this package is being deleted"),
             Refused::PackumentTooLarge { max_bytes } => {
                 write!(f, "this package's metadata is larger than the {max_bytes}-byte limit")
             }

@@ -233,30 +233,6 @@ async fn a_new_version_of_paid_bytes_is_refused_at_the_quota_for_its_record() {
 }
 
 #[tokio::test]
-async fn deleting_a_package_keeps_its_bytes_charged_and_a_republish_pays_only_its_record() {
-    let dir = tempfile::tempdir().unwrap();
-    let (backend, cipher) = test_backend_and_cipher(dir.path());
-    let owner = user('3');
-    let limits = limits(1 << 20);
-    let tarball = write(dir.path(), "tarball", b"12345678").await;
-
-    publish(backend.as_ref(), &cipher, &limits, &owner, "1.0.0", &[&tarball])
-        .await
-        .unwrap();
-    let first_record = record_bytes(backend.as_ref(), "pkg").await;
-    package::delete_package(backend.as_ref(), "npm", "pkg").await.unwrap();
-    assert_eq!(used(backend.as_ref(), &cipher, &owner).await, 8 + first_record);
-
-    publish(backend.as_ref(), &cipher, &limits, &owner, "1.0.0", &[&tarball])
-        .await
-        .unwrap();
-    assert_eq!(
-        used(backend.as_ref(), &cipher, &owner).await,
-        8 + first_record + record_bytes(backend.as_ref(), "pkg").await
-    );
-}
-
-#[tokio::test]
 async fn each_owner_pays_for_a_blob_another_owner_already_stored() {
     let dir = tempfile::tempdir().unwrap();
     let (backend, cipher) = test_backend_and_cipher(dir.path());
