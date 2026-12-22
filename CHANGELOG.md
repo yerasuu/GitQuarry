@@ -94,6 +94,9 @@ serves for the running version.
 
 ### Security
 
+- Only a repo the peer lists as public can be forked from it. Before, anyone
+  who knew the name of a peer's unlisted repo could fork it, which made a
+  public, listed copy here.
 - A federation access token now always expires: a blank lifetime means 90
   days, the longest is 365, and a value that isn't a whole number of days in
   that range is refused instead of creating a token that never expires.

@@ -193,6 +193,7 @@ pub(crate) async fn handler_fork_post(State(state): State_, body: Bytes) -> Resp
         state.backend.as_ref(),
         &state.cipher,
         &state.core,
+        state.peer_transport,
         RequestFork {
             peer_name: &req.peer_name,
             source_repo_name: &req.source_repo_name,

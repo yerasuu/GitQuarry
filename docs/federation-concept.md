@@ -389,7 +389,8 @@ are now refused.
 
 A user forks a peer's repo into a local namespace (the fork form takes the peer
 and the source repo). Core re-checks the destination namespace and ownership;
-federation re-checks the link (not banned, level at least `browse_and_fork`);
+federation re-checks the link (not banned, level at least `browse_and_fork`) and
+that the peer lists the repo as public at that moment;
 core then fetches the peer's git URL and seeds the new repo (`forked_from`
 records the peer). A fork is a snapshot, not a live link.
 

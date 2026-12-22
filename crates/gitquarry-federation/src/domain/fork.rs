@@ -10,7 +10,9 @@
 use crate::access;
 use crate::core_client::{CoreClient, ForkFromRemote, ForkOutcome};
 use crate::entities::PeerAccessLevel;
-use anyhow::{Result, bail};
+use crate::instance_client::fetch_repos;
+use crate::validate::PeerTransport;
+use anyhow::{Context, Result, bail};
 use gitquarry_wire::Uid;
 use s3db::{Backend, Cipher};
 
@@ -45,10 +47,16 @@ pub struct RequestFork<'a> {
 /// banned peer is rejected no matter what tier it was linked at (same
 /// "one code path, never a bypassable second one" discipline
 /// `entities::Peer::banned`'s own doc comment describes).
+///
+/// `Err` as well for a repo the peer doesn't list as public right now, asked
+/// of the peer itself rather than of a cached listing: its git service also
+/// serves unlisted repos to whoever knows the name, and the fork made here
+/// is public and listed, so forking one would publish it.
 pub async fn request_fork(
     backend: &dyn Backend,
     cipher: &Cipher,
     core: &CoreClient,
+    transport: PeerTransport,
     req: RequestFork<'_>,
 ) -> Result<ForkOutcome> {
     let Some(peer) = access::get_peer(backend, cipher, req.peer_name).await? else {
@@ -66,6 +74,12 @@ pub async fn request_fork(
             "peer '{}' isn't allowed to be forked from (access level too low)",
             req.peer_name
         );
+    }
+    let listed = fetch_repos(&peer.web_base_url, transport)
+        .await
+        .with_context(|| format!("couldn't read the public repos of '{}'", req.peer_name))?;
+    if !listed.iter().any(|repo| repo.name == req.source_repo_name) {
+        bail!("peer '{}' lists no public repo {}", req.peer_name, req.source_repo_name);
     }
     core.fork_from_remote(&ForkFromRemote {
         source_git_base_url: &peer.git_base_url,
