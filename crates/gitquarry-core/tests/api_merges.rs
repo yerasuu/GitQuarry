@@ -1003,3 +1003,69 @@ async fn a_token_confined_on_the_source_fork_cannot_open_a_merge_request_from_it
     assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
     assert_eq!(body(&page)["source_repo_uid"], fork.to_string());
 }
+
+/// `source_repo` names a repo other than the one in the path, so it takes
+/// what the token reaches there, not what it reaches on the target.
+#[tokio::test]
+async fn a_source_fork_is_named_only_to_a_token_that_may_see_it() {
+    use gitquarry_core::auth::access::get_user;
+    use gitquarry_core::domain::repo;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let (bob, _) = get_user(fx.ctx.backend().as_ref(), &fx.ctx.cipher, "bob")
+        .await
+        .unwrap();
+    let (carol, _) = get_user(fx.ctx.backend().as_ref(), &fx.ctx.cipher, "carol")
+        .await
+        .unwrap();
+    let (bob, carol) = (bob.unwrap().uid, carol.unwrap().uid);
+    let owner = gitquarry_core::storage::entities::OwnerRef::User(bob.clone());
+    let fork = repo::fork(&fx.ctx, &fx.resolved, "bob/proj", None, owner.clone(), Locale::En)
+        .await
+        .unwrap()
+        .unwrap();
+    let set_visibility = async |visibility| {
+        let patch = repo::ConfPatch {
+            description: None,
+            owner: Some(owner.clone()),
+            visibility,
+            archived: false,
+            is_template: false,
+        };
+        repo::set_conf(&fx.ctx, &fork, patch).await.unwrap();
+    };
+    set_visibility(Visibility::Private).await;
+    let naming_both = async |owner: &Uid| {
+        let grant = ApiGrant {
+            scopes: WRITE.iter().copied().collect(),
+            paths: BTreeMap::new(),
+        };
+        let repos = BTreeMap::from([
+            (fx.repo.clone(), Permission::Owner),
+            (fork.uid.clone(), Permission::Owner),
+        ]);
+        let made = domain::pat::create_api(&fx.ctx, owner, "agent", repos, grant, Lifetime::Default).await;
+        format!("Bearer {}", made.unwrap().unwrap().1)
+    };
+    let bob_both = naming_both(&bob).await;
+    let bob_target_only = fx.token("bob", READ).await;
+    let carol_both = naming_both(&carol).await;
+    let open = json!({"source_repo": fork.uid.to_string(), "source_branch": "topic-merge", "target_branch": "main"});
+    let page = fx.post("/_api/v1/repos/:uid/merges", &bob_both, open).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let number = body(&page)["number"].as_u64().unwrap();
+    let named = async |bearer: &str| fx.view(number, bearer).await["source_repo"].clone();
+
+    assert_eq!(named(&bob_both).await, "bob/proj");
+    assert_eq!(named(&bob_target_only).await, Value::Null);
+    assert_eq!(named(&carol_both).await, Value::Null);
+    set_visibility(Visibility::Public).await;
+    assert_eq!(named(&bob_target_only).await, "bob/proj");
+    assert_eq!(named(&carol_both).await, "bob/proj");
+
+    repo::delete(&fx.ctx, &fork, "bob/proj").await.unwrap();
+    for bearer in [&bob_both, &bob_target_only, &carol_both] {
+        assert_eq!(named(bearer).await, Value::Null);
+    }
+}

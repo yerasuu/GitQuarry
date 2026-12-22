@@ -7,6 +7,7 @@ use crate::api::resource::Resource;
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
 use crate::domain::merge_request::{self as mrs, StatusFilter};
+use crate::storage::entities::Visibility;
 use crate::storage::merge_requests::{CommentAnchor, DiffSide, MrStatus};
 use crate::validate;
 use axum::Json;
@@ -115,7 +116,8 @@ pub(in crate::api) async fn list(
 pub(super) struct ViewBody {
     #[serde(flatten)]
     mr: MrBody,
-    /// The source repo's full name; `null` when it is gone.
+    /// The source repo's full name; `null` when it is gone or this token
+    /// can't see it.
     source_repo: Option<String>,
     /// The commit the source branch points at now, the one a review must
     /// name; `null` when the branch or its fork is gone.
@@ -240,7 +242,17 @@ pub(super) async fn view_resource(
             .get_repo_config()
             .await
             .map_err(internal)?;
-        etag.map(|_| config.full_name)
+        // Reading the target says nothing about the source: a fork this
+        // token can't see stays unnamed, as `no_such_repo` keeps it elsewhere.
+        let visible = etag.is_some()
+            && config.deleted_at.is_none()
+            && (matches!(config.visibility, Visibility::Public | Visibility::Limited)
+                || principal
+                    .permission_on(ctx, Area::Repo, &mr.source_repo, &config.full_name)
+                    .await
+                    .map_err(internal)?
+                    >= Some(Permission::Reporter));
+        visible.then_some(config.full_name)
     };
     let mergeability = if mr.status == MrStatus::Open && head_sha.is_some() {
         let mirror = ctx.open_mirror(target).await.map_err(internal)?;

@@ -28,7 +28,7 @@ pub(super) fn merges() -> Vec<(&'static str, Value)> {
     let mut view = merge_request_fields();
     if let Some(fields) = view.as_object_mut() {
         let details = json!({
-            "source_repo": { "type": ["string", "null"], "description": "The source repo's full name; `null` when it is gone." },
+            "source_repo": { "type": ["string", "null"], "description": "The source repo's full name; `null` when it is gone or this token can't see it." },
             "head_sha": { "anyOf": [sha(), { "type": "null" }], "description": "The source branch's head now, the one a review must name." },
             "mergeability": or_null(object(json!({ "conflicts": texts(), "fast_forwardable": flag() }))),
             "reviews": object(json!({
