@@ -13,7 +13,20 @@ serves for the running version.
 
 ## [Unreleased]
 
+### Breaking
+
+- The loopback contract between core and the tracker changed: every issue
+  write now carries the acting user (`IssueChangeRequest` is `{actor,
+  change}`), so core and `gitquarry-tracker` must be upgraded together.
+
 ### Added
+
+- The tracker records an issue's history as events (title, labels,
+  assignees, milestone, state, parent and dependencies, who closed it and
+  why). A merge request that closes an issue adds a `ClosedByMergeRequest`
+  event instead of a comment.
+- The issue list takes a query (`is:open label:x assignee:me`) with quick
+  filters, and the issue forms have a Write/Preview markdown composer.
 
 - Release sync for external mirrors, with `sync_releases` on: title, notes,
   draft and prerelease flags and assets, both ways, in the periodic sweep and
