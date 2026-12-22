@@ -84,6 +84,9 @@ pub struct FakeGitHubInner {
     pulls: Vec<Value>,
     /// Issue comments keyed by the MR number they hang off.
     comments: BTreeMap<u64, Vec<Value>>,
+    /// `(release id, key, value)` set once the next release list has been
+    /// served, then cleared.
+    edit_after_next_list: Option<(u64, String, Value)>,
 }
 
 /// One request the fake saw, enough for a test to assert method, path,
@@ -276,6 +279,26 @@ impl FakeGitHub {
                 "body": body,
                 "created_at": "2026-01-01T00:00:00Z",
             }));
+    }
+
+    /// Sets one key of a stored release's JSON outside HTTP, the way an
+    /// edit on the forge's own UI would: a date the API never lets a client
+    /// write, or a title the sync didn't send.
+    pub fn set_release_field(&self, id: u64, key: &str, value: Value) {
+        let mut gh = self.shared.inner.write().unwrap();
+        let release = gh
+            .releases
+            .iter_mut()
+            .find(|r| r.id == id)
+            .expect("no such fake release");
+        release.body[key] = value;
+    }
+
+    /// [`Self::set_release_field`] right after the next release list is
+    /// served: a forge-side edit landing between a sync's listing and its
+    /// write. Clears itself.
+    pub fn set_release_field_after_next_list(&self, id: u64, key: &str, value: Value) {
+        self.shared.inner.write().unwrap().edit_after_next_list = Some((id, key.to_string(), value));
     }
 
     /// The releases the fake currently holds (id ascending), outside HTTP.
@@ -766,6 +789,11 @@ fn api_v3(
             // no body, exactly what the release sync's cheap re-check wants.
             if call.if_none_match == Some(etag.as_str()) {
                 return StatusCode::NOT_MODIFIED.into_response();
+            }
+            if let Some((id, key, value)) = gh.edit_after_next_list.take()
+                && let Some(release) = gh.releases.iter_mut().find(|r| r.id == id)
+            {
+                release.body[key.as_str()] = value;
             }
             (headers, body_json).into_response()
         }

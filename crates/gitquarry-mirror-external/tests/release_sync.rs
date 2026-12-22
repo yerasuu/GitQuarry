@@ -328,6 +328,33 @@ async fn a_release_changed_on_both_sides_is_left_alone_and_reported() {
 }
 
 #[tokio::test]
+async fn a_forge_edit_between_the_listing_and_the_push_is_not_overwritten() {
+    let w = world(&[]).await;
+    w.local_release("v1", "One", false).await;
+    w.sweep().await;
+    let id = w.fake.releases()[0].id;
+
+    w.edit_local("v1", "Local edit").await;
+    w.fake
+        .set_release_field_after_next_list(id, "name", serde_json::json!("Forge edit"));
+    let report = w.pass(SyncTrigger::Sweep).await;
+
+    assert!(report.updated.is_empty(), "{report:?}");
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|(tag, e)| tag == "v1" && e.contains("edited on the forge")),
+        "{report:?}"
+    );
+    assert_eq!(w.fake.releases()[0].body["name"], "Forge edit");
+    assert!(!w.fake.requests().iter().any(|r| r.method == "PATCH"));
+
+    let report = w.pass(SyncTrigger::Manual).await;
+    assert_eq!(report.conflicts, vec!["v1".to_string()], "{report:?}");
+}
+
+#[tokio::test]
 async fn a_release_on_a_tag_the_mirror_does_not_sync_is_not_imported() {
     let w = world(&["v1"]).await;
     w.sweep().await;

@@ -451,10 +451,9 @@ impl Target<'_> {
                     bail!("release {tag} to push without both sides");
                 };
                 let fields = local_fields(&local.meta);
-                // GitHub's edit takes no precondition, so a forge-side edit
-                // landing between the listing and this call is overwritten;
-                // the window is one request long.
-                let updated = self.api.update_release(remote.id()?, &fields).await?;
+                let id = remote.id()?;
+                self.reread_remote(id, &remote.digest()).await?;
+                let updated = self.api.update_release(id, &fields).await?;
                 self.write_link(updated.id, fields.digest(), updated.fields.digest())
                     .await?;
             }
@@ -510,6 +509,20 @@ impl Target<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The forge's release `id`, read again right before an edit and refused
+    /// unless it still digests to `planned`. GitHub's edit takes no
+    /// precondition, so without this a forge-side edit since the listing
+    /// would be overwritten unseen; what is left is the window between this
+    /// read and the edit.
+    pub(super) async fn reread_remote(&self, id: u64, planned: &str) -> Result<RemoteRelease> {
+        let tag = self.tag;
+        match self.api.get_release(id).await? {
+            Some(current) if current.fields.digest() == planned => Ok(current),
+            Some(_) => bail!("the release {tag} was edited on the forge during the sync; retried on the next pass"),
+            None => bail!("the release {tag} was deleted on the forge during the sync; retried on the next pass"),
+        }
     }
 
     /// Both digests as of this write: the link is the base the next pass
