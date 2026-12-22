@@ -321,3 +321,66 @@ async fn the_page_hides_the_secret_typed_and_needs_no_inline_style() {
     assert!(secret.contains("type=\"password\""), "{secret}");
     assert!(!html.contains("style="), "{html}");
 }
+
+/// Makes every listing of peers fail.
+async fn break_the_peer_list(state: &FederationState) {
+    state
+        .backend
+        .put_cas(".conf/peers/broken.json", b"not a sealed record".to_vec(), None)
+        .await
+        .unwrap();
+}
+
+async fn submit(state: &Arc<FederationState>, form: &str) -> gitquarry_test_support::Page {
+    let req = as_alice(Request::post("/_account/tokens"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(form.to_string()))
+        .unwrap();
+    send(&router(Arc::clone(state)), req).await
+}
+
+#[tokio::test]
+async fn a_page_that_cannot_be_read_never_says_there_is_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core().await);
+    seed_token(&state, false).await;
+    break_the_peer_list(&state).await;
+    let req = as_alice(Request::get("/_account/tokens")).body(Body::empty()).unwrap();
+    let page = send(&router(Arc::clone(&state)), req).await;
+    assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE, "{}", page.body);
+    assert!(!page.body.contains("no peers linked"), "{}", page.body);
+    assert!(!page.body.contains("sealed"), "{}", page.body);
+}
+
+/// The secret exists nowhere else: losing it to a failed listing would leave
+/// a live token nobody can use.
+#[tokio::test]
+async fn an_action_that_worked_says_so_and_shows_the_secret_when_the_page_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core().await);
+    break_the_peer_list(&state).await;
+
+    let page = submit(&state, "action=create&label=peer+A&repos=alice%2Fdemo").await;
+    assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE, "{}", page.body);
+    assert_eq!(page.headers["cache-control"], "no-store");
+    assert!(page.body.contains("token created."), "{}", page.body);
+    let secret = page
+        .body
+        .split("<code>")
+        .nth(1)
+        .unwrap()
+        .split("</code>")
+        .next()
+        .unwrap();
+    assert!(
+        access::resolve_by_token(state.backend.as_ref(), &state.cipher, secret)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let uid = &tokens_of_alice(&state).await[0].uid;
+    let page = submit(&state, &format!("action=revoke&uid={uid}")).await;
+    assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(page.body.contains("revoked."), "{}", page.body);
+}

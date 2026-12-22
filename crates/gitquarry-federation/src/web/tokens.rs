@@ -13,6 +13,7 @@ use crate::state::State_;
 use crate::user_error::explain;
 use crate::web::session::{escape_html, forwarded_csrf, forwarded_user, forwarded_user_uid};
 use crate::{access, domain};
+use anyhow::Context;
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
@@ -42,17 +43,43 @@ async fn load_page_data(
     state: &crate::state::FederationState,
     username: &str,
     user_uid: &gitquarry_wire::Uid,
-) -> PageData {
-    PageData {
-        tokens: domain::token::list_for_owner(state.backend.as_ref(), &state.cipher, username)
+) -> anyhow::Result<PageData> {
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    Ok(PageData {
+        tokens: domain::token::list_for_owner(backend, cipher, username)
             .await
-            .unwrap_or_default(),
-        peers: access::list_all_peers(state.backend.as_ref(), &state.cipher)
+            .context("listing the tokens")?,
+        peers: access::list_all_peers(backend, cipher)
             .await
-            .unwrap_or_default(),
-        peer_credentials: domain::peer_credential::list(state.backend.as_ref(), &state.cipher, user_uid)
+            .context("listing the peers")?,
+        peer_credentials: domain::peer_credential::list(backend, cipher, user_uid)
             .await
-            .unwrap_or_default(),
+            .context("listing the peer credentials")?,
+    })
+}
+
+/// The page, or a 503 when it can't be read: an empty table would tell the
+/// user they have no tokens. `message` and `pending_secret` are shown either
+/// way, since what the user asked for is already done and the secret can't be
+/// shown again.
+async fn tokens_page(
+    state: &crate::state::FederationState,
+    headers: &HeaderMap,
+    username: &str,
+    user_uid: &gitquarry_wire::Uid,
+    message: Option<&str>,
+    pending_secret: Option<&str>,
+) -> Response {
+    match load_page_data(state, username, user_uid).await {
+        Ok(data) => no_store(render_page(&data, &forwarded_csrf(headers), message, pending_secret)),
+        Err(e) => {
+            tracing::error!(target: "gitquarry_federation::web::tokens", error = %format!("{e:#}"), "couldn't read the token page");
+            let body = format!(
+                "{}<p>your tokens and credentials can't be read right now, try again later.</p>",
+                render_outcome(message, pending_secret)
+            );
+            (StatusCode::SERVICE_UNAVAILABLE, no_store(body)).into_response()
+        }
     }
 }
 
@@ -67,8 +94,7 @@ pub(crate) async fn handler_tokens_get(State(state): State_, headers: HeaderMap)
     let (Some(username), Some(user_uid)) = (forwarded_user(&headers), forwarded_user_uid(&headers)) else {
         return unauthorized();
     };
-    let data = load_page_data(&state, &username, &user_uid).await;
-    no_store(render_page(&data, &forwarded_csrf(&headers), None, None))
+    tokens_page(&state, &headers, &username, &user_uid, None, None).await
 }
 
 #[derive(Deserialize)]
@@ -139,13 +165,15 @@ pub(crate) async fn handler_tokens_post(
         other => format!("unknown action: {other}"),
     };
 
-    let data = load_page_data(&state, &username, &user_uid).await;
-    no_store(render_page(
-        &data,
-        &forwarded_csrf(&headers),
-        Some(message),
+    tokens_page(
+        &state,
+        &headers,
+        &username,
+        &user_uid,
+        Some(&message),
         pending_secret.as_deref(),
-    ))
+    )
+    .await
 }
 
 fn core_unavailable(error: &anyhow::Error) -> String {
@@ -226,12 +254,9 @@ async fn create_token(
     }
 }
 
-/// Same "`pub` unconditionally, the module gate is what actually matters"
-/// reasoning as [`PageData`]'s own doc comment.
-pub fn render_page(data: &PageData, csrf: &str, message: Option<String>, pending_secret: Option<&str>) -> String {
-    let csrf = escape_html(csrf);
+fn render_outcome(message: Option<&str>, pending_secret: Option<&str>) -> String {
     let banner = message
-        .map(|m| format!("<p class=\"flash\">{}</p>", escape_html(&m)))
+        .map(|m| format!("<p class=\"flash\">{}</p>", escape_html(m)))
         .unwrap_or_default();
     let secret_banner = pending_secret
         .map(|s| {
@@ -241,6 +266,14 @@ pub fn render_page(data: &PageData, csrf: &str, message: Option<String>, pending
             )
         })
         .unwrap_or_default();
+    format!("{banner}{secret_banner}")
+}
+
+/// Same "`pub` unconditionally, the module gate is what actually matters"
+/// reasoning as [`PageData`]'s own doc comment.
+pub fn render_page(data: &PageData, csrf: &str, message: Option<&str>, pending_secret: Option<&str>) -> String {
+    let csrf = escape_html(csrf);
+    let outcome = render_outcome(message, pending_secret);
 
     let mut token_rows = String::new();
     if data.tokens.is_empty() {
@@ -303,7 +336,7 @@ pub fn render_page(data: &PageData, csrf: &str, message: Option<String>, pending
     };
 
     format!(
-        "{banner}{secret_banner}\
+        "{outcome}\
          <section class=\"card card-pad settings-section\"><h3>tokens</h3>\
          <div class=\"table-scroll\"><table class=\"list\"><tr><th>label</th><th>repos</th><th>scope</th><th>created</th><th>expires</th><th>last used</th><th></th></tr>{token_rows}</table></div></section>\
          <section class=\"card card-pad settings-section\"><h3>create a token</h3>\

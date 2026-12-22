@@ -160,6 +160,8 @@ serves for the running version.
   read, instead of a 200 that leaves it out.
 - Commenting on a peer's merge request answers 503 when the peer or the
   credential can't be read, instead of saying there is none.
+- `/_account/tokens` answers 503 when it can't be read, instead of showing no
+  tokens, peers or credentials. A token just created still shows its secret.
 - Downloading a package file whose content is gone from the bucket answers a
   404 that says so and how to get it back, instead of a 500, and a `HEAD` for
   it answers 404 too, instead of 200.
