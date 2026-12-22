@@ -15,20 +15,20 @@ use gitquarry_wire::shutdown::ModuleShutdown;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// A fake gitquarry instance answering `/_api/instance`, counting the hits.
+/// A fake gitquarry instance going by any name, counting the hits.
 async fn spawn_instance() -> (String, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let hits = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&hits);
     let app = axum::Router::new().route(
-        "/_api/instance",
+        "/_federation/gossip/peers",
         axum::routing::get(move || {
             counter.fetch_add(1, Ordering::SeqCst);
             async {
                 (
                     [("content-type", "application/json")],
-                    r#"{"name":"fake","version":"0.7.0"}"#,
+                    r#"{"known_peers":[],"confirmed":true}"#,
                 )
             }
         }),

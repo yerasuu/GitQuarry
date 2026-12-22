@@ -270,6 +270,13 @@ serves for the running version.
   so auto-linking pauses until enough linked peers are upgraded, and an
   instance not upgraded stays exposed. Review the auto-linked peers on
   `/_peers`: one linked this way before the upgrade stays linked.
+- An announced instance is only accepted under a name it confirms itself: the
+  instance at the announced URL is asked (`GET /_federation/gossip/peers?confirm=<name>&at=<url>`,
+  which answers yes or no to its `instance_name`), so nobody can file one
+  instance under another's name. An instance that can't confirm, because it
+  runs an earlier version or has no `own_*_base_url`, is neither gossiped nor
+  auto-linked, and a linked peer only counts as a source for an instance it
+  linked under the name that instance announces.
 - Federation only auto-links when `own_web_base_url` and `own_git_base_url`
   are set: without them it can't tell itself from a candidate.
 - Gossip forgets: an entry nobody has reported for 24 h, and a linked peer's

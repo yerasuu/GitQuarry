@@ -28,20 +28,20 @@ fn spawn_tarpit() -> u16 {
     port
 }
 
-/// A real instance on every loopback address as far as `verify_instance` can tell, counting the dials.
+/// An instance on every loopback address, going by any name, counting the dials.
 async fn spawn_instance() -> (u16, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let hits = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&hits);
     let app = axum::Router::new().route(
-        "/_api/instance",
+        "/_federation/gossip/peers",
         get(move || {
             seen.fetch_add(1, Ordering::Relaxed);
             async {
                 (
                     [(header::CONTENT_TYPE, "application/json")],
-                    r#"{"name":"x","version":"1"}"#,
+                    r#"{"known_peers":[],"confirmed":true}"#,
                 )
             }
         }),

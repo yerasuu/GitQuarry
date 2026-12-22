@@ -342,8 +342,12 @@ mirror sweep.
   entries (discovery, vouching for none), the second with up to 64 of the peers
   this instance has linked and not banned, marked `vouched: true` and read from
   storage at most every 30 s.
-- An inbound announce truncates `known_peers` to 64 and **re-verifies** the
-  announcer and each candidate against its own `/_api/instance` before storing it.
+- An inbound announce is cut to 64 candidates, the announcer included, and each
+  has to **confirm its name** before it is stored: `GET
+  /_federation/gossip/peers?confirm=<name>&at=<web_base_url>` at its own URL
+  answers `confirmed: true` only when that is its `instance_name` and its
+  `own_web_base_url` (host and port). The same check applies to
+  every candidate learned any other way.
   Relayed entries carry no reporter, so an anonymous caller cannot forge
   corroboration.
 - Outbound: at start (in the background) federation announces to each
@@ -517,8 +521,11 @@ Weaknesses seen while verifying this document against the code (not fixed here):
 - With `allow_non_loopback` the whole federation router is guarded only by the
   shared token over plain HTTP.
 - A sister handshake finds the requester by its `instance_name` among the
-  receiver's linked peers, so for gossip de-duplication and sisterhood to work
-  instances must link each other under the name the other announces.
+  receiver's linked peers, and gossip only takes a candidate under the
+  `instance_name` it confirms, so for corroboration and sisterhood to work
+  instances must link each other under the name the other announces. Two
+  instances may still go by the same name; the one a linked peer vouches for
+  wins, else the first.
 - `docs/federation-test-catalog.md` section 8 is the original list of suspected
   weaknesses; several (credential binding, URL rules, gossip and sister bounds,
   token lifetimes, error hiding, anonymous `/_remote`, rate-limit attribution)

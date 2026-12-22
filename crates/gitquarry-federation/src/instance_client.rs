@@ -270,6 +270,29 @@ pub async fn fetch_gossip_peers(web_base_url: &str, transport: PeerTransport) ->
     read_json(resp, &url).await
 }
 
+/// `GET <web_base_url>/_federation/gossip/peers?confirm=<name>&at=<web_base_url>`
+/// — whether the instance there goes by `name` and by that URL. `false` too
+/// from one that predates the question and answers with its list.
+///
+/// # Errors
+///
+/// When nothing there answers as an instance would.
+pub async fn confirm_name(web_base_url: &str, name: &str, transport: PeerTransport) -> Result<bool> {
+    let (url, client) = peer_request(web_base_url, "/_federation/gossip/peers", transport).await?;
+    let asked = reqwest::Url::parse_with_params(&url, [("confirm", name), ("at", web_base_url)])
+        .with_context(|| format!("invalid peer URL {url}"))?;
+    let resp = client
+        .get(asked)
+        .send()
+        .await
+        .with_context(|| format!("couldn't reach {url}"))?;
+    if !resp.status().is_success() {
+        bail!("{url} returned {}", resp.status());
+    }
+    let answer: AnnounceResponse = read_json(resp, &url).await?;
+    Ok(answer.confirmed)
+}
+
 /// `POST <web_base_url>/_api/pulls/comment` — federation layer 4's PR-proxy
 /// write, using the viewer's own linked [`crate::access::PeerCredential`]
 /// as the bearer secret. Peer-to-peer, same as every other call in this

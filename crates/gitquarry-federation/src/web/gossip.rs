@@ -4,19 +4,20 @@
 //! never loopback-only despite the `/_federation/*` prefix looking
 //! internal.
 //!
-//! Never trusts a gossiped entry without independently re-verifying it
-//! first (`instance_client::verify_instance`) — both the announcer itself
+//! Never trusts a gossiped entry without asking the instance at its URL
+//! first (`instance_client::confirm_name`) — both the announcer itself
 //! and everything in its `known_peers` — so a malicious or buggy peer
 //! feeding fabricated candidates can't poison this instance's
 //! [`crate::gossip::GossipTable`] with entries that don't actually answer.
 
 use crate::gossip::{AnnounceRequest, AnnounceResponse, MAX_RELAYED_CANDIDATES, ingest};
-use crate::state::State_;
+use crate::state::{FederationState, State_};
+use crate::validate::instance_key;
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
     let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
@@ -48,14 +49,41 @@ pub(crate) async fn handler_announce(State(state): State_, body: Bytes) -> Respo
         StatusCode::OK,
         &AnnounceResponse {
             known_peers: state.gossip.relay(),
-            vouched: false,
+            ..Default::default()
         },
     )
 }
 
+#[derive(Deserialize)]
+pub(crate) struct PeersQuery {
+    /// Asks whether this instance goes by this name at the URL `at`, instead of for the peers.
+    confirm: Option<String>,
+    #[serde(default)]
+    at: String,
+}
+
+/// Whether `name` is this instance's own `instance_name` and `web_base_url` its
+/// own URL: another host name that leads here is not a second instance.
+fn goes_by(state: &FederationState, name: &str, web_base_url: &str) -> bool {
+    state.self_announce.as_ref().is_some_and(|own| {
+        own.name == name && instance_key(&own.web_base_url).is_some_and(|key| Some(key) == instance_key(web_base_url))
+    })
+}
+
 /// The peers this instance has linked: what other instances take as its word
 /// when they corroborate a candidate, so nothing it only heard of is in it.
-pub(crate) async fn handler_peers(State(state): State_) -> Response {
+/// With `?confirm=`, only whether it goes by that name, which other instances
+/// ask before they accept an announce of it.
+pub(crate) async fn handler_peers(State(state): State_, Query(query): Query<PeersQuery>) -> Response {
+    if let Some(name) = &query.confirm {
+        return json_response(
+            StatusCode::OK,
+            &AnnounceResponse {
+                confirmed: goes_by(&state, name, &query.at),
+                ..Default::default()
+            },
+        );
+    }
     match state
         .gossip
         .vouched_for(state.backend.as_ref(), &state.cipher, state.peer_transport)
@@ -66,6 +94,7 @@ pub(crate) async fn handler_peers(State(state): State_) -> Response {
             &AnnounceResponse {
                 known_peers,
                 vouched: true,
+                ..Default::default()
             },
         ),
         Err(e) => {

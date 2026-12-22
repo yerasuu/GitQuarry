@@ -1,6 +1,6 @@
 //! What the real `gitquarry-federation` binary calls itself to another instance.
 
-use gitquarry_test_support::module_process::ModuleProcess;
+use gitquarry_test_support::module_process::{ModuleProcess, TOKEN};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::Duration;
@@ -41,4 +41,43 @@ fn gossip_announces_the_configured_name_and_never_the_bucket() {
     assert!(request.starts_with("POST /_federation/gossip/announce"), "{request}");
     assert!(request.contains("\"name\":\"acme\""), "{request}");
     assert!(!request.contains(&*dir.path().to_string_lossy()), "{request}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_confirms_the_configured_name_and_not_the_bucket() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = "http://127.0.0.1:8080";
+    let module = ModuleProcess::start(
+        env!("CARGO_BIN_EXE_gitquarry-federation"),
+        "GITQUARRY_FEDERATION_CONFIG",
+        dir.path(),
+        "http://127.0.0.1:1/_internal",
+        &format!(
+            "instance_name = \"acme\"\nallow_insecure_peers = true\nown_web_base_url = \"{own}\"\n\
+             own_git_base_url = \"{own}\""
+        ),
+    );
+    let bucket = dir.path().join("bucket").to_string_lossy().into_owned();
+
+    for (name, expected) in [("acme", true), ("bucket", false), (bucket.as_str(), false)] {
+        let url = format!("http://127.0.0.1:{}/_federation/gossip/peers", module.port);
+        let answer = reqwest::Client::new()
+            .get(reqwest::Url::parse_with_params(&url, [("confirm", name), ("at", own)]).unwrap())
+            .header(gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER, TOKEN)
+            .header(
+                gitquarry_wire::WIRE_VERSION_HEADER,
+                gitquarry_wire::WIRE_PROTOCOL_VERSION,
+            )
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            answer.contains(&format!("\"confirmed\":{expected}")),
+            "{name}: {answer}"
+        );
+        assert!(!answer.contains(&bucket), "{answer}");
+    }
 }

@@ -13,7 +13,8 @@ use gitquarry_test_support::federation_state;
 use gitquarry_wire::shutdown::ModuleShutdown;
 use std::sync::{Arc, OnceLock};
 
-/// An instance scripted to vouch for whatever `lists` holds once it is set.
+/// An instance going by any name, scripted to vouch for whatever `lists` holds
+/// once it is set.
 struct Fake {
     url: String,
     lists: Arc<OnceLock<Vec<GossipCandidateWire>>>,
@@ -34,7 +35,8 @@ async fn spawn_fake(marked: bool) -> Fake {
         .route(
             "/_federation/gossip/peers",
             get(move || async move {
-                let mut body = serde_json::json!({ "known_peers": served.get().cloned().unwrap_or_default() });
+                let known_peers = served.get().cloned().unwrap_or_default();
+                let mut body = serde_json::json!({ "known_peers": known_peers, "confirmed": true });
                 if marked {
                     body["vouched"] = true.into();
                 }

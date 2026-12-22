@@ -21,7 +21,7 @@ use std::time::Duration;
 const PAST_ANY_WAIT: Duration = Duration::from_secs(61 * 60);
 const PAST_EXPIRY: Duration = Duration::from_secs(25 * 60 * 60);
 
-/// An instance that can be taken down, counting every request it gets.
+/// An instance going by any name that can be taken down, counting every request it gets.
 struct Target {
     url: String,
     up: Arc<AtomicBool>,
@@ -39,6 +39,7 @@ impl Target {
             let body = match uri.path() {
                 _ if !is_up.load(Ordering::SeqCst) => return StatusCode::BAD_GATEWAY.into_response(),
                 "/_api/instance" => r#"{"name":"x","version":"1"}"#,
+                "/_federation/gossip/peers" => r#"{"known_peers":[],"confirmed":true}"#,
                 "/_federation/gossip/announce" => r#"{"known_peers":[]}"#,
                 _ => return StatusCode::NOT_FOUND.into_response(),
             };

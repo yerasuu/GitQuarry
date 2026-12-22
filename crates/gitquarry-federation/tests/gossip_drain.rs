@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 const EXE: &str = env!("CARGO_BIN_EXE_gitquarry-federation");
 
-/// An instance that answers `/_api/instance` its first `checks` times and
+/// An instance that answers a check of it (its name, `/_api/instance`) its
+/// first `checks` times and
 /// serves `known_peers` to an announce its first `announces` times, then
 /// holds every such request open. Its list is always served.
 async fn spawn_instance(
@@ -34,8 +35,8 @@ async fn spawn_instance(
     let app = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
         let (checked, announced, held) = &*counts;
         let (body, answers) = match uri.path() {
-            "/_api/instance" => (
-                r#"{"name":"x","version":"1"}"#.to_string(),
+            path if path == "/_api/instance" || uri.query().is_some() => (
+                r#"{"name":"x","version":"1","known_peers":[],"confirmed":true}"#.to_string(),
                 checked.fetch_add(1, Ordering::SeqCst) < checks,
             ),
             "/_federation/gossip/announce" => (list, announced.fetch_add(1, Ordering::SeqCst) < announces),

@@ -30,8 +30,9 @@ fn spawn_tarpit() -> u16 {
     port
 }
 
-/// A real instance on every loopback address as far as `verify_instance` can
-/// tell, slow to answer, recording the most `/_api/instance` calls it ever had in flight at once and how many it got.
+/// An instance on every loopback address, going by any name and slow to say
+/// so, recording the most checks it ever had in flight at once and how many it
+/// got.
 async fn spawn_slow_instance() -> (u16, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -40,7 +41,7 @@ async fn spawn_slow_instance() -> (u16, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     let total = Arc::new(AtomicUsize::new(0));
     let (seen, count) = (Arc::clone(&peak), Arc::clone(&total));
     let app = axum::Router::new().route(
-        "/_api/instance",
+        "/_federation/gossip/peers",
         get(move || {
             count.fetch_add(1, Ordering::SeqCst);
             let (in_flight, peak) = (Arc::clone(&in_flight), Arc::clone(&seen));
@@ -51,7 +52,7 @@ async fn spawn_slow_instance() -> (u16, Arc<AtomicUsize>, Arc<AtomicUsize>) {
                 in_flight.fetch_sub(1, Ordering::SeqCst);
                 (
                     [(header::CONTENT_TYPE, "application/json")],
-                    r#"{"name":"x","version":"1"}"#,
+                    r#"{"known_peers":[],"confirmed":true}"#,
                 )
             }
         }),

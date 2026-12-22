@@ -100,6 +100,10 @@ pub struct AnnounceResponse {
     /// this field, whose list mixes in whatever anyone announced to it.
     #[serde(default)]
     pub vouched: bool,
+    /// Whether the answering instance goes by the name it was asked to
+    /// confirm. Absent, so `false`, from an instance older than this field.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -134,16 +138,16 @@ impl GossipTable {
     /// `Some` counts towards an auto-link. Either way
     /// the caller must have already independently verified this candidate
     /// really answers at `web_base_url` before calling this (see
-    /// `web::gossip`'s own doc comment): this table never trusts an
-    /// unverified entry. A candidate failing [`validate_gossip_candidate`] is
+    /// `web::gossip`'s own doc comment) and goes by `name`: this table never
+    /// trusts an unverified entry. A candidate failing [`validate_gossip_candidate`] is
     /// dropped here too, whatever the caller checked.
     ///
     /// The first URLs reported under a name keep it until nobody has reported
     /// them for [`STALE_AFTER`]: a report of other URLs under that name
     /// is dropped, not merged. An entry nobody vouches for holds nothing
     /// against a linked peer's report, and an instance has one such entry at
-    /// most: names are free, so the same instance announced under many would
-    /// otherwise fill the table.
+    /// most, under the last name it confirmed: names are free, so one that
+    /// confirms many would otherwise fill the table.
     pub fn report(&self, name: &str, web_base_url: &str, git_base_url: &str, reporter: Option<&str>) {
         if validate_gossip_candidate(name, web_base_url, git_base_url, PeerTransport::AllowInsecure).is_err() {
             return;
@@ -167,7 +171,12 @@ impl GossipTable {
             }
             _ => true,
         };
-        if fresh && reporter.is_none() && map.iter().any(|(n, c)| n != name && c.instance == instance) {
+        if fresh
+            && reporter.is_none()
+            && map
+                .iter()
+                .any(|(n, c)| n != name && c.instance == instance && !c.reported_by.is_empty())
+        {
             return;
         }
         let credit = reporter.filter(|r| {
@@ -177,9 +186,7 @@ impl GossipTable {
         if fresh && reporter.is_some() && credit.is_none() {
             return;
         }
-        if credit.is_some() {
-            map.retain(|n, c| n == name || c.instance != instance || !c.reported_by.is_empty());
-        }
+        map.retain(|n, c| n == name || c.instance != instance || !c.reported_by.is_empty());
         if fresh {
             map.insert(
                 name.to_string(),
@@ -260,6 +267,27 @@ impl GossipTable {
             self.unreachable.failed(web_base_url);
         }
         answers
+    }
+
+    /// Whether the instance at `web_base_url` says it is `name` there, dialed
+    /// unless it failed lately. A "no" is an answer, not a failure: anyone can
+    /// announce a live instance under a wrong name, and must not get it left
+    /// alone for that.
+    async fn confirms(&self, name: &str, web_base_url: &str, transport: PeerTransport) -> bool {
+        if self.unreachable.is_waiting(web_base_url) {
+            return false;
+        }
+        match crate::instance_client::confirm_name(web_base_url, name, transport).await {
+            Ok(confirmed) => {
+                self.unreachable.reached(web_base_url);
+                confirmed
+            }
+            Err(e) => {
+                tracing::debug!(target: "gitquarry_federation::gossip", name, web_base_url, error = %format!("{e:#}"), "gossip candidate didn't answer");
+                self.unreachable.failed(web_base_url);
+                false
+            }
+        }
     }
 
     /// An announce to `web_base_url` went through: as good as a report of it.
@@ -414,15 +442,15 @@ fn eviction_victim(map: &HashMap<String, Candidate>) -> Option<String> {
         .map(|(name, _)| name.clone())
 }
 
-/// Candidates checked together, each URL dialed once however many names it
-/// is listed under and however many lists it is on.
+/// Candidates checked together, each dialed once however many lists it is on.
 struct Checks {
     gossip: Arc<GossipTable>,
     transport: PeerTransport,
     /// One per dial in flight.
     permits: Semaphore,
-    /// Whether each URL answered, by [`dial_key`].
-    answered: Mutex<HashMap<String, Arc<OnceCell<bool>>>>,
+    /// Whether each candidate confirmed its name, by that name and [`dial_key`]
+    /// on a line each: neither can hold a line break once validated.
+    confirmed: Mutex<HashMap<String, Arc<OnceCell<bool>>>>,
 }
 
 impl Checks {
@@ -431,15 +459,17 @@ impl Checks {
             gossip,
             transport,
             permits: Semaphore::new(concurrency),
-            answered: Mutex::default(),
+            confirmed: Mutex::default(),
         }
     }
 
-    /// Re-verifies `candidate` for real before ever letting it into the table
-    /// — a `None` verification (unreachable, or not a real gitquarry instance)
-    /// means it's silently dropped, never stored as a hint to try again later
-    /// (the announcer, or another peer, will just re-offer it on a future
-    /// tick if it's real). Both URLs are validated first, as an admin-supplied
+    /// Asks the instance at `candidate`'s own URL whether it goes by that name
+    /// before ever letting it into the table: whoever announces it could name
+    /// it anything, and take another instance's name (CWE-290). One that
+    /// doesn't confirm it (unreachable, not a real gitquarry instance, known
+    /// by another name, or too old to be asked) is silently dropped, never
+    /// stored as a hint to try again later (the announcer, or another peer,
+    /// will just re-offer it on a future tick if it's real). Both URLs are validated first, as an admin-supplied
     /// peer's are, plus the same-host rule an auto-link applies — a gossiped
     /// candidate is another instance's claim and must clear that bar before this
     /// instance ever dials it.
@@ -452,17 +482,17 @@ impl Checks {
         if validate_gossip_candidate(name, web_base_url, git_base_url, self.transport).is_err() {
             return;
         }
-        let answered = Arc::clone(
-            self.answered
+        let confirmed = Arc::clone(
+            self.confirmed
                 .lock()
                 .expect("gossip checks lock poisoned")
-                .entry(dial_key(web_base_url))
+                .entry(format!("{name}\n{}", dial_key(web_base_url)))
                 .or_default(),
         );
-        if *answered
+        if *confirmed
             .get_or_init(|| async {
                 match self.permits.acquire().await {
-                    Ok(_permit) => self.gossip.answers(web_base_url, self.transport).await,
+                    Ok(_permit) => self.gossip.confirms(name, web_base_url, self.transport).await,
                     Err(tokio::sync::AcquireError { .. }) => false,
                 }
             })
@@ -474,16 +504,12 @@ impl Checks {
 }
 
 /// What of another instance's list is looked at: its first
-/// [`MAX_RELAYED_CANDIDATES`], and of each instance the first URL only, or a
-/// list of made-up paths on one host would aim that many dials at it.
+/// [`MAX_RELAYED_CANDIDATES`], and each instance only once, or a list of
+/// made-up names and paths on one host would aim that many dials at it.
 fn bounded(mut candidates: Vec<GossipCandidateWire>) -> Vec<GossipCandidateWire> {
     candidates.truncate(MAX_RELAYED_CANDIDATES);
-    let mut urls = HashMap::new();
-    candidates.retain(|c| {
-        let url = dial_key(&c.web_base_url);
-        instance_key(&c.web_base_url)
-            .is_some_and(|instance| *urls.entry(instance).or_insert_with(|| url.clone()) == url)
-    });
+    let mut seen = HashSet::new();
+    candidates.retain(|c| instance_key(&c.web_base_url).is_some_and(|instance| seen.insert(instance)));
     candidates
 }
 
@@ -533,6 +559,7 @@ async fn corroborate_from(checks: Arc<Checks>, peer_name: String, web_base_url: 
     let AnnounceResponse {
         known_peers: candidates,
         vouched,
+        ..
     } = match fetched {
         Ok(answer) => answer,
         Err(e) => {
