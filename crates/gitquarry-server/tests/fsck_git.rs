@@ -85,3 +85,34 @@ async fn refuses_apply_and_an_unknown_repo() {
     assert!(!fsck(&config, &["--apply"]).status.success());
     assert!(!fsck(&config, &["--repo", "alice/none"]).status.success());
 }
+
+#[tokio::test]
+async fn refuses_a_bogus_tmp_dir_and_a_bad_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    drop(instance(dir.path()).await);
+    let out = fsck(&config, &["--tmp-dir", "/nonexistent/gq-fsck"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--tmp-dir"));
+    assert!(!fsck(&config, &["--timeout", "0"]).status.success());
+    assert!(!fsck(&config, &["--timeout", "soon"]).status.success());
+}
+
+#[tokio::test]
+async fn honours_tmp_dir_and_a_generous_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    {
+        let ctx = instance(dir.path()).await;
+        let repo = ctx.create_repo("alice/good").await.unwrap().unwrap();
+        let work = Work::new().await;
+        work.commit(&[("f.txt", "one\n")], "one").await;
+        work.push(&repo, "refs/heads/main").await;
+    }
+    let tmp = scratch.to_string_lossy().into_owned();
+    let out = fsck(&config, &["--tmp-dir", &tmp, "--timeout", "120"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0, "temp copy left behind");
+}

@@ -3,6 +3,12 @@
 //! it and asks git (`fsck --connectivity-only`); a pack lost or truncated in
 //! the bucket shows up here, not on the first clone of that repo.
 //!
+//! The rebuild goes under `tmp_dir` (default: the system temp dir, often a
+//! tmpfs) and holds the repo's whole packs, so a big repo needs that much free
+//! space; no free-space pre-check is done because reading it takes `unsafe`
+//! (`statvfs`), which the workspace forbids, and no dependency offers it.
+//! Only the git child is time-limited, not the download.
+//!
 //! Report only: whatever is wrong needs a human to decide (restore a backup,
 //! re-push), so nothing is repaired or deleted.
 
@@ -12,10 +18,23 @@ use gitquarry_core::storage::remote::Remote;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{self, Backend};
 use gitquarry_core::{git, mirror, validate};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tracing::{info, warn};
 
-pub(super) async fn run(backend: Arc<dyn Backend>, cipher: Cipher, repo: Option<&str>) -> Result<()> {
+/// Where the rebuilds go and how long git may take on each.
+pub(super) struct Limits {
+    pub tmp_dir: Option<PathBuf>,
+    pub timeout: Duration,
+}
+
+pub(super) async fn run(backend: Arc<dyn Backend>, cipher: Cipher, repo: Option<&str>, limits: &Limits) -> Result<()> {
+    if let Some(dir) = &limits.tmp_dir
+        && !dir.is_dir()
+    {
+        bail!("--tmp-dir {} isn't an existing directory", dir.display());
+    }
     let cipher = Arc::new(cipher);
     let uids = match repo {
         Some(name) => {
@@ -30,7 +49,7 @@ pub(super) async fn run(backend: Arc<dyn Backend>, cipher: Cipher, repo: Option<
 
     let mut damaged = 0usize;
     for uid in &uids {
-        let problems = match check(&backend, &cipher, uid).await {
+        let problems = match check(&backend, &cipher, uid, limits).await {
             Ok(problems) => problems,
             // A pack missing from the bucket breaks the ref update of the
             // rebuild itself, which is the same damage fsck would name.
@@ -53,14 +72,18 @@ pub(super) async fn run(backend: Arc<dyn Backend>, cipher: Cipher, repo: Option<
     Ok(())
 }
 
-async fn check(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: &Uid) -> Result<Vec<String>> {
+async fn check(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: &Uid, limits: &Limits) -> Result<Vec<String>> {
     let remote = Remote::new(
         Arc::clone(backend),
         format!("{}/{uid}", storage::REPOS_PREFIX),
         Arc::clone(cipher),
     );
-    let tmp = tempfile::tempdir().context("creating temp directory")?;
+    let tmp = match &limits.tmp_dir {
+        Some(dir) => tempfile::tempdir_in(dir),
+        None => tempfile::tempdir(),
+    }
+    .context("creating temp directory")?;
     git::init_bare(tmp.path(), mirror::stored_object_format(&remote).await?).await?;
     mirror::sync_bare_repo_from_s3(&remote, tmp.path()).await?;
-    git::fsck_connectivity(tmp.path()).await
+    git::fsck_connectivity(tmp.path(), limits.timeout).await
 }

@@ -1002,12 +1002,18 @@ pub async fn repack(git_dir: &Path, max_pack_size_bytes: u64) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Only when git can't run at all; a damaged repo is a non-empty `Ok`.
-pub async fn fsck_connectivity(git_dir: &Path) -> Result<Vec<String>> {
+/// Only when git can't run at all or doesn't finish within `limit` (it is
+/// killed then); a damaged repo is a non-empty `Ok`.
+pub async fn fsck_connectivity(git_dir: &Path, limit: std::time::Duration) -> Result<Vec<String>> {
     let mut cmd = Command::from(gitquarry_config::child_command("git"));
     cmd.env("GIT_DIR", git_dir)
-        .args(["fsck", "--connectivity-only", "--no-dangling", "--no-progress"]);
-    let out = cmd.output().await.context("couldn't run git fsck")?;
+        .args(["fsck", "--connectivity-only", "--no-dangling", "--no-progress"])
+        .kill_on_drop(true);
+    // Dropping the output future on timeout drops the child, and kill_on_drop reaps it.
+    let out = tokio::time::timeout(limit, cmd.output())
+        .await
+        .map_err(|_| anyhow::anyhow!("git fsck didn't finish within {}s and was killed", limit.as_secs()))?
+        .context("couldn't run git fsck")?;
     if out.status.success() {
         return Ok(Vec::new());
     }
