@@ -388,6 +388,7 @@ pub async fn edit(
     } else {
         Some(issue.is_open(&workflow_states(state, target).await?))
     };
+    let before = issue.clone();
     issue.title = title;
     issue.body = edit.body.to_string();
     issue.labels = labels;
@@ -414,6 +415,9 @@ pub async fn edit(
         index::finish(state, target, marker, &[number]).await;
     }
     let cas = cas?;
+    if cas == Cas::Ok {
+        events::record(state, target, number, None, events::diff(&before, &issue)).await;
+    }
     // Only once the reassignment itself actually landed — a `Cas::Conflict`
     // means this edit never happened, so the milestone counts must stay
     // exactly as they were.

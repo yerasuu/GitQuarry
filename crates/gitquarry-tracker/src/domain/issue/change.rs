@@ -118,6 +118,7 @@ pub async fn change(
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
     let old_milestone = issue.milestone;
+    let before = issue.clone();
     match change {
         IssueChange::AddLabel(name) => {
             if issue.labels.iter().any(|n| n == name) {
@@ -232,6 +233,9 @@ pub async fn change(
         etag.as_deref(),
     )
     .await?;
+    if cas == Cas::Ok {
+        super::events::record(state, target, number, None, super::events::diff(&before, &issue)).await;
+    }
     if cas == Cas::Ok
         && let Some(was_open) = was_open
     {

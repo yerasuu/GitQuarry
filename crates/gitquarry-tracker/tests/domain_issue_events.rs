@@ -4,9 +4,14 @@
 mod common;
 
 use common::{test_state, test_target};
-use gitquarry_tracker::domain::issue::events;
+use gitquarry_i18n::Locale;
+use gitquarry_tracker::domain::issue::{self, IssueChange, events};
 use gitquarry_tracker::storage::issue_events::{self, IssueEvent, IssueEventKind, MAX_EVENTS_READ};
 use gitquarry_tracker::storage::issues::IssueMeta;
+
+fn kinds(events: Vec<(String, IssueEvent)>) -> Vec<IssueEventKind> {
+    events.into_iter().map(|(_id, event)| event.kind).collect()
+}
 
 #[test]
 fn diff_names_each_changed_field_and_ignores_reordering() {
@@ -64,6 +69,80 @@ fn diff_names_each_changed_field_and_ignores_reordering() {
         ..before.clone()
     };
     assert!(events::diff(&before, &reordered).is_empty());
+}
+
+#[tokio::test]
+async fn edit_and_change_record_what_they_changed_and_a_no_op_records_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    fake.labels.lock().unwrap().insert("bug".to_string());
+    let target = test_target();
+    let number = issue::create(&state, &target, "title", "body", "alice")
+        .await
+        .unwrap()
+        .number;
+
+    let edit = issue::IssueEdit {
+        title: "renamed",
+        body: "body",
+        labels_csv: "bug",
+        assignees_csv: "",
+        milestone: None,
+        fields: Default::default(),
+        expected_version: None,
+    };
+    issue::edit(&state, &target, number, edit, Locale::En).await.unwrap();
+    issue::change(&state, &target, number, IssueChange::AddLabel("bug"), Locale::En)
+        .await
+        .unwrap();
+    issue::change(&state, &target, number, IssueChange::SetEstimate(Some(5)), Locale::En)
+        .await
+        .unwrap();
+
+    let (listed, partial) = events::list(&state, &target, number).await.unwrap();
+    assert!(!partial);
+    assert!(listed.iter().all(|(_id, event)| event.actor.is_none()));
+    assert_eq!(
+        kinds(listed),
+        [
+            IssueEventKind::Renamed {
+                from: "title".to_string(),
+                to: "renamed".to_string()
+            },
+            IssueEventKind::Labeled {
+                label: "bug".to_string()
+            },
+            IssueEventKind::EstimateChanged {
+                from: None,
+                to: Some(5)
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_refused_edit_records_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let number = issue::create(&state, &target, "title", "body", "alice")
+        .await
+        .unwrap()
+        .number;
+    let edit = issue::IssueEdit {
+        title: "renamed",
+        body: "body",
+        labels_csv: "",
+        assignees_csv: "",
+        milestone: None,
+        fields: Default::default(),
+        expected_version: Some("stale"),
+    };
+    issue::edit(&state, &target, number, edit, Locale::En)
+        .await
+        .unwrap_err();
+    let (listed, _) = events::list(&state, &target, number).await.unwrap();
+    assert!(listed.is_empty());
 }
 
 #[tokio::test]
