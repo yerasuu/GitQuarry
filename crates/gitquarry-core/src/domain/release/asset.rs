@@ -426,13 +426,10 @@ pub fn spawn_source_archives(
         remote: resolved.remote.clone(),
     };
     let (repo_name, tag, uploaded_by) = (repo_name.to_string(), tag.to_string(), uploaded_by.to_string());
-    let ctx = Arc::clone(ctx);
-    ctx.shutdown.spawn({
-        let ctx = ctx.clone();
-        async move {
-            if let Err(e) = generate_source_archives(&ctx, &resolved, &repo_name, &tag, &uploaded_by, locale).await {
-                warn!(repo = %repo_name, tag = %tag, error = %e, "release source archives failed");
-            }
+    let owned = Arc::clone(ctx);
+    ctx.shutdown.spawn(async move {
+        if let Err(e) = generate_source_archives(&owned, &resolved, &repo_name, &tag, &uploaded_by, locale).await {
+            warn!(repo = %repo_name, tag = %tag, error = %e, "release source archives failed");
         }
     });
 }
