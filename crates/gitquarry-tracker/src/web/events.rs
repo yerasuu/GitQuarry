@@ -1,0 +1,26 @@
+//! Issue event thread handler.
+
+use super::dto::issue_event_dto;
+use super::*;
+
+pub(super) async fn handler_issue_events(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::events::list(&state, &target, number).await {
+        Ok((events, partial)) => Json(IssueEventsDto {
+            events: events
+                .into_iter()
+                .map(|(id, event)| issue_event_dto(id, event))
+                .collect(),
+            partial,
+        })
+        .into_response(),
+        Err(e) => error_response(e),
+    }
+}

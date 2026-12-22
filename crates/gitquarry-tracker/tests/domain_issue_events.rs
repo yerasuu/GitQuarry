@@ -3,11 +3,16 @@
 
 mod common;
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::issue::{self, IssueChange, events};
 use gitquarry_tracker::storage::issue_events::{self, IssueEvent, IssueEventKind, MAX_EVENTS_READ};
 use gitquarry_tracker::storage::issues::IssueMeta;
+use http_body_util::BodyExt;
+use std::sync::Arc;
+use tower::ServiceExt;
 
 fn kinds(events: Vec<(String, IssueEvent)>) -> Vec<IssueEventKind> {
     events.into_iter().map(|(_id, event)| event.kind).collect()
@@ -205,4 +210,44 @@ async fn a_read_keeps_only_the_newest_events_and_says_so() {
             to: Some(MAX_EVENTS_READ as u32)
         }
     );
+}
+
+async fn get(state: &Arc<gitquarry_tracker::state::TrackerState>, uri: &str) -> (StatusCode, Vec<u8>) {
+    let resp = gitquarry_tracker::web::router(Arc::clone(state))
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    (status, resp.into_body().collect().await.unwrap().to_bytes().to_vec())
+}
+
+#[tokio::test]
+async fn the_events_route_answers_the_thread_and_refuses_a_bad_uid() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let number = issue::create(&state, &target, "title", "body", "alice")
+        .await
+        .unwrap()
+        .number;
+    issue::change(&state, &target, number, IssueChange::SetEstimate(Some(2)), Locale::En)
+        .await
+        .unwrap();
+
+    let (status, body) = get(&state, &format!("/_internal/issues/{number}/events?uid={}", target.uid)).await;
+    assert_eq!(status, StatusCode::OK);
+    let dto: gitquarry_wire::tracker::IssueEventsDto = serde_json::from_slice(&body).unwrap();
+    assert!(!dto.partial);
+    assert_eq!(dto.events.len(), 1);
+    assert!(!dto.events[0].id.is_empty());
+    assert_eq!(
+        dto.events[0].kind,
+        gitquarry_wire::tracker::IssueEventKindDto::EstimateChanged {
+            from: None,
+            to: Some(2)
+        }
+    );
+
+    let (status, _) = get(&state, &format!("/_internal/issues/{number}/events?uid=../x")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

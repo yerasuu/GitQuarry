@@ -3,6 +3,7 @@
 
 use crate::domain::{issue, milestone};
 use crate::storage::board::{Board, BoardCard, BoardColumn, CardRef};
+use crate::storage::issue_events::{IssueEvent, IssueEventKind};
 use crate::storage::issues::{IssueComment, IssueMeta, IssueStatus};
 use crate::storage::milestones::{MilestoneMeta, MilestoneStatus};
 use gitquarry_wire::tracker::*;
@@ -61,6 +62,27 @@ pub(super) fn comment_dto(id: String, comment: IssueComment, version: Option<Str
         body: comment.body,
         created_at: comment.created_at,
         version,
+    }
+}
+
+pub(super) fn issue_event_dto(id: String, event: IssueEvent) -> IssueEventDto {
+    let kind = match event.kind {
+        IssueEventKind::Renamed { from, to } => IssueEventKindDto::Renamed { from, to },
+        IssueEventKind::Labeled { label } => IssueEventKindDto::Labeled { label },
+        IssueEventKind::Unlabeled { label } => IssueEventKindDto::Unlabeled { label },
+        IssueEventKind::Assigned { user } => IssueEventKindDto::Assigned { user },
+        IssueEventKind::Unassigned { user } => IssueEventKindDto::Unassigned { user },
+        IssueEventKind::MilestoneChanged { from, to } => IssueEventKindDto::MilestoneChanged { from, to },
+        IssueEventKind::PriorityChanged { from, to } => IssueEventKindDto::PriorityChanged { from, to },
+        IssueEventKind::KindChanged { from, to } => IssueEventKindDto::KindChanged { from, to },
+        IssueEventKind::EstimateChanged { from, to } => IssueEventKindDto::EstimateChanged { from, to },
+        IssueEventKind::Unknown => IssueEventKindDto::Unknown,
+    };
+    IssueEventDto {
+        id,
+        actor: event.actor,
+        created_at: event.created_at,
+        kind,
     }
 }
 

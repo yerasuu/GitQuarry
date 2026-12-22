@@ -8,6 +8,7 @@
 pub mod board;
 pub mod error;
 pub mod events;
+pub mod issue_events;
 pub mod issues;
 pub mod milestones;
 pub mod query;
@@ -16,6 +17,7 @@ pub mod workflow;
 pub use board::*;
 pub use error::*;
 pub use events::*;
+pub use issue_events::*;
 pub use issues::*;
 pub use milestones::*;
 pub use query::*;

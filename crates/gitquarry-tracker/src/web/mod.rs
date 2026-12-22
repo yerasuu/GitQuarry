@@ -10,6 +10,7 @@
 mod board;
 mod comments;
 mod dto;
+mod events;
 mod issues;
 mod milestones;
 mod push;
@@ -106,6 +107,7 @@ pub fn router(state: Arc<TrackerState>) -> Router {
             "/_internal/issues/{number}/transition",
             post(issues::handler_issue_transition),
         )
+        .route("/_internal/issues/{number}/events", get(events::handler_issue_events))
         .route(
             "/_internal/issues/{number}/comments",
             get(comments::handler_issue_comments_list).post(comments::handler_issue_comment_add),
