@@ -156,6 +156,9 @@ request field can name another one.
 | `POST /_api/v1/repos/{uid}/issues/{number}/{close,reopen}` | Close or reopen it |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/comments` | List its comments, oldest first; comment `{body}` |
 | `PATCH`, `DELETE /_api/v1/repos/{uid}/issues/{number}/comments/{comment_id}` | Edit your own comment `{body}`; delete yours, or anyone's |
+| `GET`, `POST /_api/v1/repos/{uid}/milestones` | List milestones (`?status=open\|closed\|all`, `open` when absent); open one `{title, description, due_date, start_date}` |
+| `GET`, `PATCH /_api/v1/repos/{uid}/milestones/{number}` | One milestone; edit its title, description and dates |
+| `POST /_api/v1/repos/{uid}/milestones/{number}/{close,reopen}` | Close or reopen it |
 
 Reading needs `tracker:read` and reporter on the repo; every write needs
 `tracker:write` and developer (the lower of the token's ceiling and its
@@ -210,6 +213,17 @@ edited, closed or commented. Writes are audited as `issue.create`,
 `id` `null`; listing the comments gives it. An issue `{number}` that is
 missing or not a plain number, and a `{comment_id}` that isn't one, are
 `not_found`.
+
+Milestones are listed soonest due first, undated ones last. Dates are
+`YYYY-MM-DD` (`null` or absent for none; the start may not fall after the
+due date), and `PATCH` takes `null` to clear one. A milestone's `ETag` is the
+tracker's version of its title, description and dates, held to as an
+issue's is: a stale `If-Match` is `edit_conflict`, and the issue counts
+changing doesn't move it. Closing and reopening take no version, and a
+milestone already in the status asked for is `invalid_parameter`. Writes are
+audited as `milestone.create`, `milestone.edit`, `milestone.close` and
+`milestone.reopen`. The tracker can't delete a milestone, so there is no
+`DELETE`.
 
 Without `[tracker]`, or when `gitquarry-tracker` doesn't answer, every
 tracker endpoint is `tracker_unavailable` (503), after the token and the

@@ -29,7 +29,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use gitquarry_wire::tracker::{CloseReasonDto, IssueCommentDto, IssueStatus, IssueSummary};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::convert::Infallible;
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -150,7 +150,7 @@ impl Gate<'_> {
 }
 
 /// `body` as JSON, with `version` as its `ETag` when the tracker gave one.
-fn answer<T: Serialize>(status: StatusCode, body: &T, version: Option<&str>) -> Result<Response, ApiError> {
+pub(super) fn answer<T: Serialize>(status: StatusCode, body: &T, version: Option<&str>) -> Result<Response, ApiError> {
     let mut response = (status, Json(body)).into_response();
     if let Some(version) = version {
         let tag = HeaderValue::from_str(&etag(version)).map_err(|e| ApiError::internal(&anyhow::Error::new(e)))?;
@@ -175,7 +175,7 @@ fn etag(version: &str) -> String {
 /// `invalid_parameter` for a list of tags, since the tracker checks one;
 /// `precondition_failed` for a tag this server didn't issue, which matches
 /// no version.
-fn expected_version(if_match: &IfMatch) -> Result<Option<String>, ApiError> {
+pub(super) fn expected_version(if_match: &IfMatch) -> Result<Option<String>, ApiError> {
     let Some(raw) = if_match.sent().map(str::trim) else {
         return Ok(None);
     };
@@ -230,7 +230,7 @@ impl From<IssueCommentDto> for CommentBody {
 /// A named segment of the path, `None` unless `accept` takes it raw. Never
 /// a rejection: a malformed segment is answered as a missing issue or
 /// comment, and only once the handler has checked the repo and the token.
-async fn segment<S: Send + Sync>(
+pub(super) async fn segment<S: Send + Sync>(
     parts: &mut Parts,
     state: &S,
     name: &str,
@@ -299,9 +299,9 @@ fn no_such_comment() -> ApiError {
 /// The body of an action that takes none: empty or `{}`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NoFields {}
+pub(super) struct NoFields {}
 
-fn edit_conflict() -> ApiError {
+pub(super) fn edit_conflict() -> ApiError {
     ApiError::new(
         ErrorCode::EditConflict,
         "it changed since the version this write was made against; nothing was written",
@@ -309,6 +309,12 @@ fn edit_conflict() -> ApiError {
     .with_hint("read it again for its new `ETag` and retry under a new Idempotency-Key")
 }
 
-fn invalid(field: &str, e: &anyhow::Error) -> ApiError {
+pub(super) fn invalid(field: &str, e: &anyhow::Error) -> ApiError {
     ApiError::new(ErrorCode::InvalidParameter, format!("`{field}`: {e}"))
+}
+
+/// Tells a field sent as `null` (`Some(None)`, clear it) from one left out
+/// (`None`, keep it).
+pub(super) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(d).map(Some)
 }

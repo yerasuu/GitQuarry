@@ -1,4 +1,4 @@
-use super::{IssueNumber, NoFields, answer, edit_conflict, expected_version, invalid};
+use super::{IssueNumber, NoFields, answer, edit_conflict, expected_version, invalid, present};
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::RepoUid;
@@ -13,7 +13,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_wire::tracker::{CreateIssueRequest, EditIssueRequest, IssueStatus, IssueSummary};
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use std::sync::Arc;
 
 /// Longer than any priority or kind id a repo defines; the tracker checks
@@ -120,12 +120,6 @@ pub(in crate::api) async fn create(
         })
         .await;
     Ok(response)
-}
-
-/// Tells a field sent as `null` (`Some(None)`, clear it) from one left out
-/// (`None`, keep it).
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
-    Option::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]

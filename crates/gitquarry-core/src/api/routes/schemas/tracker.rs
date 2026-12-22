@@ -41,6 +41,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
             "description": format!("One of the repo's {what} ids; `null` clears it."),
         })
     };
+    let day = |what: &str| json!({ "type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": what });
     vec![
         (
             "Tracker",
@@ -102,6 +103,45 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
             input(
                 &["body"],
                 json!({ "body": { "type": "string", "minLength": 1, "maxLength": 65536 } }),
+            ),
+        ),
+        (
+            "Milestone",
+            enveloped(json!({
+                "number": { "type": ["integer", "null"], "minimum": 1, "description": "`null` only in a dry run of a create." },
+                "title": text(),
+                "description": text(),
+                "due_date": { "type": ["string", "null"], "description": "`YYYY-MM-DD`; `null` when it has none. A milestone older than the tracker's date check may hold other text." },
+                "start_date": { "type": ["string", "null"], "description": "`YYYY-MM-DD`; `null` when it has none." },
+                "overdue": { "type": "boolean", "description": "Open and past its due date, by the tracker's clock." },
+                "status": { "type": "string", "enum": ["open", "closed"] },
+                "open_issues": { "type": "integer", "minimum": 0 },
+                "closed_issues": { "type": "integer", "minimum": 0 },
+            })),
+        ),
+        ("MilestonePage", page(reference("Milestone"))),
+        (
+            "MilestoneCreate",
+            input(
+                &["title"],
+                json!({
+                    "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "description": { "type": "string", "maxLength": 16384 },
+                    "due_date": day("`null` or absent for none."),
+                    "start_date": day("`null` or absent for none."),
+                }),
+            ),
+        ),
+        (
+            "MilestoneUpdate",
+            input(
+                &[],
+                json!({
+                    "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "description": { "type": "string", "maxLength": 16384, "description": "`\"\"` clears it." },
+                    "due_date": day("`null` clears it."),
+                    "start_date": day("`null` clears it."),
+                }),
             ),
         ),
     ]

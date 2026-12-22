@@ -24,6 +24,12 @@ const ISSUES_QUERY: &[Param] = &[
     CURSOR,
 ];
 
+const MILESTONES_QUERY: &[Param] = &[
+    Param::optional("status", OneOf(&["open", "closed", "all"]), "`open` when absent."),
+    LIMIT,
+    CURSOR,
+];
+
 const ISSUE_WRITE: &str = "Acts as the token's owner, who the tracker records as having made the change; no \
 request field names another one.";
 
@@ -161,6 +167,96 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                     "Its author's, or anyone's: every token that may write here is a developer of the repo, \
                          as the web UI's moderators are. Answers the comment as it was.",
                 )
+                .needs(write),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/milestones",
+            "milestone",
+            vec![
+                Op::get(
+                    "list_milestones",
+                    tracker::list_milestones,
+                    Answer::json("MilestonePage"),
+                )
+                .doc(
+                    "List milestones",
+                    "One page of the repo's milestones, the soonest due first and undated ones last. Pages \
+                         are cut by position, so a milestone opened or changed between two pages can shift \
+                         where the next one starts.",
+                )
+                .needs(read)
+                .query(MILESTONES_QUERY),
+                Op::post(
+                    "create_milestone",
+                    tracker::create_milestone,
+                    Answer::json("Milestone").created(),
+                )
+                .doc(
+                    "Open a milestone",
+                    "Dates are `YYYY-MM-DD`; the start may not fall after the due date.",
+                )
+                .needs(write)
+                .body(Body::Json("MilestoneCreate")),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/milestones/{number}",
+            "milestone",
+            vec![
+                Op::get(
+                    "get_milestone",
+                    tracker::view_milestone,
+                    Answer::json("Milestone").etag(),
+                )
+                .doc(
+                    "View a milestone",
+                    "Its `ETag` is the tracker's version of it, which `If-Match` on its `PATCH` takes back. \
+                         It covers the title, description and dates only, not the issue counts.",
+                )
+                .needs(read),
+                Op::patch(
+                    "update_milestone",
+                    tracker::edit_milestone,
+                    Answer::json("Milestone").etag(),
+                )
+                .doc(
+                    "Edit a milestone",
+                    "The fields given, the rest left as stored. The write always holds to a version: the one \
+                     `If-Match` names, or else the one the request read; once the milestone has moved past it, \
+                     the answer is `edit_conflict` (409) and nothing is written. A milestone can't be deleted.",
+                )
+                .needs(write)
+                .body(Body::Json("MilestoneUpdate"))
+                .if_match(),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/milestones/{number}/close",
+            "milestone.close",
+            vec![
+                Op::post(
+                    "close_milestone",
+                    tracker::close_milestone,
+                    Answer::json("Milestone").etag(),
+                )
+                .doc(
+                    "Close a milestone",
+                    "One that is already closed is `invalid_parameter`. Its issues stay as they are.",
+                )
+                .needs(write),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/milestones/{number}/reopen",
+            "milestone.reopen",
+            vec![
+                Op::post(
+                    "reopen_milestone",
+                    tracker::reopen_milestone,
+                    Answer::json("Milestone").etag(),
+                )
+                .doc("Reopen a milestone", "One that is already open is `invalid_parameter`.")
                 .needs(write),
             ],
         ),

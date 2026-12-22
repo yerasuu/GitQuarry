@@ -161,6 +161,7 @@ fn path_parameter(path: &str, capture: &str) -> Value {
     match capture {
         "uid" => parameter_ref("RepoUid"),
         "number" if path.contains("/issues/") => parameter_ref("IssueNumber"),
+        "number" if path.contains("/milestones/") => parameter_ref("MilestoneNumber"),
         "number" => parameter_ref("MergeRequestNumber"),
         "comment_id" => parameter_ref("IssueCommentId"),
         "tag" => parameter_ref("ReleaseTag"),
@@ -331,6 +332,13 @@ fn components(schemas: Map<String, Value>) -> Value {
                 "in": "path",
                 "required": true,
                 "description": "The issue's number, in plain decimal; anything else answers as a missing one.",
+                "schema": { "type": "integer", "minimum": 1 },
+            },
+            "MilestoneNumber": {
+                "name": "number",
+                "in": "path",
+                "required": true,
+                "description": "The milestone's number, in plain decimal; anything else answers as a missing one.",
                 "schema": { "type": "integer", "minimum": 1 },
             },
             "IssueCommentId": {
