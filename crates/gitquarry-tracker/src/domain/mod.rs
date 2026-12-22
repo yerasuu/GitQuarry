@@ -19,17 +19,39 @@ pub enum DomainError {
     NotFound(String),
     /// The entity exists but the actor may not do this to it.
     Forbidden(String),
+    /// The entity changed after the version the edit was made against was
+    /// read; nothing was written.
+    Conflict(String),
 }
 
 impl fmt::Display for DomainError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            DomainError::Invalid(m) | DomainError::NotFound(m) | DomainError::Forbidden(m) => f.write_str(m),
+            DomainError::Invalid(m)
+            | DomainError::NotFound(m)
+            | DomainError::Forbidden(m)
+            | DomainError::Conflict(m) => f.write_str(m),
         }
     }
 }
 
 impl std::error::Error for DomainError {}
+
+/// Refuses an edit made against `expected` once the entity is at `current`.
+/// A missing `current` (a backend that hands out no etag) can't be checked
+/// and lets the edit through, as it would without a version.
+pub(crate) fn check_version(
+    expected: Option<&str>,
+    current: Option<&str>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<()> {
+    if let (Some(expected), Some(current)) = (expected, current)
+        && expected != current
+    {
+        bail!(DomainError::Conflict(crate::i18n::edit_conflict(locale)));
+    }
+    Ok(())
+}
 
 /// One line of free text (a title, a name): trimmed, non-empty, at most
 /// `max` bytes and free of control characters, which would otherwise break

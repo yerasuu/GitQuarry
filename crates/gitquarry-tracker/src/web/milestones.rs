@@ -74,6 +74,10 @@ pub(super) async fn handler_milestone_edit(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let expected_version = match validate::validate_version(req.expected_version.as_deref()) {
+        Ok(version) => version,
+        Err(e) => return json_error(StatusCode::BAD_REQUEST, e.to_string()),
+    };
     match milestone::edit(
         &state,
         &target,
@@ -83,6 +87,7 @@ pub(super) async fn handler_milestone_edit(
             description: &req.description,
             due_date: &req.due_date,
             start_date: &req.start_date,
+            expected_version,
         },
         API_LOCALE,
     )

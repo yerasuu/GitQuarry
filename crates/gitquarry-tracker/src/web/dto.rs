@@ -54,18 +54,19 @@ pub(super) fn issue_refs_dto(refs: issue::IssueRefs) -> IssueRefsDto {
     }
 }
 
-pub(super) fn comment_dto(id: String, comment: IssueComment) -> IssueCommentDto {
+pub(super) fn comment_dto(id: String, comment: IssueComment, version: Option<String>) -> IssueCommentDto {
     IssueCommentDto {
         id,
         author: comment.author,
         body: comment.body,
         created_at: comment.created_at,
-        version: None,
+        version,
     }
 }
 
 pub(super) fn milestone_summary(m: MilestoneMeta) -> MilestoneSummaryDto {
     let overdue = milestone::is_overdue(&m, &milestone::today());
+    let version = Some(milestone::version(&m));
     MilestoneSummaryDto {
         number: m.number,
         title: m.title,
@@ -81,7 +82,7 @@ pub(super) fn milestone_summary(m: MilestoneMeta) -> MilestoneSummaryDto {
         closed_issues: m.closed_issues,
         created_at: m.created_at,
         updated_at: m.updated_at,
-        version: None,
+        version,
     }
 }
 

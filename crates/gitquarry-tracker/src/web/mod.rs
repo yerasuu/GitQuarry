@@ -41,11 +41,11 @@ async fn handler_health() -> &'static str {
 }
 
 fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
-    #[derive(serde::Serialize)]
-    struct ErrorBody {
-        error: String,
-    }
-    (status, Json(ErrorBody { error: message.into() })).into_response()
+    let body = TrackerErrorBody {
+        error: message.into(),
+        code: None,
+    };
+    (status, Json(body)).into_response()
 }
 
 /// Only a [`DomainError`] carries text written for the requester. Anything
@@ -56,6 +56,13 @@ fn error_response(e: anyhow::Error) -> Response {
         Some(DomainError::Invalid(m)) => json_error(StatusCode::BAD_REQUEST, m.as_str()),
         Some(DomainError::NotFound(m)) => json_error(StatusCode::NOT_FOUND, m.as_str()),
         Some(DomainError::Forbidden(m)) => json_error(StatusCode::FORBIDDEN, m.as_str()),
+        Some(DomainError::Conflict(m)) => {
+            let body = TrackerErrorBody {
+                error: m.clone(),
+                code: Some(TrackerErrorCode::EditConflict),
+            };
+            (StatusCode::CONFLICT, Json(body)).into_response()
+        }
         None if e.is::<CoreUnavailable>() => {
             tracing::error!(target: "gitquarry_tracker::web", error = %format!("{e:#}"), "call to gitquarry-core failed");
             json_error(StatusCode::BAD_GATEWAY, "gitquarry-core request failed")

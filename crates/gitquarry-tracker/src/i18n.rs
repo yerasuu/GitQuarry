@@ -211,3 +211,12 @@ gitquarry_i18n::msg!(
         Locale::En => "#{number} already has the maximum of {max} dependencies that way",
     }
 );
+
+gitquarry_i18n::msg!(
+    /// An edit made against a version of the entity that is no longer the
+    /// stored one: writing it would silently undo whatever changed since.
+    edit_conflict() {
+        Locale::Es => "otra edicion cambio esto despues de abrirlo; recarga y vuelve a aplicar tus cambios",
+        Locale::En => "another edit changed this after it was opened; reload and apply your changes again",
+    }
+);

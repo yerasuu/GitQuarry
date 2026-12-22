@@ -152,6 +152,7 @@ async fn edit_rejects_an_unknown_label() {
             body: "b",
             labels_csv: "nonexistent",
             assignees_csv: "",
+            expected_version: None,
             milestone: None,
             fields: Default::default(),
         },
@@ -177,6 +178,7 @@ async fn edit_rejects_an_unknown_assignee() {
             body: "b",
             labels_csv: "",
             assignees_csv: "nobody",
+            expected_version: None,
             milestone: None,
             fields: Default::default(),
         },
@@ -203,6 +205,7 @@ async fn edit_rejects_an_assignee_that_smuggles_a_second_query_parameter() {
             body: "b",
             labels_csv: "",
             assignees_csv: "x&username=admin",
+            expected_version: None,
             milestone: None,
             fields: Default::default(),
         },
@@ -230,6 +233,7 @@ async fn edit_updates_title_body_labels_and_assignees() {
             body: "new body",
             labels_csv: "bug",
             assignees_csv: "bob",
+            expected_version: None,
             milestone: None,
             fields: Default::default(),
         },
@@ -262,6 +266,7 @@ async fn edit_rejects_an_unknown_milestone() {
             body: "b",
             labels_csv: "",
             assignees_csv: "",
+            expected_version: None,
             milestone: Some(999),
             fields: Default::default(),
         },
@@ -290,6 +295,7 @@ async fn edit_assigns_and_clears_a_milestone() {
             body: "b",
             labels_csv: "",
             assignees_csv: "",
+            expected_version: None,
             milestone: Some(milestone.number),
             fields: Default::default(),
         },
@@ -311,6 +317,7 @@ async fn edit_assigns_and_clears_a_milestone() {
             body: "b",
             labels_csv: "",
             assignees_csv: "",
+            expected_version: None,
             milestone: None,
             fields: Default::default(),
         },
@@ -357,6 +364,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
             body: "b",
             labels_csv: "",
             assignees_csv: "",
+            expected_version: None,
             milestone: Some(m1.number),
             fields: Default::default(),
         },
@@ -390,6 +398,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
             body: "b",
             labels_csv: "",
             assignees_csv: "",
+            expected_version: None,
             milestone: Some(m2.number),
             fields: Default::default(),
         },
@@ -412,6 +421,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
             body: "b",
             labels_csv: "",
             assignees_csv: "",
+            expected_version: None,
             milestone: None,
             fields: Default::default(),
         },
@@ -448,7 +458,10 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
             issue.number,
             comment_id,
             "bob",
-            "hijacked",
+            CommentEdit {
+                body: "hijacked",
+                expected_version: None,
+            },
             gitquarry_i18n::Locale::En,
         )
         .await
@@ -462,7 +475,10 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
             issue.number,
             comment_id,
             "alice",
-            "edited",
+            CommentEdit {
+                body: "edited",
+                expected_version: None,
+            },
             gitquarry_i18n::Locale::En,
         )
         .await
@@ -691,9 +707,20 @@ async fn a_body_or_comment_past_64_kib_is_rejected() {
         .unwrap();
     let (comment_id, _) = list_comments(&state, &target, issue.number).await.unwrap().remove(0);
     assert!(
-        edit_comment(&state, &target, issue.number, &comment_id, "alice", &too_long, locale)
-            .await
-            .is_err()
+        edit_comment(
+            &state,
+            &target,
+            issue.number,
+            &comment_id,
+            "alice",
+            CommentEdit {
+                body: &too_long,
+                expected_version: None,
+            },
+            locale,
+        )
+        .await
+        .is_err()
     );
 
     let edit_body = |body| IssueEdit {
@@ -701,6 +728,7 @@ async fn a_body_or_comment_past_64_kib_is_rejected() {
         body,
         labels_csv: "",
         assignees_csv: "",
+        expected_version: None,
         milestone: None,
         fields: Default::default(),
     };
@@ -742,6 +770,7 @@ async fn edit_caps_the_number_of_labels_and_assignees() {
                     body: "b",
                     labels_csv: &labels_csv,
                     assignees_csv: &assignees_csv,
+                    expected_version: None,
                     milestone: None,
                     fields: Default::default(),
                 },
@@ -814,6 +843,7 @@ fn edit_with_milestone(title: &str, milestone: Option<u64>) -> IssueEdit<'_> {
         assignees_csv: "",
         milestone,
         fields: Default::default(),
+        expected_version: None,
     }
 }
 

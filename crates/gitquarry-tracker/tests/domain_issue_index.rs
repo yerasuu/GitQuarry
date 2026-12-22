@@ -290,6 +290,7 @@ async fn indexed_answers_match_the_scan_on_a_generated_repo() {
             body: &body,
             labels_csv: "",
             assignees_csv: "",
+            expected_version: None,
             milestone: None,
             fields: issue::IssueFields::default(),
         };

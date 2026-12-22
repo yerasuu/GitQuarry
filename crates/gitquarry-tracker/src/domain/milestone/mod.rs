@@ -12,7 +12,7 @@
 //! and `domain::issue::transition` (status change), and recomputed from the
 //! issues by [`recount`]/[`list_reconciled`] when they have drifted.
 
-use crate::domain::{DomainError, validate_line, validate_text};
+use crate::domain::{DomainError, check_version, validate_line, validate_text};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::milestones::{self, MilestoneMeta, MilestoneStatus};
@@ -97,6 +97,29 @@ pub async fn create(
     Ok(milestone)
 }
 
+/// An opaque token for what [`edit`] replaces (title, description and
+/// dates), what [`MilestoneEdit::expected_version`] is checked against.
+/// Unlike an issue's, it is not the storage etag: the issue counters live in
+/// the same object and move whenever an issue on the milestone opens,
+/// closes or is reassigned, which would refuse edits nobody else made.
+pub fn version(milestone: &MilestoneMeta) -> String {
+    use sha2::Digest;
+    use std::fmt::Write;
+    // A JSON array keeps the field boundaries, so moving text from one field
+    // to the next changes the hash.
+    let fields = serde_json::json!([
+        milestone.title,
+        milestone.description,
+        milestone.due_date,
+        milestone.start_date
+    ]);
+    let digest = sha2::Sha256::digest(fields.to_string().as_bytes());
+    digest.iter().fold(String::with_capacity(64), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
+}
+
 pub async fn get(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Option<MilestoneMeta>> {
     let (milestone, _etag) =
         milestones::get_milestone(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
@@ -110,11 +133,19 @@ pub struct MilestoneEdit<'a> {
     pub description: &'a str,
     pub due_date: &'a str,
     pub start_date: &'a str,
+    /// The [`version`] the edit was made against, not written; `None` skips
+    /// the check.
+    pub expected_version: Option<&'a str>,
 }
 
 /// Title/description/dates, changed together in a single get-etag/
 /// mutate/CAS-put. `status` doesn't move through here; [`close`]/[`reopen`]
 /// stay the only way to change it.
+///
+/// # Errors
+///
+/// [`DomainError::Conflict`] when `fields.expected_version` is set and is
+/// not the milestone's current [`version`].
 pub async fn edit(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -127,12 +158,14 @@ pub async fn edit(
         description,
         due_date,
         start_date,
+        expected_version,
     } = fields;
     let (milestone, etag) =
         milestones::get_milestone(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
     let Some(mut milestone) = milestone else {
         bail!(DomainError::NotFound(i18n::milestone_not_found(locale, number)));
     };
+    check_version(expected_version, Some(&version(&milestone)), locale)?;
     let (title, due_date, start_date) = validate_fields(
         title,
         description,

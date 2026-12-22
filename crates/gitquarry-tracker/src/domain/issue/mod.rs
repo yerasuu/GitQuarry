@@ -5,7 +5,7 @@
 //! Unlike a pull request, an issue has no merge/diff/shadow-ref machinery —
 //! it's just a title, a markdown body, a status, labels, and assignees.
 
-use crate::domain::DomainError;
+use crate::domain::{DomainError, check_version};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueMeta, IssueStatus};
@@ -25,7 +25,7 @@ mod relations;
 mod workflow;
 
 pub use change::{IssueChange, change};
-pub use comments::{add_comment, delete_comment, edit_comment, list_comments};
+pub use comments::{CommentEdit, add_comment, delete_comment, edit_comment, list_comments, list_comments_versioned};
 pub use mentions::merge_request_mentions;
 pub use relations::{IssueRef, IssueRefs, IssueRelations, RelationsEdit, edit_relations, relations};
 pub use workflow::{close, close_referenced_by_merge_request, reopen, transition};
@@ -183,6 +183,20 @@ pub async fn get(state: &TrackerState, target: &TrackerTarget, number: u64) -> R
     Ok(issue)
 }
 
+/// [`get`] plus the issue's version: an opaque token that changes on every
+/// write, what [`IssueEdit::expected_version`] is checked against. It is the
+/// storage etag, since `updated_at` only has one-second resolution and two
+/// edits within the same second would share it. `None` from a backend that
+/// hands out no etag.
+pub async fn get_versioned(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+) -> Result<Option<(IssueMeta, Option<String>)>> {
+    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    Ok(issue.map(|issue| (issue, etag)))
+}
+
 /// The issues among `numbers` that exist, in the order asked for, each read
 /// on its own rather than by scanning the repo.
 pub async fn get_many(state: &TrackerState, target: &TrackerTarget, numbers: &[u64]) -> Result<Vec<IssueMeta>> {
@@ -259,6 +273,9 @@ pub struct IssueEdit<'a> {
     pub milestone: Option<u64>,
     /// Replaced whole like the fields above: `None` clears each one.
     pub fields: IssueFields<'a>,
+    /// The version (see [`get_versioned`]) the edit was made against;
+    /// `None` skips the check.
+    pub expected_version: Option<&'a str>,
 }
 
 /// One combined edit: title, body, labels, assignees, milestone, priority
@@ -272,6 +289,11 @@ pub struct IssueEdit<'a> {
 /// `edit.assignees_csv` must resolve to a real user (`state.core.user_exists`,
 /// no longer a direct `access::get_user` call) — the first one that doesn't
 /// bails with a clear error naming it, before anything is written.
+///
+/// # Errors
+///
+/// [`DomainError::Conflict`] when `edit.expected_version` is set and is not
+/// the issue's current version.
 pub async fn edit(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -344,6 +366,7 @@ pub async fn edit(
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
+    check_version(edit.expected_version, etag.as_deref(), locale)?;
     // An issue already on a closed milestone keeps it through unrelated
     // edits: only moving an issue onto one is refused.
     if let Some(milestone) = requested_milestone

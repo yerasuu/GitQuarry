@@ -45,12 +45,13 @@ pub async fn append_to_thread<T: Serialize + Sync>(
 /// Every object in an append-only thread collection, oldest first: fetched
 /// concurrently, at most [`READ_CONCURRENCY`] at a time, and yielded in the
 /// original (already-chronological) listing order rather than by completion
-/// order. An object that fails to read is left out.
+/// order, each with its key and its etag. An object that fails to read is
+/// left out.
 pub async fn list_thread<T: serde::de::DeserializeOwned + Default>(
     collection: Collection,
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
-) -> Result<Vec<(String, T)>> {
+) -> Result<Vec<(String, T, Option<String>)>> {
     let names = collection.list_names(backend.as_ref()).await?;
     let collection = &collection;
     Ok(stream::iter(names)
@@ -61,7 +62,7 @@ pub async fn list_thread<T: serde::de::DeserializeOwned + Default>(
         .buffered(READ_CONCURRENCY)
         .filter_map(|(name, result)| async move {
             match result {
-                Ok((Some(value), _etag)) => Some((name, value)),
+                Ok((Some(value), etag)) => Some((name, value, etag)),
                 _ => None,
             }
         })

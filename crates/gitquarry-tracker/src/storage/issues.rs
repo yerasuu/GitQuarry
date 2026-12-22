@@ -319,6 +319,21 @@ pub async fn list_issue_comments(
     uid: &Uid,
     number: u64,
 ) -> Result<Vec<(String, IssueComment)>> {
+    Ok(list_issue_comments_versioned(backend, cipher, uid, number)
+        .await?
+        .into_iter()
+        .map(|(id, comment, _etag)| (id, comment))
+        .collect())
+}
+
+/// [`list_issue_comments`] with each comment's etag, what an edit of it is
+/// checked against.
+pub async fn list_issue_comments_versioned(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    uid: &Uid,
+    number: u64,
+) -> Result<Vec<(String, IssueComment, Option<String>)>> {
     list_thread(issue_comments_collection(uid, number), backend, cipher).await
 }
 

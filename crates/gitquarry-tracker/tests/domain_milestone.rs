@@ -106,6 +106,7 @@ async fn edit_updates_title_description_and_due_date() {
         &target,
         milestone.number,
         MilestoneEdit {
+            expected_version: None,
             title: "v1.0.1",
             description: "patch release",
             due_date: "2026-02-01",
@@ -135,6 +136,7 @@ async fn edit_rejects_an_empty_title() {
             &target,
             milestone.number,
             MilestoneEdit {
+                expected_version: None,
                 title: "   ",
                 description: "",
                 due_date: "",
@@ -158,6 +160,7 @@ async fn edit_on_a_nonexistent_number_errs() {
             &target,
             999,
             MilestoneEdit {
+                expected_version: None,
                 title: "t",
                 description: "d",
                 due_date: "",
@@ -214,6 +217,7 @@ async fn create_and_edit_cap_title_description_and_due_date() {
         &target,
         milestone.number,
         MilestoneEdit {
+            expected_version: None,
             title: "v1",
             description: &long_description,
             due_date: "",
@@ -230,6 +234,7 @@ async fn create_and_edit_cap_title_description_and_due_date() {
             &target,
             milestone.number,
             MilestoneEdit {
+                expected_version: None,
                 title: "v1",
                 description: "",
                 due_date: "2027-01-15",
@@ -275,6 +280,7 @@ async fn due_date_must_be_a_real_iso_day_on_create_and_edit() {
         &target,
         milestone.number,
         MilestoneEdit {
+            expected_version: None,
             title: "v2",
             description: "",
             due_date: "2025-02-29",
@@ -321,6 +327,7 @@ async fn a_free_text_due_date_stored_earlier_still_loads_and_survives_an_unrelat
         &target,
         1,
         MilestoneEdit {
+            expected_version: None,
             title: "renamed",
             description: "",
             due_date: "Q3 2026",
@@ -341,6 +348,7 @@ async fn a_free_text_due_date_stored_earlier_still_loads_and_survives_an_unrelat
         &target,
         1,
         MilestoneEdit {
+            expected_version: None,
             title: "renamed",
             description: "",
             due_date: "Q4 2026",
@@ -433,6 +441,7 @@ async fn start_date_is_validated_ordered_against_the_due_date_and_editable() {
         &target,
         milestone.number,
         MilestoneEdit {
+            expected_version: None,
             title: "v1",
             description: "",
             due_date: "2026-12-01",
@@ -448,6 +457,7 @@ async fn start_date_is_validated_ordered_against_the_due_date_and_editable() {
         &target,
         milestone.number,
         MilestoneEdit {
+            expected_version: None,
             title: "v1",
             description: "",
             due_date: "2026-12-01",

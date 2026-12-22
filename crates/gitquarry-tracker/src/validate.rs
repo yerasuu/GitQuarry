@@ -35,3 +35,20 @@ pub(crate) fn validate_issue_numbers(raw: &str) -> Result<Vec<u64>> {
     }
     Ok(numbers)
 }
+
+/// Longer than any etag or fingerprint tracker hands out; a version past it
+/// can't match anything stored.
+const MAX_VERSION_LEN: usize = 128;
+
+/// An `expected_version` as a client sends it back. It is only ever
+/// compared with the stored version, never used as a key; the bound keeps a
+/// malformed one a clear 400 instead of a conflict nobody can resolve.
+pub(crate) fn validate_version(raw: Option<&str>) -> Result<Option<&str>> {
+    let Some(version) = raw else {
+        return Ok(None);
+    };
+    if version.is_empty() || version.len() > MAX_VERSION_LEN || version.contains(char::is_control) {
+        bail!("invalid expected_version (1 to {MAX_VERSION_LEN} bytes, no control characters)");
+    }
+    Ok(Some(version))
+}

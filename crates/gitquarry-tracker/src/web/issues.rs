@@ -92,8 +92,12 @@ pub(super) async fn handler_issue_get(
         Ok(states) => states,
         Err(e) => return error_response(e),
     };
-    match issue::get(&state, &target, number).await {
-        Ok(Some(issue)) => Json(issue_summary(issue, &states)).into_response(),
+    match issue::get_versioned(&state, &target, number).await {
+        Ok(Some((issue, version))) => Json(IssueSummary {
+            version,
+            ..issue_summary(issue, &states)
+        })
+        .into_response(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "no such issue"),
         Err(e) => error_response(e),
     }
@@ -132,6 +136,10 @@ pub(super) async fn handler_issue_edit(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let expected_version = match validate::validate_version(req.expected_version.as_deref()) {
+        Ok(version) => version,
+        Err(e) => return json_error(StatusCode::BAD_REQUEST, e.to_string()),
+    };
     let edit = issue::IssueEdit {
         title: &req.title,
         body: &req.body,
@@ -142,6 +150,7 @@ pub(super) async fn handler_issue_edit(
             priority: req.priority.as_deref(),
             kind: req.kind.as_deref(),
         },
+        expected_version,
     };
     match issue::edit(&state, &target, number, edit, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),

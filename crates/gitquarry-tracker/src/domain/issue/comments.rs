@@ -2,7 +2,7 @@
 //! (author-only, with a moderator override the caller resolves).
 
 use super::{get, validate_body};
-use crate::domain::DomainError;
+use crate::domain::{DomainError, check_version};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueComment};
@@ -43,18 +43,42 @@ pub async fn list_comments(
     issues::list_issue_comments(&state.backend, &state.cipher, &target.uid, number).await
 }
 
+/// [`list_comments`] with each comment's version, what
+/// [`CommentEdit::expected_version`] is checked against: the storage etag,
+/// for the same reason as [`super::get_versioned`].
+pub async fn list_comments_versioned(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+) -> Result<Vec<(String, IssueComment, Option<String>)>> {
+    issues::list_issue_comments_versioned(&state.backend, &state.cipher, &target.uid, number).await
+}
+
+/// What [`edit_comment`] writes over a comment.
+#[derive(Debug, Clone, Copy)]
+pub struct CommentEdit<'a> {
+    pub body: &'a str,
+    /// The version the edit was made against; `None` skips the check.
+    pub expected_version: Option<&'a str>,
+}
+
 /// `Err` if `comment_id` doesn't exist or `actor` isn't the comment's own
 /// author — author-only, no `Developer`+ override.
+///
+/// # Errors
+///
+/// [`DomainError::Conflict`] when `edit.expected_version` is set and is not
+/// the comment's current version.
 pub async fn edit_comment(
     state: &TrackerState,
     target: &TrackerTarget,
     number: u64,
     comment_id: &str,
     actor: &str,
-    body: &str,
+    edit: CommentEdit<'_>,
     locale: Locale,
 ) -> Result<Cas> {
-    validate_body(body)?;
+    validate_body(edit.body)?;
     let (comment, etag) =
         issues::get_issue_comment(state.backend.as_ref(), &state.cipher, &target.uid, number, comment_id).await?;
     let Some(mut comment) = comment else {
@@ -65,7 +89,8 @@ pub async fn edit_comment(
     if comment.author != actor {
         bail!(DomainError::Forbidden(i18n::not_comment_author(locale)));
     }
-    comment.body = body.to_string();
+    check_version(edit.expected_version, etag.as_deref(), locale)?;
+    comment.body = edit.body.to_string();
     issues::put_issue_comment(
         state.backend.as_ref(),
         &state.cipher,

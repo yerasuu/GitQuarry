@@ -30,6 +30,7 @@ async fn put_on_milestone(f: &TrackerFixture, title: &str, number: u64, close: b
             body: "body",
             labels_csv: "",
             assignees_csv: "",
+            expected_version: None,
             milestone: Some(number),
             fields: Default::default(),
         },

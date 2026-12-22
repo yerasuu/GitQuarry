@@ -26,6 +26,7 @@ async fn edit_fields(
         body: "b",
         labels_csv: "",
         assignees_csv: "",
+        expected_version: None,
         milestone: None,
         fields,
     };

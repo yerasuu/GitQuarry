@@ -246,6 +246,7 @@ async fn issue_detail_shows_its_assigned_milestone() {
             body: "b",
             labels_csv: "",
             assignees_csv: "",
+            expected_version: None,
             milestone: Some(milestone.number),
             fields: Default::default(),
         },

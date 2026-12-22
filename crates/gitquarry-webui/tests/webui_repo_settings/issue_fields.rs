@@ -204,6 +204,7 @@ async fn an_entry_an_issue_holds_cannot_be_removed_until_the_issue_drops_it() {
             body: "b",
             labels_csv: "",
             assignees_csv: "",
+            expected_version: None,
             milestone: None,
             fields: IssueFields::default(),
         },

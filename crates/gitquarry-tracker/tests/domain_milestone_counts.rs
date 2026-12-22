@@ -19,6 +19,7 @@ async fn issue_in(state: &TrackerState, target: &TrackerTarget, milestone: u64) 
             body: "b",
             labels_csv: "",
             assignees_csv: "",
+            expected_version: None,
             milestone: Some(milestone),
             fields: Default::default(),
         },

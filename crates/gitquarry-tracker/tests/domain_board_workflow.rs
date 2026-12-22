@@ -191,6 +191,7 @@ async fn moving_an_issue_card_into_a_bound_column_transitions_the_issue() {
         body: "b",
         labels_csv: "",
         assignees_csv: "",
+        expected_version: None,
         milestone: Some(m),
         fields: Default::default(),
     };

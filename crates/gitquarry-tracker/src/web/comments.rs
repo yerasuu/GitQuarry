@@ -12,11 +12,11 @@ pub(super) async fn handler_issue_comments_list(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::list_comments(&state, &target, number).await {
+    match issue::list_comments_versioned(&state, &target, number).await {
         Ok(comments) => Json(
             comments
                 .into_iter()
-                .map(|(id, c)| comment_dto(id, c))
+                .map(|(id, c, version)| comment_dto(id, c, version))
                 .collect::<Vec<_>>(),
         )
         .into_response(),
@@ -50,7 +50,15 @@ pub(super) async fn handler_issue_comment_edit(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::edit_comment(&state, &target, number, &comment_id, &req.actor, &req.body, API_LOCALE).await {
+    let expected_version = match validate::validate_version(req.expected_version.as_deref()) {
+        Ok(version) => version,
+        Err(e) => return json_error(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let edit = issue::CommentEdit {
+        body: &req.body,
+        expected_version,
+    };
+    match issue::edit_comment(&state, &target, number, &comment_id, &req.actor, edit, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
