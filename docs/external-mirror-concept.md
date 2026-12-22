@@ -325,7 +325,7 @@ Purpose: a credential issued for one forge never reaches another.
 |---|---|---|
 | Tags | own planning (§2.5, #257): patterns, moves with a lease, re-tags, tree/blob tags; deletions as for branches (§7.2); conflict levels (§6.2, #298) | none |
 | Deletions | refs: propagated in both directions under `Confirm`/`Auto`, recorded, kept by `repack` and restorable by command (§7.2, §8.1, #258, #286); releases under `Auto`, or once approved under `Confirm`, local ones to the trash (§9.5, #523) | settings UI, preview and a restore button in the tab (#261) |
-| Divergence | the difference view (#295), a forced sync of one ref from the tab, recorded and restorable (§8.3, #296), and automatic conflict levels for branches and tags through the same path (§6.2, #298) | CLI (#297); conflict levels for releases and assets (they don't sync yet) |
+| Divergence | the difference view (#295), a forced sync of one ref from the tab, recorded and restorable (§8.3, #296), and automatic conflict levels for branches and tags through the same path (§6.2, #298) | CLI (#297); release conflict levels (`releases`) done in M6b; the `assets` level is stored with no effect |
 | Releases | local only (`ReleaseMeta`, assets, `releases/<tag>/`) | no remote counterpart, no link, no API client |
 | Rate limits | none | a throttled forge fails every tick |
 | Audit | `mirror.add/edit/delete` from the settings UI (`delete` with the number of records purged, §8.1); `mirror.deletion.*` for ref deletions (§7.2); `mirror.ref.force` and `mirror.ref.force.restored` (§8.3) | tag moves leave no trace (#260) |
