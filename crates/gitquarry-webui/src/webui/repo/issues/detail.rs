@@ -368,8 +368,8 @@ pub async fn render_issue_detail(
                     label { (t::milestone_label(locale)) }
                     (super::super::milestones::render_milestone_select(&selectable_milestones, issue.milestone, locale))
                 }
-                (choices.select(IssueField::Priority, issue.priority.as_deref(), locale))
-                (choices.select(IssueField::Kind, issue.kind.as_deref(), locale))
+                (choices.select(IssueField::Priority, "issue", issue.priority.as_deref(), locale))
+                (choices.select(IssueField::Kind, "issue", issue.kind.as_deref(), locale))
                 p { button type="submit" { (t::save_button(locale)) } }
             }
             (render_relations_form(&issue, &relations, repo_name, &csrf_html, locale))

@@ -76,12 +76,14 @@ impl<'a> FieldChoices<'a> {
     /// A labelled `<select>` named `priority`/`kind`, with an empty "none"
     /// option first. A `selected` id no longer in the list stays as an extra
     /// option so saving the form unchanged keeps it (tracker accepts an id
-    /// the issue already holds).
-    pub(super) fn select(&self, field: IssueField, selected: Option<&str>, locale: Locale) -> Markup {
-        let (name, id_attr, label) = match field {
-            IssueField::Priority => ("priority", "issue-priority", t::priority_label(locale)),
-            IssueField::Kind => ("kind", "issue-kind", t::kind_label(locale)),
+    /// the issue already holds). `scope` prefixes the control's id, so the
+    /// edit form and the sidebar picker on one page never share an id.
+    pub(super) fn select(&self, field: IssueField, scope: &str, selected: Option<&str>, locale: Locale) -> Markup {
+        let (name, label) = match field {
+            IssueField::Priority => ("priority", t::priority_label(locale)),
+            IssueField::Kind => ("kind", t::kind_label(locale)),
         };
+        let id_attr = format!("{scope}-{name}");
         let list = self.list(field);
         let orphan = selected.filter(|id| !list.iter().any(|c| c.id == *id));
         html! {

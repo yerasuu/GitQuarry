@@ -52,7 +52,12 @@ impl Sidebar<'_> {
     fn section(&self, id: &str, heading: &str, value: Markup, picker: Option<Markup>) -> Markup {
         html! {
             section class="sidebar-field" id=(id) {
-                h3 class="sidebar-field-title" { (heading) }
+                @if id == "sidebar-relations" {
+                    // The relations form below already carries this text as the page's heading.
+                    p class="sidebar-field-title" { (heading) }
+                } @else {
+                    h3 class="sidebar-field-title" { (heading) }
+                }
                 div class="sidebar-field-value" { (value) }
                 @if let Some(picker) = picker {
                     details class="picker" {
@@ -209,7 +214,7 @@ impl Sidebar<'_> {
             IssueField::Kind => ("kind", self.issue.kind.as_deref()),
         };
         self.can_manage
-            .then(|| self.form(name, self.choices.select(field, selected, self.locale)))
+            .then(|| self.form(name, self.choices.select(field, "picker", selected, self.locale)))
     }
 
     fn estimate_picker(&self) -> Option<Markup> {

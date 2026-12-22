@@ -61,6 +61,30 @@ async fn the_issue_page_labels_its_forms_and_keeps_its_headings_in_order() {
 }
 
 #[tokio::test]
+async fn the_issue_page_has_no_duplicated_element_ids() {
+    let f = tracker_fixture(&[]).await;
+    let created = issue::create(&f.tracker, &f.target, "Plan", "body", "alice")
+        .await
+        .unwrap();
+    let (app, alice) = manager(&f).await;
+
+    let html = body(&app, &alice, &format!("view=issue&number={}", created.number)).await;
+    let mut seen = std::collections::HashSet::new();
+    for id in html.split(" id=\"").skip(1).filter_map(|rest| rest.split('"').next()) {
+        assert!(seen.insert(id), "id {id} appears twice: {html}");
+    }
+    assert!(
+        seen.contains("issue-priority") && seen.contains("picker-priority"),
+        "{html}"
+    );
+    assert_eq!(
+        html.matches("<h3 class=\"subhead\" id=\"issue-relations\"").count(),
+        1,
+        "{html}"
+    );
+}
+
+#[tokio::test]
 async fn the_new_issue_form_labels_title_and_body_and_the_list_scopes_its_headers() {
     let f = tracker_fixture(&[]).await;
     issue::create(&f.tracker, &f.target, "Plan", "body", "alice")

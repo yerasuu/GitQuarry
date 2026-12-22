@@ -141,8 +141,8 @@ pub fn render_new_issue_form(
                 label for="issue-body" { (t::body_label(locale)) }
                 (composer::composer_textarea("issue-body", repo_name, if body.is_empty() { prefill } else { body }, locale))
             }
-            (choices.select(IssueField::Priority, priority, locale))
-            (choices.select(IssueField::Kind, kind, locale))
+            (choices.select(IssueField::Priority, "issue", priority, locale))
+            (choices.select(IssueField::Kind, "issue", kind, locale))
             p { button type="submit" { (t::create_issue_button(locale)) } }
         }
         (shortcuts::help_panel(repo_name, shortcuts::Shortcuts { new: true, search: false, edit: false }, locale))
