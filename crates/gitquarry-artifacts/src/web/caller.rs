@@ -2,6 +2,7 @@
 //! is in [`super`]'s module doc.
 
 use super::error::{ApiError, ErrorCode};
+use crate::error::Refused;
 use crate::state::ArtifactsState;
 use crate::validate::validate_owner_uid;
 use axum::http::HeaderMap;
@@ -13,6 +14,10 @@ use gitquarry_wire::artifacts::{
 pub(crate) const READ: PermissionLevel = PermissionLevel::Reporter;
 /// Publishing needs what pushing to the namespace's repos needs.
 pub(crate) const PUBLISH: PermissionLevel = PermissionLevel::Developer;
+/// Deleting needs more than publishing: it can't be undone, it takes other
+/// members' versions too, and deleting a package lets any namespace take its
+/// name. It is the tier that changes a repo's settings.
+const DELETE: PermissionLevel = PermissionLevel::Maintainer;
 
 pub(crate) struct Caller {
     username: Option<String>,
@@ -93,16 +98,8 @@ impl Caller {
     /// for package visibility, which doesn't exist yet), 403 when core says
     /// no, 502 when core can't be asked.
     pub(crate) async fn authorize(&self, state: &ArtifactsState, level: PermissionLevel) -> Result<&str, ApiError> {
-        let Some(username) = self.username.as_deref() else {
-            return Err(ApiError::new(ErrorCode::Unauthenticated, "authentication required")
-                .with_hint("log in to gitquarry or send a personal access token"));
-        };
-        let request = NamespacePermissionRequest {
-            username: username.to_string(),
-            owner: self.owner.clone(),
-            require: level,
-        };
-        if state.core.namespace_permission(&request).await? {
+        let username = self.username()?;
+        if self.holds(state, username, level).await? {
             Ok(username)
         } else {
             Err(ApiError::new(
@@ -110,5 +107,38 @@ impl Caller {
                 "you don't have access to this package namespace",
             ))
         }
+    }
+
+    /// [`Self::authorize`] for [`DELETE`], except that a caller who can't
+    /// even read the namespace gets the 404 of a package that doesn't exist.
+    pub(crate) async fn authorize_delete(&self, state: &ArtifactsState) -> Result<&str, ApiError> {
+        let username = self.username()?;
+        if self.holds(state, username, DELETE).await? {
+            Ok(username)
+        } else if self.holds(state, username, READ).await? {
+            Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "deleting packages needs the maintainer role in this namespace",
+            )
+            .with_hint("ask a maintainer or an owner of the namespace"))
+        } else {
+            Err(ApiError::refused(&Refused::NoSuchPackage))
+        }
+    }
+
+    fn username(&self) -> Result<&str, ApiError> {
+        self.username.as_deref().ok_or_else(|| {
+            ApiError::new(ErrorCode::Unauthenticated, "authentication required")
+                .with_hint("log in to gitquarry or send a personal access token")
+        })
+    }
+
+    async fn holds(&self, state: &ArtifactsState, username: &str, level: PermissionLevel) -> Result<bool, ApiError> {
+        let request = NamespacePermissionRequest {
+            username: username.to_string(),
+            owner: self.owner.clone(),
+            require: level,
+        };
+        Ok(state.core.namespace_permission(&request).await?)
     }
 }

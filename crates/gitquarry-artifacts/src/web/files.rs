@@ -32,6 +32,14 @@ pub(crate) async fn owned_package(
     }
 }
 
+/// Runs `work` in a task of its own and waits for it. A handler's future is
+/// dropped when its client hangs up; `work` goes on to its end.
+pub(crate) async fn detached<T: Send + 'static>(
+    work: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(work).await.context("a package request's task stopped")?
+}
+
 /// Streams `body` to a tempfile through [`blob::spool`], so at most
 /// `max_bytes` of it reach the disk and none of it is held in memory.
 pub(crate) async fn spool_body(body: Body, max_bytes: u64) -> anyhow::Result<tempfile::NamedTempFile> {

@@ -5,6 +5,7 @@
 
 use crate::config::Limits;
 use crate::core_client::CoreClient;
+use crate::storage::reclaim::Removals;
 use gitquarry_wire::ipc::AcceptedTokens;
 use s3db::{Backend, Cipher};
 use std::sync::Arc;
@@ -20,6 +21,7 @@ pub struct ArtifactsState {
     /// request to [`crate::web::router`] must carry, which is also what makes
     /// its identity headers trustworthy.
     pub accepted_tokens: Arc<AcceptedTokens>,
+    pub(crate) removals: Arc<Removals>,
     downloads: Arc<Semaphore>,
     publishes: Arc<Semaphore>,
 }
@@ -50,6 +52,7 @@ impl ArtifactsState {
             downloads: semaphore(limits.max_concurrent_downloads),
             publishes: semaphore(limits.max_concurrent_publishes),
             limits,
+            removals: Arc::default(),
             accepted_tokens: Arc::new(accepted_tokens),
         }
     }

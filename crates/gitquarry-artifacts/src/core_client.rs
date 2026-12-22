@@ -6,9 +6,10 @@
 //! `docs/artifacts-concept.md`'s IPC design decision).
 
 use anyhow::{Context, Result, anyhow, bail};
-use gitquarry_wire::artifacts::{NamespacePermissionRequest, NamespacePermissionResponse};
+use gitquarry_wire::artifacts::{NamespacePermissionRequest, NamespacePermissionResponse, PackageRemovalReport};
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use reqwest::Url;
+use serde::Serialize;
 
 #[derive(Clone)]
 pub struct CoreClient {
@@ -77,21 +78,39 @@ impl CoreClient {
     /// status, or its body isn't a [`NamespacePermissionResponse`].
     pub async fn namespace_permission(&self, request: &NamespacePermissionRequest) -> Result<bool> {
         let url = self.url(&["artifacts", "namespace-permission"])?;
+        let resp = self.post(&url, request).await?;
+        let body: NamespacePermissionResponse = resp
+            .json()
+            .await
+            .with_context(|| CoreUnavailable(format!("core's response from {url} wasn't valid JSON")))?;
+        Ok(body.ok)
+    }
+
+    /// `POST /_internal/artifacts/package-removal`: a delete, for core's
+    /// audit trail.
+    ///
+    /// # Errors
+    ///
+    /// `CoreUnavailable`, as [`Self::namespace_permission`].
+    pub async fn report_removal(&self, report: &PackageRemovalReport) -> Result<()> {
+        let url = self.url(&["artifacts", "package-removal"])?;
+        self.post(&url, report).await?;
+        Ok(())
+    }
+
+    /// Any answer but a 2xx is an error.
+    async fn post<T: Serialize>(&self, url: &Url, body: &T) -> Result<reqwest::Response> {
         let resp = self
             .http
             .post(url.as_str())
             .signed(&self.internal_token)
-            .json(request)
+            .json(body)
             .send()
             .await
             .with_context(|| CoreUnavailable(format!("couldn't reach core at {url}")))?;
         if !resp.status().is_success() {
             bail!(CoreUnavailable(format!("core at {url} returned {}", resp.status())));
         }
-        let body: NamespacePermissionResponse = resp
-            .json()
-            .await
-            .with_context(|| CoreUnavailable(format!("core's response from {url} wasn't valid JSON")))?;
-        Ok(body.ok)
+        Ok(resp)
     }
 }

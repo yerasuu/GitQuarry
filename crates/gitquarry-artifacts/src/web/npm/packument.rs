@@ -29,6 +29,7 @@
 //! read them, and ignore a version with no time, so a packument that left
 //! them out would let a version published a minute ago through.
 
+use super::unpublish::Revision;
 use super::{DEFAULT_REGISTRY_URL, FORMAT};
 use crate::error::Refused;
 use crate::state::ArtifactsState;
@@ -139,6 +140,8 @@ struct Packument {
     /// When the package was first published, in Unix seconds; `None` for an
     /// entry whose stamp doesn't parse.
     created: Option<u64>,
+    /// As `head` holds them, for `_rev`.
+    tags: PackageTags,
 }
 
 impl Packument {
@@ -147,7 +150,7 @@ impl Packument {
         name: String,
         form: Form,
         registry: &str,
-        tags: &PackageTags,
+        tags: PackageTags,
         created_at: &str,
     ) -> Result<Self> {
         let mut head = Vec::new();
@@ -169,6 +172,7 @@ impl Packument {
             form,
             head: Bytes::from(head),
             created: created_at.parse().ok(),
+            tags,
         })
     }
 
@@ -200,7 +204,8 @@ impl Packument {
     }
 
     /// What follows the last version: the closing brace of `versions`, then
-    /// `time` or `modified`, then the closing brace of the document.
+    /// `_rev` (full form, which is the one npm unpublishes from), `time` or
+    /// `modified`, then the closing brace of the document.
     ///
     /// Versions are stamped in Unix seconds and written as ISO 8601 UTC, as
     /// npm expects. One whose stamp doesn't parse (a record from before
@@ -209,10 +214,13 @@ impl Packument {
     /// stamp for a dist-tag change; `created` is the package's own stamp, or
     /// the earliest version when that one is unusable. With no usable stamp
     /// at all, both are omitted.
-    fn tail(&self, times: &[(String, u64)]) -> Result<Bytes> {
+    fn tail(&self, times: &[(String, u64)], revision: Revision) -> Result<Bytes> {
         let latest = times.iter().map(|(_, secs)| *secs).chain(self.created).max();
         let created = self.created.or_else(|| times.iter().map(|(_, secs)| *secs).min());
         let mut tail = vec![b'}'];
+        if let Form::Full = self.form {
+            tail.extend_from_slice(format!(r#","_rev":"{}""#, revision.finish(&self.tags)).as_bytes());
+        }
         match (self.form, latest, created) {
             (Form::Full, Some(latest), Some(created)) => {
                 tail.extend_from_slice(br#","time":{"created":""#);
@@ -260,6 +268,7 @@ struct Cursor {
     wrote_version: bool,
     /// Each version's publish time in Unix seconds, for the tail.
     times: Vec<(String, u64)>,
+    revision: Revision,
     written_bytes: u64,
 }
 
@@ -272,6 +281,7 @@ impl Cursor {
             listing: Listing::Next(None),
             wrote_version: false,
             times: Vec::new(),
+            revision: Revision::default(),
             written_bytes: 0,
         }
     }
@@ -328,7 +338,10 @@ impl Cursor {
                         None => Listing::Exhausted,
                     };
                 }
-                Listing::Exhausted => return Ok(Some(self.doc.tail(&self.times)?)),
+                Listing::Exhausted => {
+                    let revision = std::mem::take(&mut self.revision);
+                    return Ok(Some(self.doc.tail(&self.times, revision)?));
+                }
                 Listing::Closed => return Ok(None),
             }
         }
@@ -340,9 +353,8 @@ impl Cursor {
         let (meta, _) =
             package::get_package_version(state.backend.as_ref(), &state.cipher, FORMAT, &self.doc.name, version)
                 .await?;
-        // Listed but gone by the time it is read: only a package delete
-        // removes versions, and the packument of a deleted package may as
-        // well stop listing them.
+        // Listed but deleted by the time it is read, so left out as if it
+        // had been deleted before.
         let Some(meta) = meta else {
             return Ok(None);
         };
@@ -355,6 +367,7 @@ impl Cursor {
         entry.push(b':');
         serde_json::to_writer(&mut entry, &manifest).context("writing a packument entry")?;
         self.wrote_version = true;
+        self.revision.version(&meta.version);
         if let Ok(secs) = meta.uploaded_at.parse() {
             self.times.push((meta.version, secs));
         }
@@ -434,7 +447,7 @@ pub(crate) async fn handler_packument(
         name.clone(),
         form,
         registry,
-        &tags,
+        tags.clone(),
         &package.created_at,
     )?);
     let doc = match check(&doc).await {
@@ -448,7 +461,7 @@ pub(crate) async fn handler_packument(
                 name,
                 Form::Abbreviated,
                 registry,
-                &tags,
+                tags,
                 &package.created_at,
             )?);
             check(&doc).await?;

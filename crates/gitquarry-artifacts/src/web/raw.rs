@@ -62,43 +62,47 @@ pub(crate) async fn handler_put(
                 .to_str()
                 .map_err(|_| ApiError::new(ErrorCode::InvalidParameter, "invalid sha256 header"))?;
             validate_sha256(raw).map_err(|e| ApiError::invalid(&e))?;
-            Some(raw)
+            Some(raw.to_string())
         }
     };
-    let username = caller.authorize(&state, PUBLISH).await?;
-    let _slot = state.publish_slot()?;
+    let username = caller.authorize(&state, PUBLISH).await?.to_string();
+    let slot = state.publish_slot()?;
     let spooled = files::spool_body(body, state.limits.max_blob_bytes).await?;
-    let published = domain::publish_version(
-        state.backend.as_ref(),
-        &state.cipher,
-        &state.limits,
-        FORMAT,
-        &name,
-        NewPackageVersion {
-            owner: &caller.owner,
-            version: &version,
-            files: vec![NewPackageFile {
-                filename: &filename,
-                source: spooled.path(),
-                sha256: declared,
-            }],
-            format_metadata: serde_json::Value::Null,
-            uploaded_by: username,
-        },
-    )
-    .await?;
-    let file = published
-        .files
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("a published raw version has no file"))?;
-    let body = Published {
-        name: &name,
-        version: &published.version,
-        filename: &file.filename,
-        sha256: &file.sha256,
-        size: file.size,
-    };
-    Ok((StatusCode::CREATED, Json(body)).into_response())
+    files::detached(async move {
+        let _slot = slot;
+        let published = domain::publish_version(
+            state.backend.as_ref(),
+            &state.cipher,
+            &state.limits,
+            FORMAT,
+            &name,
+            NewPackageVersion {
+                owner: &caller.owner,
+                version: &version,
+                files: vec![NewPackageFile {
+                    filename: &filename,
+                    source: spooled.path(),
+                    sha256: declared.as_deref(),
+                }],
+                format_metadata: serde_json::Value::Null,
+                uploaded_by: &username,
+            },
+        )
+        .await?;
+        let file = published
+            .files
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("a published raw version has no file"))?;
+        let body = Published {
+            name: &name,
+            version: &published.version,
+            filename: &file.filename,
+            sha256: &file.sha256,
+            size: file.size,
+        };
+        Ok((StatusCode::CREATED, Json(body)).into_response())
+    })
+    .await
 }
 
 async fn find_file(

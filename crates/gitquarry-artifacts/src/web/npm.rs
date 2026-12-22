@@ -13,6 +13,7 @@ use super::caller::{Caller, PUBLISH, READ};
 use super::error::{ApiError, ErrorCode};
 use super::files;
 use crate::domain::package::{self as domain, NewPackageFile, NewPackageVersion};
+use crate::domain::removal::drop_version_tags;
 use crate::error::Refused;
 use crate::state::ArtifactsState;
 use crate::storage::package::{self, PackageFile, PackageTags};
@@ -31,8 +32,10 @@ use std::sync::Arc;
 
 mod body;
 mod packument;
+mod unpublish;
 
 pub(crate) use packument::handler_packument;
+pub(crate) use unpublish::{handler_unpublish_package, handler_unpublish_tarball, handler_unpublish_version};
 
 const FORMAT: &str = "npm";
 
@@ -71,6 +74,16 @@ fn invalid(message: &'static str) -> ApiError {
 fn tarball_filename(name: &str, version: &str) -> String {
     let bare = name.rsplit('/').next().unwrap_or(name);
     format!("{bare}-{version}.tgz")
+}
+
+/// The version whose [`tarball_filename`] is `filename`.
+fn tarball_version<'a>(name: &str, filename: &'a str) -> Option<&'a str> {
+    let bare = name.rsplit('/').next().unwrap_or(name);
+    filename
+        .strip_prefix(bare)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|rest| rest.strip_suffix(".tgz"))
+        .filter(|version| validate_version(version).is_ok())
 }
 
 #[derive(Deserialize)]
@@ -211,7 +224,22 @@ fn prepare(spooled: &std::path::Path, name: &str, max_blob_bytes: u64) -> Result
     })
 }
 
+/// Points `tags` at `version`, unless it has been deleted since it was
+/// published: the check comes after the write, and a delete drops the tags
+/// after the record, so whichever is second sees the other.
 async fn tag_version(state: &ArtifactsState, name: &str, version: &str, tags: &[String]) -> anyhow::Result<()> {
+    let (backend, cipher) = (state.backend.as_ref(), state.cipher.as_ref());
+    write_tags(state, name, version, tags).await?;
+    if domain::fetch_version(backend, cipher, FORMAT, name, version)
+        .await?
+        .is_none()
+    {
+        drop_version_tags(backend, cipher, FORMAT, name, version).await?;
+    }
+    Ok(())
+}
+
+async fn write_tags(state: &ArtifactsState, name: &str, version: &str, tags: &[String]) -> anyhow::Result<()> {
     for _ in 0..TAG_WRITE_ATTEMPTS {
         let (PackageTags(mut current), etag) =
             package::get_tags(state.backend.as_ref(), &state.cipher, FORMAT, name).await?;
@@ -294,7 +322,7 @@ pub(crate) async fn handler_publish(
     let caller = Caller::from_headers(&headers, &state)?;
     let namespace = caller.publish_namespace()?;
     validate_package_name(FORMAT, &name).map_err(|e| ApiError::invalid(&e))?;
-    let username = caller.authorize(&state, PUBLISH).await?;
+    let username = caller.authorize(&state, PUBLISH).await?.to_string();
     check_scope(&state, &caller, namespace, &name).await?;
     let slot = state.publish_slot()?;
     let max_blob_bytes = state.limits.max_blob_bytes;
@@ -312,34 +340,38 @@ pub(crate) async fn handler_publish(
     })?;
     // A blocking task runs on after its handler is dropped with the
     // connection, so it carries the slot until it is done with the disk.
-    let (prepared, _slot) = {
+    let (prepared, slot) = {
         let name = name.clone();
         tokio::task::spawn_blocking(move || (prepare(spooled.path(), &name, max_blob_bytes), slot))
             .await
             .context("the publish body parser stopped")?
     };
     let prepared = prepared?;
-    domain::publish_version(
-        state.backend.as_ref(),
-        &state.cipher,
-        &state.limits,
-        FORMAT,
-        &name,
-        NewPackageVersion {
-            owner: &caller.owner,
-            version: &prepared.version,
-            files: vec![NewPackageFile {
-                filename: &prepared.filename,
-                source: prepared.tarball.path(),
-                sha256: Some(&prepared.sha256),
-            }],
-            format_metadata: Value::Object(prepared.manifest),
-            uploaded_by: username,
-        },
-    )
-    .await?;
-    tag_version(&state, &name, &prepared.version, &prepared.tags).await?;
-    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "id": name }))).into_response())
+    files::detached(async move {
+        let _slot = slot;
+        domain::publish_version(
+            state.backend.as_ref(),
+            &state.cipher,
+            &state.limits,
+            FORMAT,
+            &name,
+            NewPackageVersion {
+                owner: &caller.owner,
+                version: &prepared.version,
+                files: vec![NewPackageFile {
+                    filename: &prepared.filename,
+                    source: prepared.tarball.path(),
+                    sha256: Some(&prepared.sha256),
+                }],
+                format_metadata: Value::Object(prepared.manifest),
+                uploaded_by: &username,
+            },
+        )
+        .await?;
+        tag_version(&state, &name, &prepared.version, &prepared.tags).await?;
+        Ok((StatusCode::CREATED, Json(json!({ "ok": true, "id": name }))).into_response())
+    })
+    .await
 }
 
 async fn find_tarball(
@@ -354,13 +386,7 @@ async fn find_tarball(
         .map_err(|e| ApiError::invalid(&e))?;
     caller.authorize(state, READ).await?;
     files::owned_package(state, FORMAT, name, &caller.owner).await?;
-    let bare = name.rsplit('/').next().unwrap_or(name);
-    let version = filename
-        .strip_prefix(bare)
-        .and_then(|rest| rest.strip_prefix('-'))
-        .and_then(|rest| rest.strip_suffix(".tgz"))
-        .filter(|version| validate_version(version).is_ok())
-        .ok_or_else(|| ApiError::not_found("no such tarball"))?;
+    let version = tarball_version(name, filename).ok_or_else(|| ApiError::not_found("no such tarball"))?;
     let found = domain::fetch_version(state.backend.as_ref(), &state.cipher, FORMAT, name, version).await?;
     found
         .and_then(|meta| meta.files.into_iter().find(|f| f.filename == filename))

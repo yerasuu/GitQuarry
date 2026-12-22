@@ -39,7 +39,7 @@
 //! Every route then asks core, through
 //! [`crate::core_client::CoreClient::namespace_permission`], whether the
 //! caller holds the tier it needs over that namespace (`caller::READ` to
-//! download, `caller::PUBLISH` to publish); a username is never taken as
+//! download, `caller::PUBLISH` to publish, `caller::DELETE` to delete); a username is never taken as
 //! permission by itself. A personal access token's `packages:*` scopes are
 //! core's to enforce before it forwards the request: artifacts sees only the
 //! identity core settled on.
@@ -52,11 +52,12 @@ mod files;
 mod idle_body;
 mod npm;
 mod raw;
+mod removal;
 
 use crate::state::ArtifactsState;
 use anyhow::{Context, Result};
 use axum::Router;
-use axum::routing::get;
+use axum::routing::{delete, get, put};
 use error::ApiError;
 use gitquarry_wire::shutdown::{Grace, ModuleShutdown};
 use std::sync::Arc;
@@ -92,6 +93,19 @@ pub fn router(state: Arc<ArtifactsState>) -> Router {
         .route(
             "/_packages/npm/{name}/-/{filename}",
             get(npm::handler_tarball).head(npm::handler_tarball_head),
+        )
+        .route(
+            "/_packages/npm/{name}/-rev/{rev}",
+            put(npm::handler_unpublish_version).delete(npm::handler_unpublish_package),
+        )
+        .route(
+            "/_packages/npm/{name}/-/{filename}/-rev/{rev}",
+            delete(npm::handler_unpublish_tarball),
+        )
+        .route("/_internal/packages/{format}/{name}", delete(removal::handler_package))
+        .route(
+            "/_internal/packages/{format}/{name}/versions/{version}",
+            delete(removal::handler_version),
         )
         .fallback(handler_unmatched)
         .with_state(state)
