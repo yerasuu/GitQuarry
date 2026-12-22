@@ -31,6 +31,12 @@ serves for the running version.
   event instead of a comment.
 - The issue list takes a query (`is:open label:x assignee:me`) with quick
   filters, and the issue forms have a Write/Preview markdown composer.
+- `gq issue`, `gq milestone` and `gq board` drive the issue tracker from the
+  command line over `/_api/v1`: list (with `--q`), view (`--timeline`),
+  create, edit, close, reopen, comment and batch (up to 100 operations from a
+  file or stdin); milestones; and the board's cards. Edits take `--if-match`
+  (a stale version is exit 5, `edit_conflict`), every write takes `--dry-run`
+  and `--idempotency-key`, and `--json` prints the server's answer.
 
 - Release sync for external mirrors, with `sync_releases` on: title, notes,
   draft and prerelease flags and assets, both ways, in the periodic sweep and

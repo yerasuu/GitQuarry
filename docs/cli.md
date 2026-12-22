@@ -35,6 +35,11 @@ gq auth status
 | `gq group member add` / `edit` / `remove GROUP USER [--role ROLE]` | A group's members (its owners) |
 | `gq mr list` / `view` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number |
 | `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
+| `gq issue list` / `view` / `create` / `edit` / `close` / `reopen` | Issues, by number (`tracker:read` to read, `tracker:write` to change). `list --q QUERY --status S` takes the tracker's search syntax; `view --timeline` adds comments and events; `edit` takes `--title`, `--body`, `--label`, `--assignee`, `--milestone`, `--priority`, `--kind` and `--if-match VERSION` |
+| `gq issue comment list` / `add` / `edit` / `delete` | An issue's comments; `edit` takes `--if-match` with the comment's `etag`, `delete` asks first |
+| `gq issue batch --input FILE\|-` | Up to 100 creates, edits, closes, reopens and comments from a JSON file in one request (`POST .../issues/batch`); not a transaction, exits 0 when the batch ran, whatever each operation answered |
+| `gq milestone list` / `view` / `create` / `edit` / `close` / `reopen` | Milestones, by number; `--due-date` and `--start-date` as `YYYY-MM-DD` or `none`, `edit --if-match VERSION` |
+| `gq board show` / `add-card` / `move-card` / `remove-card` | The kanban board: columns by `index`, cards by `id`; `add-card --column I (--issue N \| --mr N \| --note TEXT)`, `move-card ID --column I [--position P]`; `remove-card` asks first |
 | `gq release asset upload` / `download` / `delete` | Release assets, streamed both ways; `download -o -` writes to stdout |
 | `gq api <METHOD> <PATH> [-F k=v] [-f k=v] [--input FILE]` | Any `/_api/v1` endpoint, raw JSON out |
 | `gq api spec` | The OpenAPI document of every endpoint (`GET /_api/v1/openapi.json`); `gq api GET /` prints the index |
@@ -91,10 +96,23 @@ and answers what it would do, changing nothing. `release asset upload
 --dry-run` sends no file, only its size as `?size=`, which the server checks
 against the 2 GiB cap. Each run sends a fresh
 `Idempotency-Key`; pass `--idempotency-key` to make a retry of the same write
-safe. `mr merge`, `release delete`, `release asset delete`, `token revoke`,
+safe. `mr merge`, `release delete`, `release asset delete`, `issue comment delete`, `board remove-card`, `token revoke`,
 `user delete`, `group delete` and `group member remove` ask y/N on a
 terminal and otherwise refuse with exit 2 unless `--yes`. A read answered
 429 with a short `Retry-After` is retried once.
+
+**Tracker versions.** `issue view` and `milestone view` add the `ETag` header
+to the JSON as `etag`, and `issue comment list` carries each comment's own;
+`--if-match VERSION` (the value as shown, quotes optional, or `*`) on `issue
+edit`, `issue comment edit` and `milestone edit` holds the write to that
+version. A stale one, or a change that landed between the command's read and
+its write, exits 5 with `error.code` `edit_conflict` and writes nothing: view
+the item again and redo the edit. Board writes have no version; one that lost
+a race with another writer is the same exit 5. Every tracker write takes
+`--dry-run` and `--idempotency-key` like the others. A server without
+`[tracker]`, or whose tracker does not answer, exits 8 with code
+`tracker_unavailable`; a token without `tracker:read` or `tracker:write` exits
+3 with code `forbidden`.
 
 **Audit.** `GET /_api/v1/tokens/self/audit` (any API token, no scope needed,
 rate-limited like every read) lists the writes the token itself made through
