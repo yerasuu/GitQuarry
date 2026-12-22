@@ -321,10 +321,11 @@ impl Remote {
     /// sure this is really what an operator wanted (see
     /// `webui::repo_settings`'s confirmation-by-typing-the-name).
     ///
-    /// `config.json` goes last, after everything else is confirmed gone:
-    /// while it stays, the repo is still listed, still soft-deleted and
-    /// still carries its purge claim, so a wipe that stopped half-way can be
-    /// found and run again instead of leaving objects no listing reaches.
+    /// The manifest and `config.json` go last, after everything else is
+    /// confirmed gone: [`list_repo_paths`] finds a repo by its manifest and
+    /// a selection reads its config, so while both stay a wipe that stopped
+    /// half-way is still listed as soft-deleted and claimed for purge, and
+    /// can be run again instead of leaving objects no listing reaches.
     ///
     /// # Errors
     ///
@@ -332,12 +333,12 @@ impl Remote {
     /// best-effort `delete_many` answers that with a count, not an error).
     pub async fn delete_all(&self) -> Result<()> {
         let prefix = self.key("");
-        let config_key = self.key(REPO_CONFIG_SUFFIX);
-        let (config, rest): (Vec<_>, Vec<_>) = list_all_keys(self.backend.as_ref(), &prefix)
+        let last = [self.key(MANIFEST_SUFFIX), self.key(REPO_CONFIG_SUFFIX)];
+        let (last, rest): (Vec<_>, Vec<_>) = list_all_keys(self.backend.as_ref(), &prefix)
             .await?
             .into_iter()
-            .partition(|key| *key == config_key);
-        for keys in [rest, config] {
+            .partition(|key| last.contains(key));
+        for keys in [rest, last] {
             if keys.is_empty() {
                 continue;
             }

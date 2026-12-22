@@ -299,12 +299,18 @@ async fn a_wipe_that_leaves_objects_fails_and_can_run_again() {
     let failed = repo::purge(&ctx, &resolved, "team/proj").await;
     std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(failed.is_err());
-    // The config outlives the rest, so the half-wiped repo is still found
-    // as deleted and claimed, and can't be restored into a broken state.
+    // The manifest and config outlive the rest, so the half-wiped repo is
+    // still listed, deleted and claimed, and can't be restored broken.
     let (config, _etag) = resolved.remote.get_repo_config().await.unwrap();
     assert!(config.deleted_at.is_some());
     assert!(config.purge_started_at.is_some());
     assert!(repo::restore(&ctx, &resolved).await.is_err());
+    assert!(
+        storage::remote::list_repo_paths(ctx.backend().as_ref())
+            .await
+            .unwrap()
+            .contains(&resolved.uid)
+    );
 
     repo::purge(&ctx, &resolved, "team/proj").await.unwrap();
     let prefix = format!("repos/{}/", resolved.uid.as_str());
