@@ -820,6 +820,11 @@ fn api_v3(
             let id = gh.next_release_id;
             let mut stored = parsed.clone();
             stored["id"] = json!(id);
+            // GitHub stamps both; `published_at` stays null for a draft.
+            let now = gitquarry_wire::time::now_stamp();
+            stored["created_at"] = json!(now);
+            let draft = parsed.get("draft").and_then(Value::as_bool).unwrap_or(false);
+            stored["published_at"] = if draft { Value::Null } else { json!(now) };
             gh.releases.push(FakeRelease {
                 id,
                 tag_name: tag.to_string(),

@@ -501,9 +501,47 @@ A force that fails otherwise (the forge refuses the push, the repo's policy
 refuses the sha here) is a per-ref `Error`. A failure to read the guards
 resolves nothing that run.
 
-**Releases and assets.** Their levels are stored and validated but have no
-effect: neither syncs yet (#266, #271). The settings form says so next to
-both selects. The date fields `NewestWins` would compare for them are §14's.
+**Releases** (#520, `releases/resolve.rs`). A release the release pass
+plans `Conflict` (changed on both sides since its link, or on both sides
+with no link and different) is settled by `on_diverge.releases`, in the same
+pass, only from a fresh listing (`Remote::Listed`; after a 304 nothing
+differs from the link, so nothing conflicts):
+
+- `LocalWins` writes the forge, `RemoteWins` this repo; each only when the
+  direction writes that side.
+- `NewestWins` compares `ReleaseMeta::created_at` here against the forge's
+  `published_at` (`created_at` for a draft), parsed by
+  `forge_clients::stamp::to_unix`. Nothing is decided when the two are
+  `RELEASE_DATE_TOLERANCE` (10 min) or less apart (two clocks), when either
+  is unreadable or more than `conflict::MAX_FUTURE_SKEW` ahead of this
+  server's clock, or when either side is a copy a mirror made: a local
+  release whose `created_by` is `mirror:<id>`, or a forge release this
+  mirror pushed (`ExternalReleaseLink::remote_is_copy`, set by the create
+  and cleared when the forge id changes). A copy's date is when it was
+  copied, so it would otherwise always win. In practice it decides only for
+  releases created separately on each side.
+- The forge side is read again by id (`ReleaseApi::get_release`) right
+  before the `PATCH`, which takes no precondition on GitHub; a digest other
+  than the listed one fails the tag for this pass ("edited on the forge
+  during the sync") and nothing is written. Every edit of a forge release
+  does this, not only a resolution. This repo's side is written with the
+  etag it was read at.
+- Before the overwrite, the losing version (title, notes, draft,
+  prerelease, forge id for the forge's, time, level) is appended to
+  `ExternalReleaseLink::overwritten`, at most `MAX_OVERWRITTEN` (3), oldest
+  dropped, no duplicate of the newest entry. Putting it back is a one-sided
+  edit by hand, which the next pass copies over as an ordinary update.
+- Audited as `mirror.release.force`, actor `mirror:<id>`, detail `<mirror
+  id>: release <tag> on <side> overwritten with the <winner> version
+  (automatic: on divergence <level>)`. Listed in `ReleaseReport::resolved`;
+  the release is `InSync` afterwards.
+
+Unlike refs, a release overwrite has no `ForcedOverwrite` record, no
+restore button and no share of `MAX_FORCES_PER_WINDOW`: its loss is
+metadata, kept in the link.
+
+**Assets.** Their level is stored and validated but has no effect until
+assets sync (#271). The settings form says so next to its select.
 
 **`sync_priority`** (0 to 100, default 50) orders the mirrors of one repo in
 `sync_repo_mirrors`: highest first, equal priorities by id
@@ -1214,7 +1252,7 @@ Not decided:
   the mirror object only, so its `pending-deletions` (and `mr-links`) stay in
   the bucket, listed by no command, purged by no run and no longer kept by
   `repack` (§8.1).
-- The exact "newest" date fields for releases and assets (#298).
+- The exact "newest" date field for assets (#298); releases' are §6.2's.
 - Whether release deletion has its own switch separate from `sync_releases`
   (#269 says "if the owner separates it").
 - Whether GitLab binaries go through the generic package registry (a separate

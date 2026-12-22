@@ -19,7 +19,8 @@ use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
 
-use crate::access::UPDATE_MAX_RETRIES;
+use crate::access::{OnDiverge, UPDATE_MAX_RETRIES};
+use crate::divergence::Side;
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -60,6 +61,39 @@ pub struct ExternalReleaseLink {
     /// release after a failure; 0 when it is not backing off.
     #[serde(default)]
     pub retry_after: u64,
+    /// The forge release under [`Self::remote_id`] was created by this
+    /// mirror's push, so its dates are the push's, not the release's.
+    /// `OnDiverge::NewestWins` decides nothing on such a date.
+    #[serde(default)]
+    pub remote_is_copy: bool,
+    /// The versions a conflict level overwrote, oldest first, at most
+    /// [`MAX_OVERWRITTEN`]: what a user puts back by hand to undo an
+    /// automatic resolution. Written before the overwrite itself.
+    #[serde(default)]
+    pub overwritten: Vec<OverwrittenRelease>,
+}
+
+/// How many [`OverwrittenRelease`]s a link keeps. Every pass reads every
+/// link, and notes may run to a megabyte, so the history is short: the
+/// oldest goes when a new one comes.
+pub const MAX_OVERWRITTEN: usize = 3;
+
+/// One side's release as it was just before a conflict level overwrote it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OverwrittenRelease {
+    /// The side that lost.
+    pub side: Side,
+    pub title: String,
+    pub notes: String,
+    pub draft: bool,
+    pub prerelease: bool,
+    /// The forge's release id when [`Self::side`] is the forge's, else empty.
+    #[serde(default)]
+    pub remote_id: String,
+    /// When it was overwritten, `YYYY-MM-DDTHH:MM:SSZ`.
+    pub overwritten_at: String,
+    /// The level that overwrote it.
+    pub policy: OnDiverge,
 }
 
 /// One asset of a linked release: what §9.3's sync compares and deletes.

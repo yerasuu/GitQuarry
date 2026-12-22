@@ -2,7 +2,7 @@
 //! tag, apply, then write every tag's status in one mirror write.
 
 use super::delete::{self, Candidate, Doomed, Survivor, Verdict};
-use super::{ReleasePlan, ReleaseReport, ReleaseSide, ReleaseSkip, plan_release};
+use super::{ReleasePlan, ReleaseReport, ReleaseSide, ReleaseSkip, plan_release, resolve};
 use crate::access::{self, ExternalMirror, RefDeletionMode, RefSyncStatus, ReleaseSyncState};
 use crate::engine::SyncTrigger;
 use crate::release_link::{self, ExternalReleaseLink};
@@ -36,7 +36,7 @@ pub(super) fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn local_fields(meta: &ReleaseMeta) -> ReleaseFields {
+pub(super) fn local_fields(meta: &ReleaseMeta) -> ReleaseFields {
     ReleaseFields {
         title: meta.title.clone(),
         notes: meta.notes.clone(),
@@ -303,6 +303,20 @@ pub(super) async fn run(
             }
             (plan, _) => plan,
         };
+        let resolution = match (plan, &local, remote) {
+            (ReleasePlan::Conflict, Some(local), Some(Remote::Listed(r))) => {
+                resolve::written_side(mirror, &local.meta, r, link, now).map(|side| (side, *r))
+            }
+            _ => None,
+        };
+        let (plan, resolution) = match resolution {
+            Some((ReleaseSide::Local, r))
+                if release::check_text(&r.fields.title, &r.fields.notes, gitquarry_i18n::Locale::DEFAULT).is_err() =>
+            {
+                (ReleasePlan::Skip(ReleaseSkip::TooLarge), None)
+            }
+            resolution => (plan, resolution),
+        };
         let target = Target {
             ctx,
             resolved,
@@ -310,7 +324,15 @@ pub(super) async fn run(
             api,
             tag,
         };
-        match target.apply(plan, local, remote, link).await {
+        let applied = match (resolution, local) {
+            (Some((side, r)), Some(local)) => target.overwrite(side, local.meta, &local.etag, r).await,
+            (_, local) => target.apply(plan, local, remote, link).await,
+        };
+        match applied {
+            Ok(()) if let Some((side, _)) = resolution => {
+                status.insert(tag.to_string(), ReleaseSyncState::InSync);
+                report.resolved.push((tag.to_string(), side));
+            }
             Ok(()) => match plan {
                 ReleasePlan::Forget => {
                     status.remove(tag);
@@ -350,11 +372,7 @@ pub(super) async fn run(
     }
 
     if report.postponed.is_none() && !candidates.is_empty() {
-        let (config, _etag) = resolved.remote.get_repo_config().await?;
-        let repo = match config.full_name.as_str() {
-            "" => uid.as_str(),
-            name => name,
-        };
+        let repo = repo_name(resolved).await?;
         let run = delete::Run {
             ctx,
             resolved,
@@ -362,7 +380,7 @@ pub(super) async fn run(
             api,
             spent: deletions_spent,
             prior: &mirror.release_status,
-            repo,
+            repo: &repo,
         };
         delete::apply(run, candidates, &mut report, &mut status).await;
     }
@@ -377,6 +395,7 @@ pub(super) async fn run(
         .iter()
         .chain(&report.updated)
         .chain(&report.deleted)
+        .chain(&report.resolved)
         .any(|(_, side)| *side == ReleaseSide::Remote);
     let etag = match (wrote_forge, clean, remote_list.is_some()) {
         (true, _, _) => None,
@@ -400,6 +419,16 @@ pub(super) async fn run(
         );
     }
     Ok(report)
+}
+
+/// The name a repo's audit entries are recorded under: its full name, or
+/// its uid when it has none.
+pub(super) async fn repo_name(resolved: &ResolvedRepo) -> Result<String> {
+    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    Ok(match config.full_name.as_str() {
+        "" => resolved.uid.to_string(),
+        name => name.to_string(),
+    })
 }
 
 /// One tag's writes, with what every one of them needs.
@@ -426,7 +455,7 @@ impl Target<'_> {
                     let (Some(local), Some(remote)) = (local, remote) else {
                         bail!("release {tag} in sync without both sides");
                     };
-                    self.write_link(remote.id()?, local_fields(&local.meta).digest(), remote.digest())
+                    self.write_link(remote.id()?, local_fields(&local.meta).digest(), remote.digest(), false)
                         .await?;
                 }
             }
@@ -434,7 +463,7 @@ impl Target<'_> {
                 let (Some(local), Some(remote)) = (local, remote) else {
                     bail!("release {tag} to link without both sides");
                 };
-                self.write_link(remote.id()?, local_fields(&local.meta).digest(), remote.digest())
+                self.write_link(remote.id()?, local_fields(&local.meta).digest(), remote.digest(), false)
                     .await?;
             }
             ReleasePlan::Create(ReleaseSide::Remote) => {
@@ -443,7 +472,7 @@ impl Target<'_> {
                 };
                 let fields = local_fields(&local.meta);
                 let created = self.api.create_release(tag, &fields).await?;
-                self.write_link(created.id, fields.digest(), created.fields.digest())
+                self.write_link(created.id, fields.digest(), created.fields.digest(), true)
                     .await?;
             }
             ReleasePlan::Update(ReleaseSide::Remote) => {
@@ -454,7 +483,7 @@ impl Target<'_> {
                 let id = remote.id()?;
                 self.reread_remote(id, &remote.digest()).await?;
                 let updated = self.api.update_release(id, &fields).await?;
-                self.write_link(updated.id, fields.digest(), updated.fields.digest())
+                self.write_link(updated.id, fields.digest(), updated.fields.digest(), false)
                     .await?;
             }
             ReleasePlan::Create(ReleaseSide::Local) => {
@@ -477,7 +506,8 @@ impl Target<'_> {
                 if cas == Cas::Conflict {
                     bail!("a release for {tag} was created here during the sync; retried on the next pass");
                 }
-                self.write_link(remote.id, fields.digest(), fields.digest()).await?;
+                self.write_link(remote.id, fields.digest(), fields.digest(), false)
+                    .await?;
             }
             ReleasePlan::Update(ReleaseSide::Local) => {
                 let (Some(Local { mut meta, etag }), Some(Remote::Listed(remote))) = (local, remote) else {
@@ -494,7 +524,8 @@ impl Target<'_> {
                 if self.resolved.remote.put_release(&meta, Some(&etag)).await? == Cas::Conflict {
                     bail!("the release {tag} was edited here during the sync; retried on the next pass");
                 }
-                self.write_link(remote.id, fields.digest(), fields.digest()).await?;
+                self.write_link(remote.id, fields.digest(), fields.digest(), false)
+                    .await?;
             }
             ReleasePlan::Conflict | ReleasePlan::Skip(_) => {}
             ReleasePlan::Forget => {
@@ -527,7 +558,16 @@ impl Target<'_> {
 
     /// Both digests as of this write: the link is the base the next pass
     /// compares against, and a clean slate for the back-off.
-    async fn write_link(&self, remote_id: u64, local_digest: String, remote_digest: String) -> Result<()> {
+    /// `pushed`: this write follows this mirror creating the forge release,
+    /// so the link marks it [`ExternalReleaseLink::remote_is_copy`]. The mark
+    /// is only ever set or cleared with a change of forge id.
+    pub(super) async fn write_link(
+        &self,
+        remote_id: u64,
+        local_digest: String,
+        remote_digest: String,
+        pushed: bool,
+    ) -> Result<()> {
         let remote_id = remote_id.to_string();
         release_link::merge_release_link(
             self.ctx.backend().as_ref(),
@@ -536,6 +576,9 @@ impl Target<'_> {
             &self.mirror.id,
             self.tag,
             |link| {
+                if link.remote_id != remote_id {
+                    link.remote_is_copy = pushed;
+                }
                 link.remote_id.clone_from(&remote_id);
                 link.local_digest.clone_from(&local_digest);
                 link.remote_digest.clone_from(&remote_digest);

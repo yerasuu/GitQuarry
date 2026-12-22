@@ -4,7 +4,9 @@
 //! against the mirror's [`crate::release_link`] records. Assets are not
 //! synced here. A release deleted on one side is deleted on the other only
 //! under the mirror's `Auto` deletions, within its cap, audited, and into
-//! the release trash when the deletion is local (`delete`, §9.5).
+//! the release trash when the deletion is local (`delete`, §9.5). A release
+//! changed on both sides is a conflict unless the mirror's
+//! `on_diverge.releases` level settles it (`resolve`, §6.2).
 //!
 //! Runs after the ref phase so a release is only ever created for a tag
 //! already in sync on both sides, and only under a trigger that
@@ -14,9 +16,11 @@
 mod delete;
 mod pass;
 mod plan;
+mod resolve;
 
 pub use delete::AUDIT_RELEASE_DELETED;
 pub use plan::{ReleasePlan, ReleaseSide, ReleaseSkip, plan_release};
+pub use resolve::{AUDIT_RELEASE_FORCE, RELEASE_DATE_TOLERANCE};
 
 use crate::access::{self, ExternalMirror, ExternalMirrorProvider};
 use crate::engine::SyncTrigger;
@@ -36,7 +40,12 @@ pub struct ReleaseReport {
     pub deleted: Vec<(String, ReleaseSide)>,
     /// Why every release deletion of this pass was held back, naming them.
     pub deletions_blocked: Option<String>,
-    /// Releases changed on both sides, left alone.
+    /// `(tag, side overwritten)` for each release changed on both sides
+    /// that the mirror's `on_diverge.releases` level settled. The version
+    /// overwritten is kept in its link (`ExternalReleaseLink::overwritten`).
+    pub resolved: Vec<(String, ReleaseSide)>,
+    /// Releases changed on both sides and left alone: `Manual`, or a level
+    /// that could not decide.
     pub conflicts: Vec<String>,
     /// Releases left alone for a reason that is not a failure.
     pub skipped: Vec<(String, ReleaseSkip)>,

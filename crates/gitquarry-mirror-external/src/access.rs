@@ -137,9 +137,11 @@ pub enum RefDeletionMode {
 /// tree or a blob. An unknown value written by a later binary reads as
 /// `Manual`.
 ///
-/// Only the `branches` and `tags` classes have an effect: releases and
-/// assets don't sync yet (#266, #271), so their levels are stored and
-/// validated and do nothing.
+/// The `releases` class is settled by the release phase instead
+/// (`releases::resolve`): no force record or cap there, the overwritten
+/// version is kept in the release link and audited as
+/// `mirror.release.force`. The `assets` class is stored and validated and
+/// does nothing until assets sync (#271).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OnDiverge {
@@ -157,7 +159,9 @@ pub enum OnDiverge {
     /// - tags: the tagger date of an annotated tag, or the committer date
     ///   of the commit a lightweight tag points at;
     /// - releases: `ReleaseMeta::created_at` here against the forge's
-    ///   publication date (its creation date for a draft);
+    ///   publication date (its creation date for a draft), only when the two
+    ///   are more than `releases::RELEASE_DATE_TOLERANCE` apart and neither
+    ///   side is a copy a mirror made;
     /// - release assets: `AssetMeta::uploaded_at` here against the forge's
     ///   upload date.
     ///
@@ -184,8 +188,7 @@ pub struct ConflictPolicy {
     pub branches: OnDiverge,
     #[serde(default)]
     pub tags: OnDiverge,
-    /// Release metadata (title, notes, draft and prerelease flags). Reserved
-    /// until releases sync (#266).
+    /// Release metadata (title, notes, draft and prerelease flags).
     #[serde(default)]
     pub releases: OnDiverge,
     /// Release assets. Reserved until assets sync (#271).

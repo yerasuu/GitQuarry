@@ -54,7 +54,8 @@ pub enum ReleasePlan {
     Update(ReleaseSide),
     /// Both sides differ and nothing says which one to keep: changed on both
     /// since the link, or present on both with no link to compare against.
-    /// Nothing is written.
+    /// Nothing is written unless the mirror's `on_diverge.releases` level
+    /// picks a side (`resolve`).
     Conflict,
     Skip(ReleaseSkip),
     /// Gone from both sides: the link describes nothing any more.

@@ -2,9 +2,11 @@
 //! (task #517, plan M4).
 
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_mirror_external::access::OnDiverge;
+use gitquarry_mirror_external::divergence::Side;
 use gitquarry_mirror_external::release_link::{
-    ExternalReleaseAsset, ExternalReleaseLink, delete_release_link, get_release_link, link_key, list_release_links,
-    merge_release_link, put_release_link,
+    ExternalReleaseAsset, ExternalReleaseLink, OverwrittenRelease, delete_release_link, get_release_link, link_key,
+    list_release_links, merge_release_link, put_release_link,
 };
 use gitquarry_test_support::{backend, cipher};
 use std::collections::BTreeMap;
@@ -30,6 +32,17 @@ fn sample(tag: &str) -> ExternalReleaseLink {
         last_error: None,
         attempts: 0,
         retry_after: 0,
+        remote_is_copy: true,
+        overwritten: vec![OverwrittenRelease {
+            side: Side::Remote,
+            title: "Before".to_string(),
+            notes: "old notes".to_string(),
+            draft: false,
+            prerelease: true,
+            remote_id: "12345".to_string(),
+            overwritten_at: "2026-12-22T10:00:00Z".to_string(),
+            policy: OnDiverge::LocalWins,
+        }],
     }
 }
 

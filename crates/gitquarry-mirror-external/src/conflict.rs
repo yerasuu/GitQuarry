@@ -6,8 +6,8 @@
 //! ([`winner`]); once the loop is done and the lock released, [`resolve`]
 //! applies each through `force::apply_policy`, the path a user's forced sync
 //! takes, so every automatic overwrite has the same lease, record, restore
-//! and audit as a manual one. Only branches and tags: releases and assets
-//! don't sync yet, so their levels have nothing to act on.
+//! and audit as a manual one. Only branches and tags: releases are settled
+//! by `releases::resolve`, and assets don't sync yet.
 //!
 //! What a level never touches, whatever it says: a protected branch or tag
 //! and the branch `HEAD` points at (left `Diverged` with
