@@ -858,10 +858,12 @@ would mean decrypting and re-sealing, and leaving it in place makes
 with the same tag is deleted. So: a `release-trash/` record in core holds the
 metadata (`deleted_at`, `deleted_by = mirror:<id>`, reason) while the assets
 stay sealed where they are, and `delete_release` respects a trashed tag
-instead of sweeping it with the next deletion of the same tag. Purged after a
-configurable retention (default 30 days, like soft repo deletion,
-`deleted_at` / `restore` in `domain::repo`). A button and a command restore
-it (M10). The trash enters the backup inventory (M13); the sealed bytes count
+instead of sweeping it with the next deletion of the same tag. Purging is
+manual today: only the web purge button and `gitquarry mirror releases-trash
+purge` call `purge_trashed`, and nothing is purged in the background. An
+automatic purge after a configurable retention (30 days, like soft repo
+deletion, `deleted_at` / `restore` in `domain::repo`) is future work. A button
+and a command restore it (M10). The trash enters the backup inventory (M13); the sealed bytes count
 against the owner's quota during retention — decision D1 of #510. A manual
 delete by a user stays as today, with confirmation.
 
@@ -984,8 +986,11 @@ release (the list of §9.4) and link:
 - Both, digests: only one changed since the link: copy it over; both changed:
   conflict, nothing written (resolved by §6.2 if the level is set).
 - Direction as for `mr_sync`.
-- Drafts: a local draft goes up as a draft; a remote draft is imported only if
-  the token can see it. Prerelease is copied. The notes are copied verbatim;
+- Drafts: a local draft or prerelease goes up as such when the forge can hold
+  one; when it cannot (GitLab), the release is skipped on both sides
+  (`ReleaseSkip::Unrepresentable`, in `releases/pass/mod.rs`) and nothing is
+  written. A remote draft is imported only if the token can see it. Prerelease
+  is copied where the forge has it. The notes are copied verbatim;
   `generate_release_notes` is never sent. `ReleaseMeta` has no "latest" flag
   and one is not invented; on GitHub, create with `make_latest: "legacy"` so
   back-filling old releases does not mark the oldest one as latest.
@@ -1016,8 +1021,10 @@ audited as `mirror.release.asset.delete`. If a replacement removes one side's
 copy and then fails, the asset's entry is dropped so the next pass copies it
 again instead of reading the gap as a deletion. Asset download redirects may
 also reach the forge's own address when the mirror's host is an IP literal
-the operator allowed; `RedirectPolicy`'s `allow_cidrs` is not configurable
-yet.
+the operator allowed: `RedirectPolicy`'s `allow_cidrs` comes from
+`[mirrors] asset_trusted_cidrs` (empty by default; `docs/configuration.md`).
+The `assets` level of `on_diverge` is stored but has no effect: a conflict on
+an asset stays manual.
 
 - Upload, download, list, delete without loading the file in memory
   ([GitHub REST: release assets](https://docs.github.com/en/rest/releases/assets)).
@@ -1189,7 +1196,7 @@ can't write the surviving side leave it alone and say why.
 |---|---|---|---|---|
 | GitHub (and GHES) | yes, today | planned: #264, #266 | planned: #270, #271 | first target; draft, prerelease, `make_latest`, immutable releases; limits 2 GiB and 1000 assets |
 | Gitea / Forgejo | yes, today | planned: #272 | planned: #272 (multipart `/releases/{id}/assets`; depends on #271) | the `Codeberg` provider already serves any Gitea or Forgejo host; it is **relabelled in the UI** "Gitea/Forgejo (Codeberg)", no new variant (decision 10). Draft and prerelease exist. [Gitea API 1.22](https://docs.gitea.com/api/1.22/); Forgejo's API at the version Codeberg runs. Token scope `write:repository` |
-| GitLab | yes, today | planned: #273 | links only | no draft, no prerelease: a local draft is not published ("not supported by the provider"), prerelease is ignored and said so. `GET/POST /projects/:id/releases`, `GET/PUT/DELETE .../releases/:tag_name`; deleting the release does not delete the tag; never send `ref`. Binaries need the generic package registry and are a separate task if the owner wants it (decision 9). Role Developer, scope `api`. [GitLab releases API](https://docs.gitlab.com/api/releases/) |
+| GitLab | yes, today | planned: #273 | links only | no draft, no prerelease: a local release that is a draft or a prerelease is skipped on both sides (`ReleaseSkip::Unrepresentable`, "the release is a draft or prerelease, which this forge's releases cannot hold"), not published and not edited. `GET/POST /projects/:id/releases`, `GET/PUT/DELETE .../releases/:tag_name`; deleting the release does not delete the tag; never send `ref`. Binaries need the generic package registry and are a separate task if the owner wants it (decision 9). Role Developer, scope `api`. [GitLab releases API](https://docs.gitlab.com/api/releases/) |
 | Other, Bitbucket | yes, today | none | none | tags only. `sync_releases` is refused when saving, and a stored mirror that has it on reports "releases not supported by this provider" without failing the rest, unlike `mr_sync::build_forge`, which fails every tick (planned: task #274). Bitbucket has only a flat "Downloads" list without tags ([Bitbucket Cloud downloads](https://developer.atlassian.com/cloud/bitbucket/rest/api-group-downloads/)); it is not added as a provider (decision 11) |
 
 ## 12. Phases, tasks and dependencies
