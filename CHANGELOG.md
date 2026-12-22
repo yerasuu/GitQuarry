@@ -218,6 +218,9 @@ serves for the running version.
   list a sister pulls, whose empty answer made that sister lift every ban. A
   public repo whose config can't be read makes `/_api/repos` fail (502)
   instead of leaving the repo out.
+- A peer that failed to answer once is back on the index and in `/_search`
+  within seconds of recovering, not after a minute: a failure is retried
+  after 5 s, doubling up to 60 s while the peer stays down.
 
 ## [0.7.0] — 2026-12-19
 

@@ -52,6 +52,13 @@ pub struct FederationState {
 /// fetched anew.
 const PEER_REPOS_TTL: Duration = Duration::from_secs(60);
 
+/// How long a peer whose fetch failed is left alone before it is dialed again,
+/// doubled for each failure in a row up to [`PEER_REPOS_TTL`]: one bad moment
+/// costs a peer its place on the index for seconds, and one that stays down
+/// (each dial may hold a view up to the request timeout) is dialed once per
+/// TTL at most.
+const PEER_REPOS_RETRY: Duration = Duration::from_secs(5);
+
 /// How long `/_internal-out/peer-repos`'s whole answer is served again before
 /// the peers are read anew. Short, since a ban that doesn't go through
 /// [`PeerReposCache::forget`] (a sister's, learned at reconciliation) shows
@@ -67,8 +74,8 @@ const PEER_REPOS_VIEW_RETRY: Duration = Duration::from_secs(2);
 /// `/_internal-out/peer-repos` answer built from them: core calls it on every
 /// anonymous index and search view, which would otherwise make each view
 /// read every peer from storage and download every peer's whole list. A
-/// failed fetch is cached as empty too, so an unreachable peer isn't dialed
-/// again on every view either.
+/// failed fetch is remembered too, for less ([`PEER_REPOS_RETRY`]), so an
+/// unreachable peer isn't dialed again on every view either.
 #[derive(Default)]
 pub struct PeerReposCache {
     inner: RwLock<HashMap<String, CachedRepos>>,
@@ -89,16 +96,32 @@ struct CachedView {
 struct CachedRepos {
     web_base_url: String,
     fetched: Instant,
+    /// Fetches failed in a row; `repos` is empty unless it is 0.
+    failures: u32,
     repos: Vec<RepoSummary>,
 }
 
+impl CachedRepos {
+    fn is_fresh(&self) -> bool {
+        let keep = match self.failures.checked_sub(1) {
+            None => PEER_REPOS_TTL,
+            Some(repeated) => PEER_REPOS_RETRY
+                .saturating_mul(2u32.saturating_pow(repeated))
+                .min(PEER_REPOS_TTL),
+        };
+        self.fetched.elapsed() < keep
+    }
+}
+
 impl PeerReposCache {
-    /// `peer`'s cached list, if fetched from `web_base_url` less than
-    /// [`PEER_REPOS_TTL`] ago; a peer re-pointed elsewhere starts over.
+    /// What to show for `peer` without dialing it: its list, if fetched from
+    /// `web_base_url` less than [`PEER_REPOS_TTL`] ago, or an empty one while
+    /// a failed fetch is too recent to try again. `None` means dial it; a
+    /// peer re-pointed elsewhere starts over.
     pub fn get(&self, peer: &str, web_base_url: &str) -> Option<Vec<RepoSummary>> {
         let map = self.inner.read().expect("peer repos cache lock poisoned");
         map.get(peer)
-            .filter(|c| c.web_base_url == web_base_url && c.fetched.elapsed() < PEER_REPOS_TTL)
+            .filter(|c| c.web_base_url == web_base_url && c.is_fresh())
             .map(|c| c.repos.clone())
     }
 
@@ -146,7 +169,27 @@ impl PeerReposCache {
             CachedRepos {
                 web_base_url,
                 fetched: Instant::now(),
+                failures: 0,
                 repos,
+            },
+        );
+    }
+
+    /// Records that `peer` couldn't be fetched from `web_base_url`, which
+    /// holds back the next dial ([`PEER_REPOS_RETRY`]).
+    pub fn put_failure(&self, peer: String, web_base_url: String) {
+        let mut map = self.inner.write().expect("peer repos cache lock poisoned");
+        let before = map
+            .get(&peer)
+            .filter(|c| c.web_base_url == web_base_url)
+            .map_or(0, |c| c.failures);
+        map.insert(
+            peer,
+            CachedRepos {
+                web_base_url,
+                fetched: Instant::now(),
+                failures: before.saturating_add(1),
+                repos: Vec::new(),
             },
         );
     }

@@ -119,13 +119,17 @@ async fn build_peer_repos(state: &FederationState) -> anyhow::Result<Bytes> {
         set.spawn(async move {
             let repos = match cache.get(&peer.name, &peer.web_base_url) {
                 Some(repos) => repos,
-                None => {
-                    let repos = crate::instance_client::fetch_repos(&peer.web_base_url, transport)
-                        .await
-                        .unwrap_or_default();
-                    cache.put(peer.name.clone(), peer.web_base_url, repos.clone());
-                    repos
-                }
+                None => match crate::instance_client::fetch_repos(&peer.web_base_url, transport).await {
+                    Ok(repos) => {
+                        cache.put(peer.name.clone(), peer.web_base_url, repos.clone());
+                        repos
+                    }
+                    Err(e) => {
+                        tracing::warn!(target: "gitquarry_federation::internal_out", peer = %peer.name, error = %format!("{e:#}"), "couldn't fetch a peer's repos");
+                        cache.put_failure(peer.name.clone(), peer.web_base_url);
+                        Vec::new()
+                    }
+                },
             };
             PeerRepos {
                 peer_name: peer.name,

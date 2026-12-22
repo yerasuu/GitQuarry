@@ -137,7 +137,8 @@ core's bucket (`driver`, `bucket`, ...). Secret values accept `env:NAME`,
 | `shutdown_grace_secs` | `120` | 1 to 3600. |
 
 There is no key for how often peers' repo lists are refreshed: federation fetches
-a peer's `/_api/repos` on demand and caches the answer for 60 s per peer.
+a peer's `/_api/repos` on demand and caches the answer for 60 s per peer (a
+failure for 5 s, doubling up to 60 s while the peer stays down).
 
 `gitquarry config check` validates core's `[federation]` section and reads the
 module's own config when it finds it.

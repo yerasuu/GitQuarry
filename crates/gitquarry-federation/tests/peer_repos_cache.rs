@@ -17,7 +17,7 @@ use gitquarry_federation::web::router;
 use gitquarry_test_support::{federation_state, send};
 use s3db::Backend;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// A peer answering `/_api/repos` with one repo after `delay`, counting the hits.
@@ -145,4 +145,72 @@ async fn a_sisters_ban_shows_at_the_next_view() {
     assert_eq!(send(&router(Arc::clone(&state)), req).await.status, StatusCode::OK);
 
     assert!(!view(&state).await.contains("acme/demo"));
+}
+
+/// A peer that answers `/_api/repos` with a 500 until told to recover,
+/// counting the hits.
+async fn spawn_failing_peer() -> (String, Arc<AtomicUsize>, Arc<AtomicBool>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (hits, up) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+    let (counter, healthy) = (Arc::clone(&hits), Arc::clone(&up));
+    let app = axum::Router::new().route(
+        "/_api/repos",
+        axum::routing::get(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let status = match healthy.load(Ordering::SeqCst) {
+                true => StatusCode::OK,
+                false => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            async move {
+                (
+                    status,
+                    [("content-type", "application/json")],
+                    r#"[{"name":"acme/demo","description":null}]"#,
+                )
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, hits, up)
+}
+
+/// `forget` drops the whole answer before each view, so only what is
+/// remembered of the peer itself decides whether it is dialed.
+#[tokio::test]
+async fn a_peer_that_failed_once_is_back_soon_after_it_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let (url, hits, up) = spawn_failing_peer().await;
+    link(&state, "acme", &url).await;
+    assert!(!view(&state).await.contains("acme/demo"));
+    up.store(true, Ordering::SeqCst);
+
+    for _ in 0..20 {
+        state.peer_repos.forget();
+        view(&state).await;
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "dials right after a failure");
+
+    tokio::time::sleep(Duration::from_millis(5100)).await;
+    state.peer_repos.forget();
+    assert!(view(&state).await.contains("acme/demo"));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_peer_that_keeps_failing_is_dialed_less_and_less() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let (url, hits, _) = spawn_failing_peer().await;
+    link(&state, "acme", &url).await;
+    for dials in [1, 2, 2] {
+        state.peer_repos.forget();
+        view(&state).await;
+        assert_eq!(hits.load(Ordering::SeqCst), dials);
+        tokio::time::sleep(Duration::from_millis(5100)).await;
+    }
+    state.peer_repos.forget();
+    view(&state).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
 }
