@@ -116,7 +116,11 @@ async fn a_contract_apply_enters_the_audit_trail_but_a_rolling_one_does_not() {
     let dir = tempfile::tempdir().unwrap();
     let (config, _bucket) = empty_bucket(dir.path());
 
-    let out = migrate_as(&config, "deploy", &["--contract", "--apply", "--previous-release-retired"]);
+    let out = migrate_as(
+        &config,
+        "deploy",
+        &["--contract", "--apply", "--previous-release-retired"],
+    );
     assert!(out.status.success(), "{}", log_of(&out));
 
     let out = migrate_as(&config, "deploy", &["--apply"]);
@@ -126,9 +130,12 @@ async fn a_contract_apply_enters_the_audit_trail_but_a_rolling_one_does_not() {
     // redb bucket takes an exclusive lock, so an open handle would make the
     // second child fail to open the bucket at all.
     let backend = gitquarry_test_support::backend(&_bucket);
-    let cipher =
-        gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2").await.unwrap();
-    let entries = gitquarry_core::storage::audit::list_recent(&backend, &cipher).await.unwrap();
+    let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
+        .await
+        .unwrap();
+    let entries = gitquarry_core::storage::audit::list_recent(&backend, &cipher)
+        .await
+        .unwrap();
     let entry = entries
         .iter()
         .find(|e| e.action == "instance.migrate")
@@ -136,7 +143,9 @@ async fn a_contract_apply_enters_the_audit_trail_but_a_rolling_one_does_not() {
     assert_eq!(entry.actor, "deploy");
     assert_eq!(entry.target, "main");
     assert!(
-        entries.iter().all(|e| e.detail.as_deref().unwrap_or("").starts_with("contract")),
+        entries
+            .iter()
+            .all(|e| e.detail.as_deref().unwrap_or("").starts_with("contract")),
         "the rolling apply must not add its own instance.migrate entry: {entries:?}"
     );
 }
