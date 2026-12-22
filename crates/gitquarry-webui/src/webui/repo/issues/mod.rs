@@ -11,7 +11,7 @@
 //! this crate (`docs/tracker-binary-split-concept.md`).
 
 use crate::auth::web::login;
-use crate::webui::{AppError, csrf_field};
+use crate::webui::{AppError, csrf_field, url_encode};
 use axum::http::HeaderMap;
 use detail::render_issue_actions;
 use fields::{FieldChoices, IssueField};
@@ -22,6 +22,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{IssueStatus, IssueSummary};
 use maud::{Markup, PreEscaped, html};
+use templates::NewIssueTemplates;
 
 mod detail;
 mod fields;
@@ -76,10 +77,11 @@ fn status_badge_class(status: IssueStatus) -> &'static str {
 /// A GET form (linkable/bookmarkable, unlike the settings tab's POST
 /// forms) — same shape as `pulls::render_new_pull_form`, minus the
 /// branch-picking fields an issue has no use for.
-/// `template` is `ISSUE_TEMPLATE.md`'s content from the repo's default
-/// branch, if the file exists — pre-fills the body textarea the same way
-/// GitHub's own issue template does, editable/clearable before submit like
-/// any other pre-filled form field, never enforced at the handler.
+/// `templates` carries `ISSUE_TEMPLATE.md`'s content from the repo's default
+/// branch, if the file exists, and the `.gitquarry/ISSUE_TEMPLATE/*.md`
+/// choices with the one picked: either pre-fills the body textarea (the picked
+/// one also the title), editable/clearable before submit like any other
+/// pre-filled form field, never enforced at the handler.
 /// `draft` is the submitted values to redisplay after a rejected
 /// `POST /_issues` (empty title, unknown priority, ...) — all empty for the
 /// plain GET landing, same shape `template` already prefilled `body` with
@@ -87,7 +89,7 @@ fn status_badge_class(status: IssueStatus) -> &'static str {
 /// message.
 pub fn render_new_issue_form(
     repo_name: &str,
-    template: Option<&str>,
+    templates: &NewIssueTemplates<'_>,
     draft: &NewIssueDraft<'_>,
     config: &RepoConfig,
     error: Option<&str>,
@@ -101,8 +103,29 @@ pub fn render_new_issue_form(
         kind,
     } = *draft;
     let choices = FieldChoices::new(config);
+    let prefill = templates
+        .selected
+        .map(|t| t.body.as_str())
+        .or(templates.legacy)
+        .unwrap_or("");
+    let title = match (title.is_empty(), templates.selected.and_then(|t| t.title.as_deref())) {
+        (true, Some(prefix)) => prefix,
+        _ => title,
+    };
     html! {
         h3 { (t::new_issue_heading(locale)) }
+        @if !templates.list.is_empty() {
+            p id="issue-template-select" {
+                (t::issue_template_label(locale))
+                @for template in templates.list {
+                    " "
+                    a id=(format!("issue-template-{}", template.id))
+                        class=(if templates.selected.is_some_and(|s| s.id == template.id) { "btn active" } else { "btn" })
+                        href=(format!("/{}?view=new_issue&template={}", url_encode(repo_name), url_encode(&template.id)))
+                        title=[template.about.as_deref()] { (template.name) }
+                }
+            }
+        }
         @if let Some(msg) = error {
             p class="alert alert-err" { (msg) }
         }
@@ -115,7 +138,7 @@ pub fn render_new_issue_form(
             }
             div class="field" {
                 label { (t::body_label(locale)) }
-                (composer::composer_textarea("issue-body", repo_name, if body.is_empty() { template.unwrap_or("") } else { body }, locale))
+                (composer::composer_textarea("issue-body", repo_name, if body.is_empty() { prefill } else { body }, locale))
             }
             (choices.select(IssueField::Priority, priority, locale))
             (choices.select(IssueField::Kind, kind, locale))
@@ -196,6 +219,7 @@ async fn render_issue_body(
 
 mod composer;
 mod handlers;
+pub(super) mod templates;
 
 pub(crate) use handlers::{
     handler_bulk_post, handler_close_post, handler_comment_delete_post, handler_comment_edit_post,

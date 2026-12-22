@@ -989,10 +989,16 @@ async fn read_repo_template(
     mirror_path: &std::path::Path,
     filename: &str,
 ) -> Option<String> {
-    let (manifest, _etag) = resolved.remote.get_manifest().await.ok()?;
-    let head = manifest.head?;
+    let head = default_branch_head(resolved).await?;
     let bytes = git::browse::read_blob(mirror_path, &head, filename).await.ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The ref the manifest's `HEAD` points at, `None` for a repo with no default
+/// branch yet or an unreadable manifest.
+async fn default_branch_head(resolved: &gitquarry_core::app::ResolvedRepo) -> Option<String> {
+    let (manifest, _etag) = resolved.remote.get_manifest().await.ok()?;
+    manifest.head
 }
 
 /// Bundled args for [`render_tracker_view`] — one struct instead of the same
@@ -1043,11 +1049,21 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
             render_issue_detail(a.ctx, a.resolved, a.name, number, a.headers, a.locale).await
         }
         "new_issue" => {
-            let template = read_repo_template(a.resolved, a.mirror_path, "ISSUE_TEMPLATE.md").await;
+            let legacy = read_repo_template(a.resolved, a.mirror_path, "ISSUE_TEMPLATE.md").await;
+            let list = issues::templates::load(a.resolved, a.mirror_path).await;
+            let selected = a
+                .params
+                .get("template")
+                .filter(|id| issues::templates::valid_id(id))
+                .and_then(|id| list.iter().find(|t| t.id == *id));
             let (config, _etag) = a.resolved.remote.get_repo_config().await?;
             Ok(render_new_issue_form(
                 a.name,
-                template.as_deref(),
+                &issues::templates::NewIssueTemplates {
+                    legacy: legacy.as_deref(),
+                    list: &list,
+                    selected,
+                },
                 &NewIssueDraft::default(),
                 &config,
                 None,

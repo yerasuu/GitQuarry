@@ -38,6 +38,7 @@ msg!(closed_status() { Locale::Es => "cerrado", Locale::En => "closed" });
 msg!(all_status_filter() { Locale::Es => "todos", Locale::En => "all" });
 
 msg!(new_issue_heading() { Locale::Es => "nuevo issue", Locale::En => "new issue" });
+msg!(issue_template_label() { Locale::Es => "plantilla:", Locale::En => "template:" });
 msg!(new_issue_button() { Locale::Es => "nuevo issue", Locale::En => "new issue" });
 msg!(title_label() { Locale::Es => "titulo", Locale::En => "title" });
 msg!(body_label() { Locale::Es => "descripcion", Locale::En => "description" });

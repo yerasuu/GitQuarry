@@ -61,9 +61,16 @@ pub(crate) async fn handler_create_post(
                 priority: req.priority.as_deref(),
                 kind: req.kind.as_deref(),
             };
-            let body =
-                super::render_new_issue_form(&name, None, &draft, &config, Some(&e.to_string()), &headers, locale)
-                    .into_string();
+            let body = super::render_new_issue_form(
+                &name,
+                &Default::default(),
+                &draft,
+                &config,
+                Some(&e.to_string()),
+                &headers,
+                locale,
+            )
+            .into_string();
             return Ok(Html(layout(
                 "new issue",
                 "",
