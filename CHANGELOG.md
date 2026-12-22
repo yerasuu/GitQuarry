@@ -158,7 +158,6 @@ serves for the running version.
 - `gitquarry healthcheck` ignores the proxy settings Docker can put in a container's environment, which made a healthy server look down.
 - A branch, tag or commit that doesn't exist answers 404 in every view and download, and a submodule opened as a file or folder says what it is, instead of a 500.
 - The file list shows the last commit of files and folders whose name has quotes, tabs or non-ASCII letters; it was blank.
-- Of the 4 fetches from peers that run at once, each peer has one and a single second one is shared by all, so two slow peers no longer block the rest.
 - An `ssh://` peer that never finishes connecting, or whose host goes away, is given up on after about a minute instead of ten.
 
 ### Security
@@ -429,8 +428,8 @@ serves for the running version.
   helper that talks to the peer used to stay behind, connected, for as long
   as the peer liked.
 - One slow peer no longer blocks the pages and forks of every other peer's
-  repos: a peer holds at most 2 of the 4 fetches from peers that run at once,
-  and listing its refs, not just fetching them, gives up on a connection that
+  repos: of the 4 fetches from peers that run at once, each peer has one and a
+  single second one is shared by all, and listing its refs, not just fetching them, gives up on a connection that
   has been stalled for a minute.
 - A peer that answers 401 is no longer sent the git credentials of the account
   the server runs as. git runs against a peer ignore that account's
