@@ -198,7 +198,7 @@ async fn an_http_seed_is_never_announced_to_by_default() {
     };
 
     bootstrap_seeds(
-        &GossipTable::default(),
+        &Arc::new(GossipTable::default()),
         std::slice::from_ref(&fake.url),
         &me,
         SecureOnly,
@@ -207,7 +207,7 @@ async fn an_http_seed_is_never_announced_to_by_default() {
     assert_eq!(fake.hits(), 0);
 
     bootstrap_seeds(
-        &GossipTable::default(),
+        &Arc::new(GossipTable::default()),
         std::slice::from_ref(&fake.url),
         &me,
         AllowInsecure,

@@ -156,6 +156,11 @@ serves for the running version.
   unlinked peer, or of a repo it made private or deleted, stay out of the
   results (they age out of the disk through the mirror sweep), and with
   federation down no peer mirror is searched.
+- Federation listens before it contacts its gossip seeds, which it now does
+  in the background. An announce, to a seed or on the gossip tick, takes at
+  most 30 s and checks the instances the other side answers with 16 at a
+  time rather than one after another; the tick announces to its sampled
+  peers at once.
 
 ## [0.7.0] — 2026-12-19
 

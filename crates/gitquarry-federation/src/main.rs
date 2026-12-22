@@ -120,16 +120,21 @@ async fn run() -> Result<()> {
     });
     warn_about_insecure_peers(&state).await;
 
-    if let Some(self_info) = state.self_announce.clone() {
-        gossip::bootstrap_seeds(&state.gossip, &config.seed_peers, &self_info, peer_transport).await;
-    }
-    shutdown.spawn(gossip::run_periodic_tick(
-        shutdown.clone(),
-        Arc::clone(&state),
+    // Seeds are other instances: the listener must not wait on them, and the
+    // first tick still comes after the bootstrap it builds on.
+    let seed_peers = config.seed_peers.clone();
+    let (tick_shutdown, tick_state) = (shutdown.clone(), Arc::clone(&state));
+    let (interval, min_sources, min_age) = (
         config.gossip_interval_secs,
         config.auto_link_min_sources,
         config.auto_link_min_age_secs,
-    ));
+    );
+    shutdown.spawn(async move {
+        if let Some(self_info) = &tick_state.self_announce {
+            gossip::bootstrap_seeds(&tick_state.gossip, &seed_peers, self_info, peer_transport).await;
+        }
+        gossip::run_periodic_tick(tick_shutdown, tick_state, interval, min_sources, min_age).await;
+    });
     shutdown.spawn(gitquarry_federation::sister::run_periodic_reconcile_tick(
         shutdown.clone(),
         Arc::clone(&state.backend),

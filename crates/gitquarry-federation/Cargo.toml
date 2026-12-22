@@ -12,7 +12,7 @@ gitquarry-config = { workspace = true }
 s3db = { workspace = true, features = ["streaming"] }
 s3db-crypto = { workspace = true }
 
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 axum = { workspace = true }
 # Outbound calls to a candidate peer's `/_api/instance` (link verification)
 # and to gitquarry-core's own loopback `/_internal/*` API.

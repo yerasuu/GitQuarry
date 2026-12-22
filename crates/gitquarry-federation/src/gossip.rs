@@ -18,7 +18,8 @@ use crate::validate::{PeerTransport, validate_gossip_candidate};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::Semaphore;
 
 /// Past this the oldest-by-`last_seen` entry no linked peer vouches for is
 /// dropped first ([`eviction_victim`]), so a flood of anonymous announces
@@ -39,6 +40,16 @@ const MAX_ENTRIES_PER_REPORTER: usize = MAX_RELAYED_CANDIDATES;
 /// may claim its name with different ones — an instance that moved, or one
 /// that is gone.
 const STALE_AFTER_SECS: u64 = 24 * 60 * 60;
+
+/// One outbound announce, the round trip plus verifying the answer. Each
+/// dial has its own 10 s timeout (`instance_client`), so this is two of
+/// them plus slack: a seed that hangs, or answers with candidates that do,
+/// costs a tick this much and no more.
+const ANNOUNCE_BUDGET: Duration = Duration::from_secs(30);
+
+/// Candidates of one announce answer verified at a time. The tick announces
+/// to up to 8 peers at once, so this bounds its dials at 8 times this.
+const VERIFY_CONCURRENCY: usize = 16;
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -314,49 +325,61 @@ async fn corroborate_from(gossip: Arc<GossipTable>, peer_name: String, web_base_
 /// `self_info` plus a sample of what's already known, merges back whatever
 /// the seed answers with (each entry independently re-verified first, same
 /// as `web::gossip::handler_announce` does for an inbound announce,
-/// including its URL validation: the seed's answer is another instance's
-/// claim, so an `http://` candidate is dropped here unless `transport` allows
-/// it).
+/// including its URL validation and its cap: the seed's answer is another
+/// instance's claim, so an `http://` candidate is dropped here unless
+/// `transport` allows it, and the seed can't size the work it causes here).
+/// Takes at most [`ANNOUNCE_BUDGET`]; verifications still running then are
+/// dropped.
 async fn announce_once(
-    gossip: &GossipTable,
+    gossip: &Arc<GossipTable>,
+    seed_url: &str,
+    self_info: &GossipCandidateWire,
+    transport: PeerTransport,
+) {
+    let round = announce_and_verify(gossip, seed_url, self_info, transport);
+    if tokio::time::timeout(ANNOUNCE_BUDGET, round).await.is_err() {
+        tracing::warn!(target: "gitquarry_federation::gossip", seed_url, budget_secs = ANNOUNCE_BUDGET.as_secs(), "gossip announce ran out of time");
+    }
+}
+
+async fn announce_and_verify(
+    gossip: &Arc<GossipTable>,
     seed_url: &str,
     self_info: &GossipCandidateWire,
     transport: PeerTransport,
 ) {
     let sample = gossip.sample(32);
-    match crate::instance_client::announce(seed_url, self_info, &sample, transport).await {
-        Ok(resp) => {
-            for candidate in resp.known_peers.into_iter().take(MAX_RELAYED_CANDIDATES) {
-                if candidate.name == self_info.name
-                    || validate_gossip_candidate(
-                        &candidate.name,
-                        &candidate.web_base_url,
-                        &candidate.git_base_url,
-                        transport,
-                    )
-                    .is_err()
-                {
-                    continue;
-                }
-                if crate::instance_client::verify_instance(&candidate.web_base_url, transport)
-                    .await
-                    .is_ok()
-                {
-                    gossip.report(&candidate.name, &candidate.web_base_url, &candidate.git_base_url, None);
-                }
-            }
-        }
+    let mut candidates = match crate::instance_client::announce(seed_url, self_info, &sample, transport).await {
+        Ok(resp) => resp.known_peers,
         Err(e) => {
-            tracing::warn!(target: "gitquarry_federation::gossip", seed_url, error = %format!("{e:#}"), "gossip announce failed")
+            tracing::warn!(target: "gitquarry_federation::gossip", seed_url, error = %format!("{e:#}"), "gossip announce failed");
+            return;
         }
+    };
+    candidates.retain(|candidate| candidate.name != self_info.name);
+    candidates.truncate(MAX_RELAYED_CANDIDATES);
+    let permits = Arc::new(Semaphore::new(VERIFY_CONCURRENCY));
+    let mut set = tokio::task::JoinSet::new();
+    for candidate in candidates {
+        let gossip = Arc::clone(gossip);
+        let permits = Arc::clone(&permits);
+        set.spawn(async move {
+            let Ok(_permit) = permits.acquire_owned().await else {
+                return;
+            };
+            verify_and_report(&gossip, &candidate, None, transport).await;
+        });
     }
+    while set.join_next().await.is_some() {}
 }
 
 /// Runs [`announce_once`] against every configured seed, once, at startup
 /// — section 5 step 1. Best-effort per seed: one unreachable seed must
-/// never stop the others, or stop federation from starting at all.
+/// never stop the others. Each seed takes at most [`ANNOUNCE_BUDGET`], but
+/// the caller still runs this off the startup path, since the seeds are
+/// other instances and the listener must not wait on them.
 pub async fn bootstrap_seeds(
-    gossip: &GossipTable,
+    gossip: &Arc<GossipTable>,
     seed_peers: &[String],
     self_info: &GossipCandidateWire,
     transport: PeerTransport,
@@ -454,10 +477,15 @@ pub async fn run_periodic_tick(
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(1)));
     while shutdown.next_tick(&mut ticker).await {
         if let Some(self_info) = &state.self_announce {
-            let sample = state.gossip.sample(8);
-            for peer in sample {
-                announce_once(&state.gossip, &peer.web_base_url, self_info, state.peer_transport).await;
+            // At once, so the tick waits one `ANNOUNCE_BUDGET` rather than one per peer sampled.
+            let mut set = tokio::task::JoinSet::new();
+            for peer in state.gossip.sample(8) {
+                let gossip = Arc::clone(&state.gossip);
+                let self_info = self_info.clone();
+                let transport = state.peer_transport;
+                set.spawn(async move { announce_once(&gossip, &peer.web_base_url, &self_info, transport).await });
             }
+            while set.join_next().await.is_some() {}
         }
         run_auto_link_tick(
             state.backend.as_ref(),
