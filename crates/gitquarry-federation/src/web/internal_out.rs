@@ -23,6 +23,17 @@ fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response()
 }
 
+/// For peers that can't be read from the bucket: core treats any failure as
+/// "nothing to show", but must not be told there are no peers.
+fn peers_unavailable(error: &anyhow::Error) -> Response {
+    tracing::error!(target: "gitquarry_federation::internal_out", error = %format!("{error:#}"), "couldn't read the peers");
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the peers can't be read, try again later",
+    )
+        .into_response()
+}
+
 #[derive(Serialize)]
 struct PeerLookup {
     web_base_url: String,
@@ -48,7 +59,8 @@ pub(crate) async fn handler_peer_lookup(State(state): State_, Path(name): Path<S
                 banned: peer.banned,
             },
         ),
-        _ => (StatusCode::NOT_FOUND, "no such peer").into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "no such peer").into_response(),
+        Err(e) => peers_unavailable(&e),
     }
 }
 
@@ -64,9 +76,10 @@ struct PeerInfo {
 /// `AppContext::peer_cache`. Excludes banned peers: cut off means cut off
 /// everywhere, not just fork/PR-proxy.
 pub(crate) async fn handler_peers_list(State(state): State_) -> Response {
-    let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher)
-        .await
-        .unwrap_or_default();
+    let peers = match access::list_all_peers(state.backend.as_ref(), &state.cipher).await {
+        Ok(peers) => peers,
+        Err(e) => return peers_unavailable(&e),
+    };
     let out: Vec<PeerInfo> = peers
         .into_iter()
         .filter(|p| !p.banned)
@@ -91,18 +104,14 @@ struct PeerRepos {
 /// demand and kept in [`crate::state::PeerReposCache`], since core asks on
 /// every anonymous view.
 pub(crate) async fn handler_peer_repos(State(state): State_) -> Response {
-    let body = state.peer_repos.view(|| build_peer_repos(&state)).await;
-    (StatusCode::OK, [(header::CONTENT_TYPE, "application/json")], body).into_response()
+    match state.peer_repos.view(|| build_peer_repos(&state)).await {
+        Ok(body) => (StatusCode::OK, [(header::CONTENT_TYPE, "application/json")], body).into_response(),
+        Err(e) => peers_unavailable(&e),
+    }
 }
 
-async fn build_peer_repos(state: &FederationState) -> Bytes {
-    let peers = match access::list_all_peers(state.backend.as_ref(), &state.cipher).await {
-        Ok(peers) => peers,
-        Err(e) => {
-            tracing::warn!(target: "gitquarry_federation::internal_out", error = %format!("{e:#}"), "couldn't list the peers for their repos");
-            Vec::new()
-        }
-    };
+async fn build_peer_repos(state: &FederationState) -> anyhow::Result<Bytes> {
+    let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher).await?;
     let mut set = tokio::task::JoinSet::new();
     let transport = state.peer_transport;
     for peer in peers.into_iter().filter(|p| !p.banned) {
@@ -131,7 +140,7 @@ async fn build_peer_repos(state: &FederationState) -> Bytes {
         }
     }
     out.sort_by(|a, b| a.peer_name.cmp(&b.peer_name));
-    Bytes::from(serde_json::to_vec(&out).unwrap_or_else(|_| b"[]".to_vec()))
+    Ok(Bytes::from(serde_json::to_vec(&out)?))
 }
 
 #[derive(Serialize)]
@@ -224,7 +233,8 @@ pub(crate) async fn handler_credential_lookup(
     };
     let peer = match access::get_peer(state.backend.as_ref(), &state.cipher, &peer_name).await {
         Ok(Some(peer)) => peer,
-        _ => return (StatusCode::NOT_FOUND, "no such peer").into_response(),
+        Ok(None) => return (StatusCode::NOT_FOUND, "no such peer").into_response(),
+        Err(e) => return peers_unavailable(&e),
     };
     if peer.banned {
         return (StatusCode::FORBIDDEN, "peer is banned").into_response();
@@ -244,7 +254,8 @@ pub(crate) async fn handler_credential_lookup(
                 link_id: peer.link_id,
             },
         ),
-        _ => (StatusCode::NOT_FOUND, "no linked credential for this peer").into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "no linked credential for this peer").into_response(),
+        Err(e) => peers_unavailable(&e),
     }
 }
 

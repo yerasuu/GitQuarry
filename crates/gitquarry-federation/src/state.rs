@@ -6,6 +6,7 @@ use crate::core_client::CoreClient;
 use crate::gossip::GossipTable;
 use crate::rate_limit::{PeerOverrides, PeerRateLimiter};
 use crate::validate::PeerTransport;
+use anyhow::{Result, bail};
 use axum::body::Bytes;
 use gitquarry_wire::RepoSummary;
 use s3db::{Backend, BackendConfig, Cipher};
@@ -57,6 +58,11 @@ const PEER_REPOS_TTL: Duration = Duration::from_secs(60);
 /// only once this runs out.
 const PEER_REPOS_VIEW_TTL: Duration = Duration::from_secs(10);
 
+/// How long a failure to build that answer is repeated to further views. Views
+/// build one at a time, so without it each would wait in turn for a bucket
+/// that isn't answering.
+const PEER_REPOS_VIEW_RETRY: Duration = Duration::from_secs(2);
+
 /// Each linked peer's last `/_api/repos` answer, and the
 /// `/_internal-out/peer-repos` answer built from them: core calls it on every
 /// anonymous index and search view, which would otherwise make each view
@@ -76,7 +82,8 @@ pub struct PeerReposCache {
 struct CachedView {
     built: Instant,
     generation: u64,
-    body: Bytes,
+    /// `None` if building it failed.
+    body: Option<Bytes>,
 }
 
 struct CachedRepos {
@@ -99,22 +106,30 @@ impl PeerReposCache {
     /// [`PEER_REPOS_VIEW_TTL`] unless [`Self::forget`] is called meanwhile.
     /// One `build` runs at a time: callers that arrive while it runs wait and
     /// take its answer.
-    pub async fn view<F: Future<Output = Bytes>>(&self, build: impl FnOnce() -> F) -> Bytes {
+    ///
+    /// # Errors
+    ///
+    /// Whatever `build` failed with, or, for [`PEER_REPOS_VIEW_RETRY`] after
+    /// that, that it did.
+    pub async fn view<F: Future<Output = Result<Bytes>>>(&self, build: impl FnOnce() -> F) -> Result<Bytes> {
         let mut view = self.view.lock().await;
         let generation = self.generation.load(Ordering::Acquire);
-        if let Some(cached) = view
-            .as_ref()
-            .filter(|v| v.generation == generation && v.built.elapsed() < PEER_REPOS_VIEW_TTL)
-        {
-            return cached.body.clone();
+        if let Some(cached) = view.as_ref().filter(|v| v.generation == generation) {
+            match &cached.body {
+                Some(body) if cached.built.elapsed() < PEER_REPOS_VIEW_TTL => return Ok(body.clone()),
+                None if cached.built.elapsed() < PEER_REPOS_VIEW_RETRY => {
+                    bail!("the peers couldn't be read a moment ago")
+                }
+                _ => {}
+            }
         }
-        let body = build().await;
+        let built = build().await;
         *view = Some(CachedView {
             built: Instant::now(),
             generation,
-            body: body.clone(),
+            body: built.as_ref().ok().cloned(),
         });
-        body
+        built
     }
 
     /// Makes the next view read the peers again: for a change to them made

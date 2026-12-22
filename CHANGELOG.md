@@ -213,6 +213,11 @@ serves for the running version.
 - Deleting a sister lifts the bans it brought, as if it had lifted them
   itself. One that another sister also holds comes back at the next
   reconciliation with that sister.
+- While the bucket can't be read, federation answers 503 instead of empty
+  lists with 200: `/_api/instance`, `/_api/banned-peers`, `/_peers` and the
+  list a sister pulls, whose empty answer made that sister lift every ban. A
+  public repo whose config can't be read makes `/_api/repos` fail (502)
+  instead of leaving the repo out.
 
 ## [0.7.0] — 2026-12-19
 

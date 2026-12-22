@@ -175,17 +175,21 @@ pub async fn handler_authorize_and_summarize(State(ctx): State<Arc<AppContext>>,
 /// publicly. Same visibility-index-then-recheck pattern
 /// `webui::repo::list_visible_repos` uses: the index is a hint, never
 /// trusted without re-reading each candidate's own `RepoConfig`.
+///
+/// One that can't be read fails the whole listing: peers take it for complete
+/// and may drop what they mirrored of a repo it leaves out.
 pub async fn handler_public_repos(State(ctx): State<Arc<AppContext>>) -> Response {
     let backend = ctx.backend();
     let uids = match storage::settings::list_visible_repo_uids(backend.as_ref()).await {
         Ok(uids) => uids,
-        Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => return listing_failed(&e),
     };
     let mut repos = Vec::new();
     for uid in uids {
-        let Ok((config, etag)) = storage::settings::get_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher).await
-        else {
-            continue;
+        let (config, etag) = match storage::settings::get_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher).await
+        {
+            Ok(found) => found,
+            Err(e) => return listing_failed(&e.context(format!("reading the config of repo {uid}"))),
         };
         if etag.is_none() || config.deleted_at.is_some() || config.visibility != Visibility::Public {
             continue;
@@ -193,6 +197,11 @@ pub async fn handler_public_repos(State(ctx): State<Arc<AppContext>>) -> Respons
         repos.push(repo_summary(&config));
     }
     json_response(StatusCode::OK, &repos)
+}
+
+fn listing_failed(error: &anyhow::Error) -> Response {
+    tracing::error!(target: "gitquarry_core::internal_api", error = %format!("{error:#}"), "couldn't list the public repos");
+    json_error(StatusCode::INTERNAL_SERVER_ERROR, "couldn't list the public repos")
 }
 
 /// `GET /_internal/repos/public/{name}` — `None` (404) if `name` doesn't

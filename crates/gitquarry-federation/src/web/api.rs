@@ -54,13 +54,19 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
 /// (`entities::Peer::synced_from_sister`'s own doc comment) is excluded so
 /// two sisters' identical, mirrored ban lists don't each inflate the
 /// other's accountability count for what is really one decision.
-async fn count_bans_issued(state: &FederationState) -> u64 {
-    access::list_all_peers(state.backend.as_ref(), &state.cipher)
-        .await
-        .unwrap_or_default()
+async fn count_bans_issued(state: &FederationState) -> anyhow::Result<u64> {
+    Ok(access::list_all_peers(state.backend.as_ref(), &state.cipher)
+        .await?
         .iter()
         .filter(|p| p.banned && p.synced_from_sister.is_none())
-        .count() as u64
+        .count() as u64)
+}
+
+/// An unread ban list must not pass for "no bans": both routes that use it
+/// are how others judge this instance.
+fn bans_unavailable(error: &anyhow::Error) -> Response {
+    tracing::error!(target: "gitquarry_federation::web::api", error = %format!("{error:#}"), "couldn't list the bans");
+    json_error(StatusCode::SERVICE_UNAVAILABLE, "ban list unavailable, try again later")
 }
 
 /// The anonymous `name` of `/_api/instance`: the host this instance announces itself under, or a fixed
@@ -76,10 +82,14 @@ fn public_instance_name(state: &FederationState) -> String {
 }
 
 pub(crate) async fn handler_instance_get(State(state): State_) -> Response {
+    let total_bans_issued = match count_bans_issued(&state).await {
+        Ok(count) => count,
+        Err(e) => return bans_unavailable(&e),
+    };
     let body = InstanceInfo {
         name: public_instance_name(&state),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        total_bans_issued: count_bans_issued(&state).await,
+        total_bans_issued,
     };
     json_response(StatusCode::OK, &body)
 }
@@ -100,9 +110,10 @@ struct BannedPeer {
 /// judge for themselves whether to trust this one — the same transparency
 /// mechanism `total_bans_issued` on `/_api/instance` complements.
 pub(crate) async fn handler_banned_peers_get(State(state): State_) -> Response {
-    let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher)
-        .await
-        .unwrap_or_default();
+    let peers = match access::list_all_peers(state.backend.as_ref(), &state.cipher).await {
+        Ok(peers) => peers,
+        Err(e) => return bans_unavailable(&e),
+    };
     let out: Vec<BannedPeer> = peers
         .into_iter()
         .filter(|p| p.banned)

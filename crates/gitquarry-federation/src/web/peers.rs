@@ -6,7 +6,7 @@
 //! a different URL isn't something this design calls for.
 
 use crate::entities::{Peer, PeerAccessLevel};
-use crate::state::State_;
+use crate::state::{FederationState, State_};
 use crate::validate::{PeerTransport, require_secure_transport};
 use crate::web::session::{escape_html, forwarded_csrf, forwarded_user};
 use crate::{access, domain};
@@ -58,20 +58,38 @@ fn unauthorized() -> Response {
         .into_response()
 }
 
+/// The page over the peers as stored now, `message` on top. If they can't be
+/// read it is a 503 that still says how the action before it went
+/// (`outcome`), never a page claiming there are no peers.
+async fn peers_page(state: &FederationState, headers: &HeaderMap, message: Option<String>, outcome: &str) -> Response {
+    match access::list_peer_records(state.backend.as_ref(), &state.cipher).await {
+        Ok(peers) => Html(render_page(
+            &peers,
+            &forwarded_csrf(headers),
+            message,
+            state.peer_transport,
+        ))
+        .into_response(),
+        Err(e) => {
+            tracing::error!(target: "gitquarry_federation::web::peers", error = %format!("{e:#}"), "couldn't list the peers");
+            let outcome = message.as_deref().unwrap_or(outcome);
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Html(format!(
+                    "<p>{}</p><p>the linked instances can't be read right now, try again later.</p>",
+                    escape_html(outcome)
+                )),
+            )
+                .into_response()
+        }
+    }
+}
+
 pub(crate) async fn handler_peers_get(State(state): State_, headers: HeaderMap) -> Response {
     if forwarded_user(&headers).is_none() {
         return unauthorized();
     }
-    let peers = access::list_peer_records(state.backend.as_ref(), &state.cipher)
-        .await
-        .unwrap_or_default();
-    Html(render_page(
-        &peers,
-        &forwarded_csrf(&headers),
-        None,
-        state.peer_transport,
-    ))
-    .into_response()
+    peers_page(&state, &headers, None, "").await
 }
 
 #[derive(Deserialize)]
@@ -185,16 +203,7 @@ pub(crate) async fn handler_peers_post(
     // which peers' repos core lists.
     state.peer_overrides.forget().await;
     state.peer_repos.forget();
-    let peers = access::list_peer_records(state.backend.as_ref(), &state.cipher)
-        .await
-        .unwrap_or_default();
-    Html(render_page(
-        &peers,
-        &forwarded_csrf(&headers),
-        message,
-        state.peer_transport,
-    ))
-    .into_response()
+    peers_page(&state, &headers, message, "the change was saved.").await
 }
 
 /// Section 7's initiator side: marks `sister_requested` locally, then
@@ -203,7 +212,7 @@ pub(crate) async fn handler_peers_post(
 /// both sides confirm in that single round trip. Otherwise this side is
 /// left in the "requested, waiting on the other admin" state, same as
 /// [`crate::sister::request`]'s own doc comment describes.
-async fn request_sister(state: &crate::state::FederationState, name: &str) -> Option<String> {
+async fn request_sister(state: &FederationState, name: &str) -> Option<String> {
     let secret = match crate::sister::request(state.backend.as_ref(), &state.cipher, name).await {
         Ok(secret) => secret,
         Err(e) => return Some(e.to_string()),

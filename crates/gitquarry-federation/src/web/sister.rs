@@ -23,6 +23,13 @@ fn json_error(status: StatusCode, message: &str) -> Response {
     json_response(status, &serde_json::json!({ "error": message }))
 }
 
+/// For a bucket that can't be read, where a 401 or an empty list would tell
+/// the sister something else: it lifts every ban a list leaves out.
+fn storage_unavailable(error: &anyhow::Error) -> Response {
+    tracing::error!(target: "gitquarry_federation::web::sister", error = %format!("{error:#}"), "couldn't read the peers for a sister");
+    json_error(StatusCode::SERVICE_UNAVAILABLE, "storage unavailable, try again later")
+}
+
 fn bearer_token(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     Some(value.strip_prefix("Bearer ")?.trim().to_string())
@@ -93,7 +100,8 @@ pub(crate) async fn handler_ban_event_post(State(state): State_, headers: Header
     };
     let sister_peer = match sister::sister_by_secret(state.backend.as_ref(), &state.cipher, &secret).await {
         Ok(Some(peer)) => peer,
-        _ => return json_error(StatusCode::UNAUTHORIZED, "unknown sister credential"),
+        Ok(None) => return json_error(StatusCode::UNAUTHORIZED, "unknown sister credential"),
+        Err(e) => return storage_unavailable(&e),
     };
     let Ok(event) = serde_json::from_slice::<BanEventWire>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
@@ -115,12 +123,15 @@ pub(crate) async fn handler_bans_get(State(state): State_, headers: HeaderMap) -
     let Some(secret) = bearer_token(&headers) else {
         return json_error(StatusCode::UNAUTHORIZED, "missing bearer token");
     };
-    let Ok(Some(_)) = sister::sister_by_secret(state.backend.as_ref(), &state.cipher, &secret).await else {
-        return json_error(StatusCode::UNAUTHORIZED, "unknown sister credential");
+    match sister::sister_by_secret(state.backend.as_ref(), &state.cipher, &secret).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return json_error(StatusCode::UNAUTHORIZED, "unknown sister credential"),
+        Err(e) => return storage_unavailable(&e),
+    }
+    let peers = match access::list_all_peers(state.backend.as_ref(), &state.cipher).await {
+        Ok(peers) => peers,
+        Err(e) => return storage_unavailable(&e),
     };
-    let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher)
-        .await
-        .unwrap_or_default();
     // A ban learned from a sister is that sister's decision, shared with this
     // instance alone: passed on, it would reach instances that never agreed
     // to take bans from it, under this one's name. Handed back to the sister

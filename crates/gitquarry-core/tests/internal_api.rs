@@ -154,6 +154,40 @@ async fn public_repos_lists_only_visible_public_repos() {
     assert_eq!(json[0]["name"], "acme/demo");
 }
 
+/// A peer drops what a listing leaves out, so one that couldn't be read whole
+/// is an error rather than a shorter list.
+#[tokio::test]
+async fn public_repos_fails_when_a_listed_repo_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let backend = ctx.backend();
+    let resolved = ctx.create_repo("acme/demo").await.unwrap().unwrap();
+    let config = storage::entities::RepoConfig {
+        uid: resolved.uid.clone(),
+        full_name: "acme/demo".to_string(),
+        visibility: Visibility::Public,
+        ..Default::default()
+    };
+    storage::settings::put_repo_config(backend.as_ref(), resolved.uid.as_str(), &config, None, &ctx.cipher)
+        .await
+        .unwrap();
+    storage::settings::set_visible_index(backend.as_ref(), &ctx.cipher, &resolved.uid, true).await;
+    let key = s3db::list_all_keys(backend.as_ref(), "")
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|k| k.contains(resolved.uid.as_str()) && k.ends_with("config.json"))
+        .expect("the repo's config object");
+    let (_, etag) = backend.get(&key).await.unwrap();
+    backend
+        .put_cas(&key, b"not a sealed record".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+
+    let resp = handler_public_repos(State(ctx)).await;
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
 #[tokio::test]
 async fn fork_from_remote_rejects_a_namespace_the_acting_user_doesnt_control() {
     let dir = tempfile::tempdir().unwrap();
