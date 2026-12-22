@@ -35,8 +35,8 @@ pub struct Pacing {
     pub min_write_gap: Duration,
     /// Attempts per request, the first included; 0 counts as 1.
     pub max_attempts: u32,
-    /// The longest a single wait may block the caller. A rate limit asking
-    /// for more comes back as [`ForgeError::RateLimited`] so the sweep can
+    /// The longest all the waits of one request may block the caller
+    /// together. A rate limit asking for more comes back as [`ForgeError::RateLimited`] so the sweep can
     /// postpone this mirror instead of holding up the others.
     pub max_inline_wait: Duration,
 }
@@ -202,6 +202,7 @@ impl ForgeHttp {
         let url = next.url().to_string();
         let max_attempts = self.pacing.max_attempts.max(1);
         let mut attempt = 0u32;
+        let mut waited = Duration::ZERO;
         loop {
             attempt = attempt.saturating_add(1);
             let replay = next.try_clone();
@@ -213,7 +214,12 @@ impl ForgeHttp {
             match step {
                 Step::Done(result) => return result,
                 Step::Retry { wait, err } => {
-                    let Some(again) = replay.filter(|_| attempt < max_attempts) else {
+                    // The budget is per send, not per wait: three 60 s
+                    // `retry-after`s would otherwise hold a sweep for minutes.
+                    waited = waited.saturating_add(wait);
+                    let Some(again) =
+                        replay.filter(|_| attempt < max_attempts && waited <= self.pacing.max_inline_wait)
+                    else {
                         return Err(err);
                     };
                     warn!(%url, attempt, ?wait, error = %err, "retrying forge request");

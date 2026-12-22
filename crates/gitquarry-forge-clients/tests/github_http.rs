@@ -211,3 +211,34 @@ async fn an_error_body_is_cut_to_a_bounded_message() {
     let msg = err.to_string();
     assert!(msg.len() < 70 * 1024, "message of {} bytes", msg.len());
 }
+
+#[tokio::test]
+async fn waits_of_one_request_share_a_single_budget() {
+    let hits = Arc::new(Mutex::new(0u32));
+    let app = {
+        let hits = hits.clone();
+        axum::Router::new().fallback(move || async move {
+            *hits.lock().unwrap() += 1;
+            let mut headers = HeaderMap::new();
+            headers.insert("retry-after", HeaderValue::from_static("2"));
+            (StatusCode::TOO_MANY_REQUESTS, headers, "slow down").into_response()
+        })
+    };
+    let url = serve(app).await;
+    let pacing = Pacing {
+        max_inline_wait: Duration::from_secs(3),
+        ..quick_pacing()
+    };
+    let forge = GitHubForge::with_pacing(&url, "tok", pacing).unwrap();
+
+    let started = Instant::now();
+    let err = forge.get_merge_request(7).await.unwrap_err();
+
+    // One 2 s wait fits the 3 s budget, a second would make 4 s.
+    assert!(matches!(
+        err.downcast_ref::<ForgeError>(),
+        Some(ForgeError::RateLimited { .. })
+    ));
+    assert_eq!(*hits.lock().unwrap(), 2);
+    assert!(started.elapsed() < Duration::from_secs(4));
+}
