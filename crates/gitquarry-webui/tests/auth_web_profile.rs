@@ -226,3 +226,33 @@ async fn profile_shows_star_count_only_for_starred_repos() {
         .unwrap();
     assert!(!unstarred_row.contains('\u{2605}'), "{unstarred_row}");
 }
+
+/// The page answers 200 for any name, so an account with nothing public has
+/// to render as one that doesn't exist: a difference would tell them apart.
+#[tokio::test]
+async fn an_account_with_nothing_public_answers_exactly_like_an_unknown_user() {
+    let gq = Instance::new().await;
+    let alice = gq.user("alice", false).await;
+    gq.repo("alice/secret", &alice, None, Visibility::Private).await;
+    gq.repo("alice/by-link", &alice, None, Visibility::Unlisted).await;
+    gq.repo("alice/members", &alice, None, Visibility::Limited).await;
+
+    let private = gq.get("/_profile/alice", None).await;
+    let unknown = gq.get("/_profile/nobody", None).await;
+    // The generated avatar is drawn from the name alone, and differs.
+    let without_identicon = |page: &Page, name: &str| {
+        let (before, rest) = page.body.split_once("<h3><svg").expect("no identicon");
+        let (_, after) = rest.split_once("</svg>").expect("unclosed identicon");
+        format!("{before}{after}").replace(name, "NAME")
+    };
+    assert_eq!(
+        without_identicon(&private, "alice"),
+        without_identicon(&unknown, "nobody")
+    );
+    let headers = |page: &Page| {
+        let mut headers = page.headers.clone();
+        headers.remove(axum::http::header::CONTENT_LENGTH);
+        headers
+    };
+    assert_eq!(headers(&private), headers(&unknown));
+}

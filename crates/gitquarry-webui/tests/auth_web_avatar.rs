@@ -115,3 +115,47 @@ async fn an_email_post_without_the_session_csrf_token_is_refused() {
     assert_eq!(response.status, StatusCode::SEE_OTHER);
     assert_eq!(response.location(), "/_login?return_to=/_account/profile");
 }
+
+/// Any difference between the two would tell whether an account exists.
+#[tokio::test]
+async fn an_account_without_an_avatar_answers_exactly_like_an_unknown_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _session) = app_with_alice(dir.path()).await;
+
+    let without = Session::get_as(&app, "/_avatar/alice", None).await;
+    let unknown = Session::get_as(&app, "/_avatar/nobody", None).await;
+    assert_eq!(without.status, StatusCode::NOT_FOUND);
+    assert_eq!(without.status, unknown.status);
+    assert_eq!(without.headers, unknown.headers);
+    assert_eq!(without.body, unknown.body);
+}
+
+#[tokio::test]
+async fn an_uploaded_avatar_is_served_and_shown_to_anyone() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    user(&ctx, "alice", false).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let source = dir.path().join("upload");
+    std::fs::write(&source, b"avatar bytes").unwrap();
+    gitquarry_core::auth::domain::user::set_avatar(
+        &ctx,
+        "alice",
+        "image/png",
+        &source,
+        gitquarry_i18n::Locale::DEFAULT,
+    )
+    .await
+    .unwrap();
+
+    let image = Session::get_as(&app, "/_avatar/alice", None).await;
+    assert_eq!(image.status, StatusCode::OK);
+    assert_eq!(image.headers[header::CONTENT_TYPE], "image/png");
+    assert_eq!(image.body, "avatar bytes");
+    let profile = Session::get_as(&app, "/_profile/alice", None).await;
+    assert!(
+        profile.body.contains(r#"<img src="/_avatar/alice""#),
+        "{}",
+        profile.body
+    );
+}

@@ -199,8 +199,6 @@ async fn public_favorites_page_lists_repos_with_no_edit_controls() {
 
     // Opt-in: nobody else sees the list until its owner makes it public.
     let response = Session::get_as(&app, "/_profile/alice/favorites", None).await;
-    assert_eq!(response.status, StatusCode::FORBIDDEN);
-    let response = Session::get_as(&app, "/_profile/nobody/favorites", None).await;
     assert_eq!(response.status, StatusCode::NOT_FOUND);
 
     set_public(&app, &session).await;
@@ -220,6 +218,23 @@ async fn public_favorites_page_lists_repos_with_no_edit_controls() {
     let response = session.get(&app, "/_profile/alice/favorites").await;
     assert_eq!(response.status, StatusCode::SEE_OTHER);
     assert_eq!(response.location(), "/_account/favorites");
+}
+
+/// Any difference between the two would tell whether an account exists.
+#[tokio::test]
+async fn a_private_favorites_list_answers_exactly_like_an_unknown_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_ctx, app, _session) = app_with_users(dir.path()).await;
+    let bob = Session::login(&app, "bob").await;
+
+    for cookie in [None, Some(bob.cookie.as_str())] {
+        let private = Session::get_as(&app, "/_profile/alice/favorites", cookie).await;
+        let unknown = Session::get_as(&app, "/_profile/nobody/favorites", cookie).await;
+        assert_eq!(private.status, StatusCode::NOT_FOUND);
+        assert_eq!(private.status, unknown.status);
+        assert_eq!(private.headers, unknown.headers);
+        assert_eq!(private.body, unknown.body);
+    }
 }
 
 /// A private repo on a public favorites list must not leak to a viewer

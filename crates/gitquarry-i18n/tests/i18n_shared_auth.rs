@@ -127,8 +127,8 @@ fn group_not_found_carries_the_group_name() {
 }
 
 #[test]
-fn favorites_not_public_carries_the_username() {
-    assert!(favorites_not_public(Locale::Es, "alice").contains("alice"));
+fn no_public_favorites_differs_by_locale() {
+    assert_ne!(no_public_favorites(Locale::Es), no_public_favorites(Locale::En));
 }
 
 #[test]

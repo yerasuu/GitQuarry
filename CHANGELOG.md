@@ -411,6 +411,10 @@ serves for the running version.
 - A merge request that moves or renames a file asks for the review of the
   `CODEOWNERS` of its old path as well as the new one; moving a file away used
   to skip its owners.
+- Without logging in, `/_profile/<user>/favorites` and `/_avatar/<user>` no
+  longer tell whether an account exists: a private favorites list (a 403
+  before) and an account without an avatar now get exactly the 404 of an
+  unknown user.
 
 ## [0.7.0] — 2026-12-19
 

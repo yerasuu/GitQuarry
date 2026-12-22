@@ -56,26 +56,18 @@ pub(crate) async fn handler_favorites_get(
         return Ok(Redirect::to("/_account/favorites").into_response());
     }
 
-    // Not our own session's username: only reachable at all if that user
-    // opted into `favorites_public` — same not-found-vs-forbidden split
-    // `can_view_repo`'s callers use elsewhere, though the username itself
-    // isn't a secret here (`/_profile/<user>` already publishes it). Only
-    // this one user's own record is needed here, not the whole bucket.
+    // One answer for "no such user" and "not public", without the name in
+    // it: telling them apart would let anyone test which accounts exist.
     let target = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &username)
         .await?
         .0
+        .filter(|user| user.favorites_public)
         .ok_or_else(|| {
             AppError::not_found(anyhow::anyhow!(
                 "{}",
-                gitquarry_i18n::shared::auth::user_not_found(locale, &username)
+                gitquarry_i18n::shared::auth::no_public_favorites(locale)
             ))
         })?;
-    if !target.favorites_public {
-        return Err(AppError::forbidden(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::auth::favorites_not_public(locale, &username)
-        )));
-    }
     let visible = visible_starred(&ctx, &headers, &target.starred).await?;
     let body = render_public_favorites_page(&username, &visible, locale).into_string();
     let topnav = login::topnav(&ctx, &headers).await;

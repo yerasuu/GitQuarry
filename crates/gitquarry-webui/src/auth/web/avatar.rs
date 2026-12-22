@@ -428,15 +428,16 @@ pub(crate) async fn handler_avatar_delete_post(
 /// `GET /_avatar/<username>` — public, no login gate, same as the identicon
 /// it replaces: this is what every `<img>` [`crate::webui::identicon::account_avatar`]
 /// renders actually fetches.
+///
+/// An unknown user and one without an avatar get the same 404: telling them
+/// apart would let anyone test which accounts exist.
 pub(crate) async fn handler_avatar_get(State(ctx): State_, Path(username): Path<String>) -> Result<Response, AppError> {
-    let Some(user) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &username)
+    let Some(content_type) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &username)
         .await?
         .0
+        .and_then(|user| user.avatar_content_type)
     else {
-        return Err(AppError::not_found(anyhow::anyhow!("no such user")));
-    };
-    let Some(content_type) = user.avatar_content_type else {
-        return Err(AppError::not_found(anyhow::anyhow!("{username} has no avatar")));
+        return Err(AppError::not_found(anyhow::anyhow!("no such avatar")));
     };
 
     let tmp_dir = tempfile::tempdir()?;

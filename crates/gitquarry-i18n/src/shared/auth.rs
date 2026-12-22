@@ -199,11 +199,12 @@ msg!(
 );
 
 msg!(
-    /// `auth::web::favorites::handler_favorites_page`: the target user hasn't
-    /// opted into `favorites_public`, so their starred list is private.
-    favorites_not_public(username: &str) {
-        Locale::Es => "los favoritos de '{username}' no son publicos",
-        Locale::En => "'{username}''s favorites aren't public",
+    /// `auth::web::favorites::handler_favorites_get`: the user doesn't exist
+    /// or hasn't opted into `favorites_public`. The wording must fit both,
+    /// so that it doesn't confirm an account exists.
+    no_public_favorites() {
+        Locale::Es => "no hay ninguna lista de favoritos publica con ese nombre",
+        Locale::En => "there is no public favorites list under that name",
     }
 );
 
