@@ -365,6 +365,10 @@ serves for the running version.
   one that doesn't exist: 401 without valid credentials, 404 with them.
   Before, a missing repo was a 404 and a private one a 401 or 403, which told
   anyone which names exist. Cloning a mistyped name now asks for a login.
+- A merge request that changes a file whose name has quotes, tabs or
+  non-ASCII letters now asks for the review of its `CODEOWNERS`; such names
+  matched no pattern before. File search links to them work instead of
+  failing with a 500: in a repo already indexed, from its next push on.
 
 ## [0.7.0] — 2026-12-19
 

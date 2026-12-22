@@ -1,5 +1,5 @@
 use gitquarry_core::git::browse::*;
-use gitquarry_test_support::Work;
+use gitquarry_test_support::{Work, git};
 
 #[tokio::test]
 async fn search_filenames_matches_case_insensitively_across_subdirectories() {
@@ -36,4 +36,22 @@ async fn language_stats_sums_bytes_per_language_and_skips_unknown_extensions() {
 
     let stats = language_stats(&work.git_dir(), "main").await.unwrap();
     assert_eq!(stats, vec![("Rust".to_string(), 15), ("CSS".to_string(), 3)]);
+}
+
+/// git C-quotes these names unless asked not to: a quoted path names no file,
+/// so links built from it fail, and a CODEOWNERS pattern doesn't match it,
+/// which lets the change past the review it calls for.
+#[tokio::test]
+async fn names_git_would_quote_come_back_as_stored() {
+    let work = Work::new().await;
+    work.commit(&[("README.md", "hello\n")], "base").await;
+    git(work.path(), &["checkout", "-q", "-b", "feature"]).await;
+    let names = ["src/a\"b.rs", "src/caf\u{e9}.rs", "src/tab\there.rs"];
+    work.commit(&names.map(|name| (name, "aaaaa")), "odd names").await;
+    let git_dir = work.git_dir();
+
+    assert_eq!(search_filenames(&git_dir, "feature", ".RS").await.unwrap(), names);
+    assert_eq!(diff_range_name_only(&git_dir, "main", "feature").await.unwrap(), names);
+    let stats = language_stats(&git_dir, "feature").await.unwrap();
+    assert!(stats.contains(&("Rust".to_string(), 15)), "{stats:?}");
 }

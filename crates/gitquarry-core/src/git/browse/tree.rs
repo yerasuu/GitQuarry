@@ -1,6 +1,6 @@
 //! Tree listing, filename search, and per-language byte stats.
 
-use crate::git::{run, run_text};
+use crate::git::run;
 use anyhow::Result;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -108,22 +108,23 @@ async fn list_tree(git_dir: &Path, rev: &str, path: &str, sized: bool) -> Result
 /// own pathspec matching, so `query` is a plain substring, not a glob the
 /// caller has to escape. `query` itself is never validated here — same
 /// convention as [`super::log::search_log`], the caller runs it through
-/// `validate::validate_query` first.
+/// `validate::validate_query` first. Names are as stored, never C-quoted.
 pub async fn search_filenames(git_dir: &Path, rev: &str, query: &str) -> Result<Vec<String>> {
-    let out = run_text(
+    let out = run(
         Some(git_dir),
         &[
             OsStr::new("ls-tree"),
             OsStr::new("-r"),
             OsStr::new("--name-only"),
+            OsStr::new("-z"),
             OsStr::new("--end-of-options"),
             OsStr::new(rev),
         ],
     )
     .await?;
     let query_lower = query.to_ascii_lowercase();
-    Ok(out
-        .lines()
+    Ok(String::from_utf8_lossy(&out)
+        .split_terminator('\0')
         .filter(|name| name.to_ascii_lowercase().contains(&query_lower))
         .map(str::to_string)
         .collect())
@@ -185,19 +186,20 @@ fn language_for_extension(ext: &str) -> Option<&'static str> {
 /// second `cat-file`/[`super::blob::blob_size`] call per file). See
 /// [`language_for_extension`] for what counts as a "language" here.
 pub async fn language_stats(git_dir: &Path, rev: &str) -> Result<Vec<(String, u64)>> {
-    let out = run_text(
+    let out = run(
         Some(git_dir),
         &[
             OsStr::new("ls-tree"),
             OsStr::new("-r"),
             OsStr::new("-l"),
+            OsStr::new("-z"),
             OsStr::new("--end-of-options"),
             OsStr::new(rev),
         ],
     )
     .await?;
     let mut totals: HashMap<&'static str, u64> = HashMap::new();
-    for line in out.lines() {
+    for line in String::from_utf8_lossy(&out).split_terminator('\0') {
         // "<mode> <type> <sha> <size>\t<path>"
         let Some((meta, path)) = line.split_once('\t') else {
             continue;
