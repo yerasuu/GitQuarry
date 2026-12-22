@@ -23,7 +23,7 @@ use s3db::{Backend, Cipher, Collection};
 use sha2::{Digest, Sha256};
 
 const MAX_TOKEN_LABEL_LEN: usize = 128;
-const INDEX_PREFIX: &str = ".conf/index";
+pub(super) const INDEX_PREFIX: &str = ".conf/index";
 
 /// Validates a token's display label — operator/owner-chosen free text
 /// ending up in an HTML page, never an S3 key segment for this entity

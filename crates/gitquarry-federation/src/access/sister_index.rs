@@ -4,14 +4,14 @@
 //! grants nothing. `crate::sister`'s reconciliation tick writes what is
 //! missing, for what was stored before they existed.
 
-use super::tokens::hash_token;
+use super::tokens::{INDEX_PREFIX, hash_token};
 use crate::entities::Peer;
 use anyhow::Result;
 use s3db::{Backend, Cipher, Collection, SecondaryIndex, Segment};
 use std::collections::HashSet;
 
 /// Hash of a sister's handshake secret to that sister's name.
-const SISTER_SECRET: SecondaryIndex = SecondaryIndex::new(".conf/index", "sister-secret", Segment::Raw);
+const SISTER_SECRET: SecondaryIndex = SecondaryIndex::new(INDEX_PREFIX, "sister-secret", Segment::Raw);
 
 /// Makes `sister_name` the one [`sister_name_by_secret`] finds for `secret`.
 pub(crate) async fn index_sister_secret(
@@ -49,7 +49,7 @@ pub(crate) async fn forget_sister_secret(backend: &dyn Backend, secret: &str) ->
 /// that counting them is one listing. A crash between an entry and its ban
 /// leaves the count off until [`align_sister_bans`] next runs.
 fn sister_bans(sister_name: &str) -> Collection {
-    Collection::new_owned(format!(".conf/index/sister-bans/{sister_name}"))
+    Collection::new_owned(format!("{INDEX_PREFIX}/sister-bans/{sister_name}"))
 }
 
 pub(crate) async fn count_sister_bans(backend: &dyn Backend, sister_name: &str) -> Result<usize> {

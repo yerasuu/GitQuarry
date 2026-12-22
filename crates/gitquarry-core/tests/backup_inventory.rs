@@ -280,6 +280,7 @@ fn placeholder_samples() -> BTreeMap<&'static str, &'static str> {
         ("kind", "user"),
         ("format", "npm"),
         ("name", "samplepkg"),
+        ("sister_name", "samplesister"),
         ("sha256_hex", "abcd"),
     ])
 }
