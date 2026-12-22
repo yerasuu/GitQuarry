@@ -11,6 +11,51 @@ modules, functions, constants, deploy steps — is in
 [`tag-changelog/vX.Y.Z.md`](tag-changelog/), which is also what `/_changelog`
 serves for the running version.
 
+## [Unreleased]
+
+### Added
+
+- Release sync for external mirrors, with `sync_releases` on: title, notes,
+  draft and prerelease flags and assets, both ways, in the periodic sweep and
+  on "sync now" (never before serving a request). GitHub (and GitHub
+  Enterprise Server) and Gitea/Forgejo sync releases and assets; GitLab
+  syncs release metadata only (no drafts, prereleases or files); "Other"
+  none. Guide: [docs/mirror-releases.md](docs/mirror-releases.md).
+- Release conflicts follow the mirror's `on_diverge` levels (`releases`);
+  the overwritten version is kept in the release's link (the last 3) and
+  audited as `mirror.release.force`. The mirrors tab shows each release's
+  state and each asset's state.
+- Release and asset deletions follow the mirror's `deletions` mode, within
+  the per-run cap, with a circuit breaker that holds every release deletion
+  when most linked releases vanish from one listing. Under `confirm` they
+  wait in the deletion queue, approved or discarded in the mirrors tab or
+  with `gitquarry mirror approve|cancel --release TAG [--asset NAME]`.
+- A release trash: what a mirror deletes here is kept, bytes included, and
+  restored or purged from the mirrors tab or with `gitquarry mirror
+  releases-trash list|restore|purge` (`mirror restore --release TAG`).
+  Nothing is purged automatically.
+- `[mirrors] asset_trusted_cidrs`: private ranges an asset download redirect
+  may reach, for a forge whose asset storage is on a private network.
+- `gitquarry repos list --usage` and `gitquarry repos reconcile-usage`.
+
+### Changed
+
+- The owner's storage quota counts live release assets as well as the
+  trash and git/LFS data.
+- Moving a repo is checked against the destination owner's quota, and moving
+  it out needs the right to manage the source namespace.
+- Webhook payloads leave out `head_sha` and `merge_commit_sha` when they
+  aren't known.
+
+### Security
+
+- Asset download redirects are followed by hand: at most 3 hops, `https` on
+  the default port to a DNS name whose resolved addresses are all public, the
+  connection pinned to those addresses, no token on any hop, proxies ignored.
+  Cloud metadata addresses stay refused unless listed exactly.
+- The tracker refuses to bind a non-loopback address unless
+  `allow_non_loopback = true` is set.
+
 ## [0.7.0] — 2026-12-19
 
 Technical notes: [`tag-changelog/v0.7.0.md`](tag-changelog/v0.7.0.md).
