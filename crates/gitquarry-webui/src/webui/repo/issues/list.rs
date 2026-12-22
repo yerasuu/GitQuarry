@@ -2,15 +2,20 @@
 
 use super::fields::{self, FieldChoices, IssueField};
 use super::{can_moderate_comments, state_label, status_badge_class, tracker_unavailable};
-use crate::auth::web::login;
 use crate::webui::repo::components::label_pill;
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client, url_encode};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::access;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::{IssueStatus, IssueSummary, MilestoneStatus};
+use gitquarry_wire::tracker::{
+    AssigneeFilter, IssueQuery, IssueStatus, IssueSummary, MAX_QUERY_BYTES, MAX_QUERY_TERMS,
+    MilestoneFilter as QueryMilestone, MilestoneStatus, MilestoneSummaryDto, QueryError, QueryErrorKind, QuerySort,
+    StateFilter,
+};
 use maud::{Markup, PreEscaped, html};
+use std::collections::HashMap;
 
 /// Issues on one page of the list.
 const PAGE_SIZE: usize = 25;
@@ -60,40 +65,170 @@ pub enum MilestoneFilter {
     Number(u64),
 }
 
-/// The issue list's query string, validated by the caller.
-#[derive(Clone, Copy)]
-pub struct IssueListQuery<'a> {
-    /// `"open"`/`"closed"`; anything else (including `"all"`) shows every
-    /// issue.
-    pub status: &'a str,
-    pub q: Option<&'a str>,
-    /// A priority id, or `"none"` for issues without one.
-    pub priority: Option<&'a str>,
-    /// A kind id, or `"none"` for issues without one.
-    pub kind: Option<&'a str>,
-    /// A label name, or `"none"` for issues with no label.
-    pub label: Option<&'a str>,
-    /// A username, or `"none"` for unassigned issues.
-    pub assignee: Option<&'a str>,
-    pub milestone: Option<MilestoneFilter>,
-    pub author: Option<&'a str>,
-    pub sort: IssueSort,
+/// The issue list's query: the free-form `q` (`gitquarry_wire::tracker::IssueQuery`
+/// syntax) with the older `label`, `assignee`, `milestone`, `author` and
+/// `status` parameters folded into it, so links made before `q` took the
+/// syntax keep working.
+#[derive(Clone)]
+pub struct IssueListQuery {
+    /// `"open"`/`"closed"`/`"all"`.
+    pub(super) status: &'static str,
+    q: String,
+    /// What `q` parsed to, without its `is:` (the tabs own the state).
+    parsed: IssueQuery,
+    /// `parsed` plus the older parameters; what narrows the list.
+    effective: IssueQuery,
+    q_error: Option<String>,
+    pub(super) priority: Option<String>,
+    pub(super) kind: Option<String>,
+    label: Option<String>,
+    assignee: Option<String>,
+    milestone: Option<MilestoneFilter>,
+    author: Option<String>,
+    pub(super) sort: IssueSort,
+    /// The `sort` parameter alone, which links carry; `sort` also takes `q`'s.
+    sort_param: IssueSort,
+    me: Option<String>,
     /// 1-based. A page past the last shows the last one.
-    pub page: usize,
+    page: usize,
 }
 
-impl IssueListQuery<'_> {
+impl IssueListQuery {
+    /// Reads the list's URL parameters. `me` is the logged-in username, which
+    /// `assignee:me` resolves to. A malformed `q` is not an error here: it is
+    /// kept, with a localized message, so the page can show it beside the
+    /// input and the list is empty instead of unfiltered.
+    pub(crate) fn from_params(
+        params: &HashMap<String, String>,
+        me: Option<&str>,
+        locale: Locale,
+    ) -> Result<Self, AppError> {
+        let param = |key: &str| params.get(key).map(|v| v.trim()).filter(|v| !v.is_empty());
+        let choice = |key: &str| -> Result<Option<String>, AppError> {
+            let value = params.get(key).filter(|v| !v.is_empty());
+            if let Some(id) = value.filter(|v| *v != NONE) {
+                gitquarry_core::validate::validate_issue_choice_id(id).map_err(AppError::bad_request)?;
+            }
+            Ok(value.cloned())
+        };
+        let label = param("label");
+        if let Some(name) = label {
+            crate::validate::validate_label_name(name).map_err(AppError::bad_request)?;
+        }
+        let assignee = param("assignee");
+        if let Some(name) = assignee.filter(|name| *name != NONE && *name != "me") {
+            access::validate_username(name).map_err(AppError::bad_request)?;
+        }
+        let author = param("author");
+        if let Some(name) = author {
+            access::validate_username(name).map_err(AppError::bad_request)?;
+        }
+        let milestone = match param("milestone") {
+            None => None,
+            Some(NONE) => Some(MilestoneFilter::None),
+            Some(raw) => Some(MilestoneFilter::Number(raw.parse().map_err(|_| {
+                AppError::bad_request(anyhow::anyhow!("invalid milestone filter {raw:?}"))
+            })?)),
+        };
+        let sort_raw = param("sort").unwrap_or("");
+        let sort_param = IssueSort::parse(sort_raw)
+            .ok_or_else(|| AppError::bad_request(anyhow::anyhow!("unknown issue sort {sort_raw:?}")))?;
+        let page = match param("page") {
+            None => 1,
+            Some(raw) => raw
+                .parse()
+                .ok()
+                .filter(|page| *page >= 1)
+                .ok_or_else(|| AppError::bad_request(anyhow::anyhow!("invalid page {raw:?}")))?,
+        };
+
+        let q = params.get("q").cloned().unwrap_or_default();
+        let (mut parsed, mut q_error) = match q.parse::<IssueQuery>() {
+            Ok(parsed) => (parsed, None),
+            Err(error) => (IssueQuery::default(), Some(describe_error(&error, locale))),
+        };
+        let q_state = parsed.state.take();
+        let status = match q_state {
+            Some(StateFilter::Open) => "open",
+            Some(StateFilter::Closed) => "closed",
+            None => match params.get("status").map(String::as_str) {
+                None | Some("open") => "open",
+                Some("closed") => "closed",
+                Some(_) => "all",
+            },
+        };
+
+        let mut effective = parsed.clone();
+        match label {
+            Some(NONE) => effective.no_label = true,
+            Some(name) if !effective.labels.iter().any(|l| l == name) => effective.labels.push(name.to_owned()),
+            _ => {}
+        }
+        if effective.assignee.is_none() {
+            effective.assignee = assignee.map(|name| match name {
+                NONE => AssigneeFilter::None,
+                "me" => AssigneeFilter::Me,
+                name => AssigneeFilter::User(name.to_owned()),
+            });
+        }
+        if effective.author.is_none() {
+            effective.author = author.map(str::to_owned);
+        }
+        if effective.milestone.is_none() {
+            effective.milestone = milestone.map(|m| match m {
+                MilestoneFilter::None => QueryMilestone::None,
+                MilestoneFilter::Number(number) => QueryMilestone::Named(number.to_string()),
+            });
+        }
+        let sort = match effective.sort {
+            None => sort_param,
+            Some(QuerySort::CreatedDesc) => IssueSort::Newest,
+            Some(QuerySort::CreatedAsc) => IssueSort::Oldest,
+            Some(QuerySort::UpdatedDesc) => IssueSort::Updated,
+            Some(QuerySort::CommentsDesc) => {
+                q_error.get_or_insert_with(|| t::query_sort_unsupported(locale, "comments-desc"));
+                sort_param
+            }
+        };
+        if q_error.is_none() && effective.assignee == Some(AssigneeFilter::Me) && me.is_none() {
+            q_error = Some(t::query_me_needs_login(locale));
+        }
+
+        Ok(Self {
+            status,
+            q,
+            parsed,
+            effective,
+            q_error,
+            priority: choice("priority")?,
+            kind: choice("kind")?,
+            label: label.map(str::to_owned),
+            assignee: assignee.map(str::to_owned),
+            milestone,
+            author: author.map(str::to_owned),
+            sort,
+            sort_param,
+            me: me.map(str::to_owned),
+            page,
+        })
+    }
+
     /// The list's URL with `status` and `page` replaced and every other
     /// parameter kept, so a tab or a page link doesn't drop the filters.
     fn link(&self, repo_name: &str, status: &str, page: usize) -> String {
         let mut url = format!("/{}?view=issues&status={}", url_encode(repo_name), url_encode(status));
+        let q = if self.q_error.is_some() {
+            self.q.trim().to_owned()
+        } else {
+            self.parsed.to_string()
+        };
         for (key, value) in [
-            ("q", self.q),
-            ("priority", self.priority),
-            ("kind", self.kind),
-            ("label", self.label),
-            ("assignee", self.assignee),
-            ("author", self.author),
+            ("q", Some(q.as_str()).filter(|q| !q.is_empty())),
+            ("priority", self.priority.as_deref()),
+            ("kind", self.kind.as_deref()),
+            ("label", self.label.as_deref()),
+            ("assignee", self.assignee.as_deref()),
+            ("author", self.author.as_deref()),
         ] {
             if let Some(value) = value {
                 url.push_str(&format!("&{key}={}", url_encode(value)));
@@ -104,8 +239,8 @@ impl IssueListQuery<'_> {
             Some(MilestoneFilter::Number(number)) => url.push_str(&format!("&milestone={number}")),
             None => {}
         }
-        if self.sort != IssueSort::Newest {
-            url.push_str(&format!("&sort={}", self.sort.param()));
+        if self.sort_param != IssueSort::Newest {
+            url.push_str(&format!("&sort={}", self.sort_param.param()));
         }
         if page > 1 {
             url.push_str(&format!("&page={page}"));
@@ -115,42 +250,102 @@ impl IssueListQuery<'_> {
 
     /// Whether anything besides the status tab narrows the list.
     fn filtered(&self) -> bool {
-        self.q.is_some()
+        self.q_error.is_some()
+            || self.effective != IssueQuery::default()
             || self.priority.is_some()
             || self.kind.is_some()
-            || self.label.is_some()
-            || self.assignee.is_some()
-            || self.milestone.is_some()
-            || self.author.is_some()
     }
 
     fn narrowed(&self) -> bool {
         self.status != "open" || self.filtered()
     }
 
-    /// Whether `issue` passes the label, assignee, milestone and author
-    /// filters.
-    fn keeps(&self, issue: &IssueSummary) -> bool {
-        let names = |list: &[String], filter: Option<&str>| match filter {
-            None => true,
-            Some(NONE) => list.is_empty(),
-            Some(name) => list.iter().any(|n| n == name),
-        };
-        names(&issue.labels, self.label)
-            && names(&issue.assignees, self.assignee)
-            && match self.milestone {
-                None => true,
-                Some(MilestoneFilter::None) => issue.milestone.is_none(),
-                Some(MilestoneFilter::Number(number)) => issue.milestone == Some(number),
-            }
-            && self.author.is_none_or(|author| issue.author == author)
+    /// This query with the assignee (and the older `assignee` parameter)
+    /// replaced, for a link that toggles it.
+    fn with_assignee(&self, assignee: Option<AssigneeFilter>) -> Self {
+        let mut other = self.clone();
+        other.parsed.assignee = assignee;
+        other.assignee = None;
+        other
     }
+
+    fn with_author(&self, author: Option<String>) -> Self {
+        let mut other = self.clone();
+        other.parsed.author = author;
+        other.author = None;
+        other
+    }
+
+    /// The effective filter as a query string, state included, for display.
+    fn active_filter(&self) -> String {
+        let mut shown = self.effective.clone();
+        shown.state = match self.status {
+            "open" => Some(StateFilter::Open),
+            "closed" => Some(StateFilter::Closed),
+            _ => None,
+        };
+        if shown.sort.is_none() && self.sort != IssueSort::Newest {
+            shown.sort = match self.sort {
+                IssueSort::Oldest => Some(QuerySort::CreatedAsc),
+                IssueSort::Updated => Some(QuerySort::UpdatedDesc),
+                IssueSort::Newest | IssueSort::Priority => None,
+            };
+        }
+        shown.to_string()
+    }
+
+    /// Whether `issue` passes every filter but the state, which the tab
+    /// counts need left out.
+    fn keeps(&self, issue: &IssueSummary, milestones: &[MilestoneSummaryDto]) -> bool {
+        let q = &self.effective;
+        let assigned = |name: &str| issue.assignees.iter().any(|a| a == name);
+        q.labels.iter().all(|l| issue.labels.contains(l))
+            && (!q.no_label || issue.labels.is_empty())
+            && match &q.assignee {
+                None => true,
+                Some(AssigneeFilter::None) => issue.assignees.is_empty(),
+                Some(AssigneeFilter::Me) => self.me.as_deref().is_some_and(assigned),
+                Some(AssigneeFilter::User(name)) => assigned(name),
+            }
+            && match (&q.milestone, issue.milestone) {
+                (None, _) => true,
+                (Some(QueryMilestone::None), milestone) => milestone.is_none(),
+                (Some(QueryMilestone::Named(_)), None) => false,
+                (Some(QueryMilestone::Named(name)), Some(number)) => {
+                    name.parse() == Ok(number) || milestones.iter().any(|m| m.number == number && m.title == *name)
+                }
+            }
+            && q.author.as_ref().is_none_or(|author| issue.author == *author)
+            && q.text.iter().all(|word| {
+                let word = word.to_ascii_lowercase();
+                issue.title.to_ascii_lowercase().contains(&word) || issue.body.to_ascii_lowercase().contains(&word)
+            })
+    }
+}
+
+fn describe_error(error: &QueryError, locale: Locale) -> String {
+    let detail = match &error.kind {
+        QueryErrorKind::TooLong => t::query_too_long(locale, MAX_QUERY_BYTES),
+        QueryErrorKind::TooManyTerms => t::query_too_many_terms(locale, MAX_QUERY_TERMS),
+        QueryErrorKind::UnterminatedQuote => t::query_unterminated_quote(locale),
+        QueryErrorKind::BadEscape => t::query_bad_escape(locale),
+        QueryErrorKind::UnexpectedQuote => t::query_unexpected_quote(locale),
+        QueryErrorKind::ExpectedSpace => t::query_expected_space(locale),
+        QueryErrorKind::UnknownKey(key) => t::query_unknown_key(locale, key),
+        QueryErrorKind::EmptyValue => t::query_empty_value(locale),
+        QueryErrorKind::BadValue { key, value } => t::query_bad_value(locale, key, value),
+        QueryErrorKind::DuplicateKey(key) => t::query_duplicate_key(locale, key),
+        QueryErrorKind::Conflict(why) => t::query_conflict(locale, why),
+        // `QueryErrorKind` may grow; its own wording beats hiding the fault.
+        _ => return t::query_invalid(locale, &error.to_string()),
+    };
+    t::query_invalid(locale, &t::query_at_byte(locale, error.position, &detail))
 }
 
 /// `status` is one of `"open"`/`"closed"`/`"all"`; an unrecognized value
 /// behaves like `"all"` (see [`render_issues_list`]'s own filter). Each tab
 /// carries how many issues it would list under the other filters.
-fn status_tabs(repo_name: &str, query: &IssueListQuery<'_>, counts: [usize; 3], locale: Locale) -> Markup {
+fn status_tabs(repo_name: &str, query: &IssueListQuery, counts: [usize; 3], locale: Locale) -> Markup {
     let status = query.status;
     let tabs: Vec<(&str, String, String)> = [
         ("open", t::open_status(locale), counts[0]),
@@ -190,24 +385,21 @@ pub async fn render_issues_list(
     ctx: &AppContext,
     target: &ResolvedRepo,
     repo_name: &str,
-    query: &IssueListQuery<'_>,
+    query: &IssueListQuery,
     headers: &HeaderMap,
     locale: Locale,
 ) -> Result<String, AppError> {
-    let IssueListQuery { status, q, .. } = *query;
+    let status = query.status;
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
     let mut issues = tracker_client::list_issues(tracker, &target.uid, None).await?;
     let milestones = tracker_client::list_milestones(tracker, &target.uid).await?;
     let (config, _etag) = target.remote.get_repo_config().await?;
-    if let Some(q) = q {
-        let q_lower = q.to_ascii_lowercase();
-        issues.retain(|issue| {
-            issue.title.to_ascii_lowercase().contains(&q_lower) || issue.body.to_ascii_lowercase().contains(&q_lower)
-        });
+    if query.q_error.is_some() {
+        issues.clear();
     }
-    issues.retain(|issue| query.keeps(issue));
+    issues.retain(|issue| query.keeps(issue, &milestones));
     let choices = FieldChoices::new(&config);
     fields::narrow_and_sort(&mut issues, query, &choices);
     // Counted before the status cut so each tab shows what it would list.
@@ -235,7 +427,7 @@ pub async fn render_issues_list(
         shown.iter().map(|issue| issue.author.clone()),
     )
     .await;
-    let logged_in = login::current_user(ctx, headers).await.is_some();
+    let logged_in = query.me.is_some();
     let can_bulk_manage = can_moderate_comments(ctx, headers, repo_name).await?;
     let no_matches_hint = match status {
         _ if !query.narrowed() => t::no_issues_yet_hint(locale),
@@ -245,11 +437,24 @@ pub async fn render_issues_list(
     };
     let csrf_html = csrf_field(headers);
     let label_names: Vec<&str> = config.labels.iter().map(|label| label.name.as_str()).collect();
-    let orphan_label = query.label.filter(|name| *name != NONE && !label_names.contains(name));
+    let orphan_label = query
+        .label
+        .as_deref()
+        .filter(|name| *name != NONE && !label_names.contains(name));
     let orphan_milestone = match query.milestone {
         Some(MilestoneFilter::Number(number)) if !milestones.iter().any(|m| m.number == number) => Some(number),
         _ => None,
     };
+    let quick_filters = query.me.as_deref().map(|me| {
+        let assigned = query.effective.assignee == Some(AssigneeFilter::Me);
+        let created = query.effective.author.as_deref() == Some(me);
+        let assigned_to = query.with_assignee((!assigned).then_some(AssigneeFilter::Me));
+        let created_by = query.with_author((!created).then(|| me.to_owned()));
+        (
+            (assigned, assigned_to.link(repo_name, status, 1)),
+            (created, created_by.link(repo_name, status, 1)),
+        )
+    });
     let sorts = [
         (IssueSort::Newest, t::sort_newest_option(locale)),
         (IssueSort::Oldest, t::sort_oldest_option(locale)),
@@ -291,14 +496,16 @@ pub async fn render_issues_list(
         form method="get" action=(format!("/{}", url_encode(repo_name))) class="issue-filters" {
             input type="hidden" name="view" value="issues";
             input type="hidden" name="status" value=(status);
-            input name="q" value=(q.unwrap_or("")) placeholder=(t::search_issues_placeholder(locale));
-            (choices.filter_select(IssueField::Priority, query.priority, locale))
-            (choices.filter_select(IssueField::Kind, query.kind, locale))
+            input id="issue-query" name="q" size="32" value=(query.q) aria-label=(t::query_input_label(locale))
+                placeholder=(t::query_placeholder(locale)) aria-invalid=[query.q_error.as_ref().map(|_| "true")]
+                aria-describedby=[query.q_error.as_ref().map(|_| "issue-query-error")];
+            (choices.filter_select(IssueField::Priority, query.priority.as_deref(), locale))
+            (choices.filter_select(IssueField::Kind, query.kind.as_deref(), locale))
             select name="label" aria-label=(t::label_filter_label(locale)) {
                 option value="" selected[query.label.is_none()] { (t::any_label_option(locale)) }
-                option value=(NONE) selected[query.label == Some(NONE)] { (t::no_choice_option(locale)) }
+                option value=(NONE) selected[query.label.as_deref() == Some(NONE)] { (t::no_choice_option(locale)) }
                 @for name in &label_names {
-                    option value=(name) selected[query.label == Some(*name)] { (name) }
+                    option value=(name) selected[query.label.as_deref() == Some(*name)] { (name) }
                 }
                 @if let Some(name) = orphan_label {
                     option value=(name) selected { (name) }
@@ -314,14 +521,32 @@ pub async fn render_issues_list(
                     option value=(number) selected { (number) }
                 }
             }
-            input name="assignee" size="12" value=(query.assignee.unwrap_or("")) placeholder=(t::assignee_filter_placeholder(locale));
-            input name="author" size="12" value=(query.author.unwrap_or("")) placeholder=(t::author_filter_placeholder(locale));
+            input name="assignee" size="12" value=(query.assignee.as_deref().unwrap_or("")) placeholder=(t::assignee_filter_placeholder(locale));
+            input name="author" size="12" value=(query.author.as_deref().unwrap_or("")) placeholder=(t::author_filter_placeholder(locale));
             select name="sort" aria-label=(t::sort_label(locale)) {
                 @for (sort, label) in &sorts {
                     option value=(sort.param()) selected[query.sort == *sort] { (label) }
                 }
             }
             button type="submit" { (t::search_button(locale)) }
+        }
+        @if let Some(error) = &query.q_error {
+            p id="issue-query-error" class="flash flash-err" role="alert" { (error) }
+        }
+        @if let Some(((assigned, assigned_link), (created, created_link))) = &quick_filters {
+            p id="issue-quick-filters" class="quick-filters" aria-label=(t::quick_filters_label(locale)) {
+                a id="quick-assigned-to-me" class=(if *assigned { "btn active" } else { "btn" })
+                    aria-pressed=(assigned) href=(assigned_link) { (t::quick_assigned_to_me(locale)) }
+                " "
+                a id="quick-created-by-me" class=(if *created { "btn active" } else { "btn" })
+                    aria-pressed=(created) href=(created_link) { (t::quick_created_by_me(locale)) }
+            }
+        }
+        @if query.filtered() && query.q_error.is_none() {
+            p id="issue-active-filter" class="muted" {
+                (t::active_filter(locale, &query.active_filter())) " "
+                a id="quick-clear" href=(format!("/{}?view=issues", url_encode(repo_name))) { (t::quick_clear_filters(locale)) }
+            }
         }
         p class="muted" id="issue-count" { (t::issue_count(locale, total)) }
         @if can_bulk_manage {

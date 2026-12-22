@@ -8,7 +8,6 @@ msg!(status_column() { Locale::Es => "estado", Locale::En => "status" });
 msg!(author_column() { Locale::Es => "autor", Locale::En => "author" });
 msg!(no_issues_yet_hint() { Locale::Es => "(sin issues aun)", Locale::En => "(no issues yet)" });
 msg!(no_matches_hint() { Locale::Es => "(sin resultados)", Locale::En => "(no matches)" });
-msg!(search_issues_placeholder() { Locale::Es => "buscar en titulo y descripcion", Locale::En => "search title and body" });
 msg!(search_button() { Locale::Es => "buscar", Locale::En => "search" });
 msg!(bulk_close_option() { Locale::Es => "cerrar", Locale::En => "close" });
 msg!(bulk_reopen_option() { Locale::Es => "reabrir", Locale::En => "reopen" });
@@ -170,4 +169,66 @@ msg!(composer_preview_failed() { Locale::Es => "no se pudo generar la vista prev
 msg!(composer_preview_too_large(max: usize) {
     Locale::Es => "el texto supera el maximo de {max} bytes para la vista previa",
     Locale::En => "the text is over the {max}-byte preview limit",
+});
+
+msg!(query_input_label() { Locale::Es => "consulta de issues", Locale::En => "issue query" });
+msg!(query_placeholder() {
+    Locale::Es => "is:open label:bug assignee:me texto",
+    Locale::En => "is:open label:bug assignee:me text",
+});
+msg!(quick_filters_label() { Locale::Es => "filtros rapidos", Locale::En => "quick filters" });
+msg!(quick_assigned_to_me() { Locale::Es => "asignados a mi", Locale::En => "assigned to me" });
+msg!(quick_created_by_me() { Locale::Es => "creados por mi", Locale::En => "created by me" });
+msg!(quick_clear_filters() { Locale::Es => "quitar filtros", Locale::En => "clear filters" });
+msg!(active_filter(query: &str) { Locale::Es => "filtro activo: {query}", Locale::En => "active filter: {query}" });
+msg!(query_invalid(detail: &str) {
+    Locale::Es => "consulta no valida: {detail}",
+    Locale::En => "invalid query: {detail}",
+});
+msg!(query_me_needs_login() {
+    Locale::Es => "`me` solo vale con la sesion iniciada: inicia sesion o escribe el nombre de usuario",
+    Locale::En => "`me` only works when logged in: log in or write the username",
+});
+msg!(query_sort_unsupported(value: &str) {
+    Locale::Es => "el listado no ordena por `{value}`",
+    Locale::En => "the list cannot sort by `{value}`",
+});
+msg!(query_too_long(max: usize) {
+    Locale::Es => "mas de {max} bytes",
+    Locale::En => "longer than {max} bytes",
+});
+msg!(query_too_many_terms(max: usize) {
+    Locale::Es => "mas de {max} terminos",
+    Locale::En => "more than {max} terms",
+});
+msg!(query_unterminated_quote() { Locale::Es => "comilla sin cerrar", Locale::En => "unterminated quote" });
+msg!(query_bad_escape() {
+    Locale::Es => "solo se pueden escapar \\\" y \\\\",
+    Locale::En => "only \\\" and \\\\ may be escaped",
+});
+msg!(query_unexpected_quote() {
+    Locale::Es => "comilla dentro de una palabra: entrecomilla el valor entero",
+    Locale::En => "quote inside a word; quote the whole value",
+});
+msg!(query_expected_space() {
+    Locale::Es => "falta un espacio tras la comilla de cierre",
+    Locale::En => "expected a space after the closing quote",
+});
+msg!(query_unknown_key(key: &str) {
+    Locale::Es => "clave desconocida `{key}`; entrecomilla el termino para buscarlo como texto",
+    Locale::En => "unknown key `{key}`; quote the term to search it as text",
+});
+msg!(query_empty_value() { Locale::Es => "valor vacio", Locale::En => "empty value" });
+msg!(query_bad_value(key: &str, value: &str) {
+    Locale::Es => "`{value}` no es un valor valido para `{key}`",
+    Locale::En => "`{value}` is not a valid value for `{key}`",
+});
+msg!(query_duplicate_key(key: &str) {
+    Locale::Es => "`{key}` aparece mas de una vez",
+    Locale::En => "`{key}` given more than once",
+});
+msg!(query_conflict(why: &str) { Locale::Es => "filtros incompatibles: {why}", Locale::En => "conflicting filters: {why}" });
+msg!(query_at_byte(position: usize, detail: &str) {
+    Locale::Es => "en el byte {position}: {detail}",
+    Locale::En => "at byte {position}: {detail}",
 });

@@ -30,7 +30,7 @@ mod sidebar;
 
 pub use detail::render_issue_detail;
 pub(in crate::webui::repo) use detail::render_mentioned_in;
-pub use list::{IssueListQuery, IssueSort, MilestoneFilter, render_issues_list};
+pub use list::{IssueListQuery, IssueSort, render_issues_list};
 
 fn tracker_unavailable(locale: Locale) -> AppError {
     AppError::service_unavailable(anyhow::anyhow!(

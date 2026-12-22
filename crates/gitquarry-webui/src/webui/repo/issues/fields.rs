@@ -168,8 +168,11 @@ fn matches(value: Option<&String>, filter: Option<&str>) -> bool {
 /// [`IssueSort::Priority`], orders them by the repo's priority list (first is
 /// highest). Unset priorities and ids no longer in the list sort last; the
 /// sort is stable, so ties keep the listing's newest-first order.
-pub(super) fn narrow_and_sort(issues: &mut Vec<IssueSummary>, query: &IssueListQuery<'_>, choices: &FieldChoices<'_>) {
-    issues.retain(|issue| matches(issue.priority.as_ref(), query.priority) && matches(issue.kind.as_ref(), query.kind));
+pub(super) fn narrow_and_sort(issues: &mut Vec<IssueSummary>, query: &IssueListQuery, choices: &FieldChoices<'_>) {
+    issues.retain(|issue| {
+        matches(issue.priority.as_ref(), query.priority.as_deref())
+            && matches(issue.kind.as_ref(), query.kind.as_deref())
+    });
     if query.sort == IssueSort::Priority {
         let priorities = choices.list(IssueField::Priority);
         issues.sort_by_key(|issue| {
