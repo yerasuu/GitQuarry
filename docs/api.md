@@ -156,6 +156,7 @@ request field can name another one.
 | `POST /_api/v1/repos/{uid}/issues/{number}/{close,reopen}` | Close or reopen it |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/comments` | List its comments, oldest first; comment `{body}` |
 | `PATCH`, `DELETE /_api/v1/repos/{uid}/issues/{number}/comments/{comment_id}` | Edit your own comment `{body}`; delete yours, or anyone's |
+| `POST /_api/v1/repos/{uid}/issues/batch` | Up to 100 creates, edits, closes, reopens and comments in one request, a result each (below) |
 | `GET /_api/v1/repos/{uid}/issues/{number}/timeline` | Its comments and events merged, oldest first; each entry is `{kind: "comment"\|"event", id, created_at, actor}` plus `body`, `etag` or the event's `type` and fields (`unknown` for a type this server can't name); `partial` is `true` when the tracker left older events out |
 | `GET`, `POST /_api/v1/repos/{uid}/milestones` | List milestones (`?status=open\|closed\|all`, `open` when absent); open one `{title, description, due_date, start_date}` |
 | `GET`, `PATCH /_api/v1/repos/{uid}/milestones/{number}` | One milestone; edit its title, description and dates |
@@ -218,6 +219,48 @@ edited, closed or commented. Writes are audited as `issue.create`,
 `id` `null`; listing the comments gives it. An issue `{number}` that is
 missing or not a plain number, and a `{comment_id}` that isn't one, are
 `not_found`.
+
+`POST /_api/v1/repos/{uid}/issues/batch` takes `{"operations": [...]}`,
+1 to 100 of them; more, or none, is `invalid_parameter` and nothing runs.
+Each operation is `op` (`create`, `edit`, `close`, `reopen` or `comment`),
+the issue's `number` (all but `create`), for an `edit` an optional
+`if_match` (the `ETag` its `If-Match` would take, quotes included), and the
+body fields its own endpoint takes. The gates (token, `tracker:write`,
+developer, the repo, the tracker) are checked once for the whole batch.
+**The batch is not a transaction**: operations run one at a time in order,
+each validated, held to its version, written and audited (`issue.create`,
+`issue.edit`, …) exactly as its own request would be, as the token's
+owner; a failing one, an `edit_conflict` from a stale `if_match` included,
+gets its error as its result and never stops the others, and those that
+ran stay written. An `author` or `actor` field fails its operation as an
+unknown field.
+
+The answer is `200` with `{"results": [...]}`, one per operation in order:
+`{index, status, headers, body}`, where `status` and `body` are what its
+own request would have answered (an `Error` body when it failed) and
+`headers` its `etag` and `location`. A result that would take the answer
+past `[api] max_response_bytes` keeps its status and headers, with `body`
+`null` and `body_omitted: true`; a batch that couldn't fit even that is
+refused before it runs. `dry_run=true` checks every operation against the
+issues as stored, not as the operations before it would leave them, and
+writes nothing; an `Idempotency-Key` replays the whole answer. Each
+operation counts once more against the token's rate, as a read in
+`POST /_api/v1/batch` does; one past it gets a `rate_limited` result.
+
+```sh
+curl -fsS -H "Authorization: Bearer $GQ_TOKEN" -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: $(uuidgen)" -d '{"operations": [
+    {"op": "create", "title": "Docs: describe the batch"},
+    {"op": "edit", "number": 12, "if_match": "\"MTc\"", "labels": ["bug"]},
+    {"op": "comment", "number": 12, "body": "Fixed in !40"},
+    {"op": "close", "number": 12}
+  ]}' https://git.example.com/_api/v1/repos/$UID/issues/batch
+# {"results": [
+#   {"index": 0, "status": 201, "headers": {"location": "/_api/v1/repos/.../issues/31"}, "body": {...}},
+#   {"index": 1, "status": 409, "headers": {}, "body": {"code": "edit_conflict", ...}},
+#   {"index": 2, "status": 201, "headers": {}, "body": {"id": null, "author": "you", ...}},
+#   {"index": 3, "status": 200, "headers": {"etag": "\"MTk\""}, "body": {...}}]}
+```
 
 Milestones are listed soonest due first, undated ones last. Dates are
 `YYYY-MM-DD` (`null` or absent for none; the start may not fall after the

@@ -1,5 +1,6 @@
 use super::{
-    CommentBody, CommentId, IssueNumber, NoFields, answer, edit_conflict, expected_version, invalid, no_such_comment,
+    CommentBody, CommentId, IssueNumber, NoFields, Writer, answer, edit_conflict, expected_version, invalid,
+    no_such_comment,
 };
 use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::{self, Page, PageRequest};
@@ -14,7 +15,7 @@ use crate::tracker_client;
 use crate::validate;
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use gitquarry_wire::tracker::{EditIssueCommentRequest, IssueCommentDto};
 use serde::Deserialize;
@@ -64,7 +65,7 @@ pub(in crate::api) async fn list_comments(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CommentInput {
+pub(super) struct CommentInput {
     body: String,
 }
 
@@ -101,38 +102,50 @@ pub(in crate::api) async fn add_comment(
     principal: ApiPrincipal,
     uid: RepoUid,
     number: IssueNumber,
+    headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
     let gate = Gate::open(&ctx, &principal, uid, Operation::Write).await?;
     let number = number.get()?;
-    let (ctx, principal, gate) = (&ctx, &principal, &gate);
+    let w = Writer {
+        ctx: &ctx,
+        principal: &principal,
+        gate: &gate,
+        headers: &headers,
+    };
     let response = write
-        .run(ctx, principal, |mode, body| async move {
-            let input: CommentInput = parse(&body)?;
-            let body = comment_text(&input)?;
-            let actor = gate.actor(principal);
-            let status = if mode == Mode::DryRun {
-                gate.existing(number).await?;
-                StatusCode::OK
-            } else {
-                tracker_client::add_issue_comment(gate.link, &gate.target.resolved.uid, number, actor, body)
-                    .await
-                    .map_err(|e| tracker_error(&e))?;
-                gate.record(ctx, principal, "issue.comment", &format!("#{number}"), None)
-                    .await;
-                StatusCode::CREATED
-            };
-            let comment = CommentBody {
-                id: None,
-                author: actor.to_string(),
-                body: body.to_string(),
-                created_at: gitquarry_wire::time::now_stamp(),
-                etag: None,
-            };
-            Ok((status, Json(comment)).into_response())
+        .run(w.ctx, w.principal, |mode, body| async move {
+            comment(w, mode, number, parse(&body)?).await
         })
         .await;
     Ok(response)
+}
+
+pub(super) async fn comment(w: Writer<'_>, mode: Mode, number: u64, input: CommentInput) -> Result<Response, ApiError> {
+    let Writer {
+        ctx, principal, gate, ..
+    } = w;
+    let body = comment_text(&input)?;
+    let actor = gate.actor(principal);
+    let status = if mode == Mode::DryRun {
+        gate.existing(number).await?;
+        StatusCode::OK
+    } else {
+        tracker_client::add_issue_comment(gate.link, &gate.target.resolved.uid, number, actor, body)
+            .await
+            .map_err(|e| tracker_error(&e))?;
+        gate.record(ctx, principal, "issue.comment", &format!("#{number}"), None)
+            .await;
+        StatusCode::CREATED
+    };
+    let comment = CommentBody {
+        id: None,
+        author: actor.to_string(),
+        body: body.to_string(),
+        created_at: gitquarry_wire::time::now_stamp(),
+        etag: None,
+    };
+    Ok((status, Json(comment)).into_response())
 }
 
 /// `PATCH /_api/v1/repos/{uid}/issues/{number}/comments/{comment_id}`:
@@ -155,7 +168,7 @@ pub(in crate::api) async fn edit_comment(
         .run(ctx, principal, |mode, body| async move {
             let input: CommentInput = parse(&body)?;
             let body = comment_text(&input)?;
-            let sent = expected_version(&if_match)?;
+            let sent = expected_version(if_match.sent())?;
             let actor = gate.actor(principal);
             if mode == Mode::DryRun {
                 let mut comment = stored(gate, number, id).await?;

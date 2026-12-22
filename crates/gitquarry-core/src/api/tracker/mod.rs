@@ -25,7 +25,8 @@ mod milestones;
 
 pub(in crate::api) use board::{add_card, move_card, remove_card, view_board};
 pub(in crate::api) use issues::{
-    add_comment, close, create, delete_comment, edit, edit_comment, list, list_comments, reopen, timeline, view,
+    MAX_OPERATIONS, add_comment, batch, close, create, delete_comment, edit, edit_comment, list, list_comments, reopen,
+    timeline, view,
 };
 pub(in crate::api) use milestones::{
     close_milestone, create_milestone, edit_milestone, list_milestones, reopen_milestone, view_milestone,

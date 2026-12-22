@@ -71,6 +71,30 @@ pub(super) fn tracker_routes() -> Vec<Route> {
             ],
         ),
         Route::new(
+            "/repos/{uid}/issues/batch",
+            "issue.batch",
+            vec![
+                Op::post("batch_issues", tracker::batch, Answer::json("IssueBatch"))
+                    .doc(
+                        "Several issue writes in one request",
+                        "Up to 100 operations, each `op` one of `create`, `edit`, `close`, `reopen` and `comment` \
+                         with `number` (except `create`), `if_match` (only `edit`, the `ETag` its `If-Match` \
+                         would take) and the body its own endpoint takes. They run in order as the token's \
+                         owner, each validated, held to its version and audited as its own request would be; \
+                         nothing is transactional: a failing operation gets its error as its result and never \
+                         stops the others, and those that ran stay written. Each result, in the order of \
+                         `operations`, holds the status, `ETag` and `Location` headers and the body its own \
+                         request would have answered. With `dry_run` each operation is checked against the \
+                         issues as stored, not as earlier ones would leave them; an `Idempotency-Key` replays \
+                         the whole answer. Each operation counts once more against the token's rate. A result \
+                         that would take the answer past `[api] max_response_bytes` has its body left out and \
+                         `body_omitted` set.",
+                    )
+                    .needs(write)
+                    .body(Body::Json("IssueBatchRequest")),
+            ],
+        ),
+        Route::new(
             "/repos/{uid}/issues/{number}",
             "issue",
             vec![

@@ -10,19 +10,23 @@
 //! tracker conflict is (see [`super::tracker_error`]); `precondition_failed`
 //! is only for a tag this server never issued.
 
+mod batch;
 mod comments;
 mod read;
 mod timeline;
 mod write;
 
+pub(in crate::api) use batch::{MAX_OPERATIONS, batch};
 pub(in crate::api) use comments::{add_comment, delete_comment, edit_comment, list_comments};
 pub(in crate::api) use read::{list, view};
 pub(in crate::api) use timeline::timeline;
 pub(in crate::api) use write::{close, create, edit, reopen};
 
 use super::Gate;
+use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
-use crate::api::resource::{Id, IfMatch, Resource, Stamps};
+use crate::api::resource::{Id, Resource, Stamps};
+use crate::app::AppContext;
 use axum::Json;
 use axum::extract::{FromRequestParts, RawPathParams};
 use axum::http::request::Parts;
@@ -151,6 +155,17 @@ impl Gate<'_> {
     }
 }
 
+/// One issue write's surroundings once its gate is open, so the single
+/// endpoint and an item of [`batch`] run the same code, audit included.
+#[derive(Clone, Copy)]
+struct Writer<'a> {
+    ctx: &'a AppContext,
+    principal: &'a ApiPrincipal,
+    gate: &'a Gate<'a>,
+    /// The request's, from which answers build their URLs.
+    headers: &'a HeaderMap,
+}
+
 /// `body` as JSON, with `version` as its `ETag` when the tracker gave one.
 pub(super) fn answer<T: Serialize>(status: StatusCode, body: &T, version: Option<&str>) -> Result<Response, ApiError> {
     let mut response = (status, Json(body)).into_response();
@@ -168,7 +183,7 @@ fn etag(version: &str) -> String {
     format!("\"{}\"", URL_SAFE_NO_PAD.encode(version))
 }
 
-/// The version `If-Match` names, for the tracker to hold the write to;
+/// The version `If-Match` (or a batch item's `if_match`) names, for the tracker to hold the write to;
 /// `None` when it names none (absent or `*`), so the write applies to the
 /// version the request reads.
 ///
@@ -177,8 +192,8 @@ fn etag(version: &str) -> String {
 /// `invalid_parameter` for a list of tags, since the tracker checks one;
 /// `precondition_failed` for a tag this server didn't issue, which matches
 /// no version.
-pub(super) fn expected_version(if_match: &IfMatch) -> Result<Option<String>, ApiError> {
-    let Some(raw) = if_match.sent().map(str::trim) else {
+pub(super) fn expected_version(if_match: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(raw) = if_match.map(str::trim) else {
         return Ok(None);
     };
     if raw == "*" {

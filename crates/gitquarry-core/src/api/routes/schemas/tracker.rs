@@ -42,6 +42,51 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
         })
     };
     let day = |what: &str| json!({ "type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": what });
+    let create = input(
+        &["title"],
+        json!({
+            "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "body": { "type": "string", "maxLength": 65536 },
+            "priority": choice("priority"),
+            "kind": choice("kind"),
+        }),
+    );
+    let update = input(
+        &[],
+        json!({
+            "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "body": { "type": "string", "maxLength": 65536, "description": "`\"\"` clears it." },
+            "labels": { "type": "array", "items": text(), "description": "Of the repo's labels; the whole list, `[]` clears it." },
+            "assignees": { "type": "array", "items": text(), "description": "Usernames; the whole list, `[]` clears it." },
+            "milestone": { "type": ["integer", "null"], "minimum": 1, "description": "`null` takes the issue off its milestone." },
+            "priority": choice("priority"),
+            "kind": choice("kind"),
+        }),
+    );
+    let comment = input(
+        &["body"],
+        json!({ "body": { "type": "string", "minLength": 1, "maxLength": 65536 } }),
+    );
+    // An operation is its endpoint's body plus `op` and what its path held.
+    let operation = |op: &str, body: &Value, extra: Value| {
+        let mut schema = body.clone();
+        let needs_number = extra.get("number").is_some();
+        if let Some(properties) = schema["properties"].as_object_mut() {
+            properties.insert("op".to_string(), json!({ "const": op }));
+            if let Value::Object(extra) = extra {
+                properties.extend(extra);
+            }
+        }
+        if let Some(required) = schema["required"].as_array_mut() {
+            required.push(json!("op"));
+            if needs_number {
+                required.push(json!("number"));
+            }
+        }
+        schema
+    };
+    let at = json!({ "number": { "type": "integer", "minimum": 1 } });
+    let none = || input(&[], json!({}));
     vec![
         (
             "Tracker",
@@ -60,33 +105,8 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
         ),
         ("Issue", issue),
         ("IssuePage", page(reference("Issue"))),
-        (
-            "IssueCreate",
-            input(
-                &["title"],
-                json!({
-                    "title": { "type": "string", "minLength": 1, "maxLength": 256 },
-                    "body": { "type": "string", "maxLength": 65536 },
-                    "priority": choice("priority"),
-                    "kind": choice("kind"),
-                }),
-            ),
-        ),
-        (
-            "IssueUpdate",
-            input(
-                &[],
-                json!({
-                    "title": { "type": "string", "minLength": 1, "maxLength": 256 },
-                    "body": { "type": "string", "maxLength": 65536, "description": "`\"\"` clears it." },
-                    "labels": { "type": "array", "items": text(), "description": "Of the repo's labels; the whole list, `[]` clears it." },
-                    "assignees": { "type": "array", "items": text(), "description": "Usernames; the whole list, `[]` clears it." },
-                    "milestone": { "type": ["integer", "null"], "minimum": 1, "description": "`null` takes the issue off its milestone." },
-                    "priority": choice("priority"),
-                    "kind": choice("kind"),
-                }),
-            ),
-        ),
+        ("IssueCreate", create.clone()),
+        ("IssueUpdate", update.clone()),
         (
             "IssueComment",
             object(json!({
@@ -132,12 +152,56 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 "partial": { "type": "boolean", "description": "Older events exist beyond the cap the tracker reads and were left out." },
             })),
         ),
+        ("IssueCommentCreate", comment.clone()),
         (
-            "IssueCommentCreate",
+            "IssueBatchRequest",
             input(
-                &["body"],
-                json!({ "body": { "type": "string", "minLength": 1, "maxLength": 65536 } }),
+                &["operations"],
+                json!({
+                    "operations": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": crate::api::tracker::MAX_OPERATIONS,
+                        "items": { "oneOf": [
+                            operation("create", &create, json!({})),
+                            operation("edit", &update, json!({
+                                "number": at["number"],
+                                "if_match": {
+                                    "type": ["string", "null"],
+                                    "description": "The `ETag` a read of the issue answered, quotes included; the edit is `edit_conflict` once the issue moved past it.",
+                                },
+                            })),
+                            operation("close", &none(), at.clone()),
+                            operation("reopen", &none(), at.clone()),
+                            operation("comment", &comment, at),
+                        ] },
+                    },
+                }),
             ),
+        ),
+        (
+            "IssueBatch",
+            object(json!({
+                "results": {
+                    "type": "array",
+                    "description": "One result per operation, in the order of `operations`.",
+                    "items": {
+                        "type": "object",
+                        "required": ["index", "status", "headers", "body"],
+                        "properties": {
+                            "index": { "type": "integer", "minimum": 0, "description": "The operation's position in `operations`." },
+                            "status": { "type": "integer", "description": "The HTTP status its own request would have answered." },
+                            "headers": {
+                                "type": "object",
+                                "additionalProperties": text(),
+                                "description": "Its `etag` and `location`, the ones it sent, by lowercase name.",
+                            },
+                            "body": { "description": "Its JSON answer: an `Issue` or `IssueComment` on a 2xx, an `Error` otherwise; `null` when left out." },
+                            "body_omitted": { "type": "boolean", "description": "`true` when the body was left out to keep the answer within `[api] max_response_bytes`; absent otherwise." },
+                        },
+                    },
+                },
+            })),
         ),
         (
             "Milestone",

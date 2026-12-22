@@ -1,4 +1,4 @@
-use super::{IssueNumber, NoFields, answer, edit_conflict, expected_version, invalid, present};
+use super::{IssueNumber, NoFields, Writer, answer, edit_conflict, expected_version, invalid, present};
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::RepoUid;
@@ -61,7 +61,7 @@ fn csv(field: &str, names: Option<Vec<String>>, current: &[String]) -> Result<St
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CreateInput {
+pub(super) struct CreateInput {
     title: String,
     #[serde(default)]
     body: String,
@@ -79,52 +79,66 @@ pub(in crate::api) async fn create(
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
     let gate = Gate::open(&ctx, &principal, uid, Operation::Write).await?;
-    let (ctx, principal, gate, headers) = (&ctx, &principal, &gate, &headers);
+    let w = Writer {
+        ctx: &ctx,
+        principal: &principal,
+        gate: &gate,
+        headers: &headers,
+    };
     let response = write
-        .run(ctx, principal, |mode, body| async move {
-            let input: CreateInput = parse(&body)?;
-            let title = validate::validate_issue_title(&input.title).map_err(|e| invalid("title", &e))?;
-            text("body", &input.body)?;
-            let req = CreateIssueRequest {
-                title,
-                body: input.body,
-                actor: gate.actor(principal).to_string(),
-                priority: choice("priority", input.priority)?,
-                kind: choice("kind", input.kind)?,
-            };
-            if mode == Mode::DryRun {
-                let preview = IssueSummary {
-                    title: req.title,
-                    body: req.body,
-                    author: req.actor,
-                    priority: req.priority,
-                    kind: req.kind,
-                    ..IssueSummary::default()
-                };
-                return Ok(Json(gate.issue(headers, preview)).into_response());
-            }
-            let repo_uid = &gate.target.resolved.uid;
-            let issue = tracker_client::create_issue(gate.link, repo_uid, &req)
-                .await
-                .map_err(|e| tracker_error(&e))?;
-            let number = issue.number;
-            gate.record(ctx, principal, "issue.create", &format!("#{number}"), None)
-                .await;
-            let location = format!("{}/repos/{repo_uid}/issues/{number}", crate::api::PREFIX);
-            Ok((
-                StatusCode::CREATED,
-                [(header::LOCATION, location)],
-                Json(gate.issue(headers, issue)),
-            )
-                .into_response())
+        .run(w.ctx, w.principal, |mode, body| async move {
+            create_issue(w, mode, parse(&body)?).await
         })
         .await;
     Ok(response)
 }
 
+pub(super) async fn create_issue(w: Writer<'_>, mode: Mode, input: CreateInput) -> Result<Response, ApiError> {
+    let Writer {
+        ctx,
+        principal,
+        gate,
+        headers,
+    } = w;
+    let title = validate::validate_issue_title(&input.title).map_err(|e| invalid("title", &e))?;
+    text("body", &input.body)?;
+    let req = CreateIssueRequest {
+        title,
+        body: input.body,
+        actor: gate.actor(principal).to_string(),
+        priority: choice("priority", input.priority)?,
+        kind: choice("kind", input.kind)?,
+    };
+    if mode == Mode::DryRun {
+        let preview = IssueSummary {
+            title: req.title,
+            body: req.body,
+            author: req.actor,
+            priority: req.priority,
+            kind: req.kind,
+            ..IssueSummary::default()
+        };
+        return Ok(Json(gate.issue(headers, preview)).into_response());
+    }
+    let repo_uid = &gate.target.resolved.uid;
+    let issue = tracker_client::create_issue(gate.link, repo_uid, &req)
+        .await
+        .map_err(|e| tracker_error(&e))?;
+    let number = issue.number;
+    gate.record(ctx, principal, "issue.create", &format!("#{number}"), None)
+        .await;
+    let location = format!("{}/repos/{repo_uid}/issues/{number}", crate::api::PREFIX);
+    Ok((
+        StatusCode::CREATED,
+        [(header::LOCATION, location)],
+        Json(gate.issue(headers, issue)),
+    )
+        .into_response())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EditInput {
+pub(super) struct EditInput {
     title: Option<String>,
     /// `""` clears it.
     body: Option<String>,
@@ -156,68 +170,91 @@ pub(in crate::api) async fn edit(
 ) -> Result<Response, ApiError> {
     let gate = Gate::open(&ctx, &principal, uid, Operation::Write).await?;
     let number = number.get()?;
-    let (ctx, principal, gate, headers) = (&ctx, &principal, &gate, &headers);
+    let w = Writer {
+        ctx: &ctx,
+        principal: &principal,
+        gate: &gate,
+        headers: &headers,
+    };
     let response = write
-        .run(ctx, principal, |mode, body| async move {
-            let input: EditInput = parse(&body)?;
-            let sent = expected_version(&if_match)?;
-            let mut issue = gate.existing(number).await?;
-            let read = issue.version.take();
-            if sent.is_some() && read.is_some() && sent != read {
-                return Err(edit_conflict());
-            }
-            if let Some(title) = input.title {
-                issue.title = validate::validate_issue_title(&title).map_err(|e| invalid("title", &e))?;
-            }
-            if let Some(body) = input.body {
-                text("body", &body)?;
-                issue.body = body;
-            }
-            let labels_csv = csv("labels", input.labels, &issue.labels)?;
-            let assignees_csv = csv("assignees", input.assignees, &issue.assignees)?;
-            if let Some(milestone) = input.milestone {
-                if milestone == Some(0) {
-                    return Err(ApiError::new(
-                        ErrorCode::InvalidParameter,
-                        "`milestone` must be a milestone's number, from 1",
-                    ));
-                }
-                issue.milestone = milestone;
-            }
-            if let Some(priority) = input.priority {
-                issue.priority = choice("priority", priority)?;
-            }
-            if let Some(kind) = input.kind {
-                issue.kind = choice("kind", kind)?;
-            }
-            if mode == Mode::DryRun {
-                issue.labels = split(&labels_csv);
-                issue.assignees = split(&assignees_csv);
-                return Ok(Json(gate.issue(headers, issue)).into_response());
-            }
-            let req = EditIssueRequest {
-                actor: gate.actor(principal).to_string(),
-                title: issue.title,
-                body: issue.body,
-                labels_csv,
-                assignees_csv,
-                milestone: issue.milestone,
-                priority: issue.priority,
-                kind: issue.kind,
-                expected_version: sent.or(read),
-            };
-            let written = tracker_client::edit_issue(gate.link, &gate.target.resolved.uid, number, &req)
-                .await
-                .map_err(|e| tracker_error(&e))?;
-            if !written {
-                return Err(edit_conflict());
-            }
-            gate.record(ctx, principal, "issue.edit", &format!("#{number}"), None)
-                .await;
-            current(gate, headers, number).await
+        .run(w.ctx, w.principal, |mode, body| async move {
+            let input = parse(&body)?;
+            let sent = expected_version(if_match.sent())?;
+            edit_issue(w, mode, number, sent, input).await
         })
         .await;
     Ok(response)
+}
+
+/// Edits issue `number` to `input`, held to version `sent` when given and
+/// else to the version read here.
+pub(super) async fn edit_issue(
+    w: Writer<'_>,
+    mode: Mode,
+    number: u64,
+    sent: Option<String>,
+    input: EditInput,
+) -> Result<Response, ApiError> {
+    let Writer {
+        ctx,
+        principal,
+        gate,
+        headers,
+    } = w;
+    let mut issue = gate.existing(number).await?;
+    let read = issue.version.take();
+    if sent.is_some() && read.is_some() && sent != read {
+        return Err(edit_conflict());
+    }
+    if let Some(title) = input.title {
+        issue.title = validate::validate_issue_title(&title).map_err(|e| invalid("title", &e))?;
+    }
+    if let Some(body) = input.body {
+        text("body", &body)?;
+        issue.body = body;
+    }
+    let labels_csv = csv("labels", input.labels, &issue.labels)?;
+    let assignees_csv = csv("assignees", input.assignees, &issue.assignees)?;
+    if let Some(milestone) = input.milestone {
+        if milestone == Some(0) {
+            return Err(ApiError::new(
+                ErrorCode::InvalidParameter,
+                "`milestone` must be a milestone's number, from 1",
+            ));
+        }
+        issue.milestone = milestone;
+    }
+    if let Some(priority) = input.priority {
+        issue.priority = choice("priority", priority)?;
+    }
+    if let Some(kind) = input.kind {
+        issue.kind = choice("kind", kind)?;
+    }
+    if mode == Mode::DryRun {
+        issue.labels = split(&labels_csv);
+        issue.assignees = split(&assignees_csv);
+        return Ok(Json(gate.issue(headers, issue)).into_response());
+    }
+    let req = EditIssueRequest {
+        actor: gate.actor(principal).to_string(),
+        title: issue.title,
+        body: issue.body,
+        labels_csv,
+        assignees_csv,
+        milestone: issue.milestone,
+        priority: issue.priority,
+        kind: issue.kind,
+        expected_version: sent.or(read),
+    };
+    let written = tracker_client::edit_issue(gate.link, &gate.target.resolved.uid, number, &req)
+        .await
+        .map_err(|e| tracker_error(&e))?;
+    if !written {
+        return Err(edit_conflict());
+    }
+    gate.record(ctx, principal, "issue.edit", &format!("#{number}"), None)
+        .await;
+    current(gate, headers, number).await
 }
 
 fn split(csv: &str) -> Vec<String> {
@@ -231,8 +268,7 @@ async fn current(gate: &Gate<'_>, headers: &HeaderMap, number: u64) -> Result<Re
     answer(StatusCode::OK, &gate.issue(headers, issue), version.as_deref())
 }
 
-/// Closes or reopens issue `number` as the token's owner, who the tracker
-/// records as having closed it.
+/// Closes or reopens issue `number` through its own endpoint.
 async fn set_status(
     ctx: &AppContext,
     principal: &ApiPrincipal,
@@ -243,40 +279,62 @@ async fn set_status(
 ) -> Result<Response, ApiError> {
     let gate = Gate::open(ctx, principal, uid, Operation::Write).await?;
     let number = number.get()?;
-    let gate = &gate;
+    let w = Writer {
+        ctx,
+        principal,
+        gate: &gate,
+        headers,
+    };
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
-            let actor = gate.actor(principal);
-            if mode == Mode::DryRun {
-                let mut issue = gate.existing(number).await?;
-                issue.version = None;
-                issue.status = status;
-                (issue.closed_by, issue.closed_at) = match status {
-                    IssueStatus::Closed => (Some(actor.to_string()), Some(gitquarry_wire::time::now_stamp())),
-                    IssueStatus::Open => (None, None),
-                };
-                return Ok(Json(gate.issue(headers, issue)).into_response());
-            }
-            let repo_uid = &gate.target.resolved.uid;
-            let (written, action) = match status {
-                IssueStatus::Closed => (
-                    tracker_client::close_issue(gate.link, repo_uid, number, actor).await,
-                    "issue.close",
-                ),
-                IssueStatus::Open => (
-                    tracker_client::reopen_issue(gate.link, repo_uid, number, actor).await,
-                    "issue.reopen",
-                ),
-            };
-            if !written.map_err(|e| tracker_error(&e))? {
-                return Err(edit_conflict());
-            }
-            gate.record(ctx, principal, action, &format!("#{number}"), None).await;
-            current(gate, headers, number).await
+            change_status(w, mode, number, status).await
         })
         .await;
     Ok(response)
+}
+
+/// Closes or reopens issue `number` as the token's owner, who the tracker
+/// records as having closed it.
+pub(super) async fn change_status(
+    w: Writer<'_>,
+    mode: Mode,
+    number: u64,
+    status: IssueStatus,
+) -> Result<Response, ApiError> {
+    let Writer {
+        ctx,
+        principal,
+        gate,
+        headers,
+    } = w;
+    let actor = gate.actor(principal);
+    if mode == Mode::DryRun {
+        let mut issue = gate.existing(number).await?;
+        issue.version = None;
+        issue.status = status;
+        (issue.closed_by, issue.closed_at) = match status {
+            IssueStatus::Closed => (Some(actor.to_string()), Some(gitquarry_wire::time::now_stamp())),
+            IssueStatus::Open => (None, None),
+        };
+        return Ok(Json(gate.issue(headers, issue)).into_response());
+    }
+    let repo_uid = &gate.target.resolved.uid;
+    let (written, action) = match status {
+        IssueStatus::Closed => (
+            tracker_client::close_issue(gate.link, repo_uid, number, actor).await,
+            "issue.close",
+        ),
+        IssueStatus::Open => (
+            tracker_client::reopen_issue(gate.link, repo_uid, number, actor).await,
+            "issue.reopen",
+        ),
+    };
+    if !written.map_err(|e| tracker_error(&e))? {
+        return Err(edit_conflict());
+    }
+    gate.record(ctx, principal, action, &format!("#{number}"), None).await;
+    current(gate, headers, number).await
 }
 
 /// `POST /_api/v1/repos/{uid}/issues/{number}/close`.

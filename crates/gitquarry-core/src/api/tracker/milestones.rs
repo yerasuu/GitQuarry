@@ -330,7 +330,7 @@ pub(in crate::api) async fn edit_milestone(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: EditInput = parse(&body)?;
-            let sent = expected_version(&if_match)?;
+            let sent = expected_version(if_match.sent())?;
             let mut milestone = gate.existing_milestone(number).await?;
             let read = milestone.version.take();
             if sent.is_some() && read.is_some() && sent != read {
