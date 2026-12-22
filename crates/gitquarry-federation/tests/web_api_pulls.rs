@@ -27,13 +27,13 @@ async fn fake_core(created: Arc<AtomicU32>) -> String {
                 match q.get("name").map(String::as_str) {
                     Some("alice/demo") => axum::Json(serde_json::json!({ "uid": DEMO_UID })).into_response(),
                     Some("bob/secret") => axum::Json(serde_json::json!({ "uid": SECRET_UID })).into_response(),
-                    _ => StatusCode::NOT_FOUND.into_response(),
+                    _ => gitquarry_wire::ipc::json_error(StatusCode::NOT_FOUND, "no such repo"),
                 }
             }),
         )
         .route(
             "/_internal/repos/public/{*name}",
-            axum::routing::get(|| async { StatusCode::NOT_FOUND }),
+            axum::routing::get(|| async { gitquarry_wire::ipc::json_error(StatusCode::NOT_FOUND, "no such repo") }),
         )
         .route(
             "/_internal/authorize",
@@ -319,4 +319,33 @@ async fn a_read_only_token_neither_opens_a_merge_request_nor_comments() {
     )
     .await;
     assert_ne!(list.status, StatusCode::FORBIDDEN, "{}", list.body);
+}
+
+/// A core without the routes at all, as behind a wrong `core_internal_url`.
+#[tokio::test]
+async fn a_404_that_is_not_core_s_own_is_a_bad_gateway() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let core = format!("http://{}/_internal", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, axum::Router::new()).await });
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &core);
+    let secret = alice_token(&state).await;
+    for path in [
+        "/_api/pulls?repo=alice/demo",
+        "/_api/pulls/detail?repo=alice/demo&number=1",
+    ] {
+        let page = send(&router(Arc::clone(&state)), get_with(path, &secret)).await;
+        assert_eq!(page.status, StatusCode::BAD_GATEWAY, "{path}: {}", page.body);
+    }
+}
+
+#[tokio::test]
+async fn an_empty_repo_name_is_the_caller_s_mistake() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core(Arc::new(AtomicU32::new(0))).await);
+    let secret = alice_token(&state).await;
+    for path in ["/_api/pulls?repo=", "/_api/pulls/detail?repo=&number=1"] {
+        let page = send(&router(Arc::clone(&state)), get_with(path, &secret)).await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{path}: {}", page.body);
+    }
 }

@@ -1,5 +1,5 @@
-//! `/_account/tokens` through `web::router`, with a stand-in for the one
-//! core endpoint token creation needs (`/repos/uid-for-name`).
+//! `/_account/tokens` through `web::router`, with a stand-in for the core
+//! endpoints token creation needs.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -16,7 +16,16 @@ const REPO_UID: &str = "repo-uid-1";
 
 /// Knows `alice/demo` (alice may use it) and `bob/secret` (exists, alice may not).
 async fn fake_core() -> String {
+    fake_core_allowing(365).await
+}
+
+/// [`fake_core`] whose operator lets a token live `max_days` at most.
+async fn fake_core_allowing(max_days: u32) -> String {
     let app = axum::Router::new()
+        .route(
+            "/_internal/token-lifetime",
+            axum::routing::get(move || async move { axum::Json(serde_json::json!({ "max_days": max_days })) }),
+        )
         .route(
             "/_internal/repos/uid-for-name",
             axum::routing::get(
@@ -24,7 +33,7 @@ async fn fake_core() -> String {
                     match q.get("name").map(String::as_str) {
                         Some("alice/demo") => axum::Json(serde_json::json!({"uid": REPO_UID})).into_response(),
                         Some("bob/secret") => axum::Json(serde_json::json!({"uid": "secret-uid"})).into_response(),
-                        _ => StatusCode::NOT_FOUND.into_response(),
+                        _ => gitquarry_wire::ipc::json_error(StatusCode::NOT_FOUND, "no such repo"),
                     }
                 },
             ),

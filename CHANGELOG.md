@@ -153,6 +153,9 @@ serves for the running version.
 - Core's loopback API for federation answers 500 when storage fails, instead of a
   400 with the storage error or a 404, so a bucket that can't be read no longer
   passes for a public repo that doesn't exist.
+- Federation tells core's own "not found" from a bare 404 (a wrong
+  `core_internal_url`, a core of another version): the PR API and the token form
+  answer that they can't tell, not that the repo or merge request doesn't exist.
 - Downloading a package file whose content is gone from the bucket answers a
   404 that says so and how to get it back, instead of a 500, and a `HEAD` for
   it answers 404 too, instead of 200.

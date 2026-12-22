@@ -170,7 +170,7 @@ pub(crate) async fn handler_list_get(
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let Some(repo) = params.get("repo") else {
+    let Some(repo) = params.get("repo").filter(|repo| !repo.is_empty()) else {
         return json_error(StatusCode::BAD_REQUEST, "missing ?repo=");
     };
     if let Err(resp) = authorize_read(&state, &headers, repo).await {
@@ -178,7 +178,7 @@ pub(crate) async fn handler_list_get(
     }
     match state.core.list_merge_requests(repo).await {
         Ok(prs) => json_response(StatusCode::OK, &prs),
-        Err(e) => upstream_error(StatusCode::BAD_GATEWAY, "core request", &e),
+        Err(e) => core_error(&e),
     }
 }
 
@@ -187,7 +187,7 @@ pub(crate) async fn handler_detail_get(
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let Some(repo) = params.get("repo") else {
+    let Some(repo) = params.get("repo").filter(|repo| !repo.is_empty()) else {
         return json_error(StatusCode::BAD_REQUEST, "missing ?repo=");
     };
     let Some(number) = params.get("number").and_then(|s| s.parse::<u64>().ok()) else {

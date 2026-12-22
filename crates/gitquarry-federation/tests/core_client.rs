@@ -106,3 +106,43 @@ async fn a_fork_may_take_longer_than_any_other_call() {
         .await;
     assert!(outcome.unwrap().ok);
 }
+
+/// A core whose every route answers 404, with core's JSON error or bare.
+async fn not_found_core(json: bool) -> CoreClient {
+    let app = axum::Router::new().fallback(move || async move {
+        if json {
+            gitquarry_wire::ipc::json_error(axum::http::StatusCode::NOT_FOUND, "no such thing")
+        } else {
+            axum::response::IntoResponse::into_response(axum::http::StatusCode::NOT_FOUND)
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/_internal", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    CoreClient::new(base, "secret".to_string()).unwrap()
+}
+
+/// Whatever answered isn't core's internal API: a wrong `core_internal_url`,
+/// or a core too old to have the route.
+#[tokio::test]
+async fn a_404_that_is_not_core_s_own_is_a_failure() {
+    let core = not_found_core(false).await;
+    assert!(core.public_repo("alice/demo").await.is_err());
+    assert!(core.uid_for_name("alice/demo").await.is_err());
+    assert!(core.merge_request_detail("alice/demo", 1).await.is_err());
+    assert!(core.list_merge_requests("alice/demo").await.is_err());
+}
+
+#[tokio::test]
+async fn core_s_own_404_means_there_is_no_such_thing() {
+    let core = not_found_core(true).await;
+    assert!(core.public_repo("alice/demo").await.unwrap().is_none());
+    assert!(core.uid_for_name("alice/demo").await.unwrap().is_none());
+    assert!(core.merge_request_detail("alice/demo", 1).await.unwrap().is_none());
+    // A repo that is gone has no list, not an empty one.
+    let gone = core.list_merge_requests("alice/demo").await.unwrap_err();
+    let refusal = gone
+        .downcast_ref::<gitquarry_federation::core_client::CoreRefusal>()
+        .unwrap();
+    assert_eq!(refusal.status, axum::http::StatusCode::NOT_FOUND);
+}

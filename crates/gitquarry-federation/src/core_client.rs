@@ -12,6 +12,12 @@ use gitquarry_wire::{MergeRequestMeta, MrDetail, RepoSummary, Uid};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+/// Core's own refusals carry this body (`gitquarry_wire::ipc::json_error`).
+#[derive(Deserialize)]
+struct Refused {
+    error: String,
+}
+
 /// Core understood the request and refused it: a missing merge request, a
 /// branch that doesn't exist. Told apart from every other failure (an
 /// unreachable core, a rejected `internal_token`, a storage error) because
@@ -99,10 +105,6 @@ impl CoreClient {
             .with_context(|| format!("couldn't reach core at {url}"))?;
         let status = resp.status();
         if !status.is_success() {
-            #[derive(Deserialize)]
-            struct Refused {
-                error: String,
-            }
             if matches!(status, StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY)
                 && let Ok(refused) = resp.json::<Refused>().await
             {
@@ -119,6 +121,13 @@ impl CoreClient {
             .with_context(|| format!("core's response from {url} wasn't valid JSON"))
     }
 
+    /// `None` for a 404 of core's own, which carries its JSON error.
+    ///
+    /// # Errors
+    ///
+    /// Any other failure, a 404 without that error included: it comes from
+    /// whatever answers at a wrong `core_internal_url`, or from a core too old
+    /// to have the route, and says nothing about what was asked for.
     async fn get_json<Resp: for<'de> Deserialize<'de>>(
         &self,
         segments: &[&str],
@@ -132,8 +141,12 @@ impl CoreClient {
             .send()
             .await
             .with_context(|| format!("couldn't reach core at {url}"))?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+        if resp.status() == StatusCode::NOT_FOUND {
+            return resp
+                .json::<Refused>()
+                .await
+                .map(|_| None)
+                .with_context(|| format!("{url} isn't a route of core's internal API (is core_internal_url right?)"));
         }
         if !resp.status().is_success() {
             bail!("core at {url} returned {}", resp.status());
@@ -209,13 +222,12 @@ impl CoreClient {
     ///
     /// # Errors
     ///
-    /// A 404 included: core always has this route, so one means the call
-    /// never reached it, and an empty list would pass a wrong
-    /// `core_internal_url` off as an instance with nothing public.
+    /// Any 404 included: core has no "not found" for a listing, and an empty
+    /// one would pass for an instance with nothing public.
     pub async fn public_repos(&self) -> Result<Vec<RepoSummary>> {
         self.get_json(&["repos", "public"], &[])
             .await?
-            .context("core has no /repos/public (is core_internal_url right?)")
+            .context("core answered 404 to /repos/public")
     }
 
     /// `GET /_internal/repos/public/{name}` — `None` if `name` doesn't
@@ -244,11 +256,21 @@ impl CoreClient {
     }
 
     /// `GET /_internal/merge-requests/list?repo=` — every MR on `repo`.
+    ///
+    /// # Errors
+    ///
+    /// A [`CoreRefusal`] with a 404 when `repo` doesn't exist, so that a repo
+    /// deleted since it was authorized isn't one without merge requests.
     pub async fn list_merge_requests(&self, repo: &str) -> Result<Vec<MergeRequestMeta>> {
-        Ok(self
-            .get_json(&["merge-requests", "list"], &[("repo", repo)])
+        self.get_json(&["merge-requests", "list"], &[("repo", repo)])
             .await?
-            .unwrap_or_default())
+            .ok_or_else(|| {
+                CoreRefusal {
+                    status: StatusCode::NOT_FOUND,
+                    message: "no such repo".to_string(),
+                }
+                .into()
+            })
     }
 
     /// `GET /_internal/merge-requests?repo=&number=` — one MR plus its
