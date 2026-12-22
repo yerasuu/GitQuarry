@@ -9,12 +9,14 @@ pub mod fake_gitea;
 pub mod fake_github;
 pub mod fake_gitlab;
 mod git;
+mod logs;
 pub mod module_process;
 pub mod private_file;
 mod tracker;
 mod web;
 
 pub use git::{Work, git};
+pub use logs::warnings;
 pub use tracker::{
     CoreApiPort, TrackerFixture, serve_core_tracker_api, spawn_counted_tracker, spawn_tracker, tracker_fixture,
 };

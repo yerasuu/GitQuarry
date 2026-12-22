@@ -1,5 +1,5 @@
 use gitquarry_core::config::*;
-use std::sync::{Arc, Mutex};
+use gitquarry_test_support::warnings;
 
 fn load(toml: &str) -> anyhow::Result<Config> {
     let dir = tempfile::tempdir().unwrap();
@@ -712,30 +712,6 @@ fn mirrors_former_global_ranges_are_refused_even_empty() {
             "{old}: {text}"
         );
     }
-}
-
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Logs {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// The warnings logged while `f` runs.
-fn warnings(f: impl FnOnce()) -> String {
-    let logs = Logs::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).finish();
-    tracing::subscriber::with_default(subscriber, f);
-    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    text.lines().filter(|line| line.contains("WARN")).collect()
 }
 
 #[test]

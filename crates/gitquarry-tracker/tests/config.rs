@@ -1,5 +1,5 @@
+use gitquarry_test_support::warnings;
 use gitquarry_tracker::config::Config;
-use std::sync::{Arc, Mutex};
 
 const VALID: &str = r#"
     driver = "local"
@@ -43,10 +43,14 @@ fn shutdown_grace_secs_defaults_to_120_and_must_be_in_range() {
 }
 
 fn load_listen(listen: &str, extra: &str) -> anyhow::Result<Config> {
+    let toml = VALID.replace("127.0.0.1:9091", listen);
+    load_toml(&format!("{toml}\n{extra}"))
+}
+
+fn load_toml(toml: &str) -> anyhow::Result<Config> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry-tracker.toml");
-    let toml = VALID.replace("127.0.0.1:9091", listen);
-    gitquarry_test_support::private_file::write_private(&path, format!("{toml}\n{extra}")).unwrap();
+    gitquarry_test_support::private_file::write_private(&path, toml).unwrap();
     Config::load_from(&path)
 }
 
@@ -65,30 +69,6 @@ fn listen_must_be_a_loopback_ip_unless_allow_non_loopback_is_set() {
     }
     load_listen("0.0.0.0:9091", "allow_non_loopback = true").unwrap();
     assert!(load_listen("localhost:9091", "allow_non_loopback = true").is_err());
-}
-
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Logs {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// The warnings logged while `f` runs.
-fn warnings(f: impl FnOnce()) -> String {
-    let logs = Logs::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).finish();
-    tracing::subscriber::with_default(subscriber, f);
-    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    text.lines().filter(|line| line.contains("WARN")).collect()
 }
 
 #[test]
