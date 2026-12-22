@@ -156,6 +156,10 @@ serves for the running version.
 - A pull whose write to the bucket failed is retried by the next sweep; it
   could be recorded as in sync without ever having been stored.
 - `gitquarry healthcheck` ignores the proxy settings Docker can put in a container's environment, which made a healthy server look down.
+- A branch, tag or commit that doesn't exist answers 404 in every view and download, and a submodule opened as a file or folder says what it is, instead of a 500.
+- The file list shows the last commit of files and folders whose name has quotes, tabs or non-ASCII letters; it was blank.
+- Of the 4 fetches from peers that run at once, each peer has one and a single second one is shared by all, so two slow peers no longer block the rest.
+- An `ssh://` peer that never finishes connecting, or whose host goes away, is given up on after about a minute instead of ten.
 
 ### Security
 
