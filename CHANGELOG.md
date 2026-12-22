@@ -15,6 +15,7 @@ serves for the running version.
 
 ### Breaking
 
+- Merging through the API needs the new `repo:merge` scope (or `repo:admin`); `repo:write` no longer merges. Existing `repo:write` tokens keep everything else but get a 403 on merge: create a new token with `repo:merge` where merging is wanted. An older server can't read a token that has the new scope, so revoke those before downgrading.
 - The loopback contract between core and the tracker changed: every issue
   write now carries the acting user (`IssueChangeRequest` is `{actor,
   change}`), so core and `gitquarry-tracker` must be upgraded together.
