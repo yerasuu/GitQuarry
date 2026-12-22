@@ -318,3 +318,31 @@ async fn purge_takes_repos_past_their_grace_and_refuses_more_than_the_cap() {
     assert_eq!(names(&plan).len(), 10);
     assert!(names(&json(&repos(&config, &["purge", "--namespace", "new"]))).is_empty());
 }
+
+#[tokio::test]
+async fn selectors_take_only_minted_uids() {
+    let (_dir, config) = bucket_with_three_repos().await;
+    let list = json(&repos(&config, &["list", "--name", "bob/c"]));
+    let uid = list["repos"][0]["uid"].as_str().unwrap().to_string();
+
+    assert_eq!(names(&json(&repos(&config, &["list", "--uid", &uid]))), ["bob/c"]);
+    for bad in [
+        String::new(),
+        format!(" {uid}"),
+        uid.to_uppercase(),
+        format!("{uid}/.."),
+        "../x".to_string(),
+    ] {
+        let out = repos(&config, &["list", "--uid", &bad]);
+        assert!(!out.status.success(), "--uid {bad:?} was accepted");
+    }
+    for bad in ["user:", "user:../x", "group:abc", &format!("user:{uid}/x")] {
+        let out = repos(&config, &["list", "--owner", bad]);
+        assert!(!out.status.success(), "--owner {bad:?} was accepted");
+    }
+    assert!(
+        repos(&config, &["list", "--owner", &format!("user:{uid}")])
+            .status
+            .success()
+    );
+}

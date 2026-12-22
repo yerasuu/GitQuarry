@@ -8,6 +8,7 @@ use gitquarry_core::domain::repo_batch::BatchAction;
 use gitquarry_core::domain::repo_select::Selector;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::validate;
 
 pub(super) const USAGE: &str = "\
 usage:
@@ -102,7 +103,7 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
                 );
             }
             "--name" => selector.name_glob = Some(value("--name")?),
-            "--uid" => selector.uids.push(Uid::from(value("--uid")?)),
+            "--uid" => selector.uids.push(parse_repo_uid(&value("--uid")?)?),
             "--json" => json = true,
             "--apply" => apply = true,
             "--plan-digest" => plan_digest = Some(value("--plan-digest")?),
@@ -169,12 +170,25 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
     }))
 }
 
+/// Exactly the shape a uid is minted in, untrimmed: a `--uid` becomes the
+/// `repos/<uid>/` prefix the selection reads under, so anything looser could
+/// name another repo's subtree or every repo at once.
+fn parse_repo_uid(raw: &str) -> Result<Uid> {
+    validate::validate_repo_uid(raw)
+        .ok()
+        .filter(|uid| uid.as_str() == raw)
+        .with_context(|| format!("--uid: expected 32 lowercase hex digits, got {raw:?}"))
+}
+
 fn parse_owner(raw: &str) -> Result<OwnerRef> {
-    match raw.split_once(':') {
-        Some(("user", uid)) if !uid.is_empty() => Ok(OwnerRef::User(Uid::from(uid.to_string()))),
-        Some(("group", uid)) if !uid.is_empty() => Ok(OwnerRef::Group(Uid::from(uid.to_string()))),
+    let owner = match raw.split_once(':') {
+        Some(("user", uid)) => OwnerRef::User(Uid::from(uid.to_string())),
+        Some(("group", uid)) => OwnerRef::Group(Uid::from(uid.to_string())),
         _ => bail!("--owner: expected user:UID or group:UID, got {raw:?}"),
-    }
+    };
+    let (OwnerRef::User(uid) | OwnerRef::Group(uid)) = &owner;
+    validate::validate_owner_uid(uid.as_str()).with_context(|| format!("--owner: {raw:?}"))?;
+    Ok(owner)
 }
 
 fn parse_visibility(raw: &str) -> Result<Visibility> {
