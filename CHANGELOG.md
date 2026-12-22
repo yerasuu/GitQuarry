@@ -48,7 +48,6 @@ serves for the running version.
   `docker build --build-context vendor=DIR`). The release workflow builds from
   it, pins its base images by digest and checks that a second build of the
   binaries gives the same sha256.
-
 - `gq mcp`: an MCP server over stdio that lets an AI client read and search code on a server (nine read-only tools). It takes `GQ_HOST` and `GQ_TOKEN` from the environment only and refuses tokens with `repo:admin`, `account:*` or `admin:*`. See `docs/cli.md`.
 - `tracker:read` and `tracker:write` tokens now reach the issue tracker area of
   `/_api/v1` (`GET /_api/v1/repos/{uid}/tracker` reports the permission); the
@@ -81,7 +80,6 @@ serves for the running version.
 - Example setup for the runner that starts a deploy, in `deploy/runner/`:
   systemd unit, restricted ssh key, sshd and `deploy.conf` examples. Users,
   secrets and rotation: [docs/deploy-runner.md](docs/deploy-runner.md).
-
 - Release sync for external mirrors, with `sync_releases` on: title, notes,
   draft and prerelease flags and assets, both ways, in the periodic sweep and
   on "sync now" (never before serving a request). GitHub (and GitHub
@@ -157,6 +155,7 @@ serves for the running version.
   run compares it again. A push to another ref no longer makes the pull fail.
 - A pull whose write to the bucket failed is retried by the next sweep; it
   could be recorded as in sync without ever having been stored.
+- `gitquarry healthcheck` ignores the proxy settings Docker can put in a container's environment, which made a healthy server look down.
 
 ### Security
 
@@ -453,6 +452,7 @@ serves for the running version.
   longer tell whether an account exists: a private favorites list (a 403
   before) and an account without an avatar now get exactly the 404 of an
   unknown user.
+- Calls between core and its modules ignore `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`. Before, with one set and no `NO_PROXY` for loopback, they went through the proxy with `internal_token` in clear: if that applied to you, rotate it (`gitquarry rotate internal-token`). A module URL on another host must now be reachable without a proxy. `gq` does the same for a server on loopback, whose token was exposed the same way.
 
 ## [0.7.0] — 2026-12-19
 
