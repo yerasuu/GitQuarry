@@ -184,6 +184,25 @@ async fn listing_a_peers_refs_gives_up_on_a_stalled_connection() {
     assert!(line.contains("http.lowSpeedTime=60"), "{line}");
 }
 
+/// The same bound for an `ssh://` peer, which has no `lowSpeedLimit`.
+#[tokio::test]
+async fn an_ssh_peer_that_goes_quiet_is_given_up_on() {
+    let addr = silent_peer().await;
+    let url = format!("ssh://git@{addr}/acme/demo");
+    let peer = check(&url, PeerTransport::AllowInsecure).await.unwrap();
+    let listing = tokio::spawn(async move { gitquarry_core::git::remote_object_format(&peer).await.is_ok() });
+
+    let port = format!("-p {}", addr.port());
+    let dialed = |lines: &[String]| lines.iter().any(|line| line.starts_with("ssh "));
+    let lines = wait_for_processes(&port, dialed).await;
+    listing.abort();
+
+    let line = lines.iter().find(|line| line.starts_with("ssh ")).expect("no ssh ran");
+    assert!(line.contains("ConnectTimeout=60"), "{line}");
+    assert!(line.contains("ServerAliveInterval=15"), "{line}");
+    assert!(line.contains("ServerAliveCountMax=4"), "{line}");
+}
+
 /// More views of silent peers than there are fetch slots in the whole
 /// process must still leave room for the other peers.
 #[tokio::test]

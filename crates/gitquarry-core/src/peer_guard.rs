@@ -17,6 +17,14 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
 /// `ssh://` has no port in the `url` crate's table of defaults.
 const SSH_DEFAULT_PORT: u16 = 22;
 
+/// The ssh git runs against an `ssh://` peer. A prompt has nobody to answer
+/// it, and ssh asking for one from its own process group is stopped by the
+/// terminal until the timeout. The rest gives up, after a minute, on a peer
+/// that never finishes connecting or whose host went away: git's
+/// `http.lowSpeedLimit` has no ssh counterpart. A peer whose sshd still
+/// answers but sends no data is only stopped by the fetch's own timeout.
+const PEER_SSH: &str = "ssh -o BatchMode=yes -o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=4";
+
 /// Whether core may reach a peer over `http://` and at internal addresses:
 /// `allow_insecure_peers` under `[federation]` in `gitquarry.toml`, the
 /// counterpart of the key of the same name in `gitquarry-federation.toml`.
@@ -73,10 +81,8 @@ pub async fn check(url: &str, transport: PeerTransport) -> Result<CheckedPeerUrl
     .flat_map(|value| [OsString::from("-c"), OsString::from(value)])
     .collect();
     if scheme == "ssh" {
-        // A prompt has nobody to answer it, and ssh asking for one from its
-        // own process group is stopped by the terminal until the timeout.
         git_args.push(OsString::from("-c"));
-        git_args.push(OsString::from("core.sshCommand=ssh -o BatchMode=yes"));
+        git_args.push(OsString::from(format!("core.sshCommand={PEER_SSH}")));
     }
     if transport == PeerTransport::AllowInsecure {
         return Ok(CheckedPeerUrl {
@@ -172,7 +178,7 @@ fn pin_ssh(
     };
     git_args.push(OsString::from("-c"));
     git_args.push(OsString::from(format!(
-        "core.sshCommand=ssh -o BatchMode=yes -o 'HostKeyAlias={alias}'"
+        "core.sshCommand={PEER_SSH} -o 'HostKeyAlias={alias}'"
     )));
     Ok(CheckedPeerUrl {
         url: parsed.to_string(),
