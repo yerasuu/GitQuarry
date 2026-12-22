@@ -264,7 +264,7 @@ async fn a_repo_the_user_cannot_use_reads_like_one_that_does_not_exist() {
     let state = federation_state(dir.path(), &fake_core().await);
     let missing = post(&state, "action=create&label=peer+A&repos=nobody%2Fnone").await;
     let private = post(&state, "action=create&label=peer+A&repos=bob%2Fsecret").await;
-    let strip = |html: &str, name: &str| html.split("<h4>").next().unwrap().replace(name, "X");
+    let strip = |html: &str, name: &str| html.split("<section").next().unwrap().replace(name, "X");
     assert_eq!(
         strip(&missing, "nobody/none"),
         strip(&private, "bob/secret"),
@@ -287,4 +287,28 @@ async fn token_pages_and_the_secret_they_show_are_never_cached() {
         let page = send(&router, req).await;
         assert_eq!(page.headers.get("cache-control").unwrap(), "no-store", "{}", page.body);
     }
+}
+
+#[tokio::test]
+async fn the_page_hides_the_secret_typed_and_needs_no_inline_style() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core().await);
+    seed_token(&state, true).await;
+    let peer = gitquarry_federation::entities::Peer {
+        name: "acme".to_string(),
+        web_base_url: "https://acme.example".to_string(),
+        git_base_url: "https://acme.example".to_string(),
+        linked_at: "2026-08-05T00:00:00Z".to_string(),
+        ..Default::default()
+    };
+    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+        .await
+        .unwrap();
+    let html = page(&state).await;
+    let secret = html
+        .split("<input ")
+        .find(|input| input.contains("name=\"secret\""))
+        .unwrap();
+    assert!(secret.contains("type=\"password\""), "{secret}");
+    assert!(!html.contains("style="), "{html}");
 }

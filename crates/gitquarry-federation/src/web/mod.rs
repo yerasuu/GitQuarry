@@ -26,6 +26,10 @@ mod rate_limit_middleware;
 use crate::state::FederationState;
 use anyhow::{Context, Result};
 use axum::Router;
+use axum::extract::Request;
+use axum::http::{HeaderValue, header};
+use axum::middleware::Next;
+use axum::response::Response;
 use axum::routing::get;
 use std::sync::Arc;
 
@@ -72,7 +76,22 @@ fn public_routes(state: Arc<FederationState>) -> Router {
         .layer(axum::middleware::from_fn(rate_limit_middleware::layer(Arc::clone(
             &state,
         ))))
+        .layer(axum::middleware::from_fn(cache_by_credential))
         .with_state(state)
+}
+
+/// The same URL answers a bearer token with more than it answers everyone, so
+/// a cache in front must not hand one caller's answer to another, nor keep a
+/// token's at all.
+async fn cache_by_credential(req: Request, next: Next) -> Response {
+    let credentialed = req.headers().contains_key(header::AUTHORIZATION);
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers.append(header::VARY, HeaderValue::from_static("Authorization"));
+    if credentialed {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    resp
 }
 
 /// Core's readiness probe (`gitquarry_core::readiness`): an answer at all

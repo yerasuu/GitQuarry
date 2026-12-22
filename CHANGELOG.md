@@ -86,6 +86,9 @@ serves for the running version.
 
 ### Changed
 
+- `/_peers` and `/_account/tokens` are full pages of the site, with its menus
+  and theme, instead of unstyled fragments; a peer's access level is sent with
+  a button.
 - The owner's storage quota counts live release assets as well as the
   trash and git/LFS data.
 - Moving a repo is checked against the destination owner's quota, and moving
@@ -110,6 +113,15 @@ serves for the running version.
   shows its status but not its text, an unreachable federation isn't named by
   its loopback address, and `/_account/tokens` and `/_peers` don't show
   bucket paths. The detail goes to the log.
+- A new peer name is limited to ASCII letters, digits, spaces and `.`, `_`,
+  `-`, `:`, starting with a letter or a digit, so it can't imitate another
+  peer or break a link; peers already linked under other names keep working.
+  From a peer's repo listing, a repo with an impossible name is dropped and
+  long descriptions and topics are cut.
+- `/_api/*` and `/_federation/*` answers carry `Vary: Authorization`, and
+  those to a token `Cache-Control: no-store`, so a cache in front never hands
+  one caller's listing to another.
+- The peer secret on `/_account/tokens` is typed into a password field.
 - A federation access token now always expires: a blank lifetime means 90
   days, the longest is 365, and a value that isn't a whole number of days in
   that range is refused instead of creating a token that never expires.

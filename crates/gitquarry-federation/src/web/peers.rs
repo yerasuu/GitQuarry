@@ -269,11 +269,12 @@ fn access_level_select(csrf: &str, name: &str, current: PeerAccessLevel) -> Stri
         ));
     }
     format!(
-        "<form method=\"post\" action=\"/_peers\" style=\"display:inline\">\
+        "<form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"set_access_level\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
-         <select name=\"access_level\" onchange=\"this.form.submit()\">{options}</select>\
+         <select name=\"access_level\" aria-label=\"access level\">{options}</select>\
+         <button type=\"submit\">set</button>\
          </form>"
     )
 }
@@ -281,11 +282,11 @@ fn access_level_select(csrf: &str, name: &str, current: PeerAccessLevel) -> Stri
 fn rate_limit_control(csrf: &str, name: &str, current: Option<u32>) -> String {
     let value = current.map(|max| max.to_string()).unwrap_or_default();
     format!(
-        "<form method=\"post\" action=\"/_peers\" style=\"display:inline\">\
+        "<form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"set_rate_limit\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
-         <input name=\"rate_limit\" value=\"{value}\" size=\"6\" inputmode=\"numeric\" placeholder=\"default\">\
+         <input aria-label=\"public requests per window\" name=\"rate_limit\" value=\"{value}\" size=\"6\" inputmode=\"numeric\" placeholder=\"default\">\
          <button type=\"submit\">set</button></form>"
     )
 }
@@ -294,7 +295,7 @@ fn ban_control(csrf: &str, name: &str, peer: &Peer) -> String {
     if peer.banned {
         format!(
             "<span class=\"muted\">banned: {}</span><br>\
-             <form method=\"post\" action=\"/_peers\" style=\"display:inline\">\
+             <form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"action\" value=\"unban_peer\">\
              <input type=\"hidden\" name=\"name\" value=\"{name}\">\
@@ -303,11 +304,11 @@ fn ban_control(csrf: &str, name: &str, peer: &Peer) -> String {
         )
     } else {
         format!(
-            "<form method=\"post\" action=\"/_peers\" style=\"display:inline\">\
+            "<form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"action\" value=\"ban_peer\">\
              <input type=\"hidden\" name=\"name\" value=\"{name}\">\
-             <input name=\"reason\" placeholder=\"reason (required)\" size=\"20\">\
+             <input name=\"reason\" aria-label=\"ban reason\" placeholder=\"reason (required)\" size=\"20\">\
              <button type=\"submit\">ban</button></form>"
         )
     }
@@ -327,7 +328,7 @@ fn sister_control(csrf: &str, name: &str, peer: &Peer) -> String {
         return "<span class=\"muted\">requested, awaiting other side</span>".to_string();
     }
     format!(
-        "<form method=\"post\" action=\"/_peers\" style=\"display:inline\">\
+        "<form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"request_sister\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
@@ -353,7 +354,7 @@ fn transport_status(peer: &Peer, transport: PeerTransport) -> String {
 /// The delete button every row ends with.
 fn delete_control(csrf: &str, name: &str) -> String {
     format!(
-        "<form method=\"post\" action=\"/_peers\" style=\"display:inline\">\
+        "<form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"delete_peer\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
@@ -395,19 +396,19 @@ fn render_page(peers: &[Peer], csrf: &str, message: Option<String>, transport: P
         ));
     }
     let banner = message
-        .map(|m| format!("<p>{}</p>", escape_html(&m)))
+        .map(|m| format!("<p class=\"flash flash-warn\">{}</p>", escape_html(&m)))
         .unwrap_or_default();
     format!(
         "<p class=\"muted\">stored under <code>.conf/peers/&lt;name&gt;.json</code>.</p>\
          {banner}\
-         <table class=\"list\"><tr><th>name</th><th>web url</th><th>git url</th><th>linked</th><th>access level</th><th>public requests per window</th><th>ban</th><th>sister</th><th></th></tr>{rows}</table>\
-         <h4>add a peer</h4>\
+         <div class=\"table-scroll\"><table class=\"list\"><tr><th>name</th><th>web url</th><th>git url</th><th>linked</th><th>access level</th><th>public requests per window</th><th>ban</th><th>sister</th><th></th></tr>{rows}</table></div>\
+         <section class=\"card card-pad settings-section\"><h3>add a peer</h3>\
          <form method=\"post\" action=\"/_peers\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"add_peer\">\
-         <p>name <input name=\"name\" size=\"30\"></p>\
-         <p>web base url <input name=\"web_base_url\" size=\"50\" placeholder=\"https://otherhost:8080\"></p>\
-         <p>git base url <input name=\"git_base_url\" size=\"50\" placeholder=\"ssh://otherhost:2222\"></p>\
-         <button type=\"submit\">link</button></form>"
+         <div class=\"field\"><label for=\"peer-name\">name</label><input id=\"peer-name\" name=\"name\" size=\"30\"></div>\
+         <div class=\"field\"><label for=\"peer-web_base_url\">web base url</label><input id=\"peer-web_base_url\" name=\"web_base_url\" size=\"50\" placeholder=\"https://otherhost:8080\"></div>\
+         <div class=\"field\"><label for=\"peer-git_base_url\">git base url</label><input id=\"peer-git_base_url\" name=\"git_base_url\" size=\"50\" placeholder=\"ssh://otherhost:2222\"></div>\
+         <button type=\"submit\">link</button></form></section>"
     )
 }

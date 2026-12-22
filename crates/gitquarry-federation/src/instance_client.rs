@@ -8,7 +8,7 @@
 use crate::gossip::{AnnounceResponse, GossipCandidateWire};
 use crate::sister::{BanEventWire, SisterBanEntry};
 use crate::user_error::UserError;
-use crate::validate::{PeerTransport, require_secure_transport};
+use crate::validate::{PeerTransport, clamp_peer_text, is_repo_name, require_secure_transport};
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::address::classify;
 use gitquarry_wire::{InstanceInfo, RepoSummary};
@@ -190,7 +190,15 @@ pub async fn verify_instance(web_base_url: &str, transport: PeerTransport) -> Re
     read_json(resp, &url).await
 }
 
-/// `<web_base_url>/_api/repos` — every repo the peer currently exposes.
+/// How much of a peer's repo description and topics is kept: enough for the
+/// one-line listings they are shown in.
+const MAX_DESCRIPTION_CHARS: usize = 500;
+const MAX_TOPICS: usize = 20;
+const MAX_TOPIC_CHARS: usize = 50;
+
+/// `<web_base_url>/_api/repos` — every repo the peer currently exposes,
+/// without those whose name no gitquarry instance could have given a repo
+/// ([`is_repo_name`]) and with its texts cut to size.
 pub async fn fetch_repos(web_base_url: &str, transport: PeerTransport) -> Result<Vec<RepoSummary>> {
     let (url, client) = peer_request(web_base_url, "/_api/repos", transport).await?;
     let resp = client
@@ -201,7 +209,23 @@ pub async fn fetch_repos(web_base_url: &str, transport: PeerTransport) -> Result
     if !resp.status().is_success() {
         bail!("{url} returned {}", resp.status());
     }
-    read_json(resp, &url).await
+    let listed: Vec<RepoSummary> = read_json(resp, &url).await?;
+    Ok(listed
+        .into_iter()
+        .filter(|repo| is_repo_name(&repo.name))
+        .map(|repo| RepoSummary {
+            description: repo
+                .description
+                .map(|text| clamp_peer_text(&text, MAX_DESCRIPTION_CHARS)),
+            topics: repo
+                .topics
+                .iter()
+                .take(MAX_TOPICS)
+                .map(|topic| clamp_peer_text(topic, MAX_TOPIC_CHARS))
+                .collect(),
+            ..repo
+        })
+        .collect())
 }
 
 /// `POST <web_base_url>/_federation/gossip/announce` — one gossip round

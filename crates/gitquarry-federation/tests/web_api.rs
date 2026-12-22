@@ -170,3 +170,20 @@ async fn the_repo_listing_never_reads_a_404_from_core_as_no_repos() {
 
     assert_eq!(page.status, axum::http::StatusCode::BAD_GATEWAY, "{}", page.body);
 }
+
+#[tokio::test]
+async fn an_answer_to_a_token_is_never_cached_nor_shared_with_anonymous_callers() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(federation_state(dir.path(), "http://127.0.0.1:1"));
+    for uri in ["/_api/repos", "/_api/repos/acme/demo", "/_api/pulls?repo=acme/demo"] {
+        let anonymous = send(&app, get(uri)).await;
+        assert_eq!(anonymous.headers["vary"], "Authorization", "{uri}");
+        let with_token = Request::get(uri)
+            .header("authorization", "Bearer token_x")
+            .body(Body::empty())
+            .unwrap();
+        let page = send(&app, with_token).await;
+        assert_eq!(page.headers["vary"], "Authorization", "{uri}");
+        assert_eq!(page.headers["cache-control"], "no-store", "{uri}");
+    }
+}

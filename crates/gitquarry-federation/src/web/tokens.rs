@@ -231,12 +231,12 @@ async fn create_token(
 pub fn render_page(data: &PageData, csrf: &str, message: Option<String>, pending_secret: Option<&str>) -> String {
     let csrf = escape_html(csrf);
     let banner = message
-        .map(|m| format!("<p>{}</p>", escape_html(&m)))
+        .map(|m| format!("<p class=\"flash\">{}</p>", escape_html(&m)))
         .unwrap_or_default();
     let secret_banner = pending_secret
         .map(|s| {
             format!(
-                "<h4>your new token</h4><p>shown once, copy it now:</p><p><code>{}</code></p>",
+                "<section class=\"card card-pad settings-section\"><h3>your new token</h3><p>shown once, copy it now:</p><p><code>{}</code></p></section>",
                 escape_html(s)
             )
         })
@@ -250,7 +250,7 @@ pub fn render_page(data: &PageData, csrf: &str, message: Option<String>, pending
         let scope = if token.write { "read+write" } else { "read-only" };
         token_rows.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td>{scope}</td><td>{}</td><td>{}</td><td>{}</td><td>\
-             <form method=\"post\" style=\"display:inline\">\
+             <form method=\"post\" class=\"inline-form\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"action\" value=\"revoke\">\
              <input type=\"hidden\" name=\"uid\" value=\"{}\">\
@@ -272,7 +272,7 @@ pub fn render_page(data: &PageData, csrf: &str, message: Option<String>, pending
         let peer_name = escape_html(peer_name);
         credential_rows.push_str(&format!(
             "<tr><td>{peer_name}</td><td>{}</td><td>{}</td><td>\
-             <form method=\"post\" style=\"display:inline\">\
+             <form method=\"post\" class=\"inline-form\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"action\" value=\"unlink_peer\">\
              <input type=\"hidden\" name=\"peer\" value=\"{peer_name}\">\
@@ -291,32 +291,32 @@ pub fn render_page(data: &PageData, csrf: &str, message: Option<String>, pending
             options.push_str(&format!("<option value=\"{name}\">{name}</option>"));
         }
         format!(
-            "<h4>link a peer credential</h4>\
+            "<section class=\"card card-pad settings-section\"><h3>link a peer credential</h3>\
              <form method=\"post\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"action\" value=\"link_peer\">\
-             <p>peer <select name=\"peer\">{options}</select></p>\
-             <p>secret <input name=\"secret\" size=\"50\"></p>\
-             <p>label <input name=\"label\" size=\"40\"></p>\
-             <button type=\"submit\">link</button></form>"
+             <div class=\"field\"><label for=\"credential-peer\">peer</label><select id=\"credential-peer\" name=\"peer\">{options}</select></div>\
+             <div class=\"field\"><label for=\"credential-secret\">secret</label><input id=\"credential-secret\" type=\"password\" autocomplete=\"off\" name=\"secret\" size=\"50\"></div>\
+             <div class=\"field\"><label for=\"credential-label\">label</label><input id=\"credential-label\" name=\"label\" size=\"40\"></div>\
+             <button type=\"submit\">link</button></form></section>"
         )
     };
 
     format!(
         "{banner}{secret_banner}\
-         <h4>tokens</h4>\
-         <table class=\"list\"><tr><th>label</th><th>repos</th><th>scope</th><th>created</th><th>expires</th><th>last used</th><th></th></tr>{token_rows}</table>\
-         <h4>create a token</h4>\
+         <section class=\"card card-pad settings-section\"><h3>tokens</h3>\
+         <div class=\"table-scroll\"><table class=\"list\"><tr><th>label</th><th>repos</th><th>scope</th><th>created</th><th>expires</th><th>last used</th><th></th></tr>{token_rows}</table></div></section>\
+         <section class=\"card card-pad settings-section\"><h3>create a token</h3>\
          <form method=\"post\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"create\">\
-         <p>label <input name=\"label\" size=\"40\"></p>\
-         <p>repos (comma-separated) <input name=\"repos\" size=\"60\"></p>\
+         <div class=\"field\"><label for=\"token-label\">label</label><input id=\"token-label\" name=\"label\" size=\"40\"></div>\
+         <div class=\"field\"><label for=\"token-repos\">repos (comma-separated)</label><input id=\"token-repos\" name=\"repos\" size=\"60\"></div>\
          <p><label><input type=\"checkbox\" name=\"write\"> read+write</label></p>\
-         <p>expires in days (1-365, default 90) <input name=\"expires_days\" type=\"number\" min=\"1\" max=\"365\" size=\"20\"></p>\
-         <button type=\"submit\">create</button></form>\
-         <h4>linked peer credentials</h4>\
-         <table class=\"list\"><tr><th>peer</th><th>label</th><th>linked</th><th></th></tr>{credential_rows}</table>\
+         <div class=\"field\"><label for=\"token-expires\">expires in days (1-365, default 90)</label><input id=\"token-expires\" name=\"expires_days\" type=\"number\" min=\"1\" max=\"365\"></div>\
+         <button type=\"submit\">create</button></form></section>\
+         <section class=\"card card-pad settings-section\"><h3>linked peer credentials</h3>\
+         <div class=\"table-scroll\"><table class=\"list\"><tr><th>peer</th><th>label</th><th>linked</th><th></th></tr>{credential_rows}</table></div></section>\
          {link_form}"
     )
 }

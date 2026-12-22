@@ -141,3 +141,67 @@ async fn a_moderator_sets_and_clears_a_peers_rate_limit() {
     .await;
     assert_eq!(stored_override(&state, "acme").await, None);
 }
+
+async fn stored(state: &FederationState, name: &str) -> bool {
+    access::get_peer(state.backend.as_ref(), &state.cipher, name)
+        .await
+        .unwrap()
+        .is_some()
+}
+
+#[tokio::test]
+async fn a_peer_is_not_linked_under_a_name_that_misleads() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    for (sent, name) in [
+        ("%3Cb%3Eacme", "<b>acme"),
+        ("%D0%B0cme", "\u{430}cme"),
+        ("acme%E2%80%AEgro", "acme\u{202e}gro"),
+        ("a%3Fb", "a?b"),
+        ("-rf", "-rf"),
+    ] {
+        let html = post(
+            &state,
+            &format!("action=add_peer&name={sent}&web_base_url=https://a.example&git_base_url=https://a.example"),
+        )
+        .await;
+        assert!(html.contains("invalid peer name"), "{sent}: {html}");
+        assert!(!stored(&state, name).await, "{sent}");
+    }
+}
+
+/// Names were only checked for separators and control characters once.
+#[tokio::test]
+async fn a_peer_stored_under_an_older_name_still_loads_and_is_unlinked() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    put_peer(&state, "Jos\u{e9} #1?").await;
+    assert!(
+        get_page(&state, Some("alice"))
+            .await
+            .1
+            .contains("<td>Jos\u{e9} #1?</td>")
+    );
+
+    post(&state, "action=set_rate_limit&name=Jos%C3%A9+%231%3F&rate_limit=5").await;
+    assert_eq!(stored_override(&state, "Jos\u{e9} #1?").await, Some(5));
+    post(&state, "action=delete_peer&name=Jos%C3%A9+%231%3F").await;
+    assert!(!stored(&state, "Jos\u{e9} #1?").await);
+}
+
+/// Core serves the page under a CSP without `unsafe-inline`, which drops both.
+#[tokio::test]
+async fn the_page_needs_no_inline_style_or_handler() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    put_peer(&state, "acme-instance").await;
+    let (_, html) = get_page(&state, Some("alice")).await;
+    assert!(!html.contains("style="), "{html}");
+    assert!(!html.contains(" on"), "{html}");
+    let level = html.split("<select name=\"access_level\"").nth(1).unwrap();
+    let form = level.split("</form>").next().unwrap();
+    assert!(
+        form.contains("<button type=\"submit\">"),
+        "no way to send the level: {form}"
+    );
+}

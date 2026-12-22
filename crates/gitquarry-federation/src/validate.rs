@@ -7,6 +7,9 @@ use anyhow::{Result, bail};
 
 const MAX_INSTANCE_URL_LEN: usize = 512;
 
+/// Core's own cap on a repo path (`gitquarry_core::validate`).
+const MAX_REPO_NAME_LEN: usize = 512;
+
 /// A ban reason is public (`/_api/banned-peers`) and travels to every sister,
 /// which clamps what it receives to this: a local ban is held to the same
 /// bound, so what this instance sends is what the sisters keep.
@@ -40,6 +43,36 @@ pub fn validate_ban_reason(reason: &str) -> Result<()> {
 pub fn clamp_ban_text(text: &str, max: usize) -> String {
     let spaced: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     spaced.trim().chars().take(max).collect()
+}
+
+/// Whether `name` is a repo path core itself could have given a repo:
+/// `/`-separated segments of `[A-Za-z0-9._~-]`, none of them a dot segment or
+/// starting with `-`. A peer's listing says what it likes, and the name ends
+/// up in `/_remote/<peer>/<name>` links, in a mirror's path on disk and in a
+/// git URL.
+pub fn is_repo_name(name: &str) -> bool {
+    name.len() <= MAX_REPO_NAME_LEN
+        && name.split('/').all(|segment| {
+            !matches!(segment, "" | "." | "..")
+                && !segment.starts_with('-')
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~'))
+        })
+}
+
+/// Another instance's one-line text made fit to show: [`clamp_ban_text`],
+/// also without the direction overrides that let it rearrange the page's own
+/// text around it.
+pub fn clamp_peer_text(text: &str, max: usize) -> String {
+    let plain: String = text
+        .chars()
+        .filter(
+            |c| !matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'),
+        )
+        .take(max.saturating_mul(4))
+        .collect();
+    clamp_ban_text(&plain, max)
 }
 
 /// Whether a peer may be reached over plain `http://`:
@@ -184,7 +217,7 @@ fn require_plain_address(url: &str) -> Result<()> {
 ///
 /// # Errors
 ///
-/// A name [`crate::access::validate_peer_name`] refuses, either URL invalid
+/// A name [`crate::access::validate_new_peer_name`] refuses, either URL invalid
 /// for `transport`, or the URLs on different hosts.
 pub fn validate_gossip_candidate(
     name: &str,
@@ -192,7 +225,7 @@ pub fn validate_gossip_candidate(
     git_base_url: &str,
     transport: PeerTransport,
 ) -> Result<()> {
-    crate::access::validate_peer_name(name)?;
+    crate::access::validate_new_peer_name(name)?;
     validate_web_base_url(web_base_url, transport)?;
     validate_git_base_url(git_base_url, transport)?;
     require_same_host(web_base_url, git_base_url)

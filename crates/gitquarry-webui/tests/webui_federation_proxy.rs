@@ -686,3 +686,43 @@ async fn an_oversized_public_api_body_is_refused_before_reaching_federation() {
     assert_eq!(send(&app, request).await.status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_nothing_forwarded(&mut rx, "an oversized body");
 }
+
+/// Federation answers with a page's content alone.
+#[tokio::test]
+async fn federation_s_pages_are_shown_inside_this_site_s_own() {
+    let content = "<section>federation's own</section>";
+    let html = move || std::future::ready(([(header::CACHE_CONTROL, "no-store")], axum::response::Html(content)));
+    let federation = axum::Router::new()
+        .route("/_peers", axum::routing::get(html))
+        .route("/_account/tokens", axum::routing::get(html));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(federated(dir.path(), url));
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    user(&ctx, "alice", true).await;
+    let session = Session::login(&app, "alice").await;
+
+    for path in ["/_peers", "/_account/tokens"] {
+        let page = get(&app, path, Some(&session.cookie)).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}");
+        assert_eq!(page.body.matches("<html").count(), 1, "{path}: {}", page.body);
+        assert!(page.body.contains("rel=\"stylesheet\""), "{path}");
+        assert!(page.body.contains("action=\"/_logout\""), "{path}: no top menu");
+        assert!(page.body.contains(content), "{path}");
+        assert!(!page.body.contains(" style="), "{path}");
+        assert!(
+            page.headers[header::CACHE_CONTROL]
+                .to_str()
+                .unwrap()
+                .contains("no-store")
+        );
+        assert!(
+            page.headers[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("text/html")
+        );
+    }
+}

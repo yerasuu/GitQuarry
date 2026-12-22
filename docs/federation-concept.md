@@ -216,6 +216,9 @@ There is no `/_profile/<user>/tokens` and no `/_peers/{name}/ban`: tokens live a
 `synced_from_sister`, `sister_ban_overridden`, and `link_id` (random, minted per
 link; see section 10, "Peer credential").
 
+A new peer name is made of ASCII letters, digits, spaces and `.`, `_`, `-`, `:`,
+starts with a letter or a digit and has at most 128 bytes. A peer stored before
+that rule under another name keeps working and can be managed and unlinked.
 The peer name is also the key under which bans, credentials and gossip refer to
 it. Linking validates the name and both URLs and does a live
 `GET <web>/_api/instance` round trip; a dead or non-gitquarry URL is refused, as
@@ -333,7 +336,7 @@ mirror sweep.
   to a random sample of up to 8 table entries (each announce takes at most 30 s;
   answers are verified 16 at a time and only the first 64 entries are considered).
 - Table (in memory, lost on restart): at most 500 entries; names must be valid
-  peer names (at most 128 bytes, no `/`, `\` or control characters), URLs at most
+  peer names (the rule for a new one, section 6), URLs at most
   512 bytes, git URL on the web URL's host. Eviction drops anonymous entries
   before ones a linked peer vouches for; one linked peer vouches for at most 64
   entries. An entry keeps the URLs first reported under its name: other URLs are

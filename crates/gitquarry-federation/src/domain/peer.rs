@@ -52,7 +52,7 @@ pub async fn add(
     auto_linked: bool,
     transport: PeerTransport,
 ) -> Result<Option<Cas>> {
-    access::validate_peer_name(name).map_err(UserError::from_check)?;
+    access::validate_new_peer_name(name).map_err(UserError::from_check)?;
     validate_web_base_url(web_base_url, transport).map_err(UserError::from_check)?;
     validate_git_base_url(git_base_url, transport).map_err(UserError::from_check)?;
     let (existing, etag) = Peer::get(backend, cipher, name).await?;

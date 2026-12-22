@@ -8,8 +8,10 @@ use s3db::{Backend, Cas, Cipher};
 
 const MAX_PEER_NAME_LEN: usize = 128;
 
-/// Validates a peer's display name before it's stored — it's also a
-/// literal S3 key segment (`.conf/peers/<name>.json`).
+/// What every stored peer name keeps to, whenever it was stored: it's a
+/// literal S3 key segment (`.conf/peers/<name>.json`). A name about to be
+/// taken for the first time goes through [`validate_new_peer_name`] instead;
+/// this looser rule is what lets an older name still be unlinked or banned.
 pub fn validate_peer_name(name: &str) -> Result<()> {
     if name.trim().is_empty() || name.len() > MAX_PEER_NAME_LEN {
         bail!("empty or too-long peer name (max {MAX_PEER_NAME_LEN})");
@@ -24,6 +26,30 @@ pub fn validate_peer_name(name: &str) -> Result<()> {
     // `..` would climb out of `_remote` into the local uid-keyed mirrors.
     if name == "." || name == ".." {
         bail!("invalid peer name ('.' and '..' aren't names)");
+    }
+    Ok(())
+}
+
+/// The names this instance accepts from now on, its own `instance_name`
+/// included. ASCII only, so no name can pass for another one with a
+/// look-alike letter or a direction override; no character that means
+/// something in a URL (`?`, `#`, `%`) or in markup, since the name is a path
+/// segment of `/_remote/<name>/<repo>`; and a first character that can't
+/// start a hidden file, a dot segment or a command-line option.
+///
+/// # Errors
+///
+/// Whatever [`validate_peer_name`] refuses, and any name outside that set.
+pub fn validate_new_peer_name(name: &str) -> Result<()> {
+    validate_peer_name(name)?;
+    if !name.starts_with(|c: char| c.is_ascii_alphanumeric()) || name.ends_with(' ') {
+        bail!("invalid peer name (must start with a letter or a digit, and not end with a space)");
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | ':'))
+    {
+        bail!("invalid peer name (only ASCII letters, digits, spaces, '.', '_', '-' and ':')");
     }
     Ok(())
 }

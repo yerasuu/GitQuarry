@@ -20,7 +20,10 @@
 
 use super::guards::require_login;
 use super::loopback_url::{self, LoopbackUrlError};
-use super::{AppError, State_, csrf_field, require_csrf};
+use super::{
+    AppError, State_, account_settings_page, admin_header, csrf_field, effective_density, effective_locale,
+    effective_theme, federation_ui_active, layout, require_csrf,
+};
 use crate::auth::web::login;
 use crate::settings::web::require_admin_or_federation_moderator;
 use axum::body::Bytes;
@@ -207,7 +210,20 @@ pub(crate) async fn proxy_peers(State(ctx): State_, req: Request) -> Result<Resp
         Ok(url) => url,
         Err(e) => return Ok(e.into_response()),
     };
-    Ok(send(federation, method, url, &extra, body).await)
+    let answer = send(federation, method, url, &extra, body).await;
+    Ok(framed(answer, async |content| {
+        let locale = effective_locale(&ctx, &headers).await;
+        layout(
+            "peers",
+            &admin_header("peers", federation_ui_active(&ctx), locale),
+            content,
+            &login::topnav(&ctx, &headers).await,
+            effective_theme(&ctx, &headers).await,
+            effective_density(&ctx, &headers).await,
+            locale,
+        )
+    })
+    .await)
 }
 
 /// `/_account/tokens`: self-service, no username in the URL — always the
@@ -241,7 +257,41 @@ pub(crate) async fn proxy_tokens(State(ctx): State_, req: Request) -> Result<Res
         Ok(url) => url,
         Err(e) => return Ok(e.into_response()),
     };
-    Ok(send(federation, method, url, &extra, body).await)
+    let answer = send(federation, method, url, &extra, body).await;
+    Ok(framed(answer, async |content| {
+        let locale = effective_locale(&ctx, &headers).await;
+        let content = maud::PreEscaped(content.to_owned());
+        layout(
+            "tokens",
+            "",
+            &account_settings_page("tokens", content, federation_ui_active(&ctx), locale).into_string(),
+            &login::topnav(&ctx, &headers).await,
+            effective_theme(&ctx, &headers).await,
+            effective_density(&ctx, &headers).await,
+            locale,
+        )
+    })
+    .await)
+}
+
+/// Federation's own pages are only their content: it knows nothing of the
+/// session's theme, language or menus, nor of this server's stylesheet. Its
+/// HTML goes inside this site's page; status and headers stay, and anything
+/// that isn't HTML passes unchanged.
+async fn framed(answer: Response, page: impl AsyncFnOnce(&str) -> String) -> Response {
+    let is_html = answer
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/html"));
+    if !is_html {
+        return answer;
+    }
+    let (parts, body) = answer.into_parts();
+    let Ok(content) = axum::body::to_bytes(body, usize::MAX).await else {
+        return (StatusCode::BAD_GATEWAY, "malformed response from federation").into_response();
+    };
+    (parts, page(&String::from_utf8_lossy(&content)).await).into_response()
 }
 
 #[derive(serde::Deserialize)]
