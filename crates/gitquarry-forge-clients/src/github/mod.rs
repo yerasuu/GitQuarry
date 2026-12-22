@@ -2,6 +2,8 @@
 //! real-account [`super::ForgeApi`] implementation. GitLab/Codeberg follow
 //! the same shape once this one's anti-loop bookkeeping is proven.
 
+mod release;
+
 use super::http::ForgeHttp;
 use super::{Conditional, ForgeApi, ForgeError, MrPatch, NewRemoteMr, Pacing, RemoteComment, RemoteMr, RemoteMrState};
 use anyhow::{Context, Result, bail};
