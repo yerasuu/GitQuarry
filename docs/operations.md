@@ -140,6 +140,39 @@ which is the safe side, and a deletion made before the loss is not propagated.
 The web UI ships no TLS of its own. Put it behind a reverse proxy for anything
 that is not localhost.
 
+## Benchmarking a large repo
+
+`scripts/bench-large-repo.sh` times the hot paths on a synthetic linear history
+(default 10100 commits, 20 files): the bulk push, a cold and a warm sync, a full,
+shallow and `--filter=blob:none` clone, a one-commit push, and the web log at
+`skip=0` and `skip=10000`. It runs a throw-away server on 127.0.0.1 with a
+temporary `files` bucket under `mktemp -d` and removes everything on exit.
+
+```sh
+CARGO_BUILD_JOBS=3 CARGO_TARGET_DIR=~/.cache/gq-bench nice -n 10 cargo build --release -p gitquarry
+CARGO_TARGET_DIR=~/.cache/gq-bench GQ_BENCH_COMMITS=10100 GQ_BENCH_RUNS=3 scripts/bench-large-repo.sh
+```
+
+- Use a release binary (`GQ_BIN`, or `$CARGO_TARGET_DIR/release/gitquarry`). A
+  debug build is 10 to 18 times slower, so the script refuses one unless
+  `GQ_BENCH_ALLOW_DEBUG=1`. A release build of the workspace takes several
+  minutes and a few GiB of target dir; throttle it as above.
+- Git authenticates with a git token (sent as a Basic `Authorization` header
+  through `GIT_CONFIG_*`, never on a command line), so Argon2id password hashing
+  is not part of what is timed. Only the web log steps use the login session.
+- Each step runs `GQ_BENCH_RUNS` times (default 3), every run on its own fresh
+  repo and, for the cold sync, after a server restart with an empty mirrors dir.
+  The table gives the median and the min to max range in milliseconds. Compare
+  medians; a range wider than the gap between two builds means the difference is
+  noise, so raise the runs. Cold sync and bulk push dominate with history size;
+  the warm sync and the one-commit push show per-request overhead.
+- `GQ_BENCH_LATENCY_MS=N` adds N ms before every request to the bucket, to model
+  a remote S3. The local driver has no delay knob, so this mode needs an
+  S3-compatible server on loopback (`GQ_BENCH_S3_UPSTREAM=host:port`,
+  `GQ_BENCH_S3_BUCKET`, `GQ_BENCH_S3_ACCESS_KEY`, `GQ_BENCH_S3_SECRET_KEY`) and
+  runs `scripts/bench-delay-proxy.py` in front of it. Point it only at a local
+  emulator, never at a real bucket or real credentials.
+
 ## Bulk repo management
 
 `gitquarry repos` selects repos by what their own config says (never from an
