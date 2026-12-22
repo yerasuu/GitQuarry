@@ -7,6 +7,7 @@
 pub mod authenticator;
 pub mod fake_gitea;
 pub mod fake_github;
+pub mod fake_gitlab;
 mod git;
 pub mod module_process;
 pub mod private_file;
