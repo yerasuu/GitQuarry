@@ -165,3 +165,46 @@ async fn a_reporter_opens_a_same_repo_merge_request() {
     assert_eq!(send(&router(Arc::clone(&state)), create).await.status, StatusCode::OK);
     assert_eq!(created.load(Ordering::SeqCst), 1);
 }
+
+fn get_with(path: &str, secret: &str) -> Request<Body> {
+    Request::get(path)
+        .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_missing_repo_and_a_forbidden_one_answer_alike() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core(Arc::new(AtomicU32::new(0))).await);
+    let secret = alice_token(&state).await;
+    let forbidden = send(
+        &router(Arc::clone(&state)),
+        get_with("/_api/pulls?repo=bob/secret", &secret),
+    )
+    .await;
+    let missing = send(
+        &router(Arc::clone(&state)),
+        get_with("/_api/pulls?repo=nobody/none", &secret),
+    )
+    .await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+    assert_eq!(missing.status, forbidden.status);
+    assert_eq!(missing.body, forbidden.body);
+}
+
+#[tokio::test]
+async fn a_core_failure_does_not_reach_the_caller_as_core_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core(Arc::new(AtomicU32::new(0))).await);
+    let secret = alice_token(&state).await;
+    let comment = post_json(
+        "/_api/pulls/comment",
+        &secret,
+        serde_json::json!({ "repo": "alice/demo", "number": 1, "body": "hi" }),
+    );
+    let resp = send(&router(Arc::clone(&state)), comment).await;
+    assert_eq!(resp.status, StatusCode::BAD_GATEWAY);
+    assert!(!resp.body.contains("127.0.0.1"), "{}", resp.body);
+    assert!(!resp.body.contains("_internal"), "{}", resp.body);
+}

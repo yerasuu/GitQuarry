@@ -46,6 +46,8 @@ fn ceiling_covers(token: &AccessToken, required: Tier) -> bool {
     token.write || required <= Tier::Reporter
 }
 
+const NO_ACCESS: &str = "token lacks sufficient access to this repo";
+
 fn bearer_token(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     Some(value.strip_prefix("Bearer ")?.trim().to_string())
@@ -85,29 +87,22 @@ async fn authorize(
         }
     };
     if !ceiling_covers(&token, required) {
-        return Err(Box::new(json_error(
-            StatusCode::FORBIDDEN,
-            "token lacks sufficient access to this repo",
-        )));
+        return Err(Box::new(json_error(StatusCode::FORBIDDEN, NO_ACCESS)));
     }
     let uid = match state.core.uid_for_name(repo).await {
         Ok(Some(uid)) => uid,
-        Ok(None) => return Err(Box::new(json_error(StatusCode::NOT_FOUND, "no such repo"))),
+        // Same answer as a repo the token doesn't cover, so a token holder
+        // can't probe which repo names exist.
+        Ok(None) => return Err(Box::new(json_error(StatusCode::FORBIDDEN, NO_ACCESS))),
         Err(e) => return Err(Box::new(upstream_error(StatusCode::BAD_GATEWAY, "repo lookup", &e))),
     };
     if !token.repos.contains(&uid) {
-        return Err(Box::new(json_error(
-            StatusCode::FORBIDDEN,
-            "token lacks sufficient access to this repo",
-        )));
+        return Err(Box::new(json_error(StatusCode::FORBIDDEN, NO_ACCESS)));
     }
     match state.core.authorize(&owner, repo, required.as_str()).await {
         Ok(true) => {}
         Ok(false) => {
-            return Err(Box::new(json_error(
-                StatusCode::FORBIDDEN,
-                "token lacks sufficient access to this repo",
-            )));
+            return Err(Box::new(json_error(StatusCode::FORBIDDEN, NO_ACCESS)));
         }
         Err(e) => return Err(Box::new(upstream_error(StatusCode::BAD_GATEWAY, "authorization", &e))),
     }
@@ -169,7 +164,7 @@ pub(crate) async fn handler_list_get(
     }
     match state.core.list_merge_requests(repo).await {
         Ok(prs) => json_response(StatusCode::OK, &prs),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
+        Err(e) => upstream_error(StatusCode::BAD_GATEWAY, "core request", &e),
     }
 }
 
@@ -190,7 +185,7 @@ pub(crate) async fn handler_detail_get(
     match state.core.merge_request_detail(repo, number).await {
         Ok(Some(detail)) => json_response(StatusCode::OK, &detail),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "no such merge request"),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
+        Err(e) => upstream_error(StatusCode::BAD_GATEWAY, "core request", &e),
     }
 }
 
@@ -242,7 +237,7 @@ pub(crate) async fn handler_create_post(State(state): State_, headers: HeaderMap
         .await
     {
         Ok(pr) => json_response(StatusCode::OK, &pr),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
+        Err(e) => upstream_error(StatusCode::BAD_GATEWAY, "core request", &e),
     }
 }
 
@@ -268,7 +263,7 @@ pub(crate) async fn handler_comment_post(State(state): State_, headers: HeaderMa
         .await
     {
         Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
+        Err(e) => upstream_error(StatusCode::BAD_GATEWAY, "core request", &e),
     }
 }
 
@@ -294,6 +289,6 @@ pub(crate) async fn handler_merge_post(State(state): State_, headers: HeaderMap,
         .await
     {
         Ok(outcome) => json_response(StatusCode::OK, &outcome),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
+        Err(e) => upstream_error(StatusCode::BAD_GATEWAY, "core request", &e),
     }
 }

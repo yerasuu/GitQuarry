@@ -141,6 +141,11 @@ pub(crate) async fn handler_tokens_post(
     .into_response()
 }
 
+fn core_unavailable(error: &anyhow::Error) -> String {
+    tracing::error!(target: "gitquarry_federation::web::tokens", error = %format!("{error:#}"), "core lookup failed while creating a token");
+    "couldn't check the repo, try again later.".to_string()
+}
+
 /// Days a token lives when the form leaves the field empty.
 const DEFAULT_LIFETIME_DAYS: u32 = 90;
 /// The longest a token may live, the same ceiling personal API tokens get by default.
@@ -179,11 +184,20 @@ async fn create_token(
         if name.is_empty() {
             continue;
         }
-        match state.core.uid_for_name(name).await {
-            Ok(Some(uid)) => {
+        // A repo the user couldn't use anyway reads exactly like one that
+        // doesn't exist: this form must not confirm which names exist.
+        let not_found = || format!("repo doesn't exist: {name}");
+        let uid = match state.core.uid_for_name(name).await {
+            Ok(Some(uid)) => uid,
+            Ok(None) => return Err(not_found()),
+            Err(e) => return Err(core_unavailable(&e)),
+        };
+        match state.core.authorize(username, name, "reporter").await {
+            Ok(true) => {
                 repos.insert(uid);
             }
-            _ => return Err(format!("repo doesn't exist: {name}")),
+            Ok(false) => return Err(not_found()),
+            Err(e) => return Err(core_unavailable(&e)),
         }
     }
     let expires_in_days = requested_lifetime(&form.expires_days)?;

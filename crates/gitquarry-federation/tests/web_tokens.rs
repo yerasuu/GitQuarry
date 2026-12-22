@@ -14,19 +14,27 @@ use std::sync::Arc;
 
 const REPO_UID: &str = "repo-uid-1";
 
-/// Knows exactly one repo, `alice/demo`.
+/// Knows `alice/demo` (alice may use it) and `bob/secret` (exists, alice may not).
 async fn fake_core() -> String {
-    let app = axum::Router::new().route(
-        "/_internal/repos/uid-for-name",
-        axum::routing::get(
-            |q: axum::extract::Query<std::collections::HashMap<String, String>>| async move {
-                match q.get("name").map(String::as_str) {
-                    Some("alice/demo") => axum::Json(serde_json::json!({"uid": REPO_UID})).into_response(),
-                    _ => StatusCode::NOT_FOUND.into_response(),
-                }
-            },
-        ),
-    );
+    let app = axum::Router::new()
+        .route(
+            "/_internal/repos/uid-for-name",
+            axum::routing::get(
+                |q: axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                    match q.get("name").map(String::as_str) {
+                        Some("alice/demo") => axum::Json(serde_json::json!({"uid": REPO_UID})).into_response(),
+                        Some("bob/secret") => axum::Json(serde_json::json!({"uid": "secret-uid"})).into_response(),
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                },
+            ),
+        )
+        .route(
+            "/_internal/authorize",
+            axum::routing::post(|axum::Json(req): axum::Json<serde_json::Value>| async move {
+                axum::Json(serde_json::json!({ "ok": req["repo"] == "alice/demo" }))
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/_internal", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -248,4 +256,19 @@ async fn a_token_without_a_lifetime_gets_the_default_and_never_lasts_forever() {
     let tokens = tokens_of_alice(&state).await;
     assert_eq!(tokens.len(), 2);
     assert!(tokens.iter().all(|t| t.expires_at.is_some()));
+}
+
+#[tokio::test]
+async fn a_repo_the_user_cannot_use_reads_like_one_that_does_not_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core().await);
+    let missing = post(&state, "action=create&label=peer+A&repos=nobody%2Fnone").await;
+    let private = post(&state, "action=create&label=peer+A&repos=bob%2Fsecret").await;
+    let strip = |html: &str, name: &str| html.split("<h4>").next().unwrap().replace(name, "X");
+    assert_eq!(
+        strip(&missing, "nobody/none"),
+        strip(&private, "bob/secret"),
+        "{private}"
+    );
+    assert!(tokens_of_alice(&state).await.is_empty());
 }

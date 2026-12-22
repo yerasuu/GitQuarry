@@ -75,6 +75,10 @@ serves for the running version.
 - A federation access token now always expires: a blank lifetime means 90
   days, the longest is 365, and a value that isn't a whole number of days in
   that range is refused instead of creating a token that never expires.
+- The federation PR API (`/_api/pulls*`) no longer shows callers core's error
+  text or internal addresses, and answers a repo that doesn't exist exactly
+  like one the token doesn't cover (403). The token form likewise treats a
+  repo the user can't use as nonexistent.
 - Asset download redirects are followed by hand: at most 3 hops, `https` on
   the default port to a DNS name whose resolved addresses are all public, the
   connection pinned to those addresses, no token on any hop, proxies ignored.
