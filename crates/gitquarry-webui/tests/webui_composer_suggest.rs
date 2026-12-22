@@ -1,0 +1,187 @@
+#![cfg(feature = "tracker")]
+//! `GET /_issues/suggest` and `GET /_users/suggest`, the data behind the
+//! `#N` and `@user` completion in `composer.js`.
+
+use axum::http::StatusCode;
+use gitquarry_core::auth::domain::user;
+use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
+use gitquarry_tracker::domain::issue;
+use std::sync::Arc;
+
+async fn logged_in() -> (TrackerFixture, axum::Router, Session) {
+    let f = tracker_fixture(&[]).await;
+    gitquarry_test_support::user(&f.ctx, "alice", false).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let session = Session::login(&app, "alice").await;
+    (f, app, session)
+}
+
+fn json(body: &str) -> serde_json::Value {
+    serde_json::from_str(body).unwrap_or_else(|e| panic!("not json ({e}): {body}"))
+}
+
+async fn make_private(f: &TrackerFixture) {
+    let (mut config, etag) = f.repo.remote.get_repo_config().await.unwrap();
+    config.visibility = Visibility::Private;
+    gitquarry_core::storage::settings::put_repo_config(
+        f.ctx.backend().as_ref(),
+        f.repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &f.ctx.cipher,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn anonymous_callers_get_a_bare_401() {
+    let (_f, app, _session) = logged_in().await;
+    for route in [
+        "/_issues/suggest?repo=team/proj&q=",
+        "/_users/suggest?repo=team/proj&q=",
+    ] {
+        let page = Session::get_as(&app, route, None).await;
+        assert_eq!(page.status, StatusCode::UNAUTHORIZED, "{route}: {}", page.body);
+        assert!(page.body.is_empty(), "{route}: {}", page.body);
+    }
+}
+
+#[tokio::test]
+async fn issues_match_by_number_prefix_and_title_substring() {
+    let (f, app, session) = logged_in().await;
+    for title in ["Crash on start", "Login Page broken", "Docs typo"] {
+        issue::create(&f.tracker, &f.target, title, "b", "alice").await.unwrap();
+    }
+    let by_number = session.get(&app, "/_issues/suggest?repo=team/proj&q=%232").await;
+    assert_eq!(by_number.status, StatusCode::OK, "{}", by_number.body);
+    assert_eq!(
+        json(&by_number.body),
+        serde_json::json!([{ "number": 2, "title": "Login Page broken" }])
+    );
+
+    let by_title = session.get(&app, "/_issues/suggest?repo=team/proj&q=page").await;
+    assert_eq!(
+        json(&by_title.body),
+        serde_json::json!([{ "number": 2, "title": "Login Page broken" }])
+    );
+
+    let all = session.get(&app, "/_issues/suggest?repo=team/proj").await;
+    let numbers: Vec<_> = json(&all.body)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(numbers, [3, 2, 1]);
+}
+
+#[tokio::test]
+async fn responses_are_never_cached() {
+    let (_f, app, session) = logged_in().await;
+    for route in [
+        "/_issues/suggest?repo=team/proj&q=",
+        "/_users/suggest?repo=team/proj&q=",
+    ] {
+        let page = session.get(&app, route).await;
+        assert_eq!(page.status, StatusCode::OK, "{route}: {}", page.body);
+        let cache = page.headers.get("cache-control").unwrap().to_str().unwrap();
+        assert!(cache.contains("no-store"), "{route}: {cache}");
+    }
+}
+
+#[tokio::test]
+async fn issue_suggestions_stop_at_ten() {
+    let (f, app, session) = logged_in().await;
+    for n in 0..12 {
+        issue::create(&f.tracker, &f.target, &format!("Issue {n}"), "b", "alice")
+            .await
+            .unwrap();
+    }
+    let page = session.get(&app, "/_issues/suggest?repo=team/proj&q=issue").await;
+    assert_eq!(json(&page.body).as_array().unwrap().len(), 10, "{}", page.body);
+}
+
+#[tokio::test]
+async fn a_private_repo_and_an_unknown_one_are_404_for_an_outsider() {
+    let (f, app, _alice) = logged_in().await;
+    issue::create(&f.tracker, &f.target, "Secret roadmap", "b", "alice")
+        .await
+        .unwrap();
+    make_private(&f).await;
+    gitquarry_test_support::user(&f.ctx, "mallory", false).await;
+    let mallory = Session::login(&app, "mallory").await;
+    for route in [
+        "/_issues/suggest?repo=team/proj&q=",
+        "/_users/suggest?repo=team/proj&q=",
+        "/_issues/suggest?repo=team/nope&q=",
+    ] {
+        let page = mallory.get(&app, route).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{route}: {}", page.body);
+        assert!(!page.body.contains("Secret roadmap"), "{route}: {}", page.body);
+    }
+}
+
+#[tokio::test]
+async fn users_are_limited_to_people_with_a_grant_on_the_repo() {
+    let (f, app, session) = logged_in().await;
+    for name in ["bob", "bella", "carol"] {
+        gitquarry_test_support::user(&f.ctx, name, false).await;
+    }
+    for name in ["bob", "alice"] {
+        user::set_repo_perm(&f.ctx, name, "team/proj", Some(Permission::Reporter), Locale::En)
+            .await
+            .unwrap();
+    }
+    let all = session.get(&app, "/_users/suggest?repo=team/proj&q=").await;
+    assert_eq!(all.status, StatusCode::OK, "{}", all.body);
+    assert_eq!(
+        json(&all.body),
+        serde_json::json!([{ "username": "alice" }, { "username": "bob" }])
+    );
+    let b = session.get(&app, "/_users/suggest?repo=team/proj&q=%40b").await;
+    assert_eq!(json(&b.body), serde_json::json!([{ "username": "bob" }]));
+}
+
+#[tokio::test]
+async fn the_query_is_capped_at_64_characters() {
+    let (_f, app, session) = logged_in().await;
+    let ok = "a".repeat(64);
+    let long = "a".repeat(65);
+    for route in ["_issues", "_users"] {
+        let fine = session
+            .get(&app, &format!("/{route}/suggest?repo=team/proj&q={ok}"))
+            .await;
+        assert_eq!(fine.status, StatusCode::OK, "{route}: {}", fine.body);
+        let page = session
+            .get(&app, &format!("/{route}/suggest?repo=team/proj&q={long}"))
+            .await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{route}: {}", page.body);
+    }
+}
+
+#[tokio::test]
+async fn composer_js_ships_the_completion_and_the_forms_carry_its_urls() {
+    let (f, app, session) = logged_in().await;
+    let script = Session::get_as(&app, "/_assets/composer.js", None).await;
+    assert_eq!(script.status, StatusCode::OK);
+    assert!(script.body.contains("aria-activedescendant"), "{}", script.body);
+    assert!(script.body.contains("issuesSuggestUrl"), "{}", script.body);
+    issue::create(&f.tracker, &f.target, "First", "b", "alice")
+        .await
+        .unwrap();
+    let page = session.get(&app, "/team/proj?view=new_issue").await;
+    assert!(
+        page.body.contains(r#"data-issues-suggest-url="/_issues/suggest""#),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains(r#"data-users-suggest-url="/_users/suggest""#),
+        "{}",
+        page.body
+    );
+}
