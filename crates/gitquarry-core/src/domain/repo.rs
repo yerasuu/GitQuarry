@@ -522,7 +522,13 @@ async fn purge_at(
     // external-mirror sweep resolve and list a uid that no longer exists,
     // once per tick, forever — one leaked entry per purged repo.
     let _ = storage::settings::set_mirrors_enabled_index(backend.as_ref(), &ctx.cipher, &resolved.uid, false).await;
-    access::clear_repo_permission_index(backend.as_ref(), &ctx.cipher, &resolved.uid).await?;
+    // The data is gone by now, so a failure here can't be reported as a
+    // failed purge: the caller would audit a wipe that happened as one that
+    // didn't. A leftover grant entry names a uid nothing resolves.
+    if let Err(e) = access::clear_repo_permission_index(backend.as_ref(), &ctx.cipher, &resolved.uid).await {
+        tracing::warn!(target: "gitquarry::repo", repo = %resolved.uid, error = %format!("{e:#}"),
+            "couldn't clear a purged repo's permission index");
+    }
     // Outside the repo prefix too, like the mirrors index above.
     if let Err(e) = crate::webhooks::delivery::unmark_repo(ctx, &resolved.uid).await {
         tracing::warn!(target: "gitquarry::webhooks", repo = %resolved.uid, error = %format!("{e:#}"),
