@@ -44,6 +44,7 @@ gq auth status
 | `gq api <METHOD> <PATH> [-F k=v] [-f k=v] [--input FILE]` | Any `/_api/v1` endpoint, raw JSON out |
 | `gq api spec` | The OpenAPI document of every endpoint (`GET /_api/v1/openapi.json`); `gq api GET /` prints the index |
 | `gq api batch ID=PATH... [--input FILE]` | Up to 20 `GET`s in one request (`POST /_api/v1/batch`), raw JSON out; exits 0 when the batch ran, whatever each read answered |
+| `gq mcp` | An MCP server over stdio with read-only code tools, for an AI client (see [below](#mcp-server-gq-mcp)) |
 | `gq completion <shell>` | Shell completion script |
 
 The repo is `-R/--repo namespace/name` (nested groups allowed), or `GQ_REPO`;
@@ -162,3 +163,86 @@ gq mr merge 12 --strategy squash --dry-run --json && gq mr merge 12 --strategy s
 A large file comes back cut on a line boundary with `"truncated": true` and
 `end_line`; ask again with `--lines <end_line+1>:`.
 
+## MCP server (gq mcp)
+
+`gq mcp` lets an MCP client (Claude Code, an editor, any agent) read and search
+code on a GitQuarry server. The client starts it as a subprocess and speaks
+JSON-RPC with it over stdin and stdout; it opens no port, needs nothing on the
+server beyond `/_api/v1`, and exits when the client closes stdin. It answers
+clients of MCP revision `2026-07-28` (no handshake, `server/discover`) and
+earlier ones that open with `initialize`.
+
+**Token.** Create one for the agent on `/_account/pat` (kind "API"), never your
+own:
+
+| Setting | Recommended |
+| --- | --- |
+| Scopes | `repo:read` alone |
+| Repos | Only the ones the agent needs, with the lowest ceiling that reads them |
+| Paths | A path list, if part of a repo is enough. Reading the root, whole-repo history and diffs, and `search` by commit then answer `forbidden` or nothing |
+| Expiry | Short; `gq token renew` extends it |
+
+At startup `gq mcp` asks the server what the token holds and refuses one with
+`repo:admin`, `account:*` or `admin:*` (exit 1). `repo:write` and `tracker:*`
+are accepted but no tool uses them, and an agent that also has a shell could:
+leave them out. Without a `repo:*` scope only `whoami` is offered.
+
+**Client configuration.** The common form:
+
+```json
+{
+  "mcpServers": {
+    "gitquarry": {
+      "command": "/usr/local/bin/gq",
+      "args": ["mcp"],
+      "env": {
+        "GQ_HOST": "https://git.example.com",
+        "GQ_TOKEN": "gqpat_..."
+      }
+    }
+  }
+}
+```
+
+`GQ_HOST` and `GQ_TOKEN` are the only source of the server and the token.
+`hosts.toml` is never read, so the agent can't end up with the token you logged
+in with, and `--host` and `--allow-http` are refused: `http://` works only for
+`localhost`, `127.0.0.1` and `::1`. The client stores the token in that file in
+clear, so keep it private and out of git, or have the client fill the variable
+from its environment if it can. The token is never written to stdout or stderr.
+A failure to start is one line on stderr and the usual exit code; `gq mcp
+--verbose` also traces each request there.
+
+**Tools.** A repo is given as `namespace/name`.
+
+| Tool | Arguments (optional in brackets) | Reads |
+| --- | --- | --- |
+| `whoami` | `[limit, cursor]` | The token, its scopes and the repos it names |
+| `list_repos` | `[namespace, limit, cursor]` | Repos the token can read |
+| `get_repo` | `repo` | One repo |
+| `get_tree` | `repo, [path, rev, limit, cursor]` | One directory |
+| `get_blob` | `repo, path, [rev, start, end]` | A text file, or lines of it |
+| `search_code` | `repo, query, [path, rev, ignore_case, limit, cursor]` | Lines containing a fixed string, in one repo |
+| `search` | `query, type (repos or commits), [repo, namespace, limit, cursor]` | Repos, or commit subjects, across the token's repos |
+| `list_commits` | `repo, [path, rev, since, limit, cursor]` | Commits, newest first |
+| `get_diff` | `repo, base, [rev, path, start, lines]` | Changed files and a unified patch |
+
+Each answer is the API's JSON as text. A failed call is a tool result with
+`isError` and `{"error": {"status", "code", "message", "hint"}}`; a repo the
+token can't read is the same `not_found` as one that doesn't exist.
+
+Answers are kept small, and say so when something is missing:
+
+- Lists hold 20 items unless `limit` (at most 100) says otherwise;
+  `next_cursor` gets the next page. A string over 2000 bytes in an item ends in
+  `[truncated]`.
+- `get_blob` and `get_diff` answer 400 lines by default, and at most 2000 lines
+  and 64 KiB. A cut one has `"truncated": true`, a `note`, and `next_start`, the
+  `start` to go on from. `get_diff` lists at most 100 files.
+
+**What to watch for.** Files, commit messages and descriptions are written by
+other people, and a model may follow instructions hidden in them. `gq mcp`
+can't write, but the client's other tools can: don't give one agent both
+private repos and a way to publish, and keep the client's confirmation prompts
+on. Every call counts against the token's rate limit; most make two requests,
+since the repo's name is looked up first.
