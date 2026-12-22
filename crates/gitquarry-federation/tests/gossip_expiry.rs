@@ -154,7 +154,7 @@ async fn an_entry_that_stays_dead_is_dropped() {
         announce(&state, &candidate, &[]).await;
         advance(PAST_ANY_WAIT).await;
     }
-    run_auto_link_tick(&state, 3, 0).await;
+    run_auto_link_tick(&ModuleShutdown::default(), &state, 3, 0).await;
 
     assert!(state.gossip.snapshot().is_empty());
 }

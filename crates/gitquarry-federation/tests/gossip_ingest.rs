@@ -11,6 +11,7 @@ use gitquarry_federation::gossip::GossipCandidateWire;
 use gitquarry_federation::state::FederationState;
 use gitquarry_federation::web::router;
 use gitquarry_test_support::{federation_state, send};
+use gitquarry_wire::shutdown::ModuleShutdown;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -187,7 +188,7 @@ async fn an_entry_named_like_a_stored_peer_is_held_to_that_peer() {
         .gossip
         .report("gone", "https://gone.example", "https://gone.example", None);
 
-    gitquarry_federation::gossip::run_auto_link_tick(&state, 3, 0).await;
+    gitquarry_federation::gossip::run_auto_link_tick(&ModuleShutdown::default(), &state, 3, 0).await;
 
     let snap = state.gossip.snapshot();
     assert_eq!(snap.len(), 1, "{snap:?}");

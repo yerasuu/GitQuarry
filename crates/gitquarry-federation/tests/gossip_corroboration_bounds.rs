@@ -11,6 +11,7 @@ use gitquarry_federation::entities::Peer;
 use gitquarry_federation::gossip::run_auto_link_tick;
 use gitquarry_federation::state::FederationState;
 use gitquarry_test_support::federation_state;
+use gitquarry_wire::shutdown::ModuleShutdown;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -30,16 +31,18 @@ fn spawn_tarpit() -> u16 {
 }
 
 /// A real instance on every loopback address as far as `verify_instance` can
-/// tell, slow to answer, recording the most `/_api/instance` calls it ever had in flight at once.
-async fn spawn_slow_instance() -> (u16, Arc<AtomicUsize>) {
+/// tell, slow to answer, recording the most `/_api/instance` calls it ever had in flight at once and how many it got.
+async fn spawn_slow_instance() -> (u16, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let in_flight = Arc::new(AtomicUsize::new(0));
     let peak = Arc::new(AtomicUsize::new(0));
-    let seen = Arc::clone(&peak);
+    let total = Arc::new(AtomicUsize::new(0));
+    let (seen, count) = (Arc::clone(&peak), Arc::clone(&total));
     let app = axum::Router::new().route(
         "/_api/instance",
         get(move || {
+            count.fetch_add(1, Ordering::SeqCst);
             let (in_flight, peak) = (Arc::clone(&in_flight), Arc::clone(&seen));
             async move {
                 let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
@@ -54,7 +57,7 @@ async fn spawn_slow_instance() -> (u16, Arc<AtomicUsize>) {
         }),
     );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (port, peak)
+    (port, peak, total)
 }
 
 /// A linked peer listing 64 candidates of its own, each a loopback address of
@@ -79,29 +82,32 @@ async fn spawn_peer_listing(peer: usize, port: u16) -> String {
 
 async fn link_peers(state: &FederationState, count: usize, candidates_port: u16) {
     for i in 0..count {
-        let url = spawn_peer_listing(i, candidates_port).await;
-        let peer = Peer {
-            name: format!("peer{i}"),
-            web_base_url: url.clone(),
-            git_base_url: url,
-            ..Default::default()
-        };
-        access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
-            .await
-            .unwrap();
+        link_peer(state, i, spawn_peer_listing(i, candidates_port).await).await;
     }
+}
+
+async fn link_peer(state: &FederationState, i: usize, url: String) {
+    let peer = Peer {
+        name: format!("peer{i}"),
+        web_base_url: url.clone(),
+        git_base_url: url,
+        ..Default::default()
+    };
+    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+        .await
+        .unwrap();
 }
 
 async fn tick(state: &FederationState) {
     // No candidate reaches 100 sources: only the corroboration pass runs.
-    run_auto_link_tick(state, 100, 0).await;
+    run_auto_link_tick(&ModuleShutdown::default(), state, 100, 0).await;
 }
 
 #[tokio::test]
 async fn corroboration_dials_a_bounded_number_of_candidates_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
-    let (instance, peak) = spawn_slow_instance().await;
+    let (instance, peak, _) = spawn_slow_instance().await;
     link_peers(&state, 8, instance).await;
 
     tick(&state).await;
@@ -125,4 +131,19 @@ async fn corroboration_takes_at_most_its_budget() {
 
     assert!(began.elapsed() < Duration::from_secs(40), "{:?}", began.elapsed());
     assert!(state.gossip.snapshot().is_empty());
+}
+
+#[tokio::test]
+async fn a_candidate_several_peers_list_is_checked_once_a_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let (instance, _, total) = spawn_slow_instance().await;
+    for i in 0..5 {
+        link_peer(&state, i, spawn_peer_listing(0, instance).await).await;
+    }
+
+    tick(&state).await;
+
+    assert_eq!(total.load(Ordering::SeqCst), 64);
+    assert_eq!(state.gossip.snapshot().len(), 64);
 }

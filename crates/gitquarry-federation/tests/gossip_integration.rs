@@ -8,6 +8,7 @@ use gitquarry_federation::gossip::{GossipCandidateWire, bootstrap_seeds, run_aut
 use gitquarry_federation::state::FederationState;
 use gitquarry_federation::web;
 use gitquarry_test_support::federation_state;
+use gitquarry_wire::shutdown::ModuleShutdown;
 use std::sync::Arc;
 
 fn test_state(root: &std::path::Path, name: &str, web_base_url: String) -> Arc<FederationState> {
@@ -110,7 +111,7 @@ async fn link_peer(observer: &FederationState, name: &str, web_base_url: &str) {
 }
 
 async fn tick(observer: &FederationState, min_sources: u32) {
-    run_auto_link_tick(observer, min_sources, 0).await;
+    run_auto_link_tick(&ModuleShutdown::default(), observer, min_sources, 0).await;
 }
 
 async fn is_linked(observer: &FederationState, name: &str) -> bool {

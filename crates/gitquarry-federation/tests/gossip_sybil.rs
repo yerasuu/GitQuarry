@@ -10,6 +10,7 @@ use gitquarry_federation::gossip::{GossipCandidateWire, run_auto_link_tick};
 use gitquarry_federation::state::FederationState;
 use gitquarry_federation::web;
 use gitquarry_test_support::federation_state;
+use gitquarry_wire::shutdown::ModuleShutdown;
 use std::sync::{Arc, OnceLock};
 
 /// An instance scripted to vouch for whatever `lists` holds once it is set.
@@ -79,7 +80,7 @@ async fn store(state: &FederationState, name: &str, url: &str, banned: bool) {
 }
 
 async fn tick(state: &FederationState, min_sources: u32) {
-    run_auto_link_tick(state, min_sources, 0).await;
+    run_auto_link_tick(&ModuleShutdown::default(), state, min_sources, 0).await;
 }
 
 async fn is_linked(state: &FederationState, name: &str) -> bool {

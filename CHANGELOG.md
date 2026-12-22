@@ -245,7 +245,8 @@ serves for the running version.
 - The gossip tick's corroboration (fetching each linked peer's gossip list
   and checking the instances on it) makes at most 32 dials at once, at most
   4 for one peer's list, and takes at most 30 s however many peers are
-  linked; what is left unchecked waits for the next tick.
+  linked; what is left unchecked waits for the next tick. An instance that
+  several linked peers list is checked once per tick, not once per peer.
 - Federation builds the peer repo list core shows on the index and in
   `/_search` once for any number of views at the same time, and serves it
   again for 10 s without reading the peers from the bucket. A change on
@@ -281,6 +282,9 @@ serves for the running version.
   paths it lists it under; it used to be up to 65.
 - Stopping federation no longer waits for gossip seeds it is still
   contacting at startup: the drain drops that round at once.
+- Stopping federation no longer waits up to a minute for a gossip tick under
+  way: its announces and checks are dropped at once. A peer being auto-linked
+  at that moment is still written whole.
 - Federation's public rate limit (`/_api/*`, `/_federation/*`) counts each
   client as core's own limits do: behind a reverse proxy with
   `trust_forwarded_for = true`, the address the proxy names rather than the

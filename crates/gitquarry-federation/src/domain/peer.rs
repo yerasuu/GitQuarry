@@ -52,6 +52,52 @@ pub async fn add(
     auto_linked: bool,
     transport: PeerTransport,
 ) -> Result<Option<Cas>> {
+    let checked = check_new(
+        backend,
+        cipher,
+        name,
+        web_base_url,
+        git_base_url,
+        access_level,
+        auto_linked,
+        transport,
+    )
+    .await?;
+    checked.store(backend, cipher).await
+}
+
+/// A peer [`check_new`] let through, ready to be written.
+pub(crate) struct CheckedPeer {
+    peer: Peer,
+    /// Etag of the stub it takes the place of.
+    replaces: Option<String>,
+}
+
+impl CheckedPeer {
+    /// The write of [`add`]. `Ok(None)` when the name was stored, or its stub
+    /// changed, since the check.
+    pub(crate) async fn store(self, backend: &dyn Backend, cipher: &Cipher) -> Result<Option<Cas>> {
+        let cas = access::put_peer(backend, cipher, &self.peer, self.replaces.as_deref()).await?;
+        Ok(match cas {
+            Cas::Ok => Some(cas),
+            Cas::Conflict => None,
+        })
+    }
+}
+
+/// Everything [`add`] refuses a peer for, the dials included. Writes nothing,
+/// so unlike [`CheckedPeer::store`] it may be dropped at any point.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn check_new(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    name: &str,
+    web_base_url: &str,
+    git_base_url: &str,
+    access_level: PeerAccessLevel,
+    auto_linked: bool,
+    transport: PeerTransport,
+) -> Result<CheckedPeer> {
     access::validate_new_peer_name(name).map_err(UserError::from_check)?;
     validate_web_base_url(web_base_url, transport).map_err(UserError::from_check)?;
     validate_git_base_url(git_base_url, transport).map_err(UserError::from_check)?;
@@ -86,12 +132,8 @@ pub async fn add(
         sister_ban_overridden: auto_linked && stub.as_ref().is_some_and(|s| s.sister_ban_overridden),
         ..Default::default()
     };
-    let replaces = etag.as_deref().filter(|_| stub.is_some());
-    let cas = access::put_peer(backend, cipher, &peer, replaces).await?;
-    Ok(match cas {
-        Cas::Ok => Some(cas),
-        Cas::Conflict => None,
-    })
+    let replaces = etag.filter(|_| stub.is_some());
+    Ok(CheckedPeer { peer, replaces })
 }
 
 /// Moderator/admin action: raises or lowers an existing linked peer's

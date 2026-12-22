@@ -17,6 +17,7 @@ use crate::backoff::{Backoff, dial_key};
 use crate::entities::Peer;
 use crate::state::FederationState;
 use crate::validate::{PeerTransport, instance_key, validate_gossip_candidate};
+use gitquarry_wire::shutdown::ModuleShutdown;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
@@ -414,19 +415,22 @@ fn eviction_victim(map: &HashMap<String, Candidate>) -> Option<String> {
 }
 
 /// Candidates checked together, each URL dialed once however many names it
-/// is listed under.
+/// is listed under and however many lists it is on.
 struct Checks {
     gossip: Arc<GossipTable>,
     transport: PeerTransport,
+    /// One per dial in flight.
+    permits: Semaphore,
     /// Whether each URL answered, by [`dial_key`].
     answered: Mutex<HashMap<String, Arc<OnceCell<bool>>>>,
 }
 
 impl Checks {
-    fn new(gossip: Arc<GossipTable>, transport: PeerTransport) -> Self {
+    fn new(gossip: Arc<GossipTable>, concurrency: usize, transport: PeerTransport) -> Self {
         Self {
             gossip,
             transport,
+            permits: Semaphore::new(concurrency),
             answered: Mutex::default(),
         }
     }
@@ -456,7 +460,12 @@ impl Checks {
                 .or_default(),
         );
         if *answered
-            .get_or_init(|| self.gossip.answers(web_base_url, self.transport))
+            .get_or_init(|| async {
+                match self.permits.acquire().await {
+                    Ok(_permit) => self.gossip.answers(web_base_url, self.transport).await,
+                    Err(tokio::sync::AcquireError { .. }) => false,
+                }
+            })
             .await
         {
             self.gossip.report(name, web_base_url, git_base_url, reporter);
@@ -487,18 +496,11 @@ pub(crate) async fn ingest(
     concurrency: usize,
     transport: PeerTransport,
 ) {
-    let checks = Arc::new(Checks::new(Arc::clone(gossip), transport));
-    let permits = Arc::new(Semaphore::new(concurrency));
+    let checks = Arc::new(Checks::new(Arc::clone(gossip), concurrency, transport));
     let mut set = tokio::task::JoinSet::new();
     for candidate in bounded(candidates) {
         let checks = Arc::clone(&checks);
-        let permits = Arc::clone(&permits);
-        set.spawn(async move {
-            let Ok(_permit) = permits.acquire_owned().await else {
-                return;
-            };
-            checks.verify_and_report(&candidate, None).await;
-        });
+        set.spawn(async move { checks.verify_and_report(&candidate, None).await });
     }
     while set.join_next().await.is_some() {}
 }
@@ -516,22 +518,17 @@ struct Known {
 /// candidate gains a reporter, since an inbound announce can't prove who
 /// sent it. A list `peer` doesn't mark as its own linked peers (an older
 /// version's) is only discovery and credits nobody; neither does an entry
-/// already linked here, which would use up what `peer` may vouch for. Capped like an inbound announce: a linked peer is trusted to
-/// vouch, not to make this instance dial an unbounded list. Every dial holds
-/// one of the tick's shared `permits`.
-async fn corroborate_from(
-    gossip: Arc<GossipTable>,
-    permits: Arc<Semaphore>,
-    peer_name: String,
-    web_base_url: String,
-    known: Arc<Known>,
-    transport: PeerTransport,
-) {
+/// already linked here, which would use up what `peer` may vouch for. Capped
+/// like an inbound announce: a linked peer is trusted to vouch, not to make
+/// this instance dial an unbounded list. `checks` is the whole tick's, so what
+/// several peers list is dialed once; waiting for a dial another peer's list
+/// started takes only one of this peer's own slots.
+async fn corroborate_from(checks: Arc<Checks>, peer_name: String, web_base_url: String, known: Arc<Known>) {
     let fetched = {
-        let Ok(_permit) = permits.acquire().await else {
+        let Ok(_permit) = checks.permits.acquire().await else {
             return;
         };
-        crate::instance_client::fetch_gossip_peers(&web_base_url, transport).await
+        crate::instance_client::fetch_gossip_peers(&web_base_url, checks.transport).await
     };
     let AnnounceResponse {
         known_peers: candidates,
@@ -543,7 +540,6 @@ async fn corroborate_from(
             return;
         }
     };
-    let checks = Arc::new(Checks::new(gossip, transport));
     let own = Arc::new(Semaphore::new(CORROBORATE_PER_PEER));
     let mut set = tokio::task::JoinSet::new();
     for candidate in bounded(candidates) {
@@ -554,13 +550,9 @@ async fn corroborate_from(
             continue;
         }
         let reporter = (vouched && !known.linked.contains(&instance)).then(|| peer_name.clone());
-        let (checks, own, permits) = (Arc::clone(&checks), Arc::clone(&own), Arc::clone(&permits));
+        let (checks, own) = (Arc::clone(&checks), Arc::clone(&own));
         set.spawn(async move {
-            // This peer's slot first, so its queued checks don't hold shared ones.
             let Ok(_own) = own.acquire_owned().await else {
-                return;
-            };
-            let Ok(_permit) = permits.acquire_owned().await else {
                 return;
             };
             checks.verify_and_report(&candidate, reporter.as_deref()).await;
@@ -639,7 +631,16 @@ pub async fn bootstrap_seeds(
 /// corroboration and promotion, a name collision, ...) is logged and
 /// skipped, never fatal to the tick. Promotes nothing on an instance that
 /// doesn't know its own URL ([`FederationState::self_announce`]).
-pub async fn run_auto_link_tick(state: &FederationState, min_sources: u32, min_age_secs: u64) {
+///
+/// Ends early once `shutdown` drains: every dial is dropped, since what it
+/// would find is only in memory, but the write that links a peer is always
+/// waited for.
+pub async fn run_auto_link_tick(
+    shutdown: &ModuleShutdown,
+    state: &FederationState,
+    min_sources: u32,
+    min_age_secs: u64,
+) {
     let (backend, cipher) = (state.backend.as_ref(), state.cipher.as_ref());
     let (gossip, transport) = (&state.gossip, state.peer_transport);
     let peers = match crate::access::list_all_peers(backend, cipher).await {
@@ -663,20 +664,22 @@ pub async fn run_auto_link_tick(state: &FederationState, min_sources: u32, min_a
         linked: keys(false).collect(),
         ignored: keys(true).chain(own.clone()).collect(),
     });
-    let permits = Arc::new(Semaphore::new(CORROBORATE_CONCURRENCY));
+    let checks = Arc::new(Checks::new(Arc::clone(gossip), CORROBORATE_CONCURRENCY, transport));
     let mut set = tokio::task::JoinSet::new();
     for peer in peers.iter().filter(|p| !p.banned) {
         set.spawn(corroborate_from(
-            Arc::clone(gossip),
-            Arc::clone(&permits),
+            Arc::clone(&checks),
             peer.name.clone(),
             peer.web_base_url.clone(),
             Arc::clone(&known),
-            transport,
         ));
     }
     let corroboration = async { while set.join_next().await.is_some() {} };
-    if tokio::time::timeout(CORROBORATE_BUDGET, corroboration).await.is_err() {
+    let in_time = tokio::select! {
+        () = shutdown.draining() => return,
+        done = tokio::time::timeout(CORROBORATE_BUDGET, corroboration) => done.is_ok(),
+    };
+    if !in_time {
         tracing::warn!(target: "gitquarry_federation::gossip", budget_secs = CORROBORATE_BUDGET.as_secs(), "gossip corroboration ran out of time; the checks left are dropped");
     }
     // Dropping the set aborts what is still running, nested checks included.
@@ -694,18 +697,21 @@ pub async fn run_auto_link_tick(state: &FederationState, min_sources: u32, min_a
         if instance_key(&candidate.web_base_url).as_ref() == Some(&own) {
             continue;
         }
-        match crate::domain::peer::add(
-            backend,
-            cipher,
-            &candidate.name,
-            &candidate.web_base_url,
-            &candidate.git_base_url,
-            crate::entities::PeerAccessLevel::BrowseOnly,
-            true,
-            transport,
-        )
-        .await
-        {
+        let GossipCandidateWire {
+            name,
+            web_base_url,
+            git_base_url,
+        } = &candidate;
+        let level = crate::entities::PeerAccessLevel::BrowseOnly;
+        let checked = tokio::select! {
+            () = shutdown.draining() => return,
+            checked = crate::domain::peer::check_new(backend, cipher, name, web_base_url, git_base_url, level, true, transport) => checked,
+        };
+        let linked = match checked {
+            Ok(peer) => peer.store(backend, cipher).await,
+            Err(e) => Err(e),
+        };
+        match linked {
             Ok(Some(_)) => {
                 tracing::info!(
                     target: "gitquarry_federation::gossip",
@@ -730,15 +736,16 @@ pub async fn run_auto_link_tick(state: &FederationState, min_sources: u32, min_a
 /// `interval_secs`, then [`run_auto_link_tick`] — section 5 steps 3 and 5,
 /// on the same tick (the doc's own "el refresh de lista de repos... pasa a
 /// correr en el mismo tick de gossip" reasoning: one timer, not several
-/// independently-drifting ones).
+/// independently-drifting ones). A drain drops the announces in flight: they
+/// only fill the in-memory table.
 pub async fn run_periodic_tick(
-    shutdown: gitquarry_wire::shutdown::ModuleShutdown,
-    state: std::sync::Arc<crate::state::FederationState>,
+    shutdown: ModuleShutdown,
+    state: Arc<FederationState>,
     interval_secs: u64,
     auto_link_min_sources: u32,
     auto_link_min_age_secs: u64,
 ) {
-    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(1)));
+    let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs.max(1)));
     while shutdown.next_tick(&mut ticker).await {
         if let Some(self_info) = &state.self_announce {
             // At once, so the tick waits one `ANNOUNCE_BUDGET` rather than one per peer sampled.
@@ -749,8 +756,11 @@ pub async fn run_periodic_tick(
                 let transport = state.peer_transport;
                 set.spawn(async move { announce_once(&gossip, &peer.web_base_url, &self_info, transport).await });
             }
-            while set.join_next().await.is_some() {}
+            tokio::select! {
+                () = shutdown.draining() => return,
+                () = async { while set.join_next().await.is_some() {} } => {}
+            }
         }
-        run_auto_link_tick(&state, auto_link_min_sources, auto_link_min_age_secs).await;
+        run_auto_link_tick(&shutdown, &state, auto_link_min_sources, auto_link_min_age_secs).await;
     }
 }
