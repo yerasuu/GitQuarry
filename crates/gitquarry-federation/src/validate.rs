@@ -116,15 +116,22 @@ fn require_plain_address(url: &str) -> Result<()> {
 }
 
 /// What a gossiped candidate must look like before it is dialed, stored or
-/// relayed: the URLs a peer could be linked under, with its git service on
+/// relayed: the name and URLs a peer could be linked under, with its git service on
 /// the host that answers at its web URL. Gossip only ever verifies that host,
 /// so an instance whose git lives elsewhere is linked by an admin or not at
 /// all, and is never passed on as if gossip vouched for it.
 ///
 /// # Errors
 ///
-/// Either URL invalid for `transport`, or on different hosts.
-pub fn validate_gossip_candidate(web_base_url: &str, git_base_url: &str, transport: PeerTransport) -> Result<()> {
+/// A name [`crate::access::validate_peer_name`] refuses, either URL invalid
+/// for `transport`, or the URLs on different hosts.
+pub fn validate_gossip_candidate(
+    name: &str,
+    web_base_url: &str,
+    git_base_url: &str,
+    transport: PeerTransport,
+) -> Result<()> {
+    crate::access::validate_peer_name(name)?;
     validate_web_base_url(web_base_url, transport)?;
     validate_git_base_url(git_base_url, transport)?;
     require_same_host(web_base_url, git_base_url)

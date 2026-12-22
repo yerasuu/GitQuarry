@@ -104,6 +104,15 @@ serves for the running version.
   before dialing it, and never keeps or passes it on; such an instance is
   reached only by a manual link. An instance whose own git URL is on another
   host logs a warning at startup, since other instances drop it from gossip.
+- A gossip entry keeps the URLs first reported under its name: announcing a
+  known name with other URLs is ignored until nobody has reported the entry
+  for a day, and a name that is linked or banned here always gossips as that
+  peer (or not at all). Gossiped names must be valid peer names (at most 128
+  bytes, no `/`, `\` or control characters) and URLs at most 512 bytes.
+- The gossip table can no longer be flooded: anonymous entries are evicted
+  before ones a linked peer vouches for, one linked peer vouches for at most
+  64 entries, an instance hands out at most 64 entries per gossip answer, and
+  only the first 64 entries of a seed's answer are checked.
 
 ## [0.7.0] — 2026-12-19
 

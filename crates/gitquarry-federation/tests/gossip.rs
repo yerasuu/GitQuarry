@@ -25,19 +25,72 @@ fn auto_link_requires_both_enough_linked_sources_and_enough_age() {
 }
 
 #[test]
-fn reannouncing_a_corroborated_name_with_other_urls_starts_corroboration_over() {
+fn another_instance_announcing_a_known_name_never_takes_its_entry_over() {
     let table = GossipTable::default();
     table.report("acme", "https://acme.example", "https://acme.example", Some("linked-a"));
     table.report("acme", "https://acme.example", "https://acme.example", Some("linked-b"));
     let linked: HashSet<String> = ["linked-a".to_string(), "linked-b".to_string()].into_iter().collect();
-    assert_eq!(table.auto_link_candidates(2, 0, &linked).len(), 1);
 
     table.report("acme", "https://evil.example", "https://evil.example", None);
-    assert!(table.auto_link_candidates(1, 0, &linked).is_empty());
-    // The old sources vouched for acme.example, so they stay forgotten even
-    // once one of them reports the new URLs too — only fresh reports count.
     table.report("acme", "https://evil.example", "https://evil.example", Some("linked-a"));
-    assert!(table.auto_link_candidates(2, 0, &linked).is_empty());
+
+    let snap = table.snapshot();
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].web_base_url, "https://acme.example");
+    assert_eq!(snap[0].git_base_url, "https://acme.example");
+    let promoted = table.auto_link_candidates(2, 0, &linked);
+    assert_eq!(promoted.len(), 1);
+    assert_eq!(promoted[0].web_base_url, "https://acme.example");
+}
+
+#[test]
+fn report_refuses_a_name_no_peer_could_be_linked_under() {
+    let table = GossipTable::default();
+    let long = "n".repeat(129);
+    for name in ["../x", "a/b", "a\nb", "a\u{0}b", "..", long.as_str()] {
+        table.report(name, "https://acme.example", "https://acme.example", None);
+    }
+    assert!(table.snapshot().is_empty());
+}
+
+#[test]
+fn report_refuses_an_oversized_or_malformed_url() {
+    let table = GossipTable::default();
+    let long = format!("https://acme.example/{}", "p".repeat(600));
+    table.report("acme", &long, "https://acme.example", None);
+    table.report("acme", "https://acme.example", &long, None);
+    table.report("acme", "javascript:alert(1)", "https://acme.example", None);
+    table.report("acme", "https://acme.example", "file:///etc", None);
+    assert!(table.snapshot().is_empty());
+}
+
+#[test]
+fn one_linked_peer_vouches_for_a_bounded_number_of_candidates() {
+    let table = GossipTable::default();
+    for i in 0..200 {
+        let url = format!("https://c{i}.example");
+        table.report(&format!("c{i}"), &url, &url, Some("linked-a"));
+    }
+    let linked: HashSet<String> = ["linked-a".to_string()].into_iter().collect();
+    assert!(table.auto_link_candidates(1, 0, &linked).len() <= 64);
+}
+
+#[test]
+fn an_anonymous_flood_never_evicts_a_corroborated_candidate() {
+    let table = GossipTable::default();
+    table.report("acme", "https://acme.example", "https://acme.example", Some("linked-a"));
+    // `last_seen` has one-second resolution: make the flood strictly newer
+    // so the old oldest-first eviction would pick the corroborated entry.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    for i in 0..600 {
+        let url = format!("https://flood{i}.example");
+        table.report(&format!("flood{i}"), &url, &url, None);
+    }
+    let linked: HashSet<String> = ["linked-a".to_string()].into_iter().collect();
+    let promoted = table.auto_link_candidates(1, 0, &linked);
+    assert_eq!(promoted.len(), 1);
+    assert_eq!(promoted[0].name, "acme");
+    assert!(table.snapshot().len() <= 500);
 }
 
 #[test]

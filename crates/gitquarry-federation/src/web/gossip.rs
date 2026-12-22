@@ -56,7 +56,7 @@ pub(crate) async fn handler_announce(State(state): State_, body: Bytes) -> Respo
     json_response(
         StatusCode::OK,
         &AnnounceResponse {
-            known_peers: state.gossip.snapshot(),
+            known_peers: state.gossip.relay(),
         },
     )
 }
@@ -67,7 +67,7 @@ pub(crate) async fn handler_peers(State(state): State_) -> Response {
     json_response(
         StatusCode::OK,
         &AnnounceResponse {
-            known_peers: state.gossip.snapshot(),
+            known_peers: state.gossip.relay(),
         },
     )
 }
