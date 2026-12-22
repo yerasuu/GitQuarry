@@ -100,6 +100,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry fsck --git [--repo NAME] [--tmp-dir PATH] [--timeout SECS]` | Check that every object a repo's refs reach is in the bucket's packs (`git fsck --connectivity-only` on a temporary copy rebuilt from the bucket), for one repo or all. Report only; exit 1 if a repo fails or can't be rebuilt. Each repo is downloaded whole under `--tmp-dir` (default the system temp dir, often a tmpfs; there is no free-space pre-check, so size it for the largest repo) and git is killed after `--timeout` seconds (default 900). Only meaningful on a quiet repo: a push or repack during the check can report a healthy repo as broken |
 | `gitquarry fsck --archived-credentials [--apply]` | Count, per collection, the sealed copies the storage archived of deleted users, personal and federation access tokens, peer credentials, external or publish mirrors and webhooks (counts only, never contents). `--apply` forgets them and counts again; exit 0 none left, 1 a copy is left or the bucket failed. Without `--apply` nothing changes |
 | `gitquarry repack <repo> [--max-pack-size BYTES] [--apply]` | Consolidate a repo's accumulated packs into as few as fit under the cap (1 GiB by default); keeps the objects of refs an external mirror deleted that can still be restored |
+| `gitquarry repos list\|archive\|unarchive\|delete\|restore\|move NAMESPACE\|visibility VALUE\|purge [SELECTORS] [--apply --plan-digest HEX] [--json]` | Bulk repo management, see [Bulk repo management](#bulk-repo-management) |
 | `gitquarry mirror deletions --repo OWNER/NAME [--mirror ID]` | List each external mirror's queued deletions and the records of those it applied (`restorable`, `restored`, `expired`) |
 | `gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side local\|remote [--apply]` | Recreate a branch or tag a mirror deleted, at its recorded sha, on the side it was deleted from; never over a ref that exists again. Without `--apply` it only says what it would do |
 | `gitquarry mirror diff --repo OWNER/NAME --mirror ID --ref REF [--file PATH] [--local-offset N] [--remote-offset N]` | Show how a diverged branch or tag differs between this repo and the mirror's remote: both shas, merge base, each side's own commits and changed files (same limits as the web view); `--file` shows that path's patch on each side. Read-only |
@@ -138,6 +139,56 @@ which is the safe side, and a deletion made before the loss is not propagated.
 
 The web UI ships no TLS of its own. Put it behind a reverse proxy for anything
 that is not localhost.
+
+## Bulk repo management
+
+`gitquarry repos` selects repos by what their own config says (never from an
+index) and plans or runs one action over them. Selectors combine with AND;
+none selects every repo:
+
+| Selector | Matches |
+|---|---|
+| `--namespace NAME` | first path segment of the name |
+| `--owner user:UID` / `group:UID` | the owner |
+| `--visibility V` | `public`, `limited`, `private`, `unlisted` |
+| `--archived` / `--not-archived`, `--deleted` / `--not-deleted` | state |
+| `--inactive-since WHEN` | last push (else creation) older than WHEN: unix seconds, or `Nd` for N days ago; a repo with neither stamp matches too |
+| `--min-bytes N` | pack plus LFS bytes of at least N (best-effort counters) |
+| `--name GLOB` | full name; `*` any run (including `/`), `?` one char |
+| `--uid UID` | only that repo; repeatable |
+
+`list` prints the selection. `archive`, `unarchive`, `delete` (soft delete,
+with its grace window), `restore`, `move NAMESPACE` (keeps each last path
+segment, the namespace becomes the owner) and `visibility VALUE` first
+print a plan and write nothing: one row per repo to change, the repos left
+out with the reason, and a `plan-digest`. To perform it, run the same
+command again with `--apply --plan-digest HEX`. The plan is recomputed and
+refused, nothing written, when it no longer matches the digest (a repo
+changed, or the selection did). Each repo is written by compare-and-swap on
+the config etag it was planned at: a conflict on one repo is reported and
+the rest go on; the exit status is 1 if any repo was not changed. A plan
+over more than 1000 repos is refused; narrow the selector. Every repo
+written leaves a `repo.batch.<action>` audit entry for `GITQUARRY_ACTOR`
+(default `operator`).
+
+`purge` wipes soft-deleted repos for good, with the same code as the web UI's
+"force purge" (data, name claim and indexes). It only ever selects
+soft-deleted repos: the deleted filter is forced and `--not-deleted` is
+refused. Without `--apply` it lists them with a digest over their uids and
+config etags; performing it takes `--apply --plan-digest HEX
+--i-understand-purge`, and the digest must still match. It cannot be undone
+except from a backup (`gitquarry restore --repo`).
+
+Stdout carries only the answer: a tab-separated table with a header row, or
+with `--json` one JSON document (`plan_digest`, `items`/`results`,
+`skipped`, or `repos` for `list`). Notes and errors go to stderr, so a
+script can capture the digest from stdout and feed it back.
+
+```sh
+gitquarry repos archive --inactive-since 365d --namespace old-team
+gitquarry repos archive --inactive-since 365d --namespace old-team \
+  --apply --plan-digest "$DIGEST"
+```
 
 ## Upgrades and compatibility
 
