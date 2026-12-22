@@ -3,7 +3,7 @@
 //! tag patterns and per-run cap, the same rules a deleted ref follows (§7).
 //!
 //! Only `Auto` deletes. A local deletion goes to the release trash
-//! (`Remote::trash_release`, §8.2) so it can be restored; a forge deletion
+//! (`Remote::trash_release_at`, §8.2) so it can be restored; a forge deletion
 //! is only issued for the release id the link recorded, found again in a
 //! fresh listing.
 
@@ -14,7 +14,7 @@ use crate::engine::SyncTrigger;
 use crate::release_link::{self, ExternalReleaseLink};
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
-use gitquarry_core::storage::remote::TrashCause;
+use gitquarry_core::storage::remote::{TrashCause, TrashRefusal};
 use gitquarry_forge_clients::{DeleteOutcome, ReleaseApi};
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -234,26 +234,26 @@ impl Target<'_> {
         let tag = self.tag;
         let detail = match doomed {
             Doomed::Local { etag } => {
-                // `trash_release` takes the release as it finds it; reading
-                // it again here keeps a local edit since the plan from being
-                // trashed in place of the release the link recorded.
-                let (_meta, current) = self.resolved.remote.get_release(tag).await?;
-                if current.as_deref() != Some(etag.as_str()) {
-                    bail!("the release {tag} changed here during the sync; retried on the next pass");
-                }
                 let reason = format!("deleted on the forge of mirror {}", self.mirror.id);
-                let id = self
-                    .resolved
-                    .remote
-                    .trash_release(
-                        tag,
-                        TrashCause {
-                            deleted_by: actor,
-                            reason: &reason,
-                            origin: actor,
-                        },
-                    )
-                    .await?;
+                let cause = TrashCause {
+                    deleted_by: actor,
+                    reason: &reason,
+                    origin: actor,
+                };
+                // At the etag the deletion was judged on, so a local edit
+                // since the plan is never what goes to the trash.
+                let id = match self.resolved.remote.trash_release_at(tag, etag, cause).await {
+                    Ok(id) => id,
+                    Err(e)
+                        if matches!(
+                            e.downcast_ref::<TrashRefusal>(),
+                            Some(TrashRefusal::Changed { .. } | TrashRefusal::NoRelease { .. })
+                        ) =>
+                    {
+                        bail!("the release {tag} changed here during the sync; retried on the next pass")
+                    }
+                    Err(e) => return Err(e),
+                };
                 format!("{}: release {tag} on local, to the trash as {id}", self.mirror.id)
             }
             Doomed::Remote { id } => match self.api.delete_release(*id).await? {
