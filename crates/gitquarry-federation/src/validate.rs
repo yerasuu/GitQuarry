@@ -115,6 +115,21 @@ fn require_plain_address(url: &str) -> Result<()> {
     Ok(())
 }
 
+/// What a gossiped candidate must look like before it is dialed, stored or
+/// relayed: the URLs a peer could be linked under, with its git service on
+/// the host that answers at its web URL. Gossip only ever verifies that host,
+/// so an instance whose git lives elsewhere is linked by an admin or not at
+/// all, and is never passed on as if gossip vouched for it.
+///
+/// # Errors
+///
+/// Either URL invalid for `transport`, or on different hosts.
+pub fn validate_gossip_candidate(web_base_url: &str, git_base_url: &str, transport: PeerTransport) -> Result<()> {
+    validate_web_base_url(web_base_url, transport)?;
+    validate_git_base_url(git_base_url, transport)?;
+    require_same_host(web_base_url, git_base_url)
+}
+
 /// Whether `git_base_url` is on the host `web_base_url` is on — what a peer
 /// that only gossip vouches for must keep to, since nothing else ties the
 /// git service it names to the instance that answered at the web URL.

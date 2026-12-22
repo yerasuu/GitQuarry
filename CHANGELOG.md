@@ -100,6 +100,10 @@ serves for the running version.
   gets a 503), each git run against a peer is killed after 10 minutes or once
   the pack it receives passes 1 GiB, a peer gets at most 256 mirrors, and a
   failed first fetch leaves no mirror behind.
+- Gossip drops a candidate whose git URL is not on the host of its web URL
+  before dialing it, and never keeps or passes it on; such an instance is
+  reached only by a manual link. An instance whose own git URL is on another
+  host logs a warning at startup, since other instances drop it from gossip.
 
 ## [0.7.0] — 2026-12-19
 

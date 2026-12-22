@@ -74,6 +74,22 @@ fn auto_link_never_reoffers_an_already_linked_name() {
 }
 
 #[test]
+fn report_refuses_a_candidate_whose_git_is_on_another_host() {
+    let table = GossipTable::default();
+    table.report(
+        "acme",
+        "https://acme.example",
+        "ssh://git.elsewhere.example",
+        Some("linked-a"),
+    );
+    table.report("acme", "https://acme.example", "https://acme.example.evil", None);
+    assert!(table.snapshot().is_empty());
+
+    table.report("acme", "https://acme.example", "ssh://acme.example:2222", None);
+    assert_eq!(table.snapshot().len(), 1);
+}
+
+#[test]
 fn report_ignores_an_empty_name_or_url() {
     let table = GossipTable::default();
     table.report("", "https://acme.example", "https://acme.example", None);

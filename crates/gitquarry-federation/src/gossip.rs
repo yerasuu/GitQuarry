@@ -13,7 +13,7 @@
 //! admin-add uses) does that, called from the auto-link tick once a
 //! candidate qualifies.
 
-use crate::validate::{PeerTransport, validate_git_base_url, validate_web_base_url};
+use crate::validate::{PeerTransport, validate_gossip_candidate};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
@@ -83,9 +83,12 @@ impl GossipTable {
     /// the caller must have already independently verified this candidate
     /// really answers at `web_base_url` before calling this (see
     /// `web::gossip`'s own doc comment): this table never trusts an
-    /// unverified entry.
+    /// unverified entry. A candidate failing [`validate_gossip_candidate`] is
+    /// dropped here too, whatever the caller checked.
     pub fn report(&self, name: &str, web_base_url: &str, git_base_url: &str, reporter: Option<&str>) {
-        if name.trim().is_empty() || web_base_url.trim().is_empty() {
+        if name.trim().is_empty()
+            || validate_gossip_candidate(web_base_url, git_base_url, PeerTransport::AllowInsecure).is_err()
+        {
             return;
         }
         let now = now_secs();
@@ -188,18 +191,17 @@ impl GossipTable {
 /// — a `None` verification (unreachable, or not a real gitquarry instance)
 /// means it's silently dropped, never stored as a hint to try again later
 /// (the announcer, or another peer, will just re-offer it on a future
-/// tick if it's real). Both URLs are validated first, exactly as an
-/// admin-supplied peer's are — a gossiped candidate is another instance's
-/// claim and must clear the same bar before this instance ever dials it.
+/// tick if it's real). Both URLs are validated first, as an admin-supplied
+/// peer's are, plus the same-host rule an auto-link applies — a gossiped
+/// candidate is another instance's claim and must clear that bar before this
+/// instance ever dials it.
 pub(crate) async fn verify_and_report(
     table: &GossipTable,
     candidate: &GossipCandidateWire,
     reporter: Option<&str>,
     transport: PeerTransport,
 ) {
-    if validate_web_base_url(&candidate.web_base_url, transport).is_err()
-        || validate_git_base_url(&candidate.git_base_url, transport).is_err()
-    {
+    if validate_gossip_candidate(&candidate.web_base_url, &candidate.git_base_url, transport).is_err() {
         return;
     }
     if crate::instance_client::verify_instance(&candidate.web_base_url, transport)
@@ -256,8 +258,7 @@ async fn announce_once(
         Ok(resp) => {
             for candidate in resp.known_peers {
                 if candidate.name == self_info.name
-                    || validate_web_base_url(&candidate.web_base_url, transport).is_err()
-                    || validate_git_base_url(&candidate.git_base_url, transport).is_err()
+                    || validate_gossip_candidate(&candidate.web_base_url, &candidate.git_base_url, transport).is_err()
                 {
                     continue;
                 }

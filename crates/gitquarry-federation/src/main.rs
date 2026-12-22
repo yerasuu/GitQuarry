@@ -10,7 +10,7 @@ use gitquarry_federation::core_client::CoreClient;
 use gitquarry_federation::gossip::{self, GossipCandidateWire, GossipTable};
 use gitquarry_federation::rate_limit::PeerRateLimiter;
 use gitquarry_federation::state::FederationState;
-use gitquarry_federation::validate::{PeerTransport, require_secure_transport};
+use gitquarry_federation::validate::{PeerTransport, require_same_host, require_secure_transport};
 use gitquarry_federation::web;
 use gitquarry_wire::shutdown::ModuleShutdown;
 use std::sync::Arc;
@@ -71,11 +71,22 @@ async fn run() -> Result<()> {
     let cipher = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), config.passphrase.expose()).await?;
 
     let self_announce = match (&config.own_web_base_url, &config.own_git_base_url) {
-        (Some(web), Some(git)) => Some(GossipCandidateWire {
-            name: gitquarry_federation::state::bucket_label(&config.backend).to_string(),
-            web_base_url: web.clone(),
-            git_base_url: git.clone(),
-        }),
+        (Some(web), Some(git)) => {
+            if require_same_host(web, git).is_err() {
+                tracing::warn!(
+                    target: "gitquarry_federation",
+                    own_web_base_url = %web,
+                    own_git_base_url = %git,
+                    "own_git_base_url is not on the host of own_web_base_url: other instances drop this one from \
+                     gossip, so only a manual link reaches it"
+                );
+            }
+            Some(GossipCandidateWire {
+                name: gitquarry_federation::state::bucket_label(&config.backend).to_string(),
+                web_base_url: web.clone(),
+                git_base_url: git.clone(),
+            })
+        }
         _ => {
             if !config.seed_peers.is_empty() {
                 tracing::warn!(
