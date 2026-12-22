@@ -19,6 +19,12 @@
 //! ever sends is [`Gate::actor`]: the token owner's username, never a
 //! value from the request.
 
+mod issues;
+
+pub(in crate::api) use issues::{
+    add_comment, close, create, delete_comment, edit, edit_comment, list, list_comments, reopen, view,
+};
+
 use super::audit;
 use super::auth::{ApiPrincipal, Area};
 use super::error::{ApiError, ErrorCode};
@@ -117,20 +123,12 @@ impl<'a> Gate<'a> {
     }
 
     /// The `actor` of every loopback write this request makes.
-    #[expect(
-        dead_code,
-        reason = "the issue writes of tracker plan G2 (kb #547) are its first callers"
-    )]
     fn actor<'p>(&self, principal: &'p ApiPrincipal) -> &'p str {
         &principal.user().username
     }
 
     /// Records a tracker write this request made, as the token owner's,
     /// with `target` such as `#12` after the repo's name.
-    #[expect(
-        dead_code,
-        reason = "the issue writes of tracker plan G2 (kb #547) are its first callers"
-    )]
     async fn record(
         &self,
         ctx: &AppContext,

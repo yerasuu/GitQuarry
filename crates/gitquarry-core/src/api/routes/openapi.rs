@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
 const DESCRIPTION: &str = "\
-GitQuarry's JSON API: repos, their code, merge requests and releases, users, groups and tokens, for agents \
+GitQuarry's JSON API: repos, their code, merge requests and releases, issues, users, groups and tokens, for agents \
 and scripts.
 
 Every request carries `Authorization: Bearer <token>`, an API access token minted on `/_account/pat`. \
@@ -124,7 +124,7 @@ fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
         .path
         .split('/')
         .filter_map(|segment| segment.strip_prefix('{')?.strip_suffix('}'))
-        .map(path_parameter)
+        .map(|capture| path_parameter(route.path, capture))
         .collect();
     parameters.extend(op.query.iter().map(query_parameter));
     if op.writes() {
@@ -155,10 +155,14 @@ fn parameter_ref(name: &str) -> Value {
     json!({ "$ref": format!("#/components/parameters/{name}") })
 }
 
-fn path_parameter(capture: &str) -> Value {
+/// The parameter `capture` of the route at `path` stands for. `{number}`
+/// is a merge request's or an issue's, by the collection it sits under.
+fn path_parameter(path: &str, capture: &str) -> Value {
     match capture {
         "uid" => parameter_ref("RepoUid"),
+        "number" if path.contains("/issues/") => parameter_ref("IssueNumber"),
         "number" => parameter_ref("MergeRequestNumber"),
+        "comment_id" => parameter_ref("IssueCommentId"),
         "tag" => parameter_ref("ReleaseTag"),
         "name" => parameter_ref("AssetName"),
         "user_uid" => parameter_ref("UserUid"),
@@ -321,6 +325,20 @@ fn components(schemas: Map<String, Value>) -> Value {
                 "required": true,
                 "description": "The merge request's number, in plain decimal; anything else answers as a missing one.",
                 "schema": { "type": "integer", "minimum": 1 },
+            },
+            "IssueNumber": {
+                "name": "number",
+                "in": "path",
+                "required": true,
+                "description": "The issue's number, in plain decimal; anything else answers as a missing one.",
+                "schema": { "type": "integer", "minimum": 1 },
+            },
+            "IssueCommentId": {
+                "name": "comment_id",
+                "in": "path",
+                "required": true,
+                "description": "The comment's `id` as listing the comments answers it; anything else answers as a missing one.",
+                "schema": { "type": "string", "pattern": "^[0-9]{32}-[0-9a-f]{8}$" },
             },
             "ReleaseTag": {
                 "name": "tag",

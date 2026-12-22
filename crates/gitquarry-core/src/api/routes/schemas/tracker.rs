@@ -1,20 +1,108 @@
-use super::{object, reference};
+use super::{enveloped, input, object, or_null, page, reference, text, text_or_null, texts, time, time_or_null};
 use serde_json::{Value, json};
 
 pub(super) fn tracker() -> Vec<(&'static str, Value)> {
-    vec![(
-        "Tracker",
-        object(json!({
-            "repo_uid": reference("Uid"),
-            "permission": {
-                "allOf": [reference("Permission")],
-                "description": "The lower of the token owner's permission on the repo and the token's `tracker:*` ceiling there.",
+    let number = json!({ "type": "integer", "minimum": 1 });
+    let numbers = json!({ "type": "array", "items": number });
+    let number_or_null = or_null(number);
+    let issue = enveloped(json!({
+        "number": { "type": ["integer", "null"], "minimum": 1, "description": "`null` only in a dry run of a create." },
+        "title": text(),
+        "body": text(),
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "state": { "type": "string", "description": "The workflow state's id; may name one the repo has since deleted, which reads as open." },
+        "author": text(),
+        "assignees": texts(),
+        "labels": texts(),
+        "milestone": number_or_null,
+        "parent": number_or_null,
+        "blocks": numbers,
+        "blocked_by": numbers,
+        "estimate": { "type": ["integer", "null"], "minimum": 0 },
+        "priority": text_or_null(),
+        "kind": text_or_null(),
+        "closed_by": text_or_null(),
+        "closed_at": time_or_null(),
+        "close_reason": or_null(json!({
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+                "type": { "type": "string", "enum": ["manual", "merge_request", "unknown"] },
+                "number": { "type": "integer", "minimum": 1, "description": "The merge request, for `merge_request`." },
             },
-            "can": {
-                "type": "array",
-                "items": { "type": "string", "enum": ["read", "write"] },
-                "description": "`read`: list and view issues, milestones and the board; `write`: file and change them.",
-            },
+            "description": "`null` while open and on an issue closed before reasons were recorded; `unknown` is a reason a newer tracker records.",
         })),
-    )]
+    }));
+    let choice = |what: &str| {
+        json!({
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 64,
+            "description": format!("One of the repo's {what} ids; `null` clears it."),
+        })
+    };
+    vec![
+        (
+            "Tracker",
+            object(json!({
+                "repo_uid": reference("Uid"),
+                "permission": {
+                    "allOf": [reference("Permission")],
+                    "description": "The lower of the token owner's permission on the repo and the token's `tracker:*` ceiling there.",
+                },
+                "can": {
+                    "type": "array",
+                    "items": { "type": "string", "enum": ["read", "write"] },
+                    "description": "`read`: list and view issues, milestones and the board; `write`: file and change them.",
+                },
+            })),
+        ),
+        ("Issue", issue),
+        ("IssuePage", page(reference("Issue"))),
+        (
+            "IssueCreate",
+            input(
+                &["title"],
+                json!({
+                    "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "body": { "type": "string", "maxLength": 65536 },
+                    "priority": choice("priority"),
+                    "kind": choice("kind"),
+                }),
+            ),
+        ),
+        (
+            "IssueUpdate",
+            input(
+                &[],
+                json!({
+                    "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "body": { "type": "string", "maxLength": 65536, "description": "`\"\"` clears it." },
+                    "labels": { "type": "array", "items": text(), "description": "Of the repo's labels; the whole list, `[]` clears it." },
+                    "assignees": { "type": "array", "items": text(), "description": "Usernames; the whole list, `[]` clears it." },
+                    "milestone": { "type": ["integer", "null"], "minimum": 1, "description": "`null` takes the issue off its milestone." },
+                    "priority": choice("priority"),
+                    "kind": choice("kind"),
+                }),
+            ),
+        ),
+        (
+            "IssueComment",
+            object(json!({
+                "id": { "type": ["string", "null"], "description": "`null` in the answer to the request that adds it." },
+                "author": text(),
+                "body": text(),
+                "created_at": time(),
+                "etag": { "type": ["string", "null"], "description": "What `If-Match` takes to edit it; `null` where the tracker gives no version." },
+            })),
+        ),
+        ("IssueCommentPage", page(reference("IssueComment"))),
+        (
+            "IssueCommentCreate",
+            input(
+                &["body"],
+                json!({ "body": { "type": "string", "minLength": 1, "maxLength": 65536 } }),
+            ),
+        ),
+    ]
 }

@@ -105,6 +105,7 @@ impl Fixture {
             .replace("{user_uid}", self.alice.as_str())
             .replace("{group_uid}", Uid::new().as_str())
             .replace("{token_uid}", Uid::new().as_str())
+            .replace("{comment_id}", "00000000000000000000000000000001-0123abcd")
     }
 }
 

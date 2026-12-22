@@ -180,6 +180,12 @@ impl IfMatch {
         self.0.is_some()
     }
 
+    /// The header as sent, for a write whose store checks the version
+    /// itself instead of [`Self::check`] comparing it here.
+    pub fn sent(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+
     /// Passes when no `If-Match` was sent, it is `*` (the resource exists,
     /// which the caller has checked by building it), or one of its tags is
     /// `current` by strong comparison; a weak `W/` tag never matches.

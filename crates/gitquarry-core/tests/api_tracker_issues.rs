@@ -1,0 +1,538 @@
+//! `/_api/v1/repos/{uid}/issues…` as a client sees it, through `api::router`
+//! with a real `gitquarry-tracker` behind it, itself calling back into
+//! core's real tracker API: the gates, the issue and comment writes, the
+//! version a `PATCH` holds to, and who the tracker and the audit log record.
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use gitquarry_core::api;
+use gitquarry_core::api::limits::ApiLimits;
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::domain::pat::{self, Lifetime};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
+use gitquarry_core::config::ApiSection;
+use gitquarry_core::storage::audit;
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::{Page, account, send, serve_core_tracker_api, spawn_tracker};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// `alice`'s private `alice/proj`, where `dave` is a developer, `bob` a
+/// reporter and `eve` nothing.
+struct Fixture {
+    _dir: tempfile::TempDir,
+    ctx: Arc<AppContext>,
+    repo: Uid,
+}
+
+async fn fixture(tracker: bool) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let section = ApiSection {
+        requests_per_minute: 1200,
+        ..ApiSection::default()
+    };
+    let base = AppContext {
+        api_limits: ApiLimits::new(&section),
+        ..gitquarry_test_support::ctx(dir.path())
+    };
+    let (link, port) = if tracker {
+        let (_, link, port) = spawn_tracker(&base).await;
+        (Some(link), Some(port))
+    } else {
+        (None, None)
+    };
+    let ctx = Arc::new(AppContext { tracker: link, ..base });
+    if let Some(port) = port {
+        serve_core_tracker_api(Arc::clone(&ctx), port).await;
+    }
+    for user in ["alice", "bob", "dave", "eve"] {
+        account(&ctx, user, None).await;
+    }
+    let repo = gitquarry_core::domain::repo::create(&ctx, "alice/proj", None, None, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+    for (user, permission) in [("bob", Permission::Reporter), ("dave", Permission::Developer)] {
+        gitquarry_core::domain::repo::set_permission(&ctx, &repo.uid, user, Some(permission), Locale::En)
+            .await
+            .unwrap();
+    }
+    Fixture {
+        _dir: dir,
+        ctx,
+        repo: repo.uid,
+    }
+}
+
+impl Fixture {
+    async fn token(&self, username: &str, scopes: &[ApiScope]) -> String {
+        let (user, _) = gitquarry_core::auth::access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, username)
+            .await
+            .unwrap();
+        let grant = ApiGrant {
+            scopes: scopes.iter().copied().collect(),
+            paths: BTreeMap::new(),
+        };
+        let repos = BTreeMap::from([(self.repo.clone(), Permission::Owner)]);
+        let secret = pat::create_api(&self.ctx, &user.unwrap().uid, "agent", repos, grant, Lifetime::Default)
+            .await
+            .unwrap()
+            .unwrap()
+            .1;
+        format!("Bearer {secret}")
+    }
+
+    /// `path` is under the repo, `/issues…`.
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        bearer: Option<&str>,
+        body: Option<Value>,
+        if_match: Option<&str>,
+    ) -> Page {
+        let app = axum::Router::new()
+            .merge(api::router(&self.ctx))
+            .with_state(Arc::clone(&self.ctx));
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("/_api/v1/repos/{}{path}", self.repo))
+            .header(header::HOST, "gq.example");
+        if let Some(bearer) = bearer {
+            request = request.header(header::AUTHORIZATION, bearer);
+        }
+        if let Some(tag) = if_match {
+            request = request.header(header::IF_MATCH, tag);
+        }
+        let body = match body {
+            Some(body) => {
+                request = request.header(header::CONTENT_TYPE, "application/json");
+                Body::from(body.to_string())
+            }
+            None => Body::empty(),
+        };
+        send(&app, request.body(body).unwrap()).await
+    }
+
+    async fn get(&self, path: &str, bearer: &str) -> Page {
+        self.call(Method::GET, path, Some(bearer), None, None).await
+    }
+
+    async fn post(&self, path: &str, bearer: &str, body: Value) -> Page {
+        self.call(Method::POST, path, Some(bearer), Some(body), None).await
+    }
+
+    async fn patch(&self, path: &str, bearer: &str, body: Value, if_match: Option<&str>) -> Page {
+        self.call(Method::PATCH, path, Some(bearer), Some(body), if_match).await
+    }
+
+    /// Files an issue and answers its number.
+    async fn file(&self, bearer: &str, title: &str, body: &str) -> u64 {
+        let page = self
+            .post("/issues", bearer, json!({ "title": title, "body": body }))
+            .await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+        json(&page)["number"].as_u64().unwrap()
+    }
+}
+
+fn json(page: &Page) -> Value {
+    serde_json::from_str(&page.body).unwrap_or_else(|e| panic!("{e}: {}", page.body))
+}
+
+fn code(page: &Page) -> String {
+    json(page)["code"].as_str().unwrap().to_string()
+}
+
+fn etag(page: &Page) -> String {
+    page.headers[header::ETAG].to_str().unwrap().to_string()
+}
+
+fn numbers(page: &Page) -> Vec<u64> {
+    json(page)["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["number"].as_u64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn gates_answer_in_order() {
+    let fx = fixture(true).await;
+    let page = fx.call(Method::GET, "/issues", None, None, None).await;
+    assert_eq!(page.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&page), "unauthenticated");
+
+    let repo_only = fx.token("alice", &[ApiScope::RepoAdmin]).await;
+    let page = fx.get("/issues", &repo_only).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+
+    // A read token can't write, and a reporter's write token is capped by
+    // its owner.
+    let read = fx.token("alice", &[ApiScope::TrackerRead]).await;
+    let page = fx.post("/issues", &read, json!({ "title": "x" })).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    let bob = fx.token("bob", &[ApiScope::TrackerWrite]).await;
+    let page = fx.post("/issues", &bob, json!({ "title": "x" })).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert_eq!(fx.get("/issues", &bob).await.status, StatusCode::OK);
+
+    let eve = fx.token("eve", &[ApiScope::TrackerWrite]).await;
+    let page = fx.get("/issues", &eve).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    for path in ["/issues/7", "/issues/007", "/issues/0", "/issues/x"] {
+        let page = fx.get(path, &alice).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{path}: {}", page.body);
+        assert_eq!(code(&page), "not_found");
+    }
+    let number = fx.file(&alice, "one", "").await;
+    for id in ["nope", "..%2F..%2Fissues", "00000000000000000000000000000001-0123ABCD"] {
+        let path = format!("/issues/{number}/comments/{id}");
+        let page = fx.patch(&path, &alice, json!({ "body": "x" }), None).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{id}: {}", page.body);
+    }
+}
+
+#[tokio::test]
+async fn without_a_tracker_a_readable_repo_is_unavailable_and_an_unreadable_one_not_found() {
+    let fx = fixture(false).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    for page in [
+        fx.get("/issues", &alice).await,
+        fx.get("/issues/1", &alice).await,
+        fx.post("/issues", &alice, json!({ "title": "x" })).await,
+    ] {
+        assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE, "{}", page.body);
+        assert_eq!(code(&page), "tracker_unavailable");
+    }
+    let eve = fx.token("eve", &[ApiScope::TrackerWrite]).await;
+    let page = fx.get("/issues", &eve).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+}
+
+#[tokio::test]
+async fn an_issue_is_filed_as_the_tokens_owner_read_back_and_listed_with_q() {
+    let fx = fixture(true).await;
+    let dave = fx.token("dave", &[ApiScope::TrackerWrite]).await;
+
+    // Nothing in the body names the author.
+    let page = fx
+        .post("/issues", &dave, json!({ "title": "x", "author": "alice" }))
+        .await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    let page = fx
+        .post("/issues", &dave, json!({ "title": "x", "actor": "alice" }))
+        .await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+
+    let page = fx
+        .post(
+            "/issues",
+            &dave,
+            json!({ "title": "  Login breaks  ", "body": "on Safari" }),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let issue = json(&page);
+    let number = issue["number"].as_u64().unwrap();
+    assert_eq!(issue["author"], "dave");
+    assert_eq!(issue["title"], "Login breaks");
+    assert_eq!(issue["status"], "open");
+    assert_eq!(issue["uid"], number);
+    let location = format!("/_api/v1/repos/{}/issues/{number}", fx.repo);
+    assert_eq!(page.headers[header::LOCATION], location.as_str());
+    assert_eq!(issue["url"], format!("http://gq.example{location}"));
+
+    let trail = audit::list_recent(&fx.ctx.backend, &fx.ctx.cipher).await.unwrap();
+    assert!(
+        trail
+            .iter()
+            .any(|e| e.actor == "dave" && e.action == "issue.create" && e.target == format!("alice/proj#{number}")),
+        "{trail:?}"
+    );
+
+    let page = fx.get(&format!("/issues/{number}"), &dave).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(etag(&page).starts_with('"'));
+    assert_eq!(json(&page)["body"], "on Safari");
+
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let other = fx.file(&alice, "Docs typo", "").await;
+    fx.patch(
+        &format!("/issues/{other}"),
+        &alice,
+        json!({ "assignees": ["alice"] }),
+        None,
+    )
+    .await;
+
+    let mine = fx.get("/issues?q=assignee%3Ame", &alice).await;
+    assert_eq!(mine.status, StatusCode::OK, "{}", mine.body);
+    assert_eq!(numbers(&mine), [other]);
+    assert_eq!(numbers(&fx.get("/issues?q=author%3Ame", &dave).await), [number]);
+    assert_eq!(numbers(&fx.get("/issues?q=safari", &dave).await), [number]);
+    assert_eq!(numbers(&fx.get("/issues", &dave).await), [other, number]);
+    assert_eq!(
+        numbers(&fx.get("/issues?q=sort%3Acreated-asc", &dave).await),
+        [number, other]
+    );
+
+    let page = fx.get("/issues?q=label%3A%22unterminated", &dave).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    assert_eq!(code(&page), "invalid_parameter");
+    let long = "a".repeat(513);
+    let page = fx.get(&format!("/issues?q={long}"), &dave).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    let page = fx.get("/issues?status=later", &dave).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+}
+
+#[tokio::test]
+async fn a_patch_holds_to_the_version_it_names() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let number = fx.file(&alice, "first", "body").await;
+    let path = format!("/issues/{number}");
+    let read = etag(&fx.get(&path, &alice).await);
+
+    let page = fx.patch(&path, &alice, json!({ "title": "second" }), Some(&read)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let edited = json(&page);
+    assert_eq!(edited["title"], "second");
+    assert_eq!(edited["body"], "body", "a field not sent stays as stored");
+    let fresh = etag(&page);
+    assert_ne!(fresh, read);
+
+    // The tag read before that edit no longer names the stored version.
+    let page = fx.patch(&path, &alice, json!({ "title": "third" }), Some(&read)).await;
+    assert_eq!(page.status, StatusCode::CONFLICT, "{}", page.body);
+    assert_eq!(code(&page), "edit_conflict");
+    assert_eq!(json(&fx.get(&path, &alice).await)["title"], "second");
+
+    let page = fx
+        .patch(&path, &alice, json!({ "title": "x" }), Some("\"not-ours!\""))
+        .await;
+    assert_eq!(page.status, StatusCode::PRECONDITION_FAILED, "{}", page.body);
+
+    // Without `If-Match` it holds to the version it read itself.
+    let page = fx
+        .patch(&path, &alice, json!({ "milestone": null, "labels": [] }), None)
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+
+    let page = fx.patch(&path, &alice, json!({ "title": "" }), None).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    let page = fx.patch(&path, &alice, json!({ "actor": "bob" }), None).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+}
+
+#[tokio::test]
+async fn close_and_reopen_record_the_tokens_owner() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let dave = fx.token("dave", &[ApiScope::TrackerWrite]).await;
+    let number = fx.file(&alice, "bug", "").await;
+
+    let dry = fx
+        .call(
+            Method::POST,
+            &format!("/issues/{number}/close?dry_run=true"),
+            Some(&dave),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(dry.status, StatusCode::OK, "{}", dry.body);
+    assert_eq!(json(&dry)["status"], "closed");
+    assert_eq!(
+        json(&fx.get(&format!("/issues/{number}"), &dave).await)["status"],
+        "open"
+    );
+
+    let page = fx.post(&format!("/issues/{number}/close"), &dave, json!({})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let closed = json(&page);
+    assert_eq!(closed["status"], "closed");
+    assert_eq!(closed["closed_by"], "dave");
+    assert_eq!(closed["close_reason"]["type"], "manual");
+    assert_eq!(numbers(&fx.get("/issues?q=is%3Aclosed", &dave).await), [number]);
+    assert!(numbers(&fx.get("/issues", &dave).await).is_empty());
+    assert_eq!(numbers(&fx.get("/issues?status=all", &dave).await), [number]);
+
+    let page = fx.post(&format!("/issues/{number}/reopen"), &dave, json!({})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(json(&page)["status"], "open");
+
+    let actions: Vec<(String, String)> = audit::list_recent(&fx.ctx.backend, &fx.ctx.cipher)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.actor == "dave")
+        .map(|e| (e.action, e.target))
+        .collect();
+    let target = format!("alice/proj#{number}");
+    for action in ["issue.close", "issue.reopen"] {
+        assert!(
+            actions.contains(&(action.to_string(), target.clone())),
+            "{action}: {actions:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn comments_are_added_edited_by_their_author_only_and_deleted() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let dave = fx.token("dave", &[ApiScope::TrackerWrite]).await;
+    let number = fx.file(&alice, "bug", "").await;
+    let comments = format!("/issues/{number}/comments");
+
+    let page = fx.post(&comments, &alice, json!({ "body": "  " })).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    let page = fx
+        .post(&comments, &alice, json!({ "body": "by alice", "author": "dave" }))
+        .await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    let page = fx.post(&comments, &alice, json!({ "body": "by alice" })).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(json(&page)["author"], "alice");
+    let page = fx.post("/issues/99/comments", &alice, json!({ "body": "x" })).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+
+    let page = fx.get(&comments, &dave).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let listed = json(&page);
+    let comment = &listed["items"][0];
+    assert_eq!(comment["author"], "alice");
+    let id = comment["id"].as_str().unwrap().to_string();
+    let tag = comment["etag"].as_str().unwrap().to_string();
+    let one = format!("{comments}/{id}");
+
+    // The tracker refuses someone else's edit, a developer's included.
+    let page = fx.patch(&one, &dave, json!({ "body": "by dave" }), None).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert_eq!(code(&page), "forbidden");
+
+    let page = fx.patch(&one, &alice, json!({ "body": "edited" }), Some(&tag)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(json(&page)["body"], "edited");
+    let page = fx.patch(&one, &alice, json!({ "body": "again" }), Some(&tag)).await;
+    assert_eq!(page.status, StatusCode::CONFLICT, "{}", page.body);
+    assert_eq!(code(&page), "edit_conflict");
+
+    // A developer may delete it, as a moderator.
+    let page = fx.call(Method::DELETE, &one, Some(&dave), None, None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(json(&page)["body"], "edited");
+    assert!(
+        json(&fx.get(&comments, &dave).await)["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let actions: Vec<(String, String)> = audit::list_recent(&fx.ctx.backend, &fx.ctx.cipher)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.actor, e.action))
+        .collect();
+    for (actor, action) in [
+        ("alice", "issue.comment"),
+        ("alice", "issue.comment.edit"),
+        ("dave", "issue.comment.delete"),
+    ] {
+        assert!(
+            actions.contains(&(actor.to_string(), action.to_string())),
+            "{action}: {actions:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pages_are_capped_and_resume_from_the_cursor() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let mut filed = Vec::new();
+    for title in ["a", "b", "c"] {
+        filed.push(fx.file(&alice, title, "").await);
+    }
+    filed.reverse();
+
+    let page = fx.get("/issues?limit=1000", &alice).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    assert_eq!(code(&page), "invalid_parameter");
+
+    let first = fx.get("/issues?limit=2", &alice).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert_eq!(numbers(&first), filed[..2]);
+    let cursor = json(&first)["next_cursor"].as_str().unwrap().to_string();
+    let second = fx.get(&format!("/issues?limit=2&cursor={cursor}"), &alice).await;
+    assert_eq!(numbers(&second), filed[2..]);
+    assert!(json(&second)["next_cursor"].is_null());
+
+    // A cursor is bound to its query.
+    let page = fx
+        .get(&format!("/issues?limit=2&status=all&cursor={cursor}"), &alice)
+        .await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    assert_eq!(code(&page), "invalid_cursor");
+}
+
+#[tokio::test]
+async fn the_issue_schema_holds_the_fields_an_answer_sends() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let number = fx.file(&alice, "bug", "").await;
+    fx.post(&format!("/issues/{number}/comments"), &alice, json!({ "body": "hi" }))
+        .await;
+    let app = axum::Router::new()
+        .merge(api::router(&fx.ctx))
+        .with_state(Arc::clone(&fx.ctx));
+    let request = Request::get("/_api/v1/openapi.json")
+        .header(header::HOST, "gq.example")
+        .header(header::AUTHORIZATION, &alice)
+        .body(Body::empty())
+        .unwrap();
+    let spec: Value = serde_json::from_str(&send(&app, request).await.body).unwrap();
+    let schemas = &spec["components"]["schemas"];
+    let fields = |schema: &Value| -> Vec<String> {
+        let mut names: Vec<String> = match schema.get("allOf") {
+            Some(parts) => parts
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|part| {
+                    let part = match part["$ref"].as_str() {
+                        Some(r) => &schemas[r.rsplit('/').next().unwrap()],
+                        None => part,
+                    };
+                    part["properties"]
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+            None => schema["properties"].as_object().unwrap().keys().cloned().collect(),
+        };
+        names.sort();
+        names
+    };
+    let sent = |answer: &Value| -> Vec<String> {
+        let mut names: Vec<String> = answer.as_object().unwrap().keys().cloned().collect();
+        names.sort();
+        names
+    };
+    let issue = json(&fx.get(&format!("/issues/{number}"), &alice).await);
+    assert_eq!(fields(&schemas["Issue"]), sent(&issue));
+    let comments = json(&fx.get(&format!("/issues/{number}/comments"), &alice).await);
+    assert_eq!(fields(&schemas["IssueComment"]), sent(&comments["items"][0]));
+}

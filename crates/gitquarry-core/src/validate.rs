@@ -184,6 +184,23 @@ pub fn validate_issue_title(title: &str) -> Result<String> {
     Ok(title.to_string())
 }
 
+/// A tracker comment id as `gitquarry-tracker`'s `storage::thread::thread_key`
+/// mints it: 32 decimal digits of nanoseconds, `-`, 8 lowercase hex digits.
+/// The id becomes a path segment of the loopback call to the tracker, which
+/// doesn't check it, so anything else is refused before it is sent.
+pub fn validate_issue_comment_id(id: &str) -> Result<()> {
+    let well_formed = id.split_once('-').is_some_and(|(nanos, suffix)| {
+        nanos.len() == 32
+            && nanos.bytes().all(|b| b.is_ascii_digit())
+            && suffix.len() == 8
+            && suffix.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    });
+    if !well_formed {
+        bail!("invalid comment id");
+    }
+    Ok(())
+}
+
 const MAX_TEXT_BODY_LEN: usize = 64 * 1024;
 
 /// Validates a Markdown body a client sends (a merge request's description,
