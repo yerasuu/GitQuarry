@@ -1008,12 +1008,16 @@ pub(crate) async fn handler_repo(
     .await
 }
 
+/// Same as `issues::templates` allows one issue template: a larger file is
+/// left out, not cut.
+const MAX_TEMPLATE_BYTES: u64 = 64 * 1024;
+
 /// Reads `filename` from the repo's default branch tree, if any — the
 /// pre-fill source for `new_merge`'s description textarea
 /// (`MERGE_REQUEST_TEMPLATE.md`, GitHub's own file name and root-level-only
 /// location). `None` for a missing file, a repo with no default branch yet,
-/// or any git error — this is a convenience, never something worth failing
-/// the new-MR page render over.
+/// a file over [`MAX_TEMPLATE_BYTES`], or any git error — this is a
+/// convenience, never something worth failing the new-MR page render over.
 async fn read_repo_template(
     resolved: &gitquarry_core::app::ResolvedRepo,
     mirror_path: &std::path::Path,
@@ -1021,7 +1025,13 @@ async fn read_repo_template(
 ) -> Option<String> {
     let (manifest, _etag) = resolved.remote.get_manifest().await.ok()?;
     let head = manifest.head?;
-    let bytes = git::browse::read_blob(mirror_path, &head, filename).await.ok()?;
+    let (sha, size) = git::browse::blob_id(mirror_path, &head, filename).await.ok()?;
+    if size > MAX_TEMPLATE_BYTES {
+        return None;
+    }
+    let (bytes, _cut) = git::browse::read_blob_capped(mirror_path, &sha, MAX_TEMPLATE_BYTES)
+        .await
+        .ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 

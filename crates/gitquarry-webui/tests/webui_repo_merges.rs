@@ -650,3 +650,23 @@ async fn bulk_close_applies_to_every_checked_row() {
         assert_eq!(mr.status, MrStatus::Closed, "#{number}");
     }
 }
+
+/// The form is open to anonymous visitors of a public repo, so whoever pushes
+/// the template would otherwise choose how much each of them costs.
+#[tokio::test]
+async fn an_oversize_merge_request_template_is_left_out_of_the_form() {
+    let f = fixture().await;
+    let limit = 64 * 1024;
+    git(f.work.path(), &["checkout", "--quiet", "main"]).await;
+    for (size, offered) in [(limit, true), (limit + 1, false)] {
+        let template = format!("TEMPLATE{}", "x".repeat(size - "TEMPLATE".len()));
+        f.work
+            .commit(&[("MERGE_REQUEST_TEMPLATE.md", &template)], "template")
+            .await;
+        f.work.push(&f.repo, "refs/heads/main").await;
+
+        let page = Session::get_as(&f.app, "/team/proj?view=new_merge", None).await;
+        assert_eq!(page.status, StatusCode::OK);
+        assert_eq!(page.body.contains("TEMPLATE"), offered, "{size} bytes of template");
+    }
+}
