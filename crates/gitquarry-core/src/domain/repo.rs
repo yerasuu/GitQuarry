@@ -1380,7 +1380,7 @@ pub async fn backfill_slug(
         // Path's already clean — only `display_name` was missing.
         let mut updated = config.clone();
         updated.display_name = Some(display_name);
-        return match storage::settings::put_repo_config(
+        return match storage::settings::put_repo_config_stamped(
             backend.as_ref(),
             uid.as_str(),
             &updated,
@@ -1389,7 +1389,7 @@ pub async fn backfill_slug(
         )
         .await
         {
-            Ok(Cas::Ok) => updated,
+            Ok((Cas::Ok, stored)) => stored,
             _ => config,
         };
     }
@@ -1419,10 +1419,12 @@ pub async fn backfill_slug(
     let mut updated = config.clone();
     updated.full_name = new_full_name.clone();
     updated.display_name = Some(display_name);
-    match storage::settings::put_repo_config(backend.as_ref(), uid.as_str(), &updated, etag.as_deref(), &cipher).await {
-        Ok(Cas::Ok) => {
+    match storage::settings::put_repo_config_stamped(backend.as_ref(), uid.as_str(), &updated, etag.as_deref(), &cipher)
+        .await
+    {
+        Ok((Cas::Ok, stored)) => {
             storage::settings::release_repo_name(backend.as_ref(), &config.full_name).await;
-            updated
+            stored
         }
         _ => {
             storage::settings::release_repo_name(backend.as_ref(), &new_full_name).await;

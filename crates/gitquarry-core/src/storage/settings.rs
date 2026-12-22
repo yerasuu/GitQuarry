@@ -68,6 +68,19 @@ pub async fn put_repo_config(
     expected_etag: Option<&str>,
     cipher: &Cipher,
 ) -> Result<Cas> {
+    let (cas, _) = put_repo_config_stamped(backend, repo, config, expected_etag, cipher).await?;
+    Ok(cas)
+}
+
+/// [`put_repo_config`] for a caller that hands the config on afterwards: also
+/// returns it as stored, `updated_at` included.
+pub(crate) async fn put_repo_config_stamped(
+    backend: &dyn Backend,
+    repo: &str,
+    config: &RepoConfig,
+    expected_etag: Option<&str>,
+    cipher: &Cipher,
+) -> Result<(Cas, RepoConfig)> {
     if config.visibility == Visibility::Unlisted {
         crate::migrations::raise_reader_floor(backend, cipher, crate::migrations::READER_FLOOR).await?;
     }
@@ -75,9 +88,10 @@ pub async fn put_repo_config(
         updated_at: Some(now_secs()),
         ..config.clone()
     };
-    RepoConfig::COLLECTION
+    let cas = RepoConfig::COLLECTION
         .put(backend, cipher, repo, &stamped, expected_etag)
-        .await
+        .await?;
+    Ok((cas, stamped))
 }
 
 /// One repo-name index entry: which uid currently claims a full repo name

@@ -79,3 +79,33 @@ async fn is_a_no_op_once_already_backfilled() {
     .await;
     assert_eq!(twice, once);
 }
+
+/// The write stamps `updated_at` itself, so what `backfill_slug` returns has to
+/// carry that stamp, not the one it was handed. A stale one is passed in so a
+/// mismatch doesn't depend on the clock moving. Both write paths are covered:
+/// renaming the slug, and only filling in `display_name`.
+#[tokio::test]
+async fn returns_the_updated_at_it_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    for name in ["team/legacy name", "team/clean"] {
+        let resolved = repo::create(&ctx, name, None, None, None, Visibility::Public)
+            .await
+            .unwrap()
+            .unwrap();
+        let (mut config, etag) = resolved.remote.get_repo_config().await.unwrap();
+        config.updated_at = Some(1);
+        let returned = repo::backfill_slug(
+            Arc::clone(&ctx.backend),
+            Arc::clone(&ctx.cipher),
+            &resolved.uid,
+            config,
+            etag,
+        )
+        .await;
+
+        let (stored, _) = resolved.remote.get_repo_config().await.unwrap();
+        assert!(returned.display_name.is_some(), "{name}: nothing was backfilled");
+        assert_eq!(returned, stored, "{name}");
+    }
+}
