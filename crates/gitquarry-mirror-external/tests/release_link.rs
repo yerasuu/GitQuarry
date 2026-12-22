@@ -33,6 +33,7 @@ fn sample(tag: &str) -> ExternalReleaseLink {
         attempts: 0,
         retry_after: 0,
         remote_is_copy: true,
+        remote_draft: Some(true),
         overwritten: vec![OverwrittenRelease {
             side: Side::Remote,
             title: "Before".to_string(),

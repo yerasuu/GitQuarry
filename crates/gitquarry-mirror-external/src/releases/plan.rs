@@ -30,6 +30,11 @@ pub enum ReleaseSkip {
     /// A deletion held back with every other one of the pass: over the
     /// mirror's cap, or the forge listed no release at all.
     DeletionBlocked,
+    /// Linked, missing from the forge's listing, and last seen there as a
+    /// draft or not known not to be one. GitHub leaves drafts out of the
+    /// listing for a token without push access, so the absence proves no
+    /// deletion and nothing is deleted here.
+    HiddenDraft,
     /// The forge refuses to delete it (an immutable release on GitHub). A
     /// sweep doesn't ask again; a manual sync does.
     Immutable,

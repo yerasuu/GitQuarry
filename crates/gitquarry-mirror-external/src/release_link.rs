@@ -66,6 +66,13 @@ pub struct ExternalReleaseLink {
     /// `OnDiverge::NewestWins` decides nothing on such a date.
     #[serde(default)]
     pub remote_is_copy: bool,
+    /// Whether the forge release under [`Self::remote_id`] was a draft as of
+    /// the last sync; `None` on a link written before this was recorded.
+    /// GitHub lists drafts only to a token with push access, so a draft
+    /// missing from a listing may well still be there: the release pass
+    /// never takes one for deleted on the forge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_draft: Option<bool>,
     /// The versions a conflict level overwrote, oldest first, at most
     /// [`MAX_OVERWRITTEN`]: what a user puts back by hand to undo an
     /// automatic resolution. Written before the overwrite itself.

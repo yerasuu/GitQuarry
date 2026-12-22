@@ -166,6 +166,33 @@ impl World {
             .collect()
     }
 
+    async fn link(&self, tag: &str) -> release_link::ExternalReleaseLink {
+        release_link::get_release_link(
+            self.ctx.backend().as_ref(),
+            &self.ctx.cipher,
+            &self.repo.uid,
+            &self.mirror.id,
+            tag,
+        )
+        .await
+        .unwrap()
+        .0
+        .unwrap()
+    }
+
+    async fn edit_link(&self, tag: &str, edit: impl Fn(&mut release_link::ExternalReleaseLink)) {
+        release_link::merge_release_link(
+            self.ctx.backend().as_ref(),
+            &self.ctx.cipher,
+            &self.repo.uid,
+            &self.mirror.id,
+            tag,
+            edit,
+        )
+        .await
+        .unwrap();
+    }
+
     async fn has_link(&self, tag: &str) -> bool {
         release_link::get_release_link(
             self.ctx.backend().as_ref(),
@@ -377,4 +404,62 @@ async fn a_forge_release_recreated_under_another_id_is_never_deleted() {
     assert_eq!(report.conflicts, vec!["v1".to_string()], "{report:?}");
     assert_eq!(w.forge_deletes(), 1, "only the test's own deletion");
     assert_eq!(w.fake.releases().len(), 1);
+}
+
+#[tokio::test]
+async fn a_draft_the_forge_stops_listing_is_never_taken_for_deleted() {
+    let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, None).await;
+    gitquarry_core::domain::release::create(&w.ctx, &w.repo, "v1", "One", "notes", false, true, "alice", Locale::En)
+        .await
+        .unwrap();
+    w.sweep().await;
+    assert_eq!(w.fake.releases().len(), 1);
+    assert_eq!(w.link("v1").await.remote_draft, Some(true));
+
+    // What a token that lost push access sees.
+    w.fake.hide_drafts(true);
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert!(report.deleted.is_empty(), "{report:?}");
+    assert_eq!(report.skipped, vec![("v1".to_string(), ReleaseSkip::HiddenDraft)]);
+    assert!(w.has_local("v1").await);
+    assert!(w.has_link("v1").await);
+    assert!(w.repo.remote.list_release_trash(None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_link_without_the_draft_flag_deletes_only_when_its_digests_tell() {
+    let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, None).await;
+    w.synced(&["v1", "v2"]).await;
+    assert_eq!(w.link("v1").await.remote_draft, Some(false));
+    w.edit_link("v1", |link| link.remote_draft = None).await;
+    w.edit_link("v2", |link| {
+        link.remote_draft = None;
+        // As a forge that rewrote the notes on creation leaves it.
+        link.remote_digest = "normalised".to_string();
+    })
+    .await;
+    w.delete_on_forge("v1").await;
+    w.delete_on_forge("v2").await;
+
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(
+        report.deleted,
+        vec![("v1".to_string(), ReleaseSide::Local)],
+        "{report:?}"
+    );
+    assert_eq!(report.skipped, vec![("v2".to_string(), ReleaseSkip::HiddenDraft)]);
+    assert!(w.has_local("v2").await);
+}
+
+#[tokio::test]
+async fn a_link_without_the_draft_flag_gets_it_once_the_forge_lists_the_release() {
+    let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, None).await;
+    w.synced(&["v1"]).await;
+    w.edit_link("v1", |link| link.remote_draft = None).await;
+
+    // The sweep that created the forge release dropped the list ETag, so
+    // this pass reads a fresh listing.
+    assert_eq!(w.stored().await.release_list_etag, None);
+    w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(w.link("v1").await.remote_draft, Some(false));
 }

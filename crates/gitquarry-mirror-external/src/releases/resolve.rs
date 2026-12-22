@@ -118,8 +118,14 @@ impl Target<'_> {
                 .await?;
                 let fields = local_fields(&meta);
                 let updated = self.api.update_release(current.id, &fields).await?;
-                self.write_link(updated.id, fields.digest(), updated.fields.digest(), false)
-                    .await?;
+                self.write_link(
+                    updated.id,
+                    fields.digest(),
+                    updated.fields.digest(),
+                    Some(updated.fields.draft),
+                    false,
+                )
+                .await?;
             }
             ReleaseSide::Local => {
                 self.keep_overwritten(snapshot(&local_fields(&meta), overwritten_at, policy))
@@ -132,7 +138,7 @@ impl Target<'_> {
                 if self.resolved.remote.put_release(&meta, Some(etag)).await? == Cas::Conflict {
                     bail!("the release {tag} was edited here during the sync; retried on the next pass");
                 }
-                self.write_link(remote.id, fields.digest(), fields.digest(), false)
+                self.write_link(remote.id, fields.digest(), fields.digest(), Some(fields.draft), false)
                     .await?;
             }
         }

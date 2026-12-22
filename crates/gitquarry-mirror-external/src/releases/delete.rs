@@ -43,6 +43,9 @@ pub(super) struct Survivor<'a> {
     /// For a release that survives on the forge: whether the listing holds it
     /// under the id the link recorded. `None` when it survives here.
     pub(super) same_remote_id: Option<bool>,
+    /// For a release that survives here: the forge's copy may be a draft
+    /// its listing leaves out. Always false when it survives on the forge.
+    pub(super) maybe_hidden_draft: bool,
 }
 
 /// Decides a release missing on `deleted_on` with a synced `link`.
@@ -71,6 +74,9 @@ pub(super) fn judge(
     }
     if !allowed {
         return Verdict::Leave(ReleaseSkip::Direction(target));
+    }
+    if survivor.maybe_hidden_draft {
+        return Verdict::Leave(ReleaseSkip::HiddenDraft);
     }
     if mirror.deletions == RefDeletionMode::Confirm {
         return Verdict::Leave(ReleaseSkip::DeletionNeedsConfirm);

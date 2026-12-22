@@ -65,6 +65,13 @@ impl Remote<'_> {
         }
     }
 
+    fn draft(&self) -> Option<bool> {
+        match self {
+            Remote::Listed(r) => Some(r.fields.draft),
+            Remote::Unchanged(link) => link.remote_draft,
+        }
+    }
+
     fn id(&self) -> Result<u64> {
         match self {
             Remote::Listed(r) => Ok(r.id),
@@ -78,6 +85,21 @@ impl Remote<'_> {
 
 fn synced(link: &ExternalReleaseLink) -> bool {
     !link.local_digest.is_empty() && !link.remote_digest.is_empty()
+}
+
+/// Whether the forge's copy of a linked release may be a draft, for a tag
+/// whose local release still digests as the link recorded (otherwise the
+/// deletion is a conflict and this goes unread). A link from before
+/// `remote_draft` was recorded knows it only when both sides digested the
+/// same, draft flag included. Unknown counts as a draft: taking a hidden
+/// draft for a deleted release would trash the local one, while the other
+/// mistake only leaves a release to delete by hand.
+fn remote_maybe_draft(link: &ExternalReleaseLink, local: Option<&Local>) -> bool {
+    match (link.remote_draft, local) {
+        (Some(draft), _) => draft,
+        (None, Some(local)) if link.local_digest == link.remote_digest => local.meta.is_draft,
+        (None, _) => true,
+    }
 }
 
 /// The tag itself has to be in sync on both sides: the ref phase recorded
@@ -113,6 +135,10 @@ fn skip_text(skip: ReleaseSkip) -> &'static str {
         ReleaseSkip::DeletedOn(ReleaseSide::Local) => "deleted here; this mirror does not delete it on the forge",
         ReleaseSkip::DeletionNeedsConfirm => "deleted on one side; release deletions are not queued for confirmation",
         ReleaseSkip::DeletionBlocked => delete::BLOCKED_TEXT,
+        ReleaseSkip::HiddenDraft => {
+            "missing from the forge's listing but last seen there as a draft (or not known not to be one); \
+             a token without push access does not see drafts, so it is not deleted here"
+        }
         ReleaseSkip::Immutable => delete::IMMUTABLE_TEXT,
         ReleaseSkip::TooLarge => "the forge's title or notes are over the size limit; not imported",
     }
@@ -246,10 +272,12 @@ pub(super) async fn run(
                             Some(Remote::Listed(r)) => link.remote_id == r.id.to_string(),
                             _ => true,
                         }),
+                        maybe_hidden_draft: false,
                     },
                     ReleaseSide::Remote => Survivor {
                         digest: local_digest.as_deref().unwrap_or_default(),
                         same_remote_id: None,
+                        maybe_hidden_draft: remote_maybe_draft(link, local.as_ref()),
                     },
                 };
                 match delete::judge(
@@ -451,20 +479,36 @@ impl Target<'_> {
         let tag = self.tag;
         match plan {
             ReleasePlan::InSync => {
-                if link.is_some_and(|l| l.attempts > 0 || l.last_error.is_some() || l.retry_after > 0) {
+                // A link from before `remote_draft` was recorded gets it the
+                // first time the forge lists the release.
+                let backfill =
+                    link.is_some_and(|l| l.remote_draft.is_none()) && matches!(remote, Some(Remote::Listed(_)));
+                if backfill || link.is_some_and(|l| l.attempts > 0 || l.last_error.is_some() || l.retry_after > 0) {
                     let (Some(local), Some(remote)) = (local, remote) else {
                         bail!("release {tag} in sync without both sides");
                     };
-                    self.write_link(remote.id()?, local_fields(&local.meta).digest(), remote.digest(), false)
-                        .await?;
+                    self.write_link(
+                        remote.id()?,
+                        local_fields(&local.meta).digest(),
+                        remote.digest(),
+                        remote.draft(),
+                        false,
+                    )
+                    .await?;
                 }
             }
             ReleasePlan::Link => {
                 let (Some(local), Some(remote)) = (local, remote) else {
                     bail!("release {tag} to link without both sides");
                 };
-                self.write_link(remote.id()?, local_fields(&local.meta).digest(), remote.digest(), false)
-                    .await?;
+                self.write_link(
+                    remote.id()?,
+                    local_fields(&local.meta).digest(),
+                    remote.digest(),
+                    remote.draft(),
+                    false,
+                )
+                .await?;
             }
             ReleasePlan::Create(ReleaseSide::Remote) => {
                 let Some(local) = local else {
@@ -472,8 +516,14 @@ impl Target<'_> {
                 };
                 let fields = local_fields(&local.meta);
                 let created = self.api.create_release(tag, &fields).await?;
-                self.write_link(created.id, fields.digest(), created.fields.digest(), true)
-                    .await?;
+                self.write_link(
+                    created.id,
+                    fields.digest(),
+                    created.fields.digest(),
+                    Some(created.fields.draft),
+                    true,
+                )
+                .await?;
             }
             ReleasePlan::Update(ReleaseSide::Remote) => {
                 let (Some(local), Some(remote)) = (local, remote) else {
@@ -483,8 +533,14 @@ impl Target<'_> {
                 let id = remote.id()?;
                 self.reread_remote(id, &remote.digest()).await?;
                 let updated = self.api.update_release(id, &fields).await?;
-                self.write_link(updated.id, fields.digest(), updated.fields.digest(), false)
-                    .await?;
+                self.write_link(
+                    updated.id,
+                    fields.digest(),
+                    updated.fields.digest(),
+                    Some(updated.fields.draft),
+                    false,
+                )
+                .await?;
             }
             ReleasePlan::Create(ReleaseSide::Local) => {
                 let Some(Remote::Listed(remote)) = remote else {
@@ -506,7 +562,7 @@ impl Target<'_> {
                 if cas == Cas::Conflict {
                     bail!("a release for {tag} was created here during the sync; retried on the next pass");
                 }
-                self.write_link(remote.id, fields.digest(), fields.digest(), false)
+                self.write_link(remote.id, fields.digest(), fields.digest(), Some(fields.draft), false)
                     .await?;
             }
             ReleasePlan::Update(ReleaseSide::Local) => {
@@ -524,7 +580,7 @@ impl Target<'_> {
                 if self.resolved.remote.put_release(&meta, Some(&etag)).await? == Cas::Conflict {
                     bail!("the release {tag} was edited here during the sync; retried on the next pass");
                 }
-                self.write_link(remote.id, fields.digest(), fields.digest(), false)
+                self.write_link(remote.id, fields.digest(), fields.digest(), Some(fields.draft), false)
                     .await?;
             }
             ReleasePlan::Conflict | ReleasePlan::Skip(_) => {}
@@ -558,6 +614,8 @@ impl Target<'_> {
 
     /// Both digests as of this write: the link is the base the next pass
     /// compares against, and a clean slate for the back-off.
+    /// `remote_draft` is the forge release's draft flag as this write saw
+    /// it, `None` only where the pass never saw the forge's copy itself.
     /// `pushed`: this write follows this mirror creating the forge release,
     /// so the link marks it [`ExternalReleaseLink::remote_is_copy`]. The mark
     /// is only ever set or cleared with a change of forge id.
@@ -566,6 +624,7 @@ impl Target<'_> {
         remote_id: u64,
         local_digest: String,
         remote_digest: String,
+        remote_draft: Option<bool>,
         pushed: bool,
     ) -> Result<()> {
         let remote_id = remote_id.to_string();
@@ -582,6 +641,7 @@ impl Target<'_> {
                 link.remote_id.clone_from(&remote_id);
                 link.local_digest.clone_from(&local_digest);
                 link.remote_digest.clone_from(&remote_digest);
+                link.remote_draft = remote_draft;
                 link.attempts = 0;
                 link.last_error = None;
                 link.retry_after = 0;
