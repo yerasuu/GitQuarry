@@ -1,7 +1,8 @@
 //! `gitquarry fsck`: operator command that scans every repo under
 //! [`gitquarry_core::storage::REPOS_PREFIX`] for objects that don't match what gitquarry
-//! itself ever writes for a repo (`refs.json`, `<repo>/.conf/config.json`,
-//! `objects/pack/pack-*.{pack,idx}`) — the same class of surprise that
+//! itself ever writes for a repo (`refs.json`, `packs.json`,
+//! `<repo>/.conf/config.json`, `objects/pack/pack-*.{pack,idx}`, retired
+//! packs included) — the same class of surprise that
 //! broke the first `migrate-repos-prefix --apply` run: a provider's S3
 //! console had left zero-byte "folder" placeholder objects (keys ending in
 //! `/`) sitting inside a repo's own prefix.
@@ -21,7 +22,7 @@ mod git;
 
 use anyhow::{Context, Result, bail};
 use gitquarry_core::storage::Backend;
-use gitquarry_core::storage::remote::MANIFEST_SUFFIX;
+use gitquarry_core::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX};
 use gitquarry_core::{config, storage};
 use tracing::{info, warn};
 
@@ -198,12 +199,14 @@ async fn scan_repo(backend: &dyn Backend, prefix: &str) -> Result<Vec<(String, F
 }
 
 /// `None` for anything gitquarry itself would have written for a repo —
-/// `refs.json`, `.conf/config.json`, a pack pair under `objects/pack/`.
+/// `refs.json`, `packs.json`, `.conf/config.json`, a pack pair under
+/// `objects/pack/`. A retired pack keeps its key there, so it needs no shape
+/// of its own.
 fn classify(suffix: &str) -> Option<Finding> {
     if suffix.is_empty() || suffix.ends_with('/') {
         return Some(Finding::EmptyFolderMarker);
     }
-    let is_config = suffix == MANIFEST_SUFFIX || suffix == ".conf/config.json";
+    let is_config = suffix == MANIFEST_SUFFIX || suffix == PACK_CATALOG_SUFFIX || suffix == ".conf/config.json";
     let is_pack = suffix.starts_with("objects/pack/pack-") && (suffix.ends_with(".pack") || suffix.ends_with(".idx"));
     if is_config || is_pack {
         None

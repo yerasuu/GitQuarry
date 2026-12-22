@@ -6,8 +6,9 @@ use gitquarry_test_support::backend;
 use std::path::Path;
 use std::process::Command;
 
-const KNOWN: [&str; 4] = [
+const KNOWN: [&str; 5] = [
     "repos/a/refs.json",
+    "repos/a/packs.json",
     "repos/a/.conf/config.json",
     "repos/a/objects/pack/pack-abc123.pack",
     "repos/a/objects/pack/pack-abc123.idx",
@@ -27,7 +28,8 @@ async fn present(bucket: &Path) -> Vec<String> {
     keys
 }
 
-fn fsck(config: &Path, args: &[&str]) {
+/// Runs the binary and returns what it printed, stdout then stderr.
+fn fsck(config: &Path, args: &[&str]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
         .arg("fsck")
         .args(args)
@@ -35,6 +37,43 @@ fn fsck(config: &Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn write_config(dir: &Path, bucket: &Path) -> std::path::PathBuf {
+    let config = dir.join("gitquarry.toml");
+    gitquarry_test_support::private_file::write_private(
+        &config,
+        format!(
+            "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = \"hunter2\"\n",
+            bucket.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    config
+}
+
+/// The pack catalog is something gitquarry writes, so a repo holding it
+/// beside its manifest and packs is clean, not "unexpected".
+#[tokio::test]
+async fn a_repo_with_only_known_objects_is_reported_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    {
+        let b = backend(&bucket);
+        for key in KNOWN {
+            b.put_cas(key, b"data".to_vec(), None).await.unwrap();
+        }
+    }
+    let config = write_config(dir.path(), &bucket);
+
+    let out = fsck(&config, &[]);
+    assert!(out.contains("fsck clean"), "{out}");
 }
 
 #[tokio::test]
@@ -52,15 +91,7 @@ async fn apply_deletes_only_folder_placeholders_and_never_unexpected_data() {
             b.put_cas(key, Vec::new(), None).await.unwrap();
         }
     }
-    let config = dir.path().join("gitquarry.toml");
-    gitquarry_test_support::private_file::write_private(
-        &config,
-        format!(
-            "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = \"hunter2\"\n",
-            bucket.to_string_lossy()
-        ),
-    )
-    .unwrap();
+    let config = write_config(dir.path(), &bucket);
 
     let everything: Vec<String> = KNOWN
         .iter()
