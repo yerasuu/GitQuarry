@@ -480,8 +480,11 @@ async fn renewals_never_take_a_token_past_its_creation_plus_the_maximum() {
         before,
         60,
     );
-    let fresh_renewal = env.renew(&fresh, r#"{"days":60}"#).await;
+    // Not `{"days":60}`: the cap counts from creation, so asking for the whole
+    // maximum again is refused as soon as the clock's second has moved.
+    let fresh_renewal = env.renew(&fresh, "{}").await;
     assert_eq!(fresh_renewal.status, StatusCode::OK, "{}", fresh_renewal.body);
+    expires_in(json(&fresh_renewal)["expires_at"].as_str().unwrap(), before, 60);
 }
 
 #[tokio::test]
