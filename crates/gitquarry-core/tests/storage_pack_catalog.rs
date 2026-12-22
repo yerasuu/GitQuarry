@@ -114,3 +114,39 @@ async fn a_catalog_sealed_under_another_key_does_not_open() {
 
     assert!(remote.get_pack_catalog().await.is_err());
 }
+
+#[tokio::test]
+async fn copy_all_to_reseals_the_catalog_under_the_new_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let src = Remote::new(backend.clone(), PREFIX.to_string(), cipher());
+    let dest = Remote::new(backend.clone(), "repos/bob/proj".to_string(), cipher());
+    src.put_manifest(&Manifest::default(), None).await.unwrap();
+    put_sealed(&backend, &catalog_key(PREFIX), &catalog()).await;
+
+    src.copy_all_to(&dest).await.unwrap();
+
+    assert_eq!(dest.get_pack_catalog().await.unwrap().unwrap().0, catalog());
+}
+
+/// A pack that fails to copy stops the copy before the catalog and the
+/// manifest, so the destination never names a pack it lacks.
+#[tokio::test]
+async fn copy_all_to_writes_neither_catalog_nor_manifest_when_a_pack_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let src = Remote::new(backend.clone(), PREFIX.to_string(), cipher());
+    let dest = Remote::new(backend.clone(), "repos/bob/proj".to_string(), cipher());
+    src.put_manifest(&Manifest::default(), None).await.unwrap();
+    put_sealed(&backend, &catalog_key(PREFIX), &catalog()).await;
+    let corrupt = format!("{PREFIX}/objects/pack/pack-abc.pack");
+    assert!(matches!(
+        backend.put_cas(&corrupt, b"not sealed".to_vec(), None).await.unwrap(),
+        Cas::Ok
+    ));
+
+    assert!(src.copy_all_to(&dest).await.is_err());
+
+    assert!(dest.get_pack_catalog().await.unwrap().is_none());
+    assert_eq!(dest.get_manifest().await.unwrap().1, None);
+}

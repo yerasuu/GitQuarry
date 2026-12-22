@@ -265,32 +265,46 @@ impl Remote {
     /// action and `webui::fork`), so a failure partway through never loses
     /// data — worst case leaves a partial duplicate under `dest`, not a
     /// missing repo.
+    ///
+    /// Writes in the order a repo's git data needs (decision #588): every
+    /// other object first, then `packs.json`, then `refs.json`, so `dest`
+    /// never holds a catalog or a manifest naming a pack it lacks, and a
+    /// copy that stops half-way has no manifest for [`list_repo_paths`] to
+    /// find it by.
     pub async fn copy_all_to(&self, dest: &Remote) -> Result<()> {
         let src_prefix = self.key("");
         let keys = list_all_keys(self.backend.as_ref(), &src_prefix).await?;
-        let pairs: Vec<(&str, String)> = keys
-            .iter()
-            .filter_map(|src_key| {
-                let suffix = src_key.strip_prefix(&src_prefix)?;
-                if suffix.is_empty() || suffix.ends_with('/') {
-                    // A zero-byte "folder" placeholder some S3 consoles create
-                    // when browsing/creating a path (key ends in `/`, at any
-                    // depth — `gitquarry/`, `gitquarry/.conf/`, ...) — gitquarry
-                    // never writes one of these, and at least one provider
-                    // rejects a `PutObject` whose key ends in `/` outright. Not
-                    // real repo data either way, so it's dropped rather than
-                    // carried over; `delete_all` still cleans it up from the
-                    // source once the rest of the copy succeeds.
-                    return None;
-                }
-                Some((src_key.as_str(), dest.key(suffix)))
-            })
-            .collect();
-        stream::iter(pairs.iter().map(Ok::<_, anyhow::Error>))
-            .try_for_each_concurrent(Some(COPY_CONCURRENCY), |(src_key, dest_key)| async move {
-                self.reencrypt_object(src_key, dest, dest_key).await
-            })
-            .await
+        let mut stages = [Vec::new(), Vec::new(), Vec::new()];
+        for src_key in &keys {
+            let Some(suffix) = src_key.strip_prefix(&src_prefix) else {
+                continue;
+            };
+            if suffix.is_empty() || suffix.ends_with('/') {
+                // A zero-byte "folder" placeholder some S3 consoles create
+                // when browsing/creating a path (key ends in `/`, at any
+                // depth — `gitquarry/`, `gitquarry/.conf/`, ...) — gitquarry
+                // never writes one of these, and at least one provider
+                // rejects a `PutObject` whose key ends in `/` outright. Not
+                // real repo data either way, so it's dropped rather than
+                // carried over; `delete_all` still cleans it up from the
+                // source once the rest of the copy succeeds.
+                continue;
+            }
+            let stage = match suffix {
+                PACK_CATALOG_SUFFIX => 1,
+                MANIFEST_SUFFIX => 2,
+                _ => 0,
+            };
+            stages[stage].push((src_key.as_str(), dest.key(suffix)));
+        }
+        for pairs in &stages {
+            stream::iter(pairs.iter().map(Ok::<_, anyhow::Error>))
+                .try_for_each_concurrent(Some(COPY_CONCURRENCY), |(src_key, dest_key)| async move {
+                    self.reencrypt_object(src_key, dest, dest_key).await
+                })
+                .await?;
+        }
+        Ok(())
     }
 
     /// Downloads `src_key` (this repo's own — decrypted with `self.cipher`,
