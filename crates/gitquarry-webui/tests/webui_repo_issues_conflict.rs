@@ -85,6 +85,7 @@ fn edit_issue_fields<'a>(number: &'a str, title: &'a str, version: &'a str) -> V
 
 async fn someone_else_retitles(f: &TrackerFixture, number: u64, title: &str) {
     let edit = issue::IssueEdit {
+        actor: "alice",
         title,
         body: "b",
         labels_csv: "",

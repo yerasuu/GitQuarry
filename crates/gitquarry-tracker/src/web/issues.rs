@@ -112,6 +112,10 @@ pub(super) async fn handler_issue_create(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
     let states = match issue::workflow_states(&state, &target).await {
         Ok(states) => states,
         Err(e) => return error_response(e),
@@ -120,7 +124,7 @@ pub(super) async fn handler_issue_create(
         priority: req.priority.as_deref(),
         kind: req.kind.as_deref(),
     };
-    match issue::create_with_fields(&state, &target, &req.title, &req.body, &req.actor, fields, API_LOCALE).await {
+    match issue::create_with_fields(&state, &target, &req.title, &req.body, actor, fields, API_LOCALE).await {
         Ok(issue) => Json(issue_summary(issue, &states)).into_response(),
         Err(e) => error_response(e),
     }
@@ -136,11 +140,16 @@ pub(super) async fn handler_issue_edit(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
     let expected_version = match validate::validate_version(req.expected_version.as_deref()) {
         Ok(version) => version,
         Err(e) => return json_error(StatusCode::BAD_REQUEST, e.to_string()),
     };
     let edit = issue::IssueEdit {
+        actor,
         title: &req.title,
         body: &req.body,
         labels_csv: &req.labels_csv,
@@ -168,18 +177,22 @@ pub(super) async fn handler_issue_change(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    let change = match &req {
-        IssueChangeRequest::AddLabel(name) => issue::IssueChange::AddLabel(name),
-        IssueChangeRequest::RemoveLabel(name) => issue::IssueChange::RemoveLabel(name),
-        IssueChangeRequest::SetAssignee(username) => issue::IssueChange::SetAssignee(username.as_deref()),
-        IssueChangeRequest::SetMilestone(number) => issue::IssueChange::SetMilestone(*number),
-        IssueChangeRequest::SetLabels(names) => issue::IssueChange::SetLabels(names),
-        IssueChangeRequest::SetAssignees(usernames) => issue::IssueChange::SetAssignees(usernames),
-        IssueChangeRequest::SetPriority(id) => issue::IssueChange::SetPriority(id.as_deref()),
-        IssueChangeRequest::SetKind(id) => issue::IssueChange::SetKind(id.as_deref()),
-        IssueChangeRequest::SetEstimate(points) => issue::IssueChange::SetEstimate(*points),
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
-    match issue::change(&state, &target, number, change, API_LOCALE).await {
+    let change = match &req.change {
+        IssueFieldChange::AddLabel(name) => issue::IssueChange::AddLabel(name),
+        IssueFieldChange::RemoveLabel(name) => issue::IssueChange::RemoveLabel(name),
+        IssueFieldChange::SetAssignee(username) => issue::IssueChange::SetAssignee(username.as_deref()),
+        IssueFieldChange::SetMilestone(number) => issue::IssueChange::SetMilestone(*number),
+        IssueFieldChange::SetLabels(names) => issue::IssueChange::SetLabels(names),
+        IssueFieldChange::SetAssignees(usernames) => issue::IssueChange::SetAssignees(usernames),
+        IssueFieldChange::SetPriority(id) => issue::IssueChange::SetPriority(id.as_deref()),
+        IssueFieldChange::SetKind(id) => issue::IssueChange::SetKind(id.as_deref()),
+        IssueFieldChange::SetEstimate(points) => issue::IssueChange::SetEstimate(*points),
+    };
+    match issue::change(&state, &target, number, actor, change, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -233,7 +246,12 @@ pub(super) async fn handler_issue_edit_relations(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
     let edit = issue::RelationsEdit {
+        actor,
         parent: req.parent,
         blocks: &req.blocks,
         blocked_by: &req.blocked_by,
@@ -255,7 +273,11 @@ pub(super) async fn handler_issue_close(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::close(&state, &target, number, &req.actor, API_LOCALE).await {
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
+    match issue::close(&state, &target, number, actor, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -265,12 +287,17 @@ pub(super) async fn handler_issue_reopen(
     State(state): State<Arc<TrackerState>>,
     Path(number): Path<u64>,
     Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<ReopenIssueRequest>,
 ) -> Response {
     let target = match target_from(&params) {
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::reopen(&state, &target, number, API_LOCALE).await {
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
+    match issue::reopen(&state, &target, number, actor, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -286,7 +313,11 @@ pub(super) async fn handler_issue_transition(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::transition(&state, &target, number, &req.state, API_LOCALE).await {
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
+    match issue::transition(&state, &target, number, &req.state, actor, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }

@@ -6,9 +6,10 @@ use gitquarry_wire::tracker::{EditIssueRequest, IssueSummary, TrackerErrorBody, 
 
 #[test]
 fn an_edit_from_a_caller_without_versions_carries_no_precondition() {
-    let req: EditIssueRequest =
-        serde_json::from_str(r#"{"title":"t","body":"b","labels_csv":"","assignees_csv":"","milestone":null}"#)
-            .unwrap();
+    let req: EditIssueRequest = serde_json::from_str(
+        r#"{"actor":"ann","title":"t","body":"b","labels_csv":"","assignees_csv":"","milestone":null}"#,
+    )
+    .unwrap();
     assert_eq!(req.expected_version, None);
     let sent = serde_json::to_value(&req).unwrap();
     assert!(sent.get("expected_version").is_none(), "{sent}");

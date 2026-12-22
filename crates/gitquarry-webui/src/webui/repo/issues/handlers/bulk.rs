@@ -13,7 +13,7 @@ use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::Uid;
-use gitquarry_wire::tracker::IssueChangeRequest;
+use gitquarry_wire::tracker::{IssueChangeRequest, IssueFieldChange};
 use std::collections::BTreeSet;
 
 /// `Err` if `me` isn't `Developer`+ on `repo_name` — unlike
@@ -55,7 +55,7 @@ impl BulkAction {
     /// Reads the action's own fields (`label`, `assignee`, `milestone`)
     /// from the raw body, which [`BulkForm`] leaves alone since only this
     /// list has them.
-    fn parse(action: &str, body: &[u8], locale: Locale) -> Result<Self, AppError> {
+    fn parse(action: &str, body: &[u8], actor: &str, locale: Locale) -> Result<Self, AppError> {
         let field = |key: &str| {
             form_urlencoded::parse(body)
                 .find(|(k, _)| k == key)
@@ -71,17 +71,23 @@ impl BulkAction {
             validate::validate_label_name(&name).map_err(bad)?;
             Ok(name)
         };
+        let change = |change| {
+            Self::Change(IssueChangeRequest {
+                actor: actor.to_string(),
+                change,
+            })
+        };
         Ok(match action {
             "close" => Self::Close,
             "reopen" => Self::Reopen,
-            "add_label" => Self::Change(IssueChangeRequest::AddLabel(label()?)),
-            "remove_label" => Self::Change(IssueChangeRequest::RemoveLabel(label()?)),
+            "add_label" => change(IssueFieldChange::AddLabel(label()?)),
+            "remove_label" => change(IssueFieldChange::RemoveLabel(label()?)),
             "set_assignee" => {
                 let username = Some(field("assignee")).filter(|name| !name.is_empty());
                 if let Some(name) = &username {
                     gitquarry_core::auth::access::validate_username(name).map_err(bad)?;
                 }
-                Self::Change(IssueChangeRequest::SetAssignee(username))
+                change(IssueFieldChange::SetAssignee(username))
             }
             "set_milestone" => {
                 let raw = field("milestone");
@@ -93,7 +99,7 @@ impl BulkAction {
                             .map_err(|_| bad(anyhow::anyhow!("invalid milestone number {raw:?}")))?,
                     )
                 };
-                Self::Change(IssueChangeRequest::SetMilestone(milestone))
+                change(IssueFieldChange::SetMilestone(milestone))
             }
             other => {
                 return Err(bad(anyhow::anyhow!(
@@ -106,21 +112,19 @@ impl BulkAction {
 
     /// What the audit entry records besides the counts.
     fn detail(&self) -> String {
-        match self {
-            Self::Close | Self::Reopen => String::new(),
-            Self::Change(IssueChangeRequest::AddLabel(name) | IssueChangeRequest::RemoveLabel(name)) => {
-                format!(", label {name}")
-            }
-            Self::Change(IssueChangeRequest::SetAssignee(name)) => {
-                format!(", assignee {}", name.as_deref().unwrap_or("none"))
-            }
-            Self::Change(IssueChangeRequest::SetMilestone(number)) => {
+        let Self::Change(request) = self else {
+            return String::new();
+        };
+        match &request.change {
+            IssueFieldChange::AddLabel(name) | IssueFieldChange::RemoveLabel(name) => format!(", label {name}"),
+            IssueFieldChange::SetAssignee(name) => format!(", assignee {}", name.as_deref().unwrap_or("none")),
+            IssueFieldChange::SetMilestone(number) => {
                 format!(
                     ", milestone {}",
                     number.map_or_else(|| "none".to_string(), |n| n.to_string())
                 )
             }
-            Self::Change(_) => String::new(),
+            _ => String::new(),
         }
     }
 }
@@ -138,7 +142,7 @@ async fn apply(
 ) -> Result<(), String> {
     let result = match action {
         BulkAction::Close => tracker_client::close_issue(tracker, uid, number, actor).await,
-        BulkAction::Reopen => tracker_client::reopen_issue(tracker, uid, number).await,
+        BulkAction::Reopen => tracker_client::reopen_issue(tracker, uid, number, actor).await,
         BulkAction::Change(change) => tracker_client::change_issue(tracker, uid, number, change).await,
     };
     match result {
@@ -178,7 +182,7 @@ pub(crate) async fn handler_bulk_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let action = BulkAction::parse(&form.action, &body, locale)?;
+    let action = BulkAction::parse(&form.action, &body, &me.username, locale)?;
 
     let numbers: BTreeSet<u64> = form.numbers.iter().copied().collect();
     let mut outcomes: Vec<(u64, Result<(), String>)> = stream::iter(numbers)

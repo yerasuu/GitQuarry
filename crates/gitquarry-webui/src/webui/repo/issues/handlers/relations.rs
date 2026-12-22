@@ -45,7 +45,11 @@ fn parse_issue_numbers(csv: &str, locale: Locale) -> Result<Vec<u64>, AppError> 
 
 /// Turns the form's free text into numbers and nothing more; whether they
 /// name issues of this repo, repeat, or close a loop is tracker's to refuse.
-fn relations_request(form: &IssueRelationsForm, locale: Locale) -> Result<EditIssueRelationsRequest, AppError> {
+fn relations_request(
+    form: &IssueRelationsForm,
+    actor: &str,
+    locale: Locale,
+) -> Result<EditIssueRelationsRequest, AppError> {
     let parent = match form.parent.trim() {
         "" => None,
         raw => Some(parse_issue_number(raw, locale)?),
@@ -58,6 +62,7 @@ fn relations_request(form: &IssueRelationsForm, locale: Locale) -> Result<EditIs
         ),
     };
     Ok(EditIssueRelationsRequest {
+        actor: actor.to_string(),
         parent,
         blocks: parse_issue_numbers(&form.blocks, locale)?,
         blocked_by: parse_issue_numbers(&form.blocked_by, locale)?,
@@ -84,7 +89,7 @@ pub(crate) async fn handler_relations_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let request = relations_request(&form, locale)?;
+    let request = relations_request(&form, &me.username, locale)?;
 
     let ok = tracker_client::edit_issue_relations(tracker, &resolved.uid, form.number, &request)
         .await

@@ -14,6 +14,7 @@ const TOKEN: &str = "s3cret-internal-token";
 struct Hit {
     target: String,
     token: Option<String>,
+    body: String,
 }
 
 #[derive(Clone)]
@@ -23,7 +24,7 @@ struct Fake {
     seen: Arc<Mutex<Vec<Hit>>>,
 }
 
-async fn answer(State(fake): State<Fake>, uri: Uri, headers: HeaderMap) -> Response {
+async fn answer(State(fake): State<Fake>, uri: Uri, headers: HeaderMap, body: String) -> Response {
     let token = headers
         .get(INTERNAL_TOKEN_HEADER)
         .and_then(|v| v.to_str().ok())
@@ -31,6 +32,7 @@ async fn answer(State(fake): State<Fake>, uri: Uri, headers: HeaderMap) -> Respo
     fake.seen.lock().unwrap().push(Hit {
         target: uri.to_string(),
         token,
+        body,
     });
     (fake.status, [("content-type", "application/json")], fake.body).into_response()
 }
@@ -161,7 +163,9 @@ async fn a_404_on_a_lookup_is_none_not_an_error() {
 #[tokio::test]
 async fn a_404_on_a_write_is_a_refusal() {
     let (tracker, _) = tracker_answering(StatusCode::NOT_FOUND, "{\"error\":\"no such issue\"}").await;
-    let err = tracker_client::reopen_issue(&tracker, &uid(), 9).await.unwrap_err();
+    let err = tracker_client::reopen_issue(&tracker, &uid(), 9, "ann")
+        .await
+        .unwrap_err();
     let refusal = err.downcast_ref::<TrackerRefusal>().unwrap();
     assert_eq!(refusal.status, StatusCode::NOT_FOUND);
     assert_eq!(refusal.message, "no such issue");
@@ -220,11 +224,13 @@ async fn a_success_body_that_is_not_json_is_an_error() {
 async fn a_boolean_write_returns_what_tracker_answers() {
     let (tracker, fake) = tracker_answering(StatusCode::OK, "false").await;
     assert!(
-        !tracker_client::transition_issue(&tracker, &uid(), 4, "done")
+        !tracker_client::transition_issue(&tracker, &uid(), 4, "ann", "done")
             .await
             .unwrap()
     );
     assert_eq!(last_target(&fake), "/_internal/issues/4/transition?uid=abc123");
+    let sent: serde_json::Value = serde_json::from_str(&fake.seen.lock().unwrap().last().unwrap().body).unwrap();
+    assert_eq!(sent, serde_json::json!({"actor": "ann", "state": "done"}));
 }
 
 #[tokio::test]

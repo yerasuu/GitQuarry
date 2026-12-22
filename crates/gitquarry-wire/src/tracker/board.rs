@@ -50,11 +50,15 @@ pub struct BoardColumnSettingsRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddBoardCardRequest {
+    /// Recorded on the issue when the card moves it into a bound state.
+    pub actor: String,
     pub card: CardRefDto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MoveBoardCardRequest {
+    /// As [`AddBoardCardRequest::actor`].
+    pub actor: String,
     pub to_column_index: usize,
     /// Index in the destination column once the card has left its old
     /// place; past the end (or absent) appends.

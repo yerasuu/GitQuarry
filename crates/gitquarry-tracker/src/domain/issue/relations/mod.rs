@@ -32,6 +32,8 @@ const MIRROR_MAX_RETRIES: u32 = 8;
 
 /// Replaces all four fields at once; an empty list or `None` clears one.
 pub struct RelationsEdit<'a> {
+    /// Who makes the edit, recorded on each event it causes.
+    pub actor: &'a str,
     pub parent: Option<u64>,
     pub blocks: &'a [u64],
     pub blocked_by: &'a [u64],
@@ -377,7 +379,7 @@ pub async fn edit_relations(
     }
     super::index::finish(state, target, marker, &changed).await;
     if matches!(written, Ok(Cas::Ok)) {
-        super::events::record(state, target, number, None, super::events::diff(&before, &issue)).await;
+        super::events::record(state, target, number, edit.actor, super::events::diff(&before, &issue)).await;
     }
     written
 }

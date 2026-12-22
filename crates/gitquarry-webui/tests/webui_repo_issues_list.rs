@@ -244,6 +244,7 @@ async fn status_tabs_count_issues_and_rows_carry_colored_label_pills() {
         &f.tracker,
         &f.target,
         1,
+        "alice",
         gitquarry_tracker::domain::issue::IssueChange::AddLabel("bug"),
         gitquarry_i18n::Locale::En,
     )

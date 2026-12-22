@@ -40,7 +40,7 @@ async fn adding_a_card_already_on_the_board_is_refused_with_a_message() {
         .await
         .unwrap()
         .number;
-    board::add_card(&f.tracker, &f.target, 0, CardRef::Issue(number), Locale::En)
+    board::add_card(&f.tracker, &f.target, 0, CardRef::Issue(number), "alice", Locale::En)
         .await
         .unwrap();
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;

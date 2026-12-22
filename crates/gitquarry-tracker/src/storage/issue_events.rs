@@ -96,8 +96,8 @@ pub enum IssueEventKind {
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct IssueEvent {
-    /// Who made the change, as the caller presented it; `None` where the
-    /// route that made it carries no actor yet.
+    /// Who made the change, as the caller presented it; `None` on an event
+    /// written before every route carried an actor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
     #[serde(default)]

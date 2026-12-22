@@ -52,3 +52,20 @@ pub(crate) fn validate_version(raw: Option<&str>) -> Result<Option<&str>> {
     }
     Ok(Some(version))
 }
+
+/// Same bound as core's `MAX_USERNAME_LEN`.
+const MAX_ACTOR_LEN: usize = 128;
+
+/// The acting user core resolved from its session before calling here, held
+/// to core's own username rules (`auth::access::validate_username`). It is
+/// stored verbatim on the issue and its event thread, so a malformed one is
+/// refused rather than recorded as somebody.
+pub(crate) fn validate_actor(raw: &str) -> Result<&str> {
+    if raw.trim().is_empty() || raw.len() > MAX_ACTOR_LEN {
+        bail!("empty or too-long actor (max {MAX_ACTOR_LEN} bytes)");
+    }
+    if raw.contains(|c: char| c.is_control() || c == '/' || c == '\\') {
+        bail!("invalid actor (control characters, '/' or '\\')");
+    }
+    Ok(raw)
+}

@@ -34,7 +34,11 @@ pub(super) async fn handler_issue_comment_add(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::add_comment(&state, &target, number, &req.actor, &req.body, API_LOCALE).await {
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
+    match issue::add_comment(&state, &target, number, actor, &req.body, API_LOCALE).await {
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => error_response(e),
     }
@@ -50,6 +54,10 @@ pub(super) async fn handler_issue_comment_edit(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
     let expected_version = match validate::validate_version(req.expected_version.as_deref()) {
         Ok(version) => version,
         Err(e) => return json_error(StatusCode::BAD_REQUEST, e.to_string()),
@@ -58,7 +66,7 @@ pub(super) async fn handler_issue_comment_edit(
         body: &req.body,
         expected_version,
     };
-    match issue::edit_comment(&state, &target, number, &comment_id, &req.actor, edit, API_LOCALE).await {
+    match issue::edit_comment(&state, &target, number, &comment_id, actor, edit, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -74,12 +82,16 @@ pub(super) async fn handler_issue_comment_delete(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
     match issue::delete_comment(
         &state,
         &target,
         number,
         &comment_id,
-        &req.actor,
+        actor,
         req.is_moderator,
         API_LOCALE,
     )

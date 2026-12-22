@@ -58,6 +58,7 @@ pub async fn change(
     state: &TrackerState,
     target: &TrackerTarget,
     number: u64,
+    actor: &str,
     change: IssueChange<'_>,
     locale: Locale,
 ) -> Result<Cas> {
@@ -234,7 +235,7 @@ pub async fn change(
     )
     .await?;
     if cas == Cas::Ok {
-        super::events::record(state, target, number, None, super::events::diff(&before, &issue)).await;
+        super::events::record(state, target, number, actor, super::events::diff(&before, &issue)).await;
     }
     if cas == Cas::Ok
         && let Some(was_open) = was_open

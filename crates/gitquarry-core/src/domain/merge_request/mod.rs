@@ -1531,6 +1531,7 @@ pub async fn merge(
         let notification = gitquarry_wire::tracker::MergeRequestMergedNotification {
             repo_uid: target.uid.clone(),
             mr_number: number,
+            actor: merged_by.to_string(),
             title: mr.title.clone(),
             description: mr.description.clone(),
         };

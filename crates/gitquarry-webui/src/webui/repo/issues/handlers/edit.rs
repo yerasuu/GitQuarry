@@ -57,6 +57,7 @@ pub(crate) async fn handler_edit_post(
 
     let milestone = form.milestone.trim().parse::<u64>().ok();
     let req = EditIssueRequest {
+        actor: me.username.clone(),
         title: form.title,
         body: form.body,
         labels_csv: form.labels,

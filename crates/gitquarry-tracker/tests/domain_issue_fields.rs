@@ -22,6 +22,7 @@ async fn edit_fields(
     fields: IssueFields<'_>,
 ) -> anyhow::Result<Cas> {
     let request = IssueEdit {
+        actor: "alice",
         title: "Bug",
         body: "b",
         labels_csv: "",

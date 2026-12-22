@@ -77,7 +77,7 @@ async fn cards_and_settings_travel_with_their_column() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     three(&state, &target).await;
-    add_card(&state, &target, 0, CardRef::Note("n".to_string()), Locale::En)
+    add_card(&state, &target, 0, CardRef::Note("n".to_string()), "alice", Locale::En)
         .await
         .unwrap();
     set_column_settings(&state, &target, 0, None, Some(3), Locale::En)
@@ -98,7 +98,7 @@ async fn a_column_renames_and_keeps_its_cards() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     three(&state, &target).await;
-    add_card(&state, &target, 1, CardRef::Note("n".to_string()), Locale::En)
+    add_card(&state, &target, 1, CardRef::Note("n".to_string()), "alice", Locale::En)
         .await
         .unwrap();
 

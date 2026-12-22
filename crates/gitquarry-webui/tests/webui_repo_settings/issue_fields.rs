@@ -200,6 +200,7 @@ async fn an_entry_an_issue_holds_cannot_be_removed_until_the_issue_drops_it() {
         &f.target,
         created.number,
         IssueEdit {
+            actor: "alice",
             title: "Tidy",
             body: "b",
             labels_csv: "",

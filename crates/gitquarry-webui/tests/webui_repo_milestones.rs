@@ -64,6 +64,7 @@ async fn issue_edit_form_marks_the_current_milestone_selected() {
         &f.target,
         issue.number,
         gitquarry_tracker::domain::issue::IssueEdit {
+            actor: "alice",
             title: "Bug",
             body: "b",
             labels_csv: "",
@@ -275,6 +276,7 @@ async fn the_milestones_page_shows_counts_derived_from_the_issues() {
         &f.target,
         issue.number,
         gitquarry_tracker::domain::issue::IssueEdit {
+            actor: "alice",
             title: "Bug",
             body: "b",
             labels_csv: "",
@@ -333,6 +335,7 @@ async fn issue_edit_form_still_offers_the_closed_milestone_the_issue_holds() {
         &f.target,
         issue.number,
         gitquarry_tracker::domain::issue::IssueEdit {
+            actor: "alice",
             title: "Bug",
             body: "b",
             labels_csv: "",

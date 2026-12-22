@@ -85,6 +85,12 @@ fn target_from(params: &HashMap<String, String>) -> Result<TrackerTarget, Box<Re
     }
 }
 
+/// Every write names the user core resolved from its session; tracker
+/// records it as given, so its shape is checked here before anything runs.
+fn actor_from(raw: &str) -> Result<&str, Box<Response>> {
+    validate::validate_actor(raw).map_err(|e| Box::new(json_error(StatusCode::BAD_REQUEST, e.to_string())))
+}
+
 pub fn router(state: Arc<TrackerState>) -> Router {
     Router::new()
         .route("/_internal/health", get(handler_health))

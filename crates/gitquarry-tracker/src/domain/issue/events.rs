@@ -78,7 +78,8 @@ pub fn diff(before: &IssueMeta, after: &IssueMeta) -> Vec<IssueEventKind> {
     events
 }
 
-/// Appends `kinds` to `number`'s thread, all stamped now and by `actor`.
+/// Appends `kinds` to `number`'s thread, all stamped now and by `actor`,
+/// the user core resolved for the request.
 /// Call it only after the change itself was written. Never fails: the
 /// change already landed, and losing its history line is better than
 /// telling the user an edit failed that didn't, so a failed append is
@@ -87,7 +88,7 @@ pub async fn record(
     state: &TrackerState,
     target: &TrackerTarget,
     number: u64,
-    actor: Option<&str>,
+    actor: &str,
     kinds: Vec<IssueEventKind>,
 ) {
     if kinds.is_empty() {
@@ -96,7 +97,7 @@ pub async fn record(
     let created_at = now_stamp();
     let appends = kinds.into_iter().map(|kind| {
         let event = IssueEvent {
-            actor: actor.map(str::to_string),
+            actor: Some(actor.to_string()),
             created_at: created_at.clone(),
             kind,
         };

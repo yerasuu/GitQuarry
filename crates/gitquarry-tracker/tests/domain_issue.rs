@@ -63,7 +63,7 @@ async fn close_then_reopen_roundtrips_status() {
         IssueStatus::Closed
     );
 
-    reopen(&state, &target, issue.number, gitquarry_i18n::Locale::En)
+    reopen(&state, &target, issue.number, "alice", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     assert_eq!(
@@ -148,6 +148,7 @@ async fn edit_rejects_an_unknown_label() {
         &target,
         issue.number,
         IssueEdit {
+            actor: "alice",
             title: "Bug",
             body: "b",
             labels_csv: "nonexistent",
@@ -174,6 +175,7 @@ async fn edit_rejects_an_unknown_assignee() {
         &target,
         issue.number,
         IssueEdit {
+            actor: "alice",
             title: "Bug",
             body: "b",
             labels_csv: "",
@@ -201,6 +203,7 @@ async fn edit_rejects_an_assignee_that_smuggles_a_second_query_parameter() {
         &target,
         issue.number,
         IssueEdit {
+            actor: "alice",
             title: "Bug",
             body: "b",
             labels_csv: "",
@@ -229,6 +232,7 @@ async fn edit_updates_title_body_labels_and_assignees() {
         &target,
         issue.number,
         IssueEdit {
+            actor: "alice",
             title: "New title",
             body: "new body",
             labels_csv: "bug",
@@ -262,6 +266,7 @@ async fn edit_rejects_an_unknown_milestone() {
         &target,
         issue.number,
         IssueEdit {
+            actor: "alice",
             title: "Bug",
             body: "b",
             labels_csv: "",
@@ -291,6 +296,7 @@ async fn edit_assigns_and_clears_a_milestone() {
         &target,
         issue.number,
         IssueEdit {
+            actor: "alice",
             title: "Bug",
             body: "b",
             labels_csv: "",
@@ -313,6 +319,7 @@ async fn edit_assigns_and_clears_a_milestone() {
         &target,
         issue.number,
         IssueEdit {
+            actor: "alice",
             title: "Bug",
             body: "b",
             labels_csv: "",
@@ -360,6 +367,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
         &target,
         issue.number,
         IssueEdit {
+            actor: "alice",
             title: "Bug",
             body: "b",
             labels_csv: "",
@@ -381,7 +389,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
     let m1_after = get_milestone(&state, &target, m1.number).await;
     assert_eq!((m1_after.open_issues, m1_after.closed_issues), (0, 1));
 
-    reopen(&state, &target, issue.number, gitquarry_i18n::Locale::En)
+    reopen(&state, &target, issue.number, "alice", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let m1_after = get_milestone(&state, &target, m1.number).await;
@@ -394,6 +402,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
         &target,
         issue.number,
         IssueEdit {
+            actor: "alice",
             title: "Bug",
             body: "b",
             labels_csv: "",
@@ -417,6 +426,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
         &target,
         issue.number,
         IssueEdit {
+            actor: "alice",
             title: "Bug",
             body: "b",
             labels_csv: "",
@@ -554,6 +564,7 @@ async fn close_referenced_by_merge_request_closes_on_a_closing_keyword() {
         5,
         "Add widget",
         &format!("Closes: #{}", issue.number),
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await
@@ -576,6 +587,7 @@ async fn close_referenced_by_merge_request_ignores_a_bare_hash_mention() {
         5,
         "Add widget",
         &format!("see #{} for context", issue.number),
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await
@@ -618,6 +630,7 @@ async fn close_referenced_by_merge_request_retries_past_a_conflicting_edit() {
         5,
         "Add widget",
         &format!("Closes #{}", issue.number),
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await
@@ -643,6 +656,7 @@ async fn close_referenced_by_merge_request_ignores_a_bang_mention() {
         5,
         "Add widget",
         &format!("Closes !{}", issue.number),
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await
@@ -724,6 +738,7 @@ async fn a_body_or_comment_past_64_kib_is_rejected() {
     );
 
     let edit_body = |body| IssueEdit {
+        actor: "alice",
         title: "Bug",
         body,
         labels_csv: "",
@@ -766,6 +781,7 @@ async fn edit_caps_the_number_of_labels_and_assignees() {
                 target,
                 issue.number,
                 IssueEdit {
+                    actor: "alice",
                     title: "Bug",
                     body: "b",
                     labels_csv: &labels_csv,
@@ -815,13 +831,13 @@ async fn crossing_the_terminal_boundary_pushes_closed_or_reopened_and_staying_pu
     let en = gitquarry_i18n::Locale::En;
     let n = issue.number;
 
-    transition(&state, &target, n, "doing", en).await.unwrap();
+    transition(&state, &target, n, "doing", "alice", en).await.unwrap();
     assert_eq!(fake.events.lock().unwrap().len(), 1, "only the IssueOpened from create");
-    transition(&state, &target, n, "done", en).await.unwrap();
-    transition(&state, &target, n, "wontfix", en).await.unwrap();
-    transition(&state, &target, n, "doing", en).await.unwrap();
+    transition(&state, &target, n, "done", "alice", en).await.unwrap();
+    transition(&state, &target, n, "wontfix", "alice", en).await.unwrap();
+    transition(&state, &target, n, "doing", "alice", en).await.unwrap();
     close(&state, &target, n, "tester", en).await.unwrap();
-    reopen(&state, &target, n, en).await.unwrap();
+    reopen(&state, &target, n, "alice", en).await.unwrap();
 
     assert_eq!(
         *fake.events.lock().unwrap(),
@@ -837,6 +853,7 @@ async fn crossing_the_terminal_boundary_pushes_closed_or_reopened_and_staying_pu
 
 fn edit_with_milestone(title: &str, milestone: Option<u64>) -> IssueEdit<'_> {
     IssueEdit {
+        actor: "alice",
         title,
         body: "b",
         labels_csv: "",

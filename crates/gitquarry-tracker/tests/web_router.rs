@@ -145,7 +145,9 @@ async fn merge_notification(state: &Arc<TrackerState>, uid: &str, title: &str, d
         state,
         Method::POST,
         "/_internal/tracker/merge-request-merged",
-        Some(serde_json::json!({ "repo_uid": uid, "mr_number": 7, "title": title, "description": description })),
+        Some(serde_json::json!({
+            "repo_uid": uid, "mr_number": 7, "actor": "bob", "title": title, "description": description,
+        })),
     )
     .await
     .0
@@ -206,7 +208,7 @@ async fn a_transition_moves_the_issue_and_its_summary_carries_the_state_and_deri
         &state,
         Method::POST,
         &format!("/_internal/issues/{}/transition?uid={uid}", created.number),
-        Some(serde_json::json!({ "state": "done" })),
+        Some(serde_json::json!({ "actor": "alice", "state": "done" })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -223,6 +225,67 @@ async fn a_transition_moves_the_issue_and_its_summary_carries_the_state_and_deri
     let summary: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(summary["state"], "done");
     assert_eq!(summary["status"], "Closed");
+    assert_eq!(summary["closed_by"], "alice");
+    assert_eq!(summary["close_reason"], serde_json::json!({ "type": "manual" }));
+
+    let (_, body) = call(
+        &state,
+        Method::GET,
+        &format!("/_internal/issues/{}/events?uid={uid}", created.number),
+        None,
+    )
+    .await;
+    let events: gitquarry_wire::tracker::IssueEventsDto = serde_json::from_str(&body).unwrap();
+    assert_eq!(events.events.len(), 1);
+    assert_eq!(events.events[0].actor.as_deref(), Some("alice"));
+}
+
+/// The actor is stored as given, so one that core's username rules would
+/// refuse is turned away before anything is written.
+#[tokio::test]
+async fn a_write_with_a_malformed_actor_is_a_400_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let created = issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    let uid = target.uid.clone();
+    for actor in ["", " ", "a/b", "a\nb", &"x".repeat(129)] {
+        for (route, json) in [
+            ("close", serde_json::json!({ "actor": actor })),
+            ("transition", serde_json::json!({ "actor": actor, "state": "closed" })),
+            (
+                "change",
+                serde_json::json!({ "actor": actor, "change": { "op": "set_estimate", "value": 3 } }),
+            ),
+        ] {
+            let (status, body) = call(
+                &state,
+                Method::POST,
+                &format!("/_internal/issues/{}/{route}?uid={uid}", created.number),
+                Some(json),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{route} {actor:?}: {body}");
+        }
+    }
+    let stored = issue::get(&state, &target, created.number).await.unwrap().unwrap();
+    assert_eq!(stored.status, IssueStatus::Open);
+    assert_eq!(stored.estimate, None);
+}
+
+#[tokio::test]
+async fn a_merge_records_who_merged_it_on_the_closing_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    issue::create(&state, &target, "one", "", "alice").await.unwrap();
+    let status = merge_notification(&state, target.uid.as_str(), "Fixes #1", "").await;
+    assert_eq!(status, StatusCode::OK);
+    let closed = issue::get(&state, &target, 1).await.unwrap().unwrap();
+    assert_eq!(closed.closed_by.as_deref(), Some("!7"));
+    let (listed, _) = issue::events::list(&state, &target, 1).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].1.actor.as_deref(), Some("bob"));
 }
 
 #[tokio::test]
@@ -236,7 +299,7 @@ async fn a_transition_to_an_unknown_state_is_a_400() {
         &state,
         Method::POST,
         &format!("/_internal/issues/{}/transition?uid={uid}", created.number),
-        Some(serde_json::json!({ "state": "nope" })),
+        Some(serde_json::json!({ "actor": "alice", "state": "nope" })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -273,7 +336,8 @@ async fn an_edit_with_an_unknown_kind_is_a_400_with_its_message() {
         Method::POST,
         &format!("/_internal/issues/{}/edit?uid={uid}", created.number),
         Some(serde_json::json!({
-            "title": "Bug", "body": "b", "labels_csv": "", "assignees_csv": "", "milestone": null, "kind": "epic",
+            "actor": "alice", "title": "Bug", "body": "b", "labels_csv": "", "assignees_csv": "", "milestone": null,
+            "kind": "epic",
         })),
     )
     .await;

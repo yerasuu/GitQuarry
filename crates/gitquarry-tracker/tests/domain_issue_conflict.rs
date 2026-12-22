@@ -18,6 +18,7 @@ use tower::ServiceExt;
 
 fn issue_edit<'a>(title: &'a str, expected_version: Option<&'a str>) -> issue::IssueEdit<'a> {
     issue::IssueEdit {
+        actor: "alice",
         title,
         body: "b",
         labels_csv: "",
@@ -225,6 +226,7 @@ async fn a_milestone_version_survives_its_issue_counts_moving() {
     let seen = milestone::version(&created);
     let bug = issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
     let assign = issue::IssueEdit {
+        actor: "alice",
         milestone: Some(created.number),
         ..issue_edit("Bug", None)
     };
@@ -306,7 +308,7 @@ async fn the_routes_hand_out_versions_and_answer_a_stale_edit_with_a_typed_409()
         (
             format!("/_internal/issues/{n}/edit?uid={uid}"),
             serde_json::json!({
-                "title": "Mine", "body": "b", "labels_csv": "", "assignees_csv": "",
+                "actor": "alice", "title": "Mine", "body": "b", "labels_csv": "", "assignees_csv": "",
                 "milestone": null, "expected_version": issue_version,
             }),
         ),
@@ -341,7 +343,7 @@ async fn a_malformed_expected_version_is_a_400() {
             Method::POST,
             &format!("/_internal/issues/{}/edit?uid={}", created.number, target.uid),
             Some(serde_json::json!({
-                "title": "Mine", "body": "b", "labels_csv": "", "assignees_csv": "",
+                "actor": "alice", "title": "Mine", "body": "b", "labels_csv": "", "assignees_csv": "",
                 "milestone": null, "expected_version": version,
             })),
         )

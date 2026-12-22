@@ -194,6 +194,7 @@ pub struct CloseIssueRequest {
 /// and `kind`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditIssueRequest {
+    pub actor: String,
     pub title: String,
     pub body: String,
     pub labels_csv: String,
@@ -216,8 +217,14 @@ pub struct EditIssueRequest {
 /// issue list applies to each selected issue. Tracker reads and writes the
 /// issue under one CAS, leaving every other field as stored.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IssueChangeRequest {
+    pub actor: String,
+    pub change: IssueFieldChange,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", content = "value", rename_all = "snake_case")]
-pub enum IssueChangeRequest {
+pub enum IssueFieldChange {
     AddLabel(String),
     RemoveLabel(String),
     /// `None` leaves the issue unassigned.
@@ -238,8 +245,9 @@ pub enum IssueChangeRequest {
 
 /// Replaces an issue's parent, dependencies and estimate whole: an empty
 /// list or `None` clears that field.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditIssueRelationsRequest {
+    pub actor: String,
     #[serde(default)]
     pub parent: Option<u64>,
     #[serde(default)]
@@ -250,9 +258,18 @@ pub struct EditIssueRelationsRequest {
     pub estimate: Option<u32>,
 }
 
+/// Who moved the issue is recorded as who closed it when `state` is
+/// terminal.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransitionIssueRequest {
+    pub actor: String,
     pub state: String,
+}
+
+/// `POST /_internal/issues/{number}/reopen`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReopenIssueRequest {
+    pub actor: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

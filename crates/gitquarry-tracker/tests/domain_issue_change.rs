@@ -29,26 +29,62 @@ async fn labels_are_added_once_and_removed_leaving_the_rest() {
     let number = created.number;
 
     for _ in 0..2 {
-        let cas = issue::change(&state, &target, number, IssueChange::AddLabel("bug"), Locale::En).await;
+        let cas = issue::change(
+            &state,
+            &target,
+            number,
+            "alice",
+            IssueChange::AddLabel("bug"),
+            Locale::En,
+        )
+        .await;
         assert_eq!(cas.unwrap(), Cas::Ok);
     }
-    issue::change(&state, &target, number, IssueChange::AddLabel("docs"), Locale::En)
-        .await
-        .unwrap();
-    issue::change(&state, &target, number, IssueChange::RemoveLabel("bug"), Locale::En)
-        .await
-        .unwrap();
-    issue::change(&state, &target, number, IssueChange::RemoveLabel("gone"), Locale::En)
-        .await
-        .unwrap();
+    issue::change(
+        &state,
+        &target,
+        number,
+        "alice",
+        IssueChange::AddLabel("docs"),
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    issue::change(
+        &state,
+        &target,
+        number,
+        "alice",
+        IssueChange::RemoveLabel("bug"),
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    issue::change(
+        &state,
+        &target,
+        number,
+        "alice",
+        IssueChange::RemoveLabel("gone"),
+        Locale::En,
+    )
+    .await
+    .unwrap();
 
     let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
     assert_eq!(stored.labels, ["docs"]);
     assert_eq!((stored.title.as_str(), stored.body.as_str()), ("title", "the body"));
 
-    let e = issue::change(&state, &target, number, IssueChange::AddLabel("nope"), Locale::En)
-        .await
-        .unwrap_err();
+    let e = issue::change(
+        &state,
+        &target,
+        number,
+        "alice",
+        IssueChange::AddLabel("nope"),
+        Locale::En,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
 }
 
@@ -71,9 +107,16 @@ async fn the_assignee_is_replaced_or_cleared_and_must_exist() {
         (Some("carol"), vec!["carol"]),
         (None, vec![]),
     ] {
-        issue::change(&state, &target, number, IssueChange::SetAssignee(assignee), Locale::En)
-            .await
-            .unwrap();
+        issue::change(
+            &state,
+            &target,
+            number,
+            "alice",
+            IssueChange::SetAssignee(assignee),
+            Locale::En,
+        )
+        .await
+        .unwrap();
         let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
         assert_eq!(stored.assignees, expected);
     }
@@ -81,6 +124,7 @@ async fn the_assignee_is_replaced_or_cleared_and_must_exist() {
         &state,
         &target,
         number,
+        "alice",
         IssueChange::SetAssignee(Some("mallory")),
         Locale::En,
     )
@@ -111,6 +155,7 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
         &state,
         &target,
         number,
+        "alice",
         IssueChange::SetMilestone(Some(first)),
         Locale::En,
     )
@@ -120,6 +165,7 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
         &state,
         &target,
         number,
+        "alice",
         IssueChange::SetMilestone(Some(second)),
         Locale::En,
     )
@@ -134,20 +180,35 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
         &state,
         &target,
         number,
+        "alice",
         IssueChange::SetMilestone(Some(first)),
         Locale::En,
     )
     .await
     .unwrap_err();
     assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
-    let e = issue::change(&state, &target, number, IssueChange::SetMilestone(Some(99)), Locale::En)
-        .await
-        .unwrap_err();
+    let e = issue::change(
+        &state,
+        &target,
+        number,
+        "alice",
+        IssueChange::SetMilestone(Some(99)),
+        Locale::En,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
 
-    issue::change(&state, &target, number, IssueChange::SetMilestone(None), Locale::En)
-        .await
-        .unwrap();
+    issue::change(
+        &state,
+        &target,
+        number,
+        "alice",
+        IssueChange::SetMilestone(None),
+        Locale::En,
+    )
+    .await
+    .unwrap();
     assert_eq!(open_issues(milestone::get(&state, &target, second).await.unwrap()), 0);
     let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
     assert_eq!(stored.milestone, None);
@@ -157,9 +218,16 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
 async fn a_missing_issue_is_not_found() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
-    let e = issue::change(&state, &test_target(), 7, IssueChange::SetAssignee(None), Locale::En)
-        .await
-        .unwrap_err();
+    let e = issue::change(
+        &state,
+        &test_target(),
+        7,
+        "alice",
+        IssueChange::SetAssignee(None),
+        Locale::En,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(refusal(&e), DomainError::NotFound(_)), "{e:#}");
 }
 
@@ -176,25 +244,54 @@ async fn the_label_set_is_replaced_whole_keeping_a_label_the_repo_dropped() {
         .await
         .unwrap()
         .number;
-    issue::change(&state, &target, number, IssueChange::AddLabel("bug"), Locale::En)
-        .await
-        .unwrap();
+    issue::change(
+        &state,
+        &target,
+        number,
+        "alice",
+        IssueChange::AddLabel("bug"),
+        Locale::En,
+    )
+    .await
+    .unwrap();
     fake.labels.lock().unwrap().remove("bug");
 
     let wanted = ["bug".to_string(), "docs".to_string(), "docs".to_string()];
-    let cas = issue::change(&state, &target, number, IssueChange::SetLabels(&wanted), Locale::En).await;
+    let cas = issue::change(
+        &state,
+        &target,
+        number,
+        "alice",
+        IssueChange::SetLabels(&wanted),
+        Locale::En,
+    )
+    .await;
     assert_eq!(cas.unwrap(), Cas::Ok);
     let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
     assert_eq!(stored.labels, ["bug", "docs"]);
 
     let unknown = ["nope".to_string()];
-    let e = issue::change(&state, &target, number, IssueChange::SetLabels(&unknown), Locale::En)
-        .await
-        .unwrap_err();
+    let e = issue::change(
+        &state,
+        &target,
+        number,
+        "alice",
+        IssueChange::SetLabels(&unknown),
+        Locale::En,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
-    issue::change(&state, &target, number, IssueChange::SetLabels(&[]), Locale::En)
-        .await
-        .unwrap();
+    issue::change(
+        &state,
+        &target,
+        number,
+        "alice",
+        IssueChange::SetLabels(&[]),
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
     assert!(stored.labels.is_empty());
 }
@@ -220,7 +317,7 @@ async fn priority_kind_estimate_and_assignees_change_one_at_a_time() {
         IssueChange::SetEstimate(Some(5)),
         IssueChange::SetAssignees(&both),
     ] {
-        let cas = issue::change(&state, &target, number, change, Locale::En).await;
+        let cas = issue::change(&state, &target, number, "alice", change, Locale::En).await;
         assert_eq!(cas.unwrap(), Cas::Ok);
     }
     let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
@@ -235,7 +332,7 @@ async fn priority_kind_estimate_and_assignees_change_one_at_a_time() {
         IssueChange::SetEstimate(Some(1_000_000)),
         IssueChange::SetAssignees(&["ghost".to_string()]),
     ] {
-        let e = issue::change(&state, &target, number, refused, Locale::En)
+        let e = issue::change(&state, &target, number, "alice", refused, Locale::En)
             .await
             .unwrap_err();
         assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
@@ -247,7 +344,7 @@ async fn priority_kind_estimate_and_assignees_change_one_at_a_time() {
         IssueChange::SetEstimate(None),
         IssueChange::SetAssignees(&[]),
     ] {
-        issue::change(&state, &target, number, cleared, Locale::En)
+        issue::change(&state, &target, number, "alice", cleared, Locale::En)
             .await
             .unwrap();
     }

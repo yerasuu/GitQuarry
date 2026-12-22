@@ -219,6 +219,7 @@ async fn the_sidebar_shows_colored_labels_and_offers_pickers_only_to_who_can_man
         &f.tracker,
         &f.target,
         number,
+        "alice",
         issue::IssueChange::AddLabel("bug"),
         Locale::En,
     )

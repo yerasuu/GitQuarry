@@ -31,6 +31,7 @@ async fn set(
     estimate: Option<u32>,
 ) -> anyhow::Result<Cas> {
     let edit = RelationsEdit {
+        actor: "alice",
         parent,
         blocks,
         blocked_by,

@@ -34,14 +34,22 @@ async fn board_shows_columns_and_cards() {
     gitquarry_tracker::domain::board::add_column(&f.tracker, &f.target, "todo")
         .await
         .unwrap();
-    gitquarry_tracker::domain::board::add_card(&f.tracker, &f.target, 0, CardRef::Issue(issue.number), Locale::En)
-        .await
-        .unwrap();
+    gitquarry_tracker::domain::board::add_card(
+        &f.tracker,
+        &f.target,
+        0,
+        CardRef::Issue(issue.number),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     gitquarry_tracker::domain::board::add_card(
         &f.tracker,
         &f.target,
         0,
         CardRef::Note("write docs".to_string()),
+        "alice",
         Locale::En,
     )
     .await
@@ -70,9 +78,16 @@ async fn tracker_calls_for_a_board_of(cards: usize) -> usize {
         let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, &format!("task {i}"), "", "alice")
             .await
             .unwrap();
-        gitquarry_tracker::domain::board::add_card(&f.tracker, &f.target, 0, CardRef::Issue(issue.number), Locale::En)
-            .await
-            .unwrap();
+        gitquarry_tracker::domain::board::add_card(
+            &f.tracker,
+            &f.target,
+            0,
+            CardRef::Issue(issue.number),
+            "alice",
+            Locale::En,
+        )
+        .await
+        .unwrap();
     }
     let before = f.tracker_calls.load(Ordering::SeqCst);
     let html = board(&f).await;

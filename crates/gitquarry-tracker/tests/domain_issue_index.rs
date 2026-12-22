@@ -273,6 +273,7 @@ async fn indexed_answers_match_the_scan_on_a_generated_repo() {
         others.dedup();
         let split = others.len() / 2;
         let edit = RelationsEdit {
+            actor: "alice",
             parent,
             blocks: &others[..split],
             blocked_by: &others[split..],
@@ -286,6 +287,7 @@ async fn indexed_answers_match_the_scan_on_a_generated_repo() {
     for number in (1..=SIZE).step_by(7) {
         let body = format!("now about #{}", 1 + rng.below(SIZE));
         let edit = issue::IssueEdit {
+            actor: "alice",
             title: "rewritten",
             body: &body,
             labels_csv: "",

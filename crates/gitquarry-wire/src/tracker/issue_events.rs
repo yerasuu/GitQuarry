@@ -17,7 +17,7 @@ pub struct IssueEventDto {
     /// [`super::IssueCommentDto`]s.
     #[serde(default)]
     pub id: String,
-    /// `None` for a change made through a route that carries no actor.
+    /// `None` on an event recorded before every route carried an actor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
     #[serde(default)]

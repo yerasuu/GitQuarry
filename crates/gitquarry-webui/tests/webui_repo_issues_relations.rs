@@ -39,6 +39,7 @@ async fn the_page_shows_the_breadcrumb_children_and_estimate() {
     let f = tracker_fixture(&[]).await;
     let n = issues(&f, &["Epic", "Story", "Task"]).await;
     let none = RelationsEdit {
+        actor: "alice",
         parent: None,
         blocks: &[],
         blocked_by: &[],
@@ -48,6 +49,7 @@ async fn the_page_shows_the_breadcrumb_children_and_estimate() {
         &f,
         n[1],
         RelationsEdit {
+            actor: "alice",
             parent: Some(n[0]),
             estimate: Some(8),
             ..none
@@ -58,6 +60,7 @@ async fn the_page_shows_the_breadcrumb_children_and_estimate() {
         &f,
         n[2],
         RelationsEdit {
+            actor: "alice",
             parent: Some(n[1]),
             ..none
         },
@@ -80,6 +83,7 @@ async fn the_blocked_banner_follows_the_blockers_state() {
         &f,
         n[1],
         RelationsEdit {
+            actor: "alice",
             parent: None,
             blocks: &[],
             blocked_by: &[n[0]],

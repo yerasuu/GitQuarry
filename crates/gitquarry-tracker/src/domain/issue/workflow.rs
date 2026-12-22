@@ -67,12 +67,14 @@ fn closing_issue_numbers(text: &str) -> Vec<u64> {
 /// counters move, and `IssueClosed` (entering a terminal state) or
 /// `IssueReopened` (leaving one) is pushed, only when the move crosses
 /// between a non-terminal and a terminal state. Every move is recorded on
-/// the issue's event thread.
+/// the issue's event thread, and a move out of an open state records
+/// `actor` as who closed the issue, as [`close`] does.
 pub async fn transition(
     state: &TrackerState,
     target: &TrackerTarget,
     number: u64,
     to_state: &str,
+    actor: &str,
     locale: Locale,
 ) -> Result<Cas> {
     let states = workflow_states(state, target).await?;
@@ -86,7 +88,7 @@ pub async fn transition(
         states: &states,
         to,
         required: None,
-        actor: None,
+        actor,
         merge_request: None,
         locale,
     })
@@ -106,7 +108,7 @@ struct Move<'a> {
     required: Option<IssueStatus>,
     /// Who made the move: recorded as the event's actor, and as `closed_by`
     /// on a close by hand.
-    actor: Option<&'a str>,
+    actor: &'a str,
     /// Set when merging this merge request is what closes the issue; it is
     /// then `closed_by` (as `!N`) and the close reason.
     merge_request: Option<u64>,
@@ -152,7 +154,7 @@ async fn move_to(move_: &Move<'_>) -> Result<Cas> {
     if to.terminal && was_open {
         issue.closed_by = match merge_request {
             Some(number) => Some(format!("!{number}")),
-            None => actor.map(str::to_string),
+            None => Some(actor.to_string()),
         };
         issue.closed_at = Some(now_stamp());
         issue.close_reason = Some(match merge_request {
@@ -208,14 +210,14 @@ pub async fn close(
     actor: &str,
     locale: Locale,
 ) -> Result<Cas> {
-    close_as(state, target, number, Some(actor), None, locale).await
+    close_as(state, target, number, actor, None, locale).await
 }
 
 async fn close_as(
     state: &TrackerState,
     target: &TrackerTarget,
     number: u64,
-    actor: Option<&str>,
+    actor: &str,
     merge_request: Option<u64>,
     locale: Locale,
 ) -> Result<Cas> {
@@ -237,7 +239,13 @@ async fn close_as(
 
 /// Moves a closed issue to the repo's first non-terminal state, clearing the
 /// recorded closer — the issue is open again, nobody closed it.
-pub async fn reopen(state: &TrackerState, target: &TrackerTarget, number: u64, locale: Locale) -> Result<Cas> {
+pub async fn reopen(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    actor: &str,
+    locale: Locale,
+) -> Result<Cas> {
     let states = workflow_states(state, target).await?;
     let to = first_state(&states, false)?;
     move_to(&Move {
@@ -247,7 +255,7 @@ pub async fn reopen(state: &TrackerState, target: &TrackerTarget, number: u64, l
         states: &states,
         to,
         required: Some(IssueStatus::Closed),
-        actor: None,
+        actor,
         merge_request: None,
         locale,
     })
@@ -268,13 +276,14 @@ const CLOSE_MAX_RETRIES: u32 = 4;
 /// number is silently skipped, since the merge that triggered this already
 /// succeeded. What closed the issue is recorded as a
 /// [`IssueEventKind::ClosedByMergeRequest`] event and the close reason, not
-/// as a comment.
+/// as a comment; `actor`, who merged it, is the event's actor.
 pub async fn close_referenced_by_merge_request(
     state: &TrackerState,
     target: &TrackerTarget,
     mr_number: u64,
     title: &str,
     description: &str,
+    actor: &str,
     locale: Locale,
 ) -> Result<()> {
     // The merged MR already happened; losing the auto-close to a racing
@@ -282,7 +291,7 @@ pub async fn close_referenced_by_merge_request(
     // that fails so the issue doesn't sit open unnoticed.
     for issue_number in closing_issue_numbers(&format!("{title} {description}")) {
         for attempt in 1..=CLOSE_MAX_RETRIES {
-            match close_as(state, target, issue_number, None, Some(mr_number), locale).await {
+            match close_as(state, target, issue_number, actor, Some(mr_number), locale).await {
                 Ok(Cas::Ok) => break,
                 Err(err) if err.is::<DomainError>() => {
                     // Same tolerance the handler documents: a closed or

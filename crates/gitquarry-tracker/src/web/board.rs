@@ -121,7 +121,20 @@ pub(super) async fn handler_board_add_card(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match domain_board::add_card(&state, &target, column_index, card_ref_from(req.card), API_LOCALE).await {
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
+    match domain_board::add_card(
+        &state,
+        &target,
+        column_index,
+        card_ref_from(req.card),
+        actor,
+        API_LOCALE,
+    )
+    .await
+    {
         Ok(added) => Json(MoveBoardCardResponse {
             ok: added.cas == s3db::Cas::Ok,
             transitioned: added.transition.map(|t| TransitionedIssueDto {
@@ -144,12 +157,17 @@ pub(super) async fn handler_board_move_card(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
     match domain_board::move_card_to_position(
         &state,
         &target,
         card_id,
         req.to_column_index,
         req.to_position,
+        actor,
         API_LOCALE,
     )
     .await

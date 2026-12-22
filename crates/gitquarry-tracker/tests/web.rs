@@ -56,7 +56,7 @@ async fn a_merge_notification_with_an_invalid_repo_uid_is_rejected() {
     let base = serve(state).await;
     let resp = reqwest::Client::new()
         .post(format!("{base}/tracker/merge-request-merged"))
-        .json(&serde_json::json!({ "repo_uid": "team/proj", "mr_number": 1, "title": "fix #1", "description": "" }))
+        .json(&serde_json::json!({ "repo_uid": "team/proj", "mr_number": 1, "actor": "bob", "title": "fix #1", "description": "" }))
         .send()
         .await
         .unwrap();
@@ -145,7 +145,9 @@ async fn a_failed_call_to_core_is_a_502_that_names_nothing_internal() {
     let base = serve(Arc::new(unreachable)).await;
     let (status, body) = post(
         &format!("{base}/issues/1/edit?uid={}", target.uid),
-        serde_json::json!({ "title": "Bug", "body": "b", "labels_csv": "bug", "assignees_csv": "", "milestone": null }),
+        serde_json::json!({
+            "actor": "alice", "title": "Bug", "body": "b", "labels_csv": "bug", "assignees_csv": "", "milestone": null,
+        }),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);

@@ -1364,6 +1364,7 @@ async fn merge_into_the_default_branch_pushes_a_notification_to_a_configured_tra
     let notification = notification.expect("merge never pushed a notification to the configured tracker");
     assert_eq!(notification.repo_uid, uid);
     assert_eq!(notification.mr_number, 1);
+    assert_eq!(notification.actor, "bob");
     assert_eq!(notification.title, "Add widget");
     assert_eq!(notification.description, "Closes: #7");
 }

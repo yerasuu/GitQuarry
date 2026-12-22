@@ -26,6 +26,7 @@ async fn put_on_milestone(f: &TrackerFixture, title: &str, number: u64, close: b
         &f.target,
         created.number,
         issue::IssueEdit {
+            actor: "alice",
             title,
             body: "body",
             labels_csv: "",

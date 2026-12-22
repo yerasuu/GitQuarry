@@ -97,7 +97,7 @@ async fn the_merge_push_is_closed_without_the_token_too() {
     let (base, _dir) = serve_with_token().await;
     let resp = reqwest::Client::new()
         .post(format!("{base}/tracker/merge-request-merged"))
-        .json(&serde_json::json!({ "repo_uid": test_target().uid, "mr_number": 1, "title": "Fixes #1", "description": "" }))
+        .json(&serde_json::json!({ "repo_uid": test_target().uid, "mr_number": 1, "actor": "bob", "title": "Fixes #1", "description": "" }))
         .send()
         .await
         .unwrap();

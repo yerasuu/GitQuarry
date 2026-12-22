@@ -88,6 +88,7 @@ async fn edit_and_change_record_what_they_changed_and_a_no_op_records_nothing() 
         .number;
 
     let edit = issue::IssueEdit {
+        actor: "alice",
         title: "renamed",
         body: "body",
         labels_csv: "bug",
@@ -97,16 +98,34 @@ async fn edit_and_change_record_what_they_changed_and_a_no_op_records_nothing() 
         expected_version: None,
     };
     issue::edit(&state, &target, number, edit, Locale::En).await.unwrap();
-    issue::change(&state, &target, number, IssueChange::AddLabel("bug"), Locale::En)
-        .await
-        .unwrap();
-    issue::change(&state, &target, number, IssueChange::SetEstimate(Some(5)), Locale::En)
-        .await
-        .unwrap();
+    issue::change(
+        &state,
+        &target,
+        number,
+        "alice",
+        IssueChange::AddLabel("bug"),
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    issue::change(
+        &state,
+        &target,
+        number,
+        "alice",
+        IssueChange::SetEstimate(Some(5)),
+        Locale::En,
+    )
+    .await
+    .unwrap();
 
     let (listed, partial) = events::list(&state, &target, number).await.unwrap();
     assert!(!partial);
-    assert!(listed.iter().all(|(_id, event)| event.actor.is_none()));
+    assert!(
+        listed
+            .iter()
+            .all(|(_id, event)| event.actor.as_deref() == Some("alice"))
+    );
     assert_eq!(
         kinds(listed),
         [
@@ -138,6 +157,7 @@ async fn a_relations_edit_records_each_link_it_changed_on_the_edited_issue() {
         unreachable!()
     };
     let linked = issue::RelationsEdit {
+        actor: "alice",
         parent: Some(epic),
         blocks: &[blocked],
         blocked_by: &[blocker],
@@ -147,6 +167,7 @@ async fn a_relations_edit_records_each_link_it_changed_on_the_edited_issue() {
         .await
         .unwrap();
     let unlinked = issue::RelationsEdit {
+        actor: "alice",
         parent: None,
         blocks: &[],
         blocked_by: &[blocker],
@@ -187,6 +208,7 @@ async fn a_refused_edit_records_nothing() {
         .unwrap()
         .number;
     let edit = issue::IssueEdit {
+        actor: "alice",
         title: "renamed",
         body: "body",
         labels_csv: "",
@@ -282,9 +304,16 @@ async fn the_events_route_answers_the_thread_and_refuses_a_bad_uid() {
         .await
         .unwrap()
         .number;
-    issue::change(&state, &target, number, IssueChange::SetEstimate(Some(2)), Locale::En)
-        .await
-        .unwrap();
+    issue::change(
+        &state,
+        &target,
+        number,
+        "alice",
+        IssueChange::SetEstimate(Some(2)),
+        Locale::En,
+    )
+    .await
+    .unwrap();
 
     let (status, body) = get(&state, &format!("/_internal/issues/{number}/events?uid={}", target.uid)).await;
     assert_eq!(status, StatusCode::OK);

@@ -232,20 +232,23 @@ pub async fn close_issue(tracker: &TrackerLink, uid: &Uid, number: u64, actor: &
     .await
 }
 
-pub async fn reopen_issue(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<bool> {
+pub async fn reopen_issue(tracker: &TrackerLink, uid: &Uid, number: u64, actor: &str) -> Result<bool> {
     post(
         tracker,
         endpoint(tracker, uid, &["issues", &number.to_string(), "reopen"])?,
-        &(),
+        &ReopenIssueRequest {
+            actor: actor.to_string(),
+        },
     )
     .await
 }
 
-pub async fn transition_issue(tracker: &TrackerLink, uid: &Uid, number: u64, state: &str) -> Result<bool> {
+pub async fn transition_issue(tracker: &TrackerLink, uid: &Uid, number: u64, actor: &str, state: &str) -> Result<bool> {
     post(
         tracker,
         endpoint(tracker, uid, &["issues", &number.to_string(), "transition"])?,
         &TransitionIssueRequest {
+            actor: actor.to_string(),
             state: state.to_string(),
         },
     )
@@ -394,12 +397,16 @@ pub async fn add_board_card(
     tracker: &TrackerLink,
     uid: &Uid,
     column_index: usize,
+    actor: &str,
     card: CardRefDto,
 ) -> Result<MoveBoardCardResponse> {
     post(
         tracker,
         endpoint(tracker, uid, &["board", "columns", &column_index.to_string(), "cards"])?,
-        &AddBoardCardRequest { card },
+        &AddBoardCardRequest {
+            actor: actor.to_string(),
+            card,
+        },
     )
     .await
 }
@@ -408,6 +415,7 @@ pub async fn move_board_card(
     tracker: &TrackerLink,
     uid: &Uid,
     card_id: u64,
+    actor: &str,
     to_column_index: usize,
     to_position: Option<usize>,
 ) -> Result<MoveBoardCardResponse> {
@@ -415,6 +423,7 @@ pub async fn move_board_card(
         tracker,
         endpoint(tracker, uid, &["board", "cards", &card_id.to_string(), "move"])?,
         &MoveBoardCardRequest {
+            actor: actor.to_string(),
             to_column_index,
             to_position,
         },

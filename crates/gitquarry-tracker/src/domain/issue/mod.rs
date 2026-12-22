@@ -265,6 +265,8 @@ pub async fn field_ids_in_use(state: &TrackerState, target: &TrackerTarget) -> R
 /// Bundled so [`edit`] doesn't cross clippy's `too_many_arguments`.
 /// `labels_csv`/`assignees_csv` are comma-separated free text.
 pub struct IssueEdit<'a> {
+    /// Who makes the edit, recorded on each event it causes.
+    pub actor: &'a str,
     pub title: &'a str,
     pub body: &'a str,
     pub labels_csv: &'a str,
@@ -416,7 +418,7 @@ pub async fn edit(
     }
     let cas = cas?;
     if cas == Cas::Ok {
-        events::record(state, target, number, None, events::diff(&before, &issue)).await;
+        events::record(state, target, number, edit.actor, events::diff(&before, &issue)).await;
     }
     // Only once the reassignment itself actually landed — a `Cas::Conflict`
     // means this edit never happened, so the milestone counts must stay

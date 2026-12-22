@@ -15,6 +15,7 @@ async fn issue_in(state: &TrackerState, target: &TrackerTarget, milestone: u64) 
         target,
         created.number,
         IssueEdit {
+            actor: "alice",
             title: "Bug",
             body: "b",
             labels_csv: "",

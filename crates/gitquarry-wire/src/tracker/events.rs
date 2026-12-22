@@ -32,6 +32,8 @@ pub enum TrackerEventKind {
 pub struct MergeRequestMergedNotification {
     pub repo_uid: crate::Uid,
     pub mr_number: u64,
+    /// Who merged it: the actor of each issue event the auto-close records.
+    pub actor: String,
     pub title: String,
     pub description: String,
 }

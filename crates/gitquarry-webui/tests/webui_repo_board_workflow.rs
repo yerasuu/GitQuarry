@@ -64,7 +64,7 @@ async fn board_with_an_issue(f: &TrackerFixture) -> u64 {
         .await
         .unwrap()
         .number;
-    board::add_card(&f.tracker, &f.target, 0, CardRef::Issue(number), Locale::En)
+    board::add_card(&f.tracker, &f.target, 0, CardRef::Issue(number), "alice", Locale::En)
         .await
         .unwrap();
     number
@@ -315,13 +315,13 @@ async fn a_card_whose_issue_moved_elsewhere_is_marked() {
     let f = tracker_fixture(&[]).await;
     let number = board_with_an_issue(&f).await;
     bind(&f, 1, "doing").await;
-    board::move_card_to_column(&f.tracker, &f.target, 0, 1, Locale::En)
+    board::move_card_to_column(&f.tracker, &f.target, 0, 1, "alice", Locale::En)
         .await
         .unwrap();
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
     assert!(!page(&app, &dev).await.contains("issue is in:"));
 
-    issue::transition(&f.tracker, &f.target, number, "done", Locale::En)
+    issue::transition(&f.tracker, &f.target, number, "done", "alice", Locale::En)
         .await
         .unwrap();
     let html = page(&app, &dev).await;
@@ -352,7 +352,7 @@ async fn a_card_whose_issue_moved_elsewhere_is_marked() {
 async fn a_card_in_an_unbound_column_is_never_marked() {
     let f = tracker_fixture(&[]).await;
     let number = board_with_an_issue(&f).await;
-    issue::transition(&f.tracker, &f.target, number, "done", Locale::En)
+    issue::transition(&f.tracker, &f.target, number, "done", "alice", Locale::En)
         .await
         .unwrap();
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
@@ -383,9 +383,16 @@ async fn set_wip(f: &TrackerFixture, column: usize, limit: Option<u32>) {
 async fn each_column_shows_its_card_count_and_wip_limit() {
     let f = tracker_fixture(&[]).await;
     board_with_an_issue(&f).await;
-    board::add_card(&f.tracker, &f.target, 0, CardRef::Note("x".to_string()), Locale::En)
-        .await
-        .unwrap();
+    board::add_card(
+        &f.tracker,
+        &f.target,
+        0,
+        CardRef::Note("x".to_string()),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
     let html = page(&app, &dev).await;
     assert!(html.contains(r#"Backlog <span class="badge">2</span>"#), "{html}");
@@ -407,9 +414,16 @@ async fn a_column_over_its_wip_limit_is_flagged_and_still_takes_cards() {
     let f = tracker_fixture(&[]).await;
     board_with_an_issue(&f).await;
     set_wip(&f, 1, Some(1)).await;
-    board::add_card(&f.tracker, &f.target, 1, CardRef::Note("x".to_string()), Locale::En)
-        .await
-        .unwrap();
+    board::add_card(
+        &f.tracker,
+        &f.target,
+        1,
+        CardRef::Note("x".to_string()),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
 
     let resp = dev

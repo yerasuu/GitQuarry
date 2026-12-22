@@ -12,7 +12,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::IssueChangeRequest;
+use gitquarry_wire::tracker::{IssueChangeRequest, IssueFieldChange};
 
 /// Read by hand from the raw body: the label picker sends one `label` per
 /// checked box, which axum's `Form` can't collect into a `Vec`.
@@ -51,7 +51,7 @@ impl FieldForm {
     /// The change the form asks for, checked for shape only; the repo's own
     /// vocabularies (labels, users, priorities, milestones) are tracker's to
     /// refuse.
-    fn change(&self, locale: Locale) -> Result<IssueChangeRequest, AppError> {
+    fn change(&self, locale: Locale) -> Result<IssueFieldChange, AppError> {
         let bad = AppError::bad_request;
         Ok(match self.field.as_str() {
             "labels" => {
@@ -59,7 +59,7 @@ impl FieldForm {
                     .iter()
                     .filter(|name| !name.is_empty())
                     .try_for_each(|name| validate::validate_label_name(name).map_err(AppError::bad_request))?;
-                IssueChangeRequest::SetLabels(self.labels.iter().filter(|n| !n.is_empty()).cloned().collect())
+                IssueFieldChange::SetLabels(self.labels.iter().filter(|n| !n.is_empty()).cloned().collect())
             }
             "assignees" => {
                 let usernames: Vec<String> = self
@@ -75,18 +75,18 @@ impl FieldForm {
                 for name in &usernames {
                     gitquarry_core::auth::access::validate_username(name).map_err(bad)?;
                 }
-                IssueChangeRequest::SetAssignees(usernames)
+                IssueFieldChange::SetAssignees(usernames)
             }
-            "milestone" => IssueChangeRequest::SetMilestone(match self.scalar("milestone") {
+            "milestone" => IssueFieldChange::SetMilestone(match self.scalar("milestone") {
                 None => None,
                 Some(raw) => Some(
                     raw.parse()
                         .map_err(|_| bad(anyhow::anyhow!("invalid milestone number {raw:?}")))?,
                 ),
             }),
-            "priority" => IssueChangeRequest::SetPriority(self.scalar("priority").map(str::to_string)),
-            "kind" => IssueChangeRequest::SetKind(self.scalar("kind").map(str::to_string)),
-            "estimate" => IssueChangeRequest::SetEstimate(match self.scalar("estimate") {
+            "priority" => IssueFieldChange::SetPriority(self.scalar("priority").map(str::to_string)),
+            "kind" => IssueFieldChange::SetKind(self.scalar("kind").map(str::to_string)),
+            "estimate" => IssueFieldChange::SetEstimate(match self.scalar("estimate") {
                 None => None,
                 Some(raw) => Some(
                     raw.parse()
@@ -124,7 +124,10 @@ pub(crate) async fn handler_field_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let change = form.change(locale)?;
+    let change = IssueChangeRequest {
+        actor: me.username.clone(),
+        change: form.change(locale)?,
+    };
 
     let ok = tracker_client::change_issue(tracker, &resolved.uid, number, &change)
         .await

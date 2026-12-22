@@ -16,12 +16,17 @@ pub(super) async fn handler_merge_request_merged(
         Ok(uid) => TrackerTarget { uid },
         Err(e) => return json_error(StatusCode::BAD_REQUEST, e.to_string()),
     };
+    let actor = match actor_from(&notification.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
     match issue::close_referenced_by_merge_request(
         &state,
         &target,
         notification.mr_number,
         &notification.title,
         &notification.description,
+        actor,
         API_LOCALE,
     )
     .await

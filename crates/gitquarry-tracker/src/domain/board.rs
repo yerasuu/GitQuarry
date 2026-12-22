@@ -223,6 +223,7 @@ pub async fn add_card(
     target: &TrackerTarget,
     column_index: usize,
     card: CardRef,
+    actor: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<CardMove> {
     match &card {
@@ -253,7 +254,7 @@ pub async fn add_card(
     let Some(column) = board.columns.get_mut(column_index) else {
         bail!(DomainError::NotFound(i18n::board_column_not_found(locale)));
     };
-    let (cas, transition) = follow_bound_state(state, target, column, &card, locale).await?;
+    let (cas, transition) = follow_bound_state(state, target, column, &card, actor, locale).await?;
     if cas != Cas::Ok {
         return Ok(CardMove { cas, transition });
     }
@@ -312,6 +313,7 @@ async fn follow_bound_state(
     target: &TrackerTarget,
     column: &BoardColumn,
     card: &CardRef,
+    actor: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<(Cas, Option<IssueTransition>)> {
     let (CardRef::Issue(number), Some(bound)) = (card, column.bound_state.as_deref()) else {
@@ -327,7 +329,7 @@ async fn follow_bound_state(
     if current.state_id() == bound {
         return Ok((Cas::Ok, None));
     }
-    let cas = issue::transition(state, target, *number, bound, locale).await?;
+    let cas = issue::transition(state, target, *number, bound, actor, locale).await?;
     let transition = (cas == Cas::Ok).then(|| IssueTransition {
         number: *number,
         state: bound.to_string(),
@@ -342,9 +344,10 @@ pub async fn move_card_to_column(
     target: &TrackerTarget,
     card_id: u64,
     to_column_index: usize,
+    actor: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<CardMove> {
-    move_card_to_position(state, target, card_id, to_column_index, None, locale).await
+    move_card_to_position(state, target, card_id, to_column_index, None, actor, locale).await
 }
 
 /// Moves `card_id` to `position` in `to_column_index`'s list, counted after
@@ -359,6 +362,7 @@ pub async fn move_card_to_position(
     card_id: u64,
     to_column_index: usize,
     position: Option<usize>,
+    actor: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<CardMove> {
     let (mut board, etag) = board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await?;
@@ -373,6 +377,7 @@ pub async fn move_card_to_position(
         target,
         to_column,
         &board.columns[from_column].cards[from_pos].card,
+        actor,
         locale,
     )
     .await?;

@@ -27,9 +27,16 @@ async fn board_with_notes(f: &TrackerFixture) {
     board::add_column(&f.tracker, &f.target, "A").await.unwrap();
     board::add_column(&f.tracker, &f.target, "B").await.unwrap();
     for text in ["n0", "n1", "n2"] {
-        board::add_card(&f.tracker, &f.target, 0, CardRef::Note(text.into()), Locale::En)
-            .await
-            .unwrap();
+        board::add_card(
+            &f.tracker,
+            &f.target,
+            0,
+            CardRef::Note(text.into()),
+            "alice",
+            Locale::En,
+        )
+        .await
+        .unwrap();
     }
 }
 
@@ -43,7 +50,7 @@ async fn move_card_drops_a_card_at_an_exact_position_and_answers_204() {
     let f = tracker_fixture(&[]).await;
     board_with_notes(&f).await;
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
-    board::move_card_to_column(&f.tracker, &f.target, 1, 1, Locale::En)
+    board::move_card_to_column(&f.tracker, &f.target, 1, 1, "alice", Locale::En)
         .await
         .unwrap();
 
@@ -165,17 +172,25 @@ async fn the_filter_keeps_only_matching_issue_cards() {
             .await
             .unwrap()
             .number;
-        board::add_card(&f.tracker, &f.target, 0, CardRef::Issue(n), Locale::En)
+        board::add_card(&f.tracker, &f.target, 0, CardRef::Issue(n), "alice", Locale::En)
             .await
             .unwrap();
     }
-    board::add_card(&f.tracker, &f.target, 0, CardRef::Note("a note".into()), Locale::En)
-        .await
-        .unwrap();
+    board::add_card(
+        &f.tracker,
+        &f.target,
+        0,
+        CardRef::Note("a note".into()),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     issue::change(
         &f.tracker,
         &f.target,
         1,
+        "alice",
         IssueChange::SetAssignee(Some("dev")),
         Locale::En,
     )

@@ -242,6 +242,7 @@ async fn issue_detail_shows_its_assigned_milestone() {
         &f.target,
         issue.number,
         gitquarry_tracker::domain::issue::IssueEdit {
+            actor: "alice",
             title: "Bug",
             body: "b",
             labels_csv: "",

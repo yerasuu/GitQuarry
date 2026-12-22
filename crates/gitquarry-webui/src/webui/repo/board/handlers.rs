@@ -373,7 +373,7 @@ pub(crate) async fn handler_add_card_post(
         _ => CardRefDto::Note(form.value.clone()),
     };
 
-    let added = tracker_client::add_board_card(tracker, &resolved.uid, form.column, card)
+    let added = tracker_client::add_board_card(tracker, &resolved.uid, form.column, &me.username, card)
         .await
         .map_err(tracker_client::app_error)?;
     if let Some(transitioned) = added.transitioned {
@@ -552,9 +552,16 @@ async fn move_card(
         p => Some(p.parse::<usize>().map_err(|e| AppError::bad_request(e.into()))?),
     };
 
-    let moved = tracker_client::move_board_card(tracker, &resolved.uid, form.card_id, form.to_column, position)
-        .await
-        .map_err(tracker_client::app_error)?;
+    let moved = tracker_client::move_board_card(
+        tracker,
+        &resolved.uid,
+        form.card_id,
+        &me.username,
+        form.to_column,
+        position,
+    )
+    .await
+    .map_err(tracker_client::app_error)?;
     if let Some(transitioned) = moved.transitioned {
         gitquarry_core::storage::audit::record(
             ctx.backend().as_ref(),

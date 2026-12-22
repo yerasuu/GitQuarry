@@ -42,9 +42,16 @@ async fn add_card_rejects_a_dangling_issue_number() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     add_column(&state, &target, "todo").await.unwrap();
-    let err = add_card(&state, &target, 0, CardRef::Issue(999), gitquarry_i18n::Locale::En)
-        .await
-        .unwrap_err();
+    let err = add_card(
+        &state,
+        &target,
+        0,
+        CardRef::Issue(999),
+        "alice",
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap_err();
     assert!(err.to_string().contains("doesn't exist"));
 }
 
@@ -61,6 +68,7 @@ async fn add_card_accepts_a_real_issue_and_a_note() {
         &target,
         0,
         CardRef::Issue(created_issue.number),
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await
@@ -70,6 +78,7 @@ async fn add_card_accepts_a_real_issue_and_a_note() {
         &target,
         0,
         CardRef::Note("write docs".to_string()),
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await
@@ -91,13 +100,27 @@ async fn add_card_accepts_a_real_merge_request() {
     fake.merge_requests.lock().unwrap().insert(7);
     add_column(&state, &target, "todo").await.unwrap();
 
-    add_card(&state, &target, 0, CardRef::MergeRequest(7), gitquarry_i18n::Locale::En)
-        .await
-        .unwrap();
+    add_card(
+        &state,
+        &target,
+        0,
+        CardRef::MergeRequest(7),
+        "alice",
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
 
-    let err = add_card(&state, &target, 0, CardRef::MergeRequest(8), gitquarry_i18n::Locale::En)
-        .await
-        .unwrap_err();
+    let err = add_card(
+        &state,
+        &target,
+        0,
+        CardRef::MergeRequest(8),
+        "alice",
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap_err();
     assert!(err.to_string().contains("doesn't exist"));
 }
 
@@ -109,11 +132,13 @@ async fn move_card_to_column_relocates_it() {
     let locale = gitquarry_i18n::Locale::En;
     add_column(&state, &target, "todo").await.unwrap();
     add_column(&state, &target, "done").await.unwrap();
-    add_card(&state, &target, 0, CardRef::Note("task".to_string()), locale)
+    add_card(&state, &target, 0, CardRef::Note("task".to_string()), "alice", locale)
         .await
         .unwrap();
 
-    move_card_to_column(&state, &target, 0, 1, locale).await.unwrap();
+    move_card_to_column(&state, &target, 0, 1, "alice", locale)
+        .await
+        .unwrap();
 
     let (board, _etag) = get(&state, &target).await.unwrap();
     assert!(board.columns[0].cards.is_empty());
@@ -128,10 +153,10 @@ async fn move_card_up_and_down_swap_neighbors_and_are_a_noop_at_the_edge() {
     let target = test_target();
     let locale = gitquarry_i18n::Locale::En;
     add_column(&state, &target, "todo").await.unwrap();
-    add_card(&state, &target, 0, CardRef::Note("first".to_string()), locale)
+    add_card(&state, &target, 0, CardRef::Note("first".to_string()), "alice", locale)
         .await
         .unwrap();
-    add_card(&state, &target, 0, CardRef::Note("second".to_string()), locale)
+    add_card(&state, &target, 0, CardRef::Note("second".to_string()), "alice", locale)
         .await
         .unwrap();
 
@@ -153,7 +178,7 @@ async fn remove_card_removes_it() {
     let target = test_target();
     let locale = gitquarry_i18n::Locale::En;
     add_column(&state, &target, "todo").await.unwrap();
-    add_card(&state, &target, 0, CardRef::Note("task".to_string()), locale)
+    add_card(&state, &target, 0, CardRef::Note("task".to_string()), "alice", locale)
         .await
         .unwrap();
 
@@ -170,7 +195,7 @@ async fn remove_column_rejects_a_non_empty_column() {
     let target = test_target();
     let locale = gitquarry_i18n::Locale::En;
     add_column(&state, &target, "todo").await.unwrap();
-    add_card(&state, &target, 0, CardRef::Note("task".to_string()), locale)
+    add_card(&state, &target, 0, CardRef::Note("task".to_string()), "alice", locale)
         .await
         .unwrap();
 
@@ -220,14 +245,16 @@ async fn column_names_and_notes_are_capped() {
 
     let long_note = CardRef::Note("n".repeat(2 * 1024 + 1));
     assert!(is_invalid(
-        &add_card(&state, &target, 0, long_note, locale).await.unwrap_err()
+        &add_card(&state, &target, 0, long_note, "alice", locale)
+            .await
+            .unwrap_err()
     ));
     let escape = CardRef::Note("note\u{1b}[2J".to_string());
     assert!(is_invalid(
-        &add_card(&state, &target, 0, escape, locale).await.unwrap_err()
+        &add_card(&state, &target, 0, escape, "alice", locale).await.unwrap_err()
     ));
     let fits = CardRef::Note(format!("first line\nsecond{}", "n".repeat(1024)));
-    add_card(&state, &target, 0, fits, locale).await.unwrap();
+    add_card(&state, &target, 0, fits, "alice", locale).await.unwrap();
 }
 
 #[tokio::test]
@@ -246,19 +273,28 @@ async fn a_board_caps_its_columns_and_cards() {
 
     for i in 0..MAX_CARDS {
         let card = CardRef::Note(format!("n{i}"));
-        add_card(&state, &target, i % MAX_COLUMNS, card, locale).await.unwrap();
+        add_card(&state, &target, i % MAX_COLUMNS, card, "alice", locale)
+            .await
+            .unwrap();
     }
     let card = CardRef::Note("one more".to_string());
     assert!(is_invalid(
-        &add_card(&state, &target, 0, card, locale).await.unwrap_err()
+        &add_card(&state, &target, 0, card, "alice", locale).await.unwrap_err()
     ));
 
     let (board, _etag) = get(&state, &target).await.unwrap();
     let first = board.columns[0].cards[0].id;
     remove_card(&state, &target, first, locale).await.unwrap();
-    add_card(&state, &target, 0, CardRef::Note("fits again".to_string()), locale)
-        .await
-        .unwrap();
+    add_card(
+        &state,
+        &target,
+        0,
+        CardRef::Note("fits again".to_string()),
+        "alice",
+        locale,
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -270,15 +306,17 @@ async fn move_card_to_position_inserts_at_the_index_and_clamps() {
     add_column(&state, &target, "todo").await.unwrap();
     add_column(&state, &target, "done").await.unwrap();
     for text in ["a", "b", "c"] {
-        add_card(&state, &target, 0, CardRef::Note(text.to_string()), locale)
+        add_card(&state, &target, 0, CardRef::Note(text.to_string()), "alice", locale)
             .await
             .unwrap();
     }
-    move_card_to_column(&state, &target, 0, 1, locale).await.unwrap();
-    move_card_to_position(&state, &target, 2, 1, Some(0), locale)
+    move_card_to_column(&state, &target, 0, 1, "alice", locale)
         .await
         .unwrap();
-    move_card_to_position(&state, &target, 1, 1, Some(99), locale)
+    move_card_to_position(&state, &target, 2, 1, Some(0), "alice", locale)
+        .await
+        .unwrap();
+    move_card_to_position(&state, &target, 1, 1, Some(99), "alice", locale)
         .await
         .unwrap();
 
@@ -287,7 +325,7 @@ async fn move_card_to_position_inserts_at_the_index_and_clamps() {
     assert_eq!(ids, [2, 0, 1]);
     assert!(board.columns[0].cards.is_empty());
 
-    move_card_to_position(&state, &target, 1, 1, Some(1), locale)
+    move_card_to_position(&state, &target, 1, 1, Some(1), "alice", locale)
         .await
         .unwrap();
     let (board, _etag) = get(&state, &target).await.unwrap();
