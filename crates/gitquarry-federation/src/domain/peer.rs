@@ -31,7 +31,9 @@ use s3db::{Backend, Cas, Cipher};
 /// belongs to a currently-*banned* peer — section 6: re-adding over a ban
 /// needs an explicit [`unban`] first, never an instant silent re-add, so
 /// the caller gets a specific, actionable message instead of a generic
-/// conflict.
+/// conflict. A stub left by a lifted ban ([`Peer::is_stub`]) is no such peer
+/// and is replaced; an admin's link follows the sisters again, while gossip's
+/// keeps [`Peer::sister_ban_overridden`], which wasn't its decision to drop.
 ///
 /// `transport` decides whether `http://` URLs, and internal addresses for
 /// the git URL, are accepted; a gossip auto-link and a manual add are held
@@ -52,7 +54,8 @@ pub async fn add(
     access::validate_peer_name(name)?;
     validate_web_base_url(web_base_url, transport)?;
     validate_git_base_url(git_base_url, transport)?;
-    if let Some(existing) = access::get_peer(backend, cipher, name).await?
+    let (existing, etag) = Peer::get(backend, cipher, name).await?;
+    if let Some(existing) = &existing
         && existing.banned
     {
         bail!(
@@ -65,6 +68,7 @@ pub async fn add(
     }
     check_git_base_url(git_base_url, transport).await?;
     verify_instance(web_base_url, transport).await?;
+    let stub = existing.filter(Peer::is_stub);
     let peer = Peer {
         name: name.to_string(),
         web_base_url: web_base_url.to_string(),
@@ -73,9 +77,11 @@ pub async fn add(
         access_level,
         auto_linked,
         link_id: Uid::new().to_string(),
+        sister_ban_overridden: auto_linked && stub.as_ref().is_some_and(|s| s.sister_ban_overridden),
         ..Default::default()
     };
-    let cas = access::put_peer(backend, cipher, &peer, None).await?;
+    let replaces = etag.as_deref().filter(|_| stub.is_some());
+    let cas = access::put_peer(backend, cipher, &peer, replaces).await?;
     Ok(match cas {
         Cas::Ok => Some(cas),
         Cas::Conflict => None,
@@ -122,7 +128,9 @@ pub async fn set_rate_limit_override(
 }
 
 /// Unlinks `name` after purging every credential held for it: each user's
-/// and the sister handshake secret. A no-op for a name that isn't linked,
+/// and the sister handshake secret. The bans it brought as a sister are lifted
+/// ([`sister::lift_bans_from`]): it could no longer lift them, and unlinking a
+/// hostile sister is also how to be rid of what it banned. A no-op for a name that isn't linked,
 /// apart from that purge. Never touches core's own `_remote/<peer>/*`
 /// mirrors (federation layer 2); those stay on disk as a disposable cache
 /// until core's own mirror GC reclaims them.
@@ -132,7 +140,7 @@ pub async fn set_rate_limit_override(
 /// A banned peer: deleting its record would erase the ban, and the peer
 /// could be linked again as if never banned. Unban it first.
 ///
-/// A credential that couldn't be purged, with the peer still linked so the
+/// A credential that couldn't be purged or a ban that couldn't be lifted, with the peer still linked so the
 /// unlink can be retried. Even then a later link under the same name never
 /// receives it: credentials are bound to [`Peer::link_id`].
 pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<()> {
@@ -143,7 +151,9 @@ pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resul
     {
         bail!("'{name}' is banned: unban it before deleting it, or the ban is lost");
     }
+    // The secret goes first, so the sister can't bring back a ban lifted next.
     access::purge_peer_credentials(backend, cipher, name).await?;
+    sister::lift_bans_from(backend, cipher, name).await?;
     access::delete_peer_object(backend, cipher, name).await;
     Ok(())
 }
@@ -206,7 +216,9 @@ pub async fn ban(
 ///
 /// Lifting a ban that came from a sister is this admin's decision against
 /// it: [`Peer::sister_ban_overridden`] keeps that sister's list from banning
-/// the peer again until it is banned here or linked anew.
+/// the peer again until it is banned here or linked anew. For a name nobody
+/// linked, only the record holding that decision is left ([`Peer::is_stub`]);
+/// with no decision to hold, none is.
 pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport: PeerTransport) -> Result<bool> {
     let (peer, etag) = Peer::get(backend, cipher, name).await?;
     let Some(mut peer) = peer else {
@@ -225,7 +237,11 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport
     peer.sister_ban_overridden = was_synced_from_sister;
     let git_base_url = peer.git_base_url.clone();
     let peer_name = peer.name.clone();
-    peer.put(backend, cipher, etag.as_deref()).await?;
+    if peer.is_stub() && !was_synced_from_sister {
+        Peer::delete(backend, cipher, name).await?;
+    } else {
+        peer.put(backend, cipher, etag.as_deref()).await?;
+    }
     if !was_synced_from_sister {
         sister::push_ban_event(
             backend,

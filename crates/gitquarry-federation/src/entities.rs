@@ -136,6 +136,17 @@ pub struct Peer {
     pub sister_ban_overridden: bool,
 }
 
+impl Peer {
+    /// Whether this is only a record about a name nobody here linked: what a
+    /// sister's ban of an unknown name creates, and what a local unban of it
+    /// leaves to hold [`Self::sister_ban_overridden`]. Every linked peer has
+    /// a web URL, validated when it was linked; a record without one must
+    /// never be called.
+    pub fn is_stub(&self) -> bool {
+        self.web_base_url.is_empty()
+    }
+}
+
 /// Fine-grained personal access token (federation layer 4) — created by a
 /// user, scoped to an explicit repo list plus a `read`/`read+write`
 /// ceiling. Never a permission grant of its own: the *real* access

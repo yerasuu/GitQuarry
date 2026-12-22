@@ -314,7 +314,8 @@ impl BanBudget {
 /// An unban only lifts a ban that this same sister put here: a ban this
 /// instance issued itself, or learned from another sister, is not
 /// `sister_name`'s to clear. Like a local [`crate::domain::peer::unban`],
-/// it drops `access_level` to `BrowseOnly` instead of restoring it.
+/// it drops `access_level` to `BrowseOnly` instead of restoring it. A stub
+/// goes with its ban.
 ///
 /// The ban applies by name: the event's `git_base_url` is only kept on a new
 /// stub, and only if it passes today's rules (see [`stub_git_base_url`]).
@@ -398,17 +399,12 @@ async fn apply_one(
             peer.synced_from_sister = Some(sister_name.to_string());
             peer
         }
-        (BanAction::Unban, Some(mut peer)) => {
-            if !peer.banned || peer.synced_from_sister.as_deref() != Some(sister_name) {
-                return Ok(Applied::Done);
+        (BanAction::Unban, Some(peer)) => {
+            if peer.banned && peer.synced_from_sister.as_deref() == Some(sister_name) {
+                // A lost race is caught by the next tick, as below.
+                let _ = lift(backend, cipher, peer, etag.as_deref()).await?;
             }
-            peer.banned = false;
-            peer.ban_reason = None;
-            peer.banned_at = None;
-            peer.banned_by = String::new();
-            peer.access_level = PeerAccessLevel::BrowseOnly;
-            peer.synced_from_sister = None;
-            peer
+            return Ok(Applied::Done);
         }
         (BanAction::Unban, None) => return Ok(Applied::Done),
     };
@@ -417,6 +413,52 @@ async fn apply_one(
     // this codebase already has.
     let _ = peer.put(backend, cipher, etag.as_deref()).await?;
     Ok(Applied::Done)
+}
+
+/// Clears a sister's ban from `peer`, or removes the record if the ban was
+/// all there was to it.
+async fn lift(backend: &dyn Backend, cipher: &Cipher, mut peer: Peer, etag: Option<&str>) -> Result<Cas> {
+    if peer.is_stub() {
+        Peer::delete(backend, cipher, &peer.name).await?;
+        return Ok(Cas::Ok);
+    }
+    peer.banned = false;
+    peer.ban_reason = None;
+    peer.banned_at = None;
+    peer.banned_by = String::new();
+    peer.access_level = PeerAccessLevel::BrowseOnly;
+    peer.synced_from_sister = None;
+    peer.put(backend, cipher, etag).await
+}
+
+/// Lifts every ban standing here on `sister_name`'s word, as if it had lifted
+/// them itself: for unlinking it, after which nothing would ever lift them. A
+/// ban another sister also holds comes back with that one's next
+/// reconciliation.
+///
+/// # Errors
+///
+/// A bucket error, or a peer changed at the same time; the bans not reached
+/// yet stay for a retry.
+pub async fn lift_bans_from(backend: &dyn Backend, cipher: &Cipher, sister_name: &str) -> Result<()> {
+    let from_sister = |p: &Peer| p.banned && p.synced_from_sister.as_deref() == Some(sister_name);
+    for listed in access::list_all_peers(backend, cipher)
+        .await?
+        .into_iter()
+        .filter(from_sister)
+    {
+        let (peer, etag) = Peer::get(backend, cipher, &listed.name).await?;
+        let Some(peer) = peer.filter(from_sister) else {
+            continue;
+        };
+        if lift(backend, cipher, peer, etag.as_deref()).await? == Cas::Conflict {
+            bail!(
+                "'{}' changed while the bans of '{sister_name}' were being lifted, retry",
+                listed.name
+            );
+        }
+    }
+    Ok(())
 }
 
 /// `format_unix_secs`'s shape, `YYYY-MM-DDTHH:MM:SSZ`.

@@ -283,12 +283,13 @@ Two instances can converge on one ban list:
 3. Once confirmed: every local ban or unban is pushed to each sister
    (`POST /_federation/sister/ban-event`, `Authorization: Bearer <secret>`), and
    every `sister_reconcile_interval_secs` the full list of each sister
-   (`GET /_federation/sister/bans`) is merged in both directions, so a lost push
+   (`GET /_federation/sister/bans`, the bans that sister issued itself, never
+   ones it learned from another) is merged in both directions, so a lost push
    is repaired. Banning a sister suspends all of it, both ways, until it is
    unbanned.
 4. A ban learned from a sister is stored with `synced_from_sister` and keeps the
    original `banned_by` and reason. A sister's ban of an unknown name creates a
-   ban-only stub peer.
+   ban-only stub peer, removed when the ban is lifted.
 5. Bounds on what a sister can do: at most 500 of its bans stand at once; a
    reconciliation takes at most 50 new ones (the rest wait for a later round); it
    cannot ban a peer that is, or is being made, a sister; its reason is clamped
@@ -298,7 +299,10 @@ Two instances can converge on one ban list:
    back from the sister it came from is not re-attributed.
 6. Unbanning a peer whose ban came from a sister sticks
    (`sister_ban_overridden`): that sister's list no longer re-bans it until it is
-   banned locally or unlinked and linked again.
+   banned locally or unlinked and linked again. For a name nobody linked, a
+   record of that decision stays: `/_peers` shows it as "not linked", it is
+   never called, and deleting it or linking the peer drops the decision (a
+   gossip auto-link keeps it).
 
 Sister secrets are stored as an instance-level credential under the system uid
 sentinel and compared in constant time. They never expire or rotate (section 11).
@@ -306,8 +310,9 @@ sentinel and compared in constant time. They never expire or rotate (section 11)
 ### Unlinking
 
 Deleting a peer first purges every user's credential for it and its sister
-secret, then removes the record; if a credential cannot be purged the peer stays
-linked so the unlink can be retried. Mirrors already on disk are left to the
+secret, then lifts the bans it brought as a sister (nothing else ever would),
+then removes the record; if a credential cannot be purged or a ban lifted the
+peer stays linked so the unlink can be retried. Mirrors already on disk are left to the
 mirror sweep.
 
 ## 7. Discovery: gossip

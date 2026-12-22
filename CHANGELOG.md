@@ -202,6 +202,17 @@ serves for the running version.
 - Banning a sister now cuts the ban sync with it, both ways: it is called no
   more, not even with its own ban, its secret opens nothing here and its bans
   and unbans are not applied. Unbanning it resumes the sync.
+- A ban learned from a sister is no longer passed on to other sisters: each
+  gets only the bans this instance issued. Bans that had travelled through an
+  intermediate instance are lifted once that instance is upgraded.
+- Lifting a sister's ban of a name nobody linked here no longer leaves a peer
+  without a URL that every gossip tick tried to call. When it is the admin who
+  lifts it, `/_peers` keeps a "not linked" row so the unban sticks; deleting
+  the row, or linking the peer, follows the sisters again. Leftovers of
+  earlier versions show as such a row and are no longer called.
+- Deleting a sister lifts the bans it brought, as if it had lifted them
+  itself. One that another sister also holds comes back at the next
+  reconciliation with that sister.
 
 ## [0.7.0] — 2026-12-19
 

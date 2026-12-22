@@ -62,7 +62,7 @@ pub(crate) async fn handler_peers_get(State(state): State_, headers: HeaderMap) 
     if forwarded_user(&headers).is_none() {
         return unauthorized();
     }
-    let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher)
+    let peers = access::list_peer_records(state.backend.as_ref(), &state.cipher)
         .await
         .unwrap_or_default();
     Html(render_page(
@@ -185,7 +185,7 @@ pub(crate) async fn handler_peers_post(
     // which peers' repos core lists.
     state.peer_overrides.forget().await;
     state.peer_repos.forget();
-    let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher)
+    let peers = access::list_peer_records(state.backend.as_ref(), &state.cipher)
         .await
         .unwrap_or_default();
     Html(render_page(
@@ -339,6 +339,17 @@ fn transport_status(peer: &Peer, transport: PeerTransport) -> String {
     }
 }
 
+/// The delete button every row ends with.
+fn delete_control(csrf: &str, name: &str) -> String {
+    format!(
+        "<form method=\"post\" action=\"/_peers\" style=\"display:inline\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+         <input type=\"hidden\" name=\"action\" value=\"delete_peer\">\
+         <input type=\"hidden\" name=\"name\" value=\"{name}\">\
+         <button type=\"submit\">delete</button></form>"
+    )
+}
+
 fn render_page(peers: &[Peer], csrf: &str, message: Option<String>, transport: PeerTransport) -> String {
     let csrf = escape_html(csrf);
     let mut rows = String::new();
@@ -347,13 +358,20 @@ fn render_page(peers: &[Peer], csrf: &str, message: Option<String>, transport: P
     }
     for peer in peers {
         let name = escape_html(&peer.name);
+        if peer.is_stub() && !peer.banned {
+            let why = if peer.sister_ban_overridden {
+                "not linked: unbanned here, so sisters' bans for it are ignored until it is deleted"
+            } else {
+                "not linked: left by a ban a sister lifted"
+            };
+            rows.push_str(&format!(
+                "<tr><td>{name}</td><td colspan=\"7\"><span class=\"muted\">{why}</span></td><td>{}</td></tr>",
+                delete_control(&csrf, &name)
+            ));
+            continue;
+        }
         rows.push_str(&format!(
-            "<tr><td>{name}{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>\
-             <form method=\"post\" action=\"/_peers\" style=\"display:inline\">\
-             <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
-             <input type=\"hidden\" name=\"action\" value=\"delete_peer\">\
-             <input type=\"hidden\" name=\"name\" value=\"{name}\">\
-             <button type=\"submit\">delete</button></form></td></tr>",
+            "<tr><td>{name}{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             transport_status(peer, transport),
             escape_html(&peer.web_base_url),
             escape_html(&peer.git_base_url),
@@ -362,6 +380,7 @@ fn render_page(peers: &[Peer], csrf: &str, message: Option<String>, transport: P
             rate_limit_control(&csrf, &name, peer.rate_limit_override),
             ban_control(&csrf, &name, peer),
             sister_control(&csrf, &name, peer),
+            delete_control(&csrf, &name),
         ));
     }
     let banner = message

@@ -28,9 +28,15 @@ pub fn validate_peer_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Fetches one peer by name — `None` means "no such peer".
+/// A stub that isn't banned is no peer at all: nobody linked it and nothing
+/// is cut off, it only remembers a lifted ban.
+fn is_peer(record: &Peer) -> bool {
+    record.banned || !record.is_stub()
+}
+
+/// Fetches one linked or banned peer by name — `None` means "no such peer".
 pub async fn get_peer(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<Option<Peer>> {
-    Ok(Peer::get(backend, cipher, name).await?.0)
+    Ok(Peer::get(backend, cipher, name).await?.0.filter(is_peer))
 }
 
 /// CAS-writes one peer's full record to its own key.
@@ -43,11 +49,20 @@ pub async fn delete_peer_object(backend: &dyn Backend, cipher: &Cipher, name: &s
     let _ = Peer::delete(backend, cipher, name).await;
 }
 
-/// Every `Peer`, via the collection's own key listing then a concurrent
+/// Every linked or banned peer: what all but the `/_peers` page work from, so
+/// a leftover stub is neither called nor shown as linked.
+pub async fn list_all_peers(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<Peer>> {
+    let mut peers = list_peer_records(backend, cipher).await?;
+    peers.retain(is_peer);
+    Ok(peers)
+}
+
+/// Every stored `Peer`, stubs of lifted bans included ([`Peer::is_stub`]), so
+/// an admin can see and delete them, via the collection's own key listing then a concurrent
 /// fan-out of tiny per-peer GETs. The peer count is admin/moderator-curated
 /// and expected to stay small, so this is fine to call on every `/_peers`
 /// render without a cache of its own.
-pub async fn list_all_peers(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<Peer>> {
+pub async fn list_peer_records(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<Peer>> {
     let names = Peer::list_keys(backend).await?;
     let mut peers = Vec::with_capacity(names.len());
     for name in names {

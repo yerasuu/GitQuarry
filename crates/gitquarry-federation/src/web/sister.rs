@@ -107,25 +107,27 @@ pub(crate) async fn handler_ban_event_post(State(state): State_, headers: Header
     }
 }
 
-/// `GET /_federation/sister/bans` — full current ban list (not a delta),
-/// for the periodic reconciliation pull (`sister::reconcile_with_sister`).
+/// `GET /_federation/sister/bans` — every ban this instance issued itself
+/// (the full list, not a delta), for the periodic reconciliation pull
+/// (`sister::reconcile_with_sister`).
 /// Same bearer authentication as the ban-event push.
 pub(crate) async fn handler_bans_get(State(state): State_, headers: HeaderMap) -> Response {
     let Some(secret) = bearer_token(&headers) else {
         return json_error(StatusCode::UNAUTHORIZED, "missing bearer token");
     };
-    let Ok(Some(caller)) = sister::sister_by_secret(state.backend.as_ref(), &state.cipher, &secret).await else {
+    let Ok(Some(_)) = sister::sister_by_secret(state.backend.as_ref(), &state.cipher, &secret).await else {
         return json_error(StatusCode::UNAUTHORIZED, "unknown sister credential");
     };
     let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher)
         .await
         .unwrap_or_default();
-    // Bans learned from the caller are its own decisions; handing them back
-    // would let a ban it has since lifted (and whose unban push got lost)
-    // come straight back to it on its next pull.
+    // A ban learned from a sister is that sister's decision, shared with this
+    // instance alone: passed on, it would reach instances that never agreed
+    // to take bans from it, under this one's name. Handed back to the sister
+    // itself, it would undo an unban whose push got lost.
     let out: Vec<SisterBanEntry> = peers
         .into_iter()
-        .filter(|p| p.banned && p.synced_from_sister.as_deref() != Some(caller.name.as_str()))
+        .filter(|p| p.banned && p.synced_from_sister.is_none())
         .map(|p| SisterBanEntry {
             peer_name: p.name,
             git_base_url: p.git_base_url,
