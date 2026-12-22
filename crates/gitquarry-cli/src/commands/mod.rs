@@ -18,6 +18,7 @@ use crate::config;
 use crate::error::{Error, Result};
 use crate::output::{self, Output};
 use clap::CommandFactory;
+use serde_json::{Map, Value, json};
 use std::io::Read;
 
 /// What every command runs with.
@@ -76,4 +77,23 @@ pub fn read_text(path: &str) -> Result<String> {
         return Ok(text);
     }
     std::fs::read_to_string(path).map_err(|e| Error::io(format!("cannot read {path}: {e}")))
+}
+
+pub fn insert(fields: &mut Map<String, Value>, key: &str, value: Option<Value>) {
+    if let Some(value) = value {
+        fields.insert(key.to_string(), value);
+    }
+}
+
+/// A `--labels`-style list, with `""` meaning the empty list.
+pub fn names(list: Option<Vec<String>>) -> Option<Value> {
+    list.map(|names| {
+        json!(
+            names
+                .into_iter()
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())
+                .collect::<Vec<_>>()
+        )
+    })
 }

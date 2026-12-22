@@ -1,4 +1,4 @@
-use super::{Ctx, read_body};
+use super::{Ctx, insert, names, read_body};
 use crate::cli::{BodyArgs, ConfirmArgs, PageArgs, RepoArg, WriteArgs};
 use crate::client::{Client, RepoName};
 use crate::error::{Error, Result};
@@ -226,25 +226,6 @@ fn below(url: &Url, segment: &str) -> Result<Url> {
         .map_err(|()| Error::config(format!("{url} can't take a path")))?
         .push(segment);
     Ok(below)
-}
-
-fn insert(fields: &mut Map<String, Value>, key: &str, value: Option<Value>) {
-    if let Some(value) = value {
-        fields.insert(key.to_string(), value);
-    }
-}
-
-/// A `--labels`-style list, with `""` meaning the empty list.
-fn names(list: Option<Vec<String>>) -> Option<Value> {
-    list.map(|names| {
-        json!(
-            names
-                .into_iter()
-                .map(|n| n.trim().to_string())
-                .filter(|n| !n.is_empty())
-                .collect::<Vec<_>>()
-        )
-    })
 }
 
 pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
