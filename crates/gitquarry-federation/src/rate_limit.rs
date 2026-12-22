@@ -16,10 +16,12 @@
 //! core is the sole caller of this bind address at all.
 //!
 //! `Peer::rate_limit_override` attribution (matching a caller's IP against
-//! a *linked* peer's own `web_base_url`/`git_base_url` host) is a
-//! heuristic on top of that already-approximate IP, not a second
+//! what a *linked* peer's own `web_base_url`/`git_base_url` host resolves
+//! to) is a heuristic on top of that already-approximate IP, not a second
 //! cryptographic check — see the open question in
-//! `docs/federation-binary-split-concept.md`'s own closing section.
+//! `docs/federation-binary-split-concept.md`'s own closing section. A peer
+//! is matched by address because nothing else identifies it here: its
+//! public calls carry no credential of its own.
 //!
 //! Every public request passes here before anything else, refused or not,
 //! so nothing here may read storage per request: the overrides come from
@@ -27,10 +29,15 @@
 //! hasn't spent the public ceiling on tokens that resolve to nothing.
 
 use crate::access;
+use crate::validate::PeerTransport;
+use gitquarry_wire::address::classify;
 use s3db::{Backend, Cipher};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use tokio::sync::TryLockError;
 
 #[derive(Default)]
 struct Attempts {
@@ -124,52 +131,98 @@ impl PeerRateLimiter {
 /// ([`PeerOverrides::forget`]); this bounds how stale they get otherwise.
 const PEER_OVERRIDES_TTL: Duration = Duration::from_secs(30);
 
-/// Each linked peer's `rate_limit_override`, by the hosts of its URLs, read
-/// from storage at most once per [`PEER_OVERRIDES_TTL`] however many
-/// requests ask at once. A read that fails is kept as "no overrides" for the
-/// same time, so a storage outage isn't hit once per request either.
+/// How long one reload may spend resolving the host names of the peers with
+/// an override, all of them together. A peer answers for its own DNS, so a
+/// name that is slow to resolve costs this much once per
+/// [`PEER_OVERRIDES_TTL`], and only the request doing the reload waits.
+const RESOLVE_BUDGET: Duration = Duration::from_secs(2);
+
+/// Addresses one peer host name may carry its override to. The peer, not the
+/// moderator who set the override, decides what its name resolves to.
+const MAX_ADDRS_PER_HOST: usize = 8;
+
+/// Each linked peer's `rate_limit_override`, by the caller key core sends for
+/// the addresses its URLs resolve to, read from storage at most once per
+/// [`PEER_OVERRIDES_TTL`] however many requests ask at once. A read that
+/// fails is kept as "no overrides" for the same time, so a storage outage
+/// isn't hit once per request either.
+///
+/// One request reloads at a time; the others keep the overrides read last
+/// meanwhile, and only wait when there are none yet.
 #[derive(Default)]
 pub struct PeerOverrides {
-    inner: tokio::sync::RwLock<Option<LoadedOverrides>>,
+    loaded: tokio::sync::RwLock<Option<LoadedOverrides>>,
+    reload: tokio::sync::Mutex<()>,
+    /// Bumped by [`Self::forget`], so a reload that read storage before the
+    /// change doesn't put the old overrides back.
+    generation: AtomicU64,
 }
 
 struct LoadedOverrides {
     loaded: Instant,
-    /// Every linked peer's hosts, `None` for a peer without an override.
-    by_host: HashMap<String, Option<u32>>,
+    /// Keyed like the caller key in `X-Forwarded-For` ([`client_key`]).
+    by_client: HashMap<String, u32>,
+}
+
+impl LoadedOverrides {
+    fn is_fresh(&self) -> bool {
+        self.loaded.elapsed() < PEER_OVERRIDES_TTL
+    }
 }
 
 impl PeerOverrides {
-    /// The override of the linked peer whose web or git URL host is `ip`.
-    pub async fn for_ip(&self, backend: &dyn Backend, cipher: &Cipher, ip: &str) -> Option<u32> {
-        {
-            let cached = self.inner.read().await;
-            if let Some(loaded) = cached.as_ref().filter(|l| l.loaded.elapsed() < PEER_OVERRIDES_TTL) {
-                return loaded.by_host.get(ip).copied().flatten();
-            }
-        }
-        let mut cached = self.inner.write().await;
+    /// The override of the linked peer whose web or git URL host resolves to
+    /// `client`, a caller key as core's proxy sends it: an IPv4 address, or
+    /// an IPv6 /64 (`2001:db8::/64`). Under [`PeerTransport::SecureOnly`] a
+    /// name only carries the override to public addresses, as it is only
+    /// dialed at those: one resolving to loopback or a private range would
+    /// otherwise hand it to every caller core keys by its reverse proxy's
+    /// address.
+    pub async fn for_ip(
+        &self,
+        backend: &dyn Backend,
+        cipher: &Cipher,
+        transport: PeerTransport,
+        client: &str,
+    ) -> Option<u32> {
+        let stale = match self.loaded.read().await.as_ref() {
+            Some(loaded) if loaded.is_fresh() => return loaded.by_client.get(client).copied(),
+            Some(loaded) => Some(loaded.by_client.get(client).copied()),
+            None => None,
+        };
+        let reload = match (self.reload.try_lock(), stale) {
+            (Ok(reload), _) => reload,
+            (Err(TryLockError { .. }), Some(found)) => return found,
+            (Err(TryLockError { .. }), None) => self.reload.lock().await,
+        };
         // Another caller may have reloaded while this one waited for the lock.
-        if let Some(loaded) = cached.as_ref().filter(|l| l.loaded.elapsed() < PEER_OVERRIDES_TTL) {
-            return loaded.by_host.get(ip).copied().flatten();
+        if let Some(loaded) = self.loaded.read().await.as_ref().filter(|l| l.is_fresh()) {
+            return loaded.by_client.get(client).copied();
         }
-        let by_host = load_overrides(backend, cipher).await;
-        let found = by_host.get(ip).copied().flatten();
-        *cached = Some(LoadedOverrides {
-            loaded: Instant::now(),
-            by_host,
-        });
+        let generation = self.generation.load(Ordering::Acquire);
+        let by_client = load_overrides(backend, cipher, transport).await;
+        let found = by_client.get(client).copied();
+        let mut loaded = self.loaded.write().await;
+        if self.generation.load(Ordering::Acquire) == generation {
+            *loaded = Some(LoadedOverrides {
+                loaded: Instant::now(),
+                by_client,
+            });
+        }
+        drop(reload);
         found
     }
 
     /// Drops what was read, so the next request reads the overrides again:
     /// for a change made on this instance, which shouldn't wait out the TTL.
     pub async fn forget(&self) {
-        *self.inner.write().await = None;
+        let mut loaded = self.loaded.write().await;
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        *loaded = None;
     }
 }
 
-async fn load_overrides(backend: &dyn Backend, cipher: &Cipher) -> HashMap<String, Option<u32>> {
+async fn load_overrides(backend: &dyn Backend, cipher: &Cipher, transport: PeerTransport) -> HashMap<String, u32> {
     let peers = match access::list_all_peers(backend, cipher).await {
         Ok(peers) => peers,
         Err(e) => {
@@ -177,21 +230,74 @@ async fn load_overrides(backend: &dyn Backend, cipher: &Cipher) -> HashMap<Strin
             return HashMap::new();
         }
     };
-    let mut by_host = HashMap::with_capacity(peers.len() * 2);
-    // Sorted by name and inserted last to first, so where two peers share a
-    // host the first name wins, with or without an override of its own.
-    for peer in peers.iter().rev() {
-        by_host.insert(url_host(&peer.git_base_url).to_string(), peer.rate_limit_override);
-        by_host.insert(url_host(&peer.web_base_url).to_string(), peer.rate_limit_override);
+    let mut lookups = tokio::task::JoinSet::new();
+    for (order, peer) in peers.into_iter().enumerate() {
+        let Some(max) = peer.rate_limit_override else {
+            continue;
+        };
+        let hosts: BTreeSet<String> = [&peer.web_base_url, &peer.git_base_url]
+            .into_iter()
+            .filter_map(|url| url_host(url))
+            .collect();
+        for host in hosts {
+            let name = peer.name.clone();
+            lookups.spawn(async move { (order, max, resolve(&name, &host, transport).await) });
+        }
     }
-    by_host
+    let mut resolved = Vec::with_capacity(lookups.len());
+    let all = async {
+        while let Some(lookup) = lookups.join_next().await {
+            if let Ok(lookup) = lookup {
+                resolved.push(lookup);
+            }
+        }
+    };
+    if tokio::time::timeout(RESOLVE_BUDGET, all).await.is_err() {
+        tracing::warn!(target: "gitquarry_federation::rate_limit", budget_secs = RESOLVE_BUDGET.as_secs(), "resolving the overridden peers' hosts ran out of time; the rest go without their override until the next reload");
+    }
+    // `list_all_peers` is sorted by name: where two peers with an override
+    // share an address the first name wins.
+    resolved.sort_by_key(|(order, _, _)| *order);
+    let mut by_client = HashMap::with_capacity(resolved.len());
+    for (_, max, addrs) in resolved {
+        for addr in addrs {
+            by_client.entry(client_key(addr)).or_insert(max);
+        }
+    }
+    by_client
 }
 
-/// Extracts the host portion of a peer's stored base URL — no general URL
-/// parser (this workspace has none), just enough to strip a scheme and a
-/// trailing `:port`/path for the plain string comparison against a
-/// caller's IP.
-fn url_host(url: &str) -> &str {
-    let rest = url.split("://").nth(1).unwrap_or(url);
-    rest.split(['/', ':']).next().unwrap_or(rest)
+/// The host of a stored peer URL, brackets of an IPv6 literal included.
+fn url_host(url: &str) -> Option<String> {
+    reqwest::Url::parse(url.trim()).ok()?.host_str().map(str::to_string)
+}
+
+/// What `host` resolves to, or the address itself for a literal, which the
+/// moderator chose and is kept whatever its range.
+async fn resolve(peer: &str, host: &str, transport: PeerTransport) -> Vec<IpAddr> {
+    if let Ok(ip) = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+        return vec![ip];
+    }
+    match tokio::net::lookup_host((host, 0)).await {
+        Ok(addrs) => addrs
+            .map(|addr| addr.ip())
+            .filter(|ip| transport == PeerTransport::AllowInsecure || classify(*ip).is_none())
+            .take(MAX_ADDRS_PER_HOST)
+            .collect(),
+        Err(e) => {
+            tracing::warn!(target: "gitquarry_federation::rate_limit", peer, host, error = %e, "couldn't resolve a peer's host; its rate limit override doesn't apply until it does");
+            Vec::new()
+        }
+    }
+}
+
+/// The caller key core's proxy sends in `X-Forwarded-For` for a client at
+/// `ip` (`gitquarry_core::api::limits::client`): an IPv4 address, IPv4-mapped
+/// ones included, as itself, and an IPv6 address as its /64. Both sides must
+/// agree, or an override never matches its peer.
+fn client_key(ip: IpAddr) -> String {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("{}/64", Ipv6Addr::from(u128::from(v6) & !u128::from(u64::MAX))),
+    }
 }

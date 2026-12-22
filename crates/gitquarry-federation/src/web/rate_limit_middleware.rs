@@ -56,7 +56,7 @@ async fn check(state: &FederationState, bearer: Option<String>, ip: String) -> b
     let max = if state.rate_limit_peer_override_by_ip {
         state
             .peer_overrides
-            .for_ip(state.backend.as_ref(), &state.cipher, &ip)
+            .for_ip(state.backend.as_ref(), &state.cipher, state.peer_transport, &ip)
             .await
             .unwrap_or(public_max)
     } else {

@@ -173,6 +173,11 @@ serves for the running version.
   request: the peers' rate limit overrides are read at most every 30 s, and
   a client that sent as many unknown bearer tokens as the public limit allows
   has its tokens ignored until the window frees up.
+- A peer's own public rate limit now reaches a peer linked by DNS name or
+  by IPv6 address, not only one linked by IPv4 address: its URL hosts are
+  resolved when the overrides are read (at most 8 addresses each, public
+  ones only unless `allow_insecure_peers` is set), and an IPv6 address
+  counts as its /64, as callers do.
 
 ## [0.7.0] — 2026-12-19
 

@@ -115,9 +115,9 @@ pub struct Config {
     #[serde(default = "default_rate_limit_window_secs")]
     pub rate_limit_token_window_secs: u64,
     /// Whether a linked peer's own `rate_limit_override` applies at all to
-    /// the public bucket — see `web::rate_limit_middleware::peer_override_for_ip`'s
-    /// own doc comment on why this is a caller-IP-vs-stored-host text
-    /// match, never a cryptographic guarantee: anyone sharing a throttled/
+    /// the public bucket — see `rate_limit`'s module doc comment on why
+    /// matching the caller's address against what the peer's URL hosts
+    /// resolve to is never a cryptographic guarantee: anyone sharing a throttled/
     /// boosted peer's egress IP gets the same treatment, and that peer can
     /// dodge its own override entirely by calling from a different IP.
     /// Defaults to `true` (keep the heuristic on) — the doc's own closing
