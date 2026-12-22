@@ -6,16 +6,35 @@
 pub use gitquarry_core::tracker_client::*;
 
 use crate::webui::AppError;
+use gitquarry_wire::tracker::TrackerErrorCode;
+use reqwest::StatusCode;
 
-/// What a failed tracker call becomes in a handler: a [`TrackerRefusal`]
-/// keeps its message under the matching 4xx, anything else is a 500 that
-/// [`AppError`] logs and answers with its generic sentence.
+/// What a failed tracker call becomes in a handler. A [`TrackerRefusal`]
+/// keeps its message only where tracker wrote it for the requester: a 400,
+/// 403 or 404, or a 409 that carries a code the user can act on (a stale
+/// edit, a full cap). A 401 or an uncoded 409 is tracker's token layer
+/// refusing this server's own internal token or wire version, a deploy fault
+/// whose text is for the operator, so it is logged and the page shows
+/// [`AppError`]'s generic sentence, as does any other failure.
 pub fn app_error(e: anyhow::Error) -> AppError {
-    match e.downcast_ref::<TrackerRefusal>().map(|r| r.status) {
-        Some(reqwest::StatusCode::NOT_FOUND) => AppError::not_found(e),
-        Some(reqwest::StatusCode::FORBIDDEN) => AppError::forbidden(e),
-        Some(_) => AppError::bad_request(e),
-        None => AppError::from(e),
+    let Some(refusal) = e.downcast_ref::<TrackerRefusal>() else {
+        return AppError::from(e);
+    };
+    match (refusal.status, refusal.code) {
+        (StatusCode::NOT_FOUND, _) => AppError::not_found(e),
+        (StatusCode::FORBIDDEN, _) => AppError::forbidden(e),
+        (StatusCode::BAD_REQUEST, _) => AppError::bad_request(e),
+        (StatusCode::CONFLICT, Some(code)) if code != TrackerErrorCode::Unknown => AppError::bad_request(e),
+        _ => {
+            tracing::error!(
+                target: "gitquarry_webui::tracker_client",
+                status = %refusal.status,
+                code = ?refusal.code,
+                error = %refusal.message,
+                "gitquarry-tracker refused this server's call"
+            );
+            AppError::from(anyhow::anyhow!("gitquarry-tracker refused this server's call"))
+        }
     }
 }
 
