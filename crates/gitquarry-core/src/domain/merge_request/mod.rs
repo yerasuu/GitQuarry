@@ -165,7 +165,7 @@ async fn resolve_title_and_description(
 /// The merge request [`create`] would store for `new`, after every check
 /// it runs, with `number` 0: none is minted and nothing is written.
 ///
-/// `Err` if `new.source_repo` isn't the target itself or one of its forks
+/// `Err` if `new.source_repo` isn't the target itself or one of its live forks
 /// (`RepoConfig::forked_from` pointing back at `target.uid`), if source and
 /// target are the same branch of the same repo, or if
 /// `source_branch`/`target_branch` aren't actual branches on their
@@ -182,7 +182,7 @@ pub async fn preview_create(
     } else {
         fork_remote = ctx.remote_for_uid(new.source_repo);
         let (source_config, etag) = fork_remote.get_repo_config().await?;
-        if etag.is_none() {
+        if etag.is_none() || source_config.deleted_at.is_some() {
             return Err(reject(
                 RejectionKind::NotFound,
                 gitquarry_i18n::shared::repo::repo_not_found(locale, new.source_repo.as_str()),

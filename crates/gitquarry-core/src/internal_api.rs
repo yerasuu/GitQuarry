@@ -127,11 +127,18 @@ struct AuthorizeResponse {
 /// `POST /_internal/authorize` — the one place a real access decision ever
 /// gets made for federation's bearer-token layer; see `entities::AccessToken`'s
 /// own doc comment (in `gitquarry-federation`) on why that crate never
-/// computes a [`Permission`] itself.
+/// computes a [`Permission`] itself. Nobody holds any on a repo that doesn't
+/// exist or is soft-deleted.
 pub async fn handler_authorize(State(ctx): State<Arc<AppContext>>, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<AuthorizeRequest>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
+    if let Err(resp) = live_repo_or_404(&ctx, &req.repo).await {
+        return match resp.status() {
+            StatusCode::NOT_FOUND => json_response(StatusCode::OK, &AuthorizeResponse { ok: false }),
+            _ => *resp,
+        };
+    }
     let ok = match access::effective_permission_for(ctx.backend().as_ref(), &ctx.cipher, &req.username, &req.repo).await
     {
         Ok(perm) => perm >= Some(req.require),
@@ -169,7 +176,7 @@ pub async fn handler_authorize_and_summarize(State(ctx): State<Arc<AppContext>>,
             Ok(result) => result,
             Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.to_string()),
         };
-    if etag.is_none() {
+    if etag.is_none() || config.deleted_at.is_some() {
         return json_response(StatusCode::OK, &AuthorizeAndSummarizeResponse { ok: false, repo: None });
     }
     let ok =
@@ -222,7 +229,7 @@ fn listing_failed(error: &anyhow::Error) -> Response {
 }
 
 /// `GET /_internal/repos/public/{name}` — `None` (404) if `name` doesn't
-/// exist or isn't [`Visibility::Public`]. `name` is a path segment, not a
+/// exist, is soft-deleted or isn't [`Visibility::Public`]. `name` is a path segment, not a
 /// query param, since a repo's own full name already contains a `/`
 /// (`owner/repo`) — matches `core_client::CoreClient::public_repo`'s own
 /// unencoded `/repos/public/{name}` path.
@@ -235,7 +242,7 @@ pub async fn handler_public_repo(State(ctx): State<Arc<AppContext>>, Path(name):
     else {
         return json_error(StatusCode::NOT_FOUND, "no such repo");
     };
-    if etag.is_none() || config.visibility != Visibility::Public {
+    if etag.is_none() || config.deleted_at.is_some() || config.visibility != Visibility::Public {
         return json_error(StatusCode::NOT_FOUND, "no such repo");
     }
     json_response(StatusCode::OK, &repo_summary(&config))
@@ -257,23 +264,36 @@ pub async fn handler_uid_for_name(
     let Some(name) = params.get("name") else {
         return json_error(StatusCode::BAD_REQUEST, "missing ?name=");
     };
-    match storage::settings::resolve_repo_name(ctx.backend().as_ref(), &ctx.cipher, name).await {
-        Ok(Some(uid)) => json_response(
+    match live_repo_or_404(&ctx, name).await {
+        Ok(resolved) => json_response(
             StatusCode::OK,
             &UidForNameResponse {
-                uid: uid.as_str().to_string(),
+                uid: resolved.uid.as_str().to_string(),
             },
         ),
-        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such repo"),
-        Err(e) => json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(resp) => *resp,
     }
 }
 
-async fn resolved_repo_or_404(ctx: &AppContext, repo: &str) -> Result<ResolvedRepo, Box<Response>> {
-    match ctx.resolve_repo(repo).await {
-        Ok(Some(resolved)) => Ok(resolved),
-        Ok(None) => Err(Box::new(json_error(StatusCode::NOT_FOUND, "no such repo"))),
-        Err(e) => Err(Box::new(json_error(StatusCode::BAD_REQUEST, &e.to_string()))),
+/// The repo called `repo`, or the ready-to-return refusal. A soft-deleted one
+/// (`domain::repo::delete`) keeps its name and its grants for a restore, so
+/// resolving the name isn't enough: it is a 404 here as it is over git.
+async fn live_repo_or_404(ctx: &AppContext, repo: &str) -> Result<ResolvedRepo, Box<Response>> {
+    let resolved = match ctx.resolve_repo(repo).await {
+        Ok(Some(resolved)) => resolved,
+        Ok(None) => return Err(Box::new(json_error(StatusCode::NOT_FOUND, "no such repo"))),
+        Err(e) => return Err(Box::new(json_error(StatusCode::BAD_REQUEST, &e.to_string()))),
+    };
+    match resolved.remote.get_repo_config().await {
+        Ok((config, _etag)) if config.deleted_at.is_none() => Ok(resolved),
+        Ok(_) => Err(Box::new(json_error(StatusCode::NOT_FOUND, "no such repo"))),
+        Err(e) => {
+            tracing::error!(target: "gitquarry::internal_api", error = %format!("{e:#}"), "couldn't read a repo's config");
+            Err(Box::new(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal error",
+            )))
+        }
     }
 }
 
@@ -285,7 +305,7 @@ pub async fn handler_mr_list(
     let Some(repo) = params.get("repo") else {
         return json_error(StatusCode::BAD_REQUEST, "missing ?repo=");
     };
-    let target = match resolved_repo_or_404(&ctx, repo).await {
+    let target = match live_repo_or_404(&ctx, repo).await {
         Ok(target) => target,
         Err(resp) => return *resp,
     };
@@ -307,7 +327,7 @@ pub async fn handler_mr_detail(
     let Some(number) = params.get("number").and_then(|s| s.parse::<u64>().ok()) else {
         return json_error(StatusCode::BAD_REQUEST, "missing or invalid ?number=");
     };
-    let target = match resolved_repo_or_404(&ctx, repo).await {
+    let target = match live_repo_or_404(&ctx, repo).await {
         Ok(target) => target,
         Err(resp) => return *resp,
     };
@@ -358,7 +378,7 @@ pub async fn handler_mr_create(State(ctx): State<Arc<AppContext>>, body: Bytes) 
     let Ok(req) = serde_json::from_slice::<CreateMergeRequestBody>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    let target = match resolved_repo_or_404(&ctx, &req.repo).await {
+    let target = match live_repo_or_404(&ctx, &req.repo).await {
         Ok(target) => target,
         Err(resp) => return *resp,
     };
@@ -394,7 +414,7 @@ pub async fn handler_mr_comment(State(ctx): State<Arc<AppContext>>, body: Bytes)
     let Ok(req) = serde_json::from_slice::<CommentMergeRequestBody>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    let target = match resolved_repo_or_404(&ctx, &req.repo).await {
+    let target = match live_repo_or_404(&ctx, &req.repo).await {
         Ok(target) => target,
         Err(resp) => return *resp,
     };
@@ -434,7 +454,7 @@ pub async fn handler_mr_merge(State(ctx): State<Arc<AppContext>>, body: Bytes) -
     let Ok(req) = serde_json::from_slice::<MergeMergeRequestBody>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    let target = match resolved_repo_or_404(&ctx, &req.repo).await {
+    let target = match live_repo_or_404(&ctx, &req.repo).await {
         Ok(target) => target,
         Err(resp) => return *resp,
     };
