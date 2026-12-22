@@ -211,11 +211,12 @@ msg!(
 );
 
 msg!(
-    /// `webui::repo_settings::move_repo`: `new_namespace` doesn't resolve to
-    /// any existing user or group.
-    namespace_not_found(namespace: &str) {
-        Locale::Es => "namespace invalido: '{namespace}' no es un usuario ni un grupo existente",
-        Locale::En => "invalid namespace: '{namespace}' isn't an existing user or group",
+    /// `webui::repo_settings::move_repo`: `domain::repo::transfer_target`
+    /// refused `new_namespace`. One text whether it exists or not, so the
+    /// refusal doesn't reveal which namespaces do.
+    move_target_not_allowed(namespace: &str) {
+        Locale::Es => "no puedes mover el repo a '{namespace}': tiene que ser tu propio namespace o un grupo que gestiones",
+        Locale::En => "you can't move the repo to '{namespace}': it must be your own namespace or a group you manage",
     }
 );
 

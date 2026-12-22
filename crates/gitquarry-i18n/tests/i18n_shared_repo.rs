@@ -110,8 +110,9 @@ fn type_name_variants_differ_by_action() {
 }
 
 #[test]
-fn namespace_not_found_carries_the_namespace() {
-    assert!(namespace_not_found(Locale::Es, "foo").contains("foo"));
+fn move_target_not_allowed_carries_the_namespace() {
+    assert!(move_target_not_allowed(Locale::Es, "foo").contains("foo"));
+    assert!(move_target_not_allowed(Locale::En, "foo").contains("foo"));
 }
 
 #[test]

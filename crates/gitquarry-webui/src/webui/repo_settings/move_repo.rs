@@ -20,13 +20,19 @@ use maud::{Markup, PreEscaped, html};
 /// unchanged; the destination's `RepoConfig.owner` is set to
 /// `new_namespace` regardless of what `owner` said before the move, so it
 /// never disagrees with where the repo now lives.
-/// `Ok(Err(msg))` for a rejected move (bad confirm text, unknown namespace,
-/// same-repo destination, name already taken) — the caller folds that into
+/// A move to another namespace also needs `me` to be allowed there
+/// ([`domain::repo::transfer_target`]); the caller has already required
+/// `Owner` tier on the source. `me` is `None` only for the bootstrap-grant
+/// holder, who acts as the operator, so any existing namespace is fine.
+/// `Ok(Err(msg))` for a rejected move (bad confirm text, a namespace `me`
+/// may not use or that doesn't exist, same-repo destination, name already
+/// taken) — the caller folds that into
 /// `FlashOutcome::Invalid` and re-renders the settings page instead of
 /// losing it to the generic error page. `Err(AppError)` stays reserved for
 /// truly exceptional failures (backend/storage errors from `?` below).
 pub(super) async fn move_repo(
     ctx: &gitquarry_core::app::AppContext,
+    me: Option<&User>,
     resolved: &gitquarry_core::app::ResolvedRepo,
     name: &str,
     form: &RepoConfForm,
@@ -38,8 +44,17 @@ pub(super) async fn move_repo(
         )));
     }
     let new_namespace = form.new_namespace.trim();
-    let Some(new_owner) = domain::repo::resolve_owner_ref(ctx, new_namespace).await? else {
-        return Ok(Err(gitquarry_i18n::shared::repo::namespace_not_found(
+    let current_namespace = name.rsplit_once('/').map(|(ns, _)| ns);
+    let new_owner = match me {
+        // A rename inside the repo's own namespace keeps its owner, which a
+        // repo-level `Owner` may not manage (a group repo granted to them).
+        Some(me) if current_namespace != Some(new_namespace) => {
+            domain::repo::transfer_target(ctx, me, new_namespace).await?
+        }
+        _ => domain::repo::resolve_owner_ref(ctx, new_namespace).await?,
+    };
+    let Some(new_owner) = new_owner else {
+        return Ok(Err(gitquarry_i18n::shared::repo::move_target_not_allowed(
             locale,
             new_namespace,
         )));

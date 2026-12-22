@@ -221,10 +221,10 @@ pub(crate) async fn handler_repo_conf_post(
     };
     let users = access::list_all_users(&ctx.backend(), &ctx.cipher).await?;
     let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
-    let actor = login::current_user(&ctx, &headers)
-        .await
-        .map(|u| u.username)
-        .unwrap_or_default();
+    // `None` only for the bootstrap-grant holder, who acts as the operator
+    // before any login exists (see `require_repo_authority`).
+    let me = login::current_user(&ctx, &headers).await;
+    let actor = me.as_ref().map_or("", |u| u.username.as_str());
 
     let mut shown_preview = None;
     let mut shown_diff = None;
@@ -240,7 +240,7 @@ pub(crate) async fn handler_repo_conf_post(
             gitquarry_core::storage::audit::record(
                 ctx.backend().as_ref(),
                 &ctx.cipher,
-                &actor,
+                actor,
                 "repo.delete",
                 &name,
                 None,
@@ -256,7 +256,7 @@ pub(crate) async fn handler_repo_conf_post(
             gitquarry_core::storage::audit::record(
                 ctx.backend().as_ref(),
                 &ctx.cipher,
-                &actor,
+                actor,
                 "repo.purge",
                 &name,
                 None,
@@ -269,7 +269,7 @@ pub(crate) async fn handler_repo_conf_post(
             gitquarry_core::storage::audit::record(
                 ctx.backend().as_ref(),
                 &ctx.cipher,
-                &actor,
+                actor,
                 "repo.restore",
                 &name,
                 None,
@@ -277,13 +277,13 @@ pub(crate) async fn handler_repo_conf_post(
             .await;
             return Ok(Redirect::to(&repo_link(&name, "settings", "").to_string()).into_response());
         }
-        "move_repo" => match move_repo::move_repo(&ctx, &resolved, &name, &form, locale).await? {
+        "move_repo" => match move_repo::move_repo(&ctx, me.as_ref(), &resolved, &name, &form, locale).await? {
             Err(msg) => FlashOutcome::Invalid(msg),
             Ok(new_name) => {
                 gitquarry_core::storage::audit::record(
                     ctx.backend().as_ref(),
                     &ctx.cipher,
-                    &actor,
+                    actor,
                     "repo.move",
                     &name,
                     Some(new_name.clone()),
@@ -292,48 +292,48 @@ pub(crate) async fn handler_repo_conf_post(
                 return Ok(Redirect::to(&format!("/{}", url_encode(&new_name))).into_response());
             }
         },
-        "set_perm" => permissions::save_perm(&ctx, &resolved, &name, &form, &actor, locale).await?,
+        "set_perm" => permissions::save_perm(&ctx, &resolved, &name, &form, actor, locale).await?,
         "set_default_branch" => {
-            default_branch::save_default_branch(&ctx, &resolved, &name, &form, &actor, locale).await?
+            default_branch::save_default_branch(&ctx, &resolved, &name, &form, actor, locale).await?
         }
         "set_protected_branches" => {
-            protected_branches::save_protected_branches(&ctx, &resolved, &name, &form, &actor, locale).await?
+            protected_branches::save_protected_branches(&ctx, &resolved, &name, &form, actor, locale).await?
         }
         "set_protected_tags" => {
-            protected_tags::save_protected_tags(&ctx, &resolved, &name, &form, &actor, locale).await?
+            protected_tags::save_protected_tags(&ctx, &resolved, &name, &form, actor, locale).await?
         }
         "set_require_signed_commits" => {
-            require_signed_commits::save_require_signed_commits(&ctx, &resolved, &name, &form, &actor, locale).await?
+            require_signed_commits::save_require_signed_commits(&ctx, &resolved, &name, &form, actor, locale).await?
         }
-        "set_topics" => topics::save_topics(&ctx, &resolved, &name, &form, &actor).await?,
+        "set_topics" => topics::save_topics(&ctx, &resolved, &name, &form, actor).await?,
         "set_required_reviewers" => {
-            required_reviewers::save_required_reviewers(&ctx, &resolved, &name, &form, &actor, locale).await?
+            required_reviewers::save_required_reviewers(&ctx, &resolved, &name, &form, actor, locale).await?
         }
         "set_close_issues_on" => {
-            close_issues::save_close_issues_on(&ctx, &resolved, &name, &form, &actor, locale).await?
+            close_issues::save_close_issues_on(&ctx, &resolved, &name, &form, actor, locale).await?
         }
-        "set_labels" => labels::save_labels(&ctx, &resolved, &name, &form, &actor).await?,
-        "set_workflow_states" => workflow::save_workflow(&ctx, &resolved, &name, &form, &actor, locale).await?,
+        "set_labels" => labels::save_labels(&ctx, &resolved, &name, &form, actor).await?,
+        "set_workflow_states" => workflow::save_workflow(&ctx, &resolved, &name, &form, actor, locale).await?,
         "set_issue_priorities" => {
-            issue_fields::save_issue_field(&ctx, &resolved, &name, &form, &actor, IssueField::Priority, locale).await?
+            issue_fields::save_issue_field(&ctx, &resolved, &name, &form, actor, IssueField::Priority, locale).await?
         }
         "set_issue_kinds" => {
-            issue_fields::save_issue_field(&ctx, &resolved, &name, &form, &actor, IssueField::Kind, locale).await?
+            issue_fields::save_issue_field(&ctx, &resolved, &name, &form, actor, IssueField::Kind, locale).await?
         }
-        "set_lfs_max_blob_size" => lfs_limit::save_lfs_max_blob_size(&ctx, &resolved, &name, &form, &actor).await?,
+        "set_lfs_max_blob_size" => lfs_limit::save_lfs_max_blob_size(&ctx, &resolved, &name, &form, actor).await?,
         "add_mirror" | "edit_mirror" | "sync_mirror_now" => {
-            mirrors::save_mirror(&ctx, &resolved, &name, &form, &actor, locale).await?
+            mirrors::save_mirror(&ctx, &resolved, &name, &form, actor, locale).await?
         }
         "delete_mirror" => {
-            let (outcome, confirm) = mirrors::delete_mirror(&ctx, &resolved, &name, &form, &actor, locale).await?;
+            let (outcome, confirm) = mirrors::delete_mirror(&ctx, &resolved, &name, &form, actor, locale).await?;
             shown_delete = confirm;
             outcome
         }
         "approve_deletions" | "discard_deletions" | "restore_deletion" | "preview_deletions" => {
-            mirror_deletions::save_deletions(&ctx, &resolved, &name, &form, &actor, locale).await?
+            mirror_deletions::save_deletions(&ctx, &resolved, &name, &form, actor, locale).await?
         }
         "restore_release_trash" | "purge_release_trash" => {
-            release_trash::save_release_trash(&ctx, &resolved, &name, &form, &actor, locale).await?
+            release_trash::save_release_trash(&ctx, &resolved, &name, &form, actor, locale).await?
         }
         "view_mirror_diff" => {
             let (outcome, diff) = mirror_diff::view_diff(&ctx, &resolved, &form, locale).await?;
@@ -341,7 +341,7 @@ pub(crate) async fn handler_repo_conf_post(
             outcome
         }
         "preview_mirror_force" | "apply_mirror_force" | "restore_mirror_force" => {
-            let (outcome, force) = mirror_force::save_force(&ctx, &resolved, &form, &actor, locale).await?;
+            let (outcome, force) = mirror_force::save_force(&ctx, &resolved, &form, actor, locale).await?;
             shown_force = force;
             outcome
         }
@@ -351,17 +351,17 @@ pub(crate) async fn handler_repo_conf_post(
         | "preview_publish_mirror"
         | "publish_mirror_now" => {
             let (outcome, preview) =
-                publish_mirrors::save_publish_mirror(&ctx, &resolved, &name, &form, &actor, locale).await?;
+                publish_mirrors::save_publish_mirror(&ctx, &resolved, &name, &form, actor, locale).await?;
             shown_preview = preview;
             outcome
         }
         "add_webhook" | "edit_webhook" | "rotate_webhook_secret" | "delete_webhook" => {
-            let (outcome, secret) = webhooks::save_webhook(&ctx, &resolved, &name, &form, &actor, locale).await?;
+            let (outcome, secret) = webhooks::save_webhook(&ctx, &resolved, &name, &form, actor, locale).await?;
             shown_secret = secret;
             outcome
         }
-        "redeliver_webhook" => webhooks::redeliver(&ctx, &resolved, &name, &form, &actor, locale).await,
-        _ => general::save_conf(&ctx, &resolved, &name, &form, &actor).await?,
+        "redeliver_webhook" => webhooks::redeliver(&ctx, &resolved, &name, &form, actor, locale).await,
+        _ => general::save_conf(&ctx, &resolved, &name, &form, actor).await?,
     };
     let is_async = headers.contains_key(super::ASYNC_HEADER);
     let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);

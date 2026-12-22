@@ -55,9 +55,9 @@ pub fn grace_seconds_remaining(deleted_at: u64) -> u64 {
 /// Resolves a namespace string (a form field naming a username or group) to
 /// the [`OwnerRef`] it names — user tried first, then group, matching
 /// [`access::reserve_namespace`]'s "never both" invariant. `None` if
-/// neither exists. The one existence-only lookup shared by `/_new`'s
-/// namespace field and the settings-tab owner-transfer/move forms — not by
-/// a fork, whose namespace is authorization-gated: see [`fork_owner`].
+/// neither exists. The existence-only lookup behind `/_new`'s namespace
+/// field — not behind a fork or a move to another namespace, which are
+/// authorization-gated: see [`fork_owner`] and [`transfer_target`].
 pub async fn resolve_owner_ref(ctx: &AppContext, namespace: &str) -> Result<Option<OwnerRef>> {
     if let Some(user) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, namespace)
         .await?
@@ -105,6 +105,28 @@ pub async fn fork_owner(ctx: &AppContext, me: &User, namespace: &str) -> Result<
     }
     let group = access::get_group(backend.as_ref(), &ctx.cipher, namespace).await?.0;
     Ok(group.map(|g| OwnerRef::Group(g.uid)))
+}
+
+/// The owner a repo moved by `me` into `namespace` gets: the same answer as
+/// [`fork_owner`], plus any existing namespace for a global admin. A move
+/// into another person's personal namespace is refused even when it exists,
+/// because there is no acceptance step on their side; `None` covers that, a
+/// group `me` doesn't manage and a namespace that doesn't exist alike, so a
+/// refusal doesn't tell which of them it was.
+///
+/// Only the destination is decided here: the caller must already have
+/// checked that `me` may manage the repo's members
+/// (`access::can_manage_repo_members`). The operator CLI moves without an
+/// actor and so never calls this.
+///
+/// # Errors
+///
+/// Storage failures reading the user, the group or its ancestors.
+pub async fn transfer_target(ctx: &AppContext, me: &User, namespace: &str) -> Result<Option<OwnerRef>> {
+    if me.is_admin {
+        return resolve_owner_ref(ctx, namespace).await;
+    }
+    fork_owner(ctx, me, namespace).await
 }
 
 /// The display name and full name of a new repo typed as `name` under

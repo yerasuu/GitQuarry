@@ -8,7 +8,9 @@
 //! Authorizes nothing: [`repo_select::select`] reads private repos too, and
 //! every caller must already have decided its actor may act on everything
 //! the selector can match (an instance admin, or a selector narrowed to what
-//! the actor may manage). Purge is not an action here on purpose: a
+//! the actor may manage), and for a move also that the actor may put repos
+//! in the destination ([`repo::transfer_target`]); [`plan`] only checks that
+//! it exists. Purge is not an action here on purpose: a
 //! [`BatchAction`] is something its opposite undoes, and purge isn't. The
 //! bulk purge lives in the operator CLI (`gitquarry repos purge`, in
 //! `gitquarry-domain`'s `commands::repos::purge`), which adds what makes it
