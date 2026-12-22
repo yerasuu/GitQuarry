@@ -14,6 +14,13 @@ form button { font-family: inherit; font-size: 16px; padding: var(--pad-y-sm) va
               box-shadow: 0 1px 0 rgba(0, 0, 0, 0.05); transition: background-color .15s ease, border-color .15s ease; }
 form button:hover { background: var(--surface-3); border-color: var(--border-strongest); }
 form button:active { background: var(--surface-4); box-shadow: none; }
+/* The crimson preset's dark `--accent-600` (button hover fill) is too dark for
+   `--accent-fg` text in dark.css; same selectors as styler's own so this wins by order. */
+:root[data-accent='crimson'][data-theme='dark'] { --accent-600: #f48f88; }
+@media (prefers-color-scheme: dark) { :root[data-accent='crimson']:not([data-theme='light']) { --accent-600: #f48f88; } }
+/* styler's `:root[data-theme=light]` resets `--text-muted` to its gray-500 (4.2:1
+   on `.badge`'s fill) after light.css's own alias; restore the alias. */
+:root[data-theme='light'] { --text-muted: var(--fg2); }
 /* `.btn` itself is no longer defined here — `vendor/styler.css`'s own
    `button, .btn` rule (solid accent fill, shadow, `.secondary`/`.danger`
    variants) applies directly now, already keyed to this project's own

@@ -25,3 +25,6 @@
   /* No `--danger` alias here either — see light.css's matching comment. */
   --ok: var(--sig-good); --info: var(--link);
   --warn: #d9a441;
+  /* Dark text on the light dark-theme accent (white on `--accent` is 3.1:1),
+     and a lighter `.badge.warn` text (styler's `#b45309` is 3.6:1 on `--bg`). */
+  --accent-fg: #15171a; --warn-600: #f0b45a;
