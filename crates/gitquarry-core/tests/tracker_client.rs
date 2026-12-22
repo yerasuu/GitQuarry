@@ -1,0 +1,269 @@
+use axum::Router;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use gitquarry_core::app::TrackerLink;
+use gitquarry_core::tracker_client::{self, TrackerRefusal};
+use gitquarry_wire::Uid;
+use gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const TOKEN: &str = "s3cret-internal-token";
+
+struct Hit {
+    target: String,
+    token: Option<String>,
+}
+
+#[derive(Clone)]
+struct Fake {
+    status: StatusCode,
+    body: &'static str,
+    seen: Arc<Mutex<Vec<Hit>>>,
+}
+
+async fn answer(State(fake): State<Fake>, uri: Uri, headers: HeaderMap) -> Response {
+    let token = headers
+        .get(INTERNAL_TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    fake.seen.lock().unwrap().push(Hit {
+        target: uri.to_string(),
+        token,
+    });
+    (fake.status, [("content-type", "application/json")], fake.body).into_response()
+}
+
+/// A tracker that answers every request with `status` and `body`, recording
+/// each request target and the token it carried.
+async fn tracker_answering(status: StatusCode, body: &'static str) -> (TrackerLink, Fake) {
+    let fake = Fake {
+        status,
+        body,
+        seen: Arc::default(),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().fallback(answer).with_state(fake.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (link(format!("http://{addr}")), fake)
+}
+
+fn link(base_url: String) -> TrackerLink {
+    TrackerLink {
+        base_url,
+        internal_token: TOKEN.to_string(),
+        http: gitquarry_wire::ipc::loopback_client().unwrap(),
+    }
+}
+
+fn uid() -> Uid {
+    Uid::from("abc123".to_string())
+}
+
+fn last_target(fake: &Fake) -> String {
+    fake.seen.lock().unwrap().last().unwrap().target.clone()
+}
+
+#[tokio::test]
+async fn a_request_carries_the_internal_token_and_the_repo_uid() {
+    let (tracker, fake) = tracker_answering(StatusCode::OK, "[]").await;
+    let issues = tracker_client::list_issues(&tracker, &uid(), None).await.unwrap();
+    assert!(issues.is_empty());
+    let seen = fake.seen.lock().unwrap();
+    assert_eq!(seen[0].target, "/_internal/issues?uid=abc123");
+    assert_eq!(seen[0].token.as_deref(), Some(TOKEN));
+}
+
+#[tokio::test]
+async fn a_base_url_with_a_trailing_slash_does_not_double_it() {
+    let (mut tracker, fake) = tracker_answering(StatusCode::OK, "[]").await;
+    tracker.base_url.push('/');
+    tracker_client::list_milestones(&tracker, &uid()).await.unwrap();
+    assert_eq!(last_target(&fake), "/_internal/milestones?uid=abc123");
+}
+
+#[tokio::test]
+async fn query_values_are_encoded_as_one_value_each() {
+    let (tracker, fake) = tracker_answering(StatusCode::OK, "[]").await;
+    tracker_client::list_issues(&tracker, &uid(), Some("a&uid=evil#x y"))
+        .await
+        .unwrap();
+    let target = last_target(&fake);
+    assert!(target.starts_with("/_internal/issues?uid=abc123&status="), "{target}");
+    assert!(!target.contains('#') && !target.contains(' '), "{target}");
+    assert_eq!(target.matches("uid=").count(), 1, "{target}");
+    assert!(target.contains("status=a%26uid%3Devil%23x+y"), "{target}");
+}
+
+#[tokio::test]
+async fn a_uid_with_separators_stays_in_its_query_value() {
+    let (tracker, fake) = tracker_answering(StatusCode::OK, "[]").await;
+    let hostile = Uid::from("x&uid=other/../y".to_string());
+    tracker_client::list_issues(&tracker, &hostile, None).await.unwrap();
+    assert_eq!(last_target(&fake), "/_internal/issues?uid=x%26uid%3Dother%2F..%2Fy");
+}
+
+#[tokio::test]
+async fn a_comment_id_is_one_percent_encoded_path_segment() {
+    let (tracker, fake) = tracker_answering(StatusCode::OK, "").await;
+    for (id, encoded) in [
+        ("a/b", "a%2Fb"),
+        ("100%", "100%25"),
+        ("two words", "two%20words"),
+        ("ñandú", "%C3%B1and%C3%BA"),
+        ("a?b#c", "a%3Fb%23c"),
+    ] {
+        tracker_client::delete_issue_comment(&tracker, &uid(), 7, id, "ann", false)
+            .await
+            .unwrap();
+        assert_eq!(
+            last_target(&fake),
+            format!("/_internal/issues/7/comments/{encoded}/delete?uid=abc123")
+        );
+    }
+}
+
+#[tokio::test]
+async fn dot_segments_in_a_comment_id_cannot_climb_out_of_the_comments_path() {
+    let (tracker, fake) = tracker_answering(StatusCode::OK, "").await;
+    for id in [".", "..", "../../board"] {
+        tracker_client::delete_issue_comment(&tracker, &uid(), 7, id, "ann", false)
+            .await
+            .unwrap();
+        let target = last_target(&fake);
+        let path = target.split('?').next().unwrap();
+        assert!(path.starts_with("/_internal/issues/7/comments/"), "{id}: {target}");
+        assert!(path.ends_with("/delete"), "{id}: {target}");
+        assert!(!path.contains("/board"), "{id}: {target}");
+    }
+}
+
+#[tokio::test]
+async fn a_404_on_a_lookup_is_none_not_an_error() {
+    let (tracker, _) = tracker_answering(StatusCode::NOT_FOUND, "{\"error\":\"no such issue\"}").await;
+    assert!(tracker_client::get_issue(&tracker, &uid(), 9).await.unwrap().is_none());
+    assert!(
+        tracker_client::issue_relations(&tracker, &uid(), 9)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        tracker_client::list_issues(&tracker, &uid(), None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_404_on_a_write_is_a_refusal() {
+    let (tracker, _) = tracker_answering(StatusCode::NOT_FOUND, "{\"error\":\"no such issue\"}").await;
+    let err = tracker_client::reopen_issue(&tracker, &uid(), 9).await.unwrap_err();
+    let refusal = err.downcast_ref::<TrackerRefusal>().unwrap();
+    assert_eq!(refusal.status, StatusCode::NOT_FOUND);
+    assert_eq!(refusal.message, "no such issue");
+}
+
+#[tokio::test]
+async fn a_409_with_a_typed_body_is_a_refusal_carrying_its_message() {
+    let (tracker, _) = tracker_answering(StatusCode::CONFLICT, "{\"error\":\"edit_conflict\"}").await;
+    let err = tracker_client::close_issue(&tracker, &uid(), 3, "ann")
+        .await
+        .unwrap_err();
+    let refusal = err.downcast_ref::<TrackerRefusal>().unwrap();
+    assert_eq!(refusal.status, StatusCode::CONFLICT);
+    assert_eq!(refusal.to_string(), "edit_conflict");
+}
+
+#[tokio::test]
+async fn a_4xx_with_an_unparsable_body_is_a_refusal_naming_only_the_status() {
+    let (tracker, _) = tracker_answering(StatusCode::FORBIDDEN, "<html>proxy says no</html>").await;
+    let err = tracker_client::close_milestone(&tracker, &uid(), 1).await.unwrap_err();
+    let refusal = err.downcast_ref::<TrackerRefusal>().unwrap();
+    assert_eq!(refusal.status, StatusCode::FORBIDDEN);
+    assert!(refusal.message.contains("403"), "{}", refusal.message);
+    assert!(!refusal.message.contains("proxy"), "{}", refusal.message);
+}
+
+#[tokio::test]
+async fn a_5xx_is_a_plain_error_not_a_refusal() {
+    let (tracker, _) = tracker_answering(StatusCode::INTERNAL_SERVER_ERROR, "{\"error\":\"disk exploded\"}").await;
+    let err = tracker_client::get_board(&tracker, &uid()).await.unwrap_err();
+    assert!(err.downcast_ref::<TrackerRefusal>().is_none());
+    assert!(err.to_string().contains("500"), "{err}");
+}
+
+#[tokio::test]
+async fn a_5xx_with_an_unparsable_body_neither_echoes_it_nor_the_token() {
+    let (tracker, _) = tracker_answering(StatusCode::BAD_GATEWAY, "<html>upstream leaked stuff</html>").await;
+    let err = tracker_client::add_issue_comment(&tracker, &uid(), 1, "ann", "hi")
+        .await
+        .unwrap_err();
+    assert!(err.downcast_ref::<TrackerRefusal>().is_none());
+    let text = format!("{err:#}");
+    assert!(text.contains("502"), "{text}");
+    assert!(!text.contains("leaked") && !text.contains(TOKEN), "{text}");
+}
+
+#[tokio::test]
+async fn a_success_body_that_is_not_json_is_an_error() {
+    let (tracker, _) = tracker_answering(StatusCode::OK, "not json").await;
+    let err = tracker_client::get_issue(&tracker, &uid(), 1).await.unwrap_err();
+    assert!(err.to_string().contains("wasn't valid JSON"), "{err}");
+    assert!(!format!("{err:#}").contains(TOKEN));
+}
+
+#[tokio::test]
+async fn a_boolean_write_returns_what_tracker_answers() {
+    let (tracker, fake) = tracker_answering(StatusCode::OK, "false").await;
+    assert!(
+        !tracker_client::transition_issue(&tracker, &uid(), 4, "done")
+            .await
+            .unwrap()
+    );
+    assert_eq!(last_target(&fake), "/_internal/issues/4/transition?uid=abc123");
+}
+
+#[tokio::test]
+async fn a_connection_refused_error_does_not_carry_the_token() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let tracker = link(format!("http://{addr}"));
+    let err = tracker_client::list_milestones(&tracker, &uid()).await.unwrap_err();
+    assert!(err.downcast_ref::<TrackerRefusal>().is_none());
+    assert!(err.to_string().contains("couldn't reach gitquarry-tracker"), "{err}");
+    assert!(!format!("{err:#}").contains(TOKEN));
+}
+
+#[tokio::test]
+async fn a_tracker_that_never_answers_times_out() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().fallback(|| async {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        StatusCode::OK
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut tracker = link(format!("http://{addr}"));
+    tracker.http = reqwest::Client::builder()
+        .timeout(Duration::from_millis(200))
+        .build()
+        .unwrap();
+    let err = tracker_client::get_board(&tracker, &uid()).await.unwrap_err();
+    assert!(err.to_string().contains("couldn't reach gitquarry-tracker"), "{err}");
+    assert!(err.chain().any(|c| c.to_string().contains("timed out")), "{err:#}");
+}
+
+#[tokio::test]
+async fn an_unusable_base_url_fails_before_any_request() {
+    let tracker = link("not a url".to_string());
+    let err = tracker_client::list_issues(&tracker, &uid(), None).await.unwrap_err();
+    assert!(err.to_string().contains("isn't a valid URL"), "{err}");
+    let tracker = link("mailto:ops@example.com".to_string());
+    let err = tracker_client::list_issues(&tracker, &uid(), None).await.unwrap_err();
+    assert!(err.to_string().contains("can't carry a path"), "{err}");
+}
