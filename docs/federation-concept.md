@@ -244,6 +244,9 @@ is re-adding a name that is currently banned (unban first).
   `/_peers`.
 - Core fetches from an `ssh://` peer at the checked address with
   `HostKeyAlias`, batch mode, and its own `core.sshCommand`.
+- Every git run against a peer ignores the server account's own git setup:
+  system and user git config, credential helpers and `~/.netrc`. ssh keys and
+  `~/.ssh/config` still apply.
 - A peer linked by gossip must have its git URL on the host of its web URL; an
   admin may link a peer whose git service is elsewhere.
 

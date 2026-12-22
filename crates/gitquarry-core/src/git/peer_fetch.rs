@@ -129,9 +129,14 @@ pub(super) async fn run_peer(
     // POSIX `ulimit -f` counts 512-byte blocks.
     let blocks = limits.max_pack_bytes.div_ceil(512).max(1).to_string();
     let mut cmd = Command::from(gitquarry_config::child_command("sh"));
-    if let Some(dir) = git_dir {
-        cmd.env("GIT_DIR", dir);
-    }
+    match git_dir {
+        Some(dir) => cmd.env("GIT_DIR", dir),
+        // Without a repository git looks for one from the working directory
+        // up, and the server may have been started inside a checkout whose
+        // config is no more this peer's business than the operator's.
+        None => cmd.current_dir("/"),
+    };
+    isolate(&mut cmd);
     cmd.args([
         OsStr::new("-c"),
         OsStr::new("ulimit -f \"$1\" || exit 125; shift; exec git \"$@\""),
@@ -140,6 +145,7 @@ pub(super) async fn run_peer(
     ])
     .args(peer.git_args())
     .args(STALL_ARGS)
+    .args(["-c", "credential.helper="])
     .args(args)
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
@@ -176,6 +182,20 @@ pub(super) async fn run_peer(
         );
     }
     Ok(out.stdout)
+}
+
+/// Takes the server account's own git setup away from `cmd`: a peer that
+/// answers 401 would otherwise be sent whatever its credential helper or
+/// curl's `~/.netrc` has for that host, and an `insteadOf` would send git to
+/// an address nobody checked. Nothing a peer fetch needs is lost: a peer's
+/// public repos take no credential, its settings travel as `-c` options, and
+/// ssh finds `~/.ssh` through the user database rather than `HOME`.
+fn isolate(cmd: &mut Command) {
+    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // Not a directory, so no dotfile can exist under it.
+        .env("HOME", "/dev/null");
 }
 
 /// Kills a git run's whole process group when dropped, which is what happens

@@ -72,6 +72,12 @@ pub async fn check(url: &str, transport: PeerTransport) -> Result<CheckedPeerUrl
     .into_iter()
     .flat_map(|value| [OsString::from("-c"), OsString::from(value)])
     .collect();
+    if scheme == "ssh" {
+        // A prompt has nobody to answer it, and ssh asking for one from its
+        // own process group is stopped by the terminal until the timeout.
+        git_args.push(OsString::from("-c"));
+        git_args.push(OsString::from("core.sshCommand=ssh -o BatchMode=yes"));
+    }
     if transport == PeerTransport::AllowInsecure {
         return Ok(CheckedPeerUrl {
             url: url.to_string(),
@@ -146,11 +152,9 @@ pub async fn check(url: &str, transport: PeerTransport) -> Result<CheckedPeerUrl
 /// git, so the URL is rewritten to the first checked address instead, and
 /// `HostKeyAlias` keeps the host key looked up and recorded under the name,
 /// in the `[host]:port` form ssh itself uses off port 22 (the alias replaces
-/// that whole key, port included). This replaces any `core.sshCommand` of
-/// the server's own git config for peer fetches; `BatchMode` makes a host
-/// key or password prompt fail instead of waiting for an answer nobody can
-/// give. `host` passed [`require_plain_address`], so it can't break out of
-/// the quotes.
+/// that whole key, port included). git takes the last `core.sshCommand` it is
+/// given, so this one replaces the plain one of [`check`]. `host` passed
+/// [`require_plain_address`], so it can't break out of the quotes.
 fn pin_ssh(
     mut parsed: reqwest::Url,
     host: String,

@@ -355,6 +355,12 @@ serves for the running version.
   repos: a peer holds at most 2 of the 4 fetches from peers that run at once,
   and listing its refs, not just fetching them, gives up on a connection that
   has been stalled for a minute.
+- A peer that answers 401 is no longer sent the git credentials of the account
+  the server runs as. git runs against a peer ignore that account's
+  `~/.gitconfig`, `/etc/gitconfig`, credential helpers and `~/.netrc`. If you
+  relied on one of them to reach a peer, move a private CA (`http.sslCAInfo`)
+  to the system trust store and an ssh key (`core.sshCommand`) to
+  `~/.ssh/config`; `http.proxy` no longer applies to peers.
 
 ## [0.7.0] — 2026-12-19
 

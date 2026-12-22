@@ -181,3 +181,82 @@ async fn an_ssh_peer_is_pinned_to_the_checked_address() {
     let args: Vec<String> = checked.git_args().map(|a| a.to_string_lossy().into_owned()).collect();
     assert!(args.iter().any(|a| a.contains("HostKeyAlias=github.com")), "{args:?}");
 }
+
+/// A peer that asks for Basic credentials and keeps every one it is sent,
+/// and the count of requests it got.
+async fn credential_hungry_peer() -> (String, Arc<std::sync::Mutex<Vec<String>>>, Arc<AtomicUsize>) {
+    use axum::http::{HeaderMap, StatusCode, header};
+    let (got, hits) = (
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let (seen, counter) = (Arc::clone(&got), Arc::clone(&hits));
+    let app = axum::Router::new().fallback(move |headers: HeaderMap| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        if let Some(value) = headers.get(header::AUTHORIZATION) {
+            seen.lock().unwrap().push(value.to_str().unwrap().to_string());
+        }
+        async {
+            (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Basic realm=\"peer\"")],
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), got, hits)
+}
+
+/// The account this server runs as may have git credentials of its own, in
+/// a helper or in curl's `.netrc`, and a peer only has to answer 401 to ask
+/// for them. The test binary runs itself again with such an account's `HOME`.
+#[tokio::test]
+async fn a_peer_that_asks_for_credentials_never_gets_the_operators() {
+    for (file, contents) in [
+        (
+            ".gitconfig",
+            "[credential]\n\thelper = \"!f() { echo username=op; echo password=hunter2; }; f\"\n",
+        ),
+        (".netrc", "default login op password hunter2\n"),
+        (
+            ".gitconfig",
+            "[http]\n\textraHeader = \"Authorization: Basic b3A6aHVudGVyMg==\"\n",
+        ),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(file), contents).unwrap();
+        let out = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--ignored", "--nocapture", "view_a_credential_hungry_peer"])
+            .env("HOME", home.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .await
+            .unwrap();
+        let report = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{contents}{report}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(report.contains("1 passed"), "the child test didn't run: {report}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "run by a_peer_that_asks_for_credentials_never_gets_the_operators, in the environment it sets"]
+async fn view_a_credential_hungry_peer() {
+    let (peer, got, hits) = credential_hungry_peer().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::lab_peers(dir.path());
+
+    assert!(
+        ctx.open_remote_mirror_at("instance-b", &peer, "acme/demo")
+            .await
+            .is_err()
+    );
+
+    assert!(hits.load(Ordering::SeqCst) > 0, "git never reached the peer");
+    assert_eq!(*got.lock().unwrap(), Vec::<String>::new());
+}
