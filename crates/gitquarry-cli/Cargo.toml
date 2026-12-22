@@ -19,6 +19,10 @@ rand = { workspace = true }
 # `stream` for release assets: uploads read the file and downloads write it
 # chunk by chunk, never holding a whole asset in memory.
 reqwest = { workspace = true, features = ["stream"] }
+# The official MCP SDK, for `gq mcp`. Pinned exactly: a new release can change
+# which protocol revisions the server answers, so each one is tested first.
+# No macros, HTTP or client features: only the stdio server.
+rmcp = { version = "=3.16.0", default-features = false, features = ["server", "transport-io"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros", "fs", "io-std", "io-util", "time"] }

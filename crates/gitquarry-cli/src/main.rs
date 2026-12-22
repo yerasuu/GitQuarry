@@ -23,7 +23,12 @@ async fn main() -> ExitCode {
         Err(e) => e.exit(),
     };
     let out = Output {
-        json: cli.global.json || matches!(cli.command, cli::Command::Api(_)),
+        // `gq mcp` owns stdout for JSON-RPC, so its failures go to stderr alone.
+        json: match cli.command {
+            cli::Command::Mcp => false,
+            cli::Command::Api(_) => true,
+            _ => cli.global.json,
+        },
         verbose: cli.global.verbose,
     };
     match commands::run(cli, out).await {
@@ -37,8 +42,13 @@ async fn main() -> ExitCode {
 
 /// Clap's own message on stderr, exit 2; under `--json` also the error
 /// document on stdout, so a caller parsing stdout never meets an empty one.
+/// Not for `gq mcp`, whose stdout carries JSON-RPC and nothing else.
 fn usage_error(e: &clap::Error) -> ExitCode {
-    if std::env::args_os().any(|arg| arg == "--json") {
+    let mcp = std::env::args_os()
+        .skip(1)
+        .find(|arg| !arg.to_string_lossy().starts_with('-'))
+        .is_some_and(|command| command == "mcp");
+    if !mcp && std::env::args_os().any(|arg| arg == "--json") {
         let rendered = e.render().to_string();
         let first = rendered.lines().next().unwrap_or_default();
         let message = first.strip_prefix("error: ").unwrap_or(first);

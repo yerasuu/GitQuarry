@@ -7,6 +7,7 @@ pub mod board;
 pub mod code;
 pub mod group;
 pub mod issue;
+pub mod mcp;
 pub mod milestone;
 pub mod mr;
 pub mod release;
@@ -58,6 +59,7 @@ pub async fn run(cli: Cli, out: Output) -> Result<()> {
         Command::Milestone(command) => milestone::run(command, &ctx).await,
         Command::Board(command) => board::run(command, &ctx).await,
         Command::Api(args) => api::run(args, &ctx).await,
+        Command::Mcp => mcp::run(&ctx).await,
         Command::Completion { shell } => {
             output::completion(shell, &mut Cli::command());
             Ok(())

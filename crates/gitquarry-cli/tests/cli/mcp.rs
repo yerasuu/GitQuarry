@@ -1,0 +1,626 @@
+//! `gq mcp` driven as an MCP client drives it: JSON-RPC lines on its stdin
+//! and stdout, against a real server.
+
+use crate::server::{REPO, Run, Server, run_gq};
+use gitquarry_core::auth::entities::ApiScope;
+use gitquarry_core::storage::entities::Visibility;
+use serde_json::{Value, json};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdin, ChildStdout};
+
+const MODERN: &str = "2026-07-28";
+const TOOLS: [&str; 9] = [
+    "whoami",
+    "list_repos",
+    "get_repo",
+    "get_tree",
+    "get_blob",
+    "search_code",
+    "search",
+    "list_commits",
+    "get_diff",
+];
+
+/// One `gq mcp` process. Every line it writes is checked to be JSON-RPC and
+/// not to hold the token.
+struct Session {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: Lines<BufReader<ChildStdout>>,
+    token: String,
+    next_id: u64,
+    /// Whether requests carry the per-request `_meta` of 2026-07-28.
+    modern: bool,
+}
+
+impl Session {
+    fn spawn(server: &Server, token: &str, args: &[&str]) -> Session {
+        let home = server.home.path();
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_gq"))
+            .arg("mcp")
+            .args(args)
+            .env_clear()
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("GQ_HOST", &server.url)
+            .env("GQ_TOKEN", token)
+            .current_dir(home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("starting gq mcp");
+        Session {
+            stdin: child.stdin.take().unwrap(),
+            stdout: BufReader::new(child.stdout.take().unwrap()).lines(),
+            child,
+            token: token.to_string(),
+            next_id: 0,
+            modern: true,
+        }
+    }
+
+    /// A session of a token with only `repo:read` over [`REPO`].
+    async fn read_only(server: &Server) -> Session {
+        let token = server.token_with(&[REPO], &[ApiScope::RepoRead], &[]).await;
+        Session::spawn(server, &token, &[])
+    }
+
+    async fn write(&mut self, message: &Value) {
+        self.stdin.write_all(format!("{message}\n").as_bytes()).await.unwrap();
+    }
+
+    async fn read(&mut self) -> Value {
+        let line = tokio::time::timeout(Duration::from_secs(60), self.stdout.next_line())
+            .await
+            .expect("gq mcp did not answer")
+            .unwrap()
+            .expect("gq mcp closed its stdout");
+        assert!(!line.contains(&self.token), "the token leaked: {line}");
+        let message: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
+        assert_eq!(message["jsonrpc"], "2.0", "{line}");
+        message
+    }
+
+    /// The whole response to `method`.
+    async fn request(&mut self, method: &str, mut params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        if self.modern {
+            params["_meta"] = meta(MODERN);
+        }
+        self.write(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+            .await;
+        let response = self.read().await;
+        assert_eq!(response["id"], id, "{response}");
+        response
+    }
+
+    /// The result of calling `tool`, and whether it is an error.
+    async fn call(&mut self, tool: &str, arguments: Value) -> (Value, bool) {
+        let response = self
+            .request("tools/call", json!({"name": tool, "arguments": arguments}))
+            .await;
+        let result = &response["result"];
+        let text = result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no text in {response}"));
+        (serde_json::from_str(text).unwrap(), result["isError"] == true)
+    }
+
+    async fn ok(&mut self, tool: &str, arguments: Value) -> Value {
+        let (body, failed) = self.call(tool, arguments).await;
+        assert!(!failed, "{tool}: {body}");
+        body
+    }
+
+    async fn fails(&mut self, tool: &str, arguments: Value) -> Value {
+        let (body, failed) = self.call(tool, arguments).await;
+        assert!(failed, "{tool}: {body}");
+        body["error"].clone()
+    }
+
+    /// Closes stdin, and returns what was left on stdout and stderr once the
+    /// process ended by itself with success.
+    async fn close(self) -> (String, String) {
+        let Session {
+            mut child,
+            stdin,
+            stdout,
+            token,
+            ..
+        } = self;
+        drop(stdin);
+        let mut rest = String::new();
+        stdout.into_inner().read_to_string(&mut rest).await.unwrap();
+        let mut stderr = String::new();
+        child.stderr.take().unwrap().read_to_string(&mut stderr).await.unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(20), child.wait())
+            .await
+            .expect("gq mcp outlived its stdin")
+            .unwrap();
+        assert!(status.success(), "{status}: {stderr}");
+        assert!(!rest.contains(&token) && !stderr.contains(&token), "the token leaked");
+        (rest, stderr)
+    }
+}
+
+fn meta(version: &str) -> Value {
+    json!({
+        "io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    })
+}
+
+fn names(list: &Value) -> Vec<&str> {
+    list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect()
+}
+
+fn strings<'a>(body: &'a Value, field: &str) -> Vec<&'a str> {
+    body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item[field].as_str().unwrap())
+        .collect()
+}
+
+async fn mcp_with(server: &Server, args: &[&str], env: &[(&str, &str)]) -> Run {
+    run_gq(server.home.path(), args, env, None).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_of_the_current_revision_needs_no_handshake() {
+    let server = Server::start().await;
+    let mut session = Session::read_only(&server).await;
+
+    let discover = session.request("server/discover", json!({})).await;
+    let result = &discover["result"];
+    let versions = result["supportedVersions"].as_array().unwrap();
+    assert!(versions.contains(&json!(MODERN)), "{discover}");
+    assert!(versions.contains(&json!("2025-11-25")), "{discover}");
+    assert_eq!(result["resultType"], "complete");
+    assert_eq!(result["capabilities"], json!({"tools": {}}));
+    assert_eq!(
+        result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "gitquarry"
+    );
+
+    let list = session.request("tools/list", json!({})).await;
+    assert_eq!(names(&list), TOOLS);
+    assert_eq!(list["result"]["resultType"], "complete");
+    for tool in list["result"]["tools"].as_array().unwrap() {
+        assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false, "{tool}");
+        assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
+    }
+    let again = session.request("tools/list", json!({})).await;
+    assert_eq!(again["result"], list["result"]);
+
+    let whoami = session.ok("whoami", json!({})).await;
+    assert_eq!(whoami["user"]["username"], "alice");
+    assert_eq!(whoami["token"]["scopes"], json!(["repo:read"]));
+
+    session
+        .write(&json!({
+            "jsonrpc": "2.0", "id": "old", "method": "tools/list", "params": {"_meta": meta("1900-01-01")}
+        }))
+        .await;
+    let unsupported = session.read().await;
+    assert_eq!(unsupported["error"]["code"], -32022, "{unsupported}");
+
+    let (rest, stderr) = session.close().await;
+    assert_eq!((rest.as_str(), stderr.as_str()), ("", ""));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_opens_with_initialize_is_served_too() {
+    let server = Server::start().await;
+    let mut session = Session::read_only(&server).await;
+    session.modern = false;
+
+    let hello = session
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}
+            }),
+        )
+        .await;
+    assert_eq!(hello["result"]["protocolVersion"], "2025-06-18", "{hello}");
+    assert_eq!(hello["result"]["serverInfo"]["name"], "gitquarry");
+    assert!(hello["result"]["instructions"].is_string());
+    session
+        .write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        .await;
+
+    let list = session.request("tools/list", json!({})).await;
+    assert_eq!(names(&list), TOOLS);
+    assert!(list["result"].get("resultType").is_none(), "{list}");
+    let repo = session.ok("get_repo", json!({"repo": REPO})).await;
+    assert_eq!(repo["full_name"], REPO);
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_tool_reads_the_repo() {
+    let server = Server::start().await;
+    let mut session = Session::read_only(&server).await;
+
+    let repos = session.ok("list_repos", json!({"namespace": "alice"})).await;
+    assert_eq!(strings(&repos, "full_name"), [REPO]);
+    let repo = session.ok("get_repo", json!({"repo": REPO})).await;
+    assert_eq!(repo["default_branch"], "main");
+
+    let tree = session.ok("get_tree", json!({"repo": REPO, "path": "src"})).await;
+    assert_eq!(strings(&tree, "path"), ["src/lib.rs"]);
+    let blob = session
+        .ok(
+            "get_blob",
+            json!({"repo": REPO, "path": "src/lib.rs", "rev": "v0.1", "start": 2, "end": 2}),
+        )
+        .await;
+    assert_eq!(blob["content"], "    42\n");
+    assert_eq!(blob["truncated"], false, "{blob}");
+    assert!(blob.get("next_start").is_none(), "{blob}");
+
+    let hits = session
+        .ok(
+            "search_code",
+            json!({"repo": REPO, "query": "NEEDLE", "ignore_case": true}),
+        )
+        .await;
+    assert_eq!(hits["items"][0]["line"], 2);
+    let found = session.ok("search", json!({"type": "repos", "query": "proj"})).await;
+    assert_eq!(strings(&found, "full_name"), [REPO]);
+    session
+        .ok("search", json!({"type": "commits", "query": "second", "repo": REPO}))
+        .await;
+
+    let log = session.ok("list_commits", json!({"repo": REPO, "since": "v0.1"})).await;
+    assert_eq!(strings(&log, "subject"), ["second"]);
+    let diff = session
+        .ok("get_diff", json!({"repo": REPO, "base": "v0.1", "rev": "main"}))
+        .await;
+    assert!(diff["patch"].as_str().unwrap().contains("+    43 // needle"), "{diff}");
+    assert_eq!(diff["truncated"], false);
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_are_paged_with_a_small_default() {
+    let server = Server::start().await;
+    let files: Vec<String> = (0..25).map(|n| format!("many/f{n:02}.txt")).collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|path| (path.as_str(), "x\n")).collect();
+    let subject = "s".repeat(5000);
+    server.push(&files, &subject).await;
+    let mut session = Session::read_only(&server).await;
+
+    let first = session.ok("get_tree", json!({"repo": REPO, "path": "many"})).await;
+    assert_eq!(first["items"].as_array().unwrap().len(), 20);
+    let rest = session
+        .ok(
+            "get_tree",
+            json!({
+                "repo": REPO, "path": "many", "rev": first["revision"], "cursor": first["next_cursor"]
+            }),
+        )
+        .await;
+    assert_eq!(rest["items"].as_array().unwrap().len(), 5);
+    assert_eq!(rest["next_cursor"], Value::Null);
+
+    let log = session.ok("list_commits", json!({"repo": REPO, "limit": 1})).await;
+    let cut = strings(&log, "subject")[0];
+    assert!(cut.len() < 2100 && cut.ends_with("[truncated]"), "{cut}");
+    let next = session
+        .ok(
+            "list_commits",
+            json!({"repo": REPO, "limit": 1, "cursor": log["next_cursor"]}),
+        )
+        .await;
+    assert_eq!(strings(&next, "subject"), ["second"]);
+
+    for limit in [0, 101] {
+        let error = session.fails("list_repos", json!({"limit": limit})).await;
+        assert_eq!(error["code"], "usage");
+    }
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_file_is_read_in_marked_pieces() {
+    let server = Server::start().await;
+    let long: String = (1..=2500).map(|n| format!("line {n}\n")).collect();
+    let wide = format!("{}\nend\n", "é".repeat(50_000));
+    let dense = format!("{}\n", "y".repeat(999)).repeat(100);
+    server
+        .push(
+            &[
+                ("long.txt", &long),
+                ("wide.txt", &wide),
+                ("dense.txt", &dense),
+                ("nul.bin", "a\0b"),
+            ],
+            "long files",
+        )
+        .await;
+    let mut session = Session::read_only(&server).await;
+
+    let first = session.ok("get_blob", json!({"repo": REPO, "path": "long.txt"})).await;
+    assert_eq!(first["end_line"], 400);
+    assert_eq!(first["lines"], 2500);
+    assert_eq!(first["truncated"], true);
+    assert_eq!(first["next_start"], 401);
+    let capped = session
+        .ok(
+            "get_blob",
+            json!({"repo": REPO, "path": "long.txt", "start": 1, "end": 2400}),
+        )
+        .await;
+    assert_eq!(capped["end_line"], 2000);
+    assert_eq!(capped["next_start"], 2001);
+    let last = session
+        .ok("get_blob", json!({"repo": REPO, "path": "long.txt", "start": 2101}))
+        .await;
+    assert_eq!(last["end_line"], 2500);
+    assert_eq!(last["truncated"], false, "{last}");
+
+    // Followed to the end, the pieces are the file.
+    let mut read = String::new();
+    let mut start = json!(1);
+    while !start.is_null() {
+        let piece = session
+            .ok("get_blob", json!({"repo": REPO, "path": "dense.txt", "start": start}))
+            .await;
+        let content = piece["content"].as_str().unwrap();
+        assert!(content.len() <= 64 * 1024);
+        read.push_str(content);
+        start = piece["next_start"].clone();
+    }
+    assert_eq!(read, dense);
+
+    let wide = session.ok("get_blob", json!({"repo": REPO, "path": "wide.txt"})).await;
+    assert_eq!(wide["content"].as_str().unwrap().len(), 64 * 1024);
+    assert_eq!(wide["end_line"], 1);
+    assert_eq!(wide["next_start"], 2);
+    assert!(wide["note"].as_str().unwrap().contains("too long"), "{wide}");
+
+    let binary = session.ok("get_blob", json!({"repo": REPO, "path": "nul.bin"})).await;
+    assert_eq!(binary["binary"], true);
+    assert_eq!(binary["content"], Value::Null);
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_diff_is_read_in_marked_pieces() {
+    let server = Server::start().await;
+    let long: String = (1..=900).map(|n| format!("line {n}\n")).collect();
+    let mut files: Vec<(String, &str)> = (0..120).map(|n| (format!("many/f{n:03}.txt"), "x\n")).collect();
+    files.push(("long.txt".to_string(), &long));
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (path.as_str(), *text)).collect();
+    server.push(&files, "a lot").await;
+    let mut session = Session::read_only(&server).await;
+
+    let whole = session.ok("get_diff", json!({"repo": REPO, "base": "v0.1"})).await;
+    assert_eq!(whole["files"].as_array().unwrap().len(), 100);
+    assert_eq!(whole["truncated"], true);
+    assert!(whole["note"].as_str().unwrap().contains("100 of 122"), "{whole}");
+
+    let mut added = 0;
+    let mut start = json!(1);
+    while !start.is_null() {
+        let piece = session
+            .ok(
+                "get_diff",
+                json!({"repo": REPO, "base": "v0.1", "path": "long.txt", "start": start}),
+            )
+            .await;
+        let patch = piece["patch"].as_str().unwrap();
+        assert!(patch.lines().count() <= 400);
+        assert_eq!(piece["truncated"], !piece["next_start"].is_null());
+        added += patch.lines().filter(|line| line.starts_with("+line ")).count();
+        start = piece["next_start"].clone();
+    }
+    assert_eq!(added, 900);
+
+    let past = session
+        .fails(
+            "get_diff",
+            json!({"repo": REPO, "base": "v0.1", "path": "long.txt", "start": 5000}),
+        )
+        .await;
+    assert_eq!(past["code"], "usage");
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repo_the_token_does_not_name_looks_like_a_missing_one() {
+    let server = Server::start().await;
+    gitquarry_core::domain::repo::create(&server.ctx, "alice/hidden", None, None, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut session = Session::read_only(&server).await;
+    for (tool, extra) in [
+        ("get_repo", json!({})),
+        ("get_tree", json!({})),
+        ("get_blob", json!({"path": "README.md"})),
+        ("search_code", json!({"query": "x"})),
+        ("search", json!({"type": "commits", "query": "x"})),
+        ("list_commits", json!({})),
+        ("get_diff", json!({"base": "main"})),
+    ] {
+        let mut answers = Vec::new();
+        for repo in ["alice/hidden", "alice/absent"] {
+            let mut arguments = extra.clone();
+            arguments["repo"] = json!(repo);
+            let error = session.fails(tool, arguments).await;
+            assert_eq!(error["code"], "not_found", "{tool}: {error}");
+            answers.push(error.to_string().replace(repo, "REPO"));
+        }
+        assert_eq!(answers[0], answers[1], "{tool}");
+    }
+    let found = session.ok("search", json!({"type": "repos", "query": "hidden"})).await;
+    assert_eq!(found["items"], json!([]));
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_confined_to_paths_reads_only_those() {
+    let server = Server::start().await;
+    let token = server.token_with(&[REPO], &[ApiScope::RepoRead], &["src"]).await;
+    let mut session = Session::spawn(&server, &token, &[]);
+
+    let whoami = session.ok("whoami", json!({})).await;
+    assert_eq!(whoami["scopes"]["items"][0]["paths"], json!(["src"]));
+    session.ok("get_tree", json!({"repo": REPO, "path": "src"})).await;
+    session
+        .ok("get_blob", json!({"repo": REPO, "path": "src/lib.rs"}))
+        .await;
+    for (tool, arguments) in [
+        ("get_tree", json!({"repo": REPO})),
+        ("get_blob", json!({"repo": REPO, "path": "README.md"})),
+        ("search_code", json!({"repo": REPO, "query": "proj"})),
+        ("list_commits", json!({"repo": REPO})),
+        ("get_diff", json!({"repo": REPO, "base": "v0.1"})),
+    ] {
+        let error = session.fails(tool, arguments).await;
+        assert_eq!(error["code"], "forbidden", "{tool}: {error}");
+    }
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_calls_are_answered_and_the_session_goes_on() {
+    let server = Server::start().await;
+    let mut session = Session::read_only(&server).await;
+
+    for name in ["create_commit", "list_issues", "list_merge_requests"] {
+        let unknown = session
+            .request("tools/call", json!({"name": name, "arguments": {}}))
+            .await;
+        assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
+    }
+    for (tool, arguments) in [
+        ("get_blob", json!({"repo": REPO})),
+        ("get_repo", json!({"repo": REPO, "extra": 1})),
+        ("get_repo", json!({"repo": "../../whoami"})),
+        ("search", json!({"type": "merges", "query": "x"})),
+        ("get_diff", json!({"repo": REPO, "base": "v0.1", "lines": 0})),
+    ] {
+        let error = session.fails(tool, arguments).await;
+        assert_eq!(error["code"], "usage", "{tool}: {error}");
+    }
+    let range = session
+        .fails("get_tree", json!({"repo": REPO, "rev": "--output=x"}))
+        .await;
+    assert_eq!(range["code"], "invalid_parameter");
+    let missing = session
+        .fails("get_blob", json!({"repo": REPO, "path": "nope.txt"}))
+        .await;
+    assert_eq!(missing["code"], "not_found");
+
+    session.stdin.write_all(b"not json\n").await.unwrap();
+    let after = session.ok("get_repo", json!({"repo": REPO})).await;
+    assert_eq!(after["full_name"], REPO);
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_what_the_token_can_use_is_offered() {
+    let server = Server::start().await;
+    let tracker = server.token_with(&[REPO], &[ApiScope::TrackerRead], &[]).await;
+    let mut session = Session::spawn(&server, &tracker, &[]);
+    let list = session.request("tools/list", json!({})).await;
+    assert_eq!(names(&list), ["whoami"]);
+    let hidden = session
+        .request("tools/call", json!({"name": "get_repo", "arguments": {"repo": REPO}}))
+        .await;
+    assert_eq!(hidden["error"]["code"], -32602, "{hidden}");
+    session.close().await;
+
+    let writer = server
+        .token_with(&[REPO], &[ApiScope::RepoWrite, ApiScope::TrackerWrite], &[])
+        .await;
+    let mut session = Session::spawn(&server, &writer, &[]);
+    let list = session.request("tools/list", json!({})).await;
+    assert_eq!(names(&list), TOOLS);
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_that_can_administer_is_refused_at_startup() {
+    let server = Server::start().await;
+    for scope in [
+        ApiScope::RepoAdmin,
+        ApiScope::AccountRead,
+        ApiScope::AccountWrite,
+        ApiScope::AdminRead,
+        ApiScope::AdminWrite,
+    ] {
+        let token = server.token_with(&[REPO], &[ApiScope::RepoRead, scope], &[]).await;
+        let run = server.gq_as(&token, &["mcp"]).await;
+        run.exits(1);
+        assert_eq!(run.stdout, "");
+        assert!(run.stderr.contains(scope.as_str()), "{}", run.stderr);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_and_token_come_from_the_environment_alone() {
+    let server = Server::start().await;
+    let token = server.token_with(&[REPO], &[ApiScope::RepoRead], &[]).await;
+    let login = server
+        .gq_with(
+            &["auth", "login", "--host", &server.url, "--with-token"],
+            &[],
+            Some(token.as_bytes()),
+        )
+        .await;
+    login.ok();
+    let host = ("GQ_HOST", server.url.as_str());
+    let secret = ("GQ_TOKEN", token.as_str());
+
+    for env in [&[][..], &[host], &[secret], &[host, ("GQ_TOKEN", " ")]] {
+        let run = mcp_with(&server, &["mcp"], env).await;
+        run.exits(3);
+        assert_eq!(run.stdout, "");
+    }
+    for args in [
+        &["mcp", "--allow-http"][..],
+        &["mcp", "--host", "https://other.example"],
+        &["mcp", "--json", "--bogus"],
+    ] {
+        let run = mcp_with(&server, args, &[host, secret]).await;
+        run.exits(2);
+        assert_eq!(run.stdout, "");
+    }
+    let plain = mcp_with(&server, &["mcp"], &[("GQ_HOST", "http://gq.example"), secret]).await;
+    plain.exits(2);
+    assert!(plain.stderr.contains("https://"), "{}", plain.stderr);
+
+    let wrong = mcp_with(&server, &["mcp", "--json"], &[host, ("GQ_TOKEN", "gqp_wrong")]).await;
+    wrong.exits(3);
+    assert_eq!(wrong.stdout, "");
+    assert!(!wrong.stderr.contains("gqp_wrong"), "{}", wrong.stderr);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn verbose_traces_to_stderr_only() {
+    let server = Server::start().await;
+    let token = server.token_with(&[REPO], &[ApiScope::RepoRead], &[]).await;
+    let mut session = Session::spawn(&server, &token, &["--verbose", "--json"]);
+    session.ok("get_repo", json!({"repo": REPO})).await;
+    let (rest, stderr) = session.close().await;
+    assert_eq!(rest, "");
+    assert!(stderr.contains("> GET"), "{stderr}");
+}

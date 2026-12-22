@@ -8,6 +8,7 @@ mod code;
 mod errors;
 mod group;
 mod issue;
+mod mcp;
 mod milestone;
 mod mr;
 mod release;

@@ -276,6 +276,34 @@ pub fn resolve(flag: Option<&str>, allow_http: bool) -> Result<Credentials> {
     })
 }
 
+/// The host and token of `GQ_HOST` and `GQ_TOKEN` alone, for `gq mcp`: an
+/// agent must never inherit the personal token `gq auth login` stored, so
+/// the hosts file is not read, and there is no way to allow plain http.
+///
+/// # Errors
+///
+/// `not_logged_in` when either variable is unset or blank; `usage` for a bad
+/// host URL, or plain `http://` to anything but loopback.
+pub fn from_env() -> Result<Credentials> {
+    let missing = |name: &str| {
+        Error::not_logged_in(format!("{name} is not set"))
+            .with_hint("`gq mcp` takes its server and token from GQ_HOST and GQ_TOKEN only, never from hosts.toml")
+    };
+    let host = std::env::var("GQ_HOST")
+        .ok()
+        .filter(|host| !host.trim().is_empty())
+        .ok_or_else(|| missing("GQ_HOST"))?;
+    let token = token_from_env().ok_or_else(|| missing("GQ_TOKEN"))?;
+    let host = normalize_host(&host, false).map_err(|e| {
+        e.with_hint("set GQ_HOST to https://host[:port]; http:// is only for localhost, 127.0.0.1 and [::1]")
+    })?;
+    Ok(Credentials {
+        host,
+        token,
+        source: TokenSource::Env,
+    })
+}
+
 /// Stores `token` for `host` and makes it the default host.
 pub fn store(host: &Url, token: Token, user: Option<String>) -> Result<PathBuf> {
     let path = file_path()?;

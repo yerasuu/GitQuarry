@@ -28,7 +28,7 @@ pub struct Server {
     alice: Uid,
     tracker: bool,
     _bucket: TempDir,
-    _work: Work,
+    work: Work,
 }
 
 /// One `gq` run.
@@ -141,26 +141,43 @@ impl Server {
             alice,
             tracker,
             _bucket: bucket,
-            _work: work,
+            work,
         };
         server.token = server.token_for(&[REPO]).await;
         server
     }
 
+    /// Commits `files` to `main` of [`REPO`].
+    pub async fn push(&self, files: &[(&str, &str)], message: &str) {
+        self.work.commit(files, message).await;
+        let repo = self.ctx.resolve_repo(REPO).await.unwrap().unwrap();
+        self.work.push(&repo, "refs/heads/main").await;
+    }
+
     /// A new token of alice's with every repo scope over `repos`.
     pub async fn token_for(&self, repos: &[&str]) -> String {
-        let mut scopes = BTreeMap::new();
-        for repo in repos {
-            let uid = self.ctx.resolve_repo(repo).await.unwrap().unwrap().uid;
-            scopes.insert(uid, Permission::Owner);
-        }
         let mut scopes_held = vec![ApiScope::RepoRead, ApiScope::RepoWrite, ApiScope::RepoAdmin];
         if self.tracker {
             scopes_held.extend([ApiScope::TrackerRead, ApiScope::TrackerWrite]);
         }
+        self.token_with(repos, &scopes_held, &[]).await
+    }
+
+    /// A new token of alice's with `held` over `repos`, confined in each to
+    /// `paths` unless that is empty.
+    pub async fn token_with(&self, repos: &[&str], held: &[ApiScope], paths: &[&str]) -> String {
+        let mut scopes = BTreeMap::new();
+        let mut confined = BTreeMap::new();
+        for repo in repos {
+            let uid = self.ctx.resolve_repo(repo).await.unwrap().unwrap().uid;
+            if !paths.is_empty() {
+                confined.insert(uid.clone(), paths.iter().map(ToString::to_string).collect());
+            }
+            scopes.insert(uid, Permission::Owner);
+        }
         let grant = ApiGrant {
-            scopes: scopes_held.into_iter().collect(),
-            paths: BTreeMap::new(),
+            scopes: held.iter().copied().collect(),
+            paths: confined,
         };
         gitquarry_core::auth::domain::pat::create_api(&self.ctx, &self.alice, "cli", scopes, grant, Lifetime::Default)
             .await
