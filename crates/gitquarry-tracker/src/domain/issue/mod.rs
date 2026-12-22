@@ -293,10 +293,13 @@ pub struct IssueEdit<'a> {
 /// is the one the issue already holds. Every label in
 /// `edit.labels_csv` must already exist in `target`'s label vocabulary
 /// (checked via `state.core.repo_labels`, no longer a direct `RepoConfig`
-/// read now that tracker is out-of-process), every assignee in
-/// `edit.assignees_csv` must name an account holding a grant on `target` (`state.core.can_be_assigned`,
-/// an unknown account and one without a grant fail alike) — the first one that doesn't
-/// bails with an error naming only what was typed, before anything is written.
+/// read now that tracker is out-of-process), every assignee `edit.assignees_csv`
+/// adds must name an account holding a grant on `target`
+/// (`state.core.can_be_assigned`, an unknown account and one without a grant
+/// fail alike) — the first one that doesn't bails with an error naming only
+/// what was typed, before anything is written. Assignees the issue already
+/// holds are kept without the check, so a revoked grant doesn't block later
+/// edits.
 ///
 /// # Errors
 ///
@@ -347,14 +350,6 @@ pub async fn edit(
         }
     }
 
-    let mut assignees = Vec::with_capacity(requested_assignees.len());
-    for username in requested_assignees {
-        if !state.core.can_be_assigned(target.uid.as_str(), username).await? {
-            bail!(DomainError::Invalid(i18n::invalid_assignee(locale, username)));
-        }
-        assignees.push(username.to_string());
-    }
-
     let requested_milestone = match edit.milestone {
         Some(milestone_number) => {
             let (milestone, _etag) =
@@ -375,6 +370,15 @@ pub async fn edit(
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
     check_version(edit.expected_version, etag.as_deref(), locale)?;
+    let mut assignees = Vec::with_capacity(requested_assignees.len());
+    for username in requested_assignees {
+        if !issue.assignees.iter().any(|a| a == username)
+            && !state.core.can_be_assigned(target.uid.as_str(), username).await?
+        {
+            bail!(DomainError::Invalid(i18n::invalid_assignee(locale, username)));
+        }
+        assignees.push(username.to_string());
+    }
     // An issue already on a closed milestone keeps it through unrelated
     // edits: only moving an issue onto one is refused.
     if let Some(milestone) = requested_milestone

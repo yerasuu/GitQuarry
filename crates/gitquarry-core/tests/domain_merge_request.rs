@@ -2809,3 +2809,40 @@ async fn is_synced_compares_the_manifest_etag_alone() {
     remote.put_manifest(&newer, etag.as_deref()).await.unwrap();
     assert!(!mirror::is_synced(&remote, &mirror_dir).await.unwrap(), "stale marker");
 }
+
+#[tokio::test]
+async fn edit_metadata_keeps_stored_people_who_lost_their_grant() {
+    let (_dir, ctx, target) = mr_with_ungranted_dave().await;
+    let grant = async |permission| {
+        gitquarry_core::domain::repo::set_permission(&ctx, &target.uid, "dave", permission, gitquarry_i18n::Locale::En)
+            .await
+            .unwrap();
+    };
+    let edit = |title, assignees_csv, reviewers_csv| {
+        edit_metadata(
+            &ctx,
+            &target,
+            1,
+            MrMetadataEdit {
+                title,
+                description: "d",
+                labels_csv: "",
+                assignees_csv,
+                reviewers_csv,
+                milestone: None,
+            },
+            "alice",
+            gitquarry_i18n::Locale::En,
+        )
+    };
+    grant(Some(gitquarry_core::auth::entities::Permission::Reporter)).await;
+    edit("t", "dave", "dave").await.unwrap();
+    grant(None).await;
+
+    assert_eq!(edit("renamed", "dave", "dave").await.unwrap(), Cas::Ok);
+    assert!(edit("renamed", "dave, nobody", "dave").await.is_err());
+
+    // Holding one role is not holding the other: adding it is a new name.
+    edit("renamed", "dave", "").await.unwrap();
+    assert!(edit("renamed", "dave", "dave").await.is_err());
+}

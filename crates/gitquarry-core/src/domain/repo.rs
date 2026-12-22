@@ -1469,14 +1469,15 @@ pub(crate) async fn holds_grant(ctx: &AppContext, full_name: &str, uid: &Uid, us
     }
 }
 
-/// Parses `"alice, bob, ..."`, hard-validating each name is an account
-/// holding a grant on the repo — unlike [`set_topics`]'s
+/// Parses `"alice, bob, ..."`, hard-validating each name not already stored
+/// is an account holding a grant on the repo — unlike [`set_topics`]'s
 /// silently-drop-the-bad-token tolerance, a typo'd required reviewer would
 /// make every future MR on this repo permanently unmergeable
 /// (`domain::merge_request::missing_required_reviewers` has no way to know
 /// "nobody by that name can ever satisfy this"), so this bails on the first
 /// name that doesn't qualify and names it, same as `domain::issue::edit`'s
-/// assignee validation.
+/// assignee validation. A stored name is kept even after losing its grant,
+/// so that it can't block saving the rest of the list.
 pub async fn set_required_reviewers(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -1486,7 +1487,9 @@ pub async fn set_required_reviewers(
     let (mut config, etag) = resolved.remote.get_repo_config().await?;
     let mut required_reviewers = BTreeSet::new();
     for username in raw_csv.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-        if !holds_grant(ctx, &config.full_name, &resolved.uid, username).await? {
+        if !config.required_reviewers.contains(username)
+            && !holds_grant(ctx, &config.full_name, &resolved.uid, username).await?
+        {
             bail!("{}", gitquarry_i18n::shared::repo::invalid_assignee(locale, username));
         }
         required_reviewers.insert(username.to_string());

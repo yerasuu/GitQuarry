@@ -354,3 +354,34 @@ async fn priority_kind_estimate_and_assignees_change_one_at_a_time() {
         (None, None, None, 0)
     );
 }
+
+#[tokio::test]
+async fn assigning_keeps_stored_assignees_who_lost_the_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let number = issue::create(&state, &target, "title", "the body", "alice")
+        .await
+        .unwrap()
+        .number;
+    let apply = |change| issue::change(&state, &target, number, "alice", change, Locale::En);
+    fake.users
+        .lock()
+        .unwrap()
+        .extend(["dave".to_string(), "erin".to_string()]);
+    let both = ["dave".to_string(), "erin".to_string()];
+    apply(IssueChange::SetAssignees(&both)).await.unwrap();
+    fake.users.lock().unwrap().remove("dave");
+
+    let reordered = ["erin".to_string(), "dave".to_string()];
+    assert_eq!(apply(IssueChange::SetAssignees(&reordered)).await.unwrap(), Cas::Ok);
+    assert_eq!(apply(IssueChange::SetAssignee(Some("dave"))).await.unwrap(), Cas::Ok);
+    let added = ["dave".to_string(), "nobody".to_string()];
+    let e = apply(IssueChange::SetAssignees(&added)).await.unwrap_err();
+    assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
+    assert!(apply(IssueChange::SetAssignee(Some("nobody"))).await.is_err());
+    assert_eq!(
+        issue::get(&state, &target, number).await.unwrap().unwrap().assignees,
+        ["dave"]
+    );
+}

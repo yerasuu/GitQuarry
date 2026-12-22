@@ -401,10 +401,12 @@ pub struct MrMetadataEdit<'a> {
 /// in), including reusing its title validation (length cap + control-char
 /// rejection isn't an issue-specific concern, both titles render the same
 /// way). Every label in `edit.labels_csv` must already exist in `target`'s
-/// `RepoConfig.labels`, every name in `assignees_csv`/`reviewers_csv` must
-/// resolve to a real user — the first one that doesn't bails with a clear
-/// error naming it, before anything is written. `actor` is who edited it,
-/// named in the event.
+/// `RepoConfig.labels`, every name added to `assignees_csv`/`reviewers_csv`
+/// must be an account holding a grant on `target` — the first one that isn't
+/// bails with an error naming it, before anything is written. A name the
+/// merge request already holds in that role is kept without the check, so a
+/// revoked grant doesn't block later edits. `actor` is who edited it, named in
+/// the event.
 pub async fn edit_metadata(
     ctx: &AppContext,
     target: &ResolvedRepo,
@@ -468,9 +470,19 @@ async fn edited(
     }
 
     let backend = ctx.backend();
+    let (mr, etag) = merge_requests::get_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, number).await?;
+    let mut mr = mr.ok_or_else(|| not_found(number, locale))?;
+    if mr.status != MrStatus::Open {
+        return Err(reject(
+            RejectionKind::WrongStatus,
+            msg::merge_request_wrong_status(locale),
+        ));
+    }
     let mut assignees = Vec::new();
     for username in edit.assignees_csv.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-        if !crate::domain::repo::holds_grant(ctx, &config.full_name, &target.uid, username).await? {
+        if !mr.assignees.iter().any(|a| a == username)
+            && !crate::domain::repo::holds_grant(ctx, &config.full_name, &target.uid, username).await?
+        {
             return Err(reject(
                 RejectionKind::Invalid,
                 gitquarry_i18n::shared::repo::invalid_assignee(locale, username),
@@ -480,20 +492,14 @@ async fn edited(
     }
     let mut reviewers = Vec::new();
     for username in edit.reviewers_csv.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-        if !crate::domain::repo::holds_grant(ctx, &config.full_name, &target.uid, username).await? {
+        if !mr.requested_reviewers.iter().any(|r| r == username)
+            && !crate::domain::repo::holds_grant(ctx, &config.full_name, &target.uid, username).await?
+        {
             return Err(reject(RejectionKind::Invalid, msg::invalid_reviewer(locale, username)));
         }
         reviewers.push(username.to_string());
     }
 
-    let (mr, etag) = merge_requests::get_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, number).await?;
-    let mut mr = mr.ok_or_else(|| not_found(number, locale))?;
-    if mr.status != MrStatus::Open {
-        return Err(reject(
-            RejectionKind::WrongStatus,
-            msg::merge_request_wrong_status(locale),
-        ));
-    }
     mr.title = title;
     mr.description = edit.description.to_string();
     mr.labels = labels;

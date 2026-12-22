@@ -45,8 +45,10 @@ pub enum IssueChange<'a> {
     SetEstimate(Option<u32>),
 }
 
-/// Applies `change` to `number`. Validated before anything is read for the
-/// write; nothing is written when the issue already reads as asked.
+/// Applies `change` to `number`. Nothing is written when the change is refused
+/// or the issue already reads as asked. Only assignees the issue doesn't hold
+/// yet need a grant on `target`, so a revoked grant doesn't block changing the
+/// others.
 ///
 /// # Errors
 ///
@@ -75,12 +77,6 @@ pub async fn change(
             }
             None
         }
-        IssueChange::SetAssignee(Some(username)) => {
-            if !state.core.can_be_assigned(target.uid.as_str(), username).await? {
-                bail!(DomainError::Invalid(i18n::invalid_assignee(locale, username)));
-            }
-            None
-        }
         IssueChange::SetMilestone(Some(wanted)) => {
             let (found, _etag) =
                 milestones::get_milestone(state.backend.as_ref(), &state.cipher, &target.uid, wanted).await?;
@@ -95,18 +91,13 @@ pub async fn change(
                     "too many assignees (max {MAX_ASSIGNEES})"
                 )));
             }
-            for username in usernames {
-                if !state.core.can_be_assigned(target.uid.as_str(), username).await? {
-                    bail!(DomainError::Invalid(i18n::invalid_assignee(locale, username)));
-                }
-            }
             None
         }
         IssueChange::SetEstimate(Some(points)) if points > MAX_ESTIMATE => {
             bail!(DomainError::Invalid(i18n::estimate_out_of_range(locale, MAX_ESTIMATE)));
         }
         IssueChange::RemoveLabel(_)
-        | IssueChange::SetAssignee(None)
+        | IssueChange::SetAssignee(_)
         | IssueChange::SetMilestone(None)
         | IssueChange::SetLabels(_)
         | IssueChange::SetPriority(_)
@@ -137,6 +128,9 @@ pub async fn change(
             issue.labels.retain(|n| n != name);
         }
         IssueChange::SetAssignee(username) => {
+            if let Some(username) = username {
+                require_assignable(state, target, &issue.assignees, username, locale).await?;
+            }
             let wanted: Vec<String> = username.map(str::to_string).into_iter().collect();
             if issue.assignees == wanted {
                 return Ok(Cas::Ok);
@@ -181,6 +175,9 @@ pub async fn change(
         IssueChange::SetAssignees(usernames) => {
             if issue.assignees == usernames {
                 return Ok(Cas::Ok);
+            }
+            for username in usernames {
+                require_assignable(state, target, &issue.assignees, username, locale).await?;
             }
             issue.assignees = usernames.to_vec();
         }
@@ -243,4 +240,17 @@ pub async fn change(
         move_milestone_counts(state, target, was_open, old_milestone, issue.milestone).await;
     }
     Ok(cas)
+}
+
+async fn require_assignable(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    held: &[String],
+    username: &str,
+    locale: Locale,
+) -> Result<()> {
+    if held.iter().any(|a| a == username) || state.core.can_be_assigned(target.uid.as_str(), username).await? {
+        return Ok(());
+    }
+    bail!(DomainError::Invalid(i18n::invalid_assignee(locale, username)));
 }

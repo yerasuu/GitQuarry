@@ -954,3 +954,39 @@ async fn an_issue_keeps_its_closed_milestone_through_an_edit_that_does_not_move_
         None
     );
 }
+
+#[tokio::test]
+async fn edit_keeps_a_stored_assignee_who_lost_the_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    let save = |title, assignees_csv| {
+        edit(
+            &state,
+            &target,
+            issue.number,
+            IssueEdit {
+                actor: "alice",
+                title,
+                body: "b",
+                labels_csv: "",
+                assignees_csv,
+                expected_version: None,
+                milestone: None,
+                fields: Default::default(),
+            },
+            gitquarry_i18n::Locale::En,
+        )
+    };
+    fake.users.lock().unwrap().insert("dave".to_string());
+    save("Bug", "dave").await.unwrap();
+    fake.users.lock().unwrap().clear();
+
+    assert_eq!(save("Renamed", "dave").await.unwrap(), Cas::Ok);
+    assert!(save("Renamed", "dave, nobody").await.is_err());
+    assert_eq!(
+        get(&state, &target, issue.number).await.unwrap().unwrap().assignees,
+        ["dave"]
+    );
+}

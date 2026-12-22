@@ -94,3 +94,45 @@ async fn set_required_reviewers_answers_alike_for_an_unknown_and_an_ungranted_us
     let (config, _etag) = resolved.remote.get_repo_config().await.unwrap();
     assert!(config.required_reviewers.is_empty());
 }
+
+#[tokio::test]
+async fn set_required_reviewers_keeps_a_stored_reviewer_who_lost_the_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let resolved = repo::create(
+        &ctx,
+        "team/proj",
+        None,
+        None,
+        None,
+        gitquarry_core::storage::entities::Visibility::Public,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let grant = async |name: &str, permission| {
+        repo::set_permission(&ctx, &resolved.uid, name, permission, gitquarry_i18n::Locale::En)
+            .await
+            .unwrap();
+    };
+    for name in ["alice", "bob", "dave"] {
+        gitquarry_test_support::account(&ctx, name, None).await;
+    }
+    let reporter = Some(gitquarry_core::auth::entities::Permission::Reporter);
+    grant("alice", reporter).await;
+    grant("bob", reporter).await;
+    repo::set_required_reviewers(&ctx, &resolved, "alice", gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    grant("alice", None).await;
+
+    let (_, reviewers) = repo::set_required_reviewers(&ctx, &resolved, "alice, bob", gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    assert!(reviewers.contains("alice") && reviewers.contains("bob"));
+    assert!(
+        repo::set_required_reviewers(&ctx, &resolved, "alice, dave", gitquarry_i18n::Locale::En)
+            .await
+            .is_err()
+    );
+}
