@@ -5,8 +5,11 @@
 use super::{describe, list_refs, set_head};
 use crate::peer_guard::CheckedPeerUrl;
 use anyhow::{Context, Result, anyhow, bail};
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process_group};
 use std::ffi::OsStr;
 use std::path::Path;
+use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -49,6 +52,9 @@ impl Default for PeerFetchLimits {
 /// git failing, or a run going past `limits`: then git is killed and the
 /// partial pack it left is removed, so a refused fetch changes nothing.
 pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> Result<()> {
+    // An earlier fetch whose request went away was killed with nobody left
+    // to do this. The caller holds the mirror, so none of them is in use.
+    remove_partial_packs(bare_repo).await;
     let args: Vec<&OsStr> = peer
         .git_args()
         .chain([
@@ -119,7 +125,8 @@ async fn remote_head_symref(peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> 
 /// crate forbids the `unsafe` a `pre_exec` would need): git and every helper
 /// it starts inherit it, and the kernel stops the write that crosses it, so
 /// the limit holds however fast the peer sends. The arguments reach git as
-/// `"$@"`, never through the shell's parser.
+/// `"$@"`, never through the shell's parser. Dropping the future kills git
+/// and its helpers too.
 pub(super) async fn run_peer(git_dir: Option<&Path>, args: &[&OsStr], limits: &PeerFetchLimits) -> Result<Vec<u8>> {
     // POSIX `ulimit -f` counts 512-byte blocks.
     let blocks = limits.max_pack_bytes.div_ceil(512).max(1).to_string();
@@ -134,10 +141,22 @@ pub(super) async fn run_peer(git_dir: Option<&Path>, args: &[&OsStr], limits: &P
         OsStr::new(&blocks),
     ])
     .args(args)
-    .stdin(std::process::Stdio::null())
-    // Dropping the output future on timeout drops the child, and this reaps it.
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    // The group `KillGroup` signals; git's helpers inherit it.
+    .process_group(0)
+    // Reaps git itself once `KillGroup` has killed it.
     .kill_on_drop(true);
-    let out = tokio::time::timeout(limits.timeout, cmd.output())
+    let child = cmd
+        .spawn()
+        .with_context(|| format!("couldn't run git {}", describe(args)))?;
+    let pid = child.id();
+    let output = std::pin::pin!(child.wait_with_output());
+    // Declared after `output` so it drops first: git is not reaped yet then,
+    // so its pid can't have become another process's group.
+    let mut group = KillGroup::led_by(pid);
+    let out = tokio::time::timeout(limits.timeout, output)
         .await
         .map_err(|_| {
             anyhow!(
@@ -146,7 +165,9 @@ pub(super) async fn run_peer(git_dir: Option<&Path>, args: &[&OsStr], limits: &P
                 limits.timeout.as_secs()
             )
         })?
-        .with_context(|| format!("couldn't run git {}", describe(args)))?;
+        .with_context(|| format!("waiting for git {}", describe(args)))?;
+    // The pipes reached their end, so no helper is left holding them.
+    group.disarm();
     if !out.status.success() {
         bail!(
             "git {} failed: {}",
@@ -155,6 +176,35 @@ pub(super) async fn run_peer(git_dir: Option<&Path>, args: &[&OsStr], limits: &P
         );
     }
     Ok(out.stdout)
+}
+
+/// Kills a git run's whole process group when dropped, which is what happens
+/// to a run past its timeout and to one whose request went away. Killing git
+/// alone is not enough: its `git-remote-http` stays connected to the peer for
+/// as long as the peer likes, after the fetch slot it was counted under is
+/// free again.
+struct KillGroup(Option<Pid>);
+
+impl KillGroup {
+    fn led_by(pid: Option<u32>) -> Self {
+        Self(pid.and_then(|pid| i32::try_from(pid).ok()).and_then(Pid::from_raw))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for KillGroup {
+    fn drop(&mut self) {
+        // `SRCH` is a group that already exited on its own.
+        if let Some(pid) = self.0
+            && let Err(e) = kill_process_group(pid, Signal::KILL)
+            && e != Errno::SRCH
+        {
+            tracing::warn!(error = %e, "couldn't kill a git run against a peer");
+        }
+    }
 }
 
 /// What a stopped `index-pack` leaves in `objects/pack`: its temporary pack

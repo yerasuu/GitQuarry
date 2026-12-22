@@ -347,6 +347,10 @@ serves for the running version.
   name until that minute ends, so they no longer serve to enumerate accounts.
   Naming existing accounts never counts, and admins are not limited in the
   forms.
+- Leaving the page of a peer's repo while its peer doesn't answer, or running
+  into the fetch time limit, stops every git process of that fetch. The
+  helper that talks to the peer used to stay behind, connected, for as long
+  as the peer liked.
 
 ## [0.7.0] — 2026-12-19
 

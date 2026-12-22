@@ -103,8 +103,7 @@ async fn a_pack_over_the_cap_is_refused_and_leaves_nothing_behind() {
 }
 
 /// A peer that accepts the connection and never answers.
-#[tokio::test]
-async fn a_peer_that_never_answers_is_given_up_on_at_the_timeout() {
+async fn silent_peer() -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -113,6 +112,54 @@ async fn a_peer_that_never_answers_is_given_up_on_at_the_timeout() {
             held.push(socket);
         }
     });
+    addr
+}
+
+/// Command lines, arguments joined by spaces, of every live process that
+/// names `needle`. A zombie's is empty, so it doesn't count.
+fn command_lines_with(needle: &str) -> Vec<String> {
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| std::fs::read(entry.ok()?.path().join("cmdline")).ok())
+        .map(|raw| String::from_utf8_lossy(&raw).replace('\0', " "))
+        .filter(|line| line.contains(needle))
+        .collect()
+}
+
+/// Polls `command_lines_with(needle)` until `done` accepts it, for 10s.
+async fn wait_for_processes(needle: &str, done: impl Fn(&[String]) -> bool) -> Vec<String> {
+    let started = Instant::now();
+    loop {
+        let lines = command_lines_with(needle);
+        if done(&lines) || started.elapsed() > Duration::from_secs(10) {
+            return lines;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// `git-remote-http` is a grandchild of this process, so killing git alone
+/// leaves it connected to the peer.
+#[tokio::test]
+async fn an_abandoned_view_of_a_silent_peer_leaves_no_git_process_running() {
+    let addr = silent_peer().await.to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::lab_peers(dir.path()));
+    let base = format!("http://{addr}");
+    let view = tokio::spawn(async move { ctx.open_remote_mirror_at("silent", &base, "acme/demo").await.is_ok() });
+    let helper = |lines: &[String]| lines.iter().any(|line| line.contains("remote-http"));
+    let running = wait_for_processes(&addr, helper).await;
+    assert!(helper(&running), "git never dialed the peer: {running:?}");
+
+    view.abort();
+
+    let left = wait_for_processes(&addr, |lines| lines.is_empty()).await;
+    assert_eq!(left, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_peer_that_never_answers_is_given_up_on_at_the_timeout() {
+    let addr = silent_peer().await;
     let dir = tempfile::tempdir().unwrap();
     let mirror = bare(dir.path()).await;
     let peer = check(&format!("http://{addr}/acme/demo"), PeerTransport::AllowInsecure)
@@ -128,6 +175,8 @@ async fn a_peer_that_never_answers_is_given_up_on_at_the_timeout() {
 
     assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
     assert!(format!("{err:#}").contains("2s"), "{err:#}");
+    let left = wait_for_processes(&addr.to_string(), |lines| lines.is_empty()).await;
+    assert_eq!(left, Vec::<String>::new());
 }
 
 /// A peer that answers every request with a 404, counting them.

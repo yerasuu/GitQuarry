@@ -2003,6 +2003,7 @@ dependencies = [
  "reqwest 0.13.5",
  "rmp-serde",
  "russh",
+ "rustix",
  "rustls",
  "s3db",
  "s3db-crypto",
