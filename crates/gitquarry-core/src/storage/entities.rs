@@ -369,10 +369,10 @@ pub struct RepoConfig {
     /// incremented once per genuinely *new* oid (`git::http`'s LFS upload
     /// handler checks `Remote::lfs_object_exists` first, so a client
     /// re-uploading a hash it already pushed elsewhere never double-counts
-    /// it here). No reconciliation command exists for this one the way
-    /// [`Self::pack_bytes`] has `repack`; drift only ever comes from a
-    /// crashed/interrupted upload counted before the write actually landed,
-    /// same tolerance every other best-effort counter here already accepts.
+    /// it here). Drift comes from an upload counted before the write
+    /// actually landed, or an object removed out of band;
+    /// `gitquarry repos reconcile-usage --apply` sets it back to what the
+    /// bucket holds (`maintenance::lfs::lfs_stats`).
     #[serde(default)]
     pub lfs_bytes: u64,
     /// Usernames who must have approved (their latest review verdict is
