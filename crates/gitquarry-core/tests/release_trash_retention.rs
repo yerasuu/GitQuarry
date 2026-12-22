@@ -219,6 +219,26 @@ async fn a_record_that_does_not_open_is_an_error_and_is_kept() {
     assert!(f.store.get(&key(&id)).await.unwrap().1.is_some());
 }
 
+/// The purge can't tell what another record of the tag holds, so it deletes
+/// nothing; a record it left claimed would be refused by every restore.
+#[tokio::test]
+async fn a_purge_that_cannot_read_what_to_keep_leaves_the_record_restorable() {
+    let f = Fixture::new();
+    let id = f.trashed(|_| {}).await;
+    let unreadable = key(&format!("7631-{}", DELETED_AT + 5).parse().unwrap());
+    let junk = b"not a sealed record".to_vec();
+    assert_eq!(f.store.put_cas(&unreadable, junk, None).await.unwrap(), Cas::Ok);
+    let before = f.record(&id).await;
+
+    assert!(f.remote().purge_expired_trash(&id, ORIGIN, CUTOFF).await.is_err());
+    assert_eq!(f.record(&id).await, before);
+    assert!(f.remote().purge_trashed(&id).await.is_err());
+    assert_eq!(f.record(&id).await, before);
+
+    assert_eq!(f.remote().restore_release(&id).await.unwrap(), Cas::Ok);
+    assert!(f.has_bytes().await);
+}
+
 /// The real backend, except that the first write of a trash record, which is
 /// the purge claiming it, finds that a restore got there first.
 #[derive(Debug)]

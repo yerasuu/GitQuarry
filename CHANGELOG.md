@@ -150,6 +150,10 @@ serves for the running version.
   with a `refs.json` or a package version whose pack or file it lacks. If a pack
   of a repo can't be copied, the replica keeps that repo's previous `refs.json`,
   a snapshot leaves it out, and the run ends as partial and names it.
+- A purge of the release trash, automatic or by hand, that stops before
+  deleting anything (the release kept changing, or a record couldn't be read)
+  leaves the record restorable. Before, it stayed marked as being purged and
+  every restore was refused.
 - A mirror pull no longer overwrites a push to the same branch that landed
   from another host while the sweep ran: the ref shows an error and the next
   run compares it again. A push to another ref no longer makes the pull fail.

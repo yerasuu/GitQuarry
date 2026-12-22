@@ -23,9 +23,11 @@ fn remote(backend: &Arc<dyn Backend>) -> Remote {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Window {
-    /// The purge has read the live release it keeps objects for; a restore
-    /// runs before the purge deletes anything.
+    /// The purge has read the live release it keeps objects for but not
+    /// claimed the record yet; a restore runs first.
     RestoreAfterPurgeReadsRelease,
+    /// The purge is about to delete the objects; a restore runs first.
+    RestoreBeforePurgeDeletes,
     /// The restore is about to write the live release; a purge runs first.
     PurgeBeforeRestoreWritesRelease,
     /// The purge has read the trash and is about to read the live release;
@@ -51,13 +53,21 @@ impl Interleave {
     }
 
     async fn fire(&self, key: &str, at: Window) {
-        if !Self::is_release(key) || self.window != at || !self.armed.swap(false, Ordering::SeqCst) {
+        if Self::is_release(key) {
+            self.run(at).await;
+        }
+    }
+
+    async fn run(&self, at: Window) {
+        if self.window != at || !self.armed.swap(false, Ordering::SeqCst) {
             return;
         }
         let id = self.id.get().expect("record id set before arming");
         let other = remote(&self.inner);
         let outcome = match at {
-            Window::RestoreAfterPurgeReadsRelease => other.restore_release(id).await.map(|_| ()),
+            Window::RestoreAfterPurgeReadsRelease | Window::RestoreBeforePurgeDeletes => {
+                other.restore_release(id).await.map(|_| ())
+            }
             Window::PurgeBeforeRestoreWritesRelease => other.purge_trashed(id).await,
             Window::TrashBetweenPurgeReads => other.trash_release(TAG, CAUSE).await.map(|_| ()),
         };
@@ -88,6 +98,7 @@ impl Backend for Interleave {
     }
 
     async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.run(Window::RestoreBeforePurgeDeletes).await;
         self.inner.delete_many(keys).await
     }
 
@@ -163,11 +174,34 @@ async fn assert_live_release_is_whole(remote: &Remote, object: &str, dir: &Path)
 }
 
 #[tokio::test]
-async fn a_restore_during_a_purge_is_refused() {
+async fn a_restore_before_the_purge_claims_the_record_wins() {
     let bucket = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let store = backend(bucket.path());
     let (racing, object) = trashed(&store, dir.path(), Window::RestoreAfterPurgeReadsRelease).await;
+    let as_dyn: Arc<dyn Backend> = racing.clone();
+    let id = racing.id.get().unwrap().clone();
+
+    let err = remote(&as_dyn).purge_trashed(&id).await.unwrap_err();
+
+    assert!(err.to_string().contains("kept changing"), "{err:#}");
+    racing
+        .other
+        .get()
+        .expect("the restore ran inside the purge")
+        .as_ref()
+        .unwrap();
+    let plain = remote(&store);
+    assert!(plain.get_release(TAG).await.unwrap().1.is_some());
+    assert_live_release_is_whole(&plain, &object, dir.path()).await;
+}
+
+#[tokio::test]
+async fn a_restore_once_the_purge_is_deleting_is_refused() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = backend(bucket.path());
+    let (racing, object) = trashed(&store, dir.path(), Window::RestoreBeforePurgeDeletes).await;
     let as_dyn: Arc<dyn Backend> = racing.clone();
     let id = racing.id.get().unwrap().clone();
 
@@ -227,7 +261,11 @@ async fn a_trash_during_a_purge_keeps_the_object_it_trashed() {
         .expect("the trash ran inside the purge")
         .as_ref()
         .unwrap();
-    assert_eq!(plain.list_release_trash(None).await.unwrap().len(), 2);
+    let trash = plain.list_release_trash(None).await.unwrap();
+    assert_eq!(trash.len(), 2);
+    for entry in trash {
+        assert_eq!(entry.record.status, TrashStatus::Trashed, "{}", entry.id);
+    }
 
     plain.purge_trashed(&id).await.unwrap();
     let dest = dir.path().join("download");
