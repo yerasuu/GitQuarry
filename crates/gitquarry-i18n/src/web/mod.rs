@@ -18,6 +18,7 @@ pub mod chrome;
 pub mod mirror_diff;
 pub mod mirror_force;
 pub mod publish_mirrors;
+pub mod release_trash;
 pub mod remote_pulls;
 pub mod repo;
 pub mod repo_new;

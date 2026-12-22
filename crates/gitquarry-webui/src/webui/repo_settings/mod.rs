@@ -49,6 +49,7 @@ mod permissions;
 mod protected_branches;
 mod protected_tags;
 mod publish_mirrors;
+mod release_trash;
 mod require_signed_commits;
 mod required_reviewers;
 mod topics;
@@ -98,6 +99,9 @@ fn needs_owner_tier(form: &RepoConfForm) -> bool {
         // immediately, without waiting for a sweep.
         "add_mirror" | "edit_mirror" | "delete_mirror" | "sync_mirror_now" | "approve_deletions"
         | "discard_deletions" | "restore_deletion" | "preview_deletions" => true,
+        // Irreversible, unlike a restore, which only puts back what a delete
+        // took and so stays at the settings tier.
+        "purge_release_trash" => true,
         // Read-only, but it makes the server reach the forge with the
         // mirror's token and shows what the remote holds.
         "view_mirror_diff" => true,
@@ -327,6 +331,9 @@ pub(crate) async fn handler_repo_conf_post(
         "approve_deletions" | "discard_deletions" | "restore_deletion" | "preview_deletions" => {
             mirror_deletions::save_deletions(&ctx, &resolved, &name, &form, &actor, locale).await?
         }
+        "restore_release_trash" | "purge_release_trash" => {
+            release_trash::save_release_trash(&ctx, &resolved, &name, &form, &actor, locale).await?
+        }
         "view_mirror_diff" => {
             let (outcome, diff) = mirror_diff::view_diff(&ctx, &resolved, &form, locale).await?;
             shown_diff = diff;
@@ -401,6 +408,7 @@ pub(crate) async fn handler_repo_conf_post(
     let mr_links_by_mirror = mirrors::fetch_mr_links_by_mirror(&ctx, &resolved.uid, &mirrors_list).await?;
     let deletion_records = mirror_deletions::fetch_deletion_records(&ctx, &resolved.uid, &mirrors_list).await?;
     let forced_records = mirror_force::fetch_forced_records(&ctx, &resolved.uid, &mirrors_list).await?;
+    let release_trash = release_trash::fetch_release_trash(&resolved).await?;
     let publish_mirrors_list = publish_mirrors::list_publish_mirrors(&ctx, &resolved.uid).await?;
     let webhooks_list = gitquarry_core::domain::webhook::list(&ctx, &resolved.uid).await?;
     let delivery_log = if form.action == "redeliver_webhook" {
@@ -468,6 +476,7 @@ pub(crate) async fn handler_repo_conf_post(
                         mr_links: &mr_links_by_mirror,
                         deletion_records: &deletion_records,
                         forced_records: &forced_records,
+                        release_trash: &release_trash,
                         publish_mirrors: &publish_mirrors_list,
                         webhooks: &webhooks_list,
                         webhook_deliveries: delivery_log.as_ref(),
@@ -523,6 +532,7 @@ pub(crate) async fn handler_repo_conf_post(
             mr_links: &mr_links_by_mirror,
             deletion_records: &deletion_records,
             forced_records: &forced_records,
+            release_trash: &release_trash,
             publish_mirrors: &publish_mirrors_list,
             webhooks: &webhooks_list,
             webhook_deliveries: delivery_log.as_ref(),
@@ -675,6 +685,12 @@ pub(crate) struct RepoConfForm {
     restore_ref: String,
     #[serde(default)]
     restore_sha: String,
+    /// Only read by `restore_release_trash`/`purge_release_trash`: the trash
+    /// record's id, and for a purge the same id typed back.
+    #[serde(default)]
+    trash_id: String,
+    #[serde(default)]
+    trash_confirm: String,
     /// Only read by `view_mirror_diff`: the full ref name, the two shas a
     /// panel already showed (empty on the first view), each side's commit
     /// page offset, and the side and path of one file's diff.
@@ -879,6 +895,7 @@ pub(crate) use mirror_deletions::fetch_deletion_records;
 pub(crate) use mirror_force::fetch_forced_records;
 pub(crate) use mirrors::fetch_mr_links_by_mirror;
 pub(crate) use publish_mirrors::list_publish_mirrors;
+pub(crate) use release_trash::fetch_release_trash;
 pub(crate) use webhooks::{DeliveryLog, fetch_delivery_log};
 
 /// `manifest`/`granted` always travel together into [`render_settings_section`]
@@ -901,6 +918,9 @@ pub(crate) struct RepoState<'a> {
     /// Every mirror's forced overwrites, keyed by mirror id — see
     /// `mirror_force::fetch_forced_records`.
     pub forced_records: &'a std::collections::HashMap<String, Vec<gitquarry_mirror_external::force::ForcedOverwrite>>,
+    /// The repo's release trash, newest records included: it belongs to the
+    /// repo, not to a mirror, but is the mirrors' release deletions that fill it.
+    pub release_trash: &'a [gitquarry_core::storage::remote::TrashEntry],
     /// Each publish mirror with its etag, the edit form's CAS guard.
     pub publish_mirrors: &'a [publish_mirrors::ListedPublishMirror],
     pub webhooks: &'a [gitquarry_core::webhooks::Webhook],
@@ -971,7 +991,9 @@ fn section_for_action(action: &str) -> &'static str {
         | "view_mirror_diff"
         | "preview_mirror_force"
         | "apply_mirror_force"
-        | "restore_mirror_force" => "settings_mirrors",
+        | "restore_mirror_force"
+        | "restore_release_trash"
+        | "purge_release_trash" => "settings_mirrors",
         "add_publish_mirror"
         | "edit_publish_mirror"
         | "delete_publish_mirror"
@@ -1100,6 +1122,7 @@ pub(crate) fn render_settings_section(
         mr_links,
         deletion_records,
         forced_records,
+        release_trash,
         publish_mirrors,
         webhooks: webhooks_list,
         webhook_deliveries,
@@ -1207,6 +1230,7 @@ pub(crate) fn render_settings_section(
                 csrf,
                 locale,
             ))
+            (release_trash::render_release_trash(repo_name, release_trash, csrf, locale))
         },
         "settings_publish" => publish_mirrors::render_publish_mirrors_section(
             repo_name,
