@@ -75,12 +75,16 @@ pub enum ErrorCode {
     /// `/_packages/*` couldn't reach `gitquarry-artifacts`, or it stalled
     /// past the proxy's inactivity timeout.
     ArtifactsUnreachable,
+    /// A tracker endpoint on an instance without `[tracker]`, or whose
+    /// `gitquarry-tracker` didn't answer, refused core's own call or failed
+    /// on it. Nothing in the request is at fault.
+    TrackerUnavailable,
     Internal,
 }
 
 impl ErrorCode {
     /// Every code, in the order the docs/api.md table lists them.
-    pub const ALL: [ErrorCode; 24] = [
+    pub const ALL: [ErrorCode; 25] = [
         ErrorCode::Unauthenticated,
         ErrorCode::InvalidToken,
         ErrorCode::Forbidden,
@@ -104,6 +108,7 @@ impl ErrorCode {
         ErrorCode::LastOwner,
         ErrorCode::ArtifactsUnavailable,
         ErrorCode::ArtifactsUnreachable,
+        ErrorCode::TrackerUnavailable,
         ErrorCode::Internal,
     ];
 
@@ -132,6 +137,7 @@ impl ErrorCode {
             ErrorCode::LastOwner => "last_owner",
             ErrorCode::ArtifactsUnavailable => "artifacts_unavailable",
             ErrorCode::ArtifactsUnreachable => "artifacts_unreachable",
+            ErrorCode::TrackerUnavailable => "tracker_unavailable",
             ErrorCode::Internal => "internal",
         }
     }
@@ -158,7 +164,7 @@ impl ErrorCode {
             | ErrorCode::LastOwner => StatusCode::CONFLICT,
             ErrorCode::PreconditionFailed => StatusCode::PRECONDITION_FAILED,
             ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-            ErrorCode::ArtifactsUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::ArtifactsUnavailable | ErrorCode::TrackerUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::ArtifactsUnreachable => StatusCode::BAD_GATEWAY,
             ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -196,6 +202,7 @@ impl ErrorCode {
             ErrorCode::LastOwner => "The change would leave a group without an owner; nothing was written.",
             ErrorCode::ArtifactsUnavailable => "`/_packages/*` on an instance without `[artifacts]`.",
             ErrorCode::ArtifactsUnreachable => "The package registry didn't answer or stalled.",
+            ErrorCode::TrackerUnavailable => "The issue tracker isn't configured, or didn't answer core.",
             ErrorCode::Internal => "A server-side failure; the details are in the server log, not in the answer.",
         }
     }
@@ -236,6 +243,9 @@ impl ErrorCode {
             ErrorCode::ArtifactsUnavailable => "an operator enables it with an `[artifacts]` section in gitquarry.toml",
             ErrorCode::ArtifactsUnreachable => {
                 "retry later; if it persists, an operator should check gitquarry-artifacts"
+            }
+            ErrorCode::TrackerUnavailable => {
+                "retry later; an operator enables `[tracker]` in gitquarry.toml or checks gitquarry-tracker"
             }
             ErrorCode::Internal => "retry later; if it persists, an operator should check the server log",
         }

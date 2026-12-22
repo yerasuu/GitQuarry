@@ -317,6 +317,7 @@ when `gitquarry-artifacts` does.
 | `internal` | 500 | Server-side failure; details only in the server log. |
 | `artifacts_unreachable` | 502 | `/_packages/*` couldn't reach `gitquarry-artifacts`. |
 | `artifacts_unavailable` | 503 | `/_packages/*` on an instance without `[artifacts]`. |
+| `tracker_unavailable` | 503 | A tracker endpoint on an instance without `[tracker]`, or `gitquarry-tracker` didn't answer core. |
 
 ### Rate limits, replays and paging
 
