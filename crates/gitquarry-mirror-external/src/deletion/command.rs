@@ -1,5 +1,6 @@
-//! `gitquarry mirror deletions` and `gitquarry mirror restore`: the operator
-//! commands around [`super::list_pending`] and [`super::restore_deleted_ref`].
+//! `gitquarry mirror deletions`, `approve`, `cancel` and `restore`: the
+//! operator commands around [`super::list_pending`], the queue's decisions
+//! and [`super::restore_deleted_ref`].
 //! Here rather than in `gitquarry-domain` for the same reason as
 //! `publish-gc`: only this crate reads external mirrors.
 //!
@@ -7,7 +8,9 @@
 //! cache directory, which a running server may be writing at the same time;
 //! every write goes to the bucket by compare-and-swap, as the server's own.
 
-use super::{DeletionSide, PendingStatus, RestorePlan, RestoreRequest, list_pending, restorable};
+use super::{
+    DeletionSide, PendingRef, PendingRelease, PendingStatus, RestorePlan, RestoreRequest, list_pending, restorable,
+};
 use crate::access::{self, ExternalMirror};
 use crate::validate::validate_mirror_id;
 use anyhow::{Context, Result, bail};
@@ -20,6 +23,8 @@ use tracing::info;
 const USAGE: &str = "\
 usage:
   gitquarry mirror deletions --repo OWNER/NAME [--mirror ID] [--bucket NAME]
+  gitquarry mirror approve|cancel --repo OWNER/NAME --mirror ID --side local|remote --expect VALUE
+                                  (--ref REF | --release TAG [--asset NAME]) [--bucket NAME]
   gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side local|remote
                            [--apply] [--bucket NAME]
   gitquarry mirror diff --repo OWNER/NAME --mirror ID --ref REF [--file PATH]
@@ -38,7 +43,16 @@ one side of, a ref that diverged between the repo and the mirror's remote.
 deletions lists, per external mirror of the repo, the deletions waiting for
 approval (pending, approved, cancelled) and the records of the deletions it
 applied: 'restorable' while within the mirror's applied_retention_days (30
-by default), 'restored' once restored, 'expired' after that.
+by default), 'restored' once restored, 'expired' after that. A queued release
+or asset deletion is listed as 'release TAG' or 'release TAG asset NAME',
+with the etag, sha256 or forge id it was judged on in place of the sha.
+
+approve and cancel decide one queued deletion, the way the settings tab
+does: approve lets a later sync apply it, cancel keeps it from ever being
+applied until the ref or release changes. --expect is the sha (or, for a
+release, the value) the listing shows: a deletion queued again since at
+another one is refused rather than decided unseen. Audited as
+mirror.deletion.approved or mirror.deletion.cancelled with actor 'operator'.
 
 restore recreates a branch or tag the mirror deleted, at the sha of the
 newest restorable record of that side and ref, on that same side: 'local'
@@ -52,7 +66,11 @@ mirror.deletion.restored with actor 'operator'.
   --repo OWNER/NAME  the repo
   --mirror ID        the external mirror (16 lowercase hex digits)
   --ref REF          the full ref name, e.g. refs/tags/v1 or refs/heads/main
-  --side SIDE        local or remote: where the ref was deleted
+  --side SIDE        local or remote: where the ref was deleted (restore), or
+                     where the deletion applies (approve, cancel)
+  --release TAG      the tag of a queued release deletion
+  --asset NAME       with --release, the asset of a queued asset deletion
+  --expect VALUE     the sha or value the deletions listing shows
   --apply            restore";
 
 /// What the audit log names as the one who restored.
@@ -69,6 +87,20 @@ enum Command {
         side: DeletionSide,
         apply: bool,
     },
+    Decide {
+        approve: bool,
+        mirror: String,
+        side: DeletionSide,
+        target: Queued,
+        expect: String,
+    },
+}
+
+/// What `approve`/`cancel` names in the queue.
+#[derive(Debug)]
+enum Queued {
+    Ref(String),
+    Release { tag: String, asset: Option<String> },
 }
 
 #[derive(Debug)]
@@ -87,10 +119,11 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
             println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
             return Ok(None);
         }
-        Some(sub @ ("deletions" | "restore")) => sub,
+        Some(sub @ ("deletions" | "restore" | "approve" | "cancel")) => sub,
         Some(other) => bail!("unknown mirror command: {other}\n\n{USAGE}"),
     };
     let (mut bucket, mut repo, mut mirror, mut ref_name, mut side) = (None, None, None, None, None);
+    let (mut tag, mut asset, mut expect) = (None, None, None);
     let mut apply = false;
     while let Some(arg) = it.next() {
         let mut value = || it.next().cloned().with_context(|| format!("{arg} needs a value"));
@@ -116,6 +149,26 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
                     other => bail!("--side is local or remote, not {other:?}"),
                 })
             }
+            "--release" => {
+                let name = value()?;
+                crate::validate::validate_mirror_ref_name(&format!("refs/tags/{name}"))
+                    .with_context(|| format!("--release takes a tag name: {name:?}"))?;
+                tag = Some(name);
+            }
+            "--asset" => {
+                let name = value()?;
+                if name.is_empty() || name.contains('/') || name.chars().any(char::is_control) {
+                    bail!("--asset takes a file name: {name:?}");
+                }
+                asset = Some(name);
+            }
+            "--expect" => {
+                let value = value()?;
+                if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                    bail!("--expect takes the value the deletions listing shows: {value:?}");
+                }
+                expect = Some(value);
+            }
             "--apply" if subcommand == "restore" => apply = true,
             "--help" | "-h" => {
                 println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
@@ -125,9 +178,32 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
         }
     }
     let repo = repo.with_context(|| format!("--repo is required\n\n{USAGE}"))?;
+    let decided = matches!(subcommand, "approve" | "cancel");
+    if !decided && (tag.is_some() || asset.is_some() || expect.is_some()) {
+        bail!("only approve and cancel take --release, --asset or --expect\n\n{USAGE}");
+    }
     let command = match subcommand {
         "deletions" if ref_name.is_some() || side.is_some() => bail!("deletions takes no --ref or --side\n\n{USAGE}"),
         "deletions" => Command::Deletions { mirror },
+        _ if decided => {
+            let target = match (ref_name, tag, asset) {
+                (Some(name), None, None) => Queued::Ref(name),
+                (None, Some(tag), asset) => Queued::Release { tag, asset },
+                (None, None, Some(_)) => bail!("--asset needs --release"),
+                _ => bail!("{subcommand} takes either --ref or --release\n\n{USAGE}"),
+            };
+            let expect = expect.context("--expect is required")?;
+            if matches!(target, Queued::Ref(_)) {
+                validate::validate_sha(&expect).context("--expect takes the sha of a ref deletion")?;
+            }
+            Command::Decide {
+                approve: subcommand == "approve",
+                mirror: mirror.context("--mirror is required")?,
+                side: side.context("--side is required")?,
+                target,
+                expect,
+            }
+        }
         _ => Command::Restore {
             mirror: mirror.context("--mirror is required")?,
             ref_name: ref_name.context("--ref is required")?,
@@ -190,6 +266,46 @@ pub async fn run(rest: &[String]) -> Result<()> {
             if !apply {
                 info!("(dry-run -- run again with --apply to restore)");
             }
+        }
+        Command::Decide {
+            approve,
+            mirror,
+            side,
+            target,
+            expect,
+        } => {
+            let mirror = stored_mirror(&ctx, &resolved, &mirror).await?;
+            let (uid, id, repo) = (&resolved.uid, &mirror.id, &args.repo);
+            let what = match &target {
+                Queued::Ref(ref_name) => {
+                    let entry = PendingRef {
+                        side,
+                        ref_name,
+                        expected_sha: &expect,
+                    };
+                    match approve {
+                        true => super::approve(&ctx, uid, repo, id, entry, ACTOR).await?,
+                        false => super::cancel(&ctx, uid, repo, id, entry, ACTOR).await?,
+                    }
+                    ref_name.clone()
+                }
+                Queued::Release { tag, asset } => {
+                    let entry = PendingRelease {
+                        side,
+                        tag,
+                        asset: asset.as_deref(),
+                        precondition: &expect,
+                    };
+                    match approve {
+                        true => super::approve_release(&ctx, uid, repo, id, entry, ACTOR).await?,
+                        false => super::cancel_release(&ctx, uid, repo, id, entry, ACTOR).await?,
+                    }
+                    entry.describe()
+                }
+            };
+            let verb = if approve { "approved" } else { "cancelled" };
+            // stdout, not tracing, because the outcome is the CLI's answer
+            println!("{verb}: {} {what} at {expect}", side.as_str());
         }
     }
     Ok(())
@@ -281,12 +397,14 @@ async fn render_mirror(
             PendingStatus::Approved => "approved",
             PendingStatus::Cancelled => "cancelled",
         };
+        let (what, expected) = match record.release_target() {
+            Some(target) => (target.describe(), target.precondition),
+            None => (record.ref_name.clone(), record.expected_sha.as_str()),
+        };
         let _ = write!(
             out,
-            "  {state:<10} {:<6} {} {} {}",
+            "  {state:<10} {:<6} {what} {expected} {}",
             record.side.as_str(),
-            record.ref_name,
-            record.expected_sha,
             record.created_at
         );
         if let Some(who) = &record.decided_by {

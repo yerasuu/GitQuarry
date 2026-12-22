@@ -2,7 +2,9 @@
 //! deleted (#286): `gitquarry repack --apply` keeps the tag's objects while
 //! the deletion record is within the mirror's retention and drops them
 //! after it, and `gitquarry mirror` lists the record and restores the tag
-//! from it.
+//! from it. A queued release deletion beside the record is listed and
+//! decided by `gitquarry mirror approve|cancel`, and never read by the
+//! repack as a ref.
 //!
 //! The tag's commit `c` is reachable from the tag alone, and the repo has
 //! two packs, so a repack that keeps only what the manifest reaches leaves
@@ -11,7 +13,9 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_mirror_external::access::{self, ExternalMirror, RefDeletionMode};
-use gitquarry_mirror_external::deletion::{PendingDeletion, PendingStatus, list_pending};
+use gitquarry_mirror_external::deletion::{
+    DeletionClass, DeletionSide, PendingDeletion, PendingKind, PendingStatus, list_pending,
+};
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncTrigger, sync_mirror_once};
 use gitquarry_test_support::{Work, ctx, git};
@@ -217,6 +221,54 @@ impl Fixture {
             .unwrap();
     }
 
+    /// A release deletion of tag `v1` queued here the way the release pass
+    /// queues one, under the name it gives it.
+    async fn add_release_entry(&self) {
+        let ctx = instance(self.dir.path(), "mirrors-release").await;
+        let repo = resolve(&ctx).await;
+        let entry = PendingDeletion {
+            side: DeletionSide::Local,
+            class: DeletionClass::Release,
+            created_at: "2026-12-01T00:00:00Z".to_string(),
+            kind: PendingKind::Release,
+            tag: "v1".to_string(),
+            precondition: "etag-of-v1".to_string(),
+            ..Default::default()
+        };
+        self.records(&repo)
+            .put(ctx.backend().as_ref(), &ctx.cipher, "release-local-7631", &entry, None)
+            .await
+            .unwrap();
+    }
+
+    async fn release_entry(&self) -> PendingDeletion {
+        let ctx = instance(self.dir.path(), "mirrors-release-read").await;
+        let repo = resolve(&ctx).await;
+        list_pending(&ctx, &repo.uid, &self.mirror_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.kind == PendingKind::Release)
+            .unwrap()
+    }
+
+    fn decide(&self, verb: &str, expect: &str) -> Output {
+        self.run_any(&[
+            "mirror",
+            verb,
+            "--repo",
+            REPO,
+            "--mirror",
+            &self.mirror_id,
+            "--side",
+            "local",
+            "--release",
+            "v1",
+            "--expect",
+            expect,
+        ])
+    }
+
     /// Moves the one deletion record `days` into the past.
     async fn age_record(&self, days: u64) {
         let ctx = instance(self.dir.path(), "mirrors-age").await;
@@ -343,4 +395,76 @@ async fn mirror_restore_refuses_a_side_with_no_record() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("can be restored"));
     assert_eq!(f.local_tag().await, None);
+}
+
+#[tokio::test]
+async fn a_queued_release_deletion_is_listed_decided_and_left_out_of_the_repack() {
+    let f = Fixture::new().await;
+    f.add_release_entry().await;
+
+    let listing = f.run(&["mirror", "deletions", "--repo", REPO]);
+    let stdout = String::from_utf8_lossy(&listing.stdout);
+    assert!(stdout.contains("pending    local  release v1 etag-of-v1"), "{stdout}");
+
+    let stale = f.decide("approve", "etag-before");
+    assert!(!stale.status.success());
+    assert!(
+        String::from_utf8_lossy(&stale.stderr).contains("the release changed"),
+        "{}",
+        String::from_utf8_lossy(&stale.stderr)
+    );
+    assert_eq!(f.release_entry().await.status, PendingStatus::Pending);
+
+    let approved = f.decide("approve", "etag-of-v1");
+    assert!(
+        approved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&approved.stderr)
+    );
+    assert!(String::from_utf8_lossy(&approved.stdout).contains("approved: local release v1 at etag-of-v1"));
+    let entry = f.release_entry().await;
+    assert_eq!(
+        (entry.status, entry.decided_by.as_deref()),
+        (PendingStatus::Approved, Some("operator"))
+    );
+    let cancelled = f.decide("cancel", "etag-of-v1");
+    assert!(
+        cancelled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cancelled.stderr)
+    );
+    assert_eq!(f.release_entry().await.status, PendingStatus::Cancelled);
+
+    let out = f.run(&["repack", REPO, "--apply"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("keeping the objects of 1 deleted or overwritten ref(s)"));
+    assert!(f.readable(&f.c, "mirrors-after").await);
+}
+
+#[tokio::test]
+async fn mirror_approve_names_a_ref_or_a_release_and_the_value_it_saw() {
+    let f = Fixture::new().await;
+    for args in [
+        vec!["--side", "local", "--expect", "etag"],
+        vec!["--side", "local", "--ref", TAG, "--release", "v1", "--expect", "etag"],
+        vec!["--side", "local", "--ref", TAG, "--expect", "not-a-sha"],
+        vec!["--side", "local", "--release", "v1"],
+        vec!["--side", "local", "--release", "../x", "--expect", "etag"],
+        vec![
+            "--side",
+            "local",
+            "--release",
+            "v1",
+            "--asset",
+            "a/b",
+            "--expect",
+            "etag",
+        ],
+    ] {
+        let mut full = vec!["mirror", "approve", "--repo", REPO, "--mirror", &f.mirror_id];
+        full.extend(args.iter());
+        let out = f.run_any(&full);
+        assert!(!out.status.success(), "{args:?} was taken");
+    }
+    let missing = f.decide("approve", "etag-of-v1");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no such pending deletion"));
 }
