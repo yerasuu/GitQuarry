@@ -56,6 +56,7 @@ msg!(error_title_problem() { Locale::Es => "Algo ha salido mal", Locale::En => "
 msg!(error_title_bad_request() { Locale::Es => "Esa peticion no es valida", Locale::En => "That request wasn't valid" });
 msg!(error_title_forbidden() { Locale::Es => "No tienes acceso a esto", Locale::En => "You don't have access to this" });
 msg!(error_title_rate_limited() { Locale::Es => "Demasiados intentos", Locale::En => "Too many attempts" });
+msg!(too_many_requests() { Locale::Es => "demasiadas peticiones seguidas, espera un minuto y vuelve a intentarlo", Locale::En => "too many requests in a row, wait a minute and try again" });
 msg!(error_title_unavailable() { Locale::Es => "Servicio no disponible ahora", Locale::En => "Service unavailable right now" });
 msg!(error_hint_not_found() { Locale::Es => "Puede que el enlace este mal escrito, que el repositorio se haya movido o que no tengas permiso para verlo.", Locale::En => "The link may be mistyped, the repository may have moved, or you may not have permission to see it." });
 msg!(error_hint_bad_request() { Locale::Es => "Revisa lo que has escrito y vuelve a intentarlo.", Locale::En => "Check what you entered and try again." });

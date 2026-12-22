@@ -80,6 +80,9 @@ pub struct AppContext {
     /// reading `private` repos over the web both stay exactly as open as
     /// they've always been when this is `None`.
     pub oidc: Option<gitquarry_auth_crypto::oidc::OidcClient>,
+    /// Searches at `/_search`, which reads every repo the caller can see.
+    /// Its own count, so searching never uses up a caller's clones.
+    pub search_rate_limiter: GitRateLimiter,
     /// Failed-password-login tracker for `auth::web::login`'s local password
     /// form — see [`LoginAttempts`].
     pub login_attempts: LoginAttempts,

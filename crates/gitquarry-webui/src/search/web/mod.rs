@@ -37,7 +37,7 @@ mod filenames;
 use crate::auth::web::login;
 use crate::webui::{AppError, State_, effective_density, effective_locale, effective_theme, layout, url_encode};
 use axum::extract::{Query, State};
-use axum::http::HeaderMap;
+use axum::http::{Extensions, HeaderMap};
 use axum::response::{Html, IntoResponse, Response};
 use gitquarry_core::app::AppContext;
 use gitquarry_wire::RepoSummary;
@@ -52,18 +52,17 @@ pub(crate) const MAX_RESULTS: usize = 100;
 /// How many repos either half of `/_search` scans at once. The scan used to
 /// spawn one task per repo with no ceiling, which on a large instance turns
 /// a single anonymous `GET /_search?q=a` into thousands of concurrent
-/// backend reads and `git` invocations — nothing rate-limits this route
-/// (`GitRateLimiter` covers the git transport only), so it was a
-/// resource-exhaustion primitive available without a session. Bounded work
-/// per request instead: the same repos still get scanned, just a windowful
-/// at a time, which is plenty to keep the backend busy without letting one
-/// request size itself off the repo count.
+/// backend reads and `git` invocations. The same repos still get scanned,
+/// just a windowful at a time, which is plenty to keep the backend busy
+/// without letting one request size itself off the repo count. How many
+/// requests a caller gets is `AppContext::search_rate_limiter`'s job.
 pub(super) const MAX_CONCURRENT_REPO_SCANS: usize = 32;
 
 pub(crate) async fn handler_search_get(
     State(ctx): State_,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
+    extensions: Extensions,
 ) -> Result<Response, AppError> {
     let locale = effective_locale(&ctx, &headers).await;
     let q = params.get("q").cloned().unwrap_or_default();
@@ -73,7 +72,18 @@ pub(crate) async fn handler_search_get(
         None
     } else {
         gitquarry_core::validate::validate_query(&q).map_err(AppError::bad_request)?;
-        let viewer_logged_in = login::current_user(&ctx, &headers).await.is_some();
+        let viewer = login::current_user(&ctx, &headers).await;
+        let under_limit = match &viewer {
+            Some(user) => ctx.search_rate_limiter.check_authenticated(&user.username),
+            None => {
+                let client = gitquarry_core::api::limits::client(&ctx, &headers, &extensions);
+                ctx.search_rate_limiter.check_anonymous(&client)
+            }
+        };
+        if !under_limit {
+            return Ok(AppError::over_rate_limit(locale));
+        }
+        let viewer_logged_in = viewer.is_some();
         let repos = crate::webui::repo::visible_searchable_repos(&ctx, viewer_logged_in).await?;
         // A hit only carries the repo's `full_name` (that's what the scan
         // was keyed on, and what its links need), so the labels the rows
@@ -95,13 +105,14 @@ pub(crate) async fn handler_search_get(
         repo_names.extend(list_synced_peer_repos(&ctx, &peer_repos).await);
         let (file_hits, files_truncated) = filenames::search_all(&ctx, &repo_names, &q).await;
         let (commit_hits, commits_truncated) = commits::search_all(&ctx, &repo_names, &q).await;
-        let peer_metadata_hits = search_peer_metadata(peer_repos, &q);
+        let (peer_metadata_hits, peers_truncated) = search_peer_metadata(peer_repos, &q);
         Some(SearchResults {
             file_hits,
             files_truncated,
             commit_hits,
             commits_truncated,
             peer_metadata_hits,
+            peers_truncated,
             labels,
         })
     };
@@ -209,8 +220,10 @@ pub(super) struct PeerMetadataHit {
 /// Substring match on name/description/topics against every linked peer's
 /// repo list, as `GET /_internal-out/peer-repos` reported it. A repo nobody
 /// has browsed/forked yet (so no local mirror exists) still shows up here —
-/// content search is what needs the mirror, metadata search doesn't.
-fn search_peer_metadata(entries: Vec<(String, Vec<RepoSummary>)>, q: &str) -> Vec<PeerMetadataHit> {
+/// content search is what needs the mirror, metadata search doesn't. Capped
+/// at [`MAX_RESULTS`] like the other sections, the `bool` saying whether
+/// that cut anything: how many repos a peer lists is the peer's choice.
+fn search_peer_metadata(entries: Vec<(String, Vec<RepoSummary>)>, q: &str) -> (Vec<PeerMetadataHit>, bool) {
     let q_lower = q.to_ascii_lowercase();
     let mut hits = Vec::new();
     for (peer, repos) in entries {
@@ -232,7 +245,9 @@ fn search_peer_metadata(entries: Vec<(String, Vec<RepoSummary>)>, q: &str) -> Ve
         }
     }
     hits.sort_by(|a, b| (&a.peer, &a.name).cmp(&(&b.peer, &b.name)));
-    hits
+    let truncated = hits.len() > MAX_RESULTS;
+    hits.truncate(MAX_RESULTS);
+    (hits, truncated)
 }
 
 /// `"_remote/<peer>/<repo>"` reads as `"<peer>/<repo> (remote)"` — same
@@ -253,6 +268,7 @@ struct SearchResults {
     commit_hits: Vec<commits::CommitHit>,
     commits_truncated: bool,
     peer_metadata_hits: Vec<PeerMetadataHit>,
+    peers_truncated: bool,
     labels: HashMap<String, String>,
 }
 
@@ -317,6 +333,9 @@ fn render_search_page(q: &str, results: Option<SearchResults>, locale: gitquarry
                             td { (hit.description.clone().unwrap_or_default()) }
                         }
                     }
+                }
+                @if results.peers_truncated {
+                    p { em { (t::results_truncated(locale, MAX_RESULTS)) } }
                 }
             }
         }

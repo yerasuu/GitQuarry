@@ -78,6 +78,18 @@ impl AppError {
         }
     }
 
+    /// A 429 for a caller over one of the [`GitRateLimiter`] counts, whose
+    /// window is a minute.
+    ///
+    /// [`GitRateLimiter`]: gitquarry_core::app::GitRateLimiter
+    pub(crate) fn over_rate_limit(locale: gitquarry_i18n::Locale) -> Response {
+        let refusal = AppError::too_many_requests(anyhow::anyhow!(
+            "{}",
+            gitquarry_i18n::web::chrome::too_many_requests(locale)
+        ));
+        ([(header::RETRY_AFTER, "60")], refusal).into_response()
+    }
+
     pub(crate) fn forbidden(error: anyhow::Error) -> Self {
         AppError {
             status: StatusCode::FORBIDDEN,

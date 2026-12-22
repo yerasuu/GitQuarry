@@ -2,13 +2,14 @@
 //! peer mirrors already on disk), what it shows, and what it never does —
 //! reach out to a peer on its own, or list a repo the viewer can't see.
 
-use axum::body::Bytes;
-use axum::http::StatusCode;
+use axum::body::{Body, Bytes};
+use axum::extract::ConnectInfo;
+use axum::http::{Request, StatusCode, header};
 use gitquarry_core::app::{AppContext, FederationLink, ResolvedRepo};
 use gitquarry_core::peer_guard::PeerTransport;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::search_index::{IndexedCommit, SearchIndex, put_search_index};
-use gitquarry_test_support::{Session, Work, ctx};
+use gitquarry_test_support::{Page, Session, Work, ctx};
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 
@@ -402,4 +403,75 @@ async fn a_mirror_is_searched_only_while_its_peer_links_and_lists_it() {
     });
     let html = search(&unreachable, "?q=needle").await;
     assert!(!html.contains("needle.txt"), "federation down: {html}");
+}
+
+/// A peer decides how many repos it lists, so its list can't decide how long
+/// the page is.
+#[tokio::test]
+async fn more_than_a_hundred_peer_repos_are_cut_with_a_notice() {
+    let names: Vec<String> = (0..101).map(|i| format!("acme/listed-{i:03}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let base_url = spawn_fake_peer_repos(listing("instance-b", &names)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(AppContext {
+        federation: federation_link(base_url, PeerTransport::SecureOnly),
+        ..ctx(dir.path())
+    });
+    let html = search(&ctx, "?q=listed-").await;
+    assert_eq!(html.matches(r#"href="/_remote/instance-b/"#).count(), 100);
+    assert!(html.contains("showing the first 100 matches"), "{html}");
+}
+
+async fn search_from(app: &axum::Router, client: [u8; 4], cookie: Option<&str>) -> Page {
+    let mut request = Request::get("/_search?q=planted");
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    let mut request = request.body(Body::empty()).unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from((client, 4242))));
+    gitquarry_test_support::send(app, request).await
+}
+
+/// How many searches in a row are answered before the first refusal.
+async fn searches_allowed(app: &axum::Router, client: [u8; 4], cookie: Option<&str>) -> usize {
+    for allowed in 0..=200 {
+        let page = search_from(app, client, cookie).await;
+        if page.status != StatusCode::OK {
+            assert_eq!(page.status, StatusCode::TOO_MANY_REQUESTS, "{}", page.body);
+            assert_eq!(page.headers[header::RETRY_AFTER], "60");
+            return allowed;
+        }
+    }
+    panic!("no limit after 200 searches in a row");
+}
+
+#[tokio::test]
+async fn searches_are_rate_limited_per_address_and_per_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    let resolved = repo(&ctx, "acme/open", Visibility::Public, None).await;
+    plant_index(&ctx, &resolved, vec!["planted.txt".to_string()], Vec::new()).await;
+    gitquarry_test_support::user(&ctx, "bob", false).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let bob = Session::login(&app, "bob").await;
+
+    let (near, far) = ([192, 0, 2, 1], [192, 0, 2, 2]);
+    let anonymous = searches_allowed(&app, near, None).await;
+    assert!(anonymous >= 20, "{anonymous} searches is too few for a person");
+    assert_eq!(search_from(&app, far, None).await.status, StatusCode::OK);
+
+    // An account has its own count, larger and the same from any address.
+    let account = searches_allowed(&app, near, Some(&bob.cookie)).await;
+    assert!(account > anonymous, "{account} for an account, {anonymous} without one");
+    let elsewhere = search_from(&app, far, Some(&bob.cookie)).await;
+    assert_eq!(elsewhere.status, StatusCode::TOO_MANY_REQUESTS);
+
+    let form = Session::get_as(&app, "/_search", Some(&bob.cookie)).await;
+    assert_eq!(form.status, StatusCode::OK, "opening the form searches nothing");
+    assert!(
+        ctx.git_rate_limiter.check_anonymous("192.0.2.1"),
+        "searching must not use up an address's clones"
+    );
 }

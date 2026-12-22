@@ -588,6 +588,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         mirror_max_size_bytes,
         mirror_large_repo_threshold_bytes,
         oidc,
+        search_rate_limiter: Default::default(),
         login_attempts: Default::default(),
         username_lookups: Default::default(),
         git_rate_limiter: Default::default(),

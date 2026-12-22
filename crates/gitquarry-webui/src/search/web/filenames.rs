@@ -74,20 +74,27 @@ pub(super) async fn search_all(ctx: &Arc<AppContext>, repo_names: &[String], que
     (all, truncated)
 }
 
+/// At most one path more than a page shows, which is what tells
+/// [`search_all`] there was more: a query like `.` matches every file, and
+/// each repo's matches stay in memory until the last repo is read.
 async fn search_one(ctx: &AppContext, repo: &str, query: &str) -> Option<(String, Vec<String>)> {
     if let Some(uid) = super::repo_uid_if_local(ctx, repo).await
         && let Ok((Some(index), _etag)) =
             gitquarry_core::storage::search_index::get_search_index(ctx.backend().as_ref(), &ctx.cipher, &uid).await
         && let Some(head) = index.last_indexed_sha.clone()
     {
-        return Some((head, index.into_matching_files(query).collect()));
+        return Some((
+            head,
+            index.into_matching_files(query).take(super::MAX_RESULTS + 1).collect(),
+        ));
     }
     // No stored index (never pushed to since this feature shipped, or a
     // peer mirror) — live git subprocess, same as before this index
     // existed.
     let (git_dir, rev) = super::mirror_and_head(ctx, repo).await?;
-    let matches = gitquarry_core::git::browse::search_filenames(&git_dir, &rev, query)
+    let mut matches = gitquarry_core::git::browse::search_filenames(&git_dir, &rev, query)
         .await
         .ok()?;
+    matches.truncate(super::MAX_RESULTS + 1);
     Some((rev, matches))
 }
