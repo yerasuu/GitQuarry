@@ -626,7 +626,17 @@ fn api_v3(
             let all = &gh.releases;
             let start = (page.saturating_sub(1)) * 30;
             let slice: Vec<_> = all.iter().skip(start).take(30).collect();
-            let etag = format!("W/\"releases-{}-{}\"", all.len(), start);
+            // Over the content, not the count: an edit that keeps the
+            // number of releases has to change the ETag, or a client
+            // holding the old one would read a 304 and miss the edit.
+            let etag = {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                for r in all {
+                    r.body.to_string().hash(&mut hasher);
+                }
+                format!("W/\"releases-{}-{start}-{:016x}\"", all.len(), hasher.finish())
+            };
             let body_json = axum::Json(json!(slice.iter().map(|r| r.body.clone()).collect::<Vec<_>>()));
             let mut headers = HeaderMap::new();
             if start + 30 < all.len() {
