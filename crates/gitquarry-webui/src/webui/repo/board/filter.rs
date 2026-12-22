@@ -70,7 +70,7 @@ impl<'a> BoardFilter<'a> {
                         }
                     }
                 }
-                input name="assignee" size="12" value=(self.assignee.unwrap_or("")) placeholder=(t::filter_assignee_placeholder(locale));
+                input name="assignee" size="12" value=(self.assignee.unwrap_or("")) placeholder=(t::filter_assignee_placeholder(locale)) aria-label=(t::filter_assignee_placeholder(locale));
                 button type="submit" { (t::filter_button(locale)) }
                 @if self.is_active() {
                     " " a href=(format!("{action}?view=board")) { (t::filter_clear(locale)) }

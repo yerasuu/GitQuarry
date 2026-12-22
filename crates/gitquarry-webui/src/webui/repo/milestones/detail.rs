@@ -57,7 +57,7 @@ pub async fn render_milestone_detail(
 
     Ok(html! {
         p { a href=(repo_link(repo_name, "milestones", "").to_string()) { (t::back_to_milestones(locale)) } }
-        h3 id="milestone-title" {
+        h2 class="tracker-title" id="milestone-title" {
             "#" (milestone.number) " " (milestone.title) " "
             span class=(if milestone.status == MilestoneStatus::Open { "badge ok" } else { "badge" }) {
                 @if milestone.status == MilestoneStatus::Open { (t::status_open(locale)) } @else { (t::status_closed(locale)) }
@@ -71,11 +71,12 @@ pub async fn render_milestone_detail(
         table class="tabs subnav" {
             tr { td { (crate::webui::tab_links(None, &tabs, if show_closed { "closed" } else { "open" })) } }
         }
-        table id="milestone-issues" {
+        div class="table-scroll" {
+        table id="milestone-issues" class="issue-rows" {
             tr {
-                th { (t::issues_number_column(locale)) }
-                th { (t::issues_title_column(locale)) }
-                th { (t::issues_author_column(locale)) }
+                th scope="col" { (t::issues_number_column(locale)) }
+                th scope="col" { (t::issues_title_column(locale)) }
+                th scope="col" { (t::issues_author_column(locale)) }
             }
             @if shown.is_empty() {
                 tr { td colspan="3" { div class="empty-state" { div class="empty-state-title" { (empty_hint) } } } }
@@ -87,6 +88,7 @@ pub async fn render_milestone_detail(
                     td { (issue.author) }
                 }
             }
+        }
         }
     }
     .into_string())

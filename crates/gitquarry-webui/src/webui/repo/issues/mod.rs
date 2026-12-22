@@ -114,7 +114,7 @@ pub fn render_new_issue_form(
         _ => title,
     };
     html! {
-        h3 { (t::new_issue_heading(locale)) }
+        h2 class="tracker-title" { (t::new_issue_heading(locale)) }
         @if !templates.list.is_empty() {
             p id="issue-template-select" {
                 (t::issue_template_label(locale))
@@ -128,17 +128,17 @@ pub fn render_new_issue_form(
             }
         }
         @if let Some(msg) = error {
-            p class="alert alert-err" { (msg) }
+            p class="alert alert-err" role="alert" { (msg) }
         }
         form method="post" action="/_issues" {
             (PreEscaped(csrf_field(headers)))
             input type="hidden" name="repo" value=(repo_name);
             div class="field" {
-                label { (t::title_label(locale)) }
-                input name="title" size="40" value=(title);
+                label for="issue-title" { (t::title_label(locale)) }
+                input id="issue-title" name="title" size="40" value=(title);
             }
             div class="field" {
-                label { (t::body_label(locale)) }
+                label for="issue-body" { (t::body_label(locale)) }
                 (composer::composer_textarea("issue-body", repo_name, if body.is_empty() { prefill } else { body }, locale))
             }
             (choices.select(IssueField::Priority, priority, locale))

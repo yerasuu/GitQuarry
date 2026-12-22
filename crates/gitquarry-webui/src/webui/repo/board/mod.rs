@@ -170,20 +170,20 @@ async fn render_card(
                     (PreEscaped(csrf_html))
                     input type="hidden" name="repo" value=(repo_name);
                     input type="hidden" name="card_id" value=(card.id);
-                    button type="submit" { "↑" }
+                    button type="submit" aria-label=(t::move_card_up_label(locale)) { "↑" }
                 }
                 form method="post" action="/_board/move_down" class="inline-form" {
                     (PreEscaped(csrf_html))
                     input type="hidden" name="repo" value=(repo_name);
                     input type="hidden" name="card_id" value=(card.id);
-                    button type="submit" { "↓" }
+                    button type="submit" aria-label=(t::move_card_down_label(locale)) { "↓" }
                 }
                 @if column_count > 1 {
                     form method="post" action="/_board/move_to_column" class="inline-form" {
                         (PreEscaped(csrf_html))
                         input type="hidden" name="repo" value=(repo_name);
                         input type="hidden" name="card_id" value=(card.id);
-                        select name="to_column" {
+                        select name="to_column" aria-label=(t::move_to_column_label(locale)) {
                             @for i in 0..column_count {
                                 @if i != column_index {
                                     option value=(i) { (t::move_to_column_option(locale, i + 1)) }
@@ -275,7 +275,7 @@ pub async fn render_board(
         columns_markup.push(html! {
             div class=(if over { "board-column wip-over" } else { "board-column" })
                 data-column-index=(column_index) data-card-total=(count) data-wip-limit=[column.wip_limit] {
-                h4 {
+                h3 class="subhead" {
                     (column.name) " "
                     @match column.wip_limit {
                         Some(limit) if count > limit as usize => {
@@ -304,13 +304,13 @@ pub async fn render_board(
                             (PreEscaped(&csrf_html))
                             input type="hidden" name="repo" value=(repo_name);
                             input type="hidden" name="column" value=(column_index);
-                            button type="submit" title=(t::move_column_up_title(locale)) { "←" }
+                            button type="submit" title=(t::move_column_up_title(locale)) aria-label=(t::move_column_up_title(locale)) { "←" }
                         }
                         form method="post" action="/_board/move_column_down" class="inline-form" {
                             (PreEscaped(&csrf_html))
                             input type="hidden" name="repo" value=(repo_name);
                             input type="hidden" name="column" value=(column_index);
-                            button type="submit" title=(t::move_column_down_title(locale)) { "→" }
+                            button type="submit" title=(t::move_column_down_title(locale)) aria-label=(t::move_column_down_title(locale)) { "→" }
                         }
                     }
                     @if column.cards.is_empty() {
@@ -327,7 +327,7 @@ pub async fn render_board(
                             (PreEscaped(&csrf_html))
                             input type="hidden" name="repo" value=(repo_name);
                             input type="hidden" name="column" value=(column_index);
-                            input name="name" size="30" value=(column.name);
+                            input name="name" size="30" value=(column.name) aria-label=(t::rename_column_label(locale));
                             button type="submit" { (t::rename_column_button(locale)) }
                         }
                     }
@@ -338,8 +338,8 @@ pub async fn render_board(
                             input type="hidden" name="repo" value=(repo_name);
                             input type="hidden" name="column" value=(column_index);
                             div class="field" {
-                                label { (t::bound_state_label(locale)) }
-                                select name="bound_state" {
+                                label for=(format!("column-{column_index}-bound-state")) { (t::bound_state_label(locale)) }
+                                select id=(format!("column-{column_index}-bound-state")) name="bound_state" {
                                     option value="" { (t::bound_state_none(locale)) }
                                     @for state in states.iter() {
                                         option value=(state.id) selected[bound.is_some_and(|b| b.id == state.id)] {
@@ -349,8 +349,8 @@ pub async fn render_board(
                                 }
                             }
                             div class="field" {
-                                label { (t::wip_limit_label(locale)) }
-                                input type="number" name="wip_limit" min="1" max="999" value=[column.wip_limit];
+                                label for=(format!("column-{column_index}-wip-limit")) { (t::wip_limit_label(locale)) }
+                                input id=(format!("column-{column_index}-wip-limit")) type="number" name="wip_limit" min="1" max="999" value=[column.wip_limit];
                             }
                             p { button type="submit" { (t::save_column_settings_button(locale)) } }
                         }
@@ -362,16 +362,16 @@ pub async fn render_board(
                             input type="hidden" name="repo" value=(repo_name);
                             input type="hidden" name="column" value=(column_index);
                             div class="field" {
-                                label { (t::card_kind_label(locale)) }
-                                select name="kind" {
+                                label for=(format!("column-{column_index}-card-kind")) { (t::card_kind_label(locale)) }
+                                select id=(format!("column-{column_index}-card-kind")) name="kind" {
                                     option value="note" { (t::card_kind_note(locale)) }
                                     option value="issue" { (t::card_kind_issue(locale)) }
                                     option value="merge_request" { (t::card_kind_merge_request(locale)) }
                                 }
                             }
                             div class="field" {
-                                label { (t::card_value_label(locale)) }
-                                input name="value" size="40" placeholder=(t::card_value_placeholder(locale));
+                                label for=(format!("column-{column_index}-card-value")) { (t::card_value_label(locale)) }
+                                input id=(format!("column-{column_index}-card-value")) name="value" size="40" placeholder=(t::card_value_placeholder(locale));
                             }
                             p { button type="submit" { (t::add_card_button(locale)) } }
                         }
@@ -382,7 +382,7 @@ pub async fn render_board(
     }
 
     Ok(html! {
-        h3 { (t::board_heading(locale)) }
+        h2 class="tracker-title" { (t::board_heading(locale)) }
         @if board.columns.is_empty() {
             div class="empty-state" { div class="empty-state-title" { (t::no_columns_hint(locale)) } }
         }
@@ -397,11 +397,11 @@ pub async fn render_board(
             script src=(crate::webui::board_js_url()) defer {}
         }
         @if can_manage {
-            h4 { (t::new_column_heading(locale)) }
+            h3 class="subhead" { (t::new_column_heading(locale)) }
             form method="post" action="/_board/add_column" {
                 (PreEscaped(&csrf_html))
                 input type="hidden" name="repo" value=(repo_name);
-                input name="name" size="30" placeholder=(t::new_column_placeholder(locale));
+                input name="name" size="30" placeholder=(t::new_column_placeholder(locale)) aria-label=(t::new_column_placeholder(locale));
                 button type="submit" { (t::add_column_button(locale)) }
             }
         }

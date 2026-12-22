@@ -28,16 +28,16 @@ pub(crate) fn render_flash(flash: Option<Flash>, locale: gitquarry_i18n::Locale)
     match flash {
         None => String::new(),
         Some(Flash::Ok(m)) => maud::html! {
-            p class="alert flash flash-ok" {
+            p class="alert flash flash-ok" role="status" {
                 span { (m) }
-                span class="alert-dismiss" data-alert-dismiss aria-label=(dismiss) { "×" }
+                span class="alert-dismiss" data-alert-dismiss role="button" tabindex="0" aria-label=(dismiss) { "×" }
             }
         }
         .into_string(),
         Some(Flash::Err(m)) => maud::html! {
-            p class="alert flash flash-err" {
+            p class="alert flash flash-err" role="alert" {
                 span { (m) }
-                span class="alert-dismiss" data-alert-dismiss aria-label=(dismiss) { "×" }
+                span class="alert-dismiss" data-alert-dismiss role="button" tabindex="0" aria-label=(dismiss) { "×" }
             }
         }
         .into_string(),

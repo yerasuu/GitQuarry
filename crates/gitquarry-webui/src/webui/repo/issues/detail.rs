@@ -210,7 +210,7 @@ fn render_relations_form(
     locale: Locale,
 ) -> Markup {
     html! {
-        h4 id="issue-relations" { (t::relations_heading(locale)) }
+        h3 class="subhead" id="issue-relations" { (t::relations_heading(locale)) }
         form method="post" action="/_issues/relations" {
             (PreEscaped(csrf_html))
             input type="hidden" name="repo" value=(repo_name);
@@ -310,7 +310,7 @@ pub async fn render_issue_detail(
         div class="issue-layout" {
         div class="issue-main" {
         (render_ancestors(&issue, &relations, repo_name, locale))
-        h3 {
+        h2 class="tracker-title" {
             "#" (issue.number) " " (issue.title)
             @if issue.locked { " " span class="badge warn" id="issue-locked-badge" { (t::locked_badge(locale)) } }
             @if issue.pinned { " " span class="badge accent" id="issue-pinned-badge" { (t::pinned_badge(locale)) } }
@@ -340,7 +340,7 @@ pub async fn render_issue_detail(
         }
 
         @if can_manage {
-            h4 { (t::edit_heading(locale)) }
+            h3 class="subhead" { (t::edit_heading(locale)) }
             form method="post" action="/_issues/edit" {
                 (PreEscaped(&csrf_html))
                 input type="hidden" name="repo" value=(repo_name);
@@ -349,20 +349,20 @@ pub async fn render_issue_detail(
                     input type="hidden" name="version" value=(version);
                 }
                 div class="field" {
-                    label { (t::title_label(locale)) }
-                    input name="title" size="40" value=(issue.title) data-shortcut="edit";
+                    label for="issue-edit-title" { (t::title_label(locale)) }
+                    input id="issue-edit-title" name="title" size="40" value=(issue.title) data-shortcut="edit";
                 }
                 div class="field" {
-                    label { (t::body_label(locale)) }
+                    label for="issue-edit-body" { (t::body_label(locale)) }
                     (composer::composer_textarea("issue-edit-body", repo_name, &issue.body, locale))
                 }
                 div class="field" {
-                    label { (t::labels_label(locale)) }
-                    input name="labels" size="40" value=(issue.labels.join(", ")) placeholder=(t::labels_placeholder(locale));
+                    label for="issue-edit-labels" { (t::labels_label(locale)) }
+                    input id="issue-edit-labels" name="labels" size="40" value=(issue.labels.join(", ")) placeholder=(t::labels_placeholder(locale));
                 }
                 div class="field" {
-                    label { (t::assignees_label(locale)) }
-                    input name="assignees" size="40" value=(issue.assignees.join(", ")) placeholder=(t::assignees_placeholder(locale));
+                    label for="issue-edit-assignees" { (t::assignees_label(locale)) }
+                    input id="issue-edit-assignees" name="assignees" size="40" value=(issue.assignees.join(", ")) placeholder=(t::assignees_placeholder(locale));
                 }
                 div class="field" {
                     label { (t::milestone_label(locale)) }
@@ -375,7 +375,7 @@ pub async fn render_issue_detail(
             (render_relations_form(&issue, &relations, repo_name, &csrf_html, locale))
         }
 
-        h4 { (t::comments_heading(locale)) }
+        h3 class="subhead" { (t::comments_heading(locale)) }
         @if comments.is_empty() {
             p class="muted" { (t::no_comments_hint(locale)) }
         }
@@ -404,6 +404,7 @@ pub async fn render_issue_detail(
                             @if let Some(version) = &comment.version {
                                 input type="hidden" name="version" value=(version);
                             }
+                            label class="sr-only" for=(format!("comment-edit-body-{}", comment.id)) { (t::comment_body_label(locale)) }
                             (composer::composer_textarea(&format!("comment-edit-body-{}", comment.id), repo_name, &comment.body, locale))
                             p { button type="submit" { (t::save_button(locale)) } }
                         }
@@ -429,6 +430,7 @@ pub async fn render_issue_detail(
                 (PreEscaped(&csrf_html))
                 input type="hidden" name="repo" value=(repo_name);
                 input type="hidden" name="number" value=(issue.number);
+                label class="sr-only" for="comment-body" { (t::comment_body_label(locale)) }
                 (composer::composer_textarea("comment-body", repo_name, "", locale))
                 p { button type="submit" { (t::comment_button(locale)) } }
             }

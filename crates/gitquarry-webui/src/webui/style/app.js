@@ -590,3 +590,13 @@ if (window.hljs) {
     if (handled) event.preventDefault();
   });
 })();
+
+// The flash banner's close control is a span (styler's markup contract), so
+// Enter/Space must be mapped to the click styler's delegate listens for.
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  const dismiss = event.target.closest && event.target.closest("[data-alert-dismiss]");
+  if (!dismiss) return;
+  event.preventDefault();
+  dismiss.click();
+});

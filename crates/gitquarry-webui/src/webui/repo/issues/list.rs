@@ -486,7 +486,7 @@ pub async fn render_issues_list(
             @for issue in shown {
                 tr {
                     @if with_checkbox {
-                        td { input type="checkbox" name="numbers" value=(issue.number); }
+                        td { input type="checkbox" name="numbers" value=(issue.number) aria-label=(t::select_issue_label(locale, issue.number)); }
                     }
                     td { (issue.number) }
                     td {
@@ -535,8 +535,8 @@ pub async fn render_issues_list(
                     option value=(number) selected { (number) }
                 }
             }
-            input name="assignee" size="12" value=(query.assignee.as_deref().unwrap_or("")) placeholder=(t::assignee_filter_placeholder(locale));
-            input name="author" size="12" value=(query.author.as_deref().unwrap_or("")) placeholder=(t::author_filter_placeholder(locale));
+            input name="assignee" size="12" value=(query.assignee.as_deref().unwrap_or("")) placeholder=(t::assignee_filter_placeholder(locale)) aria-label=(t::assignee_filter_placeholder(locale));
+            input name="author" size="12" value=(query.author.as_deref().unwrap_or("")) placeholder=(t::author_filter_placeholder(locale)) aria-label=(t::author_filter_placeholder(locale));
             select name="sort" aria-label=(t::sort_label(locale)) {
                 @for (sort, label) in &sorts {
                     option value=(sort.param()) selected[query.sort == *sort] { (label) }
@@ -581,10 +581,10 @@ pub async fn render_issues_list(
                 (PreEscaped(&csrf_html))
                 input type="hidden" name="repo" value=(repo_name);
                 div class="table-scroll" {
-                table class="list" {
+                table class="list issue-rows" {
                     tr {
-                        th {}
-                        th { (t::number_column(locale)) } th { (t::title_column(locale)) } th { (t::status_column(locale)) } th { (t::author_column(locale)) }
+                        th scope="col" { span class="sr-only" { (t::select_column_label(locale)) } }
+                        th scope="col" { (t::number_column(locale)) } th scope="col" { (t::title_column(locale)) } th scope="col" { (t::status_column(locale)) } th scope="col" { (t::author_column(locale)) }
                     }
                     (rows(true))
                 }
@@ -593,7 +593,7 @@ pub async fn render_issues_list(
                     // One action per submit; the fields beside it are read
                     // only by the action that needs them.
                     p id="issue-bulk-actions" {
-                        select name="action" {
+                        select name="action" aria-label=(t::bulk_action_label(locale)) {
                             option value="close" { (t::bulk_close_option(locale)) }
                             option value="reopen" { (t::bulk_reopen_option(locale)) }
                             option value="add_label" { (t::bulk_add_label_option(locale)) }
@@ -609,7 +609,7 @@ pub async fn render_issues_list(
                             }
                         }
                         " "
-                        input name="assignee" size="12" placeholder=(t::bulk_assignee_placeholder(locale));
+                        input name="assignee" size="12" placeholder=(t::bulk_assignee_placeholder(locale)) aria-label=(t::bulk_assignee_placeholder(locale));
                         " "
                         select name="milestone" aria-label=(t::milestone_filter_label(locale)) {
                             option value="" { (t::no_choice_option(locale)) }
@@ -624,8 +624,8 @@ pub async fn render_issues_list(
             }
         } @else {
             div class="table-scroll" {
-            table class="list" {
-                tr { th { (t::number_column(locale)) } th { (t::title_column(locale)) } th { (t::status_column(locale)) } th { (t::author_column(locale)) } }
+            table class="list issue-rows" {
+                tr { th scope="col" { (t::number_column(locale)) } th scope="col" { (t::title_column(locale)) } th scope="col" { (t::status_column(locale)) } th scope="col" { (t::author_column(locale)) } }
                 (rows(false))
             }
             }

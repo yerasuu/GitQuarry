@@ -45,3 +45,6 @@ msg!(bulk_select_heading() { Locale::Es => "acciones masivas", Locale::En => "bu
 msg!(bulk_close_option() { Locale::Es => "cerrar", Locale::En => "close" });
 msg!(bulk_reopen_option() { Locale::Es => "reabrir", Locale::En => "reopen" });
 msg!(bulk_apply_button() { Locale::Es => "aplicar a los seleccionados", Locale::En => "apply to selected" });
+
+msg!(bulk_action_label() { Locale::Es => "accion en lote", Locale::En => "bulk action" });
+msg!(milestone_select_label() { Locale::Es => "milestone", Locale::En => "milestone" });

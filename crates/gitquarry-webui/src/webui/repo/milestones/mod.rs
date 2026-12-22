@@ -98,20 +98,20 @@ fn render_milestone_row(
                             input type="hidden" name="version" value=(version);
                         }
                         div class="field" {
-                            label { (t::title_label(locale)) }
-                            input name="title" size="40" value=(milestone.title);
+                            label for=(format!("milestone-{}-title", milestone.number)) { (t::title_label(locale)) }
+                            input id=(format!("milestone-{}-title", milestone.number)) name="title" size="40" value=(milestone.title);
                         }
                         div class="field" {
-                            label { (t::description_label(locale)) }
-                            textarea name="description" rows="4" cols="60" { (milestone.description) }
+                            label for=(format!("milestone-{}-description", milestone.number)) { (t::description_label(locale)) }
+                            textarea id=(format!("milestone-{}-description", milestone.number)) name="description" rows="4" cols="60" { (milestone.description) }
                         }
                         div class="field" {
-                            label { (t::due_date_label(locale)) }
-                            input name="due_date" size="20" value=(milestone.due_date);
+                            label for=(format!("milestone-{}-due-date", milestone.number)) { (t::due_date_label(locale)) }
+                            input id=(format!("milestone-{}-due-date", milestone.number)) name="due_date" size="20" value=(milestone.due_date);
                         }
                         div class="field" {
-                            label { (t::start_date_label(locale)) }
-                            input name="start_date" size="20" value=(milestone.start_date);
+                            label for=(format!("milestone-{}-start-date", milestone.number)) { (t::start_date_label(locale)) }
+                            input id=(format!("milestone-{}-start-date", milestone.number)) name="start_date" size="20" value=(milestone.start_date);
                         }
                         p { button type="submit" { (t::save_button(locale)) } }
                     }
@@ -154,7 +154,7 @@ fn render_bulk_milestones_form(
                     }
                 }
                 p {
-                    select name="action" {
+                    select name="action" aria-label=(t::bulk_action_label(locale)) {
                         option value="close" { (t::bulk_close_option(locale)) }
                         option value="reopen" { (t::bulk_reopen_option(locale)) }
                     }
@@ -188,18 +188,18 @@ pub async fn render_milestones_list(
     let csrf_html = csrf_field(headers);
 
     Ok(html! {
-        h3 { (t::milestones_heading(locale)) }
+        h2 class="tracker-title" { (t::milestones_heading(locale)) }
         @if can_manage && open.len() + closed.len() > 1 {
             (render_bulk_milestones_form(&open, &closed, repo_name, &csrf_html, locale))
         }
-        h4 { (t::open_milestones_heading(locale)) }
+        h3 class="subhead" { (t::open_milestones_heading(locale)) }
         @if open.is_empty() {
             p class="muted" { (t::no_open_milestones_hint(locale)) }
         }
         @for milestone in &open {
             (render_milestone_row(milestone, &description_of(milestone), can_manage, repo_name, &csrf_html, locale))
         }
-        h4 { (t::closed_milestones_heading(locale)) }
+        h3 class="subhead" { (t::closed_milestones_heading(locale)) }
         @if closed.is_empty() {
             p class="muted" { (t::no_closed_milestones_hint(locale)) }
         }
@@ -207,25 +207,25 @@ pub async fn render_milestones_list(
             (render_milestone_row(milestone, &description_of(milestone), can_manage, repo_name, &csrf_html, locale))
         }
         @if can_manage {
-            h4 { (t::new_milestone_heading(locale)) }
+            h3 class="subhead" { (t::new_milestone_heading(locale)) }
             form method="post" action="/_milestones" {
                 (PreEscaped(&csrf_html))
                 input type="hidden" name="repo" value=(repo_name);
                 div class="field" {
-                    label { (t::title_label(locale)) }
-                    input name="title" size="40";
+                    label for="milestone-new-title" { (t::title_label(locale)) }
+                    input id="milestone-new-title" name="title" size="40";
                 }
                 div class="field" {
-                    label { (t::description_label(locale)) }
-                    textarea name="description" rows="4" cols="60" {}
+                    label for="milestone-new-description" { (t::description_label(locale)) }
+                    textarea id="milestone-new-description" name="description" rows="4" cols="60" {}
                 }
                 div class="field" {
-                    label { (t::due_date_label(locale)) }
-                    input name="due_date" size="20";
+                    label for="milestone-new-due-date" { (t::due_date_label(locale)) }
+                    input id="milestone-new-due-date" name="due_date" size="20";
                 }
                 div class="field" {
-                    label { (t::start_date_label(locale)) }
-                    input name="start_date" size="20";
+                    label for="milestone-new-start-date" { (t::start_date_label(locale)) }
+                    input id="milestone-new-start-date" name="start_date" size="20";
                 }
                 p { button type="submit" { (t::create_milestone_button(locale)) } }
             }
@@ -241,7 +241,7 @@ pub async fn render_milestones_list(
 /// the issue already holds it.
 pub fn render_milestone_select(milestones: &[MilestoneSummaryDto], selected: Option<u64>, locale: Locale) -> Markup {
     html! {
-        select name="milestone" {
+        select name="milestone" aria-label=(t::milestone_select_label(locale)) {
             option value="" selected[selected.is_none()] { (t::no_milestone_option(locale)) }
             @for milestone in milestones {
                 option value=(milestone.number) selected[selected == Some(milestone.number)] {

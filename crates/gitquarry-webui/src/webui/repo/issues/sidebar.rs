@@ -52,7 +52,7 @@ impl Sidebar<'_> {
     fn section(&self, id: &str, heading: &str, value: Markup, picker: Option<Markup>) -> Markup {
         html! {
             section class="sidebar-field" id=(id) {
-                h4 class="sidebar-field-title" { (heading) }
+                h3 class="sidebar-field-title" { (heading) }
                 div class="sidebar-field-value" { (value) }
                 @if let Some(picker) = picker {
                     details class="picker" {

@@ -76,3 +76,8 @@ msg!(filter_hidden_count(shown: usize, total: usize) {
     Locale::Es => "{shown} de {total}",
     Locale::En => "{shown} of {total}",
 });
+
+msg!(move_card_up_label() { Locale::Es => "subir la tarjeta", Locale::En => "move card up" });
+msg!(move_card_down_label() { Locale::Es => "bajar la tarjeta", Locale::En => "move card down" });
+msg!(move_to_column_label() { Locale::Es => "mover a la columna", Locale::En => "move to column" });
+msg!(rename_column_label() { Locale::Es => "nombre de la columna", Locale::En => "column name" });

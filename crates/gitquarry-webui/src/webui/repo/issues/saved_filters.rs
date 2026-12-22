@@ -41,7 +41,7 @@ pub(super) fn panel(
                             (PreEscaped(csrf_html))
                             input type="hidden" name="repo" value=(repo_name);
                             input type="hidden" name="name" value=(filter.name);
-                            button type="submit" { (t::delete_filter_button(locale)) }
+                            button type="submit" aria-label=(t::delete_filter_label(locale, &filter.name)) { (t::delete_filter_button(locale)) }
                         }
                     }
                 }

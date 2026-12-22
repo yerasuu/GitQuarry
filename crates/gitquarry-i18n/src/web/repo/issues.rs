@@ -318,3 +318,15 @@ msg!(shortcut_search() { Locale::Es => "buscar en los issues", Locale::En => "se
 msg!(shortcut_edit() { Locale::Es => "editar este issue", Locale::En => "edit this issue" });
 msg!(shortcut_help() { Locale::Es => "mostrar esta ayuda", Locale::En => "show this help" });
 msg!(shortcut_close() { Locale::Es => "cerrar", Locale::En => "close" });
+
+msg!(comment_body_label() { Locale::Es => "comentario", Locale::En => "comment" });
+msg!(bulk_action_label() { Locale::Es => "accion en lote", Locale::En => "bulk action" });
+msg!(select_column_label() { Locale::Es => "seleccionar", Locale::En => "select" });
+msg!(select_issue_label(number: u64) {
+    Locale::Es => "seleccionar el issue #{number}",
+    Locale::En => "select issue #{number}",
+});
+msg!(delete_filter_label(name: &str) {
+    Locale::Es => "borrar el filtro {name}",
+    Locale::En => "delete filter {name}",
+});
