@@ -179,7 +179,14 @@ async fn a_local_release_is_published_once_and_then_left_alone() {
     assert_eq!(body["body"], "notes of One");
     assert_eq!(body["prerelease"], true);
     assert_eq!(body["make_latest"], "legacy");
-    assert!(body.get("target_commitish").is_none());
+    let post = w
+        .fake
+        .requests()
+        .into_iter()
+        .find(|r| r.method == "POST" && r.path.ends_with("/releases"))
+        .unwrap();
+    let sent: serde_json::Value = serde_json::from_slice(&post.body).unwrap();
+    assert!(sent.get("target_commitish").is_none(), "sent: {sent}");
     let stored = w.stored().await;
     assert_eq!(stored.release_status.get("v1"), Some(&ReleaseSyncState::InSync));
     assert_eq!(stored.last_error, None);

@@ -66,7 +66,7 @@ async fn release_api_crud_rate_limit_and_missing_tag() {
     assert_eq!(missing.status().as_u16(), 422);
     assert!(missing.text().await.unwrap().contains("tag_name"));
 
-    forge.add_tag("v1.0.0");
+    forge.create_tags(&["v1.0.0"]).await;
     let created: serde_json::Value = client
         .post(&releases)
         .header(header::AUTHORIZATION, &auth)
@@ -126,7 +126,7 @@ async fn release_api_crud_rate_limit_and_missing_tag() {
 async fn release_assets_uploads_downloads_and_immutability() {
     let forge = FakeGitHub::start("octocat", "hello").await;
     let api = forge.api_url("octocat", "hello");
-    forge.add_tag("v1.0.0");
+    forge.create_tags(&["v1.0.0"]).await;
     let client = reqwest::Client::builder().build().unwrap();
     let auth = format!("Bearer {}", forge.token);
     let created: serde_json::Value = client
@@ -331,7 +331,7 @@ async fn release_by_tag_ref_endpoint_and_link_following() {
         .unwrap();
     assert_eq!(by_missing.status().as_u16(), 404);
 
-    // The ref endpoint sees the real repo's tags without add_tag.
+    // The ref endpoint sees the real repo's tags without any staging.
     let ref_ok = client
         .get(format!("{api}/git/ref/tags/v1.0.1"))
         .header(header::AUTHORIZATION, &auth)
@@ -588,4 +588,92 @@ async fn pulls_and_issue_comments_endpoints() {
         .await
         .unwrap();
     assert_eq!(comments.len(), 2);
+}
+
+/// Release JSON carries GitHub's defaults, drafts are invisible by tag, a PATCH
+/// applies every editable field (null included), `per_page` and `page` page the
+/// list with a full `Link`, and a tag holding `/` resolves through its `%2F`.
+#[tokio::test]
+async fn release_json_defaults_patch_pagination_and_slash_tags() {
+    let forge = FakeGitHub::start("octocat", "hello").await;
+    let api = forge.api_url("octocat", "hello");
+    forge.create_tags(&["release/v1", "v2", "v3"]).await;
+    let client = reqwest::Client::new();
+    let auth = format!("Bearer {}", forge.token);
+    let send = |req: reqwest::RequestBuilder| {
+        let auth = auth.clone();
+        async move { req.header(header::AUTHORIZATION, auth).send().await.unwrap() }
+    };
+
+    let created: serde_json::Value = send(
+        client
+            .post(format!("{api}/releases"))
+            .json(&serde_json::json!({"tag_name": "release/v1"})),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(created["assets"], serde_json::json!([]));
+    assert_eq!(created["draft"], false);
+    assert_eq!(created["prerelease"], false);
+    assert!(created["name"].is_null() && created["body"].is_null());
+    assert!(created["created_at"].is_string() && created["published_at"].is_string());
+    let id = created["id"].as_u64().unwrap();
+
+    let by_tag = send(client.get(format!("{api}/releases/tags/release%2Fv1"))).await;
+    assert_eq!(by_tag.status().as_u16(), 200);
+
+    let patched: serde_json::Value = send(
+        client
+            .patch(format!("{api}/releases/{id}"))
+            .json(&serde_json::json!({"name": "one", "body": "b", "draft": true, "prerelease": true})),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(
+        (patched["draft"].clone(), patched["prerelease"].clone()),
+        (true.into(), true.into())
+    );
+    let hidden = send(client.get(format!("{api}/releases/tags/release%2Fv1"))).await;
+    assert_eq!(hidden.status().as_u16(), 404, "a draft was served by tag");
+
+    let nulled: serde_json::Value = send(
+        client
+            .patch(format!("{api}/releases/{id}"))
+            .json(&serde_json::json!({"name": null, "body": null, "draft": false})),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert!(nulled["name"].is_null() && nulled["body"].is_null());
+    assert!(nulled["published_at"].is_string());
+
+    for tag in ["v2", "v3"] {
+        send(
+            client
+                .post(format!("{api}/releases"))
+                .json(&serde_json::json!({"tag_name": tag})),
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+    }
+    let page = send(client.get(format!("{api}/releases?per_page=2&page=2"))).await;
+    let link = page.headers()["link"].to_str().unwrap().to_string();
+    assert!(link.contains("page=1&per_page=2>; rel=\"first\""), "{link}");
+    assert!(link.contains("page=1&per_page=2>; rel=\"prev\""), "{link}");
+    assert!(!link.contains("rel=\"next\""), "{link}");
+    let rows: Vec<serde_json::Value> = page.json().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let first = send(client.get(format!("{api}/releases?per_page=2"))).await;
+    assert!(
+        first.headers()["link"]
+            .to_str()
+            .unwrap()
+            .contains("page=2&per_page=2>; rel=\"next\"")
+    );
 }

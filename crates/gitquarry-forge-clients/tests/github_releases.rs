@@ -7,7 +7,6 @@ use axum::response::IntoResponse;
 use gitquarry_forge_clients::github::GitHubForge;
 use gitquarry_forge_clients::{Conditional, DeleteOutcome, Pacing, ReleaseApi, ReleaseFields};
 use gitquarry_test_support::fake_github::FakeGitHub;
-use gitquarry_test_support::git;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,16 +23,6 @@ async fn fake_forge() -> (FakeGitHub, GitHubForge) {
     let fake = FakeGitHub::start("acme", "demo").await;
     let forge = GitHubForge::with_pacing(&fake.repo_url("acme", "demo"), &fake.token, quick_pacing()).unwrap();
     (fake, forge)
-}
-
-/// Real tags in the fake's bare repo, since its `git/ref/tags/<tag>`
-/// endpoint reads them from git.
-async fn add_tags(fake: &FakeGitHub, names: &[&str]) {
-    let tree = git(&fake.git_dir, &["mktree"]).await;
-    let commit = git(&fake.git_dir, &["commit-tree", &tree, "-m", "init"]).await;
-    for name in names {
-        git(&fake.git_dir, &["tag", name, &commit]).await;
-    }
 }
 
 fn fields(title: &str) -> ReleaseFields {
@@ -55,20 +44,20 @@ fn fresh<T>(answer: Conditional<T>) -> (T, Option<String>) {
 #[tokio::test]
 async fn a_list_spanning_two_pages_is_read_whole_and_offers_no_etag() {
     let (fake, forge) = fake_forge().await;
-    let tags: Vec<String> = (1..=31).map(|n| format!("v{n}")).collect();
+    let tags: Vec<String> = (1..=101).map(|n| format!("v{n}")).collect();
     let tag_refs: Vec<&str> = tags.iter().map(String::as_str).collect();
-    add_tags(&fake, &tag_refs).await;
+    fake.create_tags(&tag_refs).await;
     for tag in &tags {
         forge.create_release(tag, &fields(tag)).await.unwrap();
     }
 
     let (releases, etag) = fresh(forge.list_releases(None).await.unwrap());
 
-    assert_eq!(releases.len(), 31);
+    assert_eq!(releases.len(), 101);
     let mut seen: Vec<&str> = releases.iter().map(|r| r.tag.as_str()).collect();
     seen.sort_unstable();
     seen.dedup();
-    assert_eq!(seen.len(), 31, "a release was read twice or lost across pages");
+    assert_eq!(seen.len(), 101, "a release was read twice or lost across pages");
     assert!(etag.is_none(), "a multi-page list offered an etag: {etag:?}");
     let pages = fake
         .requests()
@@ -81,15 +70,15 @@ async fn a_list_spanning_two_pages_is_read_whole_and_offers_no_etag() {
 #[tokio::test]
 async fn a_single_page_list_is_conditional_until_it_grows_a_second_page() {
     let (fake, forge) = fake_forge().await;
-    let tags: Vec<String> = (1..=31).map(|n| format!("v{n}")).collect();
+    let tags: Vec<String> = (1..=101).map(|n| format!("v{n}")).collect();
     let tag_refs: Vec<&str> = tags.iter().map(String::as_str).collect();
-    add_tags(&fake, &tag_refs).await;
-    for tag in &tags[..30] {
+    fake.create_tags(&tag_refs).await;
+    for tag in &tags[..100] {
         forge.create_release(tag, &fields(tag)).await.unwrap();
     }
 
     let (releases, etag) = fresh(forge.list_releases(None).await.unwrap());
-    assert_eq!(releases.len(), 30);
+    assert_eq!(releases.len(), 100);
     let etag = etag.expect("a single-page list offers its etag");
     assert!(matches!(
         forge.list_releases(Some(&etag)).await.unwrap(),
@@ -98,9 +87,9 @@ async fn a_single_page_list_is_conditional_until_it_grows_a_second_page() {
     let last = fake.requests().pop().unwrap();
     assert_eq!(last.headers.get("if-none-match"), Some(&etag));
 
-    forge.create_release("v31", &fields("v31")).await.unwrap();
+    forge.create_release("v101", &fields("v101")).await.unwrap();
     let (releases, grown_etag) = fresh(forge.list_releases(Some(&etag)).await.unwrap());
-    assert_eq!(releases.len(), 31);
+    assert_eq!(releases.len(), 101);
     assert!(grown_etag.is_none());
     let second_page = fake.requests().pop().unwrap();
     assert!(second_page.query.contains("page=2"));
@@ -113,7 +102,7 @@ async fn a_single_page_list_is_conditional_until_it_grows_a_second_page() {
 #[tokio::test]
 async fn a_draft_is_listed_but_not_resolved_by_tag() {
     let (fake, forge) = fake_forge().await;
-    add_tags(&fake, &["v1", "v2"]).await;
+    fake.create_tags(&["v1", "v2"]).await;
     let draft = ReleaseFields {
         draft: true,
         ..fields("draft")
@@ -151,7 +140,7 @@ async fn a_release_for_a_missing_tag_is_refused_before_any_post() {
 #[tokio::test]
 async fn a_create_asks_for_legacy_latest_and_never_names_a_commitish() {
     let (fake, forge) = fake_forge().await;
-    add_tags(&fake, &["v1"]).await;
+    fake.create_tags(&["v1"]).await;
 
     forge.create_release("v1", &fields("v1")).await.unwrap();
 
@@ -166,7 +155,7 @@ async fn a_create_asks_for_legacy_latest_and_never_names_a_commitish() {
 #[tokio::test]
 async fn the_digest_survives_a_round_trip() {
     let (fake, forge) = fake_forge().await;
-    add_tags(&fake, &["v1"]).await;
+    fake.create_tags(&["v1"]).await;
     let sent = ReleaseFields {
         title: "Release 1".to_string(),
         notes: "line one\n\nline two ✓".to_string(),
@@ -227,7 +216,7 @@ fn the_digest_is_pinned_and_separates_fields() {
 #[tokio::test]
 async fn delete_reports_deleted_gone_and_immutable() {
     let (fake, forge) = fake_forge().await;
-    add_tags(&fake, &["v1", "v2"]).await;
+    fake.create_tags(&["v1", "v2"]).await;
     let first = forge.create_release("v1", &fields("v1")).await.unwrap();
     let second = forge.create_release("v2", &fields("v2")).await.unwrap();
 
@@ -261,20 +250,21 @@ async fn inline_forge(
 
 #[tokio::test]
 async fn null_title_and_notes_read_as_empty_and_tags_are_escaped() {
-    let (forge, paths) = inline_forge(|_, _| {
-        axum::Json(json!({
-            "id": 5, "tag_name": "release/v1", "name": null, "body": null,
-            "draft": false, "prerelease": false,
-            "created_at": "2026-01-01T00:00:00Z", "published_at": "2026-01-02T00:00:00Z",
-            "assets": [
-                {"id": 9, "name": "a.tar.gz", "size": 3, "state": "uploaded",
-                 "digest": "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
-                {"id": 10, "name": "old.zip", "size": 1, "state": "starter", "digest": null},
-            ],
-        }))
-        .into_response()
-    })
-    .await;
+    let (fake, forge) = fake_forge().await;
+    fake.create_tags(&["release/v1"]).await;
+    let created = forge.create_release("release/v1", &fields("x")).await.unwrap();
+    fake.set_release_field(created.id, "name", Value::Null);
+    fake.set_release_field(created.id, "body", Value::Null);
+    fake.set_release_field(created.id, "published_at", json!("2026-01-02T00:00:00Z"));
+    fake.set_release_field(
+        created.id,
+        "assets",
+        json!([
+            {"id": 9, "name": "a.tar.gz", "size": 3, "state": "uploaded",
+             "digest": "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+            {"id": 10, "name": "old.zip", "size": 1, "state": "starter", "digest": null},
+        ]),
+    );
 
     let release = forge.get_release_by_tag("release/v1").await.unwrap().unwrap();
 
@@ -287,9 +277,10 @@ async fn null_title_and_notes_read_as_empty_and_tags_are_escaped() {
     );
     assert_eq!(release.assets[1].sha256, None);
     assert_eq!(release.assets[1].state, "starter");
-    assert_eq!(
-        paths.lock().unwrap().as_slice(),
-        ["/api/v3/repos/o/r/releases/tags/release%2Fv1"]
+    assert!(
+        fake.requests()
+            .iter()
+            .any(|r| r.path == "/api/v3/repos/acme/demo/releases/tags/release%2Fv1")
     );
 }
 

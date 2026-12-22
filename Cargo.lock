@@ -2135,6 +2135,7 @@ dependencies = [
  "gitquarry-tracker",
  "gitquarry-wire",
  "p256 0.14.0",
+ "percent-encoding",
  "reqwest 0.13.5",
  "s3db",
  "s3db-crypto",

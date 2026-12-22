@@ -59,7 +59,6 @@ pub struct FakeGitHubInner {
     /// Served release lists carry it, so a client that honours
     /// conditional requests gets a real 304.
     last_list_etag: String,
-    tags: Vec<String>,
     requests: Vec<Recorded>,
     assets: Vec<FakeAsset>,
     next_asset_id: u64,
@@ -194,10 +193,16 @@ impl FakeGitHub {
         self.shared.inner.write().unwrap().forbidden = on;
     }
 
-    /// Adds refs the release endpoints can be asked about: creating a
-    /// release for a tag that isn't here must fail with 422 (GitHub does).
-    pub fn add_tag(&self, name: &str) {
-        self.shared.inner.write().unwrap().tags.push(name.to_string());
+    /// Creates lightweight tags in the bare repo on one empty commit, so
+    /// the ref and release endpoints see them exactly as they would a tag
+    /// pushed over git. Creating a release for a tag that isn't there must
+    /// fail with 422 (GitHub does).
+    pub async fn create_tags(&self, names: &[&str]) {
+        let tree = crate::git(&self.git_dir, &["mktree"]).await;
+        let commit = crate::git(&self.git_dir, &["commit-tree", &tree, "-m", "init"]).await;
+        for name in names {
+            crate::git(&self.git_dir, &["tag", name, &commit]).await;
+        }
     }
 
     /// The next asset upload answers `502` and clears itself: a staged
@@ -756,10 +761,10 @@ fn api_v3(
     // rest is `<owner>/<repo>/releases[/...]` or `<owner>/<repo>/git/...`;
     // split at the `/releases` and `/git/ref/tags/` landmarks.
     if let Some(idx) = rest.find("git/ref/tags/") {
-        let tag = &rest[idx + "git/ref/tags/".len()..];
+        let tag = decode(&rest[idx + "git/ref/tags/".len()..]);
         // The tag ref endpoint answers only what a real `git tag -l`
         // against the bare repo would, reading the repo on every call.
-        return if real_tags(git_dir).iter().any(|t| t == tag) {
+        return if real_tags(git_dir).contains(&tag) {
             axum::Json(json!({"object": {"sha": "tag-or-commit", "type": "commit", "url": format!("{base}/api/v3/repos/git/refs/tags/{tag}")}})).into_response()
         } else {
             StatusCode::NOT_FOUND.into_response()
@@ -778,14 +783,14 @@ fn api_v3(
         // answerable 304 Not Modified when the client re-presents the ETag
         // it already has (the release sync's conditional GET).
         ("GET", []) => {
-            let page = page_of(call.query);
+            let (page, per_page) = page_params(call.query);
             let all: Vec<_> = gh
                 .releases
                 .iter()
                 .filter(|r| !(gh.hide_drafts && r.body["draft"] == true))
                 .collect();
-            let start = (page.saturating_sub(1)) * 30;
-            let slice: Vec<_> = all.iter().skip(start).take(30).collect();
+            let start = (page - 1) * per_page;
+            let slice: Vec<_> = all.iter().skip(start).take(per_page).collect();
             // Over the content, not the count: an edit that keeps the
             // number of releases has to change the ETag, or a client
             // holding the old one would read a 304 and miss the edit.
@@ -795,21 +800,21 @@ fn api_v3(
                 for r in &all {
                     r.body.to_string().hash(&mut hasher);
                 }
-                format!("W/\"releases-{}-{start}-{:016x}\"", all.len(), hasher.finish())
+                format!(
+                    "W/\"releases-{}-{start}-{per_page}-{:016x}\"",
+                    all.len(),
+                    hasher.finish()
+                )
             };
             let body_json = axum::Json(json!(slice.iter().map(|r| r.body.clone()).collect::<Vec<_>>()));
             let mut headers = HeaderMap::new();
-            if start + 30 < all.len() {
-                // GitHub's Link carries the absolute next URL, so M3 can
-                // follow it verbatim.
-                headers.insert(
-                    header::LINK,
-                    HeaderValue::from_str(&format!(
-                        "<{base}/repos/{_owner_repo}/releases?page={}&per_page=30>; rel=\"next\"",
-                        page + 1
-                    ))
-                    .unwrap(),
-                );
+            if let Some(link) = link_header(
+                &format!("{base}/repos/{_owner_repo}/releases"),
+                page,
+                per_page,
+                all.len(),
+            ) {
+                headers.insert(header::LINK, link);
             }
             headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
             gh.last_list_etag = etag.clone();
@@ -833,9 +838,7 @@ fn api_v3(
                 Err(e) => return (StatusCode::BAD_REQUEST, format!("malformed JSON: {e}")).into_response(),
             };
             let tag = parsed.get("tag_name").and_then(Value::as_str).unwrap_or_default();
-            // The tag must exist in the underlying git repo (or be staged
-            // with add_tag when the test drives tags outside git).
-            if !real_tags(git_dir).iter().any(|t| t == tag) && !gh.tags.iter().any(|t| t == tag) {
+            if !real_tags(git_dir).iter().any(|t| t == tag) {
                 return (
                     StatusCode::UNPROCESSABLE_ENTITY,
                     axum::Json(
@@ -848,11 +851,27 @@ fn api_v3(
             let id = gh.next_release_id;
             let mut stored = parsed.clone();
             stored["id"] = json!(id);
+            // Fields GitHub always answers with, whatever the request named.
+            for (key, default) in [
+                ("name", Value::Null),
+                ("body", Value::Null),
+                ("draft", json!(false)),
+                ("prerelease", json!(false)),
+                ("target_commitish", json!("main")),
+                ("assets", json!([])),
+            ] {
+                if stored.get(key).is_none() {
+                    stored[key] = default;
+                }
+            }
             // GitHub stamps both; `published_at` stays null for a draft.
             let now = gitquarry_wire::time::now_stamp();
             stored["created_at"] = json!(now);
-            let draft = parsed.get("draft").and_then(Value::as_bool).unwrap_or(false);
-            stored["published_at"] = if draft { Value::Null } else { json!(now) };
+            stored["published_at"] = if stored["draft"] == true {
+                Value::Null
+            } else {
+                json!(now)
+            };
             gh.releases.push(FakeRelease {
                 id,
                 tag_name: tag.to_string(),
@@ -863,13 +882,14 @@ fn api_v3(
         // Fetch one release by id, or by tag (`releases/tags/<tag>`
         // answers only published releases — a draft is not there).
         ("GET", ["tags", tag]) => {
-            if let Some(r) = gh.releases.iter().find(|r| r.tag_name == *tag) {
-                axum::Json(r.body.clone()).into_response()
-            } else if real_tags(git_dir).iter().any(|t| t == tag) {
-                // The tag exists but has no release: GitHub says 404 here.
-                StatusCode::NOT_FOUND.into_response()
-            } else {
-                StatusCode::NOT_FOUND.into_response()
+            let tag = decode(tag);
+            match gh
+                .releases
+                .iter()
+                .find(|r| r.tag_name == tag && r.body["draft"] != true)
+            {
+                Some(r) => axum::Json(r.body.clone()).into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
             }
         }
         ("GET", [id]) => {
@@ -890,11 +910,16 @@ fn api_v3(
                 return StatusCode::NOT_FOUND.into_response();
             };
             if let Ok(patch) = serde_json::from_slice::<Value>(call.body) {
-                if let Some(body_text) = patch.get("body").and_then(Value::as_str) {
-                    r.body["body"] = json!(body_text);
+                for key in ["name", "body", "draft", "prerelease", "tag_name", "target_commitish"] {
+                    if let Some(v) = patch.get(key) {
+                        r.body[key] = v.clone();
+                    }
                 }
-                if let Some(name) = patch.get("name").and_then(Value::as_str) {
-                    r.body["name"] = json!(name);
+                if let Some(tag) = patch.get("tag_name").and_then(Value::as_str) {
+                    r.tag_name = tag.to_string();
+                }
+                if r.body["draft"] != true && r.body["published_at"].is_null() {
+                    r.body["published_at"] = json!(gitquarry_wire::time::now_stamp());
                 }
             }
             axum::Json(r.body.clone()).into_response()
@@ -924,12 +949,45 @@ fn api_v3(
     }
 }
 
-fn page_of(query: &str) -> usize {
-    query
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("page="))
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(1)
+/// `page` (from 1) and `per_page` (default 30, at most 100) as GitHub reads them.
+fn page_params(query: &str) -> (usize, usize) {
+    let get = |key: &str| {
+        form_urlencoded::parse(query.as_bytes())
+            .find_map(|(k, v)| (k == key).then(|| v.parse::<usize>().ok()))
+            .flatten()
+    };
+    (
+        get("page").unwrap_or(1).max(1),
+        get("per_page").unwrap_or(30).clamp(1, 100),
+    )
+}
+
+/// GitHub's `Link` header with absolute URLs (`next`, `prev`, `first`,
+/// `last`); `None` when everything fits one page, as GitHub omits it then.
+fn link_header(url: &str, page: usize, per_page: usize, total: usize) -> Option<HeaderValue> {
+    let last = total.div_ceil(per_page).max(1);
+    if last == 1 {
+        return None;
+    }
+    let at = |p: usize| format!("<{url}?page={p}&per_page={per_page}>");
+    let mut links = Vec::new();
+    if page < last {
+        links.push(format!("{}; rel=\"next\"", at(page + 1)));
+        links.push(format!("{}; rel=\"last\"", at(last)));
+    }
+    if page > 1 {
+        links.push(format!("{}; rel=\"first\"", at(1)));
+        links.push(format!("{}; rel=\"prev\"", at(page - 1)));
+    }
+    HeaderValue::from_str(&links.join(", ")).ok()
+}
+
+/// Routes are split on `/` before decoding, so an encoded `/` inside a tag
+/// stays one segment.
+fn decode(segment: &str) -> String {
+    percent_encoding::percent_decode_str(segment)
+        .decode_utf8_lossy()
+        .into_owned()
 }
 
 /// The MR sync's endpoints, minimal: a `/pulls` list (newest-updated
@@ -978,15 +1036,11 @@ fn pulls_and_issues(
             let mut all: Vec<Value> = gh.pulls.clone();
             all.sort_by_key(|p| p["updated_at"].as_str().unwrap_or("").to_string());
             all.reverse();
-            let page = page_of(query);
-            let slice: Vec<_> = all.iter().skip((page - 1) * 30).take(30).cloned().collect();
+            let (page, per_page) = page_params(query);
+            let slice: Vec<_> = all.iter().skip((page - 1) * per_page).take(per_page).cloned().collect();
             let mut headers = HeaderMap::new();
-            if (page - 1) * 30 + 30 < all.len() {
-                headers.insert(
-                    header::LINK,
-                    HeaderValue::from_str(&format!("<{base}/pulls?page={}&per_page=30>; rel=\"next\"", page + 1))
-                        .unwrap(),
-                );
+            if let Some(link) = link_header(&format!("{base}/pulls"), page, per_page, all.len()) {
+                headers.insert(header::LINK, link);
             }
             (headers, axum::Json(slice)).into_response()
         }
