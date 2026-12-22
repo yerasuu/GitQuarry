@@ -60,6 +60,12 @@ fn per_repo_entities_classify_as_entities() {
         classify("repos/abc123/mirrors/m1/pending-deletions/local-726566.json"),
         Class::Entities
     );
+    // The link is the release tombstone (a release missing on one side with a link was deleted there),
+    // so it travels with the other mirror state rather than counting as derived.
+    assert_eq!(
+        classify("repos/abc123/mirrors/m1/release-links/76312e302e30"),
+        Class::Entities
+    );
     assert_eq!(classify("repos/abc123/publish-mirrors/m1.json"), Class::Entities);
     assert_eq!(classify("repos/abc123/publish-log/m1.json"), Class::Entities);
     assert_eq!(classify("repos/abc123/publish/m1/3/map/a7"), Class::Entities);
