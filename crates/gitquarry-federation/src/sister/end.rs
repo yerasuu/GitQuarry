@@ -1,7 +1,7 @@
 //! The way out of a sister relationship, and of the bans it brought.
 
 use super::instance_uid;
-use crate::access;
+use crate::access::{self, sister_index};
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::user_error::UserError;
 use anyhow::Result;
@@ -40,7 +40,12 @@ pub async fn deactivate(backend: &dyn Backend, cipher: &Cipher, name: &str) -> R
     };
     peer.sister_confirmed = false;
     peer.sister_requested = false;
-    access::update_peer(backend, cipher, &peer, etag.as_deref()).await
+    access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
+    // Only tidiness: the lookup grants nothing for a peer that is no sister.
+    if let Ok(Some(stored)) = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await {
+        sister_index::forget_sister_secret(backend, &stored.secret).await?;
+    }
+    Ok(())
 }
 
 /// Lifts every ban standing here on `sister_name`'s word, as if it had lifted

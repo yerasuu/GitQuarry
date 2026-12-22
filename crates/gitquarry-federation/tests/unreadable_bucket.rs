@@ -201,13 +201,13 @@ async fn a_failed_read_of_the_ban_list_never_makes_a_sister_lift_the_bans() {
     reconcile().await.unwrap();
     assert!(spammer_banned().await);
 
-    // One listing left checks the secret; the ban list's own fails. (The
-    // rate limit's overrides were cached by the round above.)
-    bucket.listings_left.store(1, Ordering::SeqCst);
+    // Checking the secret lists nothing; the ban list's own listing fails.
+    // (The rate limit's overrides were cached by the round above.)
+    bucket.listings_left.store(0, Ordering::SeqCst);
     assert!(reconcile().await.is_err());
     assert!(spammer_banned().await);
 
-    // Not even the secret can be checked: an outage, not a bad credential.
+    // Nothing read before, the overrides included: an outage, not a bad credential.
     let page = send(
         &router(unlistable(&b, 0).0),
         Request::get("/_federation/sister/bans")

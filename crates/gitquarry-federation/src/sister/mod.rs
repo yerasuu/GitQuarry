@@ -22,7 +22,7 @@ mod end;
 
 pub use end::{deactivate, end, lift_bans_from};
 
-use crate::access;
+use crate::access::{self, sister_index};
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::time::now_secs;
 use crate::user_error::UserError;
@@ -192,7 +192,7 @@ pub async fn receive_handshake(
     };
     // Secret first: a peer marked confirmed while still holding this side's
     // own staged secret would fail every sister call until re-handshaken.
-    access::set_peer_credential(backend, cipher, &instance_uid(), &peer, secret, "sister handshake").await?;
+    store_shared_secret(backend, cipher, &peer, secret).await?;
     peer.sister_confirmed = true;
     peer.sister_requested = false;
     access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
@@ -211,7 +211,7 @@ pub async fn confirm_after_handshake(backend: &dyn Backend, cipher: &Cipher, nam
     }
     peer.sister_confirmed = true;
     access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
-    access::set_peer_credential(backend, cipher, &instance_uid(), &peer, secret, "sister handshake").await
+    store_shared_secret(backend, cipher, &peer, secret).await
 }
 
 /// The secret this instance shares with `sister_name`, if any — what
@@ -229,23 +229,28 @@ pub async fn credential_for(backend: &dyn Backend, cipher: &Cipher, sister_name:
         .map(|c| c.secret))
 }
 
-/// Finds which currently-`sister_confirmed`, not banned peer `secret` belongs to —
-/// O(sister count), expected to stay tiny. What authenticates an inbound
-/// `/_federation/sister/ban-event` or `/_federation/sister/bans` call: the
-/// caller never states its own name, only proves it holds the shared
-/// secret.
+/// Finds which currently-`sister_confirmed`, not banned peer `secret` belongs
+/// to. What authenticates an inbound `/_federation/sister/ban-event` or
+/// `/_federation/sister/bans` call: the caller never states its own name, only
+/// proves it holds the shared secret. Anyone can send one, so an unknown
+/// secret costs a single read; for a known one the peer and its stored secret
+/// are read each time, so a ban or an unlink counts from the next call on.
 pub async fn sister_by_secret(backend: &dyn Backend, cipher: &Cipher, secret: &str) -> Result<Option<Peer>> {
-    for peer in access::list_all_peers(backend, cipher).await? {
-        if !is_active_sister(&peer) {
-            continue;
-        }
-        if let Some(stored) = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await?
-            && secrets_match(&stored.secret, secret)
-        {
-            return Ok(Some(peer));
-        }
-    }
-    Ok(None)
+    let Some(name) = sister_index::sister_name_by_secret(backend, cipher, secret).await? else {
+        return Ok(None);
+    };
+    let Some(peer) = access::get_peer(backend, cipher, &name).await?.filter(is_active_sister) else {
+        return Ok(None);
+    };
+    let stored = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await?;
+    Ok(stored.is_some_and(|c| secrets_match(&c.secret, secret)).then_some(peer))
+}
+
+/// Stores the secret both sides now share for `peer`, findable by
+/// [`sister_by_secret`].
+async fn store_shared_secret(backend: &dyn Backend, cipher: &Cipher, peer: &Peer, secret: &str) -> Result<()> {
+    access::set_peer_credential(backend, cipher, &instance_uid(), peer, secret, "sister handshake").await?;
+    sister_index::index_sister_secret(backend, cipher, secret, &peer.name).await
 }
 
 /// New bans one sister may have standing here at once — stubs and linked
@@ -622,6 +627,15 @@ pub async fn reconcile_with_sister(
     Ok(())
 }
 
+/// Writes the lookups `sister`'s calls go through where they are missing: a
+/// sister confirmed by a version without them is refused until this has run.
+async fn index_sister(backend: &dyn Backend, cipher: &Cipher, sister: &Peer) -> Result<()> {
+    if let Some(secret) = credential_for(backend, cipher, &sister.name).await? {
+        sister_index::index_sister_secret(backend, cipher, &secret, &sister.name).await?;
+    }
+    Ok(())
+}
+
 /// Spawned once from `main.rs`, runs until the drain starts: every `interval_secs`,
 /// lifts the bans of sisters that are gone, then reconciles against each currently `sister_confirmed`, not banned peer. One
 /// unreachable/failed sister is logged and skipped, never aborts the tick
@@ -646,7 +660,14 @@ pub async fn run_periodic_reconcile_tick(
         if let Err(e) = end::lift_orphaned_bans(backend.as_ref(), &cipher, &peers).await {
             tracing::warn!(target: "gitquarry_federation::sister", error = %format!("{e:#}"), "couldn't lift the bans of sisters that are gone");
         }
-        for sister in peers.into_iter().filter(is_active_sister) {
+        let sisters: Vec<Peer> = peers.into_iter().filter(is_active_sister).collect();
+        // Before any of them is called, as a slow one would hold up the rest.
+        for sister in &sisters {
+            if let Err(e) = index_sister(backend.as_ref(), &cipher, sister).await {
+                tracing::warn!(target: "gitquarry_federation::sister", sister = %sister.name, error = %format!("{e:#}"), "couldn't index a sister's secret; its calls may be refused");
+            }
+        }
+        for sister in sisters {
             let secret = match credential_for(backend.as_ref(), &cipher, &sister.name).await {
                 Ok(Some(secret)) => secret,
                 _ => continue,
