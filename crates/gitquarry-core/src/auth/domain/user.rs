@@ -7,7 +7,7 @@
 
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::entities::{Permission, User};
+use crate::auth::entities::{Permission, SavedFilter, User};
 use crate::storage::Cas;
 use crate::storage::history::forget_deleted_history;
 use crate::storage::uid::Uid;
@@ -108,6 +108,7 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
         storage_quota_bytes: None,
         avatar_content_type: None,
         secondary_emails: Default::default(),
+        saved_filters: Default::default(),
     };
     reject_if_claimed_as_secondary(ctx, user.email.as_deref(), locale).await?;
     if let Some(op) = user.email_claim_op()? {
@@ -455,6 +456,98 @@ pub async fn revoke_sessions(ctx: &AppContext, username: &str, locale: gitquarry
         let (mut user, etag) = require_user(ctx, username, locale).await?;
         user.session_epoch = user.session_epoch.wrapping_add(1);
         if access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await? == Cas::Ok {
+            return Ok(());
+        }
+    }
+    bail!("{}", gitquarry_i18n::shared::cas_conflict(locale))
+}
+
+/// Most saved issue filters one user keeps, across every repo.
+pub const MAX_SAVED_FILTERS: usize = 20;
+
+/// Longest saved-filter name, in characters.
+pub const MAX_FILTER_NAME_CHARS: usize = 40;
+
+/// Saves `query` as the filter `name` on `repo` for `username`, replacing the
+/// one of that name there. The query must parse with the issue query syntax,
+/// so a stored filter can't later fail to open.
+///
+/// Retries a lost CAS: a concurrent edit of another field doesn't change what
+/// this one means.
+///
+/// # Errors
+///
+/// An empty, over-long or control-character `name`; a `query` that is empty,
+/// over `gitquarry_wire::tracker::MAX_QUERY_BYTES` or doesn't parse; adding a
+/// new name when the user already has [`MAX_SAVED_FILTERS`]; `username`
+/// missing; storage failing or the record changing under every attempt.
+pub async fn save_filter(
+    ctx: &AppContext,
+    username: &str,
+    repo: &Uid,
+    name: &str,
+    query: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<()> {
+    use gitquarry_i18n::shared::auth as t;
+    let name = name.trim();
+    let query = query.trim();
+    if name.is_empty() || name.chars().count() > MAX_FILTER_NAME_CHARS || name.chars().any(char::is_control) {
+        bail!("{}", t::invalid_filter_name(locale, MAX_FILTER_NAME_CHARS));
+    }
+    if query.is_empty()
+        || query.len() > gitquarry_wire::tracker::MAX_QUERY_BYTES
+        || query.parse::<gitquarry_wire::tracker::IssueQuery>().is_err()
+    {
+        bail!("{}", t::invalid_filter_query(locale));
+    }
+    const ATTEMPTS: usize = 5;
+    for _ in 0..ATTEMPTS {
+        let (mut user, etag) = require_user(ctx, username, locale).await?;
+        if let Some(existing) = user
+            .saved_filters
+            .iter_mut()
+            .find(|f| f.repo == *repo && f.name == name)
+        {
+            existing.query = query.to_string();
+        } else if user.saved_filters.len() >= MAX_SAVED_FILTERS {
+            bail!("{}", t::too_many_filters(locale, MAX_SAVED_FILTERS));
+        } else {
+            user.saved_filters.push(SavedFilter {
+                repo: repo.clone(),
+                name: name.to_string(),
+                query: query.to_string(),
+            });
+        }
+        if access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await? == Cas::Ok {
+            return Ok(());
+        }
+    }
+    bail!("{}", gitquarry_i18n::shared::cas_conflict(locale))
+}
+
+/// Deletes the filter `name` of `repo` from `username`; a missing one is not
+/// an error, so a double click or a stale page does nothing.
+///
+/// # Errors
+///
+/// `username` missing, storage failing or the record changing under every
+/// attempt.
+pub async fn delete_filter(
+    ctx: &AppContext,
+    username: &str,
+    repo: &Uid,
+    name: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<()> {
+    const ATTEMPTS: usize = 5;
+    for _ in 0..ATTEMPTS {
+        let (mut user, etag) = require_user(ctx, username, locale).await?;
+        let before = user.saved_filters.len();
+        user.saved_filters.retain(|f| !(f.repo == *repo && f.name == name));
+        if user.saved_filters.len() == before
+            || access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await? == Cas::Ok
+        {
             return Ok(());
         }
     }

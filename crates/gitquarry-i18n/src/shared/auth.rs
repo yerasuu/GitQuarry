@@ -285,6 +285,30 @@ msg!(
 );
 
 msg!(
+    /// `auth::domain::user::save_filter`: the name is empty, too long or has a control character.
+    invalid_filter_name(max: usize) {
+        Locale::Es => "el nombre del filtro debe tener entre 1 y {max} caracteres, sin caracteres de control",
+        Locale::En => "the filter name must be 1 to {max} characters, with no control characters",
+    }
+);
+
+msg!(
+    /// `auth::domain::user::save_filter`: the query is empty, too long or doesn't parse.
+    invalid_filter_query() {
+        Locale::Es => "la consulta del filtro no es valida",
+        Locale::En => "the filter query is not valid",
+    }
+);
+
+msg!(
+    /// `auth::domain::user::save_filter`: the user is at the cap of saved filters.
+    too_many_filters(max: usize) {
+        Locale::Es => "ya tienes {max} filtros guardados; borra alguno antes de guardar otro",
+        Locale::En => "you already have {max} saved filters; delete one before saving another",
+    }
+);
+
+msg!(
     /// `auth::web::login`: a session/pending-totp/oidc-flow cookie's `HeaderValue`
     /// failed to parse — confirmed duplicated verbatim across 5 sites
     /// (`handler_login_local` x2, `handler_login_totp_post` x2,

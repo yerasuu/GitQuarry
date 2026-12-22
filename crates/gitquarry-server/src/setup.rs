@@ -521,6 +521,7 @@ async fn seed_admin_user(
         storage_quota_bytes: None,
         avatar_content_type: None,
         secondary_emails: Default::default(),
+        saved_filters: Default::default(),
     };
     if access::put_user(backend, cipher, &user, None).await? == gitquarry_core::storage::Cas::Ok {
         let _ = user.claim_uid(backend, cipher).await;

@@ -253,6 +253,22 @@ pub struct User {
     /// use.
     #[serde(default)]
     pub avatar_content_type: Option<String>,
+    /// Issue-list filters this user saved, at most
+    /// `auth::domain::user::MAX_SAVED_FILTERS` across all repos. Only the
+    /// query string is kept, so an old record without the field loads as
+    /// empty and nothing is rewritten until the user saves one.
+    #[serde(default)]
+    pub saved_filters: Vec<SavedFilter>,
+}
+
+/// One saved issue-list filter. It is scoped to the repo by uid because a
+/// query names that repo's labels, milestones and assignees, and a uid (not
+/// a name) survives a rename.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedFilter {
+    pub repo: Uid,
+    pub name: String,
+    pub query: String,
 }
 
 impl User {

@@ -51,6 +51,7 @@ async fn a_claimed_fingerprint_resolves_only_while_the_user_still_holds_that_key
         storage_quota_bytes: None,
         avatar_content_type: None,
         secondary_emails: Default::default(),
+        saved_filters: Default::default(),
     };
     access::put_user(&*backend, &cipher, &user, None).await.unwrap();
 
