@@ -1,5 +1,5 @@
 use anyhow::{Result, bail};
-use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::app::{AppContext, Locks, ResolvedRepo};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::maintenance::repack::{KeptObject, RepackOutcome, repack_repo};
 use gitquarry_core::storage::Backend;
@@ -196,4 +196,40 @@ async fn repack_waits_for_the_repo_lock() {
     drop(push);
     let outcome = repack.await.unwrap();
     assert!(matches!(outcome, RepackOutcome::Repacked { .. }), "{outcome:?}");
+}
+
+/// A push landing mid-repack (the repack holds a private `Locks`, so the
+/// push isn't excluded) keeps its pack, and the counter must end up at the
+/// bucket's real total rather than at a total measured before that push.
+#[tokio::test]
+async fn repack_counts_a_pack_pushed_while_it_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, work, _head, _orphan) = two_packs(&ctx).await;
+    let private_locks = Locks::default();
+    let push_midway = async |_: &dyn Backend, _: &Cipher, _: &Uid| {
+        work.commit(&[("c.txt", "c\n")], "third").await;
+        work.push(&repo, MAIN).await;
+        Ok(Vec::new())
+    };
+
+    let outcome = repack_repo(
+        &ctx.backend,
+        &ctx.cipher,
+        &repo.uid,
+        git::DEFAULT_MAX_PACK_SIZE_BYTES,
+        &private_locks,
+        push_midway,
+    )
+    .await
+    .unwrap();
+
+    let RepackOutcome::Repacked { after, .. } = outcome else {
+        panic!("expected a repack, got {outcome:?}");
+    };
+    assert_eq!(after.count, 2);
+    let (config, _) = storage::settings::get_repo_config(ctx.backend.as_ref(), repo.uid.as_str(), &ctx.cipher)
+        .await
+        .unwrap();
+    assert_eq!(config.pack_bytes, after.bytes);
 }

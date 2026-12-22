@@ -19,9 +19,9 @@
 
 use crate::app::Locks;
 use crate::crypto::Cipher;
-use crate::storage::Backend;
 use crate::storage::remote::Remote;
 use crate::storage::uid::Uid;
+use crate::storage::{Backend, Cas};
 use crate::{git, storage, validate};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
@@ -59,12 +59,14 @@ pub enum RepackOutcome {
 }
 
 /// Repacks `repo_uid` holding its exclusive lock in `mirror_locks` from the
-/// first pack listing to the last delete, so a push or mirror sync of this
-/// process can't land a pack in between and see it consolidated away or
-/// left out. Another process sharing the bucket is not covered: a push of
-/// its that lands mid-repack keeps its own pack (it isn't in the old set,
-/// so it isn't deleted) but isn't folded into the new one until the next
-/// repack.
+/// first pack listing to the last delete. The lock only excludes writers that
+/// take the same [`Locks`]: pass the server's own, or a push or mirror sync
+/// of the running server can land a pack in between and see it consolidated
+/// away or left out. With a private `Locks` (as the offline command does)
+/// nothing is excluded. A writer outside the lock, whether another process
+/// sharing the bucket or a server whose locks weren't passed, keeps its own
+/// pack (it isn't in the old set, so it isn't deleted) but isn't folded into
+/// the new one until the next repack.
 ///
 /// `kept_objects` is called once the throwaway mirror holds the manifest's
 /// refs, never before: a ref deleted after that read is still in the mirror,
@@ -72,9 +74,9 @@ pub enum RepackOutcome {
 /// records before it deletes), so no object is missed between the two reads.
 /// It runs with the lock held, so it must not take this repo's lock itself.
 ///
-/// Afterwards the repo's best-effort `pack_bytes` counter is overwritten with
-/// the measured total, correcting the drift `mirror::hook` (which only ever
-/// adds) accumulates.
+/// Afterwards the repo's best-effort `pack_bytes` counter is set to the
+/// measured total with a CAS, correcting the drift `mirror::hook` (which only
+/// ever adds) accumulates without overwriting a concurrent push's bump.
 ///
 /// # Errors
 ///
@@ -134,19 +136,38 @@ pub async fn repack_repo(
         deleted += 1;
     }
 
-    let after = pack_stats(backend.as_ref(), repo_uid).await?;
-    let (mut config, etag) = storage::settings::get_repo_config(backend.as_ref(), repo_uid.as_str(), cipher).await?;
-    if config.pack_bytes != after.bytes {
-        config.pack_bytes = after.bytes;
-        storage::settings::put_repo_config(backend.as_ref(), repo_uid.as_str(), &config, etag.as_deref(), cipher)
-            .await?;
-    }
+    let after = record_pack_bytes(backend.as_ref(), cipher, repo_uid).await?;
     Ok(RepackOutcome::Repacked {
         before,
         after,
         deleted,
         kept,
     })
+}
+
+/// Writes the measured total into the repo's `pack_bytes`. The config and its
+/// etag are read before measuring, so a push whose hook bumps the counter
+/// after the measurement changes the etag and the write conflicts instead of
+/// replacing that push's bytes with the older total. A conflict re-reads and
+/// re-measures; if every attempt conflicts the counter is left alone, which
+/// only skews the quota until the next repack.
+async fn record_pack_bytes(backend: &dyn Backend, cipher: &Cipher, repo_uid: &Uid) -> Result<PackStats> {
+    const MAX_ATTEMPTS: u32 = 5;
+    let mut stats = pack_stats(backend, repo_uid).await?;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let (mut config, etag) = storage::settings::get_repo_config(backend, repo_uid.as_str(), cipher).await?;
+        stats = pack_stats(backend, repo_uid).await?;
+        if config.pack_bytes == stats.bytes {
+            return Ok(stats);
+        }
+        config.pack_bytes = stats.bytes;
+        match storage::settings::put_repo_config(backend, repo_uid.as_str(), &config, etag.as_deref(), cipher).await? {
+            Cas::Ok => return Ok(stats),
+            Cas::Conflict => storage::cas_retry_backoff(attempt).await,
+        }
+    }
+    warn!(repo = %repo_uid, "pack_bytes left as it was: the repo config kept changing during the repack");
+    Ok(stats)
 }
 
 /// Counted straight from the backend's own per-object sizes in one listing,
