@@ -8,6 +8,7 @@ use crate::engine::SyncTrigger;
 use crate::release_link::{self, ExternalReleaseLink};
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::domain::release;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::ReleaseMeta;
 use gitquarry_forge_clients::{Conditional, ForgeError, ReleaseApi, ReleaseFields, RemoteRelease};
@@ -113,6 +114,7 @@ fn skip_text(skip: ReleaseSkip) -> &'static str {
         ReleaseSkip::DeletionNeedsConfirm => "deleted on one side; release deletions are not queued for confirmation",
         ReleaseSkip::DeletionBlocked => delete::BLOCKED_TEXT,
         ReleaseSkip::Immutable => delete::IMMUTABLE_TEXT,
+        ReleaseSkip::TooLarge => "the forge's title or notes are over the size limit; not imported",
     }
 }
 
@@ -292,6 +294,15 @@ pub(super) async fn run(
             }
             (plan, _) => plan,
         };
+        let plan = match (plan, remote) {
+            (
+                ReleasePlan::Create(ReleaseSide::Local) | ReleasePlan::Update(ReleaseSide::Local),
+                Some(Remote::Listed(r)),
+            ) if release::check_text(&r.fields.title, &r.fields.notes, gitquarry_i18n::Locale::DEFAULT).is_err() => {
+                ReleasePlan::Skip(ReleaseSkip::TooLarge)
+            }
+            (plan, _) => plan,
+        };
         let target = Target {
             ctx,
             resolved,
@@ -452,7 +463,7 @@ impl Target<'_> {
                     bail!("release {tag} to pull without a listed remote one");
                 };
                 let fields = &remote.fields;
-                let cas = gitquarry_core::domain::release::create(
+                let cas = release::create(
                     self.ctx,
                     self.resolved,
                     tag,

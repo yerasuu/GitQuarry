@@ -231,6 +231,54 @@ async fn a_forge_release_is_imported_and_edits_flow_both_ways() {
 }
 
 #[tokio::test]
+async fn a_forge_release_with_oversized_text_is_skipped_not_imported() {
+    use gitquarry_core::domain::release::{MAX_NOTES_BYTES, MAX_TITLE_BYTES};
+    let w = world(&[]).await;
+    w.sweep().await;
+    let forge = w.forge();
+    let huge_notes = ReleaseFields {
+        notes: "n".repeat(MAX_NOTES_BYTES + 1),
+        ..fields("Big notes")
+    };
+    forge.create_release("v1", &huge_notes).await.unwrap();
+
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(
+        report.skipped,
+        vec![("v1".to_string(), ReleaseSkip::TooLarge)],
+        "{report:?}"
+    );
+    assert!(report.errors.is_empty());
+    assert_eq!(w.local_title("v1").await, None);
+    match w.stored().await.release_status.get("v1") {
+        Some(ReleaseSyncState::Skipped(why)) => assert!(why.contains("size limit"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+
+    // The same release with a sane body imports on the next pass.
+    let id = w.fake.releases()[0].body["id"].as_u64().unwrap();
+    let long_title = ReleaseFields {
+        title: "t".repeat(MAX_TITLE_BYTES + 1),
+        ..fields("x")
+    };
+    forge.update_release(id, &long_title).await.unwrap();
+    let report = w.pass(SyncTrigger::Manual).await;
+    assert_eq!(
+        report.skipped,
+        vec![("v1".to_string(), ReleaseSkip::TooLarge)],
+        "{report:?}"
+    );
+    forge.update_release(id, &fields("Fine")).await.unwrap();
+    let report = w.pass(SyncTrigger::Manual).await;
+    assert_eq!(
+        report.created,
+        vec![("v1".to_string(), ReleaseSide::Local)],
+        "{report:?}"
+    );
+    assert_eq!(w.local_title("v1").await.as_deref(), Some("Fine"));
+}
+
+#[tokio::test]
 async fn a_release_deleted_on_the_forge_after_its_publishing_pass_is_seen_deleted() {
     let w = world(&[]).await;
     w.sweep().await;

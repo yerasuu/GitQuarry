@@ -33,6 +33,9 @@ pub enum ReleaseSkip {
     /// The forge refuses to delete it (an immutable release on GitHub). A
     /// sweep doesn't ask again; a manual sync does.
     Immutable,
+    /// The forge's release has a title or notes over the size the mirror
+    /// imports; the local side is left as it is.
+    TooLarge,
 }
 
 /// What one tag's release needs.
