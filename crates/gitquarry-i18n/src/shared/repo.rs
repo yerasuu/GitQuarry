@@ -346,10 +346,12 @@ msg!(
 );
 
 msg!(
-    /// `domain::issue::edit`: a submitted assignee username doesn't
-    /// resolve to a real user.
-    unknown_assignee(username: &str) {
-        Locale::Es => "no existe el usuario \"{username}\"",
-        Locale::En => "no such user \"{username}\"",
+    /// `domain::merge_request::edit_metadata` and
+    /// `domain::repo::set_required_reviewers`: a submitted username isn't an
+    /// account with a grant on the repo. Says the same for a missing account
+    /// and an ungranted one, so the field can't probe usernames.
+    invalid_assignee(username: &str) {
+        Locale::Es => "\"{username}\" no se puede asignar en este repo",
+        Locale::En => "\"{username}\" can't be assigned on this repo",
     }
 );

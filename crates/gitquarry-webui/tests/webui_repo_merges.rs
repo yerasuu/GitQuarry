@@ -468,8 +468,8 @@ async fn merge_detail_shows_labels_assignees_and_requested_reviewers() {
     )
     .await
     .unwrap();
-    add_user(&f.ctx, "bob", None).await;
-    add_user(&f.ctx, "carol", None).await;
+    add_user(&f.ctx, "bob", Some(Permission::Reporter)).await;
+    add_user(&f.ctx, "carol", Some(Permission::Reporter)).await;
     open_mr(&f).await;
     merge_request::edit_metadata(
         &f.ctx,

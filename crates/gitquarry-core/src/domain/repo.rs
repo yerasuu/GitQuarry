@@ -1454,28 +1454,41 @@ pub async fn set_topics(ctx: &AppContext, resolved: &ResolvedRepo, raw_csv: &str
     Ok((cas, topics))
 }
 
-/// Parses `"alice, bob, ..."`, hard-validating each name resolves to a real
-/// user — unlike [`set_topics`]'s silently-drop-the-bad-token tolerance, a
-/// typo'd required reviewer would make every future MR on this repo
-/// permanently unmergeable (`domain::merge_request::missing_required_reviewers`
-/// has no way to know "nobody by that name can ever satisfy this"), so this
-/// bails on the first name that doesn't resolve and names it, same as
-/// `domain::issue::edit`'s assignee validation.
+/// Whether `username` names an account holding a grant on the repo
+/// (`full_name`, `uid`). Callers that take a typed name (assignee, reviewer)
+/// reject on `false` with one message, so a nonexistent account and an
+/// existing one with no stake in the repo are indistinguishable and the
+/// field can't be used to enumerate accounts.
+pub(crate) async fn holds_grant(ctx: &AppContext, full_name: &str, uid: &Uid, username: &str) -> Result<bool> {
+    let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?;
+    match user {
+        Some(user) => access::holds_repo_grant(ctx.backend().as_ref(), &ctx.cipher, &user, full_name, uid).await,
+        None => Ok(false),
+    }
+}
+
+/// Parses `"alice, bob, ..."`, hard-validating each name is an account
+/// holding a grant on the repo — unlike [`set_topics`]'s
+/// silently-drop-the-bad-token tolerance, a typo'd required reviewer would
+/// make every future MR on this repo permanently unmergeable
+/// (`domain::merge_request::missing_required_reviewers` has no way to know
+/// "nobody by that name can ever satisfy this"), so this bails on the first
+/// name that doesn't qualify and names it, same as `domain::issue::edit`'s
+/// assignee validation.
 pub async fn set_required_reviewers(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     raw_csv: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<(Cas, BTreeSet<String>)> {
+    let (mut config, etag) = resolved.remote.get_repo_config().await?;
     let mut required_reviewers = BTreeSet::new();
     for username in raw_csv.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-        let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?;
-        if user.is_none() {
-            bail!("{}", gitquarry_i18n::shared::repo::unknown_assignee(locale, username));
+        if !holds_grant(ctx, &config.full_name, &resolved.uid, username).await? {
+            bail!("{}", gitquarry_i18n::shared::repo::invalid_assignee(locale, username));
         }
         required_reviewers.insert(username.to_string());
     }
-    let (mut config, etag) = resolved.remote.get_repo_config().await?;
     config.required_reviewers = required_reviewers.clone();
     let cas = storage::settings::put_repo_config(
         ctx.backend().as_ref(),

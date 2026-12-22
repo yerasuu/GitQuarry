@@ -86,12 +86,13 @@ msg!(
 );
 
 msg!(
-    /// `domain::merge_request::edit_metadata`: a submitted reviewer
-    /// username doesn't resolve to a real user — same check as
-    /// `unknown_assignee`, worded for the reviewers field instead.
-    unknown_reviewer(username: &str) {
-        Locale::Es => "no existe el usuario \"{username}\"",
-        Locale::En => "no such user \"{username}\"",
+    /// `domain::merge_request::edit_metadata`: a submitted reviewer username
+    /// isn't an account with a grant on the repo. Says the same for a missing
+    /// account and an ungranted one, so the field can't probe usernames; same
+    /// check as `invalid_assignee`, worded for the reviewers field.
+    invalid_reviewer(username: &str) {
+        Locale::Es => "\"{username}\" no se puede pedir como revisor en este repo",
+        Locale::En => "\"{username}\" can't be requested as a reviewer on this repo",
     }
 );
 

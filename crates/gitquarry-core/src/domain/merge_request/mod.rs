@@ -463,20 +463,18 @@ async fn edited(
     let backend = ctx.backend();
     let mut assignees = Vec::new();
     for username in edit.assignees_csv.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-        let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, username).await?;
-        if user.is_none() {
+        if !crate::domain::repo::holds_grant(ctx, &config.full_name, &target.uid, username).await? {
             return Err(reject(
                 RejectionKind::Invalid,
-                gitquarry_i18n::shared::repo::unknown_assignee(locale, username),
+                gitquarry_i18n::shared::repo::invalid_assignee(locale, username),
             ));
         }
         assignees.push(username.to_string());
     }
     let mut reviewers = Vec::new();
     for username in edit.reviewers_csv.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-        let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, username).await?;
-        if user.is_none() {
-            return Err(reject(RejectionKind::Invalid, msg::unknown_reviewer(locale, username)));
+        if !crate::domain::repo::holds_grant(ctx, &config.full_name, &target.uid, username).await? {
+            return Err(reject(RejectionKind::Invalid, msg::invalid_reviewer(locale, username)));
         }
         reviewers.push(username.to_string());
     }

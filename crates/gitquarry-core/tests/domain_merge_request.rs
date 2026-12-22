@@ -2045,60 +2045,57 @@ async fn edit_metadata_rejects_an_unknown_label() {
     assert!(result.is_err());
 }
 
-#[tokio::test]
-async fn edit_metadata_rejects_an_unknown_assignee() {
-    let dir = tempfile::tempdir().unwrap();
-    let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
-    put_branch(&target, "main", &"a".repeat(40)).await;
-    put_branch(&target, "feature", &"b".repeat(40)).await;
-    let mr = create_test_mr(&ctx, &target).await;
-
+/// The error `edit_metadata` gives for `assignees`/`reviewers` on a fresh MR.
+async fn edit_people_error(ctx: &AppContext, target: &ResolvedRepo, assignees: &str, reviewers: &str) -> String {
     let result = edit_metadata(
-        &ctx,
-        &target,
-        mr.number,
+        ctx,
+        target,
+        1,
         MrMetadataEdit {
             title: "t",
             description: "d",
             labels_csv: "",
-            assignees_csv: "nobody",
-            reviewers_csv: "",
+            assignees_csv: assignees,
+            reviewers_csv: reviewers,
             milestone: None,
         },
         "alice",
         gitquarry_i18n::Locale::En,
     )
     .await;
-    assert!(result.is_err());
+    format!("{:#}", result.unwrap_err())
+}
+
+async fn mr_with_ungranted_dave() -> (tempfile::TempDir, AppContext, ResolvedRepo) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    gitquarry_test_support::account(&ctx, "dave", None).await;
+    put_branch(&target, "main", &"a".repeat(40)).await;
+    put_branch(&target, "feature", &"b".repeat(40)).await;
+    let mr = create_test_mr(&ctx, &target).await;
+    assert_eq!(mr.number, 1);
+    (dir, ctx, target)
 }
 
 #[tokio::test]
-async fn edit_metadata_rejects_an_unknown_reviewer() {
-    let dir = tempfile::tempdir().unwrap();
-    let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
-    put_branch(&target, "main", &"a".repeat(40)).await;
-    put_branch(&target, "feature", &"b".repeat(40)).await;
-    let mr = create_test_mr(&ctx, &target).await;
+async fn edit_metadata_answers_alike_for_an_unknown_and_an_ungranted_assignee() {
+    let (_dir, ctx, target) = mr_with_ungranted_dave().await;
 
-    let result = edit_metadata(
-        &ctx,
-        &target,
-        mr.number,
-        MrMetadataEdit {
-            title: "t",
-            description: "d",
-            labels_csv: "",
-            assignees_csv: "",
-            reviewers_csv: "nobody",
-            milestone: None,
-        },
-        "alice",
-        gitquarry_i18n::Locale::En,
-    )
-    .await;
-    assert!(result.is_err());
+    let unknown = edit_people_error(&ctx, &target, "nobody", "").await;
+    let ungranted = edit_people_error(&ctx, &target, "dave", "").await;
+    assert_eq!(unknown.replace("nobody", "X"), ungranted.replace("dave", "X"));
+    assert!(!unknown.contains("no such user"), "{unknown}");
+}
+
+#[tokio::test]
+async fn edit_metadata_answers_alike_for_an_unknown_and_an_ungranted_reviewer() {
+    let (_dir, ctx, target) = mr_with_ungranted_dave().await;
+
+    let unknown = edit_people_error(&ctx, &target, "", "nobody").await;
+    let ungranted = edit_people_error(&ctx, &target, "", "dave").await;
+    assert_eq!(unknown.replace("nobody", "X"), ungranted.replace("dave", "X"));
+    assert!(!unknown.contains("no such user"), "{unknown}");
 }
 
 #[tokio::test]
@@ -2109,6 +2106,17 @@ async fn edit_metadata_updates_labels_assignees_and_reviewers() {
     seed_label(&ctx, &target, "bug", "#d73a4a").await;
     gitquarry_test_support::account(&ctx, "bob", None).await;
     gitquarry_test_support::account(&ctx, "carol", None).await;
+    for user in ["bob", "carol"] {
+        gitquarry_core::domain::repo::set_permission(
+            &ctx,
+            &target.uid,
+            user,
+            Some(gitquarry_core::auth::entities::Permission::Reporter),
+            gitquarry_i18n::Locale::En,
+        )
+        .await
+        .unwrap();
+    }
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
     let mr = create_test_mr(&ctx, &target).await;

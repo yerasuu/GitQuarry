@@ -44,6 +44,15 @@ async fn set_required_reviewers_stores_every_real_username() {
     .unwrap();
     for username in ["alice", "bob"] {
         gitquarry_test_support::account(&ctx, username, None).await;
+        repo::set_permission(
+            &ctx,
+            &resolved.uid,
+            username,
+            Some(gitquarry_core::auth::entities::Permission::Reporter),
+            gitquarry_i18n::Locale::En,
+        )
+        .await
+        .unwrap();
     }
 
     let (cas, reviewers) = repo::set_required_reviewers(&ctx, &resolved, "alice, bob", gitquarry_i18n::Locale::En)
@@ -54,4 +63,34 @@ async fn set_required_reviewers_stores_every_real_username() {
     let (config, _etag) = resolved.remote.get_repo_config().await.unwrap();
     assert!(config.required_reviewers.contains("alice"));
     assert!(config.required_reviewers.contains("bob"));
+}
+
+#[tokio::test]
+async fn set_required_reviewers_answers_alike_for_an_unknown_and_an_ungranted_username() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let resolved = repo::create(
+        &ctx,
+        "team/proj",
+        None,
+        None,
+        None,
+        gitquarry_core::storage::entities::Visibility::Public,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    gitquarry_test_support::account(&ctx, "dave", None).await;
+
+    let mut errors = Vec::new();
+    for name in ["nobody", "dave"] {
+        let error = repo::set_required_reviewers(&ctx, &resolved, name, gitquarry_i18n::Locale::En)
+            .await
+            .unwrap_err();
+        errors.push(format!("{error:#}").replace(name, "X"));
+    }
+    assert_eq!(errors[0], errors[1]);
+    assert!(!errors[0].contains("no such user"), "{}", errors[0]);
+    let (config, _etag) = resolved.remote.get_repo_config().await.unwrap();
+    assert!(config.required_reviewers.is_empty());
 }
