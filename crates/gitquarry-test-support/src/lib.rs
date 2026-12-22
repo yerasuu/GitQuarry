@@ -5,6 +5,7 @@
 //! exactly the shipped surface. Never a dependency of anything but tests.
 
 pub mod authenticator;
+pub mod fake_gitea;
 pub mod fake_github;
 mod git;
 pub mod module_process;

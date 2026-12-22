@@ -611,7 +611,7 @@ fn delete_asset(state: &RwLock<FakeGitHubInner>, asset_id: &str) -> Response {
     StatusCode::NO_CONTENT.into_response()
 }
 
-fn rate_limited(retry_after: u64) -> Response {
+pub(crate) fn rate_limited(retry_after: u64) -> Response {
     let headers = [
         (header::RETRY_AFTER, HeaderValue::from(retry_after)),
         (
@@ -643,7 +643,7 @@ fn rate_limited(retry_after: u64) -> Response {
 /// its stdout streamed back. A local path is fine here — the fake IS the
 /// remote end, which is the whole point of rejecting local paths in
 /// [`gitquarry_forge_clients::check_authority`] but not in a fixture.
-async fn git_smart_http(
+pub(crate) async fn git_smart_http(
     git_dir: &std::path::Path,
     method: &Method,
     path: &str,
@@ -1046,7 +1046,7 @@ fn pulls_and_issues(
 
 /// The tags the underlying bare repo really has, read on every call: a
 /// test pushes tags over git and the fake must see them without knobs.
-fn real_tags(git_dir: &std::path::Path) -> Vec<String> {
+pub(crate) fn real_tags(git_dir: &std::path::Path) -> Vec<String> {
     let out = std::process::Command::new("git")
         .arg("--git-dir")
         .arg(git_dir)
@@ -1145,7 +1145,7 @@ fn upload_asset(state: &RwLock<FakeGitHubInner>, rel_id: &str, query: &str, body
     (StatusCode::CREATED, axum::Json(asset_json)).into_response()
 }
 
-fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
     use sha2::Digest;
     use std::fmt::Write;
     let digest: [u8; 32] = {
