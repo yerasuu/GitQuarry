@@ -122,19 +122,17 @@ impl ReleaseReport {
 /// Where this mirror's asset downloads may be redirected: the public
 /// internet, plus the forge's own address when the operator allowed the
 /// mirror's host as an IP literal (`mirror_extra_hosts`, checked before
-/// this runs). Such a forge, a GitHub Enterprise Server on a private
-/// network say, serves its asset bytes from that same machine, which the
-/// server already reaches with the mirror's token; a redirect there carries
-/// none. Any other private address stays refused.
-///
-/// TODO: a GitHub Enterprise Server whose asset storage sits on another
-/// private host needs `RedirectPolicy`'s `allow_cidrs` set from the
-/// operator's config, which nothing wires yet (follow-up of #584).
-fn asset_redirects(remote_url: &str) -> forge::RedirectPolicy {
+/// this runs), plus `[mirrors] asset_trusted_cidrs`. Such a forge, a GitHub
+/// Enterprise Server on a private network say, serves its asset bytes from
+/// that same machine, which the server already reaches with the mirror's
+/// token; a redirect there carries none. Any other private address stays
+/// refused unless the operator listed its range.
+fn asset_redirects(remote_url: &str, trusted: &[forge::Cidr]) -> forge::RedirectPolicy {
     let own = crate::validate::mirror_host(remote_url)
         .and_then(|host| host.parse::<std::net::IpAddr>().ok())
         .and_then(|ip| ip.to_string().parse::<forge::Cidr>().ok());
-    forge::RedirectPolicy::new(std::sync::Arc::new(forge::SystemResolver), own.into_iter().collect())
+    let cidrs = own.into_iter().chain(trusted.iter().cloned()).collect();
+    forge::RedirectPolicy::new(std::sync::Arc::new(forge::SystemResolver), cidrs)
 }
 
 /// One release pass for `mirror`, which only needs its id: the stored
@@ -179,7 +177,7 @@ pub async fn sync_releases_once(
     let api: Box<dyn ReleaseApi> = match mirror.provider {
         ExternalMirrorProvider::GitHub => Box::new(
             forge::github::GitHubForge::new(&mirror.remote_url, mirror.token.expose())?
-                .with_asset_redirects(asset_redirects(&mirror.remote_url)),
+                .with_asset_redirects(asset_redirects(&mirror.remote_url, &ctx.mirror_asset_cidrs)),
         ),
         ExternalMirrorProvider::GitLab | ExternalMirrorProvider::Codeberg => {
             return Ok(ReleaseReport {

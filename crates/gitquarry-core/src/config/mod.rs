@@ -6,6 +6,7 @@
 
 use anyhow::{Context, Result, bail};
 use gitquarry_config::{ConfigFile, Secret};
+use gitquarry_wire::address::Cidr;
 use gitquarry_wire::ipc::AcceptedTokens;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -363,6 +364,54 @@ impl LfsSection {
     }
 }
 
+/// `[mirrors]`: what an external mirror's server-side downloads may reach.
+/// Optional; a malformed entry stops startup.
+///
+/// ```toml
+/// [mirrors]
+/// asset_trusted_cidrs = ["10.0.0.0/8"]
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct MirrorsSection {
+    /// Networks a release asset download may be redirected into, for a
+    /// GitHub Enterprise Server whose asset storage is on a private
+    /// network. Empty by default: redirect targets must be on the public
+    /// internet. Only these ranges lift that rule, and the HTTP(S)_PROXY
+    /// settings do not apply to redirect hops.
+    pub asset_trusted_cidrs: Vec<Cidr>,
+}
+
+impl MirrorsSection {
+    /// `asset_trusted_cidrs` as written, or `none`.
+    pub fn describe(&self) -> String {
+        if self.asset_trusted_cidrs.is_empty() {
+            return "asset_trusted_cidrs: none".to_string();
+        }
+        let list: Vec<String> = self.asset_trusted_cidrs.iter().map(ToString::to_string).collect();
+        format!("asset_trusted_cidrs: {}", list.join(", "))
+    }
+}
+
+impl<'de> Deserialize<'de> for MirrorsSection {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize, Default)]
+        #[serde(default, deny_unknown_fields)]
+        struct Section {
+            asset_trusted_cidrs: Vec<String>,
+        }
+        let section = Section::deserialize(deserializer)?;
+        let asset_trusted_cidrs = section
+            .asset_trusted_cidrs
+            .iter()
+            .map(|cidr| {
+                cidr.parse::<Cidr>()
+                    .map_err(|e| serde::de::Error::custom(format!("asset_trusted_cidrs: {e}")))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(MirrorsSection { asset_trusted_cidrs })
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct RawConfig {
     #[serde(default)]
@@ -379,6 +428,8 @@ struct RawConfig {
     lfs: LfsSection,
     #[serde(default)]
     webhooks: crate::webhooks::DestinationPolicy,
+    #[serde(default)]
+    mirrors: MirrorsSection,
     /// Which bucket this instance serves when no `--bucket` is passed. Only
     /// meaningful with several sections configured, which is the normal
     /// shape once a bucket exists purely as a backup destination
@@ -469,6 +520,7 @@ pub struct Config {
     api: ApiSection,
     lfs: LfsSection,
     webhooks: crate::webhooks::DestinationPolicy,
+    mirrors: MirrorsSection,
     default_bucket: Option<String>,
     allow_push_create: bool,
     trust_forwarded_for: bool,
@@ -586,6 +638,7 @@ impl Config {
             api: raw.api,
             lfs: raw.lfs,
             webhooks: raw.webhooks,
+            mirrors: raw.mirrors,
             default_bucket: raw.default_bucket,
             allow_push_create: raw.allow_push_create,
             trust_forwarded_for: raw.trust_forwarded_for,
@@ -628,6 +681,11 @@ impl Config {
     /// destination) when the section is absent.
     pub fn webhooks(&self) -> &crate::webhooks::DestinationPolicy {
         &self.webhooks
+    }
+
+    /// `[mirrors]`, or its defaults when the section is absent.
+    pub fn mirrors(&self) -> &MirrorsSection {
+        &self.mirrors
     }
 
     /// See `RawConfig::allow_push_create`'s doc comment.

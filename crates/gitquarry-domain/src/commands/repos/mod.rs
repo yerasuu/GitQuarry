@@ -233,6 +233,7 @@ async fn open(bucket: Option<String>) -> Result<AppContext> {
         allow_push_create: false,
         trust_forwarded_for: false,
         webhooks: Default::default(),
+        mirror_asset_cidrs: Vec::new(),
         events: Default::default(),
         mirror_sync: None,
         visible_repo_uids_cache: Default::default(),

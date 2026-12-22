@@ -31,7 +31,7 @@ bucket: resolves every secret source (env:, file:) and checks file modes as
 startup does, opens each bucket with its passphrase (an uninitialised bucket
 is reported, not created), validates [federation], [tracker] and
 [artifacts], reading the module binaries' own config files when found, and
-reports the [webhooks] destination policy.
+reports the [webhooks] destination policy and the [mirrors] asset ranges.
 
 PATH defaults to the usual lookup: $GITQUARRY_CONFIG, ./gitquarry.toml, the
 git root's gitquarry.toml, then the user config dir.
@@ -238,6 +238,12 @@ async fn check(explicit: Option<PathBuf>, report: &mut Report) {
         Status::Ok,
         "webhooks",
         format_args!("[webhooks] {state}: {}", config.webhooks()),
+    );
+    let state = if raw.contains_key("mirrors") { "valid" } else { "absent" };
+    report.line(
+        Status::Ok,
+        "mirrors",
+        format_args!("[mirrors] {state}: {}", config.mirrors().describe()),
     );
 }
 

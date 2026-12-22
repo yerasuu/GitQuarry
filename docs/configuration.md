@@ -40,6 +40,9 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 # allow_hosts = []                 # exact host names trusted to resolve to private space
 # allow_cidrs = []                 # ranges or single addresses delivery may reach
 
+# [mirrors]                        # external mirror downloads
+# asset_trusted_cidrs = []         # private ranges a release asset redirect may reach
+
 # [hooks]                         # the pre-receive hook's operator log
 # log_max_mib = 16                 # size at which gitquarry-hook.log rotates (default 16)
 ```
@@ -59,6 +62,17 @@ metadata endpoints (`169.254.169.254`, `100.100.100.200`, `192.0.0.192`,
 `fd00:ec2::254`) stay refused even inside an allowed range or behind an allowed
 name, unless `allow_cidrs` lists that exact address. A malformed entry stops
 startup; `gitquarry config check` prints the policy in force.
+
+Release assets of a GitHub mirror are downloaded from the address the forge
+redirects to, which must be on the public internet: `https`, the default port,
+a DNS name. A GitHub Enterprise Server whose asset storage is on a private
+network needs `[mirrors] asset_trusted_cidrs = ["10.0.0.0/8"]`. Only the listed
+ranges (CIDRs or single addresses, host bits zero) are allowed as redirect
+targets, and a target inside them may then use plain `http`, another port or an
+IP literal; every other private address stays refused, and a cloud metadata
+address only when listed exactly. Redirect hops connect straight to the
+resolved address and ignore `HTTP_PROXY`/`HTTPS_PROXY`. A malformed entry, a
+host name for instance, stops startup; `gitquarry config check` prints the list.
 
 `gitquarry-hook.log`, in each mirror's git directory, is the pre-receive hook's operator log, one append per
 push. Once it passes `log_max_mib` the file moves to `gitquarry-hook.log.1`,

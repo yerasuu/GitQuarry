@@ -631,3 +631,39 @@ fn the_tracker_internal_bind_may_be_non_loopback_only_with_the_flag() {
     let err = load(&toml("localhost:8091", "allow_non_loopback = true")).unwrap_err();
     assert!(err.to_string().contains("not an ip:port"), "{err}");
 }
+
+#[test]
+fn mirrors_asset_trusted_cidrs_default_to_none() {
+    let toml = r#"
+        [buckets.main]
+        driver = "local"
+        bucket = "/tmp/x"
+        passphrase = "hunter2"
+    "#;
+    let config = load(toml).unwrap();
+    assert!(config.mirrors().asset_trusted_cidrs.is_empty());
+    assert_eq!(config.mirrors().describe(), "asset_trusted_cidrs: none");
+}
+
+#[test]
+fn mirrors_asset_trusted_cidrs_parse_and_reject_nonsense() {
+    let base = r#"
+        [buckets.main]
+        driver = "local"
+        bucket = "/tmp/x"
+        passphrase = "hunter2"
+    "#;
+    let config = load(&format!(
+        "{base}\n[mirrors]\nasset_trusted_cidrs = [\"10.0.0.0/8\", \"192.168.1.5\"]\n"
+    ))
+    .unwrap();
+    assert_eq!(
+        config.mirrors().describe(),
+        "asset_trusted_cidrs: 10.0.0.0/8, 192.168.1.5/32"
+    );
+    for bad in ["\"storage.internal\"", "\"10.0.0.1/8\"", "\"10.0.0.0/33\"", "\"\""] {
+        let err = load(&format!("{base}\n[mirrors]\nasset_trusted_cidrs = [{bad}]\n")).unwrap_err();
+        assert!(format!("{err:#}").contains("asset_trusted_cidrs"), "{bad}: {err:#}");
+    }
+    assert!(load(&format!("{base}\n[mirrors]\nunknown = 1\n")).is_err());
+}

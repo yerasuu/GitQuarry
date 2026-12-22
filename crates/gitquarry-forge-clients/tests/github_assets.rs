@@ -502,3 +502,22 @@ async fn deleting_an_asset_reports_gone_and_immutable() {
     assert_eq!(forge.delete_asset(uploaded.id).await.unwrap(), DeleteOutcome::Gone);
     assert!(fake.assets().is_empty());
 }
+
+#[tokio::test]
+async fn an_operator_listed_range_admits_the_private_cdn_the_default_refuses() {
+    let fake = FakeGitHub::start("acme", "demo").await;
+    let tree = git(&fake.git_dir, &["mktree"]).await;
+    let commit = git(&fake.git_dir, &["commit-tree", &tree, "-m", "init"]).await;
+    git(&fake.git_dir, &["tag", "v1", &commit]).await;
+    let open = forge_for(&fake, policy(&Names::new(), &["127.0.0.0/8"]));
+    let release = open.create_release("v1", &ReleaseFields::default()).await.unwrap();
+    let uploaded = upload(&open, release.id, "a.bin", b"hello").await.unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+
+    let got = open.download_asset(&uploaded, scratch.path()).await.unwrap();
+    assert_eq!(std::fs::read(got.path()).unwrap(), b"hello");
+
+    let default = GitHubForge::with_pacing(&fake.repo_url("acme", "demo"), &fake.token, quick_pacing()).unwrap();
+    let err = default.download_asset(&uploaded, scratch.path()).await.unwrap_err();
+    assert!(err.to_string().contains("not https"), "{err:#}");
+}

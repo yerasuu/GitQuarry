@@ -154,6 +154,7 @@ fn a_good_config_reports_every_check_ok() {
         &out,
         "ok webhooks: [webhooks] absent: https only; allow_hosts: none; allow_cidrs: none",
     );
+    assert_has(&out, "ok mirrors: [mirrors] absent: asset_trusted_cidrs: none");
     // The module's own file is found in the cwd and only informs.
     assert_has(
         &out,
@@ -342,6 +343,33 @@ fn the_webhooks_policy_is_reported_and_a_bad_cidr_fails_the_load() {
     let fails = fail_lines(&out);
     assert!(
         fails.len() == 1 && fails[0].starts_with("fail load: ") && fails[0].contains("host bits"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn mirrors_asset_trusted_cidrs_are_reported_and_a_hostname_fails() {
+    let s = Setup::new();
+    s.initialise(&s.config(PASSPHRASE, ""));
+    let good = s.config(PASSPHRASE, "\n[mirrors]\nasset_trusted_cidrs = [\"10.0.0.0/8\"]\n");
+
+    let out = s.check(&good, |_| {});
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_has(&out, "ok mirrors: [mirrors] valid: asset_trusted_cidrs: 10.0.0.0/8");
+
+    let bad = s.config(
+        PASSPHRASE,
+        "\n[mirrors]\nasset_trusted_cidrs = [\"storage.internal\"]\n",
+    );
+
+    let out = s.check(&bad, |_| {});
+
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let fails = fail_lines(&out);
+    assert!(
+        fails.len() == 1 && fails[0].starts_with("fail load: ") && fails[0].contains("asset_trusted_cidrs"),
         "{}",
         text(&out)
     );
