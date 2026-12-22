@@ -200,9 +200,11 @@ pub(crate) async fn handler_fork_post(State(state): State_, body: Bytes) -> Resp
 /// header, same trust boundary every other `/_internal-out/*` call and
 /// every session-gated proxy route already relies on.
 ///
-/// Core sends the secret to the peer's `web_base_url` itself, so a peer that
-/// fails [`crate::validate::require_secure_transport`] never gets it handed
-/// out: core then reads the tab without a credential.
+/// Core sends the secret to the peer's `web_base_url` itself and does not
+/// check the link first, so this is the only gate: a banned peer, one below
+/// `Full` (the PR proxy's tier, same rule as `web::remote_pulls`) or one
+/// that fails [`crate::validate::require_secure_transport`] never gets it
+/// handed out, and core then reads the tab without a credential.
 pub(crate) async fn handler_credential_lookup(
     State(state): State_,
     Path(peer_name): Path<String>,
@@ -215,6 +217,12 @@ pub(crate) async fn handler_credential_lookup(
         Ok(Some(peer)) => peer,
         _ => return (StatusCode::NOT_FOUND, "no such peer").into_response(),
     };
+    if peer.banned {
+        return (StatusCode::FORBIDDEN, "peer is banned").into_response();
+    }
+    if peer.access_level != PeerAccessLevel::Full {
+        return (StatusCode::FORBIDDEN, "peer isn't linked at full access level").into_response();
+    }
     if let Err(e) = require_secure_transport(&peer.web_base_url, state.peer_transport) {
         return (StatusCode::FORBIDDEN, e.to_string()).into_response();
     }

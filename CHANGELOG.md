@@ -148,6 +148,9 @@ serves for the running version.
   no longer bans it again at the next reconciliation. Banning it here, or
   unlinking and linking it again, makes it follow sisters again. A local ban
   reason is limited to 500 characters on one line, what sisters keep.
+- A user's credential for a peer is only sent to a peer linked at `full`
+  access that isn't banned: the merge requests tab of a `browse_only` or
+  `browse_and_fork` peer, or of a banned one, is read without it.
 
 ## [0.7.0] — 2026-12-19
 
