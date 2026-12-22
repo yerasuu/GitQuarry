@@ -1,0 +1,137 @@
+//! Comments and events of one issue on a single chronological thread.
+
+use crate::webui::{repo_link, url_encode};
+use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::repo::issues as t;
+use gitquarry_wire::tracker::{IssueCommentDto, IssueEventDto, IssueEventKindDto};
+use maud::{Markup, html};
+
+pub(super) enum Entry<'a> {
+    Comment(usize, &'a IssueCommentDto),
+    Event(&'a IssueEventDto),
+}
+
+/// Both threads are sorted by their key, which is chronological and drawn
+/// from the same clock format, so a plain merge keeps the order. On a tie
+/// the comment goes first.
+pub(super) fn merge<'a>(comments: &'a [IssueCommentDto], events: &'a [IssueEventDto]) -> Vec<Entry<'a>> {
+    let mut entries = Vec::with_capacity(comments.len() + events.len());
+    let mut comments = comments.iter().enumerate().peekable();
+    let mut events = events.iter().peekable();
+    loop {
+        let take_comment = match (comments.peek(), events.peek()) {
+            (Some((_, comment)), Some(event)) => comment.id <= event.id,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        if take_comment {
+            if let Some((i, comment)) = comments.next() {
+                entries.push(Entry::Comment(i, comment));
+            }
+        } else if let Some(event) = events.next() {
+            entries.push(Entry::Event(event));
+        }
+    }
+    entries
+}
+
+fn issue_link(repo_name: &str, number: u64) -> Markup {
+    html! { a href=(repo_link(repo_name, "issue", "").number(number).to_string()) { "#" (number) } }
+}
+
+fn merge_request_link(repo_name: &str, number: u64) -> Markup {
+    html! { a href=(repo_link(repo_name, "merge", "").number(number).to_string()) { "#" (number) } }
+}
+
+fn optional_issue(repo_name: &str, number: Option<u64>, locale: Locale) -> Markup {
+    match number {
+        Some(number) => issue_link(repo_name, number),
+        None => html! { (t::event_none_value(locale)) },
+    }
+}
+
+fn change(from: Markup, to: Markup) -> Markup {
+    html! { (from) " → " (to) }
+}
+
+fn optional_text(value: Option<&str>, locale: Locale) -> Markup {
+    match value {
+        Some(value) => html! { code { (value) } },
+        None => html! { (t::event_none_value(locale)) },
+    }
+}
+
+fn describe(kind: &IssueEventKindDto, repo_name: &str, locale: Locale) -> Markup {
+    use IssueEventKindDto as K;
+    html! {
+        @match kind {
+            K::Renamed { from, to } => {
+                (t::event_renamed(locale)) " " (change(html! { code { (from) } }, html! { code { (to) } }))
+            }
+            K::Labeled { label } => { (t::event_labeled(locale)) " " code { (label) } }
+            K::Unlabeled { label } => { (t::event_unlabeled(locale)) " " code { (label) } }
+            K::Assigned { user } => { (t::event_assigned(locale)) " " (user_link(user)) }
+            K::Unassigned { user } => { (t::event_unassigned(locale)) " " (user_link(user)) }
+            K::MilestoneChanged { from, to } => {
+                (t::event_milestone_changed(locale)) " "
+                (change(
+                    html! { @if let Some(n) = from { "#" (n) } @else { (t::event_none_value(locale)) } },
+                    html! { @if let Some(n) = to { "#" (n) } @else { (t::event_none_value(locale)) } },
+                ))
+            }
+            K::PriorityChanged { from, to } => {
+                (t::event_priority_changed(locale)) " "
+                (change(optional_text(from.as_deref(), locale), optional_text(to.as_deref(), locale)))
+            }
+            K::KindChanged { from, to } => {
+                (t::event_kind_changed(locale)) " "
+                (change(optional_text(from.as_deref(), locale), optional_text(to.as_deref(), locale)))
+            }
+            K::EstimateChanged { from, to } => {
+                (t::event_estimate_changed(locale)) " "
+                (change(
+                    html! { @if let Some(n) = from { (n) } @else { (t::event_none_value(locale)) } },
+                    html! { @if let Some(n) = to { (n) } @else { (t::event_none_value(locale)) } },
+                ))
+            }
+            K::Closed { state } => { (t::event_closed(locale)) " " code { (state) } }
+            K::ClosedByMergeRequest { number } => {
+                (t::event_closed_by_merge_request(locale)) " " (merge_request_link(repo_name, *number))
+            }
+            K::Reopened { state } => { (t::event_reopened(locale)) " " code { (state) } }
+            K::StateChanged { from, to } => {
+                (t::event_state_changed(locale)) " " (change(html! { code { (from) } }, html! { code { (to) } }))
+            }
+            K::ParentChanged { from, to } => {
+                (t::event_parent_changed(locale)) " "
+                (change(optional_issue(repo_name, *from, locale), optional_issue(repo_name, *to, locale)))
+            }
+            K::BlocksAdded { issue } => { (t::event_blocks_added(locale)) " " (issue_link(repo_name, *issue)) }
+            K::BlocksRemoved { issue } => { (t::event_blocks_removed(locale)) " " (issue_link(repo_name, *issue)) }
+            K::BlockedByAdded { issue } => { (t::event_blocked_by_added(locale)) " " (issue_link(repo_name, *issue)) }
+            K::BlockedByRemoved { issue } => {
+                (t::event_blocked_by_removed(locale)) " " (issue_link(repo_name, *issue))
+            }
+            K::Unknown => { (t::event_changed(locale)) }
+        }
+    }
+}
+
+fn user_link(user: &str) -> Markup {
+    html! { a href=(format!("/_profile/{}", url_encode(user))) { (user) } }
+}
+
+pub(super) fn render_event(event: &IssueEventDto, repo_name: &str, locale: Locale) -> Markup {
+    html! {
+        div class="commit-meta issue-event" id=(format!("issue-event-{}", event.id)) {
+            p class="muted" {
+                @match &event.actor {
+                    Some(actor) => strong { (user_link(actor)) },
+                    None => strong { (t::event_unknown_actor(locale)) },
+                }
+                " " (describe(&event.kind, repo_name, locale)) " — " (event.created_at)
+            }
+        }
+    }
+}

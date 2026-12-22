@@ -1,6 +1,7 @@
 use super::fields::{FieldChoices, IssueField};
 use super::{
-    can_manage, can_moderate_comments, composer, render_body, sidebar, state_label, status_label, tracker_unavailable,
+    can_manage, can_moderate_comments, composer, render_body, sidebar, state_label, status_label, timeline,
+    tracker_unavailable,
 };
 use crate::auth::web::login;
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client};
@@ -219,6 +220,19 @@ pub async fn render_issue_detail(
     let can_manage = can_manage(ctx, headers, repo_name, &issue.author).await?;
     let can_moderate_comments = can_moderate_comments(ctx, headers, repo_name).await?;
     let comments: Vec<IssueCommentDto> = tracker_client::list_issue_comments(tracker, &target.uid, number).await?;
+    // History is secondary to the page: a tracker that cannot answer it
+    // must not take the comments down with it.
+    let events = match tracker_client::list_issue_events(tracker, &target.uid, number).await {
+        Ok(events) => Some(events),
+        Err(err) => {
+            tracing::warn!(target: "gitquarry_webui::webui::repo::issues", repo = %repo_name, issue = number,
+                error = %format!("{err:#}"), "could not load the issue events");
+            None
+        }
+    };
+    let (event_list, partial) = events
+        .as_ref()
+        .map_or((&[][..], false), |e| (e.events.as_slice(), e.partial));
     let viewer = login::current_user(ctx, headers).await.map(|u| u.username);
     let logged_in = viewer.is_some();
     let (config, _etag) = target.remote.get_repo_config().await?;
@@ -304,7 +318,16 @@ pub async fn render_issue_detail(
         @if comments.is_empty() {
             p class="muted" { (t::no_comments_hint(locale)) }
         }
-        @for (i, comment) in comments.iter().enumerate() {
+        @if events.is_none() {
+            p class="muted" id="issue-events-unavailable" { (t::events_unavailable_hint(locale)) }
+        }
+        @if partial {
+            p class="muted" id="issue-events-partial" { (t::events_partial_hint(locale)) }
+        }
+        @for entry in timeline::merge(&comments, event_list) {
+          @match entry {
+            timeline::Entry::Event(event) => (timeline::render_event(event, repo_name, locale)),
+            timeline::Entry::Comment(i, comment) => {
             div class="commit-meta" {
                 p class="muted" { strong { (comment.author) } " — " (comment.created_at) }
                 p { (PreEscaped(&comment_htmls[i])) }
@@ -335,6 +358,8 @@ pub async fn render_issue_detail(
                     }
                 }
             }
+            }
+          }
         }
         @if logged_in {
             form method="post" action="/_issues/comment" {

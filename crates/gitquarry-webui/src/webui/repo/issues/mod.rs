@@ -27,6 +27,7 @@ mod detail;
 mod fields;
 mod list;
 mod sidebar;
+mod timeline;
 
 pub use detail::render_issue_detail;
 pub(in crate::webui::repo) use detail::render_mentioned_in;

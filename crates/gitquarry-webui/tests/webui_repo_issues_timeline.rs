@@ -1,0 +1,250 @@
+#![cfg(feature = "tracker")]
+//! The issue page's timeline: comments and events on one chronological
+//! thread, driven through `webui::router` against a real tracker and core.
+//! A tracker whose events route misbehaves is a real tracker behind a small
+//! forwarding proxy, so everything else on the page stays real.
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use gitquarry_core::app::{AppContext, TrackerLink};
+use gitquarry_core::domain::repo;
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::{Session, Work, serve_core_tracker_api, spawn_tracker, tracker_fixture};
+use gitquarry_tracker::domain::issue;
+use gitquarry_tracker::state::{TrackerState, TrackerTarget};
+use gitquarry_tracker::storage::issue_events::{self, IssueEvent, IssueEventKind};
+use std::sync::Arc;
+
+async fn page(ctx: &Arc<AppContext>, number: u64) -> String {
+    let app = gitquarry_webui::webui::router(Arc::clone(ctx));
+    let page = Session::get_as(&app, &format!("/team/proj?view=issue&number={number}"), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    page.body
+}
+
+fn at(html: &str, needle: &str) -> usize {
+    html.find(needle)
+        .unwrap_or_else(|| panic!("{needle} missing in {html}"))
+}
+
+async fn push_event(state: &TrackerState, target: &TrackerTarget, number: u64, actor: &str, kind: IssueEventKind) {
+    let event = IssueEvent {
+        actor: Some(actor.to_string()),
+        created_at: "2026-01-01 00:00:00".to_string(),
+        kind,
+    };
+    issue_events::add_issue_event(state.backend.as_ref(), &state.cipher, &target.uid, number, &event)
+        .await
+        .unwrap();
+}
+
+/// What the proxy answers on `/_internal/.../events` instead of forwarding.
+struct EventsReply {
+    status: StatusCode,
+    body: String,
+}
+
+async fn forward(State((link, events)): State<(TrackerLink, Arc<EventsReply>)>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    if parts.uri.path().ends_with("/events") {
+        return Response::builder()
+            .status(events.status)
+            .header("content-type", "application/json")
+            .body(Body::from(events.body.clone()))
+            .unwrap();
+    }
+    let url = format!("{}{}", link.base_url, parts.uri.path_and_query().unwrap());
+    let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    let mut out = link.http.request(parts.method, url).body(bytes);
+    for (name, value) in &parts.headers {
+        if name != "host" && name != "content-length" {
+            out = out.header(name, value);
+        }
+    }
+    let resp = out.send().await.unwrap();
+    let mut builder = Response::builder().status(resp.status());
+    for (name, value) in resp.headers() {
+        if name != "transfer-encoding" {
+            builder = builder.header(name, value);
+        }
+    }
+    builder.body(Body::from(resp.bytes().await.unwrap())).unwrap()
+}
+
+/// Core and tracker as in `tracker_fixture`, with core's tracker link going
+/// through a proxy that answers the events route with `reply`.
+async fn proxied(reply: EventsReply) -> (Arc<AppContext>, u64, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let base = gitquarry_test_support::ctx(dir.path());
+    let (state, real, port) = spawn_tracker(&base).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new()
+        .fallback(forward)
+        .with_state((real.clone(), Arc::new(reply)));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let ctx = Arc::new(AppContext {
+        tracker: Some(TrackerLink {
+            base_url: format!("http://{addr}"),
+            ..real
+        }),
+        ..base
+    });
+    serve_core_tracker_api(Arc::clone(&ctx), port).await;
+    let repo = repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let work = Work::new().await;
+    work.commit(&[], "initial").await;
+    work.push(&repo, "refs/heads/main").await;
+    let target = TrackerTarget { uid: repo.uid };
+    let number = issue::create(&state, &target, "Bug", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+    issue::add_comment(&state, &target, number, "bob", "a comment", Locale::En)
+        .await
+        .unwrap();
+    (ctx, number, dir)
+}
+
+#[tokio::test]
+async fn events_and_comments_interleave_in_order() {
+    let f = tracker_fixture(&[]).await;
+    let n = issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+    issue::add_comment(&f.tracker, &f.target, n, "bob", "first comment", Locale::En)
+        .await
+        .unwrap();
+    issue::close(&f.tracker, &f.target, n, "carol", Locale::En)
+        .await
+        .unwrap();
+    issue::add_comment(&f.tracker, &f.target, n, "bob", "second comment", Locale::En)
+        .await
+        .unwrap();
+    issue::reopen(&f.tracker, &f.target, n, "dave", Locale::En)
+        .await
+        .unwrap();
+
+    let html = page(&f.ctx, n).await;
+    let first = at(&html, "first comment");
+    let closed = at(&html, "closed the issue as");
+    let second = at(&html, "second comment");
+    let reopened = at(&html, "reopened the issue in");
+    assert!(first < closed && closed < second && second < reopened, "{html}");
+    assert!(html.contains(r#"href="/_profile/carol""#), "{html}");
+    assert!(html.contains(r#"id="issue-event-"#), "{html}");
+}
+
+#[tokio::test]
+async fn a_close_by_merge_request_links_to_it() {
+    let f = tracker_fixture(&[]).await;
+    let n = issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+    issue::close_referenced_by_merge_request(
+        &f.tracker,
+        &f.target,
+        7,
+        &format!("fix, closes #{n}"),
+        "",
+        "carol",
+        Locale::En,
+    )
+    .await
+    .unwrap();
+
+    let html = page(&f.ctx, n).await;
+    let row = &html[at(&html, "closed the issue with merge request")..];
+    let link = &row[..at(row, "</a>")];
+    assert!(
+        link.contains("view=merge") && link.contains("number=7") && link.ends_with("#7"),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn event_text_is_escaped() {
+    let f = tracker_fixture(&[]).await;
+    let n = issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+    let label = IssueEventKind::Labeled {
+        label: "<img src=x>".to_string(),
+    };
+    push_event(&f.tracker, &f.target, n, "<b>eve</b>", label).await;
+
+    let html = page(&f.ctx, n).await;
+    assert!(
+        html.contains("&lt;img src=x&gt;") && html.contains("&lt;b&gt;eve&lt;/b&gt;"),
+        "{html}"
+    );
+    assert!(!html.contains("<img src=x>") && !html.contains("<b>eve</b>"), "{html}");
+}
+
+#[tokio::test]
+async fn an_unknown_kind_renders_a_generic_row() {
+    let f = tracker_fixture(&[]).await;
+    let n = issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+    push_event(&f.tracker, &f.target, n, "carol", IssueEventKind::Unknown).await;
+
+    let html = page(&f.ctx, n).await;
+    assert!(html.contains("changed the issue"), "{html}");
+}
+
+#[tokio::test]
+async fn an_unreadable_kind_from_a_newer_tracker_does_not_fail_the_page() {
+    let body = r#"{"events":[{"id":"9","actor":"carol","created_at":"t","kind":{"type":"from_the_future","x":1}}]}"#;
+    let (ctx, n, _dir) = proxied(EventsReply {
+        status: StatusCode::OK,
+        body: body.to_string(),
+    })
+    .await;
+
+    let html = page(&ctx, n).await;
+    assert!(
+        html.contains("changed the issue") && html.contains("a comment"),
+        "{html}"
+    );
+    assert!(html.contains(r#"id="issue-event-9""#), "{html}");
+}
+
+#[tokio::test]
+async fn a_failing_events_call_leaves_the_comments_and_a_notice() {
+    let (ctx, n, _dir) = proxied(EventsReply {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        body: "{}".to_string(),
+    })
+    .await;
+
+    let html = page(&ctx, n).await;
+    assert!(html.contains("a comment"), "{html}");
+    assert!(html.contains(r#"id="issue-events-unavailable""#), "{html}");
+}
+
+#[tokio::test]
+async fn a_partial_thread_says_older_events_were_omitted() {
+    let (ctx, n, _dir) = proxied(EventsReply {
+        status: StatusCode::OK,
+        body: r#"{"events":[],"partial":true}"#.to_string(),
+    })
+    .await;
+
+    let html = page(&ctx, n).await;
+    assert!(
+        html.contains(r#"id="issue-events-partial""#) && html.contains("older events omitted"),
+        "{html}"
+    );
+}
