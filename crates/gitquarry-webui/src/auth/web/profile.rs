@@ -102,7 +102,8 @@ pub(crate) async fn handler_profile_get(
 /// `public` always included, `limited` if `viewer_logged_in` (any session,
 /// not specifically this profile's), and `private`/`unlisted` only if
 /// `can_see_private` — an unlisted repo is readable by link, never listed
-/// to someone who didn't already know it. Candidate uids come from `list_owned_repo_uids`
+/// to someone who didn't already know it. A soft-deleted repo is left out for
+/// everyone. Candidate uids come from `list_owned_repo_uids`
 /// (`.conf/index/repo-owner/...`), not a bucket-wide scan — a profile only
 /// ever needs its own owner's repos, unlike `repo::list_visible_repos`'s
 /// global index. The owner-uid compare still runs on the fetched config
@@ -136,7 +137,7 @@ pub(crate) async fn list_owned_repos(
     let mut owned = Vec::new();
     while let Some(result) = set.join_next().await {
         let Ok(Ok(config)) = result else { continue };
-        if config.owner.as_ref() != Some(owner_ref) {
+        if config.deleted_at.is_some() || config.owner.as_ref() != Some(owner_ref) {
             continue;
         }
         let show = match config.visibility {

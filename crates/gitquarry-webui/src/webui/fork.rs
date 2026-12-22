@@ -204,7 +204,7 @@ pub(crate) async fn handler_fork_post(
     let (source_config, _etag) = source_resolved.remote.get_repo_config().await?;
     // Same visibility check the repo page itself applies: forking can't be
     // a side channel to read a private repo you otherwise couldn't see.
-    if !super::repo::can_view_repo(&ctx, &headers, &source, source_config.visibility).await? {
+    if !super::repo::can_view_repo(&ctx, &headers, &source, &source_config).await? {
         return Err(AppError::not_found(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::repo_not_found(locale, &source)

@@ -373,7 +373,7 @@ async fn require_write_target(
         // 404 for a repo the caller can't even see, so a refused write
         // doesn't confirm that a private repo exists.
         let (config, _etag) = resolved.remote.get_repo_config().await?;
-        if !super::can_view_repo(ctx, headers, &name, config.visibility).await? {
+        if !super::can_view_repo(ctx, headers, &name, &config).await? {
             return Err(not_found());
         }
         return Err(AppError::forbidden(anyhow::anyhow!(

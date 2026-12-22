@@ -51,7 +51,7 @@ async fn resolve_repo_by_name(
         return Err(not_found());
     };
     let (config, _etag) = resolved.remote.get_repo_config().await?;
-    if !can_view_repo(ctx, headers, &name, config.visibility).await? {
+    if !can_view_repo(ctx, headers, &name, &config).await? {
         return Err(not_found());
     }
     Ok((resolved, name))

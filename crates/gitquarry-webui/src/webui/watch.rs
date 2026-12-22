@@ -58,7 +58,7 @@ pub(crate) async fn handler_watch_post(
     // unable to stop watching something they can no longer see).
     if !me.watched.contains(&resolved.uid) {
         let (config, _etag) = resolved.remote.get_repo_config().await?;
-        if !super::repo::can_view_repo(&ctx, &headers, &repo, config.visibility).await? {
+        if !super::repo::can_view_repo(&ctx, &headers, &repo, &config).await? {
             return Err(AppError::not_found(anyhow::anyhow!(
                 "{}",
                 gitquarry_i18n::shared::repo::repo_not_found(locale, &repo)

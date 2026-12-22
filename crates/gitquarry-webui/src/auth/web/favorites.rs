@@ -161,7 +161,7 @@ async fn visible_starred(
 ) -> Result<Vec<StarredRepo>, AppError> {
     let mut visible = Vec::new();
     for config in fetch_repo_configs(ctx, starred.iter().cloned()).await {
-        if can_list_repo(ctx, headers, &config.full_name, config.visibility).await? {
+        if can_list_repo(ctx, headers, &config.full_name, &config).await? {
             visible.push(StarredRepo {
                 name: config.full_name,
                 display_name: config.display_name,
@@ -299,7 +299,7 @@ pub(crate) async fn handler_account_favorites_post(
     // to after starring it.
     if !me.starred.contains(&resolved.uid) {
         let (repo_config, _etag) = resolved.remote.get_repo_config().await?;
-        if !can_view_repo(&ctx, &headers, &repo, repo_config.visibility).await? {
+        if !can_view_repo(&ctx, &headers, &repo, &repo_config).await? {
             return Err(AppError::not_found(anyhow::anyhow!(
                 "{}",
                 gitquarry_i18n::shared::repo::repo_not_found(locale, &repo)

@@ -88,7 +88,7 @@ pub(super) async fn render_about(
         Some(uid) => storage::settings::get_repo_config(ctx.backend().as_ref(), uid.as_str(), &ctx.cipher)
             .await
             .ok()
-            .filter(|(_, etag)| etag.is_some())
+            .filter(|(source_config, etag)| etag.is_some() && source_config.deleted_at.is_none())
             .map(|(source_config, _etag)| {
                 let label = crate::webui::repo_label(&source_config.full_name, source_config.display_name.as_deref());
                 (source_config.full_name, label)

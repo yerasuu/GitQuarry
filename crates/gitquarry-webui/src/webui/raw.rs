@@ -30,7 +30,7 @@ async fn resolve_visible_repo(
         )));
     };
     let (config, _etag) = resolved.remote.get_repo_config().await?;
-    if !can_view_repo(ctx, headers, &name, config.visibility).await? {
+    if !can_view_repo(ctx, headers, &name, &config).await? {
         // Same response as "doesn't exist": doesn't confirm a private repo
         // is merely hidden vs. genuinely absent.
         return Err(AppError::not_found(anyhow::anyhow!(

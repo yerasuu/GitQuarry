@@ -54,7 +54,7 @@ pub(crate) async fn resolve_compound_path(
         return Ok(None);
     };
     let (config, _etag) = resolved.remote.get_repo_config().await?;
-    if !can_view_repo(ctx, headers, &name, config.visibility).await? {
+    if !can_view_repo(ctx, headers, &name, &config).await? {
         return Ok(None);
     }
     let rest = &segments[marker_at + marker.len()..];

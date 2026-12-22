@@ -74,7 +74,7 @@ use axum::response::{Html, IntoResponse, Response};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::Permission;
-use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::{domain, git, storage, validate};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -578,6 +578,10 @@ async fn list_visible_repos(ctx: &AppContext, viewer_logged_in: bool) -> Result<
     let mut visible = Vec::new();
     while let Some(result) = set.join_next().await {
         let Ok(Ok(config)) = result else { continue };
+        // The candidates come from a cache that can predate the deletion.
+        if config.deleted_at.is_some() {
+            continue;
+        }
         let show = match config.visibility {
             Visibility::Public => true,
             Visibility::Limited => viewer_logged_in,
@@ -636,10 +640,12 @@ pub(crate) async fn visible_searchable_repos(
         .collect())
 }
 
-/// `true` if the current request can see a repo with this `visibility`:
-/// `Public` and `Unlisted` always (anyone holding the URL reads an
-/// `Unlisted` repo, that tier only changes what gets listed — see
-/// [`can_list_repo`]); otherwise the same rule as [`can_list_repo`]. Shared
+/// `true` if the current request can see the repo `config` is of. A
+/// soft-deleted one is hidden from everyone but an admin, who needs its page
+/// to restore it. For any other its visibility decides: `Public` and
+/// `Unlisted` always (anyone holding the URL reads an `Unlisted` repo, that
+/// tier only changes what gets listed — see [`can_list_repo`]); otherwise the
+/// same rule as [`can_list_repo`]. Shared
 /// with [`super::fork`], which needs the same check on the *source* repo
 /// before letting anyone copy it.
 ///
@@ -649,18 +655,21 @@ pub(crate) async fn can_view_repo(
     ctx: &AppContext,
     headers: &HeaderMap,
     name: &str,
-    visibility: Visibility,
+    config: &RepoConfig,
 ) -> Result<bool, AppError> {
-    if visibility == Visibility::Unlisted {
+    if config.deleted_at.is_some() {
+        return Ok(login::current_user(ctx, headers).await.is_some_and(|u| u.is_admin));
+    }
+    if config.visibility == Visibility::Unlisted {
         super::robots::mark_unlisted();
         return Ok(true);
     }
-    can_list_repo(ctx, headers, name, visibility).await
+    can_list_repo(ctx, headers, name, config).await
 }
 
 /// `true` if the current request may see this repo *named in a listing*
-/// someone else put together (a public favorites list): `Public` always;
-/// `Limited` needs *a* session, no specific grant on this repo; `Private`
+/// someone else put together (a public favorites list): a soft-deleted one
+/// never, not even to an admin; `Public` always; `Limited` needs *a* session, no specific grant on this repo; `Private`
 /// and `Unlisted` need `is_admin` (sees everything regardless of
 /// `access.json`, same reasoning as the admin-page gate) or at least
 /// `Permission::Reporter` from `effective_permission` (not `User::repos`
@@ -670,8 +679,12 @@ pub(crate) async fn can_list_repo(
     ctx: &AppContext,
     headers: &HeaderMap,
     name: &str,
-    visibility: Visibility,
+    config: &RepoConfig,
 ) -> Result<bool, AppError> {
+    if config.deleted_at.is_some() {
+        return Ok(false);
+    }
+    let visibility = config.visibility;
     if visibility == Visibility::Public {
         return Ok(true);
     }
@@ -799,7 +812,7 @@ pub(crate) async fn handler_repo(
             require_admin(&ctx, &headers, &format!("/{raw_repo}?view={view}")).await
         };
         if let Some(resp) = refused {
-            if !can_view_repo(&ctx, &headers, &name, config.visibility).await? {
+            if !can_view_repo(&ctx, &headers, &name, &config).await? {
                 return Err(AppError::not_found(anyhow::anyhow!(
                     "{}",
                     gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
@@ -900,7 +913,7 @@ pub(crate) async fn handler_repo(
         ))
         .into_response());
     }
-    if !can_view_repo(&ctx, &headers, &name, config.visibility).await? {
+    if !can_view_repo(&ctx, &headers, &name, &config).await? {
         // Same response as "doesn't exist": doesn't confirm a private repo
         // is merely hidden vs. genuinely absent.
         return Err(AppError::not_found(anyhow::anyhow!(
