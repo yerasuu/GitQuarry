@@ -14,6 +14,9 @@ pub async fn git(dir: &Path, args: &[&str]) -> String {
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
         .env("GIT_COMMITTER_NAME", "Test Author")
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        // tokio's `output()`, unlike std's, inherits stdin: `git mktree`
+        // would then block forever on a test runner's open pipe.
+        .stdin(std::process::Stdio::null())
         .output()
         .await
         .expect("running git");
