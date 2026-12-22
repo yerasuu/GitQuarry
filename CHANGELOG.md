@@ -63,8 +63,8 @@ serves for the running version.
   user must be at least a maintainer of the namespace. The namespace's quota
   gets the bytes back, **files no version uses any more are deleted from the
   bucket**, and each delete is in the audit log. Upgrade core and
-  `gitquarry-artifacts` together, and run one `gitquarry-artifacts` per
-  bucket.
+  `gitquarry-artifacts` together. Several `gitquarry-artifacts` of the same
+  release may share a bucket.
 - The issue list takes a query (`is:open label:x assignee:me`) with quick
   filters, and the issue forms have a Write/Preview markdown composer.
 - `gq issue`, `gq milestone` and `gq board` drive the issue tracker from the
