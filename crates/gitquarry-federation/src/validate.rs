@@ -7,6 +7,41 @@ use anyhow::{Result, bail};
 
 const MAX_INSTANCE_URL_LEN: usize = 512;
 
+/// A ban reason is public (`/_api/banned-peers`) and travels to every sister,
+/// which clamps what it receives to this: a local ban is held to the same
+/// bound, so what this instance sends is what the sisters keep.
+pub const MAX_BAN_REASON_CHARS: usize = 500;
+
+/// `banned_by` is a username where it was issued; a sister's is cut to this.
+pub const MAX_BANNED_BY_CHARS: usize = 64;
+
+/// A local ban's reason, trimmed: what [`clamp_ban_text`] would leave as it is.
+///
+/// # Errors
+///
+/// Empty, longer than [`MAX_BAN_REASON_CHARS`], or with control characters.
+pub fn validate_ban_reason(reason: &str) -> Result<()> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        bail!("a ban needs a reason");
+    }
+    if reason.chars().count() > MAX_BAN_REASON_CHARS {
+        bail!("a ban reason is at most {MAX_BAN_REASON_CHARS} characters");
+    }
+    if reason.contains(char::is_control) {
+        bail!("a ban reason is one line of text, without control characters");
+    }
+    Ok(())
+}
+
+/// Another instance's ban text made fit to store and show: control
+/// characters become spaces, then it is trimmed and cut to `max` characters.
+/// Never refuses: a ban must not be lost over its annotation.
+pub fn clamp_ban_text(text: &str, max: usize) -> String {
+    let spaced: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    spaced.trim().chars().take(max).collect()
+}
+
 /// Whether a peer may be reached over plain `http://`:
 /// `allow_insecure_peers` in `gitquarry-federation.toml`. Peer calls carry
 /// peer tokens and the sister-handshake secret, so `http://` would put them

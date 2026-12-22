@@ -1,7 +1,10 @@
-//! What a sister's ban list may do here: a ban lands by name even when the
-//! URL it carries no longer passes today's rules.
+//! What a sister's ban list may do here: bans arrive bounded and with
+//! bounded text, a local unban outlives the next reconciliation, a sister
+//! can't ban another sister, and a ban lands by name even when the URL it
+//! carries no longer passes today's rules.
 
 use gitquarry_federation::access;
+use gitquarry_federation::domain::peer;
 use gitquarry_federation::entities::Peer;
 use gitquarry_federation::sister::{self, BanAction, BanEventWire, SisterBanEntry};
 use gitquarry_federation::validate::PeerTransport::AllowInsecure;
@@ -71,6 +74,167 @@ fn entry(peer_name: &str, git_base_url: &str) -> SisterBanEntry {
         ban_reason: "abuse".to_string(),
         banned_by: "bob".to_string(),
         banned_at: None,
+    }
+}
+
+async fn banned_by_sis(backend: &dyn Backend, cipher: &Cipher) -> usize {
+    access::list_all_peers(backend, cipher)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|p| p.banned && p.synced_from_sister.as_deref() == Some("sis"))
+        .count()
+}
+
+#[tokio::test]
+async fn a_sister_brings_a_bounded_number_of_bans_per_round_and_in_total() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    let flood = (0..600)
+        .map(|i| entry(&format!("stub{i}"), &format!("https://stub{i}.example")))
+        .collect();
+    let sis = spawn_sister(backend, &cipher, flood).await;
+
+    sister::reconcile_with_sister(backend, &cipher, &sis, "shared", AllowInsecure)
+        .await
+        .unwrap();
+    assert!(banned_by_sis(backend, &cipher).await <= 50);
+
+    for _ in 0..12 {
+        sister::reconcile_with_sister(backend, &cipher, &sis, "shared", AllowInsecure)
+            .await
+            .unwrap();
+    }
+    assert_eq!(banned_by_sis(backend, &cipher).await, 500);
+}
+
+#[tokio::test]
+async fn a_sister_ban_carries_bounded_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    let event = BanEventWire {
+        reason: Some(format!("line\none\u{7}{}", "r".repeat(10_000))),
+        banned_by: format!("admin\n{}", "b".repeat(1000)),
+        banned_at: Some(format!("<script>{}", "t".repeat(1000))),
+        ..ban("stranger", "https://stranger.example")
+    };
+
+    sister::apply_ban_event(backend, &cipher, "sis", &event).await.unwrap();
+
+    let stored = access::get_peer(backend, &cipher, "stranger").await.unwrap().unwrap();
+    assert!(stored.banned);
+    let reason = stored.ban_reason.unwrap();
+    assert!(reason.chars().count() <= 500, "{} chars", reason.chars().count());
+    assert!(!reason.contains(char::is_control));
+    assert!(reason.starts_with("line one"));
+    assert!(stored.banned_by.chars().count() <= 64);
+    assert!(!stored.banned_by.contains(char::is_control));
+    let at = stored.banned_at.unwrap();
+    assert_eq!(at.len(), "2026-01-01T00:00:00Z".len(), "{at}");
+    assert!(!at.contains('<'));
+}
+
+#[tokio::test]
+async fn a_local_ban_reason_is_held_to_what_a_sister_accepts() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    link(backend, &cipher, "acme", "https://acme.example").await;
+
+    let long = "r".repeat(501);
+    assert!(
+        peer::ban(backend, &cipher, "acme", &long, "admin", AllowInsecure)
+            .await
+            .is_err()
+    );
+    assert!(
+        peer::ban(backend, &cipher, "acme", "a\u{7}b", "admin", AllowInsecure)
+            .await
+            .is_err()
+    );
+    assert!(!is_banned(backend, &cipher, "acme").await);
+    assert!(
+        peer::ban(backend, &cipher, "acme", &"r".repeat(500), "admin", AllowInsecure)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_local_unban_outlives_the_sister_that_still_lists_the_ban() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    link(backend, &cipher, "acme", "https://acme.example").await;
+    let sis = spawn_sister(backend, &cipher, vec![entry("acme", "https://acme.example")]).await;
+    sister::reconcile_with_sister(backend, &cipher, &sis, "shared", AllowInsecure)
+        .await
+        .unwrap();
+    assert!(is_banned(backend, &cipher, "acme").await);
+
+    assert!(peer::unban(backend, &cipher, "acme", AllowInsecure).await.unwrap());
+    sister::reconcile_with_sister(backend, &cipher, &sis, "shared", AllowInsecure)
+        .await
+        .unwrap();
+    sister::apply_ban_event(backend, &cipher, "sis", &ban("acme", "https://acme.example"))
+        .await
+        .unwrap();
+    assert!(!is_banned(backend, &cipher, "acme").await);
+
+    // Banning it here again is the admin's own decision, and so is lifting it.
+    assert!(
+        peer::ban(backend, &cipher, "acme", "local", "admin", AllowInsecure)
+            .await
+            .unwrap()
+    );
+    assert!(is_banned(backend, &cipher, "acme").await);
+}
+
+#[tokio::test]
+async fn relinking_a_peer_drops_the_local_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    link(backend, &cipher, "acme", "https://acme.example").await;
+    sister::apply_ban_event(backend, &cipher, "sis", &ban("acme", "https://acme.example"))
+        .await
+        .unwrap();
+    peer::unban(backend, &cipher, "acme", AllowInsecure).await.unwrap();
+
+    peer::delete(backend, &cipher, "acme").await.unwrap();
+    link(backend, &cipher, "acme", "https://acme.example").await;
+    sister::apply_ban_event(backend, &cipher, "sis", &ban("acme", "https://acme.example"))
+        .await
+        .unwrap();
+    assert!(is_banned(backend, &cipher, "acme").await);
+}
+
+#[tokio::test]
+async fn a_sister_cannot_ban_a_sister_or_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    for name in ["sis", "other-sis", "pending"] {
+        link(backend, &cipher, name, &format!("https://{name}.example")).await;
+        sister::request(backend, &cipher, name).await.unwrap();
+    }
+    for name in ["sis", "other-sis"] {
+        sister::confirm_after_handshake(backend, &cipher, name, &format!("secret-{name}"))
+            .await
+            .unwrap();
+    }
+
+    for name in ["sis", "other-sis", "pending"] {
+        let _ = sister::apply_ban_event(backend, &cipher, "sis", &ban(name, &format!("https://{name}.example"))).await;
+        assert!(!is_banned(backend, &cipher, name).await, "{name}");
     }
 }
 

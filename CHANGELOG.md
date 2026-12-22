@@ -117,6 +117,15 @@ serves for the running version.
   URL rules is no longer skipped at reconciliation, leaving the peer
   unbanned. A peer known here keeps its own URL; a new ban entry is stored
   without the URL, with a warning in the log.
+- A sister's bans are bounded: at most 500 of its bans stand here at once and
+  a reconciliation takes at most 50 new ones (the rest wait for a later
+  round). A sister can't ban a peer that is, or is being made, a sister here.
+  Its ban reason is cut to 500 characters and `banned_by` to 64, with control
+  characters replaced, and a `banned_at` that isn't a timestamp is replaced.
+- Unbanning a peer whose ban came from a sister now sticks: that sister's list
+  no longer bans it again at the next reconciliation. Banning it here, or
+  unlinking and linking it again, makes it follow sisters again. A local ban
+  reason is limited to 500 characters on one line, what sisters keep.
 
 ## [0.7.0] — 2026-12-19
 

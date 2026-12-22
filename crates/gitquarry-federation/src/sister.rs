@@ -21,7 +21,9 @@
 use crate::access;
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::time::now_secs;
-use crate::validate::{PeerTransport, validate_git_base_url};
+use crate::validate::{
+    MAX_BAN_REASON_CHARS, MAX_BANNED_BY_CHARS, PeerTransport, clamp_ban_text, validate_git_base_url,
+};
 use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::format_unix_secs;
@@ -222,12 +224,74 @@ pub async fn sister_by_secret(backend: &dyn Backend, cipher: &Cipher, secret: &s
     Ok(None)
 }
 
+/// New bans one sister may have standing here at once — stubs and linked
+/// peers alike. Bounds what a compromised sister can store and cut off; past
+/// it the sister's further bans are refused until some are lifted.
+pub const MAX_BANS_PER_SISTER: usize = 500;
+
+/// New bans one reconciliation round takes from a sister; the rest wait for
+/// the next round, so a sudden mass ban arrives slowly enough to be noticed.
+pub const MAX_NEW_BANS_PER_ROUND: usize = 50;
+
+/// Whether an event was applied (or had nothing to do), or was a new ban past
+/// the sister's [`BanBudget`].
+enum Applied {
+    Done,
+    OverBudget,
+}
+
+/// How many new bans the current call may still take from one sister, with
+/// that sister's standing bans counted only once one is needed: most events
+/// refresh a ban already here, and counting lists every peer.
+struct BanBudget {
+    standing: Option<usize>,
+    new_left: usize,
+}
+
+impl BanBudget {
+    fn new(new_left: usize) -> Self {
+        Self {
+            standing: None,
+            new_left,
+        }
+    }
+
+    async fn take(&mut self, backend: &dyn Backend, cipher: &Cipher, sister_name: &str) -> Result<bool> {
+        if self.new_left == 0 {
+            return Ok(false);
+        }
+        let standing = match self.standing {
+            Some(n) => n,
+            None => access::list_all_peers(backend, cipher)
+                .await?
+                .iter()
+                .filter(|p| p.banned && p.synced_from_sister.as_deref() == Some(sister_name))
+                .count(),
+        };
+        if standing >= MAX_BANS_PER_SISTER {
+            self.standing = Some(standing);
+            return Ok(false);
+        }
+        self.standing = Some(standing + 1);
+        self.new_left -= 1;
+        Ok(true)
+    }
+}
+
 /// Applies one ban/unban event attributed to `sister_name` — a ban for a
 /// name not known locally lands as a minimal, `BrowseOnly` stub `Peer`
 /// (section 7: "estar baneado ya no implica haber sido linkeado antes").
 /// Provenance (`banned_by`/`ban_reason`) always reflects the *original*
 /// actor, never `sister_name` itself; [`entities::Peer::synced_from_sister`]
 /// is the only field that records where this instance learned about it.
+/// Both are another instance's text, shown publicly: control characters
+/// become spaces and they are cut to [`MAX_BAN_REASON_CHARS`] and
+/// [`MAX_BANNED_BY_CHARS`]; a `banned_at` that isn't a timestamp becomes now.
+///
+/// A ban never lands on a peer that is, or is being made, a sister here (that
+/// relationship is both admins' decision), nor on one whose sister ban an
+/// admin here lifted ([`Peer::sister_ban_overridden`]). A new ban
+/// counts against [`MAX_BANS_PER_SISTER`].
 ///
 /// An unban only lifts a ban that this same sister put here: a ban this
 /// instance issued itself, or learned from another sister, is not
@@ -241,13 +305,27 @@ pub async fn sister_by_secret(backend: &dyn Backend, cipher: &Cipher, secret: &s
 ///
 /// `event.peer_name` comes from another instance and ends up as an S3 key
 /// segment and a filesystem path (core's `_remote/<peer>`), so an invalid one
-/// is refused before anything is stored.
+/// is refused before anything is stored. A ban of a sister, or one past
+/// [`MAX_BANS_PER_SISTER`], is refused too.
 pub async fn apply_ban_event(
     backend: &dyn Backend,
     cipher: &Cipher,
     sister_name: &str,
     event: &BanEventWire,
 ) -> Result<()> {
+    match apply_one(backend, cipher, sister_name, event, &mut BanBudget::new(1)).await? {
+        Applied::Done => Ok(()),
+        Applied::OverBudget => bail!("'{sister_name}' already has {MAX_BANS_PER_SISTER} bans standing here"),
+    }
+}
+
+async fn apply_one(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    sister_name: &str,
+    event: &BanEventWire,
+    budget: &mut BanBudget,
+) -> Result<Applied> {
     access::validate_peer_name(&event.peer_name)?;
     let (existing, etag) = Peer::get(backend, cipher, &event.peer_name).await?;
     let peer = match (event.action, existing) {
@@ -257,9 +335,37 @@ pub async fn apply_ban_event(
         // the sisters (`domain::peer::unban` propagates only this
         // instance's own bans) and drop it from `total_bans_issued`.
         (BanAction::Ban, Some(peer)) if peer.banned && peer.synced_from_sister.as_deref() != Some(sister_name) => {
-            return Ok(());
+            return Ok(Applied::Done);
         }
+        (BanAction::Ban, Some(peer)) if peer.sister_confirmed || peer.sister_requested => {
+            bail!("'{}' is a sister here; a sister's ban can't cut it off", peer.name);
+        }
+        (BanAction::Ban, Some(peer)) if peer.sister_ban_overridden => return Ok(Applied::Done),
         (BanAction::Ban, existing) => {
+            let refresh = existing.as_ref().is_some_and(|p| p.banned);
+            let reason = event.reason.as_deref().map(|r| clamp_ban_text(r, MAX_BAN_REASON_CHARS));
+            let banned_by = clamp_ban_text(&event.banned_by, MAX_BANNED_BY_CHARS);
+            let banned_at = event
+                .banned_at
+                .as_deref()
+                .filter(|at| is_stamp(at))
+                .or_else(|| {
+                    existing
+                        .as_ref()
+                        .filter(|_| refresh)
+                        .and_then(|p| p.banned_at.as_deref())
+                })
+                .map_or_else(|| format_unix_secs(now_secs()), str::to_string);
+            if let Some(p) = existing.as_ref().filter(|_| refresh)
+                && p.ban_reason == reason
+                && p.banned_by == banned_by
+                && p.banned_at.as_deref() == Some(banned_at.as_str())
+            {
+                return Ok(Applied::Done);
+            }
+            if !refresh && !budget.take(backend, cipher, sister_name).await? {
+                return Ok(Applied::OverBudget);
+            }
             let mut peer = existing.unwrap_or_else(|| Peer {
                 name: event.peer_name.clone(),
                 git_base_url: stub_git_base_url(sister_name, event),
@@ -268,15 +374,15 @@ pub async fn apply_ban_event(
                 ..Default::default()
             });
             peer.banned = true;
-            peer.ban_reason = event.reason.clone();
-            peer.banned_at = event.banned_at.clone().or_else(|| Some(format_unix_secs(now_secs())));
-            peer.banned_by = event.banned_by.clone();
+            peer.ban_reason = reason;
+            peer.banned_at = Some(banned_at);
+            peer.banned_by = banned_by;
             peer.synced_from_sister = Some(sister_name.to_string());
             peer
         }
         (BanAction::Unban, Some(mut peer)) => {
             if !peer.banned || peer.synced_from_sister.as_deref() != Some(sister_name) {
-                return Ok(());
+                return Ok(Applied::Done);
             }
             peer.banned = false;
             peer.ban_reason = None;
@@ -286,13 +392,26 @@ pub async fn apply_ban_event(
             peer.synced_from_sister = None;
             peer
         }
-        (BanAction::Unban, None) => return Ok(()),
+        (BanAction::Unban, None) => return Ok(Applied::Done),
     };
     // Best-effort CAS: a lost race here just means the next reconciliation
     // tick catches it too, same tolerance every other periodic sync in
     // this codebase already has.
     let _ = peer.put(backend, cipher, etag.as_deref()).await?;
-    Ok(())
+    Ok(Applied::Done)
+}
+
+/// `format_unix_secs`'s shape, `YYYY-MM-DDTHH:MM:SSZ`.
+fn is_stamp(at: &str) -> bool {
+    let bytes = at.as_bytes();
+    bytes.len() == 20
+        && bytes.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b'T',
+            13 | 16 => *c == b':',
+            19 => *c == b'Z',
+            _ => c.is_ascii_digit(),
+        })
 }
 
 /// The URL a ban stub keeps: shown, never dialed, so it only has to be one
@@ -365,6 +484,8 @@ pub async fn reconcile_with_sister(
     let remote_bans = crate::instance_client::fetch_sister_bans(&sister.web_base_url, secret, transport).await?;
     let remote_names: std::collections::HashSet<&str> = remote_bans.iter().map(|b| b.peer_name.as_str()).collect();
 
+    let mut budget = BanBudget::new(MAX_NEW_BANS_PER_ROUND);
+    let mut deferred = 0usize;
     for entry in &remote_bans {
         let event = BanEventWire {
             peer_name: entry.peer_name.clone(),
@@ -376,15 +497,27 @@ pub async fn reconcile_with_sister(
         };
         // One entry the sister got wrong (an invalid name or URL) must not
         // hold back every other ban in the same list.
-        if let Err(e) = apply_ban_event(backend, cipher, &sister.name, &event).await {
-            tracing::warn!(
+        match apply_one(backend, cipher, &sister.name, &event, &mut budget).await {
+            Ok(Applied::Done) => {}
+            Ok(Applied::OverBudget) => deferred += 1,
+            Err(e) => tracing::warn!(
                 target: "gitquarry_federation::sister",
                 sister = %sister.name,
                 peer = %entry.peer_name,
                 error = %format!("{e:#}"),
                 "skipped a sister ban entry"
-            );
+            ),
         }
+    }
+    if deferred > 0 {
+        tracing::warn!(
+            target: "gitquarry_federation::sister",
+            sister = %sister.name,
+            deferred,
+            per_round = MAX_NEW_BANS_PER_ROUND,
+            standing_max = MAX_BANS_PER_SISTER,
+            "sister ban list over the cap; the rest waits for a later round or for its bans to be lifted"
+        );
     }
 
     let locally_synced_from_this_sister = access::list_all_peers(backend, cipher)

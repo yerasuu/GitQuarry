@@ -7,7 +7,9 @@ use crate::entities::{Peer, PeerAccessLevel};
 use crate::instance_client::{check_git_base_url, verify_instance};
 use crate::sister::{self, BanAction, BanEventWire};
 use crate::time::now_secs;
-use crate::validate::{PeerTransport, require_same_host, validate_git_base_url, validate_web_base_url};
+use crate::validate::{
+    PeerTransport, require_same_host, validate_ban_reason, validate_git_base_url, validate_web_base_url,
+};
 use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::format_unix_secs;
@@ -118,10 +120,11 @@ pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resul
     Ok(())
 }
 
-/// `Err` if `reason` is empty/whitespace-only — a ban's reason is always
+/// `Err` if `reason` fails [`validate_ban_reason`] — a ban's reason is always
 /// public (`entities::Peer::ban_reason`'s own doc comment) and mandatory,
-/// never an afterthought. `Ok(false)` if `name` isn't currently linked at
-/// all — nothing to ban. Revokes browse/fork/PR-proxy immediately: every
+/// never an afterthought, and sisters keep only as much of it as that
+/// allows. `Ok(false)` if `name` isn't currently linked at all — nothing to
+/// ban. Revokes browse/fork/PR-proxy immediately: every
 /// enforcement site checks `banned` before `access_level`, never a second
 /// code path that could forget to.
 pub async fn ban(
@@ -132,10 +135,8 @@ pub async fn ban(
     banned_by: &str,
     transport: PeerTransport,
 ) -> Result<bool> {
+    validate_ban_reason(reason)?;
     let reason = reason.trim();
-    if reason.is_empty() {
-        bail!("a ban needs a reason");
-    }
     let (peer, etag) = Peer::get(backend, cipher, name).await?;
     let Some(mut peer) = peer else {
         return Ok(false);
@@ -144,6 +145,7 @@ pub async fn ban(
     peer.ban_reason = Some(reason.to_string());
     peer.banned_at = Some(format_unix_secs(now_secs()));
     peer.banned_by = banned_by.to_string();
+    peer.sister_ban_overridden = false;
     peer.put(backend, cipher, etag.as_deref()).await?;
     // Never propagate a ban this instance only learned about *from* a
     // sister — that would echo it straight back, and `banned_by`/
@@ -173,6 +175,10 @@ pub async fn ban(
 /// consciously raise it again. Without this, unbanning would silently
 /// hand back `Full`/`BrowseAndFork` with a single click, undermining the
 /// ban. `Ok(false)` if `name` isn't linked or isn't currently banned.
+///
+/// Lifting a ban that came from a sister is this admin's decision against
+/// it: [`Peer::sister_ban_overridden`] keeps that sister's list from banning
+/// the peer again until it is banned here or linked anew.
 pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport: PeerTransport) -> Result<bool> {
     let (peer, etag) = Peer::get(backend, cipher, name).await?;
     let Some(mut peer) = peer else {
@@ -188,6 +194,7 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport
     peer.banned_by = String::new();
     peer.access_level = PeerAccessLevel::BrowseOnly;
     peer.synced_from_sister = None;
+    peer.sister_ban_overridden = was_synced_from_sister;
     let git_base_url = peer.git_base_url.clone();
     let peer_name = peer.name.clone();
     peer.put(backend, cipher, etag.as_deref()).await?;
