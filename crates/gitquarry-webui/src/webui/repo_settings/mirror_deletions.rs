@@ -8,7 +8,9 @@
 //! The approve, discard and restore forms carry the side, ref and sha the
 //! page showed, never "whatever is queued now": a run that re-planned a ref
 //! at another sha in between makes the click refuse instead of deciding about
-//! a commit nobody looked at. Those same calls audit the decision.
+//! a commit nobody looked at. A queued release or asset deletion is named the
+//! same way, by its tag, asset and the etag, sha256 or forge id it was judged
+//! on. Those same calls audit the decision.
 
 use super::mirrors::ref_status_pill;
 use super::{FlashOutcome, RepoConfForm};
@@ -18,8 +20,9 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_mirror_external::access::{ExternalMirror, RefDeletionMode, RefStatusReason, RefSyncStatus};
 use gitquarry_mirror_external::deletion::{
-    DecisionRefused, DeletionBlock, DeletionDecision, DeletionSide, PendingDeletion, PendingRef, PendingStatus,
-    RestoreRefused, RestoreRequest, approve, cancel, list_pending, preview_deletions, restorable, restore_deleted_ref,
+    DecisionRefused, DeletionBlock, DeletionDecision, DeletionSide, PendingDeletion, PendingRef, PendingRelease,
+    PendingStatus, RestoreRefused, RestoreRequest, approve, approve_release, cancel, cancel_release, list_pending,
+    preview_deletions, restorable, restore_deleted_ref,
 };
 use gitquarry_mirror_external::domain;
 use maud::{Markup, PreEscaped, html};
@@ -28,6 +31,9 @@ use std::collections::HashMap;
 /// Longest ref name a form entry may carry; git's own limit is far higher
 /// but nothing a mirror syncs is near this.
 const MAX_REF_LEN: usize = 1024;
+/// Longest asset name or precondition a release entry may carry: far over
+/// any file name a forge takes, an S3 etag, a sha256 or a forge id.
+const MAX_RELEASE_FIELD_LEN: usize = 512;
 
 /// Every mirror's deletion queue and applied history, keyed by mirror id,
 /// fetched once per render like `mirrors::fetch_mr_links_by_mirror`.
@@ -61,32 +67,112 @@ fn valid_ref_name(name: &str) -> bool {
         && !name.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// One approve/discard form line, `<side> <sha> <ref>`.
-struct Entry {
-    side: DeletionSide,
-    sha: String,
-    ref_name: String,
+/// One approve/discard form line: `<side> <sha> <ref>` for a ref, or
+/// `release <side> <precondition> <hex tag> [<hex asset>]` for a release or
+/// one of its assets. Tag and asset are hex because an asset name may hold
+/// spaces.
+enum Entry {
+    Ref {
+        side: DeletionSide,
+        sha: String,
+        ref_name: String,
+    },
+    Release {
+        side: DeletionSide,
+        precondition: String,
+        tag: String,
+        asset: Option<String>,
+    },
 }
 
 impl Entry {
     fn parse(line: &str) -> Option<Self> {
         let mut parts = line.split(' ');
-        let side = side_from_str(parts.next()?)?;
+        let first = parts.next()?;
+        if first == "release" {
+            return Self::parse_release(parts);
+        }
+        let side = side_from_str(first)?;
         let sha = parts.next()?;
         let ref_name = parts.next()?;
         if parts.next().is_some() || gitquarry_core::validate::validate_sha(sha).is_err() || !valid_ref_name(ref_name) {
             return None;
         }
-        Some(Entry {
+        Some(Entry::Ref {
             side,
             sha: sha.to_string(),
             ref_name: ref_name.to_string(),
         })
     }
 
-    fn encode(record: &PendingDeletion) -> String {
-        format!("{} {} {}", record.side.as_str(), record.expected_sha, record.ref_name)
+    fn parse_release(mut parts: std::str::Split<'_, char>) -> Option<Self> {
+        let side = side_from_str(parts.next()?)?;
+        let precondition = parts.next()?;
+        let tag = from_hex(parts.next()?)?;
+        let asset = parts.next().map(from_hex);
+        if parts.next().is_some() || !valid_release_field(precondition) {
+            return None;
+        }
+        let asset = match asset {
+            Some(name) => Some(name.filter(|n| valid_asset_name(n))?),
+            None => None,
+        };
+        gitquarry_mirror_external::validate::validate_mirror_ref_name(&format!("refs/tags/{tag}")).ok()?;
+        Some(Entry::Release {
+            side,
+            precondition: precondition.to_string(),
+            tag,
+            asset,
+        })
     }
+
+    fn encode(record: &PendingDeletion) -> String {
+        match record.release_target() {
+            None => format!("{} {} {}", record.side.as_str(), record.expected_sha, record.ref_name),
+            Some(target) => {
+                let mut line = format!(
+                    "release {} {} {}",
+                    target.side.as_str(),
+                    target.precondition,
+                    to_hex(target.tag)
+                );
+                if let Some(asset) = target.asset {
+                    line.push(' ');
+                    line.push_str(&to_hex(asset));
+                }
+                line
+            }
+        }
+    }
+}
+
+/// Not empty, within [`MAX_RELEASE_FIELD_LEN`], and free of whitespace and
+/// control characters, which the line format and the audit detail rely on.
+fn valid_release_field(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_RELEASE_FIELD_LEN
+        && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// An asset name may hold spaces, which its hex form keeps out of the line,
+/// but never a path separator or a control character.
+fn valid_asset_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_RELEASE_FIELD_LEN && !name.chars().any(|c| c == '/' || c.is_control())
+}
+
+fn to_hex(text: &str) -> String {
+    text.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn from_hex(hex: &str) -> Option<String> {
+    if !hex.len().is_multiple_of(2) || hex.len() > MAX_RELEASE_FIELD_LEN * 2 {
+        return None;
+    }
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
 }
 
 fn parse_entries(raw: &str) -> Option<Vec<Entry>> {
@@ -145,15 +231,36 @@ pub(super) async fn save_deletions(
             }
             let approving = action == "approve_deletions";
             for entry in &entries {
-                let target = PendingRef {
-                    side: entry.side,
-                    ref_name: &entry.ref_name,
-                    expected_sha: &entry.sha,
-                };
-                let decided = if approving {
-                    approve(ctx, &resolved.uid, name, &mirror.id, target, actor).await
-                } else {
-                    cancel(ctx, &resolved.uid, name, &mirror.id, target, actor).await
+                let (uid, id) = (&resolved.uid, &mirror.id);
+                let decided = match entry {
+                    Entry::Ref { side, sha, ref_name } => {
+                        let target = PendingRef {
+                            side: *side,
+                            ref_name,
+                            expected_sha: sha,
+                        };
+                        match approving {
+                            true => approve(ctx, uid, name, id, target, actor).await,
+                            false => cancel(ctx, uid, name, id, target, actor).await,
+                        }
+                    }
+                    Entry::Release {
+                        side,
+                        precondition,
+                        tag,
+                        asset,
+                    } => {
+                        let target = PendingRelease {
+                            side: *side,
+                            tag,
+                            asset: asset.as_deref(),
+                            precondition,
+                        };
+                        match approving {
+                            true => approve_release(ctx, uid, name, id, target, actor).await,
+                            false => cancel_release(ctx, uid, name, id, target, actor).await,
+                        }
+                    }
                 };
                 match decided {
                     Ok(()) => {}
@@ -317,6 +424,20 @@ fn side_text(side: DeletionSide, locale: gitquarry_i18n::Locale) -> String {
     }
 }
 
+fn release_text(target: &PendingRelease<'_>, locale: gitquarry_i18n::Locale) -> String {
+    use gitquarry_i18n::web::repo_settings as t;
+    match target.asset {
+        None => t::deletions_release_label(locale, target.tag),
+        Some(asset) => t::deletions_asset_label(locale, target.tag, asset),
+    }
+}
+
+/// An etag or a sha256 cut like a commit sha; a forge id is shown whole.
+fn short_precondition(precondition: &str) -> &str {
+    let trimmed = precondition.trim_matches('"');
+    trimmed.get(..12).unwrap_or(trimmed)
+}
+
 fn decision_form(
     action_url: &str,
     csrf: &str,
@@ -378,9 +499,18 @@ pub(super) fn render_deletions(
                     }
                     @for record in &queue {
                         tr {
-                            td { code { (record.ref_name) } }
-                            td { (side_text(record.side, locale)) }
-                            td { code { (gitquarry_core::validate::short_sha(&record.expected_sha)) } }
+                            @match record.release_target() {
+                                None => {
+                                    td { code { (record.ref_name) } }
+                                    td { (side_text(record.side, locale)) }
+                                    td { code { (gitquarry_core::validate::short_sha(&record.expected_sha)) } }
+                                }
+                                Some(target) => {
+                                    td { (release_text(&target, locale)) }
+                                    td { (side_text(record.side, locale)) }
+                                    td title=(target.precondition) { code { (short_precondition(target.precondition)) } }
+                                }
+                            }
                             td { (status_text(record.status, locale)) }
                         }
                     }

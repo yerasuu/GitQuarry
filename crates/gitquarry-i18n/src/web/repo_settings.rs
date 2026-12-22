@@ -467,6 +467,11 @@ msg!(deletions_header_ref() { Locale::Es => "ref", Locale::En => "ref" });
 msg!(deletions_header_side() { Locale::Es => "se borra en", Locale::En => "deleted on" });
 msg!(deletions_header_sha() { Locale::Es => "commit", Locale::En => "commit" });
 msg!(deletions_header_status() { Locale::Es => "estado", Locale::En => "status" });
+msg!(deletions_release_label(tag: &str) { Locale::Es => "release {tag}", Locale::En => "release {tag}" });
+msg!(deletions_asset_label(tag: &str, asset: &str) {
+    Locale::Es => "release {tag}, adjunto {asset}",
+    Locale::En => "release {tag}, asset {asset}",
+});
 msg!(deletions_side_local() { Locale::Es => "este repo", Locale::En => "this repo" });
 msg!(deletions_side_remote() { Locale::Es => "el remoto", Locale::En => "the remote" });
 msg!(deletions_status_pending() { Locale::Es => "pendiente", Locale::En => "pending" });

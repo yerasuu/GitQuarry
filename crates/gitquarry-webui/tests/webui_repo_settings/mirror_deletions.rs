@@ -10,8 +10,8 @@ use gitquarry_mirror_external::access::{
     self, ExternalMirror, ExternalMirrorProvider, RefDeletionMode, RefStatusReason, RefSyncStatus, SyncDirection,
 };
 use gitquarry_mirror_external::deletion::{
-    DeletionCandidate, DeletionClass, DeletionDecision, DeletionPlan, DeletionSide, PendingDeletion, PendingStatus,
-    list_pending, record_pending,
+    DeletionCandidate, DeletionClass, DeletionDecision, DeletionPlan, DeletionSide, PendingDeletion, PendingKind,
+    PendingStatus, list_pending, record_pending,
 };
 
 const SENTINEL: &str = "ghp_SENTINEL_TOKEN_12345";
@@ -94,6 +94,44 @@ async fn store_applied(gq: &Instance, mirror: &ExternalMirror, ref_name: &str, s
     };
     collection
         .put(gq.ctx.backend().as_ref(), &gq.ctx.cipher, "applied-one", &record, None)
+        .await
+        .unwrap();
+}
+
+/// A release (or, with `asset`, an asset) deletion queued the way the
+/// release pass queues one, under the name it gives it.
+async fn store_release_entry(gq: &Instance, mirror: &ExternalMirror, asset: Option<&str>, precondition: &str) {
+    let uid = gq.resolved().await.uid;
+    let collection = s3db::Collection::new_owned(format!(
+        "{}/{uid}/mirrors/{}/pending-deletions",
+        gitquarry_core::storage::REPOS_PREFIX,
+        mirror.id
+    ));
+    let hex = |text: &str| text.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let (name, class, side) = match asset {
+        None => (
+            format!("release-local-{}", hex("v1")),
+            DeletionClass::Release,
+            DeletionSide::Local,
+        ),
+        Some(asset) => (
+            format!("asset-remote-{}-{}", hex("v1"), hex(asset)),
+            DeletionClass::Asset,
+            DeletionSide::Remote,
+        ),
+    };
+    let entry = PendingDeletion {
+        side,
+        class,
+        created_at: "2026-12-01T00:00:00Z".to_string(),
+        kind: PendingKind::Release,
+        tag: "v1".to_string(),
+        asset: asset.map(str::to_string),
+        precondition: precondition.to_string(),
+        ..Default::default()
+    };
+    collection
+        .put(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &name, &entry, None)
         .await
         .unwrap();
 }
@@ -479,4 +517,103 @@ async fn a_restore_the_repo_cant_honour_says_why_and_changes_nothing() {
         malformed.body
     );
     assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Applied);
+}
+
+#[tokio::test]
+async fn queued_release_and_asset_deletions_show_and_the_owner_can_approve_them() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, RefDeletionMode::Confirm).await;
+    queue(&gq, &mirror, vec![candidate("refs/tags/v1", DeletionSide::Local)]).await;
+    store_release_entry(&gq, &mirror, None, "etag-of-v1").await;
+    store_release_entry(&gq, &mirror, Some("my app.bin"), "4242").await;
+    let html = page(&gq).await;
+    assert!(
+        html.contains("refs/tags/v1") && html.contains("release v1<") && html.contains("release v1, asset my app.bin"),
+        "{html}"
+    );
+
+    let entries = entries_of(&html, "approve_deletions");
+    let alice = gq.login("alice").await;
+    let done = gq
+        .save(
+            &alice,
+            &[
+                ("conf_action", "approve_deletions"),
+                ("mirror_id", &mirror.id),
+                ("deletion_entries", &entries),
+            ],
+        )
+        .await;
+    assert!(done.body.contains("3 deletion(s) approved"), "{}", done.body);
+    let stored = records(&gq, &mirror).await;
+    assert_eq!(stored.len(), 3, "{stored:?}");
+    assert!(
+        stored
+            .iter()
+            .all(|r| r.status == PendingStatus::Approved && r.decided_by.as_deref() == Some("alice")),
+        "{stored:?}"
+    );
+}
+
+/// A pass that queued the release again at another etag since the page
+/// loaded makes the click refuse, with the release's own text.
+#[tokio::test]
+async fn an_approval_of_a_release_that_moved_on_is_refused() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, RefDeletionMode::Confirm).await;
+    store_release_entry(&gq, &mirror, None, "etag-now").await;
+    let root = gq.login("root").await;
+    let stale = format!("release local etag-before {}", "7631");
+    let refused = gq
+        .save(
+            &root,
+            &[
+                ("conf_action", "discard_deletions"),
+                ("mirror_id", &mirror.id),
+                ("deletion_entries", &stale),
+            ],
+        )
+        .await;
+    assert!(
+        refused
+            .body
+            .contains("the release changed since the deletion was planned"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Pending);
+}
+
+#[tokio::test]
+async fn malformed_release_entries_are_refused_at_the_edge() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, RefDeletionMode::Confirm).await;
+    store_release_entry(&gq, &mirror, None, "etag-now").await;
+    let root = gq.login("root").await;
+    for entries in [
+        "release local etag-now 763".to_string(),
+        "release local etag-now zz31".to_string(),
+        "release nowhere etag-now 7631".to_string(),
+        "release local etag-now 2e2e2f78".to_string(),
+        "release local etag-now 7631 2e2e2f78".to_string(),
+        "release local  7631".to_string(),
+        "release local etag-now 7631 6131 extra".to_string(),
+    ] {
+        let refused = gq
+            .save(
+                &root,
+                &[
+                    ("conf_action", "approve_deletions"),
+                    ("mirror_id", &mirror.id),
+                    ("deletion_entries", &entries),
+                ],
+            )
+            .await;
+        assert!(
+            refused.body.contains("not valid; reload the page"),
+            "{entries}: {}",
+            refused.body
+        );
+    }
+    assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Pending);
 }
