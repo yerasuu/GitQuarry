@@ -144,3 +144,27 @@ async fn a_path_that_names_no_file_is_a_404_on_every_view_of_one() {
         assert!(!body.contains("fatal:"), "{url}: {body}");
     }
 }
+
+/// The tree page names the last commit of each row, whatever its name.
+#[tokio::test]
+async fn the_tree_page_shows_the_last_commit_of_a_name_git_quotes() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(root.path()));
+    let resolved = gitquarry_core::domain::repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let work = Work::new().await;
+    work.commit(&[("docs/caf\u{e9}.md", "one\n")], "write the menu").await;
+    // Newer commits push it out of the page's own list of recent ones.
+    for n in 0..12 {
+        let content = format!("{n}\n");
+        work.commit(&[("docs/log.md", content.as_str())], "later").await;
+    }
+    work.push(&resolved, "refs/heads/main").await;
+    let app = gitquarry_webui::webui::router(ctx);
+
+    let Page { body, .. } = Session::get_as(&app, "/team/proj?view=tree&path=docs", None).await;
+    assert!(body.contains("caf\u{e9}.md"), "{body}");
+    assert!(body.contains("write the menu"), "{body}");
+}

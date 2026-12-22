@@ -1,9 +1,9 @@
 //! Per-entry "last commit that touched it" for a tree listing — one
-//! `git log --name-status` walk instead of one `git log -1 -- <entry>`
+//! `git log --name-only` walk instead of one `git log -1 -- <entry>`
 //! subprocess per row, which wouldn't scale to a directory with many entries.
 
-use super::log::{CommitInfo, LOG_FORMAT, LOG_SEP, parse_log_line};
-use crate::git::run_text;
+use super::log::{CommitInfo, LOG_FORMAT, parse_log_line};
+use crate::git::run;
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -38,13 +38,18 @@ pub async fn last_touched(
 
     let scoped = !path.is_empty();
     let limit_flag = format!("-n{HISTORY_CAP}");
+    let format = LOG_FORMAT.replacen("%H", "%x00%H", 1);
     let mut args: Vec<&OsStr> = vec![
         OsStr::new("log"),
-        OsStr::new(LOG_FORMAT),
+        OsStr::new(&format),
         // Same `YYYY/MM/DD` display format `log_args` uses -- this walk
         // feeds the tree view's own "last touched" date column.
         OsStr::new("--date=format:%Y/%m/%d"),
-        OsStr::new("--name-status"),
+        // One path per change, the new one for a rename: the path the commit
+        // left behind, which is what a still-current entry matches.
+        OsStr::new("--name-only"),
+        // Names as stored, as `ls_tree` returns them, never C-quoted.
+        OsStr::new("-z"),
         OsStr::new(&limit_flag),
         OsStr::new("--end-of-options"),
         OsStr::new(rev),
@@ -53,31 +58,37 @@ pub async fn last_touched(
         args.push(OsStr::new("--"));
         args.push(OsStr::new(path));
     }
-    let out = run_text(Some(git_dir), &args).await?;
+    let out = run(Some(git_dir), &args).await?;
+    let out = String::from_utf8_lossy(&out);
 
     let prefix = if scoped { format!("{path}/") } else { String::new() };
     let mut current: Option<CommitInfo> = None;
-    for line in out.lines() {
+    // Each commit is "\0<header>\0", then "\n<path>\0", "<path>\0"... if it has
+    // changes, so an empty field announces a header. Told apart by position,
+    // since a stored name may hold any other byte a header does.
+    let mut at_header = false;
+    let mut first_path = false;
+    for field in out.split('\0') {
         if pending.is_empty() {
             break;
         }
-        // Header lines come straight from `LOG_FORMAT`, which joins fields
-        // with `LOG_SEP` (a control byte that can't occur in a normal
-        // "<status>\t<path>" line) — that alone tells the two apart.
-        if line.contains(LOG_SEP) {
-            current = parse_log_line(line);
+        if field.is_empty() {
+            at_header = true;
             continue;
         }
-        if line.is_empty() {
+        if at_header {
+            current = parse_log_line(field);
+            at_header = false;
+            first_path = true;
             continue;
         }
-        let Some(commit) = current.as_ref() else { continue };
-        // "<status>\t<path>" for a plain change, "<status>\t<old>\t<new>"
-        // for a rename/copy — either way the last field is the path this
-        // commit left behind, which is what a still-current entry matches.
-        let Some(changed) = line.rsplit('\t').next() else {
-            continue;
+        let changed = if first_path {
+            field.strip_prefix('\n').unwrap_or(field)
+        } else {
+            field
         };
+        first_path = false;
+        let Some(commit) = current.as_ref() else { continue };
         let rel = if scoped {
             match changed.strip_prefix(&prefix) {
                 Some(r) => r,
