@@ -365,26 +365,14 @@ pub(crate) fn styler_js_url() -> &'static str {
 /// (`docs/tracker-binary-split-concept.md`) is off, instead of 20 individual
 /// `#[cfg]` attributes threaded through [`router`]'s route chain.
 #[cfg(not(feature = "tracker"))]
-fn tracker_routes(router: Router<Arc<AppContext>>) -> Router<Arc<AppContext>> {
+fn tracker_routes(router: Router<Arc<AppContext>>, _ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
     router
 }
 
 #[cfg(feature = "tracker")]
-fn tracker_routes(router: Router<Arc<AppContext>>) -> Router<Arc<AppContext>> {
-    router
+fn tracker_routes(router: Router<Arc<AppContext>>, ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
+    let writes = Router::new()
         .route("/_issues", axum::routing::post(repo::issues::handler_create_post))
-        .route(
-            "/_markdown/preview",
-            axum::routing::post(repo::issues::handler_preview_post),
-        )
-        .route(
-            "/_issues/suggest",
-            axum::routing::get(repo::issues::handler_issues_suggest),
-        )
-        .route(
-            "/_users/suggest",
-            axum::routing::get(repo::issues::handler_users_suggest),
-        )
         .route("/_issues/edit", axum::routing::post(repo::issues::handler_edit_post))
         .route("/_issues/task", axum::routing::post(repo::issues::handler_task_post))
         .route("/_issues/field", axum::routing::post(repo::issues::handler_field_post))
@@ -492,6 +480,43 @@ fn tracker_routes(router: Router<Arc<AppContext>>) -> Router<Arc<AppContext>> {
             "/_board/move_to_column",
             axum::routing::post(repo::board::handler_move_card_to_column_post),
         )
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(ctx),
+            limit_tracker_writes,
+        ));
+    router
+        .route(
+            "/_markdown/preview",
+            axum::routing::post(repo::issues::handler_preview_post),
+        )
+        .route(
+            "/_issues/suggest",
+            axum::routing::get(repo::issues::handler_issues_suggest),
+        )
+        .route(
+            "/_users/suggest",
+            axum::routing::get(repo::issues::handler_users_suggest),
+        )
+        .merge(writes)
+}
+
+/// Counts every submit against its account, whichever route it goes to and
+/// whether or not it changes anything. A write makes the tracker read the
+/// repo's issues again, so without this one between two listings undoes
+/// whatever the tracker keeps to answer the second. A request with no
+/// session passes: its handler turns it away before calling the tracker.
+#[cfg(feature = "tracker")]
+async fn limit_tracker_writes(
+    State(ctx): State_,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if let Some(user) = crate::auth::web::login::current_user(&ctx, req.headers()).await
+        && !ctx.tracker_write_rate_limiter.check_authenticated(&user.username)
+    {
+        return AppError::over_rate_limit(effective_locale(&ctx, req.headers()).await);
+    }
+    next.run(req).await
 }
 
 /// `GET /_assets/board.js` — drag and drop for the board, its own file so only
@@ -801,7 +826,7 @@ pub fn router(ctx: Arc<AppContext>) -> Router {
             "/_branches/delete/{*repo}",
             get(repo::branches::handler_mutation_get).post(repo::branches::handler_delete_post),
         );
-    let app = tracker_routes(app);
+    let app = tracker_routes(app, &ctx);
     let app = app
         .route(
             "/_merges/create/{*repo}",

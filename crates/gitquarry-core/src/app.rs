@@ -83,6 +83,9 @@ pub struct AppContext {
     /// Searches at `/_search`, which reads every repo the caller can see.
     /// Its own count, so searching never uses up a caller's clones.
     pub search_rate_limiter: GitRateLimiter,
+    /// Issue, milestone and board writes sent through the web, by account;
+    /// the API's own are counted by [`Self::api_limits`].
+    pub tracker_write_rate_limiter: GitRateLimiter,
     /// Failed-password-login tracker for `auth::web::login`'s local password
     /// form — see [`LoginAttempts`].
     pub login_attempts: LoginAttempts,

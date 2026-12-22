@@ -224,6 +224,7 @@ async fn open(bucket: Option<String>) -> Result<AppContext> {
         mirror_large_repo_threshold_bytes: u64::MAX,
         oidc: None,
         search_rate_limiter: Default::default(),
+        tracker_write_rate_limiter: Default::default(),
         login_attempts: Default::default(),
         username_lookups: Default::default(),
         git_rate_limiter: Default::default(),
