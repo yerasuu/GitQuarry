@@ -1,0 +1,189 @@
+//! Flag parsing for `gitquarry repos`, kept apart from what the command does
+//! so every refusal that depends only on the command line happens before the
+//! bucket is opened.
+
+use anyhow::{Context, Result, bail};
+use gitquarry_core::domain::repo_batch::BatchAction;
+use gitquarry_core::domain::repo_select::Selector;
+use gitquarry_core::storage::entities::{OwnerRef, Visibility};
+use gitquarry_core::storage::uid::Uid;
+
+pub(super) const USAGE: &str = "\
+usage:
+  gitquarry repos list|archive|unarchive|delete|restore|purge [SELECTORS] [OPTIONS]
+  gitquarry repos move NAMESPACE [SELECTORS] [OPTIONS]
+  gitquarry repos visibility public|limited|private|unlisted [SELECTORS] [OPTIONS]
+
+Selects repos by their own config and lists them, or plans (and with
+--apply performs) one action on every repo selected. Selectors combine
+with AND; with none, every repo is selected.
+
+selectors:
+  --namespace NAME        first path segment of the repo's name
+  --owner user:UID|group:UID
+  --visibility VALUE      public, limited, private or unlisted
+  --archived | --not-archived
+  --deleted | --not-deleted
+  --inactive-since WHEN   last push (else creation) older than WHEN: unix
+                          seconds, or Nd for N days ago; repos with neither
+                          stamp match too
+  --min-bytes N           pack plus LFS bytes of at least N
+  --name GLOB             matched against the full name; * any run, ? one char
+  --uid UID               only this repo; repeatable
+
+options:
+  --bucket NAME
+  --json                  one JSON document on stdout instead of the table
+  --apply                 write; without it nothing is written and the plan
+                          and its digest are printed
+  --plan-digest HEX       the digest of the plan --apply was reviewed against;
+                          required with --apply, and refused on a mismatch
+  --i-understand-purge    purge only: acknowledges that it can't be undone
+
+Actions refuse to run when the selection changed since the plan was made.
+'purge' acts only on soft-deleted repos (it forces --deleted and refuses
+--not-deleted), wipes their data for good, and needs --apply,
+--plan-digest and --i-understand-purge. Stdout carries the table or JSON;
+progress notes go to stderr.";
+
+#[derive(Debug)]
+pub(super) enum Command {
+    List,
+    Act(BatchAction),
+    Purge,
+}
+
+#[derive(Debug)]
+pub(super) struct Args {
+    pub bucket: Option<String>,
+    pub command: Command,
+    pub selector: Selector,
+    pub json: bool,
+    pub apply: bool,
+    pub plan_digest: Option<String>,
+}
+
+/// `None` when the user asked for help.
+pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
+    let mut it = rest.iter();
+    let verb = it.next().context(format!("missing subcommand\n\n{USAGE}"))?;
+    if matches!(verb.as_str(), "--help" | "-h") {
+        return Ok(None);
+    }
+
+    let mut bucket = None;
+    let mut selector = Selector::default();
+    let (mut json, mut apply, mut understand_purge) = (false, false, false);
+    let mut plan_digest = None;
+    let mut positional: Option<String> = None;
+    while let Some(arg) = it.next() {
+        let mut value = |flag: &str| it.next().cloned().with_context(|| format!("{flag} needs a value"));
+        match arg.as_str() {
+            "--bucket" => bucket = Some(value("--bucket")?),
+            "--namespace" => selector.namespace = Some(value("--namespace")?),
+            "--owner" => selector.owner = Some(parse_owner(&value("--owner")?)?),
+            "--visibility" => selector.visibility = Some(parse_visibility(&value("--visibility")?)?),
+            "--archived" => selector.archived = Some(true),
+            "--not-archived" => selector.archived = Some(false),
+            "--deleted" => selector.deleted = Some(true),
+            "--not-deleted" => selector.deleted = Some(false),
+            "--inactive-since" => selector.inactive_since = Some(parse_when(&value("--inactive-since")?, now)?),
+            "--min-bytes" => {
+                let raw = value("--min-bytes")?;
+                selector.min_bytes = Some(
+                    raw.parse()
+                        .with_context(|| format!("--min-bytes: {raw:?} is not a number"))?,
+                );
+            }
+            "--name" => selector.name_glob = Some(value("--name")?),
+            "--uid" => selector.uids.push(Uid::from(value("--uid")?)),
+            "--json" => json = true,
+            "--apply" => apply = true,
+            "--plan-digest" => plan_digest = Some(value("--plan-digest")?),
+            "--i-understand-purge" => understand_purge = true,
+            "--help" | "-h" => return Ok(None),
+            other if !other.starts_with('-') && positional.is_none() => positional = Some(other.to_string()),
+            other => bail!("unexpected argument: {other}\n\n{USAGE}"),
+        }
+    }
+
+    let takes_value = matches!(verb.as_str(), "move" | "visibility");
+    if takes_value != positional.is_some() {
+        bail!(
+            "'{verb}' {} a value\n\n{USAGE}",
+            if takes_value { "needs" } else { "takes no" }
+        );
+    }
+    let command = match (verb.as_str(), positional) {
+        ("list", _) => Command::List,
+        ("archive", _) => Command::Act(BatchAction::Archive),
+        ("unarchive", _) => Command::Act(BatchAction::Unarchive),
+        ("delete", _) => Command::Act(BatchAction::SoftDelete),
+        ("restore", _) => Command::Act(BatchAction::Restore),
+        ("move", Some(namespace)) => Command::Act(BatchAction::Move { namespace }),
+        ("visibility", Some(value)) => Command::Act(BatchAction::SetVisibility(parse_visibility(&value)?)),
+        ("purge", _) => Command::Purge,
+        (other, _) => bail!("unknown subcommand: {other}\n\n{USAGE}"),
+    };
+
+    if matches!(command, Command::Purge) {
+        // A selector that could match a live repo must never reach the
+        // wipe: the deleted filter is forced, not trusted from the flags.
+        if selector.deleted == Some(false) {
+            bail!("purge acts only on soft-deleted repos; --not-deleted can't be combined with it");
+        }
+        selector.deleted = Some(true);
+        if apply && !understand_purge {
+            bail!("purge can't be undone: add --i-understand-purge to --apply");
+        }
+    } else if understand_purge {
+        bail!("--i-understand-purge only goes with purge");
+    }
+    if apply && matches!(command, Command::List) {
+        bail!("list writes nothing; --apply goes with an action");
+    }
+    if apply && plan_digest.is_none() {
+        bail!("--apply needs --plan-digest: run the same command without --apply and pass the digest it prints");
+    }
+    if !apply && plan_digest.is_some() {
+        bail!("--plan-digest only goes with --apply");
+    }
+
+    Ok(Some(Args {
+        bucket,
+        command,
+        selector,
+        json,
+        apply,
+        plan_digest,
+    }))
+}
+
+fn parse_owner(raw: &str) -> Result<OwnerRef> {
+    match raw.split_once(':') {
+        Some(("user", uid)) if !uid.is_empty() => Ok(OwnerRef::User(Uid::from(uid.to_string()))),
+        Some(("group", uid)) if !uid.is_empty() => Ok(OwnerRef::Group(Uid::from(uid.to_string()))),
+        _ => bail!("--owner: expected user:UID or group:UID, got {raw:?}"),
+    }
+}
+
+fn parse_visibility(raw: &str) -> Result<Visibility> {
+    match raw {
+        "public" => Ok(Visibility::Public),
+        "limited" => Ok(Visibility::Limited),
+        "private" => Ok(Visibility::Private),
+        "unlisted" => Ok(Visibility::Unlisted),
+        _ => bail!("visibility: expected public, limited, private or unlisted, got {raw:?}"),
+    }
+}
+
+fn parse_when(raw: &str, now: u64) -> Result<u64> {
+    let bad = || format!("--inactive-since: expected unix seconds or Nd (days ago), got {raw:?}");
+    match raw.strip_suffix('d') {
+        Some(days) => {
+            let days: u64 = days.parse().with_context(bad)?;
+            Ok(now.saturating_sub(days.saturating_mul(86_400)))
+        }
+        None => raw.parse().with_context(bad),
+    }
+}

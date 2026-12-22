@@ -10,6 +10,8 @@ license.workspace = true
 gitquarry-core = { workspace = true }
 anyhow = { workspace = true }
 s3db = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["fs"] }
 tracing = { workspace = true }

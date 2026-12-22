@@ -29,6 +29,9 @@
 //! - `repack`: human-run, consolidates a repo's packs, keeping the objects of
 //!   refs an external mirror deleted that can still be restored — see
 //!   [`gitquarry_domain::commands::repack`].
+//! - `repos`: human-run, lists repos by selector and plans (with `--apply`
+//!   and the plan's digest, performs) one bulk action over them; `purge`
+//!   wipes soft-deleted ones for good — see [`gitquarry_domain::commands::repos`].
 //! - `backfill-repo-index`: human-run, one-time backfill for repos/grants
 //!   that existed before the owner/visibility/permission indexes did — see
 //!   [`gitquarry_domain::commands::backfill_repo_index`].
@@ -185,6 +188,7 @@ async fn dispatch() -> Result<()> {
     match args.get(1).map(String::as_str) {
         Some("pre-receive-hook") => run_hook().await,
         Some("fsck") => commands::fsck::run(&args[2..]).await,
+        Some("repos") => commands::repos::run(&args[2..]).await,
         Some("repack") => commands::repack::run(&args[2..], repack_kept_objects).await,
         Some("backfill-repo-index") => commands::backfill_repo_index::run(&args[2..]).await,
         Some("migrate") => commands::migrate::run(&args[2..]).await,

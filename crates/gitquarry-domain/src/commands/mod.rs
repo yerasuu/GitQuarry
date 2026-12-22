@@ -8,4 +8,5 @@ pub mod fsck;
 pub mod migrate;
 pub mod operator;
 pub mod repack;
+pub mod repos;
 pub mod restore;
