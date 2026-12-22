@@ -250,14 +250,24 @@ impl GitHubForge {
 
     /// The next page's URL, refused unless it stays on this forge's API:
     /// the `Link` header is the server's choice, and following it blindly
-    /// would let a forge point this server's token at another host.
+    /// would let a forge point this server's token at another host. The URL
+    /// is parsed so `..` segments are resolved before the path is compared;
+    /// a textual prefix check accepted `<api_base>/../x`.
     fn checked_next(&self, next: Option<String>) -> Result<Option<String>> {
-        match next {
-            Some(url) if !url.starts_with(&format!("{}/", self.api_base)) => {
-                bail!("GitHub pagination link leaves {}: {url}", self.api_base)
-            }
-            next => Ok(next),
+        let Some(url) = next else { return Ok(None) };
+        let stays = reqwest::Url::parse(&url)
+            .ok()
+            .zip(reqwest::Url::parse(&self.api_base).ok())
+            .is_some_and(|(link, base)| {
+                link.origin() == base.origin()
+                    && link
+                        .path()
+                        .starts_with(&format!("{}/", base.path().trim_end_matches('/')))
+            });
+        if !stays {
+            bail!("GitHub pagination link leaves {}: {url}", self.api_base);
         }
+        Ok(Some(url))
     }
 }
 

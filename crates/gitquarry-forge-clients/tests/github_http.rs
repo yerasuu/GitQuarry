@@ -264,3 +264,45 @@ async fn a_merge_put_is_not_repeated_after_a_server_error() {
     ));
     assert_eq!(*hits.lock().unwrap(), 1);
 }
+
+/// Lists MRs against a forge whose every page says the next one is
+/// `<own host><path>`; returns the number of requests it took and the result.
+async fn list_following(path: &'static str) -> (u32, anyhow::Result<usize>) {
+    let hits = Arc::new(Mutex::new(0u32));
+    let app = {
+        let hits = hits.clone();
+        axum::Router::new().fallback(move |req_headers: HeaderMap| async move {
+            let n = {
+                let mut hits = hits.lock().unwrap();
+                *hits += 1;
+                *hits
+            };
+            let host = req_headers.get("host").unwrap().to_str().unwrap().to_string();
+            let mut headers = HeaderMap::new();
+            if n == 1 {
+                let link = format!("<http://{host}{path}>; rel=\"next\"");
+                headers.insert("link", HeaderValue::from_str(&link).unwrap());
+            }
+            (headers, "[]").into_response()
+        })
+    };
+    let url = serve(app).await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+    let result = forge.list_merge_requests(None).await.map(|mrs| mrs.len());
+    let hits = *hits.lock().unwrap();
+    (hits, result)
+}
+
+#[tokio::test]
+async fn a_next_link_inside_the_api_base_is_followed() {
+    let (hits, result) = list_following("/api/v3/repos/acme/demo/pulls?page=2").await;
+    assert!(result.is_ok());
+    assert_eq!(hits, 2);
+}
+
+#[tokio::test]
+async fn a_next_link_climbing_out_of_the_api_base_is_refused() {
+    let (hits, result) = list_following("/api/v3/../admin").await;
+    assert!(result.unwrap_err().to_string().contains("leaves"));
+    assert_eq!(hits, 1);
+}
