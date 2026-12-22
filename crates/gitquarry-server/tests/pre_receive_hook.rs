@@ -249,6 +249,16 @@ impl Fixture {
             .refs
     }
 
+    /// Packs the hook uploaded to the repo in the bucket.
+    async fn packs(&self) -> Vec<String> {
+        let backend = self.reader_backend();
+        let cipher = Arc::new(bootstrap::open_cipher(backend.as_ref(), PASSPHRASE).await.unwrap());
+        Remote::new(backend, format!("repos/{}", self.repo_uid), cipher)
+            .list_pack_names()
+            .await
+            .unwrap()
+    }
+
     fn initial_refs(&self) -> BTreeMap<String, String> {
         ["refs/heads/main", "refs/heads/dev", "refs/tags/v1"]
             .into_iter()
@@ -590,4 +600,95 @@ async fn two_concurrent_pushes_on_disjoint_refs_both_land() {
     let refs = f.refs().await;
     assert_eq!(refs["refs/heads/three"], f.child);
     assert_eq!(refs["refs/heads/two"], f.child);
+}
+
+/// kb #215: a push moving several refs walks once and uploads one pack
+/// holding every new object, with each ref update (fast-forward, force
+/// push, creation, deletion) still landing in refs.json.
+#[tokio::test]
+async fn a_push_of_several_refs_uploads_a_single_pack() {
+    let f = Fixture::new("sha1", Owner::Alice).await;
+    let zero = f.zero();
+    let input = format!(
+        "{base} {child} refs/heads/main\n{base} {unrelated} refs/heads/dev\n\
+         {zero} {child} refs/tags/rel\n{base} {zero} refs/tags/v1-old\n{zero} {unrelated} refs/heads/side\n",
+        base = f.base,
+        child = f.child,
+        unrelated = f.unrelated,
+    );
+    // `v1-old` doesn't exist: the hook refuses it as stale, so seed it first.
+    {
+        let backend = f.reader_backend();
+        let cipher = Arc::new(bootstrap::open_cipher(backend.as_ref(), PASSPHRASE).await.unwrap());
+        let remote = Remote::new(backend, format!("repos/{}", f.repo_uid), cipher);
+        let (mut manifest, etag) = remote.get_manifest().await.unwrap();
+        manifest.refs.insert("refs/tags/v1-old".to_string(), f.base.clone());
+        remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    }
+
+    f.push(Some("alice"), &input).unwrap();
+
+    assert_eq!(f.packs().await.len(), 1, "one pack for the whole push");
+    let refs = f.refs().await;
+    assert_eq!(refs["refs/heads/main"], f.child);
+    assert_eq!(refs["refs/heads/dev"], f.unrelated);
+    assert_eq!(refs["refs/heads/side"], f.unrelated);
+    assert_eq!(refs["refs/tags/rel"], f.child);
+    assert_eq!(refs["refs/tags/v1"], f.base);
+    assert!(!refs.contains_key("refs/tags/v1-old"));
+}
+
+/// New refs over objects the bucket already has, and deletions, bring no
+/// object: no pack at all, not an empty one.
+#[tokio::test]
+async fn a_push_with_no_new_objects_uploads_no_pack() {
+    let f = Fixture::new("sha1", Owner::Alice).await;
+    let zero = f.zero();
+    let input = format!(
+        "{zero} {base} refs/heads/copy\n{base} {zero} refs/heads/dev\n",
+        base = f.base
+    );
+
+    f.push(Some("alice"), &input).unwrap();
+
+    assert!(f.packs().await.is_empty());
+    let refs = f.refs().await;
+    assert_eq!(refs["refs/heads/copy"], f.base);
+    assert!(!refs.contains_key("refs/heads/dev"));
+}
+
+/// The existing tips are the walk's exclusions; 2000 of them, each a
+/// distinct commit, still leave a push of one new commit to one pack.
+#[tokio::test]
+async fn a_push_over_two_thousand_existing_refs_lands() {
+    let f = Fixture::new("sha1", Owner::Alice).await;
+    let stream: String = (0..2000)
+        .map(|i| format!("commit refs/tags/t{i}\ncommitter t <t@example.com> 0 +0000\ndata <<EOT\nc{i}\nEOT\n\n"))
+        .collect();
+    git(&f.git_dir, &["fast-import", "--quiet"], &stream);
+    let tags = git(
+        &f.git_dir,
+        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/tags/"],
+        "",
+    );
+    {
+        let backend = f.reader_backend();
+        let cipher = Arc::new(bootstrap::open_cipher(backend.as_ref(), PASSPHRASE).await.unwrap());
+        let remote = Remote::new(backend, format!("repos/{}", f.repo_uid), cipher);
+        let (mut manifest, etag) = remote.get_manifest().await.unwrap();
+        for line in tags.lines() {
+            let (name, sha) = line.split_once(' ').unwrap();
+            manifest.refs.insert(name.to_string(), sha.to_string());
+        }
+        assert_eq!(manifest.refs.len(), 3 + 2000);
+        remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    }
+
+    f.push(Some("alice"), &format!("{} {} refs/heads/dev\n", f.base, f.child))
+        .unwrap();
+
+    assert_eq!(f.packs().await.len(), 1);
+    let refs = f.refs().await;
+    assert_eq!(refs.len(), 3 + 2000);
+    assert_eq!(refs["refs/heads/dev"], f.child);
 }

@@ -451,7 +451,7 @@ pub(crate) async fn receive(
     }
 
     let mut new_manifest = manifest.clone();
-    let mut have_tips: Vec<String> = manifest.refs.values().cloned().collect();
+    let have_tips: Vec<String> = manifest.refs.values().cloned().collect();
     let tmp_dir = git::scratch_dir(git_dir)?;
     let mut uploaded_bytes = 0u64;
 
@@ -476,6 +476,23 @@ pub(crate) async fn receive(
         ));
     }
 
+    // One pack for the whole push, not one per ref: each walk runs against
+    // every existing tip, so a walk per ref is quadratic in a push of many
+    // tags (kb #215).
+    let new_tips = updates.iter().filter(|u| !is_zero_sha(&u.new)).map(|u| u.new.as_str());
+    if let Some(pack) = git::pack_objects_for_tips(git_dir, new_tips, &have_tips, tmp_dir.path()).await? {
+        // Best-effort quota accounting: a metadata read failing here
+        // shouldn't fail the push itself, same tolerance
+        // `storage::settings::bump_pack_bytes` (called below) already
+        // has for its own write half.
+        if let Ok(meta) = tokio::fs::metadata(&pack.pack_path).await {
+            uploaded_bytes = meta.len();
+        }
+        remote
+            .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
+            .await?;
+    }
+
     for update in updates {
         if is_zero_sha(&update.new) {
             new_manifest.refs.remove(&update.refname);
@@ -484,25 +501,12 @@ pub(crate) async fn receive(
             }
             continue;
         }
-        if let Some(pack) = git::pack_objects_for_push(git_dir, &update.new, &have_tips, tmp_dir.path()).await? {
-            // Best-effort quota accounting: a metadata read failing here
-            // shouldn't fail the push itself, same tolerance
-            // `storage::settings::bump_pack_bytes` (called below) already
-            // has for its own write half.
-            if let Ok(meta) = tokio::fs::metadata(&pack.pack_path).await {
-                uploaded_bytes = uploaded_bytes.saturating_add(meta.len());
-            }
-            remote
-                .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
-                .await?;
-        }
         new_manifest.refs.insert(update.refname.clone(), update.new.clone());
         // Only a branch can be HEAD: a tag pushed first into an empty repo
         // would otherwise pin HEAD to it, and nothing ever moves it off.
         if new_manifest.head.is_none() && update.refname.starts_with("refs/heads/") {
             new_manifest.head = Some(update.refname.clone());
         }
-        have_tips.push(update.new.clone());
     }
 
     // CAS with one bounded ref-merge retry: a Conflict usually means a
