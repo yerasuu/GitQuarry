@@ -171,9 +171,10 @@ colour you have not seen pass `/_readyz` and smoke.
 
 ### Post-incident / audit
 
-Each relevo, rollback and contract migration lands in the audit log and
-in `deploy.log` (hooks `AUDIT_CMD`/`RUNNER_CMD`; #311 wires them into
-the server's audit trail). Include the `result=` line and the tag in any
+Each deploy, rollback and contract migration lands in the audit log
+(`server.deploy`, `server.rollback`, `instance.migrate`; see
+[deploy-bluegreen.md](deploy-bluegreen.md#audit-trail)), and the first two in
+`deploy.log`. Include the `result=` line and the tag in any
 incident report.
 
 ## What is tested, and what only the host proves

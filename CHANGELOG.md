@@ -65,6 +65,10 @@ serves for the running version.
   file or stdin); milestones; and the board's cards. Edits take `--if-match`
   (a stale version is exit 5, `edit_conflict`), every write takes `--dry-run`
   and `--idempotency-key`, and `--json` prints the server's answer.
+- The audit log records every blue/green deploy (`server.deploy`: previous
+  release, digest, result, who approved it) and rollback (`server.rollback`).
+  `deploy.sh` takes `--approved-by NAME` and writes them with the new
+  `gitquarry record-deploy`.
 
 - Release sync for external mirrors, with `sync_releases` on: title, notes,
   draft and prerelease flags and assets, both ways, in the periodic sweep and

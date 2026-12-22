@@ -10,13 +10,13 @@
 # docs/deploy-bluegreen.md.
 #
 # usage: deploy.sh [--config FILE] --tag vX.Y.Z [--stop-the-world]
-#                  [--watch-minutes N] [--dry-run]
+#                  [--watch-minutes N] [--approved-by NAME] [--dry-run]
 #        deploy.sh [--config FILE] --from-ssh
 #
 # --from-ssh is for the `command=` of a restricted key in authorized_keys
 # (https://man.openbsd.org/sshd#AUTHORIZED_KEYS_FILE_FORMAT): the deploy
 # arguments are then read from SSH_ORIGINAL_COMMAND, which may hold only the
-# options above (never --config) and the characters [A-Za-z0-9.= -].
+# options above (never --config) and the characters [A-Za-z0-9._= -].
 #
 # Exit codes: 0 deployed, 1 a gate failed and the old colour kept serving
 # (or was never touched), 2 usage or setup error (nothing touched),
@@ -37,11 +37,13 @@ TAG=
 TAG_SET=0
 STW=0
 WATCH_ARG=
+APPROVED_BY=
 DRY_RUN=0
 
 usage() {
     cat >&2 <<'USAGE'
-usage: deploy.sh [--config FILE] --tag vX.Y.Z [--stop-the-world] [--watch-minutes N] [--dry-run]
+usage: deploy.sh [--config FILE] --tag vX.Y.Z [--stop-the-world] [--watch-minutes N]
+                 [--approved-by NAME] [--dry-run]
        deploy.sh [--config FILE] --from-ssh   (arguments from SSH_ORIGINAL_COMMAND)
 exit: 0 deployed, 1 gate failed (old kept), 2 usage, 3 rolled back, 4 needs a human
 USAGE
@@ -90,6 +92,13 @@ parse_args() {
             [ -n "$WATCH_ARG" ] || die_usage "--watch-minutes needs a value"
             shift 2
             ;;
+        --approved-by)
+            [ $# -ge 2 ] || die_usage "--approved-by needs a value"
+            [ -z "$APPROVED_BY" ] || die_usage "--approved-by given twice"
+            APPROVED_BY=$2
+            [ -n "$APPROVED_BY" ] || die_usage "--approved-by needs a value"
+            shift 2
+            ;;
         --stop-the-world)
             STW=1
             shift
@@ -106,13 +115,14 @@ parse_args() {
 
 parse_args argv "$@"
 if [ "$FROM_SSH" = 1 ]; then
-    [ "$TAG_SET" = 0 ] && [ -z "$WATCH_ARG" ] && [ "$STW" = 0 ] && [ "$DRY_RUN" = 0 ] ||
+    [ "$TAG_SET" = 0 ] && [ -z "$WATCH_ARG" ] && [ -z "$APPROVED_BY" ] && [ "$STW" = 0 ] &&
+        [ "$DRY_RUN" = 0 ] ||
         die_usage "--from-ssh takes its deploy arguments only from SSH_ORIGINAL_COMMAND"
     [ -n "${SSH_ORIGINAL_COMMAND:-}" ] || usage
     # The allowed set excludes every shell metacharacter, glob and newline,
     # so the split below yields exactly the words the runner sent.
     case "$SSH_ORIGINAL_COMMAND" in
-    *[!A-Za-z0-9.=\ -]*) die_usage "SSH_ORIGINAL_COMMAND holds characters outside [A-Za-z0-9.= -]" ;;
+    *[!A-Za-z0-9._=\ -]*) die_usage "SSH_ORIGINAL_COMMAND holds characters outside [A-Za-z0-9._= -]" ;;
     esac
     set -f
     # shellcheck disable=SC2086 # word splitting is the point; globbing is off
@@ -133,6 +143,12 @@ if [ -n "$WATCH_ARG" ]; then
     *[!0-9]*) die_usage "--watch-minutes must be a whole number of minutes" ;;
     esac
     [ "${#WATCH_ARG}" -le 4 ] && [ "$WATCH_ARG" -le 1440 ] || die_usage "--watch-minutes must be at most 1440"
+fi
+if [ -n "$APPROVED_BY" ]; then
+    case "$APPROVED_BY" in
+    [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) die_usage "--approved-by must be a name in [A-Za-z0-9._-]" ;;
+    esac
+    [ "${#APPROVED_BY}" -le 64 ] || die_usage "--approved-by must be at most 64 characters"
 fi
 
 # --- configuration -----------------------------------------------------------
@@ -346,6 +362,10 @@ LOCK=$STATE_DIR/lock
 WORK=
 HAVE_LOCK=0
 PHASE=gates
+ROLLING_BACK=0
+DIGEST=
+RECORD_COLOUR=$OLD
+RECORD_TAG=$OLD_TAG
 
 say() {
     printf 'deploy: %s\n' "$*"
@@ -391,12 +411,26 @@ bounded() {
 
 # --- seams for other tasks -------------------------------------------------
 #
-# hook_audit (kb #311): called at every step boundary with an event name and
-# key=value words (tag, colours, exit code; never a secret). The audit log
-# itself is #311's; here it is only the call to AUDIT_CMD, when set.
+# hook_audit: called at every step boundary with an event name and
+# key=value words (tag, colours, exit code; never a secret), for a log of
+# the operator's own. The instance's audit trail gets record_deploy's.
 hook_audit() {
     [ -n "$AUDIT_CMD" ] || return 0
     bounded 30 "$AUDIT_CMD" "$@" </dev/null >/dev/null 2>&1 || say "warning: AUDIT_CMD failed for $1"
+    return 0
+}
+
+# One entry in the instance's audit trail (kb #311): $1 is deploy or
+# rollback, the rest `gitquarry record-deploy`'s other arguments. A failure is
+# only a warning, as for the hooks: the deploy's outcome is already decided.
+# Runs the serving release until the new one has proven it reads the bucket.
+record_deploy() {
+    rd_action=$1
+    shift
+    [ -z "$APPROVED_BY" ] || set -- "$@" --approved-by "$APPROVED_BY"
+    NO_COLOR=1 DEPLOY_STATE_DIR=$STATE_DIR bounded 60 "$RUNTIME" run "$RECORD_COLOUR" "$RECORD_TAG" \
+        record-deploy --action "$rd_action" "$@" </dev/null >/dev/null 2>&1 ||
+        say "warning: $RECORD_TAG could not record the $rd_action in the audit trail"
     return 0
 }
 
@@ -427,6 +461,15 @@ finish() {
     *) fi_word=needs-human ;;
     esac
     say "$*"
+    if [ "$ROLLING_BACK" = 1 ]; then
+        if [ "$fi_code" = 3 ]; then fi_back=ok; else fi_back=$fi_word; fi
+        record_deploy rollback --result "$fi_back" --tag "$OLD_TAG" --previous "$TAG"
+    fi
+    if [ -n "$DIGEST" ]; then
+        record_deploy deploy --result "$fi_word" --tag "$TAG" --previous "$OLD_TAG" --digest "$DIGEST"
+    else
+        record_deploy deploy --result "$fi_word" --tag "$TAG" --previous "$OLD_TAG"
+    fi
     fi_active=$(cat "$STATE_DIR/active" 2>/dev/null)
     say "result=$fi_word exit=$fi_code tag=$TAG active=$fi_active"
     hook_audit finish "code=$fi_code" "tag=$TAG" "active=$fi_active"
@@ -543,6 +586,7 @@ smoke() {
 # say when it worked. Never returns.
 restore_old() {
     say "restarting $OLD on $OLD_TAG"
+    ROLLING_BACK=1
     hook_audit rollback "from=$NEW" "to=$OLD" "tag=$OLD_TAG"
     # Two releases of a module never run at once (docs/deploy-bluegreen.md,
     # Modules), so $NEW's go before $OLD's start; $NEW's core serves on
@@ -612,6 +656,13 @@ show "$WORK/verify.out" 5
 COMMIT=$(sed -n "s/^verify-release: OK $TAG commit \([0-9a-f][0-9a-f]*\)\$/\1/p" "$WORK/verify.out")
 [ "${#COMMIT}" = 40 ] || [ "${#COMMIT}" = 64 ] || finish 1 "gate failed: verify-release named no commit; $OLD untouched"
 hook_audit verified "tag=$TAG" "commit=$COMMIT"
+# The signed sums list names every file of the release by hash, so its own
+# hash stands for all of them, the image archive included.
+if command -v sha256sum >/dev/null 2>&1; then
+    DIGEST=sha256:$(sha256sum <"$WORK/release/SHA256SUMS" | cut -d' ' -f1)
+else
+    DIGEST=sha256:$(shasum -a 256 <"$WORK/release/SHA256SUMS" | cut -d' ' -f1)
+fi
 
 rt_or_show install "$TAG" "$WORK/release" || finish 1 "gate failed: install of $TAG failed; $OLD untouched"
 
@@ -655,6 +706,8 @@ if ! data_version "$NEW" "$TAG"; then
     finish 1 "gate failed: $TAG cannot read the bucket's data version; $OLD untouched"
 fi
 mkdir -p "$STATE_DIR/revisions" && put_state "revisions/$TAG" "$DV_REVISION"
+RECORD_COLOUR=$NEW
+RECORD_TAG=$TAG
 say "data revision $DV_REVISION, bucket reader floor $DV_FLOOR"
 OLD_REVISION=
 if revision_of "$OLD" "$OLD_TAG"; then

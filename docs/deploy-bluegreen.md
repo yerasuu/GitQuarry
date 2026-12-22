@@ -15,7 +15,7 @@ Tested by `crates/gitquarry-server/tests/deploy_bluegreen.rs`.
 ## Invocation
 
 ```sh
-deploy.sh [--config FILE] --tag vX.Y.Z [--stop-the-world] [--watch-minutes N] [--dry-run]
+deploy.sh [--config FILE] --tag vX.Y.Z [--stop-the-world] [--watch-minutes N] [--approved-by NAME] [--dry-run]
 deploy.sh [--config FILE] --from-ssh
 ```
 
@@ -24,6 +24,7 @@ deploy.sh [--config FILE] --from-ssh
 | `--tag vX.Y.Z` | the release; must match `^v[0-9]+\.[0-9]+\.[0-9]+$` |
 | `--stop-the-world` | allow a release whose notes declare `compat: stop-the-world`: stop the old colour first (see below) |
 | `--watch-minutes N` | the watch window after the flip, 0 to 1440; overrides `WATCH_MINUTES` |
+| `--approved-by NAME` | who approved this deploy, for the audit trail: up to 64 of `[A-Za-z0-9._-]`, starting with a letter or digit. Recorded as the caller says it, not verified |
 | `--dry-run` | print the plan from the config and the state; fetch, start, write and call nothing |
 | `--config FILE` | the operator config, default `/etc/gitquarry/deploy.conf`; never accepted from the remote side |
 | `--from-ssh` | take the arguments above from `SSH_ORIGINAL_COMMAND` |
@@ -54,7 +55,7 @@ command="/opt/gitquarry/scripts/deploy/deploy.sh --config /etc/gitquarry/deploy.
 
 The runner then runs `ssh deploy@host -- --tag v0.8.0` (or with `--dry-run`;
 the `--` keeps ssh from reading `--tag` as its own option).
-With `--from-ssh`, `SSH_ORIGINAL_COMMAND` may hold only `[A-Za-z0-9.= -]`,
+With `--from-ssh`, `SSH_ORIGINAL_COMMAND` may hold only `[A-Za-z0-9._= -]`,
 is split on spaces with globbing off, and goes through the same grammar
 minus `--config` and `--from-ssh`. `restrict` turns off forwarding and the
 pty. Install the scripts from the *running* release's checkout, owned by
@@ -187,7 +188,7 @@ table). Without it the first deploy has no automatic rollback.
 | `stop-modules COLOUR` | as `stop`, for `COLOUR`'s modules only; its core keeps running; succeed when there are none |
 | `start-modules COLOUR TAG` | start `COLOUR`'s modules on `TAG` next to its running core; leave one that runs alone; succeed when there are none |
 | `flip COLOUR` | send every new connection to `COLOUR`; connections already open stay where they are |
-| `run COLOUR TAG ARGS...` | run `gitquarry ARGS` of release `TAG` with the instance's config, stdin passed through, without serving (`release-compat /dev/stdin`, `config check`, `migrate`) |
+| `run COLOUR TAG ARGS...` | run `gitquarry ARGS` of release `TAG` with the instance's config, stdin passed through, without serving (`release-compat /dev/stdin`, `config check`, `migrate`, `record-deploy`) |
 
 `scripts/deploy/runtime-compose.sh` implements it over
 `deploy/docker-compose.bluegreen.yml`: `install` loads `gitquarry-image.tar`
@@ -205,9 +206,29 @@ pointing at `gitquarry-COLOUR@docker`. Its settings are `RUNTIME_ENGINE`,
 each colour publishes its own ssh port, and clients follow whichever one the
 operator gives them.
 
-## Hooks (seams for kb #311 and #312)
+## Audit trail
 
-Not implemented here, only called:
+At its end each deploy adds entries to the instance's audit trail
+(`/_audit`), through the runtime's `run COLOUR TAG record-deploy ...`:
+
+| Action | Target | Detail |
+| --- | --- | --- |
+| `server.deploy` | the release asked for | `result=` as in the last line, `previous=` the release that served, `digest=` the sha256 of its signed `SHA256SUMS` (absent when it failed before verifying), `approved_by=` when `--approved-by` was given |
+| `server.rollback` | the release gone back to | `result=ok`, or `needs-human` when the way back failed too; `previous=` the release that failed |
+
+A rolled-back deploy leaves both. A dry run, a usage error and a deploy
+refused by the lock leave none. The entry is written by the serving
+release until the new one has read the bucket's data version, and by the new
+one from then on; a release older than `record-deploy`, or a bucket that is
+down, gives a `warning:` line and never changes the outcome. The actor is
+`GITQUARRY_ACTOR` in the environment `run` gives the process, else
+`operator`. `gitquarry record-deploy` takes only release tags, a digest, a
+fixed set of results and a name, so no credential fits in an entry.
+`gitquarry migrate --contract --apply` records `instance.migrate` itself.
+
+## Hooks
+
+For the operator's own tools, only called here:
 
 - `hook_audit` → `AUDIT_CMD EVENT key=value...` at each step: `start`,
   `verified`, `stop`, `stop-modules`, `start-colour`, `gates-passed`,
@@ -349,6 +370,8 @@ reads the target port per connection stands in for the proxy:
   again; a rollback stops the new colour's tracker before the old colour
   starts; and in all three no tracker ever starts while the other colour's
   runs;
+- a deploy, a failed gate and a rollback each leave their entries in the
+  bucket's audit trail;
 - `--dry-run`, also through `--from-ssh`, writes and calls nothing;
 - bad arguments, a bad `SSH_ORIGINAL_COMMAND` and a missing config exit 2.
 

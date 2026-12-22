@@ -10,7 +10,7 @@
 
 use super::{Backend, Cas, get_json, list_all_keys};
 use crate::crypto::Cipher;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use gitquarry_wire::time::civil_from_days;
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
@@ -145,6 +145,26 @@ pub async fn record(
     target: &str,
     detail: Option<String>,
 ) {
+    if let Err(e) = try_record(backend, cipher, actor, action, target, detail).await {
+        warn!(error = %e, "couldn't write audit log");
+    }
+}
+
+/// [`record`] for a caller whose whole job is the entry
+/// (`gitquarry record-deploy`), so losing it has to be reported.
+///
+/// # Errors
+///
+/// The write failed, or its random key was already taken; either way there
+/// is no entry.
+pub async fn try_record(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    actor: &str,
+    action: &str,
+    target: &str,
+    detail: Option<String>,
+) -> Result<()> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let entry = AuditEntry {
         at: format_unix_secs(now.as_secs()),
@@ -153,15 +173,11 @@ pub async fn record(
         target: target.to_string(),
         detail,
     };
-    let month = month_bucket(now.as_secs());
     let name = entry_name(now.as_millis());
-    let coll = audit_collection(&month);
-    match coll.put(backend, cipher, &name, &entry, None).await {
-        Ok(Cas::Ok) => {}
-        Ok(Cas::Conflict) => {
-            warn!(key = %coll.key(&name).unwrap_or(name), "key collision in audit log, entry lost")
-        }
-        Err(e) => warn!(error = %e, "couldn't write audit log"),
+    let coll = audit_collection(&month_bucket(now.as_secs()));
+    match coll.put(backend, cipher, &name, &entry, None).await? {
+        Cas::Ok => Ok(()),
+        Cas::Conflict => bail!("key collision on {}, entry lost", coll.key(&name).unwrap_or(name)),
     }
 }
 

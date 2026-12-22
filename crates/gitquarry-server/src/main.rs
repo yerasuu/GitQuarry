@@ -40,6 +40,9 @@
 //!   `--contract` the ones it leaves for after the previous release — see
 //!   [`gitquarry_domain::commands::migrate`] and
 //!   [`gitquarry_core::migrations`].
+//! - `record-deploy`: run by `scripts/deploy/deploy.sh`, puts a deploy's or a
+//!   rollback's outcome in the audit trail — see
+//!   [`gitquarry_domain::commands::record_deploy`].
 //! - `backup`: human-run (or cron-run), one backup now — see
 //!   [`gitquarry_domain::commands::backup`].
 //! - `restore`: human-run, writes a snapshot back over the live data, or one
@@ -193,6 +196,7 @@ async fn dispatch() -> Result<()> {
         Some("repack") => commands::repack::run(&args[2..], repack_kept_objects).await,
         Some("backfill-repo-index") => commands::backfill_repo_index::run(&args[2..]).await,
         Some("migrate") => commands::migrate::run(&args[2..]).await,
+        Some("record-deploy") => commands::record_deploy::run(&args[2..]).await,
         Some("backup") => commands::backup::run(&args[2..]).await,
         Some("restore") => commands::restore::run(&args[2..]).await,
         Some("publish-gc") => gitquarry_mirror_external::publish::gc::command::run(&args[2..]).await,

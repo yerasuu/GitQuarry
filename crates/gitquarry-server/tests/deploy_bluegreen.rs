@@ -564,6 +564,33 @@ impl Fixture {
         read(&self.root().join("rt/front/web")).trim().to_owned()
     }
 
+    /// The bucket's deploy entries as `(action, target, detail)`, oldest
+    /// first. The `files` engine lets this open it next to a serving colour.
+    async fn deploy_entries(&self) -> Vec<(String, String, String)> {
+        let config = Config::load_from(&self.root().join("gitquarry.toml")).unwrap();
+        let backend = gitquarry_core::storage::build_backend(config.bucket("main").unwrap())
+            .unwrap()
+            .backend;
+        let cipher = bootstrap::get_or_create_cipher(backend.as_ref(), PASSPHRASE)
+            .await
+            .unwrap();
+        gitquarry_core::storage::audit::list_recent(&backend, &cipher)
+            .await
+            .unwrap()
+            .into_iter()
+            .rev()
+            .filter(|e| e.action.starts_with("server."))
+            .map(|e| (e.action, e.target, e.detail.unwrap_or_default()))
+            .collect()
+    }
+
+    /// The sha256 of `tag`'s signed sums list, as `deploy.sh` records it.
+    fn digest(&self, tag: &str) -> String {
+        let mut cmd = command(self.root(), "sha256sum");
+        cmd.arg(self.root().join("store").join(tag).join("SHA256SUMS"));
+        format!("sha256:{}", ok(cmd).split(' ').next().unwrap())
+    }
+
     /// The password and the canary key's body never reach the output.
     fn assert_no_secret(&self, run: &Run) {
         assert!(!run.text.contains(PASSWORD), "password leaked:\n{}", run.text);
@@ -736,7 +763,7 @@ async fn a_good_release_takes_over_with_no_refused_connection() {
     let traffic = Traffic::start(&f);
     std::thread::sleep(Duration::from_secs(1));
 
-    let run = f.deploy(&["--tag", "v1.1.0", "--watch-minutes", "0"]);
+    let run = f.deploy(&["--tag", "v1.1.0", "--watch-minutes", "0", "--approved-by", "alice_b"]);
     std::thread::sleep(Duration::from_secs(1));
     let (ssh_ok, http_ok, failures) = traffic.finish();
 
@@ -791,6 +818,16 @@ async fn a_good_release_takes_over_with_no_refused_connection() {
     ] {
         assert!(audit.contains(event), "missing {event:?} in:\n{audit}");
     }
+    let detail = format!(
+        "result=ok previous=v1.0.0 digest={} approved_by=alice_b",
+        f.digest("v1.1.0")
+    );
+    assert_eq!(
+        f.deploy_entries().await,
+        [("server.deploy".into(), "v1.1.0".into(), detail)],
+        "{}",
+        run.text
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -813,6 +850,13 @@ async fn a_release_that_never_gets_ready_is_stopped_before_the_flip() {
     assert!(f.pid("green").is_none(), "green still runs");
     let calls = f.calls();
     assert!(!calls.contains("flip") && !calls.contains("stop blue"), "{calls}");
+    let detail = format!("result=gate-failed previous=v1.0.0 digest={}", f.digest(BROKEN));
+    assert_eq!(
+        f.deploy_entries().await,
+        [("server.deploy".into(), BROKEN.into(), detail)],
+        "{}",
+        run.text
+    );
 }
 
 /// The new release's `gitquarry config check` gates the deploy: here the
@@ -908,6 +952,20 @@ async fn a_failure_inside_the_watch_window_rolls_back() {
     assert_eq!(f.state("blue.tag"), "v1.0.0");
     assert_eq!(f.front_web(), f.ports.blue_web.to_string());
     assert!(f.ready(f.ports.blue_web), "blue is not back");
+    let detail = format!("result=rolled-back previous=v1.0.0 digest={}", f.digest("v1.1.0"));
+    assert_eq!(
+        f.deploy_entries().await,
+        [
+            (
+                "server.rollback".into(),
+                "v1.0.0".into(),
+                "result=ok previous=v1.1.0".into()
+            ),
+            ("server.deploy".into(), "v1.1.0".into(), detail),
+        ],
+        "{}",
+        run.text
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -963,6 +1021,10 @@ async fn a_stop_the_world_release_needs_the_flag() {
     assert!(!calls.contains("start") && !calls.contains("stop"), "{calls}");
     assert_eq!(f.state("active"), "blue");
     assert!(f.ready(f.ports.blue_web));
+    assert!(
+        calls.contains("run blue v1.0.0 record-deploy --action deploy --result gate-failed"),
+        "the serving release did not record the refusal: {calls}"
+    );
 
     let run = f.deploy(&["--tag", "v1.3.0", "--stop-the-world", "--watch-minutes", "0"]);
     assert_eq!(run.code, Some(0), "{}", run.text);
@@ -1051,7 +1113,10 @@ async fn bad_arguments_exit_two_and_touch_nothing() {
         &["--tag", "v1.1.0", "--bogus"],
         &["--tag", "v1.1.0", "--watch-minutes", "x"],
         &["--tag", "v1.1.0", "--watch-minutes", "99999"],
+        &["--tag", "v1.1.0", "--approved-by", "-x"],
+        &["--tag", "v1.1.0", "--approved-by", "a b"],
         &["--from-ssh", "--tag", "v1.1.0"],
+        &["--from-ssh", "--approved-by", "alice"],
     ] {
         let run = f.deploy(args);
         assert_eq!(run.code, Some(2), "{args:?}: {}", run.text);
