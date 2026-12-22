@@ -489,6 +489,9 @@ serves for the running version.
   stay open.
 - Calls between core and its modules ignore `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`. Before, with one set and no `NO_PROXY` for loopback, they went through the proxy with `internal_token` in clear: if that applied to you, rotate it (`gitquarry rotate internal-token`). A module URL on another host must now be reachable without a proxy. `gq` does the same for a server on loopback, whose token was exposed the same way.
 - Calls between core and its modules fail on a redirect. Before, they followed it and sent `internal_token` to whatever address it named. A module URL that answers with a redirect (`http://` to `https://`, for example) must be changed to the final address.
+- The new merge request form ignores a `MERGE_REQUEST_TEMPLATE.md` over 64 KiB.
+- `/_search` answers 429 past 30 searches a minute per anonymous address or 120 per account, and lists at most 100 repos of linked peers.
+- Issue, milestone and board changes made through the web answer 429 past 120 a minute per account.
 
 ## [0.7.0] — 2026-12-19
 
