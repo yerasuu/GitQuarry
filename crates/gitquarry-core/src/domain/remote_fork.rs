@@ -66,6 +66,7 @@ pub async fn seed_from_remote(
         let pack_dir = crate::git::scratch_dir(&mirror.path)?;
         if let Some(pack) = crate::git::pack_all_objects(&mirror.path, pack_dir.path()).await? {
             dest.remote
+                .store()
                 .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
                 .await?;
         }
@@ -73,8 +74,8 @@ pub async fn seed_from_remote(
     // Create-only (`expected_etag: None`): unlike `fork`, nothing copied a
     // `config.json`/`refs.json` over first, `dest` has no prior state at
     // all to CAS against.
-    dest.remote.put_manifest(&manifest, None).await?;
-    if !dest.remote.exists().await? {
+    dest.remote.store().put_manifest(&manifest, None).await?;
+    if !dest.remote.store().exists().await? {
         bail!("{}", gitquarry_i18n::shared::repo::copy_seems_to_have_failed(locale));
     }
 

@@ -196,7 +196,7 @@ pub async fn create(
     let Some(resolved) = ctx.create_repo(full_name).await? else {
         return Ok(None);
     };
-    match resolved.remote.put_manifest(&Manifest::default(), None).await? {
+    match resolved.remote.store().put_manifest(&Manifest::default(), None).await? {
         Cas::Ok => {}
         // Identity claim landed but someone else's identical create raced
         // the manifest write — treat it the same as "name taken".
@@ -403,7 +403,7 @@ async fn relocate(
         &resolved.uid,
         |existing_uid| {
             let remote = ctx.remote_for_uid(existing_uid);
-            async move { remote.exists().await }
+            async move { remote.store().exists().await }
         },
     )
     .await?;
@@ -734,7 +734,7 @@ pub async fn fork(
     // Only proceed once the destination is confirmed to actually be there —
     // a copy that silently did nothing must never end with a fork that
     // looks created but isn't.
-    if !dest.remote.exists().await? {
+    if !dest.remote.store().exists().await? {
         bail!("{}", gitquarry_i18n::shared::repo::copy_seems_to_have_failed(locale));
     }
     strip_uninheritable(&dest).await?;
@@ -865,7 +865,7 @@ pub async fn create_from_template(
     };
 
     source.remote.copy_all_to(&dest.remote).await?;
-    if !dest.remote.exists().await? {
+    if !dest.remote.store().exists().await? {
         bail!("{}", gitquarry_i18n::shared::repo::copy_seems_to_have_failed(locale));
     }
     // A template is *published* to be copied by other people, so inheriting
@@ -1042,12 +1042,12 @@ pub async fn set_conf_over(
 pub async fn set_default_branch(resolved: &ResolvedRepo, branch: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     let target = format!("refs/heads/{branch}");
     for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
-        let (mut manifest, etag) = resolved.remote.get_manifest().await?;
+        let (mut manifest, etag) = resolved.remote.store().get_manifest().await?;
         if !manifest.refs.contains_key(&target) {
             bail!("{}", gitquarry_i18n::shared::repo::not_a_branch(locale, branch));
         }
         manifest.head = Some(target.clone());
-        match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
+        match resolved.remote.store().put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => return Ok(Cas::Ok),
             // A push since the read (often just the 30 s settings cache,
             // kb #213) evicts the key, so one fresh read suffices.
@@ -1067,12 +1067,12 @@ pub async fn set_default_branch(resolved: &ResolvedRepo, branch: &str, locale: g
 pub async fn create_tag(resolved: &ResolvedRepo, tag: &str, sha: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     let target = format!("refs/tags/{tag}");
     for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
-        let (mut manifest, etag) = resolved.remote.get_manifest().await?;
+        let (mut manifest, etag) = resolved.remote.store().get_manifest().await?;
         if manifest.refs.contains_key(&target) {
             bail!("{}", gitquarry_i18n::shared::repo::tag_already_exists(locale, tag));
         }
         manifest.refs.insert(target.clone(), sha.to_string());
-        match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
+        match resolved.remote.store().put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => return Ok(Cas::Ok),
             Cas::Conflict if attempt < MANIFEST_MAX_ATTEMPTS => storage::cas_retry_backoff(attempt).await,
             Cas::Conflict => return Ok(Cas::Conflict),
@@ -1121,7 +1121,7 @@ pub async fn delete_tag(resolved: &ResolvedRepo, tag: &str, locale: gitquarry_i1
     }
     let target = format!("refs/tags/{tag}");
     for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
-        let (mut manifest, etag) = resolved.remote.get_manifest().await?;
+        let (mut manifest, etag) = resolved.remote.store().get_manifest().await?;
         if manifest.refs.remove(&target).is_none() {
             bail!("{}", gitquarry_i18n::shared::repo::not_a_tag(locale, tag));
         }
@@ -1137,7 +1137,7 @@ pub async fn delete_tag(resolved: &ResolvedRepo, tag: &str, locale: gitquarry_i1
             }
             .into());
         }
-        match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
+        match resolved.remote.store().put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => return Ok(Cas::Ok),
             Cas::Conflict if attempt < MANIFEST_MAX_ATTEMPTS => storage::cas_retry_backoff(attempt).await,
             Cas::Conflict => return Ok(Cas::Conflict),
@@ -1160,7 +1160,7 @@ pub async fn delete_branch(resolved: &ResolvedRepo, branch: &str, locale: gitqua
     }
     let target = format!("refs/heads/{branch}");
     for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
-        let (mut manifest, etag) = resolved.remote.get_manifest().await?;
+        let (mut manifest, etag) = resolved.remote.store().get_manifest().await?;
         if manifest.head.as_deref() == Some(target.as_str()) {
             bail!(
                 "{}",
@@ -1170,7 +1170,7 @@ pub async fn delete_branch(resolved: &ResolvedRepo, branch: &str, locale: gitqua
         if manifest.refs.remove(&target).is_none() {
             bail!("{}", gitquarry_i18n::shared::repo::not_a_branch(locale, branch));
         }
-        match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
+        match resolved.remote.store().put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => return Ok(Cas::Ok),
             Cas::Conflict if attempt < MANIFEST_MAX_ATTEMPTS => storage::cas_retry_backoff(attempt).await,
             Cas::Conflict => return Ok(Cas::Conflict),
@@ -1200,7 +1200,7 @@ pub async fn set_protected_branches(
     locale: gitquarry_i18n::Locale,
 ) -> Result<(Cas, BTreeSet<String>)> {
     let (mut config, etag) = resolved.remote.get_repo_config().await?;
-    let (manifest, _etag) = resolved.remote.get_manifest().await?;
+    let (manifest, _etag) = resolved.remote.store().get_manifest().await?;
     let valid: BTreeSet<&str> = manifest
         .refs
         .keys()
@@ -1235,7 +1235,7 @@ pub async fn set_require_signed_commits(
     locale: gitquarry_i18n::Locale,
 ) -> Result<(Cas, BTreeSet<String>)> {
     let (mut config, etag) = resolved.remote.get_repo_config().await?;
-    let (manifest, _etag) = resolved.remote.get_manifest().await?;
+    let (manifest, _etag) = resolved.remote.store().get_manifest().await?;
     let valid: BTreeSet<&str> = manifest
         .refs
         .keys()
@@ -1270,7 +1270,7 @@ pub async fn set_protected_tags(
     locale: gitquarry_i18n::Locale,
 ) -> Result<(Cas, BTreeSet<String>)> {
     let (mut config, etag) = resolved.remote.get_repo_config().await?;
-    let (manifest, _etag) = resolved.remote.get_manifest().await?;
+    let (manifest, _etag) = resolved.remote.store().get_manifest().await?;
     let valid: BTreeSet<&str> = manifest
         .refs
         .keys()
@@ -1408,7 +1408,7 @@ pub async fn backfill_slug(
                 format!("{}/{existing_uid}", crate::storage::REPOS_PREFIX),
                 Arc::clone(&cipher),
             );
-            async move { remote.exists().await }
+            async move { remote.store().exists().await }
         }
     })
     .await;
