@@ -995,6 +995,36 @@ pub async fn repack(git_dir: &Path, max_pack_size_bytes: u64) -> Result<()> {
     Ok(())
 }
 
+/// `git fsck --connectivity-only`: every object reachable from a ref exists,
+/// without hashing blobs. Returns git's complaints, empty when the repo is
+/// sound. Read-only; `--no-dangling` because unreachable leftovers of a
+/// force-push aren't damage.
+///
+/// # Errors
+///
+/// Only when git can't run at all; a damaged repo is a non-empty `Ok`.
+pub async fn fsck_connectivity(git_dir: &Path) -> Result<Vec<String>> {
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
+    cmd.env("GIT_DIR", git_dir)
+        .args(["fsck", "--connectivity-only", "--no-dangling", "--no-progress"]);
+    let out = cmd.output().await.context("couldn't run git fsck")?;
+    if out.status.success() {
+        return Ok(Vec::new());
+    }
+    let problems: Vec<String> = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .chain(String::from_utf8_lossy(&out.stdout).lines())
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    Ok(if problems.is_empty() {
+        vec![format!("git fsck exited with {}", out.status)]
+    } else {
+        problems
+    })
+}
+
 /// `git init --bare` in `format`, never the server git's
 /// `init.defaultObjectFormat` (see [`ObjectFormat`]).
 pub async fn init_bare(path: &Path, format: ObjectFormat) -> Result<()> {

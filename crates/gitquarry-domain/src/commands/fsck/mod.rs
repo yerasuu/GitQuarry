@@ -17,6 +17,7 @@
 //! [`archived_credentials`].
 
 mod archived_credentials;
+mod git;
 
 use anyhow::{Context, Result, bail};
 use gitquarry_core::storage::Backend;
@@ -28,6 +29,7 @@ const USAGE: &str = "\
 usage:
   gitquarry fsck [--bucket NAME] [--apply]
   gitquarry fsck --archived-credentials [--bucket NAME] [--apply]
+  gitquarry fsck --git [--repo NAME] [--bucket NAME]
 
 Scans every repo under repos/ looking for objects that gitquarry doesn't
 write: empty-folder placeholders (key ending in '/', the same issue that
@@ -42,7 +44,12 @@ personal and federation access tokens, peer credentials, external or
 publish mirrors and webhooks (deletes made before those were purged on
 delete). Counts
 only, never contents. --apply forgets them and counts again: exit 1 if any
-copy is left.";
+copy is left.
+
+With --git it checks that every object each repo's refs reach is in the
+bucket's packs ('git fsck --connectivity-only' on a temporary local copy),
+for --repo NAME or, without it, every repo. Report only, nothing is written
+or deleted; exit 1 if any repo has problems or can't be rebuilt.";
 
 enum Finding {
     /// Zero-byte, key ends in `/` — safe to auto-delete with `--apply`.
@@ -55,18 +62,29 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let mut bucket_arg: Option<String> = None;
     let mut apply = false;
     let mut archived_credentials = false;
+    let mut git_check = false;
+    let mut repo_arg: Option<String> = None;
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--bucket" => bucket_arg = Some(it.next().cloned().context("--bucket needs a value")?),
             "--apply" => apply = true,
             "--archived-credentials" => archived_credentials = true,
+            "--git" => git_check = true,
+            "--repo" => repo_arg = Some(it.next().cloned().context("--repo needs a value")?),
             "--help" | "-h" => {
                 println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
                 return Ok(());
             }
             other => bail!("unexpected argument: {other}\n\n{USAGE}"),
         }
+    }
+
+    if repo_arg.is_some() && !git_check {
+        bail!("--repo only goes with --git\n\n{USAGE}");
+    }
+    if git_check && (apply || archived_credentials) {
+        bail!("--git only reports: it doesn't combine with --apply or --archived-credentials\n\n{USAGE}");
     }
 
     let config_path = config::Config::resolve_path()?;
@@ -81,6 +99,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
     };
     let bucket_cfg = conf.bucket(&bucket)?.clone();
     let backend = storage::build_backend(&bucket_cfg)?.backend;
+    if git_check {
+        let cipher =
+            gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket_cfg.passphrase.expose())
+                .await?;
+        gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
+        return git::run(backend, cipher, repo_arg.as_deref()).await;
+    }
     if archived_credentials {
         return archived_credentials::run(backend.as_ref(), apply).await;
     }

@@ -1,0 +1,87 @@
+//! `gitquarry fsck --git` run as the real binary against a local bucket: a
+//! repo whose packs are all there passes, one that lost a pack fails with
+//! exit 1, and nothing in the bucket changes either way.
+
+use gitquarry_core::app::AppContext;
+use gitquarry_core::crypto::bootstrap;
+use gitquarry_test_support::{Work, ctx};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::Arc;
+
+const PASSPHRASE: &str = "hunter2";
+
+/// Dropped before the binary runs: redb holds an exclusive lock.
+async fn instance(dir: &Path) -> AppContext {
+    let base = ctx(dir);
+    let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)
+        .await
+        .unwrap();
+    AppContext {
+        cipher: Arc::new(cipher),
+        ..base
+    }
+}
+
+fn config(dir: &Path) -> PathBuf {
+    let config = dir.join("gitquarry.toml");
+    gitquarry_test_support::private_file::write_private(
+        &config,
+        format!(
+            "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
+            dir.join("bucket").to_string_lossy()
+        ),
+    )
+    .unwrap();
+    config
+}
+
+fn fsck(config: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+        .args(["fsck", "--git"])
+        .args(args)
+        .env("GITQUARRY_CONFIG", config)
+        .output()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn reports_a_repo_that_lost_a_pack_and_passes_a_whole_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    {
+        let ctx = instance(dir.path()).await;
+        let good = ctx.create_repo("alice/good").await.unwrap().unwrap();
+        let bad = ctx.create_repo("alice/bad").await.unwrap().unwrap();
+        let work = Work::new().await;
+        work.commit(&[("f.txt", "one\n")], "one").await;
+        work.push(&good, "refs/heads/main").await;
+        work.push(&bad, "refs/heads/main").await;
+    }
+
+    let out = fsck(&config, &["--repo", "alice/good"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    {
+        let ctx = instance(dir.path()).await;
+        let bad = ctx.resolve_repo("alice/bad").await.unwrap().unwrap();
+        for pack in bad.remote.list_pack_names().await.unwrap() {
+            bad.remote.delete_pack(&pack).await.unwrap();
+        }
+    }
+
+    let out = fsck(&config, &["--repo", "alice/bad"]);
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    let all = fsck(&config, &[]);
+    assert_eq!(all.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&all.stderr).contains("1 of 2 repo(s)"));
+}
+
+#[tokio::test]
+async fn refuses_apply_and_an_unknown_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    drop(instance(dir.path()).await);
+    assert!(!fsck(&config, &["--apply"]).status.success());
+    assert!(!fsck(&config, &["--repo", "alice/none"]).status.success());
+}
