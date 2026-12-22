@@ -37,6 +37,8 @@ fn sample(number: u64) -> IssueMeta {
         closed_by: None,
         closed_at: None,
         close_reason: None,
+        locked: false,
+        pinned: false,
     }
 }
 
@@ -332,4 +334,57 @@ async fn priority_and_kind_round_trip() {
     let read = read.unwrap();
     assert_eq!(read.priority.as_deref(), Some("urgent"));
     assert_eq!(read.kind.as_deref(), Some("bug"));
+}
+
+/// An issue stored before locking and pinning existed reads as neither, and
+/// one that never set them is written back without the keys.
+#[tokio::test]
+async fn an_issue_without_lock_or_pin_loads_and_is_written_without_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let uid = Uid::new();
+    let old = serde_json::json!({
+        "number": 1,
+        "title": "old issue",
+        "status": "Open",
+        "author": "alice",
+        "created_at": "2024-01-01T00:00:00Z",
+        "updated_at": "2024-01-01T00:00:00Z",
+    });
+    issues_collection(&uid)
+        .put(&backend, &cipher, "1", &old, None)
+        .await
+        .unwrap();
+    let (issue, etag) = get_issue(&backend, &cipher, &uid, 1).await.unwrap();
+    let issue = issue.unwrap();
+    assert!(!issue.locked);
+    assert!(!issue.pinned);
+
+    put_issue(&backend, &cipher, &uid, &issue, etag.as_deref())
+        .await
+        .unwrap();
+    let (raw, _) = issues_collection(&uid)
+        .get::<serde_json::Value>(&backend, &cipher, "1")
+        .await
+        .unwrap();
+    let raw = raw.unwrap();
+    assert!(raw.get("locked").is_none(), "{raw}");
+    assert!(raw.get("pinned").is_none(), "{raw}");
+}
+
+#[tokio::test]
+async fn lock_and_pin_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let uid = Uid::new();
+    let issue = IssueMeta {
+        locked: true,
+        pinned: true,
+        ..sample(1)
+    };
+    put_issue(&backend, &cipher, &uid, &issue, None).await.unwrap();
+    let (read, _) = get_issue(&backend, &cipher, &uid, 1).await.unwrap();
+    let read = read.unwrap();
+    assert!(read.locked);
+    assert!(read.pinned);
 }

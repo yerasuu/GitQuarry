@@ -34,6 +34,8 @@ pub(super) fn issue_summary(issue: IssueMeta, states: &[WorkflowState]) -> Issue
             CloseReason::MergeRequest { number } => CloseReasonDto::MergeRequest { number },
             CloseReason::Unknown => CloseReasonDto::Unknown,
         }),
+        locked: issue.locked,
+        pinned: issue.pinned,
         version: None,
     }
 }

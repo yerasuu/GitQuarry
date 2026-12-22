@@ -143,6 +143,19 @@ pub struct IssueMeta {
     /// before reasons were recorded, as well as on an open one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_reason: Option<CloseReason>,
+    /// While set, only a caller at `Developer` or above may comment or edit
+    /// a comment (`domain::issue::add_comment_as`, `edit_comment`). Skipped
+    /// when `false`, so an issue never locked stores byte-identically to
+    /// before; a tracker built before this field drops it when it rewrites
+    /// the issue, which unlocks it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// Listed first on the repo's issue list while open; at most
+    /// `domain::issue::MAX_PINNED` issues of a repo carry it, closed ones
+    /// included. Skipped when `false`, with the same rollback consequence
+    /// as [`Self::locked`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 impl IssueMeta {

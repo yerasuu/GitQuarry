@@ -90,6 +90,13 @@ pub struct IssueSummary {
     /// before reasons were recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_reason: Option<CloseReasonDto>,
+    /// Below `Developer`, no one may comment or edit a comment while set.
+    /// An older tracker never sends it, which reads as unlocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// Listed first on the issue list while open; at most three per repo.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     /// Opaque token naming the stored state this summary was read from; an
     /// edit form sends it back as [`EditIssueRequest::expected_version`].
     /// Only the single-issue read fills it, and an older tracker never does.
