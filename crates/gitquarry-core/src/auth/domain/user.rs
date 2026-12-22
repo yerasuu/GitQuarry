@@ -468,6 +468,19 @@ pub const MAX_SAVED_FILTERS: usize = 20;
 /// Longest saved-filter name, in characters.
 pub const MAX_FILTER_NAME_CHARS: usize = 40;
 
+/// A saved filter refused for what the user sent, with the localized reason;
+/// any other `Err` from the filter functions is a fault, not for the user's eyes.
+#[derive(Debug)]
+pub struct FilterRefused(pub String);
+
+impl std::fmt::Display for FilterRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FilterRefused {}
+
 /// Saves `query` as the filter `name` on `repo` for `username`, replacing the
 /// one of that name there. The query must parse with the issue query syntax,
 /// so a stored filter can't later fail to open.
@@ -477,7 +490,7 @@ pub const MAX_FILTER_NAME_CHARS: usize = 40;
 ///
 /// # Errors
 ///
-/// An empty, over-long or control-character `name`; a `query` that is empty,
+/// [`FilterRefused`] for an empty, over-long or control-character `name`; a `query` that is empty,
 /// over `gitquarry_wire::tracker::MAX_QUERY_BYTES` or doesn't parse; adding a
 /// new name when the user already has [`MAX_SAVED_FILTERS`]; `username`
 /// missing; storage failing or the record changing under every attempt.
@@ -493,13 +506,13 @@ pub async fn save_filter(
     let name = name.trim();
     let query = query.trim();
     if name.is_empty() || name.chars().count() > MAX_FILTER_NAME_CHARS || name.chars().any(char::is_control) {
-        bail!("{}", t::invalid_filter_name(locale, MAX_FILTER_NAME_CHARS));
+        return Err(FilterRefused(t::invalid_filter_name(locale, MAX_FILTER_NAME_CHARS)).into());
     }
     if query.is_empty()
         || query.len() > gitquarry_wire::tracker::MAX_QUERY_BYTES
         || query.parse::<gitquarry_wire::tracker::IssueQuery>().is_err()
     {
-        bail!("{}", t::invalid_filter_query(locale));
+        return Err(FilterRefused(t::invalid_filter_query(locale)).into());
     }
     const ATTEMPTS: usize = 5;
     for _ in 0..ATTEMPTS {
@@ -511,7 +524,7 @@ pub async fn save_filter(
         {
             existing.query = query.to_string();
         } else if user.saved_filters.len() >= MAX_SAVED_FILTERS {
-            bail!("{}", t::too_many_filters(locale, MAX_SAVED_FILTERS));
+            return Err(FilterRefused(t::too_many_filters(locale, MAX_SAVED_FILTERS)).into());
         } else {
             user.saved_filters.push(SavedFilter {
                 repo: repo.clone(),
