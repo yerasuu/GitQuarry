@@ -29,16 +29,24 @@ pub(crate) struct SuggestParams {
 /// reason: a `fetch` follows a login redirect and would show the login page
 /// as a suggestion list, so anonymous callers get a bare 401. A cross-site
 /// request is refused too, although without CORS headers a foreign page could
-/// not read the answer anyway.
-async fn require_session(ctx: &gitquarry_core::app::AppContext, headers: &HeaderMap) -> Result<User, StatusCode> {
+/// not read the answer anyway. An account over its lookup rate gets a bare
+/// 429 before the repo or the tracker is read.
+async fn require_session(ctx: &gitquarry_core::app::AppContext, headers: &HeaderMap) -> Result<User, Box<Response>> {
     let cross_site = headers
         .get("sec-fetch-site")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v != "same-origin" && v != "none");
     if cross_site {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(Box::new(StatusCode::FORBIDDEN.into_response()));
     }
-    login::current_user(ctx, headers).await.ok_or(StatusCode::UNAUTHORIZED)
+    let me = login::current_user(ctx, headers)
+        .await
+        .ok_or_else(|| Box::new(StatusCode::UNAUTHORIZED.into_response()))?;
+    if !ctx.suggest_rate_limiter.check(&me.username) {
+        let refusal = (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "60")]);
+        return Err(Box::new(refusal.into_response()));
+    }
+    Ok(me)
 }
 
 fn json_no_store(value: serde_json::Value) -> Response {
@@ -75,7 +83,7 @@ pub(crate) async fn handler_issues_suggest(
     Query(params): Query<SuggestParams>,
 ) -> Result<Response, AppError> {
     if let Err(refusal) = require_session(&ctx, &headers).await {
-        return Ok(refusal.into_response());
+        return Ok(*refusal);
     }
     let locale = effective_locale(&ctx, &headers).await;
     let q = checked_query(&params.q, locale)?;
@@ -117,7 +125,7 @@ pub(crate) async fn handler_users_suggest(
 ) -> Result<Response, AppError> {
     let me = match require_session(&ctx, &headers).await {
         Ok(me) => me,
-        Err(refusal) => return Ok(refusal.into_response()),
+        Err(refusal) => return Ok(*refusal),
     };
     let locale = effective_locale(&ctx, &headers).await;
     let q = checked_query(&params.q, locale)?;

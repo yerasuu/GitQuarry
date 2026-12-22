@@ -119,6 +119,9 @@ pub struct AppContext {
     /// Clone/fetch flood tracker for `git::http`'s `info/refs`/`upload-pack`
     /// handlers — see [`GitRateLimiter`].
     pub git_rate_limiter: GitRateLimiter,
+    /// Per-account limit on the composer's completion lookups — see
+    /// [`SuggestRateLimiter`].
+    pub suggest_rate_limiter: SuggestRateLimiter,
     /// `/_api/v1`'s per-token and failed-authentication rate limits, from
     /// `[api]` in `gitquarry.toml` — see [`crate::api::limits`].
     pub api_limits: crate::api::limits::ApiLimits,
@@ -577,6 +580,27 @@ impl GitRateLimiter {
         };
         count_limited(&self.by_ip, GIT_RATE_LIMIT_ANONYMOUS_MAX)
             + count_limited(&self.by_user, GIT_RATE_LIMIT_AUTHENTICATED_MAX)
+    }
+}
+
+/// Limit on the composer's `#` and `@` completion (`/_issues/suggest`,
+/// `/_users/suggest`), per account: each lookup moves the repo's whole issue
+/// list over loopback, or reads the accounts holding a grant on it, to
+/// answer ten rows. Same sliding window as [`GitRateLimiter`], with a count
+/// of its own so typing never uses up an account's clones.
+#[derive(Debug, Default)]
+pub struct SuggestRateLimiter {
+    by_user: Mutex<HashMap<String, Vec<Instant>>>,
+}
+
+/// Two a second for the whole window, more than the composer's debounce
+/// lets sustained typing send.
+const SUGGEST_RATE_LIMIT_MAX: usize = 120;
+
+impl SuggestRateLimiter {
+    /// Counts one lookup by `username`; `false` if it is over the limit.
+    pub fn check(&self, username: &str) -> bool {
+        rate_limit_check(&self.by_user, username, SUGGEST_RATE_LIMIT_MAX)
     }
 }
 

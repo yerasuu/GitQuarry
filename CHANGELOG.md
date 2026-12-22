@@ -119,6 +119,8 @@ serves for the running version.
 - The new-issue form reads a commit's templates from git once instead of on
   every view, and ignores a root `ISSUE_TEMPLATE.md` over 64 KiB, as it did
   those in `.gitquarry/ISSUE_TEMPLATE/`.
+- The `#` and `@` completion (`/_issues/suggest`, `/_users/suggest`) answers
+  429 past 120 lookups a minute per account.
 - Only a repo the peer lists as public can be forked from it. Before, anyone
   who knew the name of a peer's unlisted repo could fork it, which made a
   public, listed copy here.

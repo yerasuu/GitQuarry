@@ -591,6 +591,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         login_attempts: Default::default(),
         username_lookups: Default::default(),
         git_rate_limiter: Default::default(),
+        suggest_rate_limiter: Default::default(),
         api_limits: gitquarry_core::api::limits::ApiLimits::new(&api_cfg),
         lfs_limits: gitquarry_core::git::LfsLimits::new(&lfs_cfg),
         federation: federation_link,

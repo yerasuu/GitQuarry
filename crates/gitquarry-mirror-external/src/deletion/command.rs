@@ -347,6 +347,7 @@ pub(crate) async fn open(bucket: Option<String>, mirrors_root: &std::path::Path)
         login_attempts: Default::default(),
         username_lookups: Default::default(),
         git_rate_limiter: Default::default(),
+        suggest_rate_limiter: Default::default(),
         api_limits: Default::default(),
         lfs_limits: Default::default(),
         federation: None,

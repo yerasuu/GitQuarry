@@ -1,8 +1,8 @@
 #![cfg(feature = "tracker")]
 //! What one request to the tracker's pages makes the server do: git
-//! processes for the new-issue form, and that no kept answer outlives access.
+//! processes for the new-issue form, tracker work for the `#` completion.
 
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
 use gitquarry_tracker::domain::issue;
@@ -156,4 +156,40 @@ async fn losing_access_hides_warm_templates_and_suggestions_at_once() {
         assert_eq!(page.status, StatusCode::NOT_FOUND, "{route}: {}", page.body);
         assert!(!page.body.contains(text), "{route}: {}", page.body);
     }
+}
+
+#[tokio::test]
+async fn suggestions_are_rate_limited_per_account_before_the_tracker_is_asked() {
+    let f = tracker_fixture(&[]).await;
+    for name in ["alice", "bob"] {
+        gitquarry_test_support::user(&f.ctx, name, false).await;
+    }
+    let app = router(&f);
+    let alice = Session::login(&app, "alice").await;
+    let bob = Session::login(&app, "bob").await;
+    let routes = [
+        "/_issues/suggest?repo=team/proj&q=a",
+        "/_users/suggest?repo=team/proj&q=a",
+    ];
+
+    let mut allowed = 0;
+    let refused = loop {
+        let page = alice.get(&app, routes[allowed % 2]).await;
+        if page.status != StatusCode::OK {
+            break page;
+        }
+        allowed += 1;
+        assert!(allowed <= 200, "{allowed} suggestions in a row and no limit");
+    };
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS, "{}", refused.body);
+    assert_eq!(refused.headers[header::RETRY_AFTER], "60");
+    assert!(allowed >= 60, "{allowed} suggestions is less than typing needs");
+
+    let asked = f.tracker_calls.load(std::sync::atomic::Ordering::SeqCst);
+    for route in routes {
+        assert_eq!(alice.get(&app, route).await.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(bob.get(&app, route).await.status, StatusCode::OK, "{route}");
+    }
+    let asked = f.tracker_calls.load(std::sync::atomic::Ordering::SeqCst) - asked;
+    assert_eq!(asked, 1, "only bob's issue suggestion reaches the tracker");
 }
