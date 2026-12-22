@@ -136,6 +136,8 @@ serves for the running version.
   fail: stored names are kept, and only newly added ones need a grant.
 - A publish refused for the quota or the version limit said to delete
   packages or versions, which nothing could do; it now says how.
+- `/_search` says it shows only the first 100 commit matches when a single repository has more.
+- `gitquarry-webui` builds again with `--no-default-features`.
 - `POST /_api/pulls` with a branch that doesn't exist answers 422 with the
   reason instead of 200 with an empty merge request, and a comment or merge on
   a merge request that doesn't exist answers 404 instead of 502. Any other
