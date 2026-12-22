@@ -1,4 +1,4 @@
-use super::{require_manage_permission, resolve_target, tracker_unavailable};
+use super::{is_developer, require_manage_permission, resolve_target, tracker_unavailable};
 use crate::webui::{
     AppError, State_, effective_locale, repo_link, require_csrf, require_login, tracker_client, url_encode,
 };
@@ -48,6 +48,7 @@ fn parse_issue_numbers(csv: &str, locale: Locale) -> Result<Vec<u64>, AppError> 
 fn relations_request(
     form: &IssueRelationsForm,
     actor: &str,
+    is_moderator: bool,
     locale: Locale,
 ) -> Result<EditIssueRelationsRequest, AppError> {
     let parent = match form.parent.trim() {
@@ -67,12 +68,13 @@ fn relations_request(
         blocks: parse_issue_numbers(&form.blocks, locale)?,
         blocked_by: parse_issue_numbers(&form.blocked_by, locale)?,
         estimate,
+        is_moderator,
     })
 }
 
-/// Same author-or-`Developer` bar as editing the issue itself. Only the
-/// edited issue is checked: the mirror write on the other side of a pair
-/// is part of this edit, as linking from either side is the same fact.
+/// Same author-or-`Developer` bar as editing the issue itself. The other
+/// side of each pair is tracker's to check, against `is_moderator`: only it
+/// knows which other issues the mirror writes will actually touch.
 pub(crate) async fn handler_relations_post(
     State(ctx): State_,
     headers: HeaderMap,
@@ -89,7 +91,8 @@ pub(crate) async fn handler_relations_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let request = relations_request(&form, &me.username, locale)?;
+    let is_moderator = is_developer(&ctx, &me, &name).await?;
+    let request = relations_request(&form, &me.username, is_moderator, locale)?;
 
     let ok = tracker_client::edit_issue_relations(tracker, &resolved.uid, form.number, &request)
         .await

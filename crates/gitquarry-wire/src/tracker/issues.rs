@@ -263,6 +263,12 @@ pub struct EditIssueRelationsRequest {
     pub blocked_by: Vec<u64>,
     #[serde(default)]
     pub estimate: Option<u32>,
+    /// Whether `actor` is `Developer` or above on the repo, resolved by the
+    /// caller. Without it the edit may only rewrite the other side of a
+    /// dependency on an unlocked issue `actor` opened. Absent reads as
+    /// `false`, so an older caller gets the narrower rule.
+    #[serde(default)]
+    pub is_moderator: bool,
 }
 
 /// Who moved the issue is recorded as who closed it when `state` is

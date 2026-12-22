@@ -278,6 +278,7 @@ async fn indexed_answers_match_the_scan_on_a_generated_repo() {
             blocks: &others[..split],
             blocked_by: &others[split..],
             estimate: None,
+            is_moderator: true,
         };
         // A generated pair can overfill or contradict an earlier one; the
         // refusals are the edit's business, not the index's.

@@ -241,6 +241,52 @@ async fn bulk_issue_actions_are_forbidden_to_an_author_without_developer() {
     assert_eq!(issue_status(&f, 1).await, IssueStatus::Open);
 }
 
+// ---- issue relations: the other side of a dependency needs Developer ----
+
+/// Issue 1 by dave, issue 2 by alice; `who` posts issue 1 as blocking 2.
+async fn post_blocks_other(f: &TrackerFixture, who: &str, perm: Permission) -> StatusCode {
+    issue::create(&f.tracker, &f.target, "Mine", "b", "dave").await.unwrap();
+    issue::create(&f.tracker, &f.target, "Theirs", "b", "alice")
+        .await
+        .unwrap();
+    let (app, session) = session_as(f, who, Some(perm)).await;
+    let page = session
+        .post(
+            &app,
+            "/_issues/relations",
+            &[("repo", "team/proj"), ("number", "1"), ("blocks", "#2")],
+        )
+        .await;
+    page.status
+}
+
+#[tokio::test]
+async fn the_author_below_developer_cannot_link_an_issue_someone_else_opened() {
+    let f = tracker_fixture(&[]).await;
+    assert_eq!(
+        post_blocks_other(&f, "dave", Permission::Reporter).await,
+        StatusCode::FORBIDDEN
+    );
+    let theirs = issue::get(&f.tracker, &f.target, 2).await.unwrap().unwrap();
+    assert!(theirs.blocked_by.is_empty());
+    let (events, _) = issue::events::list(&f.tracker, &f.target, 2).await.unwrap();
+    assert!(events.is_empty());
+}
+
+#[tokio::test]
+async fn a_developer_links_an_issue_someone_else_opened_and_its_timeline_names_them() {
+    let f = tracker_fixture(&[]).await;
+    assert_eq!(
+        post_blocks_other(&f, "carol", Permission::Developer).await,
+        StatusCode::SEE_OTHER
+    );
+    let theirs = issue::get(&f.tracker, &f.target, 2).await.unwrap().unwrap();
+    assert_eq!(theirs.blocked_by, [1]);
+    let (events, _) = issue::events::list(&f.tracker, &f.target, 2).await.unwrap();
+    let actors: Vec<_> = events.iter().map(|(_id, event)| event.actor.as_deref()).collect();
+    assert_eq!(actors, [Some("carol")]);
+}
+
 // ---- issue comments: edit is author-only, delete adds the Developer override ----
 
 /// An issue by alice with one comment by alice; returns the comment id.

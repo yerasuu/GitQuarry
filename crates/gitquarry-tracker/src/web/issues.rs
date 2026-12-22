@@ -256,6 +256,7 @@ pub(super) async fn handler_issue_edit_relations(
         blocks: &req.blocks,
         blocked_by: &req.blocked_by,
         estimate: req.estimate,
+        is_moderator: req.is_moderator,
     };
     match issue::edit_relations(&state, &target, number, edit, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),

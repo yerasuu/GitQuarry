@@ -162,6 +162,7 @@ async fn a_relations_edit_records_each_link_it_changed_on_both_issues() {
         blocks: &[blocked],
         blocked_by: &[blocker],
         estimate: None,
+        is_moderator: true,
     };
     issue::edit_relations(&state, &target, edited, linked, Locale::En)
         .await
@@ -172,6 +173,7 @@ async fn a_relations_edit_records_each_link_it_changed_on_both_issues() {
         blocks: &[],
         blocked_by: &[blocker],
         estimate: None,
+        is_moderator: true,
     };
     issue::edit_relations(&state, &target, edited, unlinked, Locale::En)
         .await

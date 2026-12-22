@@ -36,6 +36,10 @@ pub struct RelationsEdit<'a> {
     /// Who makes the edit, recorded on each event it causes, on this issue
     /// and on each one whose mirror list it rewrites.
     pub actor: &'a str,
+    /// Whether `actor` is `Developer` or above on the repo. Without it the
+    /// edit may only rewrite the mirror list of an unlocked issue `actor`
+    /// opened, the same reach `actor` would have editing that issue itself.
+    pub is_moderator: bool,
     pub parent: Option<u64>,
     pub blocks: &'a [u64],
     pub blocked_by: &'a [u64],
@@ -116,11 +120,55 @@ impl Mirror {
     }
 }
 
+/// Whether a caller below `Developer` may have `other`'s mirror list
+/// rewritten by an edit of theirs.
+fn may_mirror_onto(other: &IssueMeta, actor: &str) -> bool {
+    other.author == actor && !other.locked
+}
+
 /// One rewrite of another issue's mirror list that an edit needs.
 struct Pair {
     other: u64,
     mirror: Mirror,
     linked: bool,
+}
+
+/// Refuses the edit when a caller below `Developer` would have it rewrite
+/// the mirror list of an issue [`may_mirror_onto`] keeps from them. Checks
+/// only the pairs whose other side disagrees, so re-saving an edit that
+/// changes nothing elsewhere stays allowed. Reads the other issues missing
+/// from `by_number` (a pair being removed isn't named by the edit).
+async fn check_mirror_reach(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    actor: &str,
+    pairs: &[Pair],
+    by_number: &HashMap<u64, IssueMeta>,
+    locale: Locale,
+) -> Result<()> {
+    let missing: Vec<u64> = pairs
+        .iter()
+        .map(|pair| pair.other)
+        .filter(|other| !by_number.contains_key(other))
+        .collect();
+    let fetched: HashMap<u64, IssueMeta> =
+        issues::get_issues(state.backend.as_ref(), &state.cipher, &target.uid, &missing)
+            .await?
+            .into_iter()
+            .map(|other| (other.number, other))
+            .collect();
+    for pair in pairs {
+        let Some(other) = by_number.get(&pair.other).or_else(|| fetched.get(&pair.other)) else {
+            continue;
+        };
+        if pair.mirror.list(other).contains(&number) != pair.linked && !may_mirror_onto(other, actor) {
+            bail!(DomainError::Forbidden(i18n::relation_other_issue_forbidden(
+                locale, pair.other
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Refuses linking an issue whose own mirror list is already full: the
@@ -151,7 +199,9 @@ fn check_room(
 /// Makes `other`'s `mirror` list hold `number` exactly when `linked`, with
 /// its own get/CAS-put retry loop; whether it rewrote `other`. Writes
 /// nothing when it already agrees, so re-saving an unchanged edit costs
-/// reads only. Never fails the edit that
+/// reads only. With `restricted_to`, also writes nothing unless
+/// [`may_mirror_onto`] still lets that actor in, so a lock set after
+/// [`check_mirror_reach`] passed is not overwritten. Never fails the edit that
 /// called it, whose own write has landed by then: a give-up is logged and
 /// the pair left one-sided, which readers already tolerate.
 async fn sync_mirror(
@@ -161,6 +211,7 @@ async fn sync_mirror(
     mirror: Mirror,
     number: u64,
     linked: bool,
+    restricted_to: Option<&str>,
 ) -> bool {
     for attempt in 1..=MIRROR_MAX_RETRIES {
         let (issue, etag) = match issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, other).await {
@@ -174,6 +225,10 @@ async fn sync_mirror(
             return false;
         };
         if mirror.list(&issue).contains(&number) == linked {
+            return false;
+        }
+        if restricted_to.is_some_and(|actor| !may_mirror_onto(&issue, actor)) {
+            tracing::warn!(target: "gitquarry_tracker::domain::issue", repo = %target.uid, issue = number, other, "the other side of a dependency was locked during the edit; the pair stays one-sided");
             return false;
         }
         let list = mirror.list_mut(&mut issue);
@@ -313,6 +368,11 @@ async fn around_by_index(
 /// index (`super::index`); when the index can't answer, every issue of the
 /// repo once instead, which costs what the issue list does.
 ///
+/// Unless `edit.is_moderator`, the edit is refused with
+/// [`DomainError::Forbidden`], before anything is written, when it would
+/// rewrite the mirror list of an issue the actor didn't open or that is
+/// locked: otherwise anyone who can file an issue could change any other.
+///
 /// What changed is recorded on this issue's event thread, and each mirror
 /// write on the other issue's thread, both with `edit.actor`, so either
 /// timeline shows who linked them.
@@ -381,6 +441,10 @@ pub async fn edit_relations(
                 }),
         )
         .collect();
+    let restricted_to = (!edit.is_moderator).then_some(edit.actor);
+    if let Some(actor) = restricted_to {
+        check_mirror_reach(state, target, number, actor, &mirror_pairs, by_number, locale).await?;
+    }
 
     let before = issue.clone();
     issue.parent = edit.parent;
@@ -401,7 +465,17 @@ pub async fn edit_relations(
     let mut mirrored = Vec::new();
     if matches!(written, Ok(Cas::Ok)) {
         for pair in &mirror_pairs {
-            if sync_mirror(state, target, pair.other, pair.mirror, number, pair.linked).await {
+            if sync_mirror(
+                state,
+                target,
+                pair.other,
+                pair.mirror,
+                number,
+                pair.linked,
+                restricted_to,
+            )
+            .await
+            {
                 changed.push(pair.other);
                 mirrored.push(pair);
             }

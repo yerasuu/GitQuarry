@@ -36,6 +36,7 @@ async fn set(
         blocks,
         blocked_by,
         estimate,
+        is_moderator: true,
     };
     edit_relations(state, target, number, edit, Locale::En).await
 }

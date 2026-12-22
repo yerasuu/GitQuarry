@@ -44,6 +44,7 @@ async fn the_page_shows_the_breadcrumb_children_and_estimate() {
         blocks: &[],
         blocked_by: &[],
         estimate: None,
+        is_moderator: true,
     };
     relate(
         &f,
@@ -88,6 +89,7 @@ async fn the_blocked_banner_follows_the_blockers_state() {
             blocks: &[],
             blocked_by: &[n[0]],
             estimate: None,
+            is_moderator: true,
         },
     )
     .await;

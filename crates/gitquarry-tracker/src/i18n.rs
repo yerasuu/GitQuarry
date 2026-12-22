@@ -203,6 +203,15 @@ gitquarry_i18n::msg!(
 );
 
 gitquarry_i18n::msg!(
+    /// The mirror write would change an issue the caller couldn't edit
+    /// directly; see `domain::issue::edit_relations`.
+    relation_other_issue_forbidden(number: u64) {
+        Locale::Es => "#{number} es de otra persona o esta bloqueado: solo un developer del repo o superior puede cambiar sus dependencias",
+        Locale::En => "#{number} was opened by someone else or is locked: only a developer of the repo or above can change its dependencies",
+    }
+);
+
+gitquarry_i18n::msg!(
     /// An edit made against a version of the entity that is no longer the
     /// stored one: writing it would silently undo whatever changed since.
     edit_conflict() {
