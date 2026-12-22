@@ -126,6 +126,13 @@ impl ModuleShutdown {
         self.drain.is_cancelled()
     }
 
+    /// Resolves once a drain starts: for tracked work that is dropped rather
+    /// than finished when the module stops, raced against it, so the drain
+    /// doesn't wait on it.
+    pub async fn draining(&self) {
+        self.drain.cancelled().await;
+    }
+
     /// Runs `task` detached but counted, so a drain waits for it within the
     /// grace. For periodic work: pair it with [`Self::next_tick`] so it
     /// starts no new pass once draining.

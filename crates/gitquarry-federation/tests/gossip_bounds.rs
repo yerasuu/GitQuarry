@@ -1,5 +1,6 @@
-//! What one gossip seed can cost this instance (FED-F-012, FED-F-013): it
-//! never holds the listener back at startup, and its answer is verified
+//! What one gossip seed can cost this instance (FED-F-012, FED-F-013,
+//! FED-Q-004): it never holds the listener back at startup nor a shutdown
+//! once draining, and its answer is verified
 //! under the same cap an inbound announce gets, at once rather than one
 //! dial after another.
 
@@ -128,6 +129,40 @@ fn a_seed_that_never_answers_does_not_hold_the_listener_back() {
     assert!(
         took < Duration::from_secs(5),
         "listened after {took:?}\n{}",
+        module.log()
+    );
+    ModuleProcess::assert_no_process_left(dir.path());
+}
+
+/// A seed still being contacted is the instance's own business, not
+/// something a shutdown waits on (FED-Q-004).
+#[test]
+fn a_drain_does_not_wait_for_a_seed_that_never_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let seed = spawn_tarpit();
+    let extra = format!(
+        "allow_insecure_peers = true\nown_web_base_url = \"http://127.0.0.1:1\"\n\
+         own_git_base_url = \"http://127.0.0.1:1\"\nseed_peers = [\"{seed}\"]\nshutdown_grace_secs = 30"
+    );
+    let mut module = ModuleProcess::start(
+        EXE,
+        "GITQUARRY_FEDERATION_CONFIG",
+        dir.path(),
+        "http://127.0.0.1:1/_internal",
+        &extra,
+    );
+    std::thread::sleep(Duration::from_millis(500));
+
+    let began = Instant::now();
+    module.sigterm();
+    let status = module.wait_exit(Duration::from_secs(20));
+    let took = began.elapsed();
+
+    assert!(status.success(), "{}", module.log());
+    assert!(took < Duration::from_secs(5), "exited after {took:?}\n{}", module.log());
+    assert!(
+        module.log().contains("drain finished, nothing was cut"),
+        "{}",
         module.log()
     );
     ModuleProcess::assert_no_process_left(dir.path());

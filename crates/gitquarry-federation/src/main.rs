@@ -132,7 +132,12 @@ async fn run() -> Result<()> {
     );
     shutdown.spawn(async move {
         if let Some(self_info) = &tick_state.self_announce {
-            gossip::bootstrap_seeds(&tick_state.gossip, &seed_peers, self_info, peer_transport).await;
+            // The bootstrap only fills the in-memory gossip table, so a drain
+            // drops it rather than wait for seeds that may never answer.
+            tokio::select! {
+                () = tick_shutdown.draining() => return,
+                () = gossip::bootstrap_seeds(&tick_state.gossip, &seed_peers, self_info, peer_transport) => {}
+            }
         }
         gossip::run_periodic_tick(tick_shutdown, tick_state, interval, min_sources, min_age).await;
     });

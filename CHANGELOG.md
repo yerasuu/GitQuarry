@@ -173,6 +173,8 @@ serves for the running version.
   again for 10 s without reading the peers from the bucket. A change on
   `/_peers` or a sister's pushed ban shows at the next view; a ban learned
   at reconciliation within 10 s.
+- Stopping federation no longer waits for gossip seeds it is still
+  contacting at startup: the drain drops that round at once.
 - Federation's public rate limit (`/_api/*`, `/_federation/*`) counts each
   client as core's own limits do: behind a reverse proxy with
   `trust_forwarded_for = true`, the address the proxy names rather than the
