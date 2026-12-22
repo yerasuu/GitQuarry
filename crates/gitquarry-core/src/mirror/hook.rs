@@ -345,7 +345,8 @@ pub(crate) async fn receive(
         return Ok(Ok(()));
     }
 
-    let (manifest, mut etag) = remote.get_manifest().await?;
+    let store = remote.store();
+    let (manifest, mut etag) = store.get_manifest().await?;
 
     let branches_touched = touched_refs(updates, "refs/heads/", &repo_config.protected_branches);
     let tags_touched = touched_refs(updates, "refs/tags/", &repo_config.protected_tags);
@@ -488,7 +489,7 @@ pub(crate) async fn receive(
         if let Ok(meta) = tokio::fs::metadata(&pack.pack_path).await {
             uploaded_bytes = meta.len();
         }
-        remote
+        store
             .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
             .await?;
     }
@@ -518,11 +519,11 @@ pub(crate) async fn receive(
     // a genuine lost-race and stays a Stale refusal for the client.
     let put_landed = async {
         for _attempt in 1..=MANIFEST_PUT_MAX_ATTEMPTS {
-            let cas = remote.put_manifest(&new_manifest, etag.as_deref()).await?;
+            let cas = store.put_manifest(&new_manifest, etag.as_deref()).await?;
             if cas == Cas::Ok {
                 return Ok(());
             }
-            let (fresh, fresh_etag) = remote.get_manifest().await?;
+            let (fresh, fresh_etag) = store.get_manifest().await?;
             if merges_cleanly(&fresh, updates) {
                 for (refname, sha) in &fresh.refs {
                     if !updates.iter().any(|u| u.refname == *refname) {

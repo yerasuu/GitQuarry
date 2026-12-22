@@ -200,7 +200,7 @@ fn shell_quote(s: &str) -> String {
 /// repository holds one format only, so that is damage, not a format to
 /// pick between.
 pub async fn stored_object_format(remote: &crate::storage::remote::Remote) -> Result<git::ObjectFormat> {
-    let (manifest, _etag) = remote.get_manifest().await?;
+    let (manifest, _etag) = remote.store().get_manifest().await?;
     let mut formats = manifest.refs.values().map(|oid| {
         git::ObjectFormat::of_oid(oid).with_context(|| format!("refs.json holds an object id of unknown length: {oid}"))
     });
@@ -213,7 +213,7 @@ pub async fn stored_object_format(remote: &crate::storage::remote::Remote) -> Re
         }
         return Ok(first);
     }
-    let Some(pack) = remote.list_pack_names().await?.into_iter().next() else {
+    let Some(pack) = remote.store().list_pack_names().await?.into_iter().next() else {
         return Ok(git::ObjectFormat::Sha1);
     };
     pack.strip_prefix("pack-")
@@ -246,7 +246,7 @@ const SYNC_MARKER: &str = ".gitquarry-synced-etag";
 /// "can't prove it's current", and the only cost of being wrong that way is
 /// taking the exclusive path that was the sole path before.
 pub async fn is_synced(remote: &crate::storage::remote::Remote, bare_repo: &Path) -> Result<bool> {
-    let etag = remote.get_manifest_etag().await?;
+    let etag = remote.store().get_manifest_etag().await?;
     let Some(etag) = etag else {
         return Ok(false);
     };
@@ -255,7 +255,8 @@ pub async fn is_synced(remote: &crate::storage::remote::Remote, bare_repo: &Path
 }
 
 pub async fn sync_bare_repo_from_s3(remote: &crate::storage::remote::Remote, bare_repo: &Path) -> Result<()> {
-    let (manifest, etag) = remote.get_manifest().await?;
+    let store = remote.store();
+    let (manifest, etag) = store.get_manifest().await?;
 
     // Packs are always uploaded before the manifest CAS that references
     // them (`mirror::hook`'s push path uploads, then calls `put_manifest`),
@@ -279,7 +280,7 @@ pub async fn sync_bare_repo_from_s3(remote: &crate::storage::remote::Remote, bar
     tokio::fs::create_dir_all(&dest_dir)
         .await
         .with_context(|| format!("creating {}", dest_dir.display()))?;
-    let remote_packs = remote.store().download_missing_packs(&dest_dir, &local_packs).await?;
+    let remote_packs = store.download_missing_packs(&dest_dir, &local_packs).await?;
 
     // Diffed against the manifest before writing anything, and applied in
     // one batched `git update-ref --stdin` call: this sync runs on every
