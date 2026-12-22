@@ -278,8 +278,8 @@ impl ForgeHttp {
 
 /// How long a rate-limited answer asks to wait, or `None` if this isn't
 /// one. A 403 is also what a token without the scope gets, so a 403 counts
-/// only with a rate-limit header or GitHub's "rate limit" message; a 429
-/// always does.
+/// only with a rate-limit header or a "rate limit" message (GitHub, Gitea);
+/// a 429 always does.
 fn rate_limit_wait(status: StatusCode, headers: &HeaderMap, body: &str, attempt: u32) -> Option<Duration> {
     if status != StatusCode::TOO_MANY_REQUESTS && status != StatusCode::FORBIDDEN {
         return None;
@@ -288,8 +288,12 @@ fn rate_limit_wait(status: StatusCode, headers: &HeaderMap, body: &str, attempt:
     if let Some(secs) = number("retry-after") {
         return Some(Duration::from_secs(secs).min(LONGEST_WAIT));
     }
-    if number("x-ratelimit-remaining") == Some(0) {
-        let reset = number("x-ratelimit-reset").and_then(|secs| UNIX_EPOCH.checked_add(Duration::from_secs(secs)));
+    // GitHub names them `x-ratelimit-*`; GitLab drops the prefix and sends
+    // the reset as an epoch too.
+    let quota =
+        |suffix: &str| number(&format!("x-ratelimit-{suffix}")).or_else(|| number(&format!("ratelimit-{suffix}")));
+    if quota("remaining") == Some(0) {
+        let reset = quota("reset").and_then(|secs| UNIX_EPOCH.checked_add(Duration::from_secs(secs)));
         let wait = reset.map_or(UNNAMED_LIMIT_WAIT, |at| {
             at.duration_since(SystemTime::now()).unwrap_or(Duration::ZERO)
         });
