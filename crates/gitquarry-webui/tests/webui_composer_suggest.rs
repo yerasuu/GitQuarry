@@ -3,7 +3,8 @@
 //! `#N` and `@user` completion in `composer.js`.
 
 use axum::http::StatusCode;
-use gitquarry_core::auth::domain::user;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::{group, user};
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
@@ -184,4 +185,77 @@ async fn composer_js_ships_the_completion_and_the_forms_carry_its_urls() {
         "{}",
         page.body
     );
+}
+
+/// Turns `team`, the namespace of the fixture's public `team/proj`, into a
+/// group owned by `olga`, with `gina` as a `Guest` member.
+async fn team_group(f: &TrackerFixture) {
+    let ctx = &f.ctx;
+    for name in ["olga", "gina"] {
+        gitquarry_test_support::user(ctx, name, false).await;
+    }
+    let olga = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "olga")
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    group::create(ctx, "team", None, olga.uid, None, Locale::En)
+        .await
+        .unwrap()
+        .expect("the team group already exists");
+    let (mut team, etag) = access::get_group(ctx.backend().as_ref(), &ctx.cipher, "team")
+        .await
+        .unwrap();
+    let team = team.as_mut().unwrap();
+    group::set_member(ctx, team, "gina", "guest", Locale::En).await.unwrap();
+    access::put_group(ctx.backend().as_ref(), &ctx.cipher, team, etag.as_deref())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_logged_in_outsider_gets_no_names_on_a_public_group_repo() {
+    let (f, app, _alice) = logged_in().await;
+    team_group(&f).await;
+    gitquarry_test_support::user(&f.ctx, "mallory", false).await;
+    let mallory = Session::login(&app, "mallory").await;
+    for q in ["", "o", "g", "olga", "mallory"] {
+        let page = mallory
+            .get(&app, &format!("/_users/suggest?repo=team/proj&q={q}"))
+            .await;
+        assert_eq!(page.status, StatusCode::OK, "q={q}: {}", page.body);
+        assert_eq!(json(&page.body), serde_json::json!([]), "q={q}");
+    }
+    let issues = mallory.get(&app, "/_issues/suggest?repo=team/proj&q=").await;
+    assert_eq!(issues.status, StatusCode::OK, "{}", issues.body);
+}
+
+#[tokio::test]
+async fn reporters_group_members_and_admins_still_get_names() {
+    let (f, app, alice) = logged_in().await;
+    team_group(&f).await;
+    user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Reporter), Locale::En)
+        .await
+        .unwrap();
+    gitquarry_test_support::user(&f.ctx, "root", true).await;
+    let gina = Session::login(&app, "gina").await;
+    let root = Session::login(&app, "root").await;
+    let expected = serde_json::json!([{ "username": "alice" }, { "username": "gina" }, { "username": "olga" }]);
+    for (who, session) in [("alice", &alice), ("gina", &gina), ("root", &root)] {
+        let page = session.get(&app, "/_users/suggest?repo=team/proj&q=").await;
+        assert_eq!(page.status, StatusCode::OK, "{who}: {}", page.body);
+        assert_eq!(json(&page.body), expected, "{who}");
+    }
+}
+
+#[tokio::test]
+async fn a_guest_grant_on_the_repo_is_not_enough() {
+    let (f, app, alice) = logged_in().await;
+    team_group(&f).await;
+    user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Guest), Locale::En)
+        .await
+        .unwrap();
+    let page = alice.get(&app, "/_users/suggest?repo=team/proj&q=").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(json(&page.body), serde_json::json!([]));
 }

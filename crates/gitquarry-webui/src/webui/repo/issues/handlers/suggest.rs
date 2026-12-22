@@ -5,6 +5,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
+use gitquarry_core::auth::entities::{Group, Permission, User};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::web::repo::issues as t;
 use serde_json::json;
@@ -29,18 +30,15 @@ pub(crate) struct SuggestParams {
 /// as a suggestion list, so anonymous callers get a bare 401. A cross-site
 /// request is refused too, although without CORS headers a foreign page could
 /// not read the answer anyway.
-async fn require_session(ctx: &gitquarry_core::app::AppContext, headers: &HeaderMap) -> Option<StatusCode> {
+async fn require_session(ctx: &gitquarry_core::app::AppContext, headers: &HeaderMap) -> Result<User, StatusCode> {
     let cross_site = headers
         .get("sec-fetch-site")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v != "same-origin" && v != "none");
     if cross_site {
-        return Some(StatusCode::FORBIDDEN);
+        return Err(StatusCode::FORBIDDEN);
     }
-    login::current_user(ctx, headers)
-        .await
-        .is_none()
-        .then_some(StatusCode::UNAUTHORIZED)
+    login::current_user(ctx, headers).await.ok_or(StatusCode::UNAUTHORIZED)
 }
 
 fn json_no_store(value: serde_json::Value) -> Response {
@@ -76,7 +74,7 @@ pub(crate) async fn handler_issues_suggest(
     headers: HeaderMap,
     Query(params): Query<SuggestParams>,
 ) -> Result<Response, AppError> {
-    if let Some(refusal) = require_session(&ctx, &headers).await {
+    if let Err(refusal) = require_session(&ctx, &headers).await {
         return Ok(refusal.into_response());
     }
     let locale = effective_locale(&ctx, &headers).await;
@@ -105,25 +103,38 @@ pub(crate) async fn handler_issues_suggest(
 /// per-repo permission, membership of the repo's group chain, or the owner of
 /// a personal namespace. The instance's user list is never searched, so the
 /// endpoint can't be used to enumerate accounts.
+///
+/// That list is the repo's member list, which `/_group/<path>` hides from
+/// non-members, so only a caller entitled to it (see [`may_list_members`])
+/// gets names; anyone else who can merely view the repo gets `[]`, the same
+/// answer as a query matching nobody.
 pub(crate) async fn handler_users_suggest(
     State(ctx): State_,
     headers: HeaderMap,
     Query(params): Query<SuggestParams>,
 ) -> Result<Response, AppError> {
-    if let Some(refusal) = require_session(&ctx, &headers).await {
-        return Ok(refusal.into_response());
-    }
+    let me = match require_session(&ctx, &headers).await {
+        Ok(me) => me,
+        Err(refusal) => return Ok(refusal.into_response()),
+    };
     let locale = effective_locale(&ctx, &headers).await;
     let q = checked_query(&params.q, locale)?;
     let (resolved, name) = resolve_target(&ctx, &headers, &params.repo, locale).await?;
     let backend = ctx.backend();
+    let namespace = name.rsplit_once('/').map(|(ns, _)| ns);
+    let chain = match namespace {
+        Some(ns) => access::ancestor_group_chain(backend.as_ref(), &ctx.cipher, ns).await?,
+        None => Vec::new(),
+    };
 
+    // The candidates are gathered even for a caller about to get `[]`, so
+    // "not entitled" costs the same as "entitled, nothing matches" and the
+    // response time doesn't tell the two apart.
     let mut names = BTreeSet::new();
     for (user, _perm) in access::list_repo_permissions(&backend, &ctx.cipher, &resolved.uid).await? {
         names.insert(user.username);
     }
-    if let Some((namespace, _)) = name.rsplit_once('/') {
-        let chain = access::ancestor_group_chain(backend.as_ref(), &ctx.cipher, namespace).await?;
+    if let Some(namespace) = namespace {
         let mut uids: BTreeSet<Uid> = BTreeSet::new();
         for group in &chain {
             uids.extend(group.effective_members().into_keys());
@@ -144,11 +155,30 @@ pub(crate) async fn handler_users_suggest(
             names.insert(owner.username);
         }
     }
+    let entitled = may_list_members(&me, &chain, namespace, &resolved.uid);
     let found: Vec<_> = names
         .into_iter()
-        .filter(|n| n.to_lowercase().starts_with(&q))
+        .filter(|n| entitled && n.to_lowercase().starts_with(&q))
         .take(MAX_SUGGESTIONS)
         .map(|n| json!({ "username": n }))
         .collect();
     Ok(json_no_store(found.into()))
+}
+
+/// Whether `me` may see who holds a grant on the repo `repo_uid`: a global
+/// admin, the owner of its personal namespace, a member of its group chain at
+/// any tier (the same rule `/_group/<path>` applies to its member list), or
+/// someone granted at least `Reporter` on the repo itself, explicitly or
+/// through a legacy team scoped to it.
+///
+/// Deliberately not `access::effective_permission_for_user`: that falls back
+/// to `default_permission`, which every account may carry and which says
+/// nothing about belonging to the repo.
+fn may_list_members(me: &User, chain: &[Group], namespace: Option<&str>, repo_uid: &Uid) -> bool {
+    me.is_admin
+        || namespace == Some(me.username.as_str())
+        || me.repos.get(repo_uid) >= Some(&Permission::Reporter)
+        || chain.iter().any(|g| {
+            g.role_of(&me.uid).is_some() || g.legacy_repo_role(&me.uid, repo_uid) >= Some(Permission::Reporter)
+        })
 }
