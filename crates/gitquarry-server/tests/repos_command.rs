@@ -48,6 +48,8 @@ fn repos(config: &Path, args: &[&str]) -> Output {
         .args(args)
         .arg("--json")
         .env("GITQUARRY_CONFIG", config)
+        // Quiet logs, so what stderr still carries is the command's own.
+        .env("RUST_LOG", "error")
         .output()
         .unwrap()
 }
@@ -90,9 +92,12 @@ async fn archives_only_with_the_digest_of_the_plan() {
     let list = json(&repos(&config, &["list", "--namespace", "alice"]));
     assert_eq!(names(&list), ["alice/a", "alice/b"]);
 
-    let plan = json(&repos(&config, &["archive", "--name", "alice/*"]));
+    let planned = repos(&config, &["archive", "--name", "alice/*"]);
+    let plan = json(&planned);
     assert_eq!(plan["applied"], false);
     let digest = plan["plan_digest"].as_str().unwrap().to_string();
+    // `repos` runs with RUST_LOG=error, which would hide it if it were logged.
+    assert!(String::from_utf8_lossy(&planned.stderr).contains(&format!("--apply --plan-digest {digest}")));
     assert_eq!(plan["items"].as_array().unwrap().len(), 2);
     let unchanged = json(&repos(&config, &["list", "--archived"]));
     assert!(names(&unchanged).is_empty());

@@ -18,7 +18,6 @@ use purge::PurgeOutcome;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tracing::info;
 
 pub async fn run(rest: &[String]) -> Result<()> {
     let now = SystemTime::now()
@@ -84,7 +83,9 @@ async fn act(ctx: &AppContext, args: &Args, action: &repo_batch::BatchAction) ->
                 .await
                 .map_err(batch_error)?;
             emit(args, render::plan_table(&plan), render::plan_json(&plan));
-            info!(
+            // stderr, not tracing: the hint is part of the CLI's answer, and a
+            // log filter must not hide how to apply the plan.
+            eprintln!(
                 "(dry-run -- run again with --apply --plan-digest {} to write)",
                 plan.digest
             );
@@ -102,7 +103,8 @@ async fn purge_command(ctx: &AppContext, args: &Args) -> Result<()> {
         json["plan_digest"] = json!(current);
         json["applied"] = json!(false);
         emit(args, table, json);
-        info!(
+        // stderr, not tracing, for the same reason as the batch plan's hint.
+        eprintln!(
             "(dry-run -- run again with --apply --plan-digest {current} --i-understand-purge to wipe these for good)"
         );
         return Ok(());
