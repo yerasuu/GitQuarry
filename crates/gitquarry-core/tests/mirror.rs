@@ -209,3 +209,74 @@ async fn open_remote_mirror_fetches_a_real_peers_repo_over_git_smart_http() {
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].sha, sha);
 }
+
+async fn local_packs(bare: &std::path::Path) -> std::collections::BTreeSet<String> {
+    gitquarry_core::git::local_pack_names(bare)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect()
+}
+
+/// A push that git's own housekeeping then folds into a pack the bucket doesn't have: the next open must
+/// leave the mirror with the bucket's packs and nothing else, so no sync downloads a pack twice.
+#[tokio::test]
+async fn the_mirror_keeps_exactly_the_buckets_packs_through_several_pushes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let repo = ctx.create_repo("alice/repo").await.unwrap().unwrap();
+    let work = gitquarry_test_support::Work::new().await;
+
+    for round in 0..3 {
+        work.commit(&[(format!("f{round}.txt").as_str(), "x\n")], "c").await;
+        work.push(&repo, "refs/heads/main").await;
+        let mirror = ctx.open_mirror(&repo).await.unwrap();
+        let bare = mirror.path.clone();
+        drop(mirror);
+
+        let bucket: std::collections::BTreeSet<String> =
+            repo.remote.list_pack_names().await.unwrap().into_iter().collect();
+        assert_eq!(local_packs(&bare).await, bucket, "round {round}");
+
+        // What an auto-gc would have done after the push, under a name the bucket never heard of.
+        let extra = gitquarry_test_support::git(
+            &bare,
+            &[
+                "commit-tree",
+                "-m",
+                round.to_string().as_str(),
+                "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+            ],
+        )
+        .await;
+        gitquarry_test_support::git(&bare, &["update-ref", "refs/folded", extra.trim()]).await;
+        gitquarry_test_support::git(&bare, &["repack", "-a", "-d", "-q"]).await;
+        assert_ne!(local_packs(&bare).await, bucket);
+        std::fs::remove_file(bare.join(".gitquarry-synced-etag")).unwrap();
+    }
+    let mirror = ctx.open_mirror(&repo).await.unwrap();
+    let bucket: std::collections::BTreeSet<String> = repo.remote.list_pack_names().await.unwrap().into_iter().collect();
+    assert_eq!(local_packs(&mirror.path).await, bucket);
+}
+
+#[tokio::test]
+async fn opening_a_mirror_turns_git_maintenance_off_even_for_an_existing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let bare = dir.path().join("repo.git");
+    let exe = dir.path().join("gitquarry");
+    gitquarry_core::git::init_bare(&bare, ObjectFormat::Sha1).await.unwrap();
+    for _ in 0..2 {
+        ensure_bare_repo(&bare, &exe, async { Ok(ObjectFormat::Sha1) })
+            .await
+            .unwrap();
+        for (key, want) in [
+            ("gc.auto", "0"),
+            ("gc.autodetach", "false"),
+            ("receive.autogc", "false"),
+            ("maintenance.auto", "false"),
+        ] {
+            let got = gitquarry_test_support::git(&bare, &["config", "--local", "--get", key]).await;
+            assert_eq!(got.trim(), want, "{key}");
+        }
+    }
+}

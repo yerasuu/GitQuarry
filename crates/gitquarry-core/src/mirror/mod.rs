@@ -11,6 +11,7 @@
 pub mod deleted_repo_sweep;
 pub mod gc;
 mod hook;
+mod hygiene;
 pub mod policy;
 pub mod recent;
 
@@ -109,6 +110,7 @@ pub async fn ensure_bare_repo(
     if !bare_repo.join("HEAD").is_file() {
         git::init_bare(bare_repo, format.await?).await?;
     }
+    git::disable_auto_maintenance(bare_repo).await?;
 
     let hooks_dir = bare_repo.join("hooks");
     tokio::fs::create_dir_all(&hooks_dir)
@@ -284,7 +286,11 @@ pub async fn sync_bare_repo_from_s3(remote: &crate::storage::remote::Remote, bar
     tokio::fs::create_dir_all(&dest_dir)
         .await
         .with_context(|| format!("creating {}", dest_dir.display()))?;
-    let missing: Vec<String> = remote_packs.into_iter().filter(|b| !local_packs.contains(b)).collect();
+    let missing: Vec<String> = remote_packs
+        .iter()
+        .filter(|b| !local_packs.contains(*b))
+        .cloned()
+        .collect();
     let dest_dir: &Path = &dest_dir;
     stream::iter(missing.iter().map(Ok::<_, anyhow::Error>))
         .try_for_each_concurrent(Some(DOWNLOAD_CONCURRENCY), |base_name| async move {
@@ -315,6 +321,10 @@ pub async fn sync_bare_repo_from_s3(remote: &crate::storage::remote::Remote, bar
     {
         git::set_head(bare_repo, head).await?;
     }
+
+    // After the refs: every object they name is in a listed pack, so dropping the rest loses nothing.
+    let listed: std::collections::HashSet<String> = remote_packs.into_iter().collect();
+    hygiene::prune_unlisted_packs(bare_repo, &listed).await?;
 
     // Best-effort: a failure to write the marker just means the next call
     // takes the slow path again instead of wrongly skipping a real sync.

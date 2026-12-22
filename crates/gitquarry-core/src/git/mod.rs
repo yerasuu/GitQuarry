@@ -1031,6 +1031,44 @@ pub async fn fsck_connectivity(git_dir: &Path, limit: std::time::Duration) -> Re
     })
 }
 
+/// Config a mirror must carry so git never packs on its own: its pack set has to stay the bucket's, and
+/// a pack git folds under a new name makes the next sync download everything again.
+const NO_AUTO_MAINTENANCE: [(&str, &str); 4] = [
+    ("gc.auto", "0"),
+    ("gc.autodetach", "false"),
+    ("receive.autogc", "false"),
+    ("maintenance.auto", "false"),
+];
+
+/// Sets [`NO_AUTO_MAINTENANCE`] in `git_dir`'s config. Idempotent: one `git config --list` when all of
+/// it is already there, which is every open but the first.
+pub async fn disable_auto_maintenance(git_dir: &Path) -> Result<()> {
+    let current = run_text(
+        Some(git_dir),
+        &[OsStr::new("config"), OsStr::new("--local"), OsStr::new("--list")],
+    )
+    .await?;
+    for (key, value) in NO_AUTO_MAINTENANCE {
+        let set = current.lines().any(|line| {
+            line.split_once('=')
+                .is_some_and(|(k, v)| k.eq_ignore_ascii_case(key) && v == value)
+        });
+        if !set {
+            run(
+                Some(git_dir),
+                &[
+                    OsStr::new("config"),
+                    OsStr::new("--local"),
+                    OsStr::new(key),
+                    OsStr::new(value),
+                ],
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 /// `git init --bare` in `format`, never the server git's
 /// `init.defaultObjectFormat` (see [`ObjectFormat`]).
 pub async fn init_bare(path: &Path, format: ObjectFormat) -> Result<()> {
