@@ -271,3 +271,42 @@ fn grace_seconds_remaining_hits_zero_once_expired() {
         0
     );
 }
+
+/// The Files driver, because its delete reports a key whose lock it can't
+/// take as unconfirmed instead of failing, which is how a backend's
+/// best-effort batch delete looks when part of it doesn't land.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_wipe_that_leaves_objects_fails_and_can_run_again() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    let ctx = gitquarry_core::app::AppContext {
+        backend: gitquarry_test_support::files_backend(&bucket),
+        ..gitquarry_test_support::ctx(dir.path())
+    };
+    let resolved = repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let stuck = format!("repos/{}/objects/pack/stuck.pack", resolved.uid.as_str());
+    ctx.backend().put_cas(&stuck, b"pack".to_vec(), None).await.unwrap();
+    let lock = bucket.join(format!("{stuck}.s3dblock"));
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    repo::delete(&ctx, &resolved, "team/proj").await.unwrap();
+
+    let failed = repo::purge(&ctx, &resolved, "team/proj").await;
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(failed.is_err());
+    // The config outlives the rest, so the half-wiped repo is still found
+    // as deleted and claimed, and can't be restored into a broken state.
+    let (config, _etag) = resolved.remote.get_repo_config().await.unwrap();
+    assert!(config.deleted_at.is_some());
+    assert!(config.purge_started_at.is_some());
+    assert!(repo::restore(&ctx, &resolved).await.is_err());
+
+    repo::purge(&ctx, &resolved, "team/proj").await.unwrap();
+    let prefix = format!("repos/{}/", resolved.uid.as_str());
+    assert!(ctx.backend().list_prefix(&prefix).await.unwrap().is_empty());
+}

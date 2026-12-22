@@ -16,6 +16,9 @@ pub use release_trash::{TrashCause, TrashEntry, TrashId, TrashKind, TrashRefusal
 /// Name of the object that acts as a repo's source of truth: refs + HEAD.
 /// Always updated via compare-and-swap on its etag.
 pub const MANIFEST_SUFFIX: &str = "refs.json";
+/// Where `RepoConfig` sits under a repo prefix; the entity's own suffix
+/// without its leading `/`.
+const REPO_CONFIG_SUFFIX: &str = ".conf/config.json";
 const PACK_PREFIX: &str = "objects/pack";
 const LFS_PREFIX: &str = "lfs";
 const RELEASES_PREFIX: &str = "releases";
@@ -317,10 +320,37 @@ impl Remote {
     /// confirms the batch delete — the caller is the one that has to make
     /// sure this is really what an operator wanted (see
     /// `webui::repo_settings`'s confirmation-by-typing-the-name).
+    ///
+    /// `config.json` goes last, after everything else is confirmed gone:
+    /// while it stays, the repo is still listed, still soft-deleted and
+    /// still carries its purge claim, so a wipe that stopped half-way can be
+    /// found and run again instead of leaving objects no listing reaches.
+    ///
+    /// # Errors
+    ///
+    /// The listing failed, or the backend didn't confirm every delete (a
+    /// best-effort `delete_many` answers that with a count, not an error).
     pub async fn delete_all(&self) -> Result<()> {
         let prefix = self.key("");
-        let keys = list_all_keys(self.backend.as_ref(), &prefix).await?;
-        self.backend.delete_many(&keys).await.map(|_| ())
+        let config_key = self.key(REPO_CONFIG_SUFFIX);
+        let (config, rest): (Vec<_>, Vec<_>) = list_all_keys(self.backend.as_ref(), &prefix)
+            .await?
+            .into_iter()
+            .partition(|key| *key == config_key);
+        for keys in [rest, config] {
+            if keys.is_empty() {
+                continue;
+            }
+            let outcome = self.backend.delete_many(&keys).await?;
+            if outcome.confirmed < outcome.attempted {
+                anyhow::bail!(
+                    "{} of {} objects under {prefix} weren't deleted",
+                    outcome.attempted - outcome.confirmed,
+                    outcome.attempted
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Deletes every object under one *sub*-prefix of this repo
