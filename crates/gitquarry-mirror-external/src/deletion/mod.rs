@@ -13,6 +13,7 @@ pub mod command;
 mod pending;
 mod plan;
 mod preview;
+mod release_trash_command;
 mod restore;
 
 pub(crate) use apply::run_deletions;

@@ -53,7 +53,8 @@
 //!   [`gitquarry_mirror_external::publish::inverse::backfill`].
 //! - `mirror deletions` / `mirror restore`: human-run, lists an external
 //!   mirror's deletion queue and records, and restores a ref it deleted —
-//!   see [`gitquarry_mirror_external::deletion::command`].
+//!   see [`gitquarry_mirror_external::deletion::command`]; `mirror
+//!   releases-trash` lists, restores and purges the release trash the same way.
 //! - `publish-inbound-dry-run`: human-run, says whether one public pull
 //!   request of a publish mirror translates into private commits, writing
 //!   nothing — see [`gitquarry_mirror_external::publish::inbound`].

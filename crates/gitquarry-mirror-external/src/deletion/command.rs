@@ -26,6 +26,11 @@ usage:
                         [--local-offset N] [--remote-offset N] [--bucket NAME]
   gitquarry mirror force --repo OWNER/NAME --mirror ID --ref REF --direction local|remote
                          [--apply --confirm-ref REF [--confirm-head]] [--bucket NAME]
+  gitquarry mirror restore --repo OWNER/NAME --release TAG [--apply] [--bucket NAME]
+  gitquarry mirror releases-trash list|restore|purge ...
+
+'releases-trash' and 'restore --release' (see 'gitquarry mirror releases-trash
+--help') list, restore and purge the releases the trash holds.
 
 'diff' and 'force' (see 'gitquarry mirror diff --help') look at, and overwrite
 one side of, a ref that diverged between the repo and the mirror's remote.
@@ -136,6 +141,13 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
 pub async fn run(rest: &[String]) -> Result<()> {
     if matches!(rest.first().map(String::as_str), Some("diff" | "force")) {
         return crate::force::command::run(rest).await;
+    }
+    if let Some("releases-trash") = rest.first().map(String::as_str) {
+        return super::release_trash_command::run(&rest[1..]).await;
+    }
+    // `restore --release TAG` is the release trash's restore, not a ref's.
+    if rest.first().is_some_and(|sub| sub == "restore") && rest.iter().any(|arg| arg == "--release") {
+        return super::release_trash_command::run(rest).await;
     }
     let Some(args) = parse_args(rest)? else {
         return Ok(());
