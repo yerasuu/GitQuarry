@@ -1,6 +1,8 @@
 use axum::Router;
 use axum::routing::get;
 use gitquarry_wire::shutdown::{Grace, ModuleShutdown};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -102,4 +104,26 @@ async fn tracked_tasks_hold_the_drain_and_ticks_stop() {
         "didn't wait for the task"
     );
     assert!(passes_rx.await.unwrap() >= 1);
+}
+
+/// An idle server is over as soon as the drain starts: repeated, since which
+/// of the two is seen first is up to the scheduler.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tracked_task_is_waited_for_even_when_the_server_is_already_idle() {
+    for _ in 0..50 {
+        let shutdown = ModuleShutdown::default();
+        let written = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&written);
+        shutdown.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            done.store(true, Ordering::SeqCst);
+        });
+        let (_, task) = start(&shutdown, Grace::try_from(10).unwrap(), Duration::ZERO).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        shutdown.begin_drain();
+
+        task.await.unwrap().unwrap();
+
+        assert!(written.load(Ordering::SeqCst), "the task was cut");
+    }
 }

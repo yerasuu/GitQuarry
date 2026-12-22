@@ -176,10 +176,18 @@ impl ModuleShutdown {
             .with_graceful_shutdown(self.drain.clone().cancelled_owned())
             .into_future();
         tokio::pin!(server);
-        tokio::select! {
-            served = &mut server => return served.with_context(|| format!("{module}'s web server failed")),
-            () = self.drain.cancelled() => {}
-        }
+        let ended = tokio::select! {
+            served = &mut server => Some(served),
+            () = self.drain.cancelled() => None,
+        };
+        // A server with no open connection ends the moment the drain starts, so it may well
+        // be seen first; the tracked tasks still have to be waited for then.
+        let ended = match ended {
+            Some(served) if !self.is_draining() => {
+                return served.with_context(|| format!("{module}'s web server failed"));
+            }
+            ended => ended,
+        };
 
         let started = Instant::now();
         info!(
@@ -190,7 +198,10 @@ impl ModuleShutdown {
             "draining: new connections are refused"
         );
         let idle = async {
-            let served = (&mut server).await;
+            let served = match ended {
+                Some(served) => served,
+                None => (&mut server).await,
+            };
             self.tasks.wait().await;
             served
         };

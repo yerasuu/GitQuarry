@@ -285,6 +285,9 @@ serves for the running version.
 - Stopping federation no longer waits up to a minute for a gossip tick under
   way: its announces and checks are dropped at once. A peer being auto-linked
   at that moment is still written whole.
+- Stopping an idle `gitquarry-federation`, `-tracker` or `-artifacts` always
+  waits for its background work within the grace; now and then it exited
+  without waiting.
 - Federation's public rate limit (`/_api/*`, `/_federation/*`) counts each
   client as core's own limits do: behind a reverse proxy with
   `trust_forwarded_for = true`, the address the proxy names rather than the
