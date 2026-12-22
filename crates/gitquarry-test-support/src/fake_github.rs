@@ -65,6 +65,9 @@ pub struct FakeGitHubInner {
     next_asset_id: u64,
     /// `Some(())`: the next asset upload answers `502` and clears itself.
     fail_next_upload_502: bool,
+    /// The next asset upload is cut: it answers `502` but leaves the asset
+    /// behind in the `starter` state, and clears itself.
+    cut_next_upload: bool,
     /// Release-immutability mode: deleting a release, an asset or the tag
     /// it points at answers `422` exactly as an immutable GitHub release
     /// does, so the sync has to surface the refusal.
@@ -201,6 +204,13 @@ impl FakeGitHub {
     /// transient failure the upload retry logic has to survive.
     pub fn fail_next_upload_502(&self) {
         self.shared.inner.write().unwrap().fail_next_upload_502 = true;
+    }
+
+    /// The next asset upload answers `502` after storing the asset in the
+    /// `starter` state, as GitHub does when an upload breaks off half way;
+    /// clears itself.
+    pub fn cut_next_upload(&self) {
+        self.shared.inner.write().unwrap().cut_next_upload = true;
     }
 
     /// The download host redirects to itself `hops` more times before it
@@ -591,6 +601,12 @@ fn delete_asset(state: &RwLock<FakeGitHubInner>, asset_id: &str) -> Response {
     gh.assets.retain(|a| a.id != id);
     if gh.assets.len() == before {
         return StatusCode::NOT_FOUND.into_response();
+    }
+    // The release's own listing drops it too, as github.com's does.
+    for release in &mut gh.releases {
+        if let Some(Value::Array(assets)) = release.body.get_mut("assets") {
+            assets.retain(|a| a["id"].as_u64() != Some(id));
+        }
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -1083,6 +1099,8 @@ fn upload_asset(state: &RwLock<FakeGitHubInner>, rel_id: &str, query: &str, body
     }
     gh.next_asset_id += 1;
     let id = gh.next_asset_id;
+    let cut = std::mem::take(&mut gh.cut_next_upload);
+    let state = if cut { "starter" } else { "uploaded" };
     let digest = if gh.misreport_digest {
         "0".repeat(64)
     } else {
@@ -1102,7 +1120,7 @@ fn upload_asset(state: &RwLock<FakeGitHubInner>, rel_id: &str, query: &str, body
             "name": name,
             "size": body.len(),
             "digest": format!("sha256:{digest}"),
-            "state": "uploaded",
+            "state": state,
             "browser_download_url": format!("/releases/{rel_id}/assets/{id}/download"),
         });
         r.body["assets"] = match r.body.get("assets") {
@@ -1113,6 +1131,9 @@ fn upload_asset(state: &RwLock<FakeGitHubInner>, rel_id: &str, query: &str, body
             }
             _ => Value::Array(vec![entry]),
         };
+    }
+    if cut {
+        return (StatusCode::BAD_GATEWAY, axum::Json(json!({"message": "bad gateway"}))).into_response();
     }
     let asset_json = json!({
         "id": id,
