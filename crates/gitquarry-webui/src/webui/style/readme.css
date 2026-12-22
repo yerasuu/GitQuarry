@@ -80,3 +80,13 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 }
 h3 { font-size: 1em; color: var(--fg2); margin: 1.2em 0 0.4em; }
 h4 { font-size: 0.95em; color: var(--accent); margin: 1em 0 0.4em; border-bottom: 1px solid var(--border); padding-bottom: 0.2em; }
+
+/* A task box an editor can toggle is a submit button drawn as a checkbox, so
+   it works without script under the strict CSP. */
+.task-form { display: inline; margin: 0; }
+.task-box {
+  appearance: none; display: inline-block; width: 1em; height: 1em; padding: 0; margin: 0 0.3em 0 0;
+  vertical-align: -0.15em; border: 1px solid var(--border); border-radius: 3px; background: transparent; cursor: pointer;
+}
+.task-box-checked { background: var(--accent); border-color: var(--accent); }
+.task-box-checked::after { content: "\2713"; display: block; line-height: 1; text-align: center; color: var(--bg); font-size: 0.8em; }

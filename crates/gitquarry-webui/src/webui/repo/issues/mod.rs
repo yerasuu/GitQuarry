@@ -180,11 +180,24 @@ async fn render_body(ctx: &AppContext, target: &ResolvedRepo, repo_name: &str, b
     crate::webui::markdown::render_with_mentions(body, &mentions)
 }
 
+/// [`render_body`] for the issue's own body, whose task boxes post a toggle.
+async fn render_issue_body(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    repo_name: &str,
+    tasks: &crate::webui::markdown::TaskBoxes<'_>,
+    body: &str,
+) -> String {
+    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, body).await;
+    crate::webui::markdown::render_with_tasks(body, &mentions, tasks)
+}
+
 mod composer;
 mod handlers;
 
 pub(crate) use handlers::{
     handler_bulk_post, handler_close_post, handler_comment_delete_post, handler_comment_edit_post,
     handler_comment_post, handler_create_post, handler_edit_post, handler_field_post, handler_issues_suggest,
-    handler_preview_post, handler_relations_post, handler_reopen_post, handler_transition_post, handler_users_suggest,
+    handler_preview_post, handler_relations_post, handler_reopen_post, handler_task_post, handler_transition_post,
+    handler_users_suggest,
 };

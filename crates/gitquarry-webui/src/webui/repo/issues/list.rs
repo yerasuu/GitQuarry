@@ -479,6 +479,8 @@ pub async fn render_issues_list(
                     td { (issue.number) }
                     td {
                         a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) }
+                        @let (done, total) = crate::webui::markdown::task_counts(&issue.body);
+                        @if total > 0 { " " span class="muted" { (t::task_progress(locale, done, total)) } }
                         @for name in &issue.labels {
                             " " (label_pill(name, label_colors.get(name.as_str()).copied().unwrap_or("#999999")))
                         }

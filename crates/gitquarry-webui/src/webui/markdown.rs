@@ -52,17 +52,133 @@ pub(crate) enum MentionKind {
 /// fenced block or a backtick span is code and must survive verbatim, and
 /// one inside an existing link would nest an `<a>` in an `<a>`.
 pub(crate) fn render_with_mentions(markdown: &str, mentions: &HashMap<(MentionKind, u64), String>) -> String {
-    let options = Options::ENABLE_TABLES
+    render_inner(markdown, mentions, None)
+}
+
+/// [`render_with_mentions`] with each task-list marker drawn as an issue's
+/// task box: a toggle form for an editor, a disabled checkbox otherwise.
+pub(crate) fn render_with_tasks(
+    markdown: &str,
+    mentions: &HashMap<(MentionKind, u64), String>,
+    tasks: &TaskBoxes<'_>,
+) -> String {
+    render_inner(markdown, mentions, Some(tasks))
+}
+
+/// What a task box needs to post its own toggle back to `/_issues/task`.
+pub(crate) struct TaskBoxes<'a> {
+    pub repo: &'a str,
+    pub number: u64,
+    pub version: Option<&'a str>,
+    pub csrf_html: &'a str,
+    pub editable: bool,
+    pub check_label: &'a str,
+    pub uncheck_label: &'a str,
+}
+
+fn options() -> Options {
+    Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_GFM;
-    let parser = Parser::new_ext(markdown, options);
+        | Options::ENABLE_GFM
+}
+
+fn render_inner(
+    markdown: &str,
+    mentions: &HashMap<(MentionKind, u64), String>,
+    tasks: Option<&TaskBoxes<'_>>,
+) -> String {
+    let parser = Parser::new_ext(markdown, options());
     let events = highlight_code_blocks(parser);
     let events = link_mentions(events, mentions);
+    let events = match tasks {
+        Some(tasks) => draw_task_boxes(events, tasks),
+        None => events,
+    };
     let mut out = String::new();
     html::push_html(&mut out, events.into_iter());
     out
+}
+
+/// Done and total task-list items in `markdown`, counted by the same parser
+/// pass [`toggle_task`] indexes with, so `n/m` and the boxes agree.
+pub(crate) fn task_counts(markdown: &str) -> (usize, usize) {
+    let mut done = 0;
+    let mut total = 0;
+    for event in Parser::new_ext(markdown, options()) {
+        if let Event::TaskListMarker(checked) = event {
+            total += 1;
+            done += usize::from(checked);
+        }
+    }
+    (done, total)
+}
+
+/// `markdown` with its `index`th task marker flipped, `None` if it has no
+/// such task. Markers are the parser's own, so a `- [ ]` inside a fence or a
+/// backtick span is never counted, and only the one byte between the
+/// brackets changes: the rest of the body stays byte for byte.
+pub(crate) fn toggle_task(markdown: &str, index: usize) -> Option<String> {
+    let (checked, range) = Parser::new_ext(markdown, options())
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::TaskListMarker(checked) => Some((checked, range)),
+            _ => None,
+        })
+        .nth(index)?;
+    let open = range.start + markdown[range.clone()].find('[')?;
+    let mark = open + 1;
+    let replacement = if checked { " " } else { "x" };
+    let mut flipped = String::with_capacity(markdown.len());
+    flipped.push_str(&markdown[..mark]);
+    flipped.push_str(replacement);
+    flipped.push_str(markdown.get(mark + 1..)?);
+    Some(flipped)
+}
+
+fn draw_task_boxes<'a>(events: Vec<Event<'a>>, tasks: &TaskBoxes<'_>) -> Vec<Event<'a>> {
+    let mut index = 0usize;
+    events
+        .into_iter()
+        .map(|event| match event {
+            Event::TaskListMarker(checked) => {
+                let html = task_box(index, checked, tasks);
+                index += 1;
+                Event::Html(CowStr::from(html))
+            }
+            other => other,
+        })
+        .collect()
+}
+
+fn task_box(index: usize, checked: bool, tasks: &TaskBoxes<'_>) -> String {
+    let id = format!("issue-task-{index}");
+    if !tasks.editable {
+        let state = if checked { " checked" } else { "" };
+        return format!("<input type=\"checkbox\" id=\"{id}\" disabled{state}> ");
+    }
+    let (class, label) = if checked {
+        ("task-box task-box-checked", tasks.uncheck_label)
+    } else {
+        ("task-box", tasks.check_label)
+    };
+    let version = tasks
+        .version
+        .map(|v| format!("<input type=\"hidden\" name=\"version\" value=\"{}\">", esc(v)))
+        .unwrap_or_default();
+    format!(
+        "<form method=\"post\" action=\"/_issues/task\" class=\"task-form\">{csrf}\
+         <input type=\"hidden\" name=\"repo\" value=\"{repo}\">\
+         <input type=\"hidden\" name=\"number\" value=\"{number}\">\
+         <input type=\"hidden\" name=\"index\" value=\"{index}\">{version}\
+         <button type=\"submit\" id=\"{id}\" class=\"{class}\" role=\"checkbox\" aria-checked=\"{checked}\" \
+         aria-label=\"{label}\" title=\"{label}\"></button></form> ",
+        csrf = tasks.csrf_html,
+        repo = esc(tasks.repo),
+        number = tasks.number,
+        label = esc(label),
+    )
 }
 
 /// Rewrites `#123` and `!123` inside prose text events into link events. Inline code

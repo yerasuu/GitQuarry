@@ -1,9 +1,10 @@
 use super::fields::{FieldChoices, IssueField};
 use super::{
-    can_manage, can_moderate_comments, composer, render_body, sidebar, state_label, status_label, timeline,
-    tracker_unavailable,
+    can_manage, can_moderate_comments, composer, render_body, render_issue_body, sidebar, state_label, status_label,
+    timeline, tracker_unavailable,
 };
 use crate::auth::web::login;
+use crate::webui::markdown::{self, TaskBoxes};
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -249,7 +250,17 @@ pub async fn render_issue_detail(
         .collect();
     let csrf_html = csrf_field(headers);
     let choices = FieldChoices::new(&config);
-    let body_html = render_body(ctx, target, repo_name, &issue.body).await;
+    let tasks = TaskBoxes {
+        repo: repo_name,
+        number: issue.number,
+        version: issue.version.as_deref(),
+        csrf_html: &csrf_html,
+        editable: can_manage,
+        check_label: &t::task_check_label(locale),
+        uncheck_label: &t::task_uncheck_label(locale),
+    };
+    let body_html = render_issue_body(ctx, target, repo_name, &tasks, &issue.body).await;
+    let (tasks_done, tasks_total) = markdown::task_counts(&issue.body);
     let mut comment_htmls = Vec::with_capacity(comments.len());
     for comment in &comments {
         comment_htmls.push(render_body(ctx, target, repo_name, &comment.body).await);
@@ -275,6 +286,9 @@ pub async fn render_issue_detail(
         }
         @if !issue.body.is_empty() {
             p { (PreEscaped(&body_html)) }
+        }
+        @if tasks_total > 0 {
+            p class="muted" id="issue-task-progress" { (t::task_progress(locale, tasks_done, tasks_total)) }
         }
         (render_issue_actions(&issue, &config, can_manage, repo_name, &csrf_html, locale))
 

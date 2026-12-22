@@ -273,3 +273,14 @@ msg!(events_unavailable_hint() {
     Locale::Es => "No se pudo cargar el historial de cambios; se muestran solo los comentarios.",
     Locale::En => "The change history could not be loaded; only comments are shown.",
 });
+
+msg!(task_progress(done: usize, total: usize) {
+    Locale::Es => "{done}/{total} tareas",
+    Locale::En => "{done}/{total} tasks",
+});
+msg!(task_check_label() { Locale::Es => "marcar la tarea como hecha", Locale::En => "mark the task as done" });
+msg!(task_uncheck_label() { Locale::Es => "marcar la tarea como pendiente", Locale::En => "mark the task as not done" });
+msg!(task_not_found() {
+    Locale::Es => "esa tarea ya no existe en el issue",
+    Locale::En => "that task is no longer in the issue",
+});
