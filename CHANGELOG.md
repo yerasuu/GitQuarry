@@ -277,6 +277,12 @@ serves for the running version.
   runs an earlier version or has no `own_*_base_url`, is neither gossiped nor
   auto-linked, and a linked peer only counts as a source for an instance it
   linked under the name that instance announces.
+- Only peers an admin linked count towards `auto_link_min_sources`; an
+  auto-linked peer used to count too, so a few bad links could bring in more.
+  An instance with fewer manually linked peers than that no longer auto-links
+  anything: link more by hand, or lower it. To make an auto-linked peer a
+  source, unlink it and link it again on `/_peers`; raising its access level
+  doesn't.
 - Federation only auto-links when `own_web_base_url` and `own_git_base_url`
   are set: without them it can't tell itself from a candidate.
 - Gossip forgets: an entry nobody has reported for 24 h, and a linked peer's

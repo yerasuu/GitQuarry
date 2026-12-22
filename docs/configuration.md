@@ -162,7 +162,7 @@ address with the `/_internal` path, for example
 and `own_git_base_url` (this instance's public URLs, both needed to start
 gossip or a sister handshake; held to the same rule as a peer's, so `https://`
 and no internal address unless `allow_insecure_peers = true`), `seed_peers` (default none), `gossip_interval_secs` (300),
-`auto_link_min_sources` (3, at least 1), `auto_link_min_age_secs` (86400),
+`auto_link_min_sources` (3, at least 1; only manually linked peers count), `auto_link_min_age_secs` (86400),
 `rate_limit_public_max` (60) and `rate_limit_public_window_secs` (60) for
 unauthenticated `/_api/*` and `/_federation/*` callers per client address,
 `rate_limit_token_max` (120) and `rate_limit_token_window_secs` (60) per token

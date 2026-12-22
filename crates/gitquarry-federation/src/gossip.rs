@@ -370,7 +370,7 @@ impl GossipTable {
 
     /// Not-yet-linked candidates whose corroboration already clears both
     /// bars — `reported_by` restricted to names that are *currently*
-    /// linked and unbanned in `peers`, evaluated now rather than cached,
+    /// linked by hand and unbanned in `peers`, evaluated now rather than cached,
     /// since a source's own linked status can change after it reported.
     /// Both conditions required: source-count alone is spammable in a
     /// burst from freshly-created sock-puppet "peers", age alone is
@@ -392,7 +392,7 @@ impl GossipTable {
         let instances: HashSet<String> = peers.iter().filter_map(|p| instance_key(&p.web_base_url)).collect();
         let sources: HashMap<&str, String> = peers
             .iter()
-            .filter(|p| !p.banned)
+            .filter(|p| is_source(p))
             .filter_map(|p| Some((p.name.as_str(), instance_key(&p.web_base_url)?)))
             .collect();
         let map = self.inner.read().expect("gossip table lock poisoned");
@@ -531,9 +531,18 @@ pub(crate) async fn ingest(
     while set.join_next().await.is_some() {}
 }
 
-/// What this instance already knows of the instances its linked peers list,
-/// by [`instance_key`].
+/// Whether `peer`'s word counts towards an auto-link: only one an admin linked.
+/// Were an auto-linked peer's enough, a few bad links would vouch for the next
+/// ones with nobody here having chosen any of them.
+fn is_source(peer: &Peer) -> bool {
+    !peer.banned && !peer.auto_linked
+}
+
+/// What this instance already knows of its linked peers and, by
+/// [`instance_key`], of the instances they list.
 struct Known {
+    /// Names of the peers [`is_source`] holds for.
+    sources: HashSet<String>,
     linked: HashSet<String>,
     /// Banned here, or this instance itself: neither dialed nor kept.
     ignored: HashSet<String>,
@@ -543,12 +552,13 @@ struct Known {
 /// linked it, and credits each verified entry to `peer` — the only way a
 /// candidate gains a reporter, since an inbound announce can't prove who
 /// sent it. A list `peer` doesn't mark as its own linked peers (an older
-/// version's) is only discovery and credits nobody; neither does an entry
-/// already linked here, which would use up what `peer` may vouch for. Capped
-/// like an inbound announce: a linked peer is trusted to vouch, not to make
-/// this instance dial an unbounded list. `checks` is the whole tick's, so what
-/// several peers list is dialed once; waiting for a dial another peer's list
-/// started takes only one of this peer's own slots.
+/// version's), or from a peer that isn't a source, is only discovery and
+/// credits nobody; neither does an entry already linked here, which would use
+/// up what `peer` may vouch for. Capped like an inbound announce: a linked peer
+/// is trusted to vouch, not to make this instance dial an unbounded list.
+/// `checks` is the whole tick's, so what several peers list is dialed once;
+/// waiting for a dial another peer's list started takes only one of this
+/// peer's own slots.
 async fn corroborate_from(checks: Arc<Checks>, peer_name: String, web_base_url: String, known: Arc<Known>) {
     let fetched = {
         let Ok(_permit) = checks.permits.acquire().await else {
@@ -576,7 +586,8 @@ async fn corroborate_from(checks: Arc<Checks>, peer_name: String, web_base_url: 
         if known.ignored.contains(&instance) {
             continue;
         }
-        let reporter = (vouched && !known.linked.contains(&instance)).then(|| peer_name.clone());
+        let reporter = (vouched && known.sources.contains(&peer_name) && !known.linked.contains(&instance))
+            .then(|| peer_name.clone());
         let (checks, own) = (Arc::clone(&checks), Arc::clone(&own));
         set.spawn(async move {
             let Ok(_own) = own.acquire_owned().await else {
@@ -688,6 +699,7 @@ pub async fn run_auto_link_tick(
             .filter_map(|p| instance_key(&p.web_base_url))
     };
     let known = Arc::new(Known {
+        sources: peers.iter().filter(|p| is_source(p)).map(|p| p.name.clone()).collect(),
         linked: keys(false).collect(),
         ignored: keys(true).chain(own.clone()).collect(),
     });

@@ -128,7 +128,7 @@ core's bucket (`driver`, `bucket`, ...). Secret values accept `env:NAME`,
 | `own_web_base_url`, `own_git_base_url` | none | This instance's public URLs. Both are needed to initiate gossip and to take part in a sister handshake. They follow the rule for a peer's URLs: `https://` (the git one may be `ssh://`) and no internal address or `localhost`, unless `allow_insecure_peers`. Without them the instance still answers gossip but never initiates it, and answers a sister handshake with 503. If the git URL is not on the web URL's host a warning is logged, since other instances drop such an instance from gossip. |
 | `seed_peers` | `[]` | Gossip bootstrap web URLs. An invalid one (or `http://` without the opt-in) stops startup. |
 | `gossip_interval_secs` | `300` | Period of the gossip and auto-link tick. |
-| `auto_link_min_sources` | `3` | Linked peers that must vouch for a candidate. `0` is refused. |
+| `auto_link_min_sources` | `3` | Manually linked peers that must vouch for a candidate (auto-linked ones do not count). `0` is refused. |
 | `auto_link_min_age_secs` | `86400` | Minimum time a candidate has been in the gossip table before auto-link. |
 | `rate_limit_public_max` | `60` | Requests per window, unauthenticated, per client address. |
 | `rate_limit_public_window_secs` | `60` | |
@@ -373,7 +373,8 @@ mirror sweep.
   peer. A list without `vouched: true` (an older version, which lists everything
   it heard of) credits nobody.
 - **Auto-link**: a candidate not yet linked is promoted when at least
-  `auto_link_min_sources` linked peers (at least 1, told apart by the host and
+  `auto_link_min_sources` **manually** linked peers (an auto-linked one never
+  counts, whatever its level; at least 1, told apart by the host and
   port of their web URL) vouch for it AND it has been in the table
   for at least `auto_link_min_age_secs`. Both conditions are required. Promotion
   uses the same path as a manual add (including the `/_api/instance` round trip)

@@ -33,6 +33,8 @@
 >   token-as-git-credential feature the "future compatibility" note below defers
 >   is built, and its answer is `{ok, username, write}`.
 > - The sister handshake also has `POST /_federation/sister/verify`.
+> - Only manually linked peers count as auto-link sources, and a candidate has to
+>   confirm its `instance_name` at its own URL.
 > - The auto-link age is the time since the candidate was first seen in the
 >   gossip table, and the table evicts anonymous entries before vouched ones.
 > - `Peer.rate_limit_override` is settable on `/_peers` (`set_rate_limit`).

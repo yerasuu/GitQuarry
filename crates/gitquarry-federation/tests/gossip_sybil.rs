@@ -81,6 +81,17 @@ async fn store(state: &FederationState, name: &str, url: &str, banned: bool) {
         .unwrap();
 }
 
+async fn set_auto_linked(state: &FederationState, name: &str, auto_linked: bool) {
+    let (peer, etag) = Peer::get(state.backend.as_ref(), &state.cipher, name).await.unwrap();
+    let peer = Peer {
+        auto_linked,
+        ..peer.unwrap()
+    };
+    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, etag.as_deref())
+        .await
+        .unwrap();
+}
+
 async fn tick(state: &FederationState, min_sources: u32) {
     run_auto_link_tick(&ModuleShutdown::default(), state, min_sources, 0).await;
 }
@@ -265,4 +276,43 @@ async fn a_threshold_of_zero_still_takes_a_linked_source() {
     tick(&state, 0).await;
 
     assert!(!is_linked(&state, "evil").await);
+}
+
+/// Nobody here chose an auto-linked peer: were its word enough to link the
+/// next one, a few bad links would bring in as many as they like.
+#[tokio::test]
+async fn an_auto_linked_peer_is_not_a_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _) = spawn_instance(dir.path(), "me").await;
+    let candidate = spawn_fake(true).await;
+    link_two_sources(&state, &[wire("candidate", &candidate.url)]).await;
+    set_auto_linked(&state, "source-y", true).await;
+
+    tick(&state, 2).await;
+    assert!(!is_linked(&state, "candidate").await);
+
+    set_auto_linked(&state, "source-y", false).await;
+    tick(&state, 2).await;
+    assert!(is_linked(&state, "candidate").await);
+}
+
+/// Nor may it hold a name against the instance a manually linked peer lists under it.
+#[tokio::test]
+async fn an_auto_linked_peer_cannot_reserve_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _) = spawn_instance(dir.path(), "me").await;
+    let (squatter, honest) = (spawn_fake(true).await, spawn_fake(true).await);
+    let auto = spawn_fake(true).await;
+    auto.lists.set(vec![wire("honest", &squatter.url)]).unwrap();
+    store(&state, "auto", &auto.url, false).await;
+    set_auto_linked(&state, "auto", true).await;
+    tick(&state, 2).await;
+    link_two_sources(&state, &[wire("honest", &honest.url)]).await;
+
+    tick(&state, 2).await;
+
+    let linked = access::get_peer(state.backend.as_ref(), &state.cipher, "honest")
+        .await
+        .unwrap();
+    assert_eq!(linked.map(|p| p.web_base_url), Some(honest.url));
 }
