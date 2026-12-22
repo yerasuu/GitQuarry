@@ -21,10 +21,11 @@
 use crate::access;
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::time::now_secs;
+use crate::user_error::UserError;
 use crate::validate::{
     MAX_BAN_REASON_CHARS, MAX_BANNED_BY_CHARS, PeerTransport, clamp_ban_text, validate_git_base_url,
 };
-use anyhow::{Result, bail};
+use anyhow::Result;
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cas, Cipher};
@@ -85,16 +86,19 @@ pub struct SisterBanEntry {
 pub async fn request(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<String> {
     let (peer, etag) = Peer::get(backend, cipher, name).await?;
     let Some(mut peer) = peer else {
-        bail!("no such linked peer: {name}");
+        return Err(UserError::new(format!("no such linked peer: {name}")).into());
     };
     if peer.banned {
-        bail!("'{name}' is banned — unban it first");
+        return Err(UserError::new(format!("'{name}' is banned — unban it first")).into());
     }
     if peer.auto_linked {
-        bail!("'{name}' was auto-linked via gossip — sister status requires a manually-linked peer");
+        return Err(UserError::new(format!(
+            "'{name}' was auto-linked via gossip — sister status requires a manually-linked peer"
+        ))
+        .into());
     }
     if peer.sister_confirmed {
-        bail!("'{name}' is already a sister");
+        return Err(UserError::new(format!("'{name}' is already a sister")).into());
     }
     peer.sister_requested = true;
     peer.put(backend, cipher, etag.as_deref()).await?;
@@ -152,8 +156,8 @@ pub async fn receive_handshake(
     secret: &str,
     transport: PeerTransport,
 ) -> Result<bool> {
-    access::validate_peer_name(announcer_name)?;
-    access::validate_peer_credential(secret, "")?;
+    access::validate_peer_name(announcer_name).map_err(UserError::from_check)?;
+    access::validate_peer_credential(secret, "").map_err(UserError::from_check)?;
     let Some(peer) = access::get_peer(backend, cipher, announcer_name).await? else {
         return Ok(false);
     };
@@ -188,7 +192,7 @@ pub async fn receive_handshake(
     peer.sister_confirmed = true;
     peer.sister_requested = false;
     if peer.put(backend, cipher, etag.as_deref()).await? == Cas::Conflict {
-        bail!("'{announcer_name}' changed during the handshake, retry");
+        return Err(UserError::new(format!("'{announcer_name}' changed during the handshake, retry")).into());
     }
     Ok(true)
 }
@@ -198,10 +202,10 @@ pub async fn receive_handshake(
 pub async fn confirm_after_handshake(backend: &dyn Backend, cipher: &Cipher, name: &str, secret: &str) -> Result<()> {
     let (peer, etag) = Peer::get(backend, cipher, name).await?;
     let Some(mut peer) = peer else {
-        bail!("no such linked peer: {name}");
+        return Err(UserError::new(format!("no such linked peer: {name}")).into());
     };
     if peer.banned {
-        bail!("'{name}' was banned during the handshake");
+        return Err(UserError::new(format!("'{name}' was banned during the handshake")).into());
     }
     peer.sister_confirmed = true;
     peer.put(backend, cipher, etag.as_deref()).await?;
@@ -335,7 +339,10 @@ pub async fn apply_ban_event(
 ) -> Result<()> {
     match apply_one(backend, cipher, sister_name, event, &mut BanBudget::new(1)).await? {
         Applied::Done => Ok(()),
-        Applied::OverBudget => bail!("'{sister_name}' already has {MAX_BANS_PER_SISTER} bans standing here"),
+        Applied::OverBudget => Err(UserError::new(format!(
+            "'{sister_name}' already has {MAX_BANS_PER_SISTER} bans standing here"
+        ))
+        .into()),
     }
 }
 
@@ -346,7 +353,7 @@ async fn apply_one(
     event: &BanEventWire,
     budget: &mut BanBudget,
 ) -> Result<Applied> {
-    access::validate_peer_name(&event.peer_name)?;
+    access::validate_peer_name(&event.peer_name).map_err(UserError::from_check)?;
     let (existing, etag) = Peer::get(backend, cipher, &event.peer_name).await?;
     let peer = match (event.action, existing) {
         // Already banned here on someone else's word — most often this
@@ -358,12 +365,16 @@ async fn apply_one(
             return Ok(Applied::Done);
         }
         (BanAction::Ban, Some(peer)) if peer.sister_confirmed || peer.sister_requested => {
-            bail!("'{}' is a sister here; a sister's ban can't cut it off", peer.name);
+            return Err(UserError::new(format!(
+                "'{}' is a sister here; a sister's ban can't cut it off",
+                peer.name
+            ))
+            .into());
         }
         (BanAction::Ban, Some(peer)) if peer.sister_ban_overridden => return Ok(Applied::Done),
         (BanAction::Ban, existing) => {
             if existing.is_none() {
-                access::validate_new_peer_name(&event.peer_name)?;
+                access::validate_new_peer_name(&event.peer_name).map_err(UserError::from_check)?;
             }
             let refresh = existing.as_ref().is_some_and(|p| p.banned);
             let reason = event.reason.as_deref().map(|r| clamp_ban_text(r, MAX_BAN_REASON_CHARS));
@@ -456,10 +467,11 @@ pub async fn lift_bans_from(backend: &dyn Backend, cipher: &Cipher, sister_name:
             continue;
         };
         if lift(backend, cipher, peer, etag.as_deref()).await? == Cas::Conflict {
-            bail!(
+            return Err(UserError::new(format!(
                 "'{}' changed while the bans of '{sister_name}' were being lifted, retry",
                 listed.name
-            );
+            ))
+            .into());
         }
     }
     Ok(())

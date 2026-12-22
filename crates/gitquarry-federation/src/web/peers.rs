@@ -216,7 +216,7 @@ pub(crate) async fn handler_peers_post(
 async fn request_sister(state: &FederationState, name: &str) -> Option<String> {
     let secret = match crate::sister::request(state.backend.as_ref(), &state.cipher, name).await {
         Ok(secret) => secret,
-        Err(e) => return Some(e.to_string()),
+        Err(e) => return Some(explain("requesting sister status", &e)),
     };
     let Some(peer) = access::get_peer(state.backend.as_ref(), &state.cipher, name)
         .await
@@ -249,7 +249,8 @@ async fn request_sister(state: &FederationState, name: &str) -> Option<String> {
             "sister requested — waiting for '{name}' to request sister status back before this confirms"
         )),
         Err(e) => Some(format!(
-            "sister requested locally, but the handshake call to '{name}' failed: {e:#}"
+            "sister requested locally, but not confirmed: {}",
+            explain(&format!("the handshake call to '{name}'"), &e)
         )),
     }
 }

@@ -117,7 +117,8 @@ serves for the running version.
   command line and output and the peer's address, a comment the peer refuses
   shows its status but not its text, an unreachable federation isn't named by
   its loopback address, and `/_account/tokens` and `/_peers` don't show
-  bucket paths. The detail goes to the log.
+  bucket paths. A failed sister handshake doesn't either, and answers 502
+  instead of 400 when it isn't the caller's fault. The detail goes to the log.
 - A new peer name is limited to ASCII letters, digits, spaces and `.`, `_`,
   `-`, `:`, starting with a letter or a digit, so it can't imitate another
   peer or break a link; peers already linked under other names keep working.

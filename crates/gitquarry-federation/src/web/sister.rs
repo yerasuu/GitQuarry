@@ -7,6 +7,7 @@
 
 use crate::sister::{BanEventWire, SisterBanEntry};
 use crate::state::State_;
+use crate::user_error::{UserError, explain};
 use crate::{access, sister};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -28,6 +29,18 @@ fn json_error(status: StatusCode, message: &str) -> Response {
 fn storage_unavailable(error: &anyhow::Error) -> Response {
     tracing::error!(target: "gitquarry_federation::web::sister", error = %format!("{error:#}"), "couldn't read the peers for a sister");
     json_error(StatusCode::SERVICE_UNAVAILABLE, "storage unavailable, try again later")
+}
+
+/// A refusal the caller can act on is a 400 with its reason. Anything else
+/// broke on this side or on the way back to the caller, and its text names
+/// the bucket or a peer's address, so only the log gets it.
+fn failure(error: &anyhow::Error, what: &str) -> Response {
+    let status = if error.is::<UserError>() {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::BAD_GATEWAY
+    };
+    json_error(status, &explain(what, error))
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<String> {
@@ -69,7 +82,7 @@ pub(crate) async fn handler_handshake_post(State(state): State_, body: Bytes) ->
     .await
     {
         Ok(ok) => json_response(StatusCode::OK, &serde_json::json!({ "ok": ok })),
-        Err(e) => json_error(StatusCode::BAD_REQUEST, &format!("{e:#}")),
+        Err(e) => failure(&e, "the handshake"),
     }
 }
 
@@ -111,7 +124,7 @@ pub(crate) async fn handler_ban_event_post(State(state): State_, headers: Header
             state.peer_repos.forget();
             json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
         }
-        Err(e) => json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => failure(&e, "applying the ban event"),
     }
 }
 

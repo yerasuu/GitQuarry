@@ -5,6 +5,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use gitquarry_federation::access;
 use gitquarry_federation::entities::{Peer, PeerAccessLevel};
+use gitquarry_federation::gossip::GossipCandidateWire;
 use gitquarry_federation::state::FederationState;
 use gitquarry_federation::web::router;
 use gitquarry_test_support::{Page, federation_state, send};
@@ -115,6 +116,7 @@ async fn a_storage_failure_never_shows_the_bucket_on_a_page() {
         ("/_peers", "action=ban_peer&name=acme&reason=spam"),
         ("/_peers", "action=unban_peer&name=acme"),
         ("/_peers", "action=set_rate_limit&name=acme&rate_limit=5"),
+        ("/_peers", "action=request_sister&name=acme"),
     ] {
         let page = post(&state, path, "application/x-www-form-urlencoded", form).await;
         assert!(!page.body.contains(BUCKET_PATH), "{form}: {}", page.body);
@@ -148,6 +150,7 @@ async fn a_bad_form_still_says_what_is_wrong_with_it() {
             "invalid instance URL",
         ),
         ("/_peers", "action=ban_peer&name=acme", "a ban needs a reason"),
+        ("/_peers", "action=request_sister&name=nobody", "no such linked peer"),
     ] {
         let page = post(&state, path, "application/x-www-form-urlencoded", form).await;
         assert!(page.body.contains(told), "{form}: {}", page.body);
@@ -197,4 +200,68 @@ async fn a_fork_that_fails_never_names_core_or_the_peer_url() {
         "{}",
         unlisted.body
     );
+}
+
+fn announced(state: Arc<FederationState>) -> FederationState {
+    FederationState {
+        self_announce: Some(GossipCandidateWire {
+            name: "me".to_string(),
+            web_base_url: "https://me.example".to_string(),
+            git_base_url: "https://me.example".to_string(),
+        }),
+        ..Arc::unwrap_or_clone(state)
+    }
+}
+
+/// Nothing listens on port 1.
+const DEAD_PEER: &str = "http://127.0.0.1:1";
+
+#[tokio::test]
+async fn a_sister_request_that_cannot_reach_the_peer_does_not_name_its_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(announced(federation_state(dir.path(), "http://127.0.0.1:1/_internal")));
+    link_acme(&state, DEAD_PEER).await;
+    let form = "action=request_sister&name=acme";
+    let page = post(&state, "/_peers", "application/x-www-form-urlencoded", form).await;
+    let banner = page.body.split("<table").next().unwrap();
+    assert!(banner.contains("sister requested locally"), "{banner}");
+    assert!(banner.contains("try again later"), "{banner}");
+    assert!(!banner.contains(DEAD_PEER), "{banner}");
+}
+
+/// Anyone can call it.
+#[tokio::test]
+async fn a_failed_handshake_tells_the_caller_nothing_internal() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = announced(federation_state(dir.path(), "http://127.0.0.1:1/_internal"));
+    link_acme(&live, DEAD_PEER).await;
+    gitquarry_federation::sister::request(live.backend.as_ref(), &live.cipher, "acme")
+        .await
+        .unwrap();
+    let down = FederationState {
+        backend: Arc::new(Down),
+        ..live.clone()
+    };
+    let offer = |name: &str| serde_json::json!({ "instance_name": name, "secret": "shh" }).to_string();
+    for state in [Arc::new(live.clone()), Arc::new(down)] {
+        let page = post(
+            &state,
+            "/_federation/sister/handshake",
+            "application/json",
+            offer("acme"),
+        )
+        .await;
+        assert_eq!(page.status, StatusCode::BAD_GATEWAY, "{}", page.body);
+        assert!(!page.body.contains(BUCKET_PATH), "{}", page.body);
+        assert!(!page.body.contains(DEAD_PEER), "{}", page.body);
+    }
+    let page = post(
+        &Arc::new(live),
+        "/_federation/sister/handshake",
+        "application/json",
+        offer("../x"),
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST);
+    assert!(page.body.contains("invalid peer name"), "{}", page.body);
 }
