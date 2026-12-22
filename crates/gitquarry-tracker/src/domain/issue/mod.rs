@@ -22,12 +22,17 @@ mod comments;
 pub mod events;
 mod index;
 mod mentions;
+mod moderation;
 mod relations;
 mod workflow;
 
 pub use change::{IssueChange, change};
-pub use comments::{CommentEdit, add_comment, delete_comment, edit_comment, list_comments, list_comments_versioned};
+pub use comments::{
+    CommentEdit, Commenter, add_comment, add_comment_as, delete_comment, edit_comment, list_comments,
+    list_comments_versioned,
+};
 pub use mentions::merge_request_mentions;
+pub use moderation::{FlagChange, IssueFlag, MAX_PINNED, set_flag};
 pub use relations::{IssueRef, IssueRefs, IssueRelations, RelationsEdit, edit_relations, relations};
 pub use workflow::{close, close_referenced_by_merge_request, reopen, transition};
 

@@ -103,6 +103,12 @@ impl TrackerRefusal {
     pub fn is_edit_conflict(&self) -> bool {
         self.code == Some(TrackerErrorCode::EditConflict)
     }
+
+    /// The write would take the repo past a fixed cap, such as its pinned
+    /// issues, and nothing was written.
+    pub fn is_limit_reached(&self) -> bool {
+        self.code == Some(TrackerErrorCode::LimitReached)
+    }
 }
 
 impl std::fmt::Display for TrackerRefusal {
@@ -272,6 +278,17 @@ pub async fn transition_issue(tracker: &TrackerLink, uid: &Uid, number: u64, act
     .await
 }
 
+/// Locks, unlocks, pins or unpins `number`. `Ok(false)` means the issue
+/// changed under the write and nothing was written.
+pub async fn set_issue_flag(tracker: &TrackerLink, uid: &Uid, number: u64, req: &IssueFlagRequest) -> Result<bool> {
+    post(
+        tracker,
+        endpoint(tracker, uid, &["issues", &number.to_string(), "flag"])?,
+        req,
+    )
+    .await
+}
+
 pub async fn list_issue_comments(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<Vec<IssueCommentDto>> {
     Ok(get(
         tracker,
@@ -292,13 +309,23 @@ pub async fn list_issue_events(tracker: &TrackerLink, uid: &Uid, number: u64) ->
     .unwrap_or_default())
 }
 
-pub async fn add_issue_comment(tracker: &TrackerLink, uid: &Uid, number: u64, actor: &str, body: &str) -> Result<()> {
+/// `is_moderator` is whether `actor` is `Developer` or above on the repo,
+/// which a locked issue requires.
+pub async fn add_issue_comment(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    number: u64,
+    actor: &str,
+    body: &str,
+    is_moderator: bool,
+) -> Result<()> {
     post_empty(
         tracker,
         endpoint(tracker, uid, &["issues", &number.to_string(), "comments"])?,
         &AddIssueCommentRequest {
             actor: actor.to_string(),
             body: body.to_string(),
+            is_moderator,
         },
     )
     .await

@@ -18,6 +18,9 @@ pub enum TrackerErrorCode {
     /// `409`: the entity changed after the `version` the edit carried was
     /// read, and nothing was written.
     EditConflict,
+    /// `409`: the write would take the repo past a fixed cap (pinned
+    /// issues), and nothing was written.
+    LimitReached,
     /// A code from a newer tracker than this build knows, so a version skew
     /// between the two binaries doesn't turn a refusal into a parse error.
     #[serde(other)]

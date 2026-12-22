@@ -322,3 +322,37 @@ pub(super) async fn handler_issue_transition(
         Err(e) => error_response(e),
     }
 }
+
+pub(super) async fn handler_issue_flag(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<IssueFlagRequest>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
+    let expected_version = match validate::validate_version(req.expected_version.as_deref()) {
+        Ok(version) => version,
+        Err(e) => return json_error(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let change = issue::FlagChange {
+        actor,
+        is_moderator: req.is_moderator,
+        flag: match req.flag {
+            IssueFlagDto::Locked => issue::IssueFlag::Locked,
+            IssueFlagDto::Pinned => issue::IssueFlag::Pinned,
+        },
+        enabled: req.enabled,
+        expected_version,
+    };
+    match issue::set_flag(&state, &target, number, change, API_LOCALE).await {
+        Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}

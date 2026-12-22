@@ -108,3 +108,12 @@ async fn require_manage_permission(
     }
     Ok(())
 }
+
+/// Whether `me` is `Developer`+ on `repo_name`: what tracker wants to know,
+/// as `is_moderator`, to moderate comments and to lock or pin an issue.
+async fn is_developer(ctx: &AppContext, me: &User, repo_name: &str) -> Result<bool, AppError> {
+    let perm =
+        gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, repo_name)
+            .await?;
+    Ok(perm >= Some(Permission::Developer))
+}

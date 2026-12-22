@@ -471,6 +471,7 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
             CommentEdit {
                 body: "hijacked",
                 expected_version: None,
+                is_moderator: false,
             },
             gitquarry_i18n::Locale::En,
         )
@@ -488,6 +489,7 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
             CommentEdit {
                 body: "edited",
                 expected_version: None,
+                is_moderator: false,
             },
             gitquarry_i18n::Locale::En,
         )
@@ -730,6 +732,7 @@ async fn a_body_or_comment_past_64_kib_is_rejected() {
             CommentEdit {
                 body: &too_long,
                 expected_version: None,
+                is_moderator: false,
             },
             locale,
         )

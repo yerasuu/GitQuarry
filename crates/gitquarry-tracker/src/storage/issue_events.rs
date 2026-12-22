@@ -88,6 +88,10 @@ pub enum IssueEventKind {
     BlockedByRemoved {
         issue: u64,
     },
+    Locked,
+    Unlocked,
+    Pinned,
+    Unpinned,
     /// Never written; what any unrecognised `type` reads as.
     #[default]
     #[serde(other)]

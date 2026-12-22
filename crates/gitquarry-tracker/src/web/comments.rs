@@ -38,7 +38,11 @@ pub(super) async fn handler_issue_comment_add(
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
-    match issue::add_comment(&state, &target, number, actor, &req.body, API_LOCALE).await {
+    let commenter = issue::Commenter {
+        username: actor,
+        is_moderator: req.is_moderator,
+    };
+    match issue::add_comment_as(&state, &target, number, commenter, &req.body, API_LOCALE).await {
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => error_response(e),
     }
@@ -65,6 +69,7 @@ pub(super) async fn handler_issue_comment_edit(
     let edit = issue::CommentEdit {
         body: &req.body,
         expected_version,
+        is_moderator: req.is_moderator,
     };
     match issue::edit_comment(&state, &target, number, &comment_id, actor, edit, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),

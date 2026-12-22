@@ -11,8 +11,8 @@ use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
 use s3db::Cas;
 
-/// `Err` if `number` doesn't exist — a comment can't be left on an issue
-/// that was never created.
+/// [`add_comment_as`] for a caller below `Developer`, which a locked issue
+/// refuses.
 pub async fn add_comment(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -21,12 +21,43 @@ pub async fn add_comment(
     body: &str,
     locale: Locale,
 ) -> Result<()> {
+    let commenter = Commenter {
+        username: author,
+        is_moderator: false,
+    };
+    add_comment_as(state, target, number, commenter, body, locale).await
+}
+
+/// Who writes a comment, and whether a locked issue still takes it from them.
+#[derive(Debug, Clone, Copy)]
+pub struct Commenter<'a> {
+    pub username: &'a str,
+    /// `Developer` or above on the repo, as the caller resolved it.
+    pub is_moderator: bool,
+}
+
+/// # Errors
+///
+/// [`DomainError::NotFound`] if `number` doesn't exist — a comment can't be
+/// left on an issue that was never created — and [`DomainError::Forbidden`]
+/// on a locked issue unless `commenter.is_moderator`.
+pub async fn add_comment_as(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    commenter: Commenter<'_>,
+    body: &str,
+    locale: Locale,
+) -> Result<()> {
     validate_body(body)?;
-    if get(state, target, number).await?.is_none() {
+    let Some(issue) = get(state, target, number).await? else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
+    };
+    if issue.locked && !commenter.is_moderator {
+        bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
     }
     let comment = IssueComment {
-        author: author.to_string(),
+        author: commenter.username.to_string(),
         body: body.to_string(),
         created_at: now_stamp(),
     };
@@ -60,6 +91,10 @@ pub struct CommentEdit<'a> {
     pub body: &'a str,
     /// The version the edit was made against; `None` skips the check.
     pub expected_version: Option<&'a str>,
+    /// `Developer` or above on the repo, as the caller resolved it: on a
+    /// locked issue only such an author may still edit their comment. It
+    /// never lets anyone edit someone else's.
+    pub is_moderator: bool,
 }
 
 /// `Err` if `comment_id` doesn't exist or `actor` isn't the comment's own
@@ -68,7 +103,8 @@ pub struct CommentEdit<'a> {
 /// # Errors
 ///
 /// [`DomainError::Conflict`] when `edit.expected_version` is set and is not
-/// the comment's current version.
+/// the comment's current version; [`DomainError::Forbidden`] on a locked
+/// issue unless `edit.is_moderator`.
 pub async fn edit_comment(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -88,6 +124,9 @@ pub async fn edit_comment(
     };
     if comment.author != actor {
         bail!(DomainError::Forbidden(i18n::not_comment_author(locale)));
+    }
+    if !edit.is_moderator && get(state, target, number).await?.is_some_and(|issue| issue.locked) {
+        bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
     }
     check_version(edit.expected_version, etag.as_deref(), locale)?;
     comment.body = edit.body.to_string();

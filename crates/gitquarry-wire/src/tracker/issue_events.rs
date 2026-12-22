@@ -99,6 +99,10 @@ pub enum IssueEventKindDto {
     BlockedByRemoved {
         issue: u64,
     },
+    Locked,
+    Unlocked,
+    Pinned,
+    Unpinned,
     #[default]
     #[serde(other)]
     Unknown,

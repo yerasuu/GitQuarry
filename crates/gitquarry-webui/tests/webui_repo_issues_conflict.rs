@@ -175,6 +175,7 @@ async fn a_comment_save_after_another_edit_of_it_goes_back_with_a_notice() {
     let edit = issue::CommentEdit {
         body: "from another tab",
         expected_version: None,
+        is_moderator: false,
     };
     issue::edit_comment(
         &f.tracker,

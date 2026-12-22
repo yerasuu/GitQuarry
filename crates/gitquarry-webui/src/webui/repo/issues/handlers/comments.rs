@@ -1,11 +1,10 @@
-use super::{resolve_target, tracker_unavailable};
+use super::{is_developer, resolve_target, tracker_unavailable};
 use crate::webui::{
     AppError, State_, effective_locale, repo_link, require_csrf, require_login, tracker_client, url_encode,
 };
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
-use gitquarry_core::auth::entities::Permission;
 use gitquarry_wire::tracker::EditIssueCommentRequest;
 
 #[derive(serde::Deserialize)]
@@ -19,7 +18,8 @@ pub(crate) struct IssueCommentForm {
 }
 
 /// No permission check beyond login, same bar as [`resolve_target`]'s own
-/// doc comment on `create`.
+/// doc comment on `create`; on a locked issue tracker also wants `me` to be
+/// `Developer`+, which is resolved here and passed along.
 pub(crate) async fn handler_comment_post(
     State(ctx): State_,
     headers: HeaderMap,
@@ -36,9 +36,17 @@ pub(crate) async fn handler_comment_post(
         return Err(tracker_unavailable(locale));
     };
 
-    tracker_client::add_issue_comment(tracker, &resolved.uid, form.number, &me.username, form.body.trim())
-        .await
-        .map_err(tracker_client::app_error)?;
+    let is_moderator = is_developer(&ctx, &me, &name).await?;
+    tracker_client::add_issue_comment(
+        tracker,
+        &resolved.uid,
+        form.number,
+        &me.username,
+        form.body.trim(),
+        is_moderator,
+    )
+    .await
+    .map_err(tracker_client::app_error)?;
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
@@ -69,7 +77,8 @@ pub(crate) struct EditIssueCommentForm {
 /// No permission check beyond login here — tracker's own `edit_comment`
 /// itself bails unless `me` is the comment's own author, same
 /// author-only bar `i18n::shared::not_comment_author` describes, no
-/// `Developer`+ override.
+/// `Developer`+ override. `Developer`+ only matters on a locked issue, where
+/// tracker refuses the edit to anyone below it.
 pub(crate) async fn handler_comment_edit_post(
     State(ctx): State_,
     headers: HeaderMap,
@@ -91,6 +100,7 @@ pub(crate) async fn handler_comment_edit_post(
         actor: me.username.clone(),
         body: form.body.trim().to_string(),
         expected_version: tracker_client::expected_version(form.version),
+        is_moderator: is_developer(&ctx, &me, &name).await?,
     };
     let back = repo_link(&name, "issue", "").number(form.number).to_string();
     let ok = tracker_client::edit_issue_comment(tracker, &resolved.uid, form.number, &form.comment_id, &req)
@@ -143,10 +153,7 @@ pub(crate) async fn handler_comment_delete_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let perm =
-        gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, &me, &name)
-            .await?;
-    let is_moderator = perm >= Some(Permission::Developer);
+    let is_moderator = is_developer(&ctx, &me, &name).await?;
 
     tracker_client::delete_issue_comment(
         tracker,

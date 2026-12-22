@@ -283,6 +283,12 @@ pub struct ReopenIssueRequest {
 pub struct AddIssueCommentRequest {
     pub actor: String,
     pub body: String,
+    /// Whether `actor` is `Developer` or above on the repo, which a locked
+    /// issue requires; resolved by the caller, as
+    /// [`DeleteIssueCommentRequest::is_moderator`]. Absent reads as `false`,
+    /// so an older caller can't comment on a locked issue.
+    #[serde(default)]
+    pub is_moderator: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -293,6 +299,10 @@ pub struct EditIssueCommentRequest {
     /// [`IssueCommentDto::version`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<String>,
+    /// As [`AddIssueCommentRequest::is_moderator`]: on a locked issue only
+    /// such an author may still edit their own comment.
+    #[serde(default)]
+    pub is_moderator: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,6 +311,32 @@ pub struct DeleteIssueCommentRequest {
     /// Same "caller already resolved this" posture every field here has —
     /// `webui`'s own `require_manage_permission` check, not re-derived.
     pub is_moderator: bool,
+}
+
+/// Which flag [`IssueFlagRequest`] sets or clears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueFlagDto {
+    /// Only `Developer` and above may comment while set.
+    Locked,
+    /// Listed first on the issue list; at most three per repo.
+    Pinned,
+}
+
+/// `POST /_internal/issues/{number}/flag`: lock, unlock, pin or unpin.
+/// Tracker refuses it unless `is_moderator`, and refuses a pin past the cap
+/// with [`super::TrackerErrorCode::LimitReached`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IssueFlagRequest {
+    pub actor: String,
+    /// Whether `actor` is `Developer` or above on the repo, resolved by the
+    /// caller.
+    pub is_moderator: bool,
+    pub flag: IssueFlagDto,
+    pub enabled: bool,
+    /// As [`EditIssueRequest::expected_version`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<String>,
 }
 
 use serde::{Deserialize, Serialize};

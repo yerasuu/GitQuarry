@@ -64,6 +64,13 @@ fn error_response(e: anyhow::Error) -> Response {
             };
             (StatusCode::CONFLICT, Json(body)).into_response()
         }
+        Some(DomainError::LimitReached(m)) => {
+            let body = TrackerErrorBody {
+                error: m.clone(),
+                code: Some(TrackerErrorCode::LimitReached),
+            };
+            (StatusCode::CONFLICT, Json(body)).into_response()
+        }
         None if e.is::<CoreUnavailable>() => {
             tracing::error!(target: "gitquarry_tracker::web", error = %format!("{e:#}"), "call to gitquarry-core failed");
             json_error(StatusCode::BAD_GATEWAY, "gitquarry-core request failed")
@@ -113,6 +120,7 @@ pub fn router(state: Arc<TrackerState>) -> Router {
             "/_internal/issues/{number}/transition",
             post(issues::handler_issue_transition),
         )
+        .route("/_internal/issues/{number}/flag", post(issues::handler_issue_flag))
         .route("/_internal/issues/{number}/events", get(events::handler_issue_events))
         .route(
             "/_internal/issues/{number}/comments",

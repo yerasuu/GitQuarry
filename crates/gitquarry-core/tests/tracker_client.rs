@@ -203,7 +203,7 @@ async fn a_5xx_is_a_plain_error_not_a_refusal() {
 #[tokio::test]
 async fn a_5xx_with_an_unparsable_body_neither_echoes_it_nor_the_token() {
     let (tracker, _) = tracker_answering(StatusCode::BAD_GATEWAY, "<html>upstream leaked stuff</html>").await;
-    let err = tracker_client::add_issue_comment(&tracker, &uid(), 1, "ann", "hi")
+    let err = tracker_client::add_issue_comment(&tracker, &uid(), 1, "ann", "hi", false)
         .await
         .unwrap_err();
     assert!(err.downcast_ref::<TrackerRefusal>().is_none());

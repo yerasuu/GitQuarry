@@ -164,6 +164,7 @@ async fn a_comment_edit_against_a_stale_version_is_refused() {
     let edit = |body| issue::CommentEdit {
         body,
         expected_version: seen.as_deref(),
+        is_moderator: false,
     };
 
     let first = issue::edit_comment(
@@ -295,6 +296,7 @@ async fn the_routes_hand_out_versions_and_answer_a_stale_edit_with_a_typed_409()
         issue::CommentEdit {
             body: "theirs",
             expected_version: None,
+            is_moderator: false,
         },
         Locale::En,
     )

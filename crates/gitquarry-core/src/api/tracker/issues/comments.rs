@@ -131,7 +131,8 @@ pub(super) async fn comment(w: Writer<'_>, mode: Mode, number: u64, input: Comme
         gate.existing(number).await?;
         StatusCode::OK
     } else {
-        tracker_client::add_issue_comment(gate.link, &gate.target.resolved.uid, number, actor, body)
+        let is_moderator = gate.permission >= Permission::Developer;
+        tracker_client::add_issue_comment(gate.link, &gate.target.resolved.uid, number, actor, body, is_moderator)
             .await
             .map_err(|e| tracker_error(&e))?;
         gate.record(ctx, principal, "issue.comment", &format!("#{number}"), None)
@@ -170,6 +171,7 @@ pub(in crate::api) async fn edit_comment(
             let body = comment_text(&input)?;
             let sent = expected_version(if_match.sent())?;
             let actor = gate.actor(principal);
+            let is_moderator = gate.permission >= Permission::Developer;
             if mode == Mode::DryRun {
                 let mut comment = stored(gate, number, id).await?;
                 if comment.author != actor {
@@ -186,6 +188,7 @@ pub(in crate::api) async fn edit_comment(
                 actor: actor.to_string(),
                 body: body.to_string(),
                 expected_version: sent,
+                is_moderator,
             };
             let written = tracker_client::edit_issue_comment(gate.link, &gate.target.resolved.uid, number, id, &req)
                 .await

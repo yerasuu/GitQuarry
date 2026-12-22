@@ -210,3 +210,24 @@ gitquarry_i18n::msg!(
         Locale::En => "another edit changed this after it was opened; reload and apply your changes again",
     }
 );
+
+gitquarry_i18n::msg!(
+    issue_moderation_forbidden() {
+        Locale::Es => "solo un developer del repo o superior puede bloquear o fijar un issue",
+        Locale::En => "only a developer of the repo or above can lock or pin an issue",
+    }
+);
+
+gitquarry_i18n::msg!(
+    issue_locked() {
+        Locale::Es => "este issue esta bloqueado: solo un developer del repo o superior puede comentar",
+        Locale::En => "this issue is locked: only a developer of the repo or above can comment",
+    }
+);
+
+gitquarry_i18n::msg!(
+    pin_limit_reached(max: usize, pinned: &str) {
+        Locale::Es => "ya hay {max} issues fijados en este repo ({pinned}); desfija uno antes",
+        Locale::En => "this repo already has {max} pinned issues ({pinned}); unpin one first",
+    }
+);

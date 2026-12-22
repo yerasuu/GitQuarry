@@ -271,6 +271,10 @@ msg!(event_blocked_by_removed() {
     Locale::Es => "ya no esta bloqueado por",
     Locale::En => "is no longer blocked by",
 });
+msg!(event_locked() { Locale::Es => "bloqueo la conversacion", Locale::En => "locked the conversation" });
+msg!(event_unlocked() { Locale::Es => "desbloqueo la conversacion", Locale::En => "unlocked the conversation" });
+msg!(event_pinned() { Locale::Es => "fijo el issue", Locale::En => "pinned the issue" });
+msg!(event_unpinned() { Locale::Es => "desfijo el issue", Locale::En => "unpinned the issue" });
 msg!(event_changed() { Locale::Es => "cambio el issue", Locale::En => "changed the issue" });
 msg!(events_partial_hint() {
     Locale::Es => "(eventos mas antiguos omitidos)",

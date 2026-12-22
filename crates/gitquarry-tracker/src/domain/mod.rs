@@ -22,6 +22,9 @@ pub enum DomainError {
     /// The entity changed after the version the edit was made against was
     /// read; nothing was written.
     Conflict(String),
+    /// The request is well formed, but doing it would take the repo past a
+    /// fixed cap (pinned issues); nothing was written.
+    LimitReached(String),
 }
 
 impl fmt::Display for DomainError {
@@ -30,7 +33,8 @@ impl fmt::Display for DomainError {
             DomainError::Invalid(m)
             | DomainError::NotFound(m)
             | DomainError::Forbidden(m)
-            | DomainError::Conflict(m) => f.write_str(m),
+            | DomainError::Conflict(m)
+            | DomainError::LimitReached(m) => f.write_str(m),
         }
     }
 }

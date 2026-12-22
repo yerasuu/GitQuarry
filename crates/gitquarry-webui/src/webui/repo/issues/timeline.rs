@@ -113,6 +113,10 @@ fn describe(kind: &IssueEventKindDto, repo_name: &str, locale: Locale) -> Markup
             K::BlockedByRemoved { issue } => {
                 (t::event_blocked_by_removed(locale)) " " (issue_link(repo_name, *issue))
             }
+            K::Locked => { (t::event_locked(locale)) }
+            K::Unlocked => { (t::event_unlocked(locale)) }
+            K::Pinned => { (t::event_pinned(locale)) }
+            K::Unpinned => { (t::event_unpinned(locale)) }
             K::Unknown => { (t::event_changed(locale)) }
         }
     }
