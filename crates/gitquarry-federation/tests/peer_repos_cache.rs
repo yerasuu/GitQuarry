@@ -389,3 +389,22 @@ async fn a_ban_made_while_a_view_waits_for_a_slow_peer_is_not_missed_by_it() {
     let page = waiting.await.unwrap();
     assert!(!page.contains("acme"), "{page}");
 }
+
+/// Seen through a second link to the same address, which must start over: a
+/// kept list would be shown for it without asking.
+#[tokio::test]
+async fn an_unlinked_peers_list_is_not_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let (url, hits) = spawn_peer(Duration::ZERO).await;
+    link(&state, "acme", &url).await;
+    assert!(view(&state).await.contains("acme/demo"));
+
+    peers_action(&state, "action=delete_peer&name=acme").await;
+    assert_eq!(view(&state).await, "[]");
+    link(&state, "acme", &url).await;
+    state.peer_repos.forget();
+
+    assert!(view(&state).await.contains("acme/demo"));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}

@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use axum::body::Bytes;
 use gitquarry_wire::RepoSummary;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -64,7 +64,8 @@ pub struct ListedPeer {
 
 /// Each linked peer's last `/_api/repos` answer, and the answer to core built
 /// from them. A failed fetch is remembered too, for less ([`LIST_RETRY`]), so
-/// an unreachable peer isn't dialed again on every view either.
+/// an unreachable peer isn't dialed again on every view either. Only peers
+/// still linked and not banned have an entry.
 pub struct PeerReposCache {
     lists: RwLock<Lists>,
     /// Held while the answer is made, so a burst of views makes it once and
@@ -240,6 +241,8 @@ impl PeerReposCache {
         let mut due = Vec::new();
         {
             let mut lists = self.lists.write().expect("peer repos cache lock poisoned");
+            let listed: HashSet<&ListedPeer> = peers.iter().collect();
+            lists.by_peer.retain(|peer, _| listed.contains(peer));
             for peer in peers {
                 let list = lists.by_peer.entry(peer.clone()).or_default();
                 if list.is_due() {
@@ -272,6 +275,7 @@ impl PeerReposCache {
             _ => None,
         };
         let mut lists = self.lists.write().expect("peer repos cache lock poisoned");
+        // Unlinked or banned since: storing it would bring the entry back.
         let Some(list) = lists.by_peer.get_mut(&peer) else {
             return;
         };

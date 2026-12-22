@@ -232,6 +232,8 @@ serves for the running version.
   the new one is fetched. A peer never asked before is waited for up to 3 s,
   then listed without repos until it answers. At most 8 peers are asked at
   once, for at most 30 s; the rest wait for a later view.
+- Federation forgets the repo list of a peer that was unlinked or banned
+  instead of keeping it in memory until it restarts.
 - Stopping federation no longer waits for gossip seeds it is still
   contacting at startup: the drain drops that round at once.
 - Federation's public rate limit (`/_api/*`, `/_federation/*`) counts each
