@@ -46,9 +46,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
 /// Stdout carries the answer in the shape asked for; nothing else goes there.
 fn emit(args: &Args, table: String, json: Value) {
     if args.json {
-        println!("{json:#}");
+        println!("{json:#}"); // stdout, not tracing, because the document is the CLI's answer
     } else {
-        print!("{table}");
+        print!("{table}"); // stdout, not tracing, because the table is the CLI's answer
     }
 }
 
