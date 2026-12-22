@@ -212,3 +212,37 @@ async fn enabling_release_sync_needs_the_csrf_token_and_stores_the_flag() {
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
     assert!(stored(&gq, &mirror.id).await.sync_releases);
 }
+
+#[tokio::test]
+async fn editing_a_plain_git_host_mirror_cannot_turn_release_sync_on() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, false).await;
+    let etag = {
+        let uid = gq.resolved().await.uid;
+        access::get_external_mirror(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &uid, &mirror.id)
+            .await
+            .unwrap()
+            .1
+            .unwrap()
+    };
+    let alice = gq.login("alice").await;
+    let done = gq
+        .save(
+            &alice,
+            &[
+                ("conf_action", "edit_mirror"),
+                ("mirror_id", mirror.id.as_str()),
+                ("mirror_etag", etag.as_str()),
+                ("remote_url", "https://github.com/acme/demo.git"),
+                ("provider", "other"),
+                ("direction", "bidirectional"),
+                ("mirror_enabled", "1"),
+                ("sync_releases", "1"),
+            ],
+        )
+        .await;
+    assert!(done.body.contains("needs a forge with a release API"), "{}", done.body);
+    let stored = stored(&gq, &mirror.id).await;
+    assert!(!stored.sync_releases);
+    assert_eq!(stored.provider, ExternalMirrorProvider::GitHub);
+}
