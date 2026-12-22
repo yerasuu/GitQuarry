@@ -599,3 +599,35 @@ fn the_token_lifetime_maximum_defaults_to_a_year_and_only_an_explicit_zero_lifts
         .is_err()
     );
 }
+
+#[test]
+fn the_tracker_internal_bind_may_be_non_loopback_only_with_the_flag() {
+    let toml = |bind: &str, extra: &str| {
+        format!(
+            r#"
+            [buckets.main]
+            driver = "s3"
+            bucket = "my-bucket"
+            access_key_id = "AKIA"
+            secret_access_key = "secret"
+            passphrase = "hunter2"
+
+            [tracker]
+            internal_bind = "{bind}"
+            internal_token = "t"
+            tracker_url = "http://127.0.0.1:9092"
+            {extra}
+            "#
+        )
+    };
+    for bind in ["127.0.0.1:8091", "[::1]:8091"] {
+        load(&toml(bind, "")).unwrap();
+    }
+    for bind in ["0.0.0.0:8091", "localhost:8091"] {
+        let err = load(&toml(bind, "")).unwrap_err();
+        assert!(err.to_string().contains("allow_non_loopback") || err.to_string().contains("not an ip:port"));
+    }
+    load(&toml("0.0.0.0:8091", "allow_non_loopback = true")).unwrap();
+    let err = load(&toml("localhost:8091", "allow_non_loopback = true")).unwrap_err();
+    assert!(err.to_string().contains("not an ip:port"), "{err}");
+}

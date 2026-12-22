@@ -25,8 +25,10 @@ path_style = true
 passphrase = "local-test-passphrase-not-secret"
 
 ## This process's own bind. Must be an ip:port in the loopback range
-## (127.0.0.1 or [::1]); anything else stops startup.
+## (127.0.0.1 or [::1]); anything else stops startup unless
+## allow_non_loopback = true (then it starts with a warning).
 listen = "127.0.0.1:8093"
+# allow_non_loopback = true
 
 ## Where core's /_internal/* API listens, including the /_internal segment.
 core_internal_url = "http://127.0.0.1:8094/_internal"

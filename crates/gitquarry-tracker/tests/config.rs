@@ -40,3 +40,28 @@ fn shutdown_grace_secs_defaults_to_120_and_must_be_in_range() {
         assert!(format!("{err:#}").contains("shutdown_grace_secs"), "{bad}: {err:#}");
     }
 }
+
+fn load_listen(listen: &str, extra: &str) -> anyhow::Result<Config> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gitquarry-tracker.toml");
+    let toml = VALID.replace("127.0.0.1:9091", listen);
+    gitquarry_test_support::private_file::write_private(&path, format!("{toml}\n{extra}")).unwrap();
+    Config::load_from(&path)
+}
+
+#[test]
+fn listen_must_be_a_loopback_ip_unless_allow_non_loopback_is_set() {
+    for listen in ["127.0.0.1:9091", "[::1]:9091"] {
+        load_listen(listen, "").unwrap();
+    }
+    for listen in ["0.0.0.0:9091", "localhost:9091"] {
+        let err = load_listen(listen, "").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("listen") && (msg.contains("allow_non_loopback") || msg.contains("ip:port")),
+            "{msg}"
+        );
+    }
+    load_listen("0.0.0.0:9091", "allow_non_loopback = true").unwrap();
+    assert!(load_listen("localhost:9091", "allow_non_loopback = true").is_err());
+}

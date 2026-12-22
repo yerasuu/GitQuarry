@@ -13,12 +13,13 @@
 //! `core_internal_url`/`internal_token` (reaching core's `/_internal/*`,
 //! specifically the `tracker`-scoped instance of it).
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use gitquarry_config::{ConfigFile, Secret};
 use gitquarry_wire::ipc::AcceptedTokens;
 use gitquarry_wire::shutdown::Grace;
 use s3db::BackendConfig;
 use serde::Deserialize;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 const CONFIG_FILE: ConfigFile = ConfigFile {
@@ -33,6 +34,11 @@ pub struct Config {
     pub backend: BackendConfig,
     pub passphrase: Secret,
     pub listen: String,
+    /// Lets `listen` be a non-loopback address. Off by default: the listener
+    /// speaks plain HTTP behind one bearer token, so exposing it is a
+    /// deliberate choice.
+    #[serde(default)]
+    pub allow_non_loopback: bool,
     pub core_internal_url: String,
     pub internal_token: Secret,
     /// During a rotation, the token `internal_token` replaces: still accepted
@@ -80,7 +86,28 @@ impl Config {
                 path.display()
             );
         }
+        config.require_loopback_listen(path)?;
         Ok(config)
+    }
+
+    fn require_loopback_listen(&self, path: &Path) -> Result<()> {
+        let addr: SocketAddr = self
+            .listen
+            .parse()
+            .with_context(|| format!("`listen` = {:?} in {} is not an ip:port", self.listen, path.display()))?;
+        if addr.ip().is_loopback() {
+            return Ok(());
+        }
+        if !self.allow_non_loopback {
+            bail!(
+                "`listen` = {} in {} is not a loopback address (use 127.0.0.1 or [::1], \
+                 or set `allow_non_loopback = true` to expose it on purpose)",
+                self.listen,
+                path.display()
+            );
+        }
+        tracing::warn!(listen = %self.listen, "listen is not loopback: allow_non_loopback is set");
+        Ok(())
     }
 
     /// Same resolution order as `gitquarry-core`'s own config: explicit env

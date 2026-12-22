@@ -4,8 +4,8 @@
 //! module has its own `internal_bind`/`internal_token` pair, so either can be
 //! configured without the other and neither ever gets the other's routes.
 //! Registered only when `[tracker]` is present in `gitquarry.toml`
-//! (`config::TrackerSection`); bound to `internal_bind` (an operator's
-//! responsibility to keep that loopback-only) and, defense in depth, every
+//! (`config::TrackerSection`); bound to `internal_bind` (loopback unless
+//! `allow_non_loopback = true`; config load refuses anything else) and, defense in depth, every
 //! request must also carry the shared secret in the `X-Internal-Token`
 //! header matching `internal_token` — the same secret
 //! `gitquarry-tracker.toml` is manually configured with.

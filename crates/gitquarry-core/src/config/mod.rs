@@ -100,6 +100,11 @@ pub struct TrackerSection {
     /// Loopback address the `/_internal/*` server binds to — see
     /// `docs/tracker-binary-split-concept.md`.
     pub internal_bind: String,
+    /// Lets `internal_bind` be a non-loopback address. Off by default: the
+    /// loopback API speaks plain HTTP with a bearer token, so exposing it is
+    /// a deliberate choice, logged as a warning at startup.
+    #[serde(default)]
+    pub allow_non_loopback: bool,
     /// Shared secret gating that server, manually kept identical to
     /// `gitquarry-tracker.toml`'s own `internal_token`.
     pub internal_token: Secret,
@@ -157,7 +162,7 @@ impl ArtifactsSection {
 }
 
 /// An IP literal in the loopback range, not a hostname that could resolve elsewhere.
-fn require_loopback(section: &str, bind: &str, path: &Path) -> Result<()> {
+fn require_loopback(section: &str, bind: &str, allow_non_loopback: bool, path: &Path) -> Result<()> {
     let addr: std::net::SocketAddr = bind.parse().with_context(|| {
         format!(
             "[{section}] `internal_bind` = {bind:?} in {} is not an ip:port",
@@ -165,10 +170,14 @@ fn require_loopback(section: &str, bind: &str, path: &Path) -> Result<()> {
         )
     })?;
     if !addr.ip().is_loopback() {
-        bail!(
-            "[{section}] `internal_bind` = {bind} in {} is not a loopback address (use 127.0.0.1 or [::1])",
-            path.display()
-        );
+        if !allow_non_loopback {
+            bail!(
+                "[{section}] `internal_bind` = {bind} in {} is not a loopback address (use 127.0.0.1 or [::1], \
+                 or set `allow_non_loopback = true` to expose it on purpose)",
+                path.display()
+            );
+        }
+        tracing::warn!(section, %bind, "internal_bind is not loopback: allow_non_loopback is set");
     }
     Ok(())
 }
@@ -535,13 +544,17 @@ impl Config {
         }
         // The loopback API speaks plain HTTP with a bearer token and trusts the
         // `username` in some bodies, so it must not be reachable from the network.
-        for (section, bind) in [
-            ("federation", raw.federation.as_ref().map(|s| &s.internal_bind)),
-            ("tracker", raw.tracker.as_ref().map(|s| &s.internal_bind)),
-            ("artifacts", raw.artifacts.as_ref().map(|s| &s.internal_bind)),
+        for (section, bind, allow) in [
+            ("federation", raw.federation.as_ref().map(|s| &s.internal_bind), false),
+            (
+                "tracker",
+                raw.tracker.as_ref().map(|s| &s.internal_bind),
+                raw.tracker.as_ref().is_some_and(|s| s.allow_non_loopback),
+            ),
+            ("artifacts", raw.artifacts.as_ref().map(|s| &s.internal_bind), false),
         ] {
             if let Some(bind) = bind {
-                require_loopback(section, bind, path)?;
+                require_loopback(section, bind, allow, path)?;
             }
         }
         if let Some(name) = &raw.default_bucket

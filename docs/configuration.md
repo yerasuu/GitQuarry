@@ -123,7 +123,9 @@ with `https://` or set the key. `shutdown_grace_secs` (default 120, 1 to 3600)
 is how long a SIGTERM lets in-flight requests finish.
 
 To run the issue tracker, add a `[tracker]` section with `internal_bind`,
-`internal_token` and `tracker_url`; the tracker reads its own
+`internal_token` and `tracker_url`; `internal_bind` and the tracker's `listen`
+must be loopback unless `allow_non_loopback = true` is set (in `[tracker]` and in
+`gitquarry-tracker.toml`; startup then logs a warning). The tracker reads its own
 `gitquarry-tracker.toml` (`passphrase`, a loopback `listen`, `core_internal_url`,
 `internal_token`, and optionally `shutdown_grace_secs`, default 120, 1 to 3600).
 
