@@ -855,14 +855,16 @@ pub(crate) async fn handler_repo(
             },
             None => None,
         };
+        let me = login::current_user(&ctx, &headers).await;
+        let move_targets =
+            repo_settings::MoveTargets::for_actor(&ctx, me.as_ref(), &name, &users, &group_names).await?;
         let body = repo_settings::render_settings_section(
             view,
             &name,
             &config,
             owner.unwrap_or(""),
             repo_settings::Namespaces {
-                users: &users,
-                group_names: &group_names,
+                move_targets: &move_targets,
             },
             repo_settings::RepoState {
                 manifest: &manifest,

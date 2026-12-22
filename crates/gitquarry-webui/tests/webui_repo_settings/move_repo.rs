@@ -157,3 +157,56 @@ async fn an_admin_can_move_a_repo_into_another_users_namespace() {
     assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
     assert!(gq.ctx.resolve_repo("bob/proj").await.unwrap().is_some());
 }
+
+/// The settings GET is admin-only, so a non-admin sees the move form when a
+/// refused move re-renders it.
+async fn refused_move_page(gq: &Instance, session: &Session) -> String {
+    let page = gq
+        .save(
+            session,
+            &[
+                ("conf_action", "move_repo"),
+                ("new_namespace", "alice"),
+                ("new_local_name", "proj"),
+                ("confirm_name", "wrong/name"),
+            ],
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    page.body
+}
+
+/// The form must not list namespaces the submit would refuse, which would
+/// otherwise reveal every user and group on the instance.
+#[tokio::test]
+async fn the_move_form_offers_a_non_admin_only_the_destinations_they_may_use() {
+    let gq = Instance::new().await;
+    gq.user("bob", false).await;
+    group_owned_by(&gq, "mine", "alice").await;
+    group_owned_by(&gq, "theirs", "bob").await;
+    let alice = gq.login("alice").await;
+
+    let html = refused_move_page(&gq, &alice).await;
+
+    assert!(html.contains(r#"<option value="alice""#), "{html}");
+    assert!(html.contains(r#"<option value="mine""#), "{html}");
+    for hidden in ["bob", "theirs", "root"] {
+        assert!(!html.contains(&format!(r#"<option value="{hidden}">"#)), "{html}");
+    }
+}
+
+/// A rename inside the repo's own namespace stays possible for a repo-level
+/// `Owner` who manages nothing there, so that option must remain.
+#[tokio::test]
+async fn the_move_form_keeps_the_current_namespace_for_a_repo_owner() {
+    let gq = Instance::new().await;
+    gq.user_with_perm("carol", gitquarry_core::auth::entities::Permission::Owner)
+        .await;
+    let carol = gq.login("carol").await;
+
+    let html = refused_move_page(&gq, &carol).await;
+
+    assert!(html.contains(r#"<option value="alice""#), "{html}");
+    assert!(html.contains(r#"<option value="carol""#), "{html}");
+    assert!(!html.contains(r#"<option value="root">"#), "{html}");
+}

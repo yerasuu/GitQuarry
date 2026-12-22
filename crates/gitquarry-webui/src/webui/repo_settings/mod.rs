@@ -45,6 +45,7 @@ mod mirror_diff;
 mod mirror_force;
 mod mirrors;
 mod move_repo;
+pub(crate) use move_repo::MoveTargets;
 mod permissions;
 mod protected_branches;
 mod protected_tags;
@@ -224,6 +225,7 @@ pub(crate) async fn handler_repo_conf_post(
     // `None` only for the bootstrap-grant holder, who acts as the operator
     // before any login exists (see `require_repo_authority`).
     let me = login::current_user(&ctx, &headers).await;
+    let move_targets = MoveTargets::for_actor(&ctx, me.as_ref(), &name, &users, &group_names).await?;
     let actor = me.as_ref().map_or("", |u| u.username.as_str());
 
     let mut shown_preview = None;
@@ -469,8 +471,7 @@ pub(crate) async fn handler_repo_conf_post(
                     &config,
                     owner_display.as_deref().unwrap_or(""),
                     Namespaces {
-                        users: &users,
-                        group_names: &group_names,
+                        move_targets: &move_targets,
                     },
                     RepoState {
                         manifest: &manifest,
@@ -526,8 +527,7 @@ pub(crate) async fn handler_repo_conf_post(
         &config,
         owner_display.as_deref().unwrap_or(""),
         Namespaces {
-            users: &users,
-            group_names: &group_names,
+            move_targets: &move_targets,
         },
         RepoState {
             manifest: &manifest,
@@ -881,13 +881,9 @@ pub(crate) struct RepoConfForm {
     webhook_secret: String,
 }
 
-/// `users`/`group_names` always travel together on this page — every
-/// namespace-picking form (owner transfer, move) offers both as options —
-/// bundled so [`render_settings_section`] doesn't carry two more positional
-/// slice params on top of everything else it already does.
+/// Namespace choices the settings forms offer; see [`MoveTargets`].
 pub(crate) struct Namespaces<'a> {
-    pub users: &'a [User],
-    pub group_names: &'a [String],
+    pub move_targets: &'a MoveTargets,
 }
 
 /// Re-exported so `webui::repo`'s own GET handler (a sibling module, not a
@@ -1124,7 +1120,7 @@ pub(crate) fn render_settings_section(
     state: RepoState<'_>,
     chrome: PageChrome<'_>,
 ) -> Markup {
-    let Namespaces { users, group_names } = namespaces;
+    let Namespaces { move_targets } = namespaces;
     let RepoState {
         manifest,
         granted,
@@ -1261,7 +1257,7 @@ pub(crate) fn render_settings_section(
             locale,
         ),
         "settings_move" => {
-            move_repo::render_move_repo_form(repo_name, users, group_names, csrf, retry_for("move_repo"), locale)
+            move_repo::render_move_repo_form(repo_name, move_targets, csrf, retry_for("move_repo"), locale)
         }
         "settings_danger_zone" => danger_zone::render_delete_repo_form(
             repo_name,

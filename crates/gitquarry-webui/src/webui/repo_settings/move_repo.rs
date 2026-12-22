@@ -91,17 +91,72 @@ pub(super) async fn move_repo(
     Ok(renamed.ok_or_else(|| gitquarry_i18n::shared::repo::repo_already_exists_at(locale, &new_name)))
 }
 
+/// The usernames and group names the move form offers, already cut down to
+/// what [`domain::repo::transfer_target`] would accept for the actor, so the
+/// list doesn't reveal namespaces the submit would refuse anyway.
+pub(crate) struct MoveTargets {
+    users: Vec<String>,
+    groups: Vec<String>,
+}
+
+impl MoveTargets {
+    /// `me` is `None` for the bootstrap-grant holder (operator), who keeps
+    /// the full list. The repo's own namespace is always kept: a rename
+    /// inside it is allowed to a repo-level `Owner` who manages nothing there.
+    ///
+    /// # Errors
+    ///
+    /// Storage failures reading the actor's group memberships.
+    pub(crate) async fn for_actor(
+        ctx: &gitquarry_core::app::AppContext,
+        me: Option<&User>,
+        repo_name: &str,
+        users: &[User],
+        group_names: &[String],
+    ) -> anyhow::Result<Self> {
+        let current = repo_name.rsplit_once('/').map(|(ns, _)| ns);
+        let Some(me) = me.filter(|m| !m.is_admin) else {
+            return Ok(Self {
+                users: users.iter().map(|u| u.username.clone()).collect(),
+                groups: group_names.to_vec(),
+            });
+        };
+        // `Owner` anywhere up a group's name chain manages it, so direct
+        // `Owner` memberships cover their subgroups by name prefix without
+        // reading each group's ancestors.
+        let owned: Vec<String> =
+            gitquarry_core::auth::access::list_groups_for_user(ctx.backend().as_ref(), &ctx.cipher, &me.uid)
+                .await?
+                .into_iter()
+                .filter(|g| g.role_of(&me.uid) >= Some(gitquarry_core::auth::entities::Permission::Owner))
+                .map(|g| g.name)
+                .collect();
+        let managed = |g: &str| {
+            Some(g) == current
+                || owned
+                    .iter()
+                    .any(|o| g == o || g.strip_prefix(o.as_str()).is_some_and(|rest| rest.starts_with('/')))
+        };
+        Ok(Self {
+            users: users
+                .iter()
+                .map(|u| u.username.as_str())
+                .filter(|u| *u == me.username || Some(*u) == current)
+                .map(str::to_owned)
+                .collect(),
+            groups: group_names.iter().filter(|g| managed(g)).cloned().collect(),
+        })
+    }
+}
+
 /// Same `<option>` list of existing usernames/groups the owner-transfer
 /// field in `general::render_repo_conf_form` uses, minus the "(none)"
 /// option — the move destination always has to be a real namespace, never
 /// unset.
-fn namespace_options(users: &[User], group_names: &[String], selected: Option<&str>) -> Markup {
+fn namespace_options(targets: &MoveTargets, selected: Option<&str>) -> Markup {
     html! {
-        @for username in users.iter().map(|u| u.username.as_str()) {
-            option value=(username) selected[selected == Some(username)] { (username) }
-        }
-        @for group_name in group_names {
-            option value=(group_name) selected[selected == Some(group_name.as_str())] { (group_name) }
+        @for name in targets.users.iter().chain(&targets.groups) {
+            option value=(name) selected[selected == Some(name.as_str())] { (name) }
         }
     }
 }
@@ -111,8 +166,7 @@ fn namespace_options(users: &[User], group_names: &[String], selected: Option<&s
 /// by-typing-the-name friction.
 pub fn render_move_repo_form(
     repo_name: &str,
-    users: &[User],
-    group_names: &[String],
+    targets: &MoveTargets,
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
@@ -133,7 +187,7 @@ pub fn render_move_repo_form(
             input type="hidden" name="conf_action" value="move_repo";
             div class="field" {
                 label { (t::new_namespace_label(locale)) }
-                select name="new_namespace" { (namespace_options(users, group_names, new_namespace)) }
+                select name="new_namespace" { (namespace_options(targets, new_namespace)) }
             }
             div class="field" {
                 label { (t::new_name_label(locale)) }
