@@ -8,7 +8,7 @@
 use crate::access;
 use crate::domain::fork::{self, DestOwnerKind, RequestFork};
 use crate::entities::PeerAccessLevel;
-use crate::state::State_;
+use crate::state::{FederationState, State_};
 use crate::validate::require_secure_transport;
 use crate::web::session::forwarded_user_uid;
 use axum::body::Bytes;
@@ -88,12 +88,21 @@ struct PeerRepos {
 
 /// Feeds the `/` index's/search's federated section on core — replaces
 /// the data `run_periodic_refresh` used to cache. Fetched per linked peer on
-/// demand and kept in [`crate::state::PeerReposCache`] for a minute, since
-/// core asks on every anonymous view.
+/// demand and kept in [`crate::state::PeerReposCache`], since core asks on
+/// every anonymous view.
 pub(crate) async fn handler_peer_repos(State(state): State_) -> Response {
-    let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher)
-        .await
-        .unwrap_or_default();
+    let body = state.peer_repos.view(|| build_peer_repos(&state)).await;
+    (StatusCode::OK, [(header::CONTENT_TYPE, "application/json")], body).into_response()
+}
+
+async fn build_peer_repos(state: &FederationState) -> Bytes {
+    let peers = match access::list_all_peers(state.backend.as_ref(), &state.cipher).await {
+        Ok(peers) => peers,
+        Err(e) => {
+            tracing::warn!(target: "gitquarry_federation::internal_out", error = %format!("{e:#}"), "couldn't list the peers for their repos");
+            Vec::new()
+        }
+    };
     let mut set = tokio::task::JoinSet::new();
     let transport = state.peer_transport;
     for peer in peers.into_iter().filter(|p| !p.banned) {
@@ -122,7 +131,7 @@ pub(crate) async fn handler_peer_repos(State(state): State_) -> Response {
         }
     }
     out.sort_by(|a, b| a.peer_name.cmp(&b.peer_name));
-    json_response(StatusCode::OK, &out)
+    Bytes::from(serde_json::to_vec(&out).unwrap_or_else(|_| b"[]".to_vec()))
 }
 
 #[derive(Serialize)]

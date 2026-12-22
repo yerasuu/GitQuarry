@@ -181,8 +181,10 @@ pub(crate) async fn handler_peers_post(
         "request_sister" => request_sister(&state, form.name.trim()).await,
         other => Some(format!("unknown action: {other}")),
     };
-    // Any of these can change whose address carries which override.
+    // Any of these can change whose address carries which override, and
+    // which peers' repos core lists.
     state.peer_overrides.forget().await;
+    state.peer_repos.forget();
     let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher)
         .await
         .unwrap_or_default();

@@ -168,6 +168,11 @@ serves for the running version.
   and checking the instances on it) makes at most 32 dials at once, at most
   4 for one peer's list, and takes at most 30 s however many peers are
   linked; what is left unchecked waits for the next tick.
+- Federation builds the peer repo list core shows on the index and in
+  `/_search` once for any number of views at the same time, and serves it
+  again for 10 s without reading the peers from the bucket. A change on
+  `/_peers` or a sister's pushed ban shows at the next view; a ban learned
+  at reconciliation within 10 s.
 - Federation's public rate limit (`/_api/*`, `/_federation/*`) counts each
   client as core's own limits do: behind a reverse proxy with
   `trust_forwarded_for = true`, the address the proxy names rather than the

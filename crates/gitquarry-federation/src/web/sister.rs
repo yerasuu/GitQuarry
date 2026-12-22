@@ -99,7 +99,10 @@ pub(crate) async fn handler_ban_event_post(State(state): State_, headers: Header
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
     match sister::apply_ban_event(state.backend.as_ref(), &state.cipher, &sister_peer.name, &event).await {
-        Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Ok(()) => {
+            state.peer_repos.forget();
+            json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
+        }
         Err(e) => json_error(StatusCode::BAD_REQUEST, &e.to_string()),
     }
 }

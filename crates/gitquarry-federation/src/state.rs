@@ -6,9 +6,12 @@ use crate::core_client::CoreClient;
 use crate::gossip::GossipTable;
 use crate::rate_limit::{PeerOverrides, PeerRateLimiter};
 use crate::validate::PeerTransport;
+use axum::body::Bytes;
 use gitquarry_wire::RepoSummary;
 use s3db::{Backend, BackendConfig, Cipher};
 use std::collections::HashMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -48,14 +51,32 @@ pub struct FederationState {
 /// fetched anew.
 const PEER_REPOS_TTL: Duration = Duration::from_secs(60);
 
-/// Each linked peer's last `/_api/repos` answer, for
-/// `/_internal-out/peer-repos`: core calls it on every anonymous index and
-/// search view, which would otherwise make each view download every peer's
-/// whole list. A failed fetch is cached as empty too, so an unreachable peer
-/// isn't dialed again on every view either.
+/// How long `/_internal-out/peer-repos`'s whole answer is served again before
+/// the peers are read anew. Short, since a ban that doesn't go through
+/// [`PeerReposCache::forget`] (a sister's, learned at reconciliation) shows
+/// only once this runs out.
+const PEER_REPOS_VIEW_TTL: Duration = Duration::from_secs(10);
+
+/// Each linked peer's last `/_api/repos` answer, and the
+/// `/_internal-out/peer-repos` answer built from them: core calls it on every
+/// anonymous index and search view, which would otherwise make each view
+/// read every peer from storage and download every peer's whole list. A
+/// failed fetch is cached as empty too, so an unreachable peer isn't dialed
+/// again on every view either.
 #[derive(Default)]
 pub struct PeerReposCache {
     inner: RwLock<HashMap<String, CachedRepos>>,
+    /// Held while the answer is built, so a burst of views on an expired
+    /// answer builds it once and the rest wait for it.
+    view: tokio::sync::Mutex<Option<CachedView>>,
+    /// Bumped by [`PeerReposCache::forget`]; an answer built before is stale.
+    generation: AtomicU64,
+}
+
+struct CachedView {
+    built: Instant,
+    generation: u64,
+    body: Bytes,
 }
 
 struct CachedRepos {
@@ -72,6 +93,35 @@ impl PeerReposCache {
         map.get(peer)
             .filter(|c| c.web_base_url == web_base_url && c.fetched.elapsed() < PEER_REPOS_TTL)
             .map(|c| c.repos.clone())
+    }
+
+    /// The cached answer, or the one `build` makes, kept for
+    /// [`PEER_REPOS_VIEW_TTL`] unless [`Self::forget`] is called meanwhile.
+    /// One `build` runs at a time: callers that arrive while it runs wait and
+    /// take its answer.
+    pub async fn view<F: Future<Output = Bytes>>(&self, build: impl FnOnce() -> F) -> Bytes {
+        let mut view = self.view.lock().await;
+        let generation = self.generation.load(Ordering::Acquire);
+        if let Some(cached) = view
+            .as_ref()
+            .filter(|v| v.generation == generation && v.built.elapsed() < PEER_REPOS_VIEW_TTL)
+        {
+            return cached.body.clone();
+        }
+        let body = build().await;
+        *view = Some(CachedView {
+            built: Instant::now(),
+            generation,
+            body: body.clone(),
+        });
+        body
+    }
+
+    /// Makes the next view read the peers again: for a change to them made
+    /// on this instance (a link, a ban), which shouldn't wait out the TTL.
+    /// Doesn't wait for an answer being built; that one is stale on arrival.
+    pub fn forget(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn put(&self, peer: String, web_base_url: String, repos: Vec<RepoSummary>) {
