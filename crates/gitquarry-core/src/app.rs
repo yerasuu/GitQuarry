@@ -864,7 +864,8 @@ impl AppContext {
     /// The URL refused by [`crate::peer_guard::check`], a new mirror past
     /// [`crate::mirror::peer::MAX_MIRRORS_PER_PEER`] for this peer,
     /// [`crate::mirror::peer::PeerFetchBusy`], or a failed fetch. A mirror
-    /// this call created and couldn't fill is removed again.
+    /// left without a complete fetch is removed. One whose caller went away
+    /// mid-fetch stays, but no call returns it before a fetch completes.
     pub async fn open_remote_mirror_at(
         &self,
         peer_label: &str,
@@ -873,8 +874,7 @@ impl AppContext {
     ) -> Result<PeerMirror> {
         let rel = format!("_remote/{peer_label}/{repo_name}");
         let path = self.mirror_path(&rel)?;
-        let existed = tokio::fs::try_exists(path.join("HEAD")).await.unwrap_or(false);
-        if !existed {
+        if !tokio::fs::try_exists(path.join("HEAD")).await.unwrap_or(false) {
             let peer_root = self.mirror_path(&format!("_remote/{peer_label}"))?;
             if crate::mirror::peer::count_mirrors(&peer_root).await >= crate::mirror::peer::MAX_MIRRORS_PER_PEER {
                 bail!(
@@ -892,17 +892,15 @@ impl AppContext {
         match self.open_mirror_common(&rel, sync, Access::Query).await {
             Ok((path, guard)) => Ok(PeerMirror { path, _guard: guard }),
             Err(e) => {
-                if !existed {
-                    self.discard_empty_peer_mirror(&rel, &path).await;
-                }
+                self.discard_incomplete_peer_mirror(&rel, &path).await;
                 Err(e)
             }
         }
     }
 
     /// [`Self::open_remote_mirror_at`] without the fetch, for a visitor who
-    /// may only read what is already mirrored: `None` when nothing is, and
-    /// nothing is created.
+    /// may only read what is already mirrored: `None` when nothing is, or
+    /// only part of a fetch that was cut, and nothing is created.
     ///
     /// # Errors
     ///
@@ -911,7 +909,7 @@ impl AppContext {
         let rel = format!("_remote/{peer_label}/{repo_name}");
         let path = self.mirror_path(&rel)?;
         let guard = self.locks.lock(&rel).await;
-        if !tokio::fs::try_exists(path.join("HEAD")).await.unwrap_or(false) {
+        if !crate::mirror::peer::is_complete(&path).await {
             return Ok(None);
         }
         // Best-effort for the reason `open_mirror_read` gives.
@@ -921,16 +919,20 @@ impl AppContext {
         Ok(Some(PeerMirror { path, _guard: guard }))
     }
 
-    /// Removes the mirror a failed first fetch left at `path`, unless another
-    /// request filled it in the meantime: without this every failed name
-    /// would stay on disk, and count against the peer's limit, until `gc`.
-    async fn discard_empty_peer_mirror(&self, rel: &str, path: &Path) {
+    /// Removes the mirror a failed fetch left at `path`, unless it is
+    /// complete, from before or because another request filled it in the
+    /// meantime: without this every failed name would stay on disk, and count
+    /// against the peer's limit, until `gc`, and so would a lock file of a git
+    /// that was killed, which fails every later fetch.
+    async fn discard_incomplete_peer_mirror(&self, rel: &str, path: &Path) {
         let _guard = self.locks.lock(rel).await;
-        if crate::git::list_refs(path).await.is_ok_and(|refs| !refs.is_empty()) {
+        if crate::mirror::peer::is_complete(path).await {
             return;
         }
-        if let Err(e) = tokio::fs::remove_dir_all(path).await {
-            warn!(path = %path.display(), error = %e, "couldn't remove a peer mirror whose first fetch failed");
+        if let Err(e) = tokio::fs::remove_dir_all(path).await
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!(path = %path.display(), error = %e, "couldn't remove a peer mirror whose fetch failed");
         }
     }
 

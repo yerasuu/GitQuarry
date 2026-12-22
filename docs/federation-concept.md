@@ -467,7 +467,9 @@ and the source repo). Core re-checks the destination namespace and ownership;
 federation re-checks the link (not banned, level at least `browse_and_fork`) and
 that the peer lists the repo as public at that moment;
 core then fetches the peer's git URL and seeds the new repo (`forked_from`
-records the peer). A fork is a snapshot, not a live link.
+records the peer). A fork is a snapshot, not a live link. The page waits up to
+15 minutes for it; core finishes it even if the browser leaves first. An empty
+repo is refused, and a fork that fails removes what it wrote.
 
 ### Search
 

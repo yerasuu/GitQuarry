@@ -134,7 +134,7 @@ pub(crate) async fn handler_fork_post(
     let peer_name = form.peer.trim();
     if !peer_name.is_empty() {
         let source_repo = validate::sanitize_path(&form.source).map_err(AppError::bad_request)?;
-        let Some(federation) = &ctx.federation else {
+        let Some(federation) = ctx.federation.clone() else {
             return Err(AppError::not_found(anyhow::anyhow!(
                 "{}",
                 gitquarry_i18n::shared::repo::repo_not_found(locale, peer_name)
@@ -147,33 +147,54 @@ pub(crate) async fn handler_fork_post(
             ))
         })?;
         let (_, dest) = domain::repo::new_repo_name(namespace, &form.name, locale).map_err(AppError::bad_request)?;
-        let (dest_owner_kind, dest_owner_uid) = match &dest_owner {
-            OwnerRef::User(uid) => ("user", uid),
-            OwnerRef::Group(uid) => ("group", uid),
-        };
         // Best-effort, never re-fetched after this — same tolerance the
         // pre-split `fork_from_peer` already had for a stale/missing cache
         // entry: worst case the new repo just starts with no description.
-        let description = federation_client::peer_repos(federation)
+        let description = federation_client::peer_repos(&federation)
             .await
             .into_iter()
             .find(|(name, _)| name == peer_name)
             .and_then(|(_, repos)| repos.into_iter().find(|r| r.name == source_repo))
             .and_then(|r| r.description);
 
-        let outcome = federation_client::request_fork(
-            federation,
-            &federation_client::ForkRequest {
-                peer_name,
-                source_repo_name: &source_repo,
-                dest_full_name: &dest,
-                dest_owner_kind,
-                dest_owner_uid,
-                description,
-                acting_username: &me.username,
-            },
-        )
-        .await;
+        let location = format!("/{}", url_encode(&dest));
+        let peer_name = peer_name.to_string();
+        // Core finishes the fork even if this browser leaves, and it must
+        // reach the audit log then too.
+        let shutdown = ctx.shutdown.clone();
+        let outcome = shutdown
+            .run_to_end(async move {
+                let (dest_owner_kind, dest_owner_uid) = match &dest_owner {
+                    OwnerRef::User(uid) => ("user", uid),
+                    OwnerRef::Group(uid) => ("group", uid),
+                };
+                let outcome = federation_client::request_fork(
+                    &federation,
+                    &federation_client::ForkRequest {
+                        peer_name: &peer_name,
+                        source_repo_name: &source_repo,
+                        dest_full_name: &dest,
+                        dest_owner_kind,
+                        dest_owner_uid,
+                        description,
+                        acting_username: &me.username,
+                    },
+                )
+                .await;
+                if outcome.ok {
+                    gitquarry_core::storage::audit::record(
+                        ctx.backend().as_ref(),
+                        &ctx.cipher,
+                        &me.username,
+                        "repo.fork",
+                        &dest,
+                        Some(format!("{peer_name}:{source_repo}")),
+                    )
+                    .await;
+                }
+                outcome
+            })
+            .await?;
         if !outcome.ok {
             return Err(AppError::bad_request(anyhow::anyhow!(
                 "{}",
@@ -181,17 +202,7 @@ pub(crate) async fn handler_fork_post(
             )));
         }
 
-        gitquarry_core::storage::audit::record(
-            ctx.backend().as_ref(),
-            &ctx.cipher,
-            &me.username,
-            "repo.fork",
-            &dest,
-            Some(format!("{peer_name}:{source_repo}")),
-        )
-        .await;
-
-        return Ok(Redirect::to(&format!("/{}", url_encode(&dest))).into_response());
+        return Ok(Redirect::to(&location).into_response());
     }
 
     let source = validate::sanitize_path(&source).map_err(AppError::bad_request)?;

@@ -12,10 +12,13 @@
 //! session/audit concerns.
 
 use crate::app::{AppContext, ResolvedRepo};
+use crate::git::PackFiles;
 use crate::storage;
+use crate::storage::Cas;
 use crate::storage::entities::{OwnerRef, PeerOrigin, RepoConfig, Visibility};
 use crate::storage::remote::Manifest;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use tracing::warn;
 
 pub struct SeedFromRemote<'a> {
     pub source_git_base_url: &'a str,
@@ -26,6 +29,19 @@ pub struct SeedFromRemote<'a> {
     pub peer_label: &'a str,
 }
 
+/// The source has no refs, so there is nothing to copy: a fork of it would be
+/// an empty public repo that never fills, since a fork isn't kept in sync.
+#[derive(Debug)]
+pub struct EmptySource;
+
+impl std::fmt::Display for EmptySource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the peer's repo is empty, there is nothing to fork yet")
+    }
+}
+
+impl std::error::Error for EmptySource {}
+
 /// `None` if `dest_full_name` is already claimed by a live repo.
 /// `description` is whatever the caller already had cached — best-effort,
 /// never re-fetched here; this function only touches git content plus this
@@ -33,6 +49,12 @@ pub struct SeedFromRemote<'a> {
 /// `Visibility::Public`: nothing federation layers 1-2 expose is ever
 /// anything else, so there's no other source visibility to inherit the way
 /// `domain::repo::fork` inherits one.
+///
+/// # Errors
+///
+/// [`EmptySource`], a failed fetch
+/// ([`AppContext::open_remote_mirror_at`]), or a failed write; what was
+/// written of the new repo is removed then, and its name is free again.
 pub async fn seed_from_remote(
     ctx: &AppContext,
     seed: SeedFromRemote<'_>,
@@ -49,11 +71,10 @@ pub async fn seed_from_remote(
     let mirror = ctx
         .open_remote_mirror_at(peer_label, source_git_base_url, source_repo_name)
         .await?;
-    let Some(dest) = ctx.create_repo(dest_full_name).await? else {
-        return Ok(None);
-    };
-
     let refs = crate::git::browse::list_refs_detailed(&mirror.path, "refs/").await?;
+    if refs.is_empty() {
+        return Err(EmptySource.into());
+    }
     let head = crate::git::browse::resolve_head(&mirror.path)
         .await?
         .filter(|h| refs.iter().any(|r| &r.name == h));
@@ -61,24 +82,17 @@ pub async fn seed_from_remote(
         refs: refs.into_iter().map(|r| (r.name, r.sha)).collect(),
         head,
     };
+    let pack_dir = crate::git::scratch_dir(&mirror.path)?;
+    let pack = crate::git::pack_all_objects(&mirror.path, pack_dir.path())
+        .await?
+        .with_context(|| format!("{source_repo_name} of {peer_label} has refs but no objects"))?;
 
-    if !manifest.refs.is_empty() {
-        let pack_dir = crate::git::scratch_dir(&mirror.path)?;
-        if let Some(pack) = crate::git::pack_all_objects(&mirror.path, pack_dir.path()).await? {
-            dest.remote
-                .store()
-                .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
-                .await?;
-        }
-    }
-    // Create-only (`expected_etag: None`): unlike `fork`, nothing copied a
-    // `config.json`/`refs.json` over first, `dest` has no prior state at
-    // all to CAS against.
-    dest.remote.store().put_manifest(&manifest, None).await?;
-    if !dest.remote.store().exists().await? {
-        bail!("{}", gitquarry_i18n::shared::repo::copy_seems_to_have_failed(locale));
-    }
-
+    // Claimed only now because another create of the same name may take it
+    // over until the manifest is written (`AppContext::create_repo`), and
+    // packing a large repo takes minutes.
+    let Some(dest) = ctx.create_repo(dest_full_name).await? else {
+        return Ok(None);
+    };
     let new_config = RepoConfig {
         uid: dest.uid.clone(),
         full_name: dest_full_name.to_string(),
@@ -118,18 +132,53 @@ pub async fn seed_from_remote(
         issue_priorities: Vec::new(),
         issue_kinds: Vec::new(),
     };
-    let _ = storage::settings::put_repo_config(
-        ctx.backend().as_ref(),
-        new_config.uid.as_str(),
-        &new_config,
-        None,
-        &ctx.cipher,
-    )
-    .await;
+    if let Err(e) = store_seed(ctx, &dest, &pack, &new_config, &manifest, locale).await {
+        discard_failed_seed(ctx, &dest, dest_full_name).await;
+        return Err(e);
+    }
     if let Some(owner) = &new_config.owner {
         storage::settings::add_owner_index(ctx.backend().as_ref(), &ctx.cipher, owner, &dest.uid).await;
     }
     storage::settings::set_visible_index(ctx.backend().as_ref(), &ctx.cipher, &dest.uid, true).await;
 
     Ok(Some(dest))
+}
+
+/// The manifest goes last: it is what makes a repo exist, and one without its
+/// config reads as a live repo with default settings and no owner.
+async fn store_seed(
+    ctx: &AppContext,
+    dest: &ResolvedRepo,
+    pack: &PackFiles,
+    config: &RepoConfig,
+    manifest: &Manifest,
+    locale: gitquarry_i18n::Locale,
+) -> Result<()> {
+    dest.remote
+        .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
+        .await?;
+    // Both create-only: `dest` was minted by this call, so anything already
+    // there isn't this fork's.
+    let backend = ctx.backend();
+    if storage::settings::put_repo_config(backend.as_ref(), dest.uid.as_str(), config, None, &ctx.cipher).await?
+        == Cas::Conflict
+        || dest.remote.put_manifest(manifest, None).await? == Cas::Conflict
+    {
+        bail!("{}", gitquarry_i18n::shared::repo::copy_seems_to_have_failed(locale));
+    }
+    Ok(())
+}
+
+/// Best-effort: the caller reports what made the seed fail, not this.
+async fn discard_failed_seed(ctx: &AppContext, dest: &ResolvedRepo, dest_full_name: &str) {
+    if let Err(e) = dest.remote.delete_all().await {
+        warn!(repo = %dest.uid, error = %format!("{e:#}"), "couldn't remove what a failed fork uploaded");
+        return;
+    }
+    // Without a manifest the name was free for another create to take over.
+    if let Ok(Some(claimed)) = ctx.resolve_repo(dest_full_name).await
+        && claimed.uid == dest.uid
+    {
+        storage::settings::release_repo_name(ctx.backend().as_ref(), dest_full_name).await;
+    }
 }

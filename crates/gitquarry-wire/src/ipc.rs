@@ -76,6 +76,12 @@ pub const LOOPBACK_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// without a bound one hung peer holds every webui request that reaches it.
 pub const LOOPBACK_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// [`LOOPBACK_REQUEST_TIMEOUT`] for the one call that isn't short: core
+/// answers a fork from a peer once it has fetched the whole repo, for which
+/// it gives git ten minutes, and uploaded it. The fork goes on in core past
+/// this; only the answer is lost.
+pub const FORK_REQUEST_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
 /// reqwest drops `Authorization` when a redirect leaves the host, but knows
 /// nothing of [`INTERNAL_TOKEN_HEADER`] and would send it to any `Location`.
 /// An error rather than `Policy::none`, because core's public proxy routes

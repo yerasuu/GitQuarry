@@ -1,0 +1,356 @@
+//! A fetch from a peer that stops half-way, by failing or because whoever
+//! asked for it left, must never be read or forked as the peer's repo, and a
+//! fork that fails must leave nothing behind.
+
+use axum::body::{Body, Bytes};
+use axum::extract::{Request, State};
+use axum::http::{Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::domain::remote_fork::{SeedFromRemote, seed_from_remote};
+use gitquarry_core::internal_api::handler_fork_from_remote;
+use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
+use gitquarry_core::storage::remote::Manifest;
+use gitquarry_core::storage::{Backend, Cas, settings};
+use gitquarry_test_support::{Work, account, ctx, git, lab_peers};
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::{Notify, watch};
+
+const PEER: &str = "instance-b";
+const REPO: &str = "acme/demo";
+
+/// What the peer does with a request for objects. Its refs are always served.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Verdict {
+    Hold,
+    FailOnce,
+    Serve,
+}
+
+struct Peer {
+    url: String,
+    repo: ResolvedRepo,
+    work: Work,
+    verdict: watch::Sender<Verdict>,
+    asked: Arc<Notify>,
+}
+
+type Gate = (watch::Sender<Verdict>, Arc<Notify>);
+
+async fn gate(State((verdict, asked)): State<Gate>, request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    let lists_refs = body.windows(15).any(|w| w == b"command=ls-refs");
+    if parts.method == Method::POST && !lists_refs {
+        asked.notify_one();
+        let now = *verdict.subscribe().wait_for(|v| *v != Verdict::Hold).await.unwrap();
+        if now == Verdict::FailOnce {
+            verdict.send_replace(Verdict::Serve);
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+    next.run(Request::from_parts(parts, Body::from(body))).await
+}
+
+impl Peer {
+    /// Another instance serving a public, still empty [`REPO`].
+    async fn start(root: &Path) -> Peer {
+        let peer = Arc::new(ctx(root));
+        let repo = peer.create_repo(REPO).await.unwrap().unwrap();
+        let config = RepoConfig {
+            uid: repo.uid.clone(),
+            full_name: REPO.to_string(),
+            visibility: Visibility::Public,
+            ..Default::default()
+        };
+        settings::put_repo_config(peer.backend().as_ref(), repo.uid.as_str(), &config, None, &peer.cipher)
+            .await
+            .unwrap();
+        settings::set_visible_index(peer.backend().as_ref(), &peer.cipher, &repo.uid, true).await;
+        repo.remote.put_manifest(&Manifest::default(), None).await.unwrap();
+
+        let verdict = watch::Sender::new(Verdict::Serve);
+        let asked = Arc::new(Notify::new());
+        let app = axum::Router::new()
+            .fallback(|| async { StatusCode::NOT_FOUND })
+            .layer(axum::middleware::from_fn_with_state(
+                peer,
+                gitquarry_core::git::http::middleware,
+            ))
+            .layer(axum::middleware::from_fn_with_state(
+                (verdict.clone(), Arc::clone(&asked)),
+                gate,
+            ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+                .await
+                .unwrap()
+        });
+        Peer {
+            url,
+            repo,
+            work: Work::new().await,
+            verdict,
+            asked,
+        }
+    }
+
+    async fn commit(&self, content: &str) -> String {
+        let sha = self.work.commit(&[("README.md", content)], "c").await;
+        self.work.push(&self.repo, "refs/heads/main").await;
+        sha
+    }
+
+    /// Opens the mirror in a task of its own and returns the commit its
+    /// `main` is at, empty when it has none.
+    fn open(&self, ctx: &Arc<AppContext>) -> tokio::task::JoinHandle<anyhow::Result<String>> {
+        let (ctx, url) = (Arc::clone(ctx), self.url.clone());
+        tokio::spawn(async move {
+            let mirror = ctx.open_remote_mirror_at(PEER, &url, REPO).await?;
+            Ok(main_of(&mirror.path).await)
+        })
+    }
+
+    async fn fork(&self, ctx: &AppContext) -> anyhow::Result<Option<ResolvedRepo>> {
+        let seed = SeedFromRemote {
+            source_git_base_url: &self.url,
+            source_repo_name: REPO,
+            dest_full_name: "alice/demo",
+            dest_owner: OwnerRef::User("alice-uid".to_string().into()),
+            description: None,
+            peer_label: PEER,
+        };
+        seed_from_remote(ctx, seed, gitquarry_i18n::Locale::En).await
+    }
+}
+
+async fn main_of(bare: &Path) -> String {
+    let refs = git(bare, &["for-each-ref", "--format=%(objectname)", "refs/heads/main"]).await;
+    refs.trim().to_string()
+}
+
+/// As if the mirror had last been fetched two minutes ago.
+fn age_last_fetch(ctx: &AppContext) {
+    let marker = ctx
+        .mirrors_root
+        .join(format!("_remote/{PEER}/{REPO}/gitquarry-peer-fetched"));
+    let long_ago = SystemTime::now() - Duration::from_secs(120);
+    std::fs::File::options()
+        .write(true)
+        .open(marker)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_first_fetch_whose_caller_left_is_not_an_empty_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(&dir.path().join("b")).await;
+    let sha = peer.commit("hello\n").await;
+    let ctx = Arc::new(lab_peers(&dir.path().join("a")));
+
+    peer.verdict.send_replace(Verdict::Hold);
+    let left = peer.open(&ctx);
+    peer.asked.notified().await;
+    left.abort();
+    assert!(left.await.unwrap_err().is_cancelled());
+
+    let visitor = ctx.open_existing_remote_mirror(PEER, REPO).await.unwrap();
+    assert!(visitor.is_none(), "an unfinished fetch was shown to a visitor");
+    drop(visitor);
+    peer.verdict.send_replace(Verdict::Serve);
+    let dest = peer.fork(&ctx).await.unwrap().unwrap();
+    let (manifest, _etag) = dest.remote.get_manifest().await.unwrap();
+    assert_eq!(manifest.refs.get("refs/heads/main"), Some(&sha));
+    assert_eq!(peer.open(&ctx).await.unwrap().unwrap(), sha);
+}
+
+#[tokio::test]
+async fn a_request_waiting_on_a_fetch_that_fails_fetches_for_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(&dir.path().join("b")).await;
+    let sha = peer.commit("hello\n").await;
+    let ctx = Arc::new(lab_peers(&dir.path().join("a")));
+
+    peer.verdict.send_replace(Verdict::Hold);
+    let first = peer.open(&ctx);
+    peer.asked.notified().await;
+    let second = peer.open(&ctx);
+    // Long enough to be queued on the mirror's lock, which nothing exposes.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    peer.verdict.send_replace(Verdict::FailOnce);
+
+    assert!(first.await.unwrap().is_err());
+    assert_eq!(second.await.unwrap().unwrap(), sha);
+    assert_eq!(peer.open(&ctx).await.unwrap().unwrap(), sha);
+}
+
+#[tokio::test]
+async fn a_refresh_whose_caller_left_is_fetched_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(&dir.path().join("b")).await;
+    peer.commit("one\n").await;
+    let ctx = Arc::new(lab_peers(&dir.path().join("a")));
+    peer.open(&ctx).await.unwrap().unwrap();
+    let newer = peer.commit("two\n").await;
+    age_last_fetch(&ctx);
+
+    peer.verdict.send_replace(Verdict::Hold);
+    let left = peer.open(&ctx);
+    // The first fetch asked for objects too, and `Notify` keeps that permit.
+    peer.asked.notified().await;
+    peer.asked.notified().await;
+    left.abort();
+    assert!(left.await.unwrap_err().is_cancelled());
+    peer.verdict.send_replace(Verdict::Serve);
+
+    assert_eq!(peer.open(&ctx).await.unwrap().unwrap(), newer);
+}
+
+/// A peer that is down must not cost a fetch per view of a repo already
+/// mirrored: the copy it left is whole, only old.
+#[tokio::test]
+async fn a_refresh_that_changed_nothing_keeps_the_mirror_and_the_pace() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(&dir.path().join("b")).await;
+    let sha = peer.commit("hello\n").await;
+    let ctx = Arc::new(lab_peers(&dir.path().join("a")));
+    peer.open(&ctx).await.unwrap().unwrap();
+    age_last_fetch(&ctx);
+
+    let down = "http://127.0.0.1:1";
+    assert!(ctx.open_remote_mirror_at(PEER, down, REPO).await.is_err());
+    let mirror = ctx.open_remote_mirror_at(PEER, down, REPO).await.unwrap();
+    assert_eq!(main_of(&mirror.path).await, sha);
+}
+
+#[tokio::test]
+async fn an_empty_repo_is_not_forked() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(&dir.path().join("b")).await;
+    let ctx = lab_peers(&dir.path().join("a"));
+
+    let Err(err) = peer.fork(&ctx).await else {
+        panic!("an empty repo was forked");
+    };
+
+    assert!(err.to_string().contains("empty"), "{err:#}");
+    assert!(ctx.resolve_repo("alice/demo").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_fork_finishes_after_whoever_asked_for_it_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(&dir.path().join("b")).await;
+    let sha = peer.commit("hello\n").await;
+    let ctx = Arc::new(lab_peers(&dir.path().join("a")));
+    let alice = account(&ctx, "alice", None).await;
+    let body = serde_json::to_vec(&serde_json::json!({
+        "source_git_base_url": peer.url,
+        "source_repo_name": REPO,
+        "dest_full_name": "alice/demo",
+        "dest_owner_kind": "user",
+        "dest_owner_uid": alice.uid,
+        "description": null,
+        "peer_label": PEER,
+        "acting_username": "alice",
+    }))
+    .unwrap();
+
+    peer.verdict.send_replace(Verdict::Hold);
+    let call = tokio::spawn(handler_fork_from_remote(State(Arc::clone(&ctx)), Bytes::from(body)));
+    peer.asked.notified().await;
+    call.abort();
+    assert!(call.await.unwrap_err().is_cancelled());
+    peer.verdict.send_replace(Verdict::Serve);
+
+    let manifest = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(repo) = ctx.resolve_repo("alice/demo").await.unwrap()
+                && repo.remote.exists().await.unwrap()
+            {
+                return repo.remote.get_manifest().await.unwrap().0;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the fork died with the request");
+    assert_eq!(manifest.refs.get("refs/heads/main"), Some(&sha));
+}
+
+/// The real backend, except that no repo's config can be written.
+#[derive(Debug)]
+struct NoConfigWrites(Arc<dyn Backend>);
+
+#[async_trait::async_trait]
+impl Backend for NoConfigWrites {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.0.get(key).await
+    }
+
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        anyhow::ensure!(!key.ends_with("/config.json"), "write of {key} refused");
+        self.0.put_cas(key, body, expected_etag).await
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.0.delete(key).await
+    }
+
+    async fn delete_cas(&self, key: &str, expected_etag: &str) -> anyhow::Result<Cas> {
+        self.0.delete_cas(key, expected_etag).await
+    }
+
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.0.delete_many(keys).await
+    }
+
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.0.list_prefix(prefix).await
+    }
+
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.0.get_range(key, offset, len).await
+    }
+
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        self.0.put_stream(key, source).await
+    }
+
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.0.get_stream(key, dest).await
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// A manifest without its config reads as a live repo nobody owns.
+#[tokio::test]
+async fn a_fork_whose_config_cannot_be_written_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(&dir.path().join("b")).await;
+    peer.commit("hello\n").await;
+    let ctx = lab_peers(&dir.path().join("a"));
+    let bucket = Arc::clone(&ctx.backend);
+    let ctx = AppContext {
+        backend: Arc::new(NoConfigWrites(Arc::clone(&bucket))),
+        ..ctx
+    };
+
+    assert!(peer.fork(&ctx).await.is_err());
+
+    assert!(ctx.resolve_repo("alice/demo").await.unwrap().is_none());
+    assert_eq!(bucket.list_prefix("repos/").await.unwrap(), Vec::new());
+    let healthy = AppContext { backend: bucket, ..ctx };
+    assert!(peer.fork(&healthy).await.unwrap().is_some());
+}

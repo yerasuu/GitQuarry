@@ -8,7 +8,7 @@
 
 use super::loopback_url;
 use gitquarry_core::app::FederationLink;
-use gitquarry_wire::ipc::SignedRequestBuilderExt;
+use gitquarry_wire::ipc::{FORK_REQUEST_TIMEOUT, LOOPBACK_REQUEST_TIMEOUT, SignedRequestBuilderExt};
 use gitquarry_wire::{RepoSummary, Uid};
 use serde::{Deserialize, Serialize};
 
@@ -131,6 +131,9 @@ pub(crate) async fn request_fork(federation: &FederationLink, req: &ForkRequest<
         .http
         .post(&url)
         .signed(&federation.internal_token)
+        // Longer than federation waits for core, so what federation says of a
+        // fork that takes too long gets here.
+        .timeout(FORK_REQUEST_TIMEOUT + 2 * LOOPBACK_REQUEST_TIMEOUT)
         .json(req)
         .send()
         .await

@@ -434,8 +434,7 @@ impl SyncStrategy for FromRemoteUrl<'_> {
             return Ok(());
         }
         let _slot = peer::fetch_slot(self.label).await?;
-        peer::mark_fetch_attempt(bare_repo).await?;
-        sync_bare_repo_from_remote_url(bare_repo, self.peer).await
+        peer::track_fetch(bare_repo, sync_bare_repo_from_remote_url(bare_repo, self.peer)).await
     }
 
     async fn object_format(&self) -> Result<git::ObjectFormat> {

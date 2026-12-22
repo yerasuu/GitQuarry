@@ -23,7 +23,7 @@ use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::entities::Permission;
 use crate::domain::merge_request;
-use crate::domain::remote_fork::{SeedFromRemote, seed_from_remote};
+use crate::domain::remote_fork::{EmptySource, SeedFromRemote, seed_from_remote};
 use crate::storage;
 use crate::storage::entities::{OwnerRef, Visibility};
 use crate::storage::uid::Uid;
@@ -511,13 +511,17 @@ fn fork_rejected(reason: impl Into<String>) -> Response {
 
 /// What the user who asked for the fork is told. A fetch failure carries
 /// git's command line and stderr, the peer's address and local paths, so
-/// only this server being busy is passed on as it is.
+/// only this server being busy and the repo being empty are passed on as
+/// they are.
 fn fork_failure_reason(peer: &str, repo: &str, error: &anyhow::Error) -> String {
     if let Some(busy) = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<crate::mirror::peer::PeerFetchBusy>())
     {
         return busy.to_string();
+    }
+    if let Some(empty) = error.downcast_ref::<EmptySource>() {
+        return empty.to_string();
     }
     tracing::warn!(target: "gitquarry::internal_api", peer, repo, error = %format!("{error:#}"), "couldn't fork from a peer");
     "couldn't copy the repo from the peer, try again later".to_string()
@@ -562,11 +566,26 @@ async fn acting_user_controls_namespace(
 /// authorization check [`acting_user_controls_namespace`] performs before
 /// ever calling it, plus turning `dest_owner_kind`/`dest_owner_uid` into the
 /// [`OwnerRef`] that expects.
+///
+/// Runs to its end even if the call is dropped: a large repo outlasts the
+/// timeouts of the browser and proxies in front of it, and a fork cut
+/// half-way would have to start again from nothing.
 pub async fn handler_fork_from_remote(State(ctx): State<Arc<AppContext>>, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<ForkFromRemoteRequest>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    match acting_user_controls_namespace(&ctx, &req.acting_username, &req.dest_owner_kind, &req.dest_owner_uid).await {
+    let shutdown = ctx.shutdown.clone();
+    match shutdown
+        .run_to_end(async move { fork_from_remote(&ctx, req).await })
+        .await
+    {
+        Ok(response) => response,
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn fork_from_remote(ctx: &AppContext, req: ForkFromRemoteRequest) -> Response {
+    match acting_user_controls_namespace(ctx, &req.acting_username, &req.dest_owner_kind, &req.dest_owner_uid).await {
         Ok(true) => {}
         Ok(false) => {
             return fork_rejected(format!("{} doesn't control that namespace", req.acting_username));
@@ -586,7 +605,7 @@ pub async fn handler_fork_from_remote(State(ctx): State<Arc<AppContext>>, body: 
         description: req.description,
         peer_label: &req.peer_label,
     };
-    match seed_from_remote(&ctx, seed, Locale::DEFAULT).await {
+    match seed_from_remote(ctx, seed, Locale::DEFAULT).await {
         Ok(Some(resolved)) => json_response(
             StatusCode::OK,
             &ForkOutcomeResponse {

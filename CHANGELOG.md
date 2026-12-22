@@ -150,6 +150,12 @@ serves for the running version.
   with a `refs.json` or a package version whose pack or file it lacks. If a pack
   of a repo can't be copied, the replica keeps that repo's previous `refs.json`,
   a snapshot leaves it out, and the run ends as partial and names it.
+- A fork from a peer never ends as an empty public repo. A fetch that was cut
+  or failed no longer counts as fetched, for a fork or for browsing the peer's
+  repo; an empty repo can't be forked; and a fork that fails removes what it
+  wrote and frees the name.
+- A fork from a peer is no longer cut after 15 seconds: it is waited for up to
+  15 minutes, and goes on in the background if the browser leaves first.
 - A purge of the release trash, automatic or by hand, that stops before
   deleting anything (the release kept changing, or a record couldn't be read)
   leaves the record restorable. Before, it stayed marked as being purged and

@@ -7,9 +7,10 @@
 
 use anyhow::{Context, Result, bail};
 use axum::http::StatusCode;
-use gitquarry_wire::ipc::SignedRequestBuilderExt;
+use gitquarry_wire::ipc::{FORK_REQUEST_TIMEOUT, LOOPBACK_REQUEST_TIMEOUT, SignedRequestBuilderExt};
 use gitquarry_wire::{MergeRequestMeta, MrDetail, RepoSummary, Uid};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 /// Core understood the request and refused it: a missing merge request, a
 /// branch that doesn't exist. Told apart from every other failure (an
@@ -76,11 +77,22 @@ impl CoreClient {
         segments: &[&str],
         body: &Req,
     ) -> Result<Resp> {
+        self.post_json_within(LOOPBACK_REQUEST_TIMEOUT, segments, body).await
+    }
+
+    /// [`Self::post_json`] for a call core takes longer to answer.
+    async fn post_json_within<Req: Serialize, Resp: for<'de> Deserialize<'de>>(
+        &self,
+        timeout: Duration,
+        segments: &[&str],
+        body: &Req,
+    ) -> Result<Resp> {
         let url = self.url(segments, &[])?;
         let resp = self
             .http
             .post(url.as_str())
             .signed(&self.internal_token)
+            .timeout(timeout)
             .json(body)
             .send()
             .await
@@ -355,6 +367,7 @@ impl CoreClient {
     /// `POST /_internal/repos/fork-from-remote` — see
     /// `crate::domain::fork::request_fork`, the one caller.
     pub async fn fork_from_remote(&self, req: &ForkFromRemote<'_>) -> Result<ForkOutcome> {
-        self.post_json(&["repos", "fork-from-remote"], req).await
+        self.post_json_within(FORK_REQUEST_TIMEOUT, &["repos", "fork-from-remote"], req)
+            .await
     }
 }

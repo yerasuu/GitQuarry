@@ -1,4 +1,4 @@
-use gitquarry_federation::core_client::CoreClient;
+use gitquarry_federation::core_client::{CoreClient, ForkFromRemote};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -75,4 +75,34 @@ async fn a_core_that_never_answers_fails_within_the_request_timeout() {
     assert!(result.is_err());
     let limit = gitquarry_wire::ipc::LOOPBACK_REQUEST_TIMEOUT + std::time::Duration::from_secs(5);
     assert!(started.elapsed() < limit, "took {:?}", started.elapsed());
+}
+
+/// Core fetches the whole repo and uploads it before it answers a fork.
+#[tokio::test]
+async fn a_fork_may_take_longer_than_any_other_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/_internal", listener.local_addr().unwrap());
+    let core = axum::Router::new().route(
+        "/_internal/repos/fork-from-remote",
+        axum::routing::post(|| async {
+            tokio::time::sleep(gitquarry_wire::ipc::LOOPBACK_REQUEST_TIMEOUT + std::time::Duration::from_secs(1)).await;
+            axum::Json(serde_json::json!({ "ok": true, "repo_uid": "new-uid" }))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, core).await.unwrap() });
+
+    let outcome = CoreClient::new(base, "secret".to_string())
+        .unwrap()
+        .fork_from_remote(&ForkFromRemote {
+            source_git_base_url: "https://peer.example",
+            source_repo_name: "acme/demo",
+            dest_full_name: "alice/demo",
+            dest_owner_kind: "user",
+            dest_owner_uid: &"alice-uid".to_string().into(),
+            description: None,
+            peer_label: "acme",
+            acting_username: "alice",
+        })
+        .await;
+    assert!(outcome.unwrap().ok);
 }

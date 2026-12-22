@@ -726,3 +726,39 @@ async fn federation_s_pages_are_shown_inside_this_site_s_own() {
         );
     }
 }
+
+/// A federation that takes longer than the ordinary loopback timeout to
+/// answer a fork, as one that copies a large repo does.
+#[tokio::test]
+async fn a_slow_fork_from_a_peer_is_waited_for_and_audited() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let federation = axum::Router::new().route(
+        "/_internal-out/fork",
+        axum::routing::post(|| async {
+            tokio::time::sleep(gitquarry_wire::ipc::LOOPBACK_REQUEST_TIMEOUT + std::time::Duration::from_secs(1)).await;
+            axum::Json(serde_json::json!({ "ok": true, "repo_uid": "new-uid" }))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(federated(dir.path(), url));
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    user(&ctx, "alice", true).await;
+    let session = Session::login(&app, "alice").await;
+
+    let fields = [
+        ("peer", "acme"),
+        ("source", "acme/demo"),
+        ("namespace", "alice"),
+        ("name", "demo"),
+    ];
+    let page = session.post(&app, "/_fork/acme/demo", &fields).await;
+
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert_eq!(page.location(), "/alice/demo");
+    let audit = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    assert!(audit.iter().any(|e| e.detail.as_deref() == Some("acme:acme/demo")));
+}

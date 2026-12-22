@@ -121,6 +121,26 @@ impl Shutdown {
         self.tasks.spawn(task);
     }
 
+    /// [`Self::spawn`] and wait for what `task` returns. If the caller is
+    /// dropped meanwhile, as a request's handler is when its client leaves,
+    /// `task` still runs to its end.
+    ///
+    /// # Errors
+    ///
+    /// `task` panicked.
+    pub async fn run_to_end<F, T>(&self, task: F) -> Result<T>
+    where
+        F: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let (done, outcome) = tokio::sync::oneshot::channel();
+        self.spawn(async move {
+            // Fails only when the caller is gone, which is the case this exists for.
+            let _ = done.send(task.await);
+        });
+        outcome.await.context("the task stopped before it finished")
+    }
+
     pub(crate) fn spawn_ssh_session<F>(&self, session: F)
     where
         F: Future<Output = ()> + Send + 'static,

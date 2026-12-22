@@ -104,4 +104,19 @@ pub async fn request_fork(
         acting_username: req.acting_username,
     })
     .await
+    .map_err(|e| {
+        let timed_out = e
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<reqwest::Error>())
+            .any(reqwest::Error::is_timeout);
+        if timed_out {
+            // Core doesn't stop a fork whose caller gave up on it.
+            e.context(UserError::new(format!(
+                "copying {} is taking long and goes on in the background, look for {} later",
+                req.source_repo_name, req.dest_full_name
+            )))
+        } else {
+            e
+        }
+    })
 }

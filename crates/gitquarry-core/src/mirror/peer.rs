@@ -3,6 +3,7 @@
 //! fetch, so without these a visitor sets the pace of this server's
 //! outbound git traffic and of the disk it fills.
 
+use crate::git;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::Path;
@@ -25,9 +26,10 @@ const MAX_SECOND_FETCHES: usize = 1;
 /// [`PeerFetchBusy`].
 const PEER_FETCH_QUEUE_WAIT: Duration = Duration::from_secs(30);
 
-/// A peer mirror fetched, or tried, this recently is served as it is.
-/// Bounds the fetches of one repo to one per interval however many people
-/// open it, and gives a failing peer the same pace as a working one.
+/// A peer mirror fetched this recently is served as it is. Bounds the
+/// fetches of one repo to one per interval however many people open it. A
+/// refresh that failed without changing the mirror counts too, so a peer that
+/// is down gets the same pace as a working one.
 pub const PEER_REFETCH_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Mirrors kept for one peer. The browse view only fetches repos the peer
@@ -44,9 +46,11 @@ static SECOND_FETCH_SLOTS: Semaphore = Semaphore::const_new(MAX_SECOND_FETCHES);
 /// waited for.
 static PER_PEER_SLOTS: LazyLock<Mutex<HashMap<String, Arc<Semaphore>>>> = LazyLock::new(Mutex::default);
 
-/// Written into a peer mirror when a fetch into it starts; its mtime is the
-/// time of the last attempt.
-const FETCH_MARKER: &str = "gitquarry-peer-fetch";
+/// In a peer mirror while its content is what a fetch that ended left; its
+/// mtime is when. Removed before each fetch rather than written over: a fetch
+/// can end without running another line of ours (its caller's future dropped,
+/// the process killed), and may have written only part of the refs by then.
+const FETCHED_MARKER: &str = "gitquarry-peer-fetched";
 
 /// Every fetch slot, or every one open to this peer, stayed taken for the whole wait: the server is
 /// busy, not the peer broken, so the caller can answer "try again later".
@@ -109,9 +113,19 @@ pub(super) async fn fetch_slot(label: &str) -> Result<FetchSlot> {
         .ok_or_else(|| PeerFetchBusy.into())
 }
 
-/// Whether `bare_repo` was fetched, or tried, within [`PEER_REFETCH_INTERVAL`].
+/// Whether `bare_repo` holds the whole of what the peer had when it was last
+/// fetched. Nothing may be read from a peer mirror that doesn't: it can be
+/// empty or miss refs. Only stable under the mirror's lock.
+pub(crate) async fn is_complete(bare_repo: &Path) -> bool {
+    tokio::fs::try_exists(bare_repo.join(FETCHED_MARKER))
+        .await
+        .unwrap_or(false)
+}
+
+/// Whether `bare_repo` is complete and was fetched within
+/// [`PEER_REFETCH_INTERVAL`].
 pub(super) async fn fetched_recently(bare_repo: &Path) -> bool {
-    tokio::fs::metadata(bare_repo.join(FETCH_MARKER))
+    tokio::fs::metadata(bare_repo.join(FETCHED_MARKER))
         .await
         .and_then(|meta| meta.modified())
         .ok()
@@ -119,10 +133,48 @@ pub(super) async fn fetched_recently(bare_repo: &Path) -> bool {
         .is_some_and(|age| age < PEER_REFETCH_INTERVAL)
 }
 
-pub(super) async fn mark_fetch_attempt(bare_repo: &Path) -> Result<()> {
-    tokio::fs::write(bare_repo.join(FETCH_MARKER), b"")
-        .await
-        .with_context(|| format!("marking a fetch into {}", bare_repo.display()))
+/// Runs `fetch` into `bare_repo`, which is complete again only if it succeeds,
+/// or if it fails having moved no ref of a mirror that was. The caller must
+/// hold the mirror's exclusive lock.
+pub(super) async fn track_fetch(bare_repo: &Path, fetch: impl Future<Output = Result<()>>) -> Result<()> {
+    let marker = bare_repo.join(FETCHED_MARKER);
+    let before = if is_complete(bare_repo).await {
+        let refs = git::list_refs_with_oids(bare_repo).await?;
+        tokio::fs::remove_file(&marker)
+            .await
+            .with_context(|| format!("removing {}", marker.display()))?;
+        Some(refs)
+    } else {
+        remove_abandoned_packs(bare_repo).await;
+        None
+    };
+    let fetched = fetch.await;
+    let unchanged = match (&fetched, before) {
+        (Err(_), Some(before)) => git::list_refs_with_oids(bare_repo).await.is_ok_and(|now| now == before),
+        _ => false,
+    };
+    if fetched.is_ok() || unchanged {
+        tokio::fs::write(&marker, b"")
+            .await
+            .with_context(|| format!("writing {}", marker.display()))?;
+    }
+    fetched
+}
+
+/// Removes the temporary packs of a fetch that was cut, each up to the size
+/// limit of a fetch. [`git::fetch_remote_url`] removes its own, but only when
+/// it gets to return.
+async fn remove_abandoned_packs(bare_repo: &Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(git::objects_pack_dir(bare_repo)).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if entry.file_name().to_string_lossy().starts_with("tmp_")
+            && let Err(e) = tokio::fs::remove_file(entry.path()).await
+        {
+            tracing::warn!(path = %entry.path().display(), error = %e, "couldn't remove an abandoned pack");
+        }
+    }
 }
 
 /// Bare repos under `peer_root` (`_remote/<peer>`), found by their `HEAD`.
