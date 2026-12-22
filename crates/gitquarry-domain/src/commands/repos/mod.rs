@@ -95,7 +95,7 @@ async fn act(ctx: &AppContext, args: &Args, action: &repo_batch::BatchAction) ->
 
 async fn purge_command(ctx: &AppContext, args: &Args) -> Result<()> {
     let rows = purge::candidates(ctx, &args.selector, args.grace).await?;
-    let current = purge::digest(&rows);
+    let current = purge::digest(&ctx.bucket, &rows);
     let Some(confirmed) = args.plan_digest.as_deref().filter(|_| args.apply) else {
         let table = format!("{}plan-digest\t{current}\n", render::rows_table(&rows));
         let mut json = render::rows_json(&rows);

@@ -346,3 +346,51 @@ async fn selectors_take_only_minted_uids() {
             .success()
     );
 }
+
+#[tokio::test]
+async fn a_purge_digest_confirms_only_the_bucket_it_was_planned_on() {
+    let (dir, _config) = bucket_with_three_repos().await;
+    let ctx = instance(dir.path()).await;
+    let resolved = ctx.resolve_repo("bob/c").await.unwrap().unwrap();
+    soft_delete_past_grace(&ctx, &resolved).await;
+    drop((resolved, ctx));
+    // A byte-for-byte copy: same uids, same etags, same key.
+    let copy = dir.path().join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    for entry in std::fs::read_dir(dir.path().join("bucket")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), copy.join(entry.file_name())).unwrap();
+    }
+    let config = dir.path().join("two.toml");
+    gitquarry_test_support::private_file::write_private(
+        &config,
+        format!(
+            "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n\n\
+             [buckets.copy]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
+            dir.path().join("bucket").to_string_lossy(),
+            copy.to_string_lossy()
+        ),
+    )
+    .unwrap();
+
+    let plan = json(&repos(&config, &["purge", "--bucket", "main"]));
+    let digest = plan["plan_digest"].as_str().unwrap();
+    let other = repos(
+        &config,
+        &[
+            "purge",
+            "--bucket",
+            "copy",
+            "--apply",
+            "--plan-digest",
+            digest,
+            "--i-understand-purge",
+        ],
+    );
+    assert!(!other.status.success());
+    assert!(String::from_utf8_lossy(&other.stderr).contains("changed since the plan"));
+    assert_eq!(
+        names(&json(&repos(&config, &["list", "--deleted", "--bucket", "copy"]))),
+        ["bob/c"]
+    );
+}

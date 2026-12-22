@@ -177,8 +177,8 @@ soft-deleted repos: the deleted filter is forced and `--not-deleted` is
 refused. By default it takes only those whose 30-day grace window has run
 out (the ones the background sweep would wipe anyway); `--ignore-grace`
 takes recently deleted ones too. More than 1000 repos at once is refused.
-Without `--apply` it lists them with a digest over their uids and config
-etags; performing it takes `--apply --plan-digest HEX
+Without `--apply` it lists them with a digest over the bucket name, their
+uids and config etags; performing it takes `--apply --plan-digest HEX
 --i-understand-purge`, and the digest must still match. Each repo is wiped
 only if its config is still the one the plan showed (a repo restored or
 deleted again since is reported as `conflict` and left alone), and a

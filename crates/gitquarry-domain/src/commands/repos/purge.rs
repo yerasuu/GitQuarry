@@ -69,13 +69,17 @@ pub(super) async fn candidates(ctx: &AppContext, selector: &Selector, grace: Gra
     Ok(rows)
 }
 
-pub(super) fn digest(rows: &[RepoRow]) -> String {
+/// Covers the bucket name too, so a digest reviewed against one bucket can't
+/// confirm a purge of another whose repos happen to carry the same uids and
+/// etags (a replica, or a bucket restored from a backup).
+pub(super) fn digest(bucket: &str, rows: &[RepoRow]) -> String {
     let mut hasher = Sha256::new();
     let mut field = |bytes: &[u8]| {
         hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(bytes);
     };
     field(DIGEST_DOMAIN.as_bytes());
+    field(bucket.as_bytes());
     field(&(rows.len() as u64).to_le_bytes());
     for row in rows {
         field(row.uid.as_str().as_bytes());
