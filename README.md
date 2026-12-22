@@ -172,7 +172,7 @@ Core, tracker and artifacts must run the same release.
 | [docs/tracker-concept.md](docs/tracker-concept.md), [docs/tracker-binary-split-concept.md](docs/tracker-binary-split-concept.md) | Tracker design |
 | [docs/artifacts-concept.md](docs/artifacts-concept.md) | Package registry design |
 | [docs/federation-concept.md](docs/federation-concept.md), [docs/federation-binary-split-concept.md](docs/federation-binary-split-concept.md) | Federation design (in Spanish) |
-| [docs/external-mirror-concept.md](docs/external-mirror-concept.md), [docs/publish-mirror-inbound-concept.md](docs/publish-mirror-inbound-concept.md) | External mirror design |
+| [docs/mirror-releases.md](docs/mirror-releases.md), [docs/external-mirror-concept.md](docs/external-mirror-concept.md), [docs/publish-mirror-inbound-concept.md](docs/publish-mirror-inbound-concept.md) | External mirror design |
 | [docs/webhooks-concept.md](docs/webhooks-concept.md) | Webhook design |
 | [CHANGELOG.md](CHANGELOG.md), [tag-changelog/](tag-changelog/) | Release notes; the running version's are served at `/_changelog` |
 
