@@ -72,6 +72,30 @@ async fn create_rejects_a_nonexistent_branch_and_says_a_fresh_push_may_need_a_re
 }
 
 #[tokio::test]
+async fn create_rejects_a_branch_into_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    put_branch(&target, "main", &"a".repeat(40)).await;
+    let new = NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "main",
+        target_branch: "main",
+        title: "t",
+        description: "d",
+        author: "alice",
+    };
+
+    let err = create(&ctx, &target, new, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap_err();
+
+    assert_eq!(Rejection::of(&err).map(Rejection::kind), Some(RejectionKind::Invalid));
+    assert!(err.to_string().contains("itself"), "{err:#}");
+    assert!(list(&ctx, &target, None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn create_then_get_roundtrips_and_numbers_increment() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());

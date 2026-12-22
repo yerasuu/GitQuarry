@@ -166,7 +166,8 @@ async fn resolve_title_and_description(
 /// it runs, with `number` 0: none is minted and nothing is written.
 ///
 /// `Err` if `new.source_repo` isn't the target itself or one of its forks
-/// (`RepoConfig::forked_from` pointing back at `target.uid`), or if
+/// (`RepoConfig::forked_from` pointing back at `target.uid`), if source and
+/// target are the same branch of the same repo, or if
 /// `source_branch`/`target_branch` aren't actual branches on their
 /// respective repos.
 pub async fn preview_create(
@@ -192,6 +193,12 @@ pub async fn preview_create(
         }
         &fork_remote
     };
+    if new.source_repo == &target.uid && new.source_branch == new.target_branch {
+        return Err(reject(
+            RejectionKind::Invalid,
+            msg::merge_request_into_itself(locale, new.source_branch),
+        ));
+    }
     for (remote, branch) in [(source_remote, new.source_branch), (&target.remote, new.target_branch)] {
         if !branch_exists(remote, branch).await? {
             return Err(reject(

@@ -55,6 +55,15 @@ msg!(
 );
 
 msg!(
+    /// `domain::merge_request::create`: source and target are the same branch
+    /// of the same repo.
+    merge_request_into_itself(branch: &str) {
+        Locale::Es => "no se puede fusionar '{branch}' en si misma: elige otra rama de origen o de destino",
+        Locale::En => "can't merge '{branch}' into itself: pick another source or target branch",
+    }
+);
+
+msg!(
     /// `domain::merge_request::merge`: the MR is still a draft — flip it
     /// with `domain::merge_request::mark_ready` before merging.
     merge_request_is_draft() {

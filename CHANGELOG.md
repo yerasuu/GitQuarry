@@ -369,6 +369,7 @@ serves for the running version.
   non-ASCII letters now asks for the review of its `CODEOWNERS`; such names
   matched no pattern before. File search links to them work instead of
   failing with a 500: in a repo already indexed, from its next push on.
+- A merge request from a branch into itself is refused.
 
 ## [0.7.0] — 2026-12-19
 
