@@ -69,9 +69,29 @@ since it was written:
   `/_internal/users/exists`, `/_internal/tracker/merge-request` and
   `/_internal/tracker/event`. `internal_api.rs` holds none of them.
 - The merge push (core to tracker, `POST /_internal/tracker/merge-request-merged`, a
-  `MergeRequestMergedNotification { repo_uid, mr_number, title, description }`) is sent only
-  when core decided the merge closes issues (`closes_issues` in `domain/merge_request/mod.rs`:
-  core holds the repo config and the head); tracker applies the `closes #N` parse it receives.
+  `MergeRequestMergedNotification { repo_uid, mr_number, actor, title, description }`, `actor`
+  being who merged) is sent only when core decided the merge closes issues (`closes_issues` in
+  `domain/merge_request/mod.rs`: core holds the repo config and the head); tracker applies the
+  `closes #N` parse it receives. Each issue it closes gets `closed_by = "!N"`, the close reason
+  `MergeRequest { number }` and one `ClosedByMergeRequest` event by `actor` on its event thread;
+  it no longer leaves a comment.
+- Every loopback request that changes an issue names its actor: the username core took from the
+  authenticated session, never from a field the browser sent. That is `CreateIssueRequest`,
+  `EditIssueRequest`, `IssueChangeRequest { actor, change: IssueFieldChange }`,
+  `EditIssueRelationsRequest`, `CloseIssueRequest`, `ReopenIssueRequest`,
+  `TransitionIssueRequest`, the three comment requests, `AddBoardCardRequest` and
+  `MoveBoardCardRequest` (a card entering a bound column moves its issue), plus the merge push
+  above. Tracker checks it with core's username rules (`validate::validate_actor`: 1 to 128
+  bytes, not blank, no control characters, `/` or `\`) and answers 400 for a malformed one and
+  422 for a missing one, before anything is read or written. It is recorded on the issue's event
+  thread (`issues/<N>/events`) and, for a close by hand or a transition into a terminal state,
+  as `closed_by`.
+- That change broke the loopback contract on purpose in 0.8.0: an `IssueChangeRequest` used to
+  be the bare `{op, value}` operation, and edit, reopen, transition, relations and card moves carried
+  no actor. A 0.8 tracker refuses a 0.7 core's edits, field changes, reopens, transitions,
+  relation edits, card moves and merge pushes (422, no actor), and a 0.7 tracker
+  refuses a 0.8 core's field changes and records nobody for the rest, so core and tracker are
+  upgraded together, never one at a time.
 - Tracker's own events are `IssueOpened`, `IssueClosed` and `IssueReopened`
   (`TrackerEventKind`), pushed on `POST /_internal/tracker/event`.
 - `gitquarry-core`'s `tracker` feature is a dependency-free behaviour flag (core never links
