@@ -9,10 +9,12 @@ pub mod board;
 pub mod events;
 pub mod issues;
 pub mod milestones;
+pub mod query;
 pub mod workflow;
 
 pub use board::*;
 pub use events::*;
 pub use issues::*;
 pub use milestones::*;
+pub use query::*;
 pub use workflow::*;
