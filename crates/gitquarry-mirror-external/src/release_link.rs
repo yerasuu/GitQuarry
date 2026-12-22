@@ -47,11 +47,9 @@ pub struct ExternalReleaseLink {
     /// filename -> what the last sync knew about the asset on the forge.
     #[serde(default)]
     pub assets: BTreeMap<String, ExternalReleaseAsset>,
-    /// The release-list's `etag` as of the last clean pass — the
-    /// conditional-GET handle of §9.4. Only stored after a pass without
-    /// errors, and only meaningful for a single-page list.
-    #[serde(default)]
-    pub etag: String,
+    // Records written before the list ETag moved to
+    // `ExternalMirror::release_list_etag` carry an `etag` key; serde drops
+    // an unknown key, so they still load and lose it on the next write.
     /// Last error message and how many times in a row it repeated, capped
     /// by the caller; cleared on the first clean pass.
     #[serde(default)]

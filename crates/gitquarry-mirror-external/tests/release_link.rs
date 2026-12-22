@@ -27,7 +27,6 @@ fn sample(tag: &str) -> ExternalReleaseLink {
                 size: 5,
             },
         )]),
-        etag: String::new(),
         last_error: None,
         attempts: 0,
         retry_after: 0,
@@ -86,7 +85,6 @@ async fn merge_creates_and_accumulates_under_conflicts() {
     // A second merge keeps what the first wrote.
     merge_release_link(backend, cipher, &uid, "m1", "v2", |l| {
         l.local_digest = "dl".to_string();
-        l.etag = "W/\"1\"".to_string();
     })
     .await
     .unwrap();
@@ -94,7 +92,6 @@ async fn merge_creates_and_accumulates_under_conflicts() {
     let link = link.unwrap();
     assert_eq!(link.remote_id, "7");
     assert_eq!(link.local_digest, "dl");
-    assert_eq!(link.etag, "W/\"1\"");
 }
 
 #[tokio::test]
@@ -111,4 +108,12 @@ async fn delete_removes_the_tombstone_only() {
     delete_release_link(backend, cipher, &uid, "m1", "v3").await.unwrap();
     let (gone, _) = get_release_link(backend, cipher, &uid, "m1", "v3").await.unwrap();
     assert!(gone.is_none());
+}
+
+#[test]
+fn a_record_stored_with_the_old_etag_key_still_loads() {
+    let stored = r#"{"tag":"v1","remote_id":"7","etag":"W/\"1\"","attempts":2}"#;
+    let link: ExternalReleaseLink = serde_json::from_str(stored).unwrap();
+    assert_eq!((link.remote_id.as_str(), link.attempts), ("7", 2));
+    assert!(!serde_json::to_string(&link).unwrap().contains("etag"));
 }
