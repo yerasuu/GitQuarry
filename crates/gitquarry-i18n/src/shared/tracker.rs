@@ -97,3 +97,13 @@ msg!(
         Locale::En => "that issue or merge request doesn't exist in this repo",
     }
 );
+
+msg!(
+    /// An issue, comment or milestone edit made against what the form showed
+    /// when it was opened, refused because someone saved a change since: the
+    /// page it lands back on shows the current values to start over from.
+    edit_conflict() {
+        Locale::Es => "alguien ha guardado un cambio desde que abriste el formulario, asi que el tuyo no se ha guardado; abajo estan los valores actuales, vuelve a aplicar tus cambios",
+        Locale::En => "someone saved a change since you opened the form, so yours wasn't saved; the current values are below, apply your changes again",
+    }
+);

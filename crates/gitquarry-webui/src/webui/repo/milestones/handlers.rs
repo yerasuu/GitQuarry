@@ -15,6 +15,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
+use gitquarry_wire::tracker::EditMilestoneRequest;
 
 fn tracker_unavailable(locale: Locale) -> AppError {
     AppError::service_unavailable(anyhow::anyhow!(
@@ -149,6 +150,9 @@ pub(crate) struct EditMilestoneForm {
     due_date: String,
     #[serde(default)]
     start_date: String,
+    /// The milestone's version when the form was rendered.
+    #[serde(default)]
+    version: String,
     #[serde(default)]
     csrf: String,
 }
@@ -170,17 +174,17 @@ pub(crate) async fn handler_edit_post(
         return Err(tracker_unavailable(locale));
     };
 
-    let ok = tracker_client::edit_milestone(
-        tracker,
-        &resolved.uid,
-        form.number,
-        &form.title,
-        &form.description,
-        &form.due_date,
-        &form.start_date,
-    )
-    .await
-    .map_err(tracker_client::app_error)?;
+    let req = EditMilestoneRequest {
+        title: form.title,
+        description: form.description,
+        due_date: form.due_date,
+        start_date: form.start_date,
+        expected_version: tracker_client::expected_version(form.version),
+    };
+    let back = repo_link(&name, "milestones", "").to_string();
+    let ok = tracker_client::edit_milestone(tracker, &resolved.uid, form.number, &req)
+        .await
+        .map_err(|e| tracker_client::edit_error(&headers, &back, locale, e))?;
     check_ok(ok, locale)?;
 
     gitquarry_core::storage::audit::record(
@@ -192,7 +196,7 @@ pub(crate) async fn handler_edit_post(
         None,
     )
     .await;
-    Ok(Redirect::to(&repo_link(&name, "milestones", "").to_string()).into_response())
+    Ok(Redirect::to(&back).into_response())
 }
 
 #[derive(serde::Deserialize)]

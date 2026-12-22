@@ -432,6 +432,9 @@ pub async fn render_issue_detail(
                 (PreEscaped(&csrf_html))
                 input type="hidden" name="repo" value=(repo_name);
                 input type="hidden" name="number" value=(issue.number);
+                @if let Some(version) = &issue.version {
+                    input type="hidden" name="version" value=(version);
+                }
                 div class="field" {
                     label { (t::title_label(locale)) }
                     input name="title" size="40" value=(issue.title);
@@ -476,6 +479,9 @@ pub async fn render_issue_detail(
                             input type="hidden" name="repo" value=(repo_name);
                             input type="hidden" name="number" value=(issue.number);
                             input type="hidden" name="comment_id" value=(comment.id);
+                            @if let Some(version) = &comment.version {
+                                input type="hidden" name="version" value=(version);
+                            }
                             textarea name="body" rows="4" cols="60" { (comment.body) }
                             p { button type="submit" { (t::save_button(locale)) } }
                         }

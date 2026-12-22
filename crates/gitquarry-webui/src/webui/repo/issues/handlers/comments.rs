@@ -6,6 +6,8 @@ use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::auth::entities::Permission;
+use gitquarry_wire::tracker::EditIssueCommentRequest;
+
 #[derive(serde::Deserialize)]
 pub(crate) struct IssueCommentForm {
     repo: String,
@@ -57,6 +59,9 @@ pub(crate) struct EditIssueCommentForm {
     comment_id: String,
     #[serde(default)]
     body: String,
+    /// The comment's version when the form was rendered.
+    #[serde(default)]
+    version: String,
     #[serde(default)]
     csrf: String,
 }
@@ -82,16 +87,15 @@ pub(crate) async fn handler_comment_edit_post(
         return Err(tracker_unavailable(locale));
     };
 
-    let ok = tracker_client::edit_issue_comment(
-        tracker,
-        &resolved.uid,
-        form.number,
-        &form.comment_id,
-        &me.username,
-        form.body.trim(),
-    )
-    .await
-    .map_err(tracker_client::app_error)?;
+    let req = EditIssueCommentRequest {
+        actor: me.username.clone(),
+        body: form.body.trim().to_string(),
+        expected_version: tracker_client::expected_version(form.version),
+    };
+    let back = repo_link(&name, "issue", "").number(form.number).to_string();
+    let ok = tracker_client::edit_issue_comment(tracker, &resolved.uid, form.number, &form.comment_id, &req)
+        .await
+        .map_err(|e| tracker_client::edit_error(&headers, &back, locale, e))?;
     if !ok {
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",
@@ -108,7 +112,7 @@ pub(crate) async fn handler_comment_edit_post(
         None,
     )
     .await;
-    Ok(Redirect::to(&repo_link(&name, "issue", "").number(form.number).to_string()).into_response())
+    Ok(Redirect::to(&back).into_response())
 }
 
 #[derive(serde::Deserialize)]

@@ -31,6 +31,9 @@ pub(crate) struct EditIssueForm {
     priority: String,
     #[serde(default)]
     kind: String,
+    /// The issue's version when the form was rendered.
+    #[serde(default)]
+    version: String,
     #[serde(default)]
     csrf: String,
 }
@@ -61,11 +64,12 @@ pub(crate) async fn handler_edit_post(
         milestone,
         priority: super::fields::submitted(&form.priority).map(str::to_string),
         kind: super::fields::submitted(&form.kind).map(str::to_string),
-        expected_version: None,
+        expected_version: tracker_client::expected_version(form.version),
     };
+    let back = repo_link(&name, "issue", "").number(form.number).to_string();
     let ok = tracker_client::edit_issue(tracker, &resolved.uid, form.number, &req)
         .await
-        .map_err(tracker_client::app_error)?;
+        .map_err(|e| tracker_client::edit_error(&headers, &back, locale, e))?;
     if !ok {
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",
@@ -82,5 +86,5 @@ pub(crate) async fn handler_edit_post(
         None,
     )
     .await;
-    Ok(Redirect::to(&repo_link(&name, "issue", "").number(form.number).to_string()).into_response())
+    Ok(Redirect::to(&back).into_response())
 }

@@ -94,6 +94,9 @@ fn render_milestone_row(
                         (PreEscaped(csrf_html))
                         input type="hidden" name="repo" value=(repo_name);
                         input type="hidden" name="number" value=(milestone.number);
+                        @if let Some(version) = &milestone.version {
+                            input type="hidden" name="version" value=(version);
+                        }
                         div class="field" {
                             label { (t::title_label(locale)) }
                             input name="title" size="40" value=(milestone.title);

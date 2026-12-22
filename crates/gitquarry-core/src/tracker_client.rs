@@ -92,6 +92,17 @@ async fn post_empty<B: Serialize>(tracker: &TrackerLink, url: Url, body: &B) -> 
 pub struct TrackerRefusal {
     pub status: reqwest::StatusCode,
     pub message: String,
+    /// What a caller can act on without parsing `message`; `None` from a
+    /// tracker that predates the code or for a refusal that has none.
+    pub code: Option<TrackerErrorCode>,
+}
+
+impl TrackerRefusal {
+    /// The edit carried a version the entity has since moved past, and
+    /// nothing was written.
+    pub fn is_edit_conflict(&self) -> bool {
+        self.code == Some(TrackerErrorCode::EditConflict)
+    }
 }
 
 impl std::fmt::Display for TrackerRefusal {
@@ -103,19 +114,15 @@ impl std::fmt::Display for TrackerRefusal {
 impl std::error::Error for TrackerRefusal {}
 
 async fn failure(resp: reqwest::Response) -> anyhow::Error {
-    #[derive(serde::Deserialize)]
-    struct ErrorBody {
-        error: String,
-    }
     let status = resp.status();
-    let message = match resp.json::<ErrorBody>().await {
-        Ok(body) => body.error,
+    let (message, code) = match resp.json::<TrackerErrorBody>().await {
+        Ok(body) => (body.error, body.code),
         // A body that isn't tracker's JSON error shape (a proxy's page, a
         // dropped connection) still has a status worth reporting.
-        Err(_) => format!("gitquarry-tracker returned {status}"),
+        Err(_) => (format!("gitquarry-tracker returned {status}"), None),
     };
     if status.is_client_error() {
-        TrackerRefusal { status, message }.into()
+        TrackerRefusal { status, message, code }.into()
     } else {
         anyhow!("gitquarry-tracker returned {status}: {message}")
     }
@@ -271,8 +278,7 @@ pub async fn edit_issue_comment(
     uid: &Uid,
     number: u64,
     comment_id: &str,
-    actor: &str,
-    body: &str,
+    req: &EditIssueCommentRequest,
 ) -> Result<bool> {
     post(
         tracker,
@@ -281,11 +287,7 @@ pub async fn edit_issue_comment(
             uid,
             &["issues", &number.to_string(), "comments", comment_id, "edit"],
         )?,
-        &EditIssueCommentRequest {
-            actor: actor.to_string(),
-            body: body.to_string(),
-            expected_version: None,
-        },
+        req,
     )
     .await
 }
@@ -485,25 +487,11 @@ pub async fn create_milestone(
     .await
 }
 
-pub async fn edit_milestone(
-    tracker: &TrackerLink,
-    uid: &Uid,
-    number: u64,
-    title: &str,
-    description: &str,
-    due_date: &str,
-    start_date: &str,
-) -> Result<bool> {
+pub async fn edit_milestone(tracker: &TrackerLink, uid: &Uid, number: u64, req: &EditMilestoneRequest) -> Result<bool> {
     post(
         tracker,
         endpoint(tracker, uid, &["milestones", &number.to_string(), "edit"])?,
-        &EditMilestoneRequest {
-            title: title.to_string(),
-            description: description.to_string(),
-            due_date: due_date.to_string(),
-            start_date: start_date.to_string(),
-            expected_version: None,
-        },
+        req,
     )
     .await
 }
