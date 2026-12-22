@@ -16,6 +16,7 @@ pub mod merge_request;
 pub mod release;
 pub mod remote_fork;
 pub mod repo;
+pub mod repo_batch;
 pub mod repo_select;
 pub mod webhook;
 pub mod workflow;
