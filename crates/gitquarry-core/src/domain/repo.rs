@@ -213,6 +213,64 @@ pub async fn rename(
     new_display_name: Option<String>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Option<String>> {
+    match relocate(
+        ctx,
+        resolved,
+        current_full_name,
+        new_full_name,
+        new_owner,
+        new_display_name,
+        None,
+    )
+    .await?
+    {
+        None => Ok(None),
+        Some(Cas::Ok) => Ok(Some(new_full_name.to_string())),
+        Some(Cas::Conflict) => bail!("{}", gitquarry_i18n::shared::cas_conflict(locale)),
+    }
+}
+
+/// [`rename`] bound to the config etag the caller decided the move
+/// against: if the config is no longer at `etag`, nothing is claimed or
+/// written and the answer is `Some(Cas::Conflict)`. `None` if
+/// `new_full_name` is already claimed or reserved by a group namespace.
+pub async fn rename_over(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    current_full_name: &str,
+    new_full_name: &str,
+    new_owner: OwnerRef,
+    new_display_name: Option<String>,
+    etag: &str,
+) -> Result<Option<Cas>> {
+    relocate(
+        ctx,
+        resolved,
+        current_full_name,
+        new_full_name,
+        new_owner,
+        new_display_name,
+        Some(etag),
+    )
+    .await
+}
+
+/// `expected_etag: None` takes whatever config is current at the read.
+async fn relocate(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    current_full_name: &str,
+    new_full_name: &str,
+    new_owner: OwnerRef,
+    new_display_name: Option<String>,
+    expected_etag: Option<&str>,
+) -> Result<Option<Cas>> {
+    // Checked before the claim so a stale plan never claims a name it then
+    // has to release.
+    let (current_config, etag) = resolved.remote.get_repo_config().await?;
+    if expected_etag.is_some_and(|expected| etag.as_deref() != Some(expected)) {
+        return Ok(Some(Cas::Conflict));
+    }
     // Same rule `AppContext::create_repo` applies to a fresh repo: a repo
     // path and a group path share one URL space, so a rename can't move a
     // repo onto a name a group namespace already holds.
@@ -234,7 +292,6 @@ pub async fn rename(
         return Ok(None);
     }
 
-    let (current_config, etag) = resolved.remote.get_repo_config().await?;
     let new_config = RepoConfig {
         full_name: new_full_name.to_string(),
         owner: Some(new_owner),
@@ -253,7 +310,7 @@ pub async fn rename(
         Cas::Ok => {}
         Cas::Conflict => {
             storage::settings::release_repo_name(ctx.backend().as_ref(), new_full_name).await;
-            bail!("{}", gitquarry_i18n::shared::cas_conflict(locale));
+            return Ok(Some(Cas::Conflict));
         }
     }
     storage::settings::release_repo_name(ctx.backend().as_ref(), current_full_name).await;
@@ -263,7 +320,7 @@ pub async fn rename(
     if let Some(owner) = &new_config.owner {
         storage::settings::add_owner_index(ctx.backend().as_ref(), &ctx.cipher, owner, &resolved.uid).await;
     }
-    Ok(Some(new_full_name.to_string()))
+    Ok(Some(Cas::Ok))
 }
 
 /// Soft-delete: stamps `deleted_at` and hides the repo from
@@ -276,10 +333,7 @@ pub async fn rename(
 /// irreversible wipe is [`purge`], run only after `DELETE_GRACE_SECS` has
 /// elapsed.
 pub async fn delete(ctx: &AppContext, resolved: &ResolvedRepo, _full_name: &str) -> Result<()> {
-    set_deleted_at(ctx, resolved, true).await?;
-    storage::settings::set_visible_index(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, false).await;
-    storage::settings::set_deleted_index(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, true).await;
-    Ok(())
+    retry_deleted_at(ctx, resolved, Deletion::Delete).await
 }
 
 /// Undoes [`delete`] within the grace window: clears `deleted_at`, drops
@@ -287,53 +341,92 @@ pub async fn delete(ctx: &AppContext, resolved: &ResolvedRepo, _full_name: &str)
 /// `.conf/index/repo-visible` to whatever `visibility` already says (same
 /// rule [`create`]/[`fork`] use, not unconditionally visible again).
 pub async fn restore(ctx: &AppContext, resolved: &ResolvedRepo) -> Result<()> {
-    let config = set_deleted_at(ctx, resolved, false).await?;
-    storage::settings::set_deleted_index(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, false).await;
-    storage::settings::set_visible_index(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        &resolved.uid,
-        config.visibility.is_listed(),
-    )
-    .await;
-    Ok(())
+    retry_deleted_at(ctx, resolved, Deletion::Restore).await
 }
 
-/// Flips `deleted_at` with a fresh read per attempt and returns the config
-/// that actually landed. `Err` if the repo is already in the requested
-/// state or every attempt lost its CAS race — either way before
-/// [`delete`]/[`restore`] touch an index, since an index updated for a
-/// config write that never happened leaves the repo hidden but not deleted
-/// (or out of the sweep's index while `deleted_at` stays set).
-async fn set_deleted_at(ctx: &AppContext, resolved: &ResolvedRepo, deleted: bool) -> Result<RepoConfig> {
+/// [`delete`] over a config the caller already read at `etag`: a write
+/// since that read CAS-fails and leaves every index untouched.
+///
+/// # Errors
+///
+/// The repo is already deleted, or the write itself failed.
+pub async fn delete_over(ctx: &AppContext, resolved: &ResolvedRepo, current: RepoConfig, etag: &str) -> Result<Cas> {
+    set_deleted_at_over(ctx, resolved, current, Some(etag), Deletion::Delete).await
+}
+
+/// [`restore`] over a config the caller already read at `etag`, with the
+/// same CAS contract as [`delete_over`].
+///
+/// # Errors
+///
+/// The repo isn't deleted, or the write itself failed.
+pub async fn restore_over(ctx: &AppContext, resolved: &ResolvedRepo, current: RepoConfig, etag: &str) -> Result<Cas> {
+    set_deleted_at_over(ctx, resolved, current, Some(etag), Deletion::Restore).await
+}
+
+#[derive(Clone, Copy)]
+enum Deletion {
+    Delete,
+    Restore,
+}
+
+/// Flips `deleted_at` with a fresh read per attempt. `Err` if the repo is
+/// already in the requested state or every attempt lost its CAS race.
+async fn retry_deleted_at(ctx: &AppContext, resolved: &ResolvedRepo, deletion: Deletion) -> Result<()> {
     const MAX_ATTEMPTS: u32 = 5;
     for attempt in 1..=MAX_ATTEMPTS {
         // A `Conflict` drops the cached copy, so this re-read sees the
         // writer that beat us rather than the same stale etag again.
         let (current, etag) = resolved.remote.get_repo_config().await?;
-        match (deleted, current.deleted_at.is_some()) {
-            (true, true) => bail!("repo already deleted"),
-            (false, false) => bail!("repo isn't deleted"),
-            _ => {}
-        }
-        let config = RepoConfig {
-            deleted_at: deleted.then(now_secs),
-            ..current
-        };
-        match storage::settings::put_repo_config(
-            ctx.backend().as_ref(),
-            resolved.uid.as_str(),
-            &config,
-            etag.as_deref(),
-            &ctx.cipher,
-        )
-        .await?
-        {
-            Cas::Ok => return Ok(config),
+        match set_deleted_at_over(ctx, resolved, current, etag.as_deref(), deletion).await? {
+            Cas::Ok => return Ok(()),
             Cas::Conflict => storage::cas_retry_backoff(attempt).await,
         }
     }
     bail!("repo config kept changing concurrently; deletion state left unchanged")
+}
+
+/// The indexes move only after the config write landed, since an index
+/// updated for a write that never happened leaves the repo hidden but not
+/// deleted (or out of the sweep's index while `deleted_at` stays set).
+async fn set_deleted_at_over(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    current: RepoConfig,
+    etag: Option<&str>,
+    deletion: Deletion,
+) -> Result<Cas> {
+    match (deletion, current.deleted_at.is_some()) {
+        (Deletion::Delete, true) => bail!("repo already deleted"),
+        (Deletion::Restore, false) => bail!("repo isn't deleted"),
+        _ => {}
+    }
+    let config = RepoConfig {
+        deleted_at: matches!(deletion, Deletion::Delete).then(now_secs),
+        ..current
+    };
+    let backend = ctx.backend();
+    let cas =
+        storage::settings::put_repo_config(backend.as_ref(), resolved.uid.as_str(), &config, etag, &ctx.cipher).await?;
+    if cas == Cas::Ok {
+        match deletion {
+            Deletion::Delete => {
+                storage::settings::set_visible_index(backend.as_ref(), &ctx.cipher, &resolved.uid, false).await;
+                storage::settings::set_deleted_index(backend.as_ref(), &ctx.cipher, &resolved.uid, true).await;
+            }
+            Deletion::Restore => {
+                storage::settings::set_deleted_index(backend.as_ref(), &ctx.cipher, &resolved.uid, false).await;
+                storage::settings::set_visible_index(
+                    backend.as_ref(),
+                    &ctx.cipher,
+                    &resolved.uid,
+                    config.visibility.is_listed(),
+                )
+                .await;
+            }
+        }
+    }
+    Ok(cas)
 }
 
 /// Irreversible: wipes every object under the repo's uid prefix and
