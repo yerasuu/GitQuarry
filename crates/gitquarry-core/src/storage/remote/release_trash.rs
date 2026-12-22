@@ -558,9 +558,11 @@ impl Remote {
     /// # Errors
     ///
     /// [`TrashRefusal::NoRecord`], [`TrashRefusal::NotTrashed`] for a record
-    /// a newer version wrote or a restore holds, or [`TrashRefusal::Busy`]. If
-    /// the backend doesn't confirm every object delete the record is kept, so
-    /// the purge can be retried.
+    /// a newer version wrote or a restore holds, or [`TrashRefusal::Busy`],
+    /// also when the trash or the live release changed while the objects to
+    /// keep were read, before anything is deleted. If the backend doesn't
+    /// confirm every object delete the record is kept, so the purge can be
+    /// retried.
     pub async fn purge_trashed(&self, id: &TrashId) -> Result<()> {
         let (record, _etag) = self.get_record(id).await?;
         if record.status == TrashStatus::Restored && record.kind != TrashKind::Unknown {
@@ -570,13 +572,17 @@ impl Remote {
             .claim(id, &[TrashStatus::Trashed, TrashStatus::Purging], TrashStatus::Purging)
             .await?;
         let tag = &record.meta.tag;
-        let mut kept = self.trashed_objects(tag, Some(id)).await?;
-        let (live, live_etag) = self
-            .get_release(tag)
-            .await
-            .with_context(|| format!("reading release {tag} before purging {id}"))?;
-        if live_etag.is_some() {
-            kept.extend(live.assets.iter().map(|a| a.object_name().to_string()));
+        // The trash is read before the live release, so a trash of the live
+        // release landing between the two reads is in neither: it writes its
+        // record before deleting the metadata. Reading both again catches it,
+        // as a record the first read didn't have or a keep-set that shrank.
+        let (records, kept) = self.purge_keep_set(tag, id).await?;
+        let (records_again, kept_again) = self.purge_keep_set(tag, id).await?;
+        let appeared = records_again
+            .iter()
+            .any(|(other, status)| records.get(other) != Some(status));
+        if appeared || kept_again != kept {
+            return Err(TrashRefusal::Busy { tag: tag.clone() }.into());
         }
         let keys: Vec<String> = deletable_objects(&record.meta)
             .filter(|object| !kept.contains(*object))
@@ -593,6 +599,35 @@ impl Remote {
             }
         }
         self.drop_record(id).await
+    }
+
+    /// The status of every record of `tag` but `except`, and the objects a
+    /// purge of `except` must keep: those of every unrestored record and of
+    /// the live release.
+    async fn purge_keep_set(
+        &self,
+        tag: &str,
+        except: &TrashId,
+    ) -> Result<(BTreeMap<String, TrashStatus>, BTreeSet<String>)> {
+        let mut records = BTreeMap::new();
+        let mut kept = BTreeSet::new();
+        for entry in self.list_release_trash(Some(tag)).await? {
+            if &entry.id == except {
+                continue;
+            }
+            if entry.record.status != TrashStatus::Restored {
+                kept.extend(entry.record.meta.assets.iter().map(|a| a.object_name().to_string()));
+            }
+            records.insert(entry.id.as_str().to_string(), entry.record.status);
+        }
+        let (live, live_etag) = self
+            .get_release(tag)
+            .await
+            .with_context(|| format!("reading release {tag} before purging {except}"))?;
+        if live_etag.is_some() {
+            kept.extend(live.assets.iter().map(|a| a.object_name().to_string()));
+        }
+        Ok((records, kept))
     }
 }
 

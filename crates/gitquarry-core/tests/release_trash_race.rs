@@ -1,5 +1,5 @@
-//! A restore and a purge of the same trash record, interleaved on demand by a
-//! backend that runs one inside the other's window instead of by timing.
+//! A restore, a purge and a trash of the same release, interleaved on demand
+//! by a backend that runs one inside the other's window instead of by timing.
 
 use gitquarry_core::storage::remote::*;
 use gitquarry_core::storage::{Backend, Cas};
@@ -28,6 +28,9 @@ enum Window {
     RestoreAfterPurgeReadsRelease,
     /// The restore is about to write the live release; a purge runs first.
     PurgeBeforeRestoreWritesRelease,
+    /// The purge has read the trash and is about to read the live release;
+    /// the live release is trashed first.
+    TrashBetweenPurgeReads,
 }
 
 /// The real backend, except that once armed the first matching call on the
@@ -56,6 +59,7 @@ impl Interleave {
         let outcome = match at {
             Window::RestoreAfterPurgeReadsRelease => other.restore_release(id).await.map(|_| ()),
             Window::PurgeBeforeRestoreWritesRelease => other.purge_trashed(id).await,
+            Window::TrashBetweenPurgeReads => other.trash_release(TAG, CAUSE).await.map(|_| ()),
         };
         let _ = self.other.set(outcome.map_err(|e| format!("{e:#}")));
     }
@@ -64,6 +68,7 @@ impl Interleave {
 #[async_trait::async_trait]
 impl Backend for Interleave {
     async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.fire(key, Window::TrashBetweenPurgeReads).await;
         let read = self.inner.get(key).await?;
         self.fire(key, Window::RestoreAfterPurgeReadsRelease).await;
         Ok(read)
@@ -196,4 +201,39 @@ async fn a_purge_during_a_restore_is_refused() {
     assert!(plain.get_release(TAG).await.unwrap().1.is_some());
     let trash = plain.list_release_trash(None).await.unwrap();
     assert_eq!(trash[0].record.status, TrashStatus::Restored);
+}
+
+/// The live release lists the trashed record's object again, as a restore
+/// whose record update was lost leaves it, and is trashed while the purge
+/// reads what to keep: the new record must keep the object.
+#[tokio::test]
+async fn a_trash_during_a_purge_keeps_the_object_it_trashed() {
+    let bucket = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = backend(bucket.path());
+    let (racing, object) = trashed(&store, dir.path(), Window::TrashBetweenPurgeReads).await;
+    let plain = remote(&store);
+    let id = racing.id.get().unwrap().clone();
+    let trashed = plain.list_release_trash(None).await.unwrap().remove(0).record.meta;
+    assert_eq!(plain.put_release(&trashed, None).await.unwrap(), Cas::Ok);
+    let as_dyn: Arc<dyn Backend> = racing.clone();
+
+    let err = remote(&as_dyn).purge_trashed(&id).await.unwrap_err();
+
+    assert!(err.to_string().contains("kept changing"), "{err:#}");
+    racing
+        .other
+        .get()
+        .expect("the trash ran inside the purge")
+        .as_ref()
+        .unwrap();
+    assert_eq!(plain.list_release_trash(None).await.unwrap().len(), 2);
+
+    plain.purge_trashed(&id).await.unwrap();
+    let dest = dir.path().join("download");
+    plain
+        .download_asset(TAG, &object, &dest)
+        .await
+        .expect("the purge deleted an object another record holds");
+    assert_eq!(tokio::fs::read(&dest).await.unwrap(), b"asset bytes");
 }
