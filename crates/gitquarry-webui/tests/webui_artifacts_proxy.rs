@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::{AppContext, ArtifactsLink};
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
+use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
 use gitquarry_test_support::{Page, Session, ctx, send, user};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -633,4 +634,36 @@ async fn a_client_accepting_compression_gets_whole_bodies_over_a_real_connection
             assert_eq!(body, expected, "{path} with {encoding}");
         }
     }
+}
+
+/// A package URL names an account too, and answers differently for one that
+/// doesn't exist (CWE-204).
+#[tokio::test]
+async fn naming_many_unknown_namespaces_ends_in_one_answer_for_every_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+    user(&ctx, "bob", false).await;
+    let secret = token(&ctx, &[ApiScope::PackagesRead]).await;
+    let get = async |namespace: &str| {
+        let request = Request::get(format!("/_packages/{namespace}/raw/tool/1.0.0/tool.bin"))
+            .header(header::AUTHORIZATION, bearer(&secret))
+            .body(Body::empty())
+            .unwrap();
+        send(&app, request).await
+    };
+    for i in 0..MISSES_PER_MINUTE {
+        assert_eq!(get("bob").await.status, StatusCode::CREATED);
+        received(&mut rx);
+        assert_eq!(get(&format!("ghost{i}")).await.status, StatusCode::NOT_FOUND);
+    }
+    let missing = get("ghost").await;
+    assert_eq!(missing.status, StatusCode::TOO_MANY_REQUESTS, "{}", missing.body);
+    assert_eq!(code(&missing), "rate_limited");
+    assert!(missing.headers.contains_key(header::RETRY_AFTER));
+    let existing = get("bob").await;
+    assert_eq!(existing.status, missing.status);
+    assert_eq!(existing.body, missing.body);
+    assert_nothing_forwarded(&mut rx, "a refused namespace");
+    // The caller's own packages stay reachable.
+    assert_eq!(get("alice").await.status, StatusCode::CREATED);
 }

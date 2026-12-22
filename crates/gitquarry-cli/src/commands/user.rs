@@ -40,7 +40,8 @@ pub enum Command {
     /// Every user, for an instance admin (token with admin:read); --username looks one up
     #[command(after_help = "\
 A username is public: any token with account:read may look one up with
---username. The full list is for instance admins, with admin:read.
+--username, though naming many that don't exist gets rate_limited for up
+to a minute. The full list is for instance admins, with admin:read.
 
 Examples:
   gq user list --username bob --json

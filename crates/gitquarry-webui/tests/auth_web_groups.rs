@@ -4,6 +4,7 @@
 
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Permission, Team};
+use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
 use std::collections::BTreeSet;
 
 use axum::body::Body;
@@ -351,4 +352,36 @@ async fn a_groups_post_without_the_session_csrf_token_is_refused() {
             .0
             .is_none()
     );
+}
+
+/// The limit a group owner meets when naming accounts that don't exist, over
+/// a burst sent at once: none of it may get past the count (CWE-204).
+#[tokio::test]
+async fn a_group_owner_cannot_enumerate_accounts_through_the_member_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app) = setup(dir.path()).await;
+    acme(&ctx).await;
+    user(&ctx, "dave", false).await;
+    let alice = Session::login(&app, "alice").await;
+    let add = async |name: String| {
+        let fields = [
+            ("group_action", "set_member"),
+            ("name", "acme"),
+            ("username", name.as_str()),
+            ("perm", "reporter"),
+        ];
+        alice.post(&app, "/_groups", &fields).await.body
+    };
+    let burst = futures::future::join_all((0..3 * MISSES_PER_MINUTE).map(|i| add(format!("ghost{i}")))).await;
+    let answered = burst.iter().filter(|html| !html.contains("too many usernames")).count();
+    assert_eq!(answered, MISSES_PER_MINUTE as usize);
+
+    let refused = add("dave".to_string()).await;
+    assert!(refused.contains("too many usernames"), "{refused}");
+    let group = access::get_group(ctx.backend().as_ref(), &ctx.cipher, "acme")
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    assert!(!group.members.contains_key(&uid_of(&ctx, "dave").await));
 }

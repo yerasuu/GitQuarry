@@ -8,12 +8,14 @@ use crate::api::audit;
 use crate::api::auth::{ApiPrincipal, Level};
 use crate::api::cursor::{self, Page, PageRequest};
 use crate::api::error::{ApiError, ErrorCode};
+use crate::api::limits;
 use crate::api::resource::{Id, IfMatch, Resource, Stamps};
 use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::user::{self, NewUser, Preference};
 use crate::auth::entities::User;
+use crate::auth::username_lookups::Lookup;
 use crate::storage::Cas;
 use crate::storage::uid::Uid;
 use crate::validate;
@@ -134,9 +136,10 @@ fn username_filter(query: Option<&str>) -> Result<Option<String>, ApiError> {
 }
 
 /// `GET /_api/v1/users[?username=]`: with `username`, a page holding that
-/// one user or none, which any `account:read` token may ask for, since a
-/// username is public. Without it, one page of every user in username
-/// order, for an instance admin with `admin:read`.
+/// one user or none, which any `account:read` token may ask for; names that
+/// match nobody are limited per account ([`crate::auth::username_lookups`]),
+/// except for an instance admin with `admin:read`. Without it, one page of
+/// every user in username order, for an instance admin with `admin:read`.
 pub(in crate::api) async fn list_users(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -147,10 +150,17 @@ pub(in crate::api) async fn list_users(
     require_any(&principal, Level::Read)?;
     let backend = ctx.backend();
     if let Some(username) = username_filter(uri.query())? {
-        let user = access::get_user(backend.as_ref(), &ctx.cipher, &username)
-            .await
-            .map_err(|e| ApiError::internal(&e))?
-            .0;
+        let lookup = async { Ok(access::get_user(backend.as_ref(), &ctx.cipher, &username).await?.0) };
+        let user = if principal.instance_admin(Level::Read) {
+            lookup.await.map_err(|e| ApiError::internal(&e))?
+        } else {
+            match ctx.username_lookups.find(&principal.user().username, lookup).await {
+                Ok(Lookup::Found(user)) => Some(user),
+                Ok(Lookup::Unknown) => None,
+                Ok(Lookup::Refused { retry_after }) => return Ok(limits::too_many_unknown_names(retry_after)),
+                Err(e) => return Err(ApiError::internal(&e)),
+            }
+        };
         let items = user
             .iter()
             .map(|user| user_resource(&headers, &principal, user, Some(&user.uid)))

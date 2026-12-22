@@ -218,7 +218,9 @@ pub fn set_storage_quota(group: &mut Group, quota_bytes: Option<u64>) {
 /// Grants `username` the `permission_str` tier across the whole group —
 /// also the way an existing member's tier is *changed*, since the map entry
 /// is simply overwritten. `Err` if `username` doesn't name an existing user
-/// or `permission_str` isn't one of the five [`Permission`] tier names.
+/// or `permission_str` isn't one of the five [`Permission`] tier names. A
+/// caller passing on a name a non-admin typed must check it with
+/// [`super::user::check_named_user`] first.
 pub async fn set_member(
     ctx: &AppContext,
     group: &mut Group,

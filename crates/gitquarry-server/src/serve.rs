@@ -589,6 +589,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         mirror_large_repo_threshold_bytes,
         oidc,
         login_attempts: Default::default(),
+        username_lookups: Default::default(),
         git_rate_limiter: Default::default(),
         api_limits: gitquarry_core::api::limits::ApiLimits::new(&api_cfg),
         lfs_limits: gitquarry_core::git::LfsLimits::new(&lfs_cfg),

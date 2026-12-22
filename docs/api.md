@@ -491,13 +491,22 @@ token's budget, as draft-ietf-httpapi-ratelimit-headers names the fields:
 | `RateLimit-Remaining` | Requests left in this window. |
 | `RateLimit-Reset` | Seconds until the window ends and the quota is whole again. |
 | `RateLimit-Policy` | `<limit>;w=60`, the limit and its window in seconds. |
-| `Retry-After` | On a `429` only: seconds to wait, equal to `RateLimit-Reset`. |
+| `Retry-After` | On a `429` only: seconds to wait, equal to `RateLimit-Reset` unless the refusal is for unknown account names (below). |
 | `Idempotent-Replayed` | `true` only on a write answered from the stored record of its `Idempotency-Key`; a fresh answer doesn't carry it. |
 
 A response without a valid token (no credential, a refused one, an unknown
 route) carries no `RateLimit-*` field, so it tells nothing about any token's
 budget. If that client address is past `[api] failed_auth_per_minute`, its
 `429` carries only `Retry-After`.
+
+Naming accounts that don't exist has a limit of its own, per account and
+shared by its tokens and its web session: past 10 such names in a minute,
+`GET /_api/v1/users?username=` and `/_packages/<namespace>/…` answer
+`rate_limited` for every name, existing ones included, until the
+`Retry-After` they carry, and the web forms that grant a repo permission or
+add a group member refuse alike. Names that exist never count, and an instance
+admin (over the API, with `admin:read`) is not limited in the user lookup or
+the forms.
 
 Lists answer `{items, next_cursor}` and take `limit` (default 50, at most
 `[api] max_page_size`, itself at most 100; `limit` over the maximum is

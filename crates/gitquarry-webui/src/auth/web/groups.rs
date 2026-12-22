@@ -379,7 +379,7 @@ async fn apply_groups_action(
             let Some(mut group) = group else {
                 return Ok(Err(gitquarry_i18n::shared::auth::group_not_found(locale, &form.name)));
             };
-            if let Err(msg) = apply_group_action(ctx, &mut group, form, locale).await {
+            if let Err(msg) = apply_group_action(ctx, me, &mut group, form, locale).await {
                 return Ok(Err(msg));
             }
             Ok(Ok(access::put_group(
@@ -400,6 +400,7 @@ async fn apply_groups_action(
 /// action arm.
 async fn apply_group_action(
     ctx: &gitquarry_core::app::AppContext,
+    me: &User,
     group: &mut Group,
     form: &GroupsForm,
     locale: gitquarry_i18n::Locale,
@@ -408,9 +409,14 @@ async fn apply_group_action(
         "set_description" => {
             domain::group::set_description(group, non_empty(form.description.clone()));
         }
-        "set_member" => domain::group::set_member(ctx, group, &form.username, &form.perm, locale)
-            .await
-            .map_err(|e| e.to_string())?,
+        "set_member" => {
+            domain::user::check_named_user(ctx, me, &form.username, locale)
+                .await
+                .map_err(|e| e.to_string())?;
+            domain::group::set_member(ctx, group, &form.username, &form.perm, locale)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         "remove_member" => domain::group::remove_member(ctx, group, &form.username)
             .await
             .map_err(|e| e.to_string())?,

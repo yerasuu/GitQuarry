@@ -1592,7 +1592,9 @@ pub async fn set_close_issues_on(
 /// `repo_uid`, leaving every other repo in their `repos` map and every
 /// other user untouched — unlike `auth::domain::user`'s bulk repo-field parser,
 /// this only ever touches the one (user, repo) cell a permission-grid row
-/// represents. `Err` if `username` doesn't name an existing user.
+/// represents. `Err` if `username` doesn't name an existing user. A caller
+/// passing on a name a non-admin typed must check it with
+/// `auth::domain::user::check_named_user` first.
 pub async fn set_permission(
     ctx: &AppContext,
     repo_uid: &Uid,

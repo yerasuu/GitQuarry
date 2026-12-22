@@ -110,10 +110,16 @@ impl Quota {
         self.exceeded
     }
 
+    /// Whole seconds until the window ends.
+    pub(crate) fn reset(&self) -> u64 {
+        self.reset
+    }
+
     /// Writes `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`
     /// and `RateLimit-Policy`, and on a `429` a `Retry-After` for the same
     /// moment as `RateLimit-Reset`, which the draft asks for when both are
-    /// sent.
+    /// sent. A `Retry-After` already there stays: the refusal came from a
+    /// limit other than the token's, with a window of its own.
     fn write_headers(&self, headers: &mut HeaderMap, refused: bool) {
         headers.insert("ratelimit-limit", HeaderValue::from(self.limit));
         headers.insert("ratelimit-remaining", HeaderValue::from(self.remaining));
@@ -122,7 +128,9 @@ impl Quota {
             headers.insert("ratelimit-policy", policy);
         }
         if refused {
-            headers.insert(header::RETRY_AFTER, HeaderValue::from(self.reset));
+            headers
+                .entry(header::RETRY_AFTER)
+                .or_insert(HeaderValue::from(self.reset));
         }
     }
 }
@@ -364,6 +372,14 @@ pub fn client(ctx: &AppContext, headers: &HeaderMap, extensions: &Extensions) ->
 pub(crate) fn rate_limited(message: &'static str) -> ApiError {
     ApiError::new(ErrorCode::RateLimited, message)
         .with_hint("wait the seconds `Retry-After` gives, then retry; `RateLimit-Remaining` counts what is left")
+}
+
+/// The `429` for an account past
+/// [`MISSES_PER_MINUTE`](crate::auth::username_lookups::MISSES_PER_MINUTE).
+pub fn too_many_unknown_names(retry_after: u64) -> Response {
+    let refusal = ApiError::new(ErrorCode::RateLimited, "too many names that match no account")
+        .with_hint("wait the seconds `Retry-After` gives, then retry with a name you know exists");
+    ([(header::RETRY_AFTER, HeaderValue::from(retry_after))], refusal).into_response()
 }
 
 /// A response extension for a body [`middleware`] leaves uncapped: a

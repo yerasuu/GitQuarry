@@ -1,6 +1,9 @@
 use crate::support::*;
 use axum::http::StatusCode;
 use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
+
+const REFUSED: &str = "too many usernames";
 
 /// Isolates the `<tr>...</tr>` for `username` by its hidden `username`
 /// field, which is unique per row regardless of the identicon rendered
@@ -122,4 +125,47 @@ async fn a_dead_session_logs_in_again_and_returns_to_the_repo() {
         "{}",
         login.body
     );
+}
+
+/// Granting says whether the account exists, so a repo owner who keeps naming
+/// accounts that don't must stop learning anything, existing names included
+/// (CWE-204).
+#[tokio::test]
+async fn naming_many_unknown_users_ends_in_one_answer_for_every_name() {
+    let gq = Instance::new().await;
+    for name in ["bob", "carol"] {
+        gq.user(name, false).await;
+    }
+    let alice = gq.login("alice").await;
+    let grant = async |session, name: &str| {
+        let fields = [("conf_action", "set_perm"), ("username", name), ("perm", "reporter")];
+        gq.save(session, &fields).await.body
+    };
+    // Far more than the limit: naming accounts that exist is never counted.
+    for _ in 0..3 * MISSES_PER_MINUTE {
+        assert!(!grant(&alice, "bob").await.contains(REFUSED));
+    }
+    for i in 0..MISSES_PER_MINUTE {
+        let name = format!("ghost{i}");
+        let html = grant(&alice, &name).await;
+        assert!(html.contains(&format!("user '{name}' doesn't exist")), "{html}");
+    }
+    for name in ["ghost", "carol"] {
+        let html = grant(&alice, name).await;
+        assert!(html.contains(REFUSED), "{name}: {html}");
+        assert!(!html.contains(&format!("user '{name}'")), "{name}: {html}");
+    }
+    let carol = gitquarry_core::auth::access::get_user(gq.ctx.backend().as_ref(), &gq.ctx.cipher, "carol")
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    assert!(carol.repos.is_empty(), "a refused grant was saved");
+
+    // Per account, and never for an admin, who can list every account.
+    let root = gq.login("root").await;
+    for i in 0..=MISSES_PER_MINUTE {
+        assert!(!grant(&root, &format!("ghost{i}")).await.contains(REFUSED));
+    }
+    assert!(!grant(&root, "carol").await.contains(REFUSED));
 }

@@ -5,6 +5,7 @@
 
 use super::{FlashOutcome, RepoConfForm};
 use crate::webui::{AppError, repo_link};
+use gitquarry_core::auth::domain::user::check_named_user;
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
@@ -20,7 +21,7 @@ pub(super) async fn save_perm(
     resolved: &gitquarry_core::app::ResolvedRepo,
     name: &str,
     form: &RepoConfForm,
-    actor: &str,
+    me: Option<&User>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<FlashOutcome, AppError> {
     let perm = match form.perm.as_str() {
@@ -36,6 +37,12 @@ pub(super) async fn save_perm(
             )));
         }
     };
+    // `None` is the bootstrap-grant holder, who acts as the operator.
+    if let Some(me) = me
+        && let Err(e) = check_named_user(ctx, me, &form.username, locale).await
+    {
+        return Ok(FlashOutcome::Invalid(e.to_string()));
+    }
     let cas = match domain::repo::set_permission(ctx, &resolved.uid, &form.username, perm, locale).await {
         Ok(cas) => cas,
         Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
@@ -45,7 +52,7 @@ pub(super) async fn save_perm(
             gitquarry_core::storage::audit::record(
                 ctx.backend().as_ref(),
                 &ctx.cipher,
-                actor,
+                me.map_or("", |u| u.username.as_str()),
                 "repo.set_perm",
                 name,
                 Some(format!("{}: {}", form.username, form.perm)),

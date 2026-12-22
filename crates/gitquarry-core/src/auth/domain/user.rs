@@ -8,6 +8,7 @@
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{Permission, SavedFilter, User};
+use crate::auth::username_lookups::Lookup;
 use crate::storage::Cas;
 use crate::storage::history::forget_deleted_history;
 use crate::storage::uid::Uid;
@@ -868,6 +869,33 @@ pub async fn remove_avatar(ctx: &AppContext, username: &str, locale: gitquarry_i
         ctx.avatar_remote().delete_avatar(username).await;
     }
     Ok(cas)
+}
+
+/// Checks that `username`, typed by `actor`, names an account, counting a miss
+/// against `actor` ([`crate::auth::username_lookups`]). A route a non-admin
+/// reaches calls this before a domain function that answers for an unknown
+/// name (`domain::repo::set_permission`, [`super::group::set_member`]).
+/// Admins are not limited: they can list every account.
+///
+/// # Errors
+///
+/// A user-facing message when the name matches nobody or `actor` is over the
+/// limit; a storage failure otherwise.
+pub async fn check_named_user(
+    ctx: &AppContext,
+    actor: &User,
+    username: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<()> {
+    if actor.is_admin {
+        return Ok(());
+    }
+    let lookup = async { Ok(access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?.0) };
+    match ctx.username_lookups.find(&actor.username, lookup).await? {
+        Lookup::Found(_) => Ok(()),
+        Lookup::Unknown => bail!("{}", gitquarry_i18n::shared::auth::user_not_found(locale, username)),
+        Lookup::Refused { .. } => bail!("{}", gitquarry_i18n::shared::auth::too_many_unknown_users(locale)),
+    }
 }
 
 async fn require_user(

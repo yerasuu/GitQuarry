@@ -14,6 +14,16 @@ msg!(
 );
 
 msg!(
+    /// `auth::domain::user::check_named_user`: the actor named too many
+    /// accounts that don't exist. Never names the username, since the answer
+    /// must be the same for one that does.
+    too_many_unknown_users() {
+        Locale::Es => "demasiados nombres de usuario inexistentes: espera un minuto y vuelve a intentarlo",
+        Locale::En => "too many usernames that don't exist: wait a minute and try again",
+    }
+);
+
+msg!(
     /// Placeholder for a uid-keyed reference (`Group::owners`/
     /// `Team::members`) whose `User` no longer resolves — confirmed
     /// duplicated verbatim across `auth::web::groups`'s member list

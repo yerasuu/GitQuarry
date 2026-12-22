@@ -11,6 +11,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, User};
+use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{Page, account, send};
@@ -472,4 +473,40 @@ async fn an_admin_creates_and_deletes_users_but_never_themselves() {
         .map(|e| e["action"].as_str().unwrap())
         .collect();
     assert_eq!(actions, ["user.delete_user", "user.add_user"]);
+}
+
+/// The lookup by name stops answering an account that keeps naming users who
+/// don't exist, for existing names too (CWE-204).
+#[tokio::test]
+async fn looking_up_many_unknown_usernames_is_limited_per_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    env.user("bob", false).await;
+    let root = env.user("root", true).await;
+    let reader = env.token(&alice, &[ApiScope::AccountRead]).await;
+    let second = env.token(&alice, &[ApiScope::AccountRead]).await;
+    let admin = env.token(&root, &[ApiScope::AccountRead, ApiScope::AdminRead]).await;
+    let find = async |name: &str, secret: &str| {
+        let uri = format!("/_api/v1/users?username={name}");
+        env.call(Method::GET, &uri, secret, None).await
+    };
+    for i in 0..MISSES_PER_MINUTE {
+        assert_eq!(ok(&find("bob", &reader).await)["items"][0]["username"], "bob");
+        assert_eq!(ok(&find(&format!("ghost{i}"), &reader).await)["items"], json!([]));
+    }
+    // A second token is the same account.
+    for secret in [&reader, &second] {
+        let missing = find("ghost", secret).await;
+        refused(&missing, StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        let wait: u64 = missing.headers[header::RETRY_AFTER].to_str().unwrap().parse().unwrap();
+        assert!((1..=60).contains(&wait), "{wait}");
+        let existing = find("bob", secret).await;
+        assert_eq!(existing.status, missing.status);
+        assert_eq!(existing.body, missing.body);
+    }
+    for i in 0..=MISSES_PER_MINUTE {
+        ok(&find(&format!("ghost{i}"), &admin).await);
+    }
+    assert_eq!(ok(&find("bob", &admin).await)["items"][0]["username"], "bob");
 }

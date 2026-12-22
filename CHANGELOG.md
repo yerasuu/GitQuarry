@@ -341,6 +341,12 @@ serves for the running version.
 - A peer that failed to answer once is back on the index and in `/_search`
   within seconds of recovering, not after a minute: a failure is retried
   after 5 s, doubling up to 60 s while the peer stays down.
+- An account that names 10 accounts that don't exist within a minute (granting
+  a repo permission, adding a group member, `GET /_api/v1/users?username=`,
+  `/_packages/<namespace>/…`) is then refused with the same answer for every
+  name until that minute ends, so they no longer serve to enumerate accounts.
+  Naming existing accounts never counts, and admins are not limited in the
+  forms.
 
 ## [0.7.0] — 2026-12-19
 

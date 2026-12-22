@@ -69,6 +69,7 @@ use gitquarry_core::api::auth::ApiPrincipal;
 use gitquarry_core::api::error::{ApiError, ErrorCode};
 use gitquarry_core::app::{AppContext, ArtifactsLink};
 use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::auth::username_lookups::Lookup;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_wire::artifacts::{
     CALLER_HEADER, NAMESPACE_HEADER, NPM_REGISTRY_URL_HEADER, NamespaceOwner, OWNER_HEADER,
@@ -403,10 +404,21 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
             .with_hint("create an API token with the packages scope this request needs")
             .into_response();
     }
-    let owner = match gitquarry_core::domain::repo::resolve_owner_ref(&ctx, &namespace).await {
-        Ok(Some(OwnerRef::User(uid))) => NamespaceOwner::User(uid),
-        Ok(Some(OwnerRef::Group(uid))) => NamespaceOwner::Group(uid),
-        Ok(None) => return ApiError::new(ErrorCode::NotFound, "no such namespace").into_response(),
+    let lookup = gitquarry_core::domain::repo::resolve_owner_ref(&ctx, &namespace);
+    // The caller's own namespace gives nothing away, so being over the limit
+    // must not cut them off from their own packages.
+    let found = if namespace == username {
+        lookup.await.map(|owner| owner.map_or(Lookup::Unknown, Lookup::Found))
+    } else {
+        ctx.username_lookups.find(&username, lookup).await
+    };
+    let owner = match found {
+        Ok(Lookup::Found(OwnerRef::User(uid))) => NamespaceOwner::User(uid),
+        Ok(Lookup::Found(OwnerRef::Group(uid))) => NamespaceOwner::Group(uid),
+        Ok(Lookup::Refused { retry_after }) => {
+            return gitquarry_core::api::limits::too_many_unknown_names(retry_after);
+        }
+        Ok(Lookup::Unknown) => return ApiError::new(ErrorCode::NotFound, "no such namespace").into_response(),
         Err(e) => return ApiError::internal(&e).into_response(),
     };
 

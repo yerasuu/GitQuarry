@@ -299,7 +299,7 @@ pub(crate) async fn handler_repo_conf_post(
                 return Ok(Redirect::to(&format!("/{}", url_encode(&new_name))).into_response());
             }
         },
-        "set_perm" => permissions::save_perm(&ctx, &resolved, &name, &form, actor, locale).await?,
+        "set_perm" => permissions::save_perm(&ctx, &resolved, &name, &form, me.as_ref(), locale).await?,
         "set_default_branch" => {
             default_branch::save_default_branch(&ctx, &resolved, &name, &form, actor, locale).await?
         }
