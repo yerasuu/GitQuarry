@@ -98,7 +98,8 @@ pub async fn repack_repo(
         Arc::clone(cipher),
     );
 
-    let old_packs = remote.list_pack_names().await?;
+    let store = remote.store();
+    let old_packs = store.list_pack_names().await?;
     let before = pack_stats(backend.as_ref(), repo_uid).await?;
     if old_packs.len() <= 1 {
         return Ok(RepackOutcome::AlreadyPacked(before));
@@ -116,7 +117,7 @@ pub async fn repack_repo(
     let new_packs = git::local_pack_names(mirror_path).await?;
     let dest_dir = git::objects_pack_dir(mirror_path);
     for base_name in new_packs.iter().filter(|name| !old_packs.contains(*name)) {
-        remote
+        store
             .upload_pack(
                 base_name,
                 &dest_dir.join(format!("{base_name}.pack")),
@@ -125,14 +126,14 @@ pub async fn repack_repo(
             .await?;
     }
 
-    let uploaded = remote.list_pack_names().await?;
+    let uploaded = store.list_pack_names().await?;
     if let Some(missing) = new_packs.iter().find(|name| !uploaded.contains(*name)) {
         bail!("new pack '{missing}' doesn't appear in the bucket after uploading -- nothing old was deleted, retry");
     }
 
     let mut deleted = 0;
     for base_name in old_packs.iter().filter(|name| !new_packs.contains(*name)) {
-        remote.delete_pack(base_name).await?;
+        store.delete_pack(base_name).await?;
         deleted += 1;
     }
 
