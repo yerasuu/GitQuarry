@@ -502,3 +502,22 @@ pub fn validate_owner_uid(uid: &str) -> Result<()> {
 fn is_minted_uid(uid: &str) -> bool {
     uid.len() == 32 && uid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
+
+const MAX_NAMESPACE_LEN: usize = 255;
+
+/// The decoded `<namespace>` segment of a `/_packages/<namespace>/...` or
+/// `/_api/v1/packages/<namespace>/...` URL: a username, or a group name whose nesting `/` arrived as `%2F`. It is
+/// looked up as a user and then as a group, both S3 key segments, so empty,
+/// `.` and `..` segments, backslashes and control characters are refused.
+pub fn validate_package_namespace(namespace: &str) -> Result<()> {
+    if namespace.is_empty() || namespace.len() > MAX_NAMESPACE_LEN {
+        bail!("empty or too-long namespace (max {MAX_NAMESPACE_LEN} bytes)");
+    }
+    if namespace.contains(|c: char| c.is_control() || c == '\\') {
+        bail!("invalid namespace (control characters or '\\\\')");
+    }
+    if namespace.split('/').any(|seg| matches!(seg, "" | "." | "..")) {
+        bail!("invalid namespace (empty, '.' or '..' segment)");
+    }
+    Ok(())
+}

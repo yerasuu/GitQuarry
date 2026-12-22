@@ -72,13 +72,24 @@ async fn record_event(
         detail,
     )
     .await;
+    record_in_token_trail(ctx, principal, action, repo_uid).await;
+}
+
+/// The token's own copy alone, for a write whose entry in the instance-wide
+/// trail is made elsewhere.
+pub(super) async fn record_in_token_trail(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    action: &str,
+    repo_uid: Option<&Uid>,
+) {
     let event = TokenEvent {
         action: action.to_string(),
         repo_uid: repo_uid.cloned(),
         request_id: principal.request_id().map(str::to_string),
         ..Default::default()
     };
-    token_audit::record(backend.as_ref(), &ctx.cipher, &principal.token().uid, event).await;
+    token_audit::record(ctx.backend().as_ref(), &ctx.cipher, &principal.token().uid, event).await;
 }
 
 /// `repo` is the repo's current name, `null` for an event about no repo.

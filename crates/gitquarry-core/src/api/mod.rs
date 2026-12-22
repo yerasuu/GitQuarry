@@ -24,6 +24,7 @@ pub mod error;
 pub mod idempotency;
 pub mod limits;
 mod merges;
+pub(crate) mod packages;
 mod releases;
 mod repos;
 mod resource;

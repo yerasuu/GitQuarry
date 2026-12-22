@@ -9,12 +9,17 @@
 //! must also carry `internal_token` in `X-Internal-Token`, compared in
 //! constant time by [`gitquarry_wire::ipc::require_internal_token`].
 //!
+//! It also takes what artifacts deleted, for the instance's audit trail,
+//! which is core's to write.
+//!
 //! Artifacts never receives a [`Permission`] or a `User` over this API: core
 //! makes every access decision and answers only yes or no.
 
+use crate::api::packages::removal_action;
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::Permission;
+use crate::storage::audit;
 use crate::storage::entities::OwnerRef;
 use crate::validate;
 use anyhow::{Context, Result};
@@ -25,7 +30,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use gitquarry_wire::artifacts::{
-    NamespaceOwner, NamespacePermissionRequest, NamespacePermissionResponse, PermissionLevel,
+    NamespaceOwner, NamespacePermissionRequest, NamespacePermissionResponse, PackageRemovalReport, PermissionLevel,
 };
 use gitquarry_wire::ipc::AcceptedTokens;
 use std::sync::Arc;
@@ -55,6 +60,7 @@ fn router(ctx: Arc<AppContext>) -> Router {
             "/_internal/artifacts/namespace-permission",
             post(handler_namespace_permission),
         )
+        .route("/_internal/artifacts/package-removal", post(handler_package_removal))
         .with_state(ctx)
 }
 
@@ -119,4 +125,62 @@ async fn handler_namespace_permission(State(ctx): State<Arc<AppContext>>, body: 
         Ok(effective) => decision(effective >= Some(permission(request.require))),
         Err(e) => storage_failure("resolving the namespace permission", &e),
     }
+}
+
+/// How many versions one audit entry names; a package can have thousands.
+const AUDITED_VERSIONS: usize = 50;
+
+/// `POST /_internal/artifacts/package-removal`: records what artifacts
+/// deleted in the instance-wide audit trail, as the user who asked for it.
+/// The namespace is named as it is called now, or by its uid once its user
+/// or group is gone.
+async fn handler_package_removal(State(ctx): State<Arc<AppContext>>, body: Bytes) -> Response {
+    let Ok(report) = serde_json::from_slice::<PackageRemovalReport>(&body) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
+    };
+    if let Err(e) = access::validate_username(&report.username) {
+        return json_error(StatusCode::BAD_REQUEST, &e.to_string());
+    }
+    let (NamespaceOwner::User(uid) | NamespaceOwner::Group(uid)) = &report.owner;
+    if let Err(e) = validate::validate_owner_uid(uid.as_str()) {
+        return json_error(StatusCode::BAD_REQUEST, &e.to_string());
+    }
+    let (backend, cipher) = (ctx.backend(), &ctx.cipher);
+    let name = match &report.owner {
+        NamespaceOwner::User(uid) => access::resolve_user_uid(backend.as_ref(), cipher, uid)
+            .await
+            .map(|user| user.map(|user| user.username)),
+        NamespaceOwner::Group(uid) => access::resolve_group_uid(backend.as_ref(), cipher, uid)
+            .await
+            .map(|group| group.map(|group| group.name)),
+    };
+    // A name that can't be read must not cost the entry.
+    let namespace = name.ok().flatten().unwrap_or_else(|| report.owner.to_string());
+    let removal = &report.removal;
+    let versions = removal.versions.len();
+    let mut detail = removal
+        .versions
+        .iter()
+        .take(AUDITED_VERSIONS)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if versions > AUDITED_VERSIONS {
+        detail.push_str(&format!(" and {} more", versions - AUDITED_VERSIONS));
+    }
+    if !report.complete {
+        detail.push_str(" (the delete then failed)");
+    }
+    let target = format!("{namespace}/{}/{}", removal.format, removal.name);
+    let action = removal_action(removal);
+    audit::record(
+        backend.as_ref(),
+        cipher,
+        &report.username,
+        action,
+        &target,
+        Some(detail),
+    )
+    .await;
+    (StatusCode::OK, [(header::CONTENT_TYPE, "application/json")], "{}").into_response()
 }

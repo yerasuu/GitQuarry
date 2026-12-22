@@ -70,10 +70,11 @@ pub enum ErrorCode {
     TokenScopeFull,
     /// The change would leave a group with no owner; nothing was written.
     LastOwner,
-    /// `/_packages/*` on an instance without `[artifacts]`.
+    /// `/_packages/*` or `/_api/v1/packages` on an instance without
+    /// `[artifacts]`.
     ArtifactsUnavailable,
-    /// `/_packages/*` couldn't reach `gitquarry-artifacts`, or it stalled
-    /// past the proxy's inactivity timeout.
+    /// `/_packages/*` or `/_api/v1/packages` couldn't reach
+    /// `gitquarry-artifacts`, or it took too long to answer.
     ArtifactsUnreachable,
     /// A tracker endpoint on an instance without `[tracker]`, or whose
     /// `gitquarry-tracker` didn't answer, refused core's own call or failed
@@ -177,7 +178,7 @@ impl ErrorCode {
             ErrorCode::InvalidToken => "The bearer token is malformed, unknown, revoked, expired or its owner is gone.",
             ErrorCode::Forbidden => "The token's scopes, ceiling, paths or owner's permission don't allow this.",
             ErrorCode::NotFound => {
-                "No such endpoint, repo, revision, path, merge request, release, user, group or token for this token."
+                "No such endpoint, repo, revision, path, merge request, release, package, user, group or token for this token."
             }
             ErrorCode::MethodNotAllowed => "The endpoint doesn't take that HTTP method.",
             ErrorCode::InvalidCursor => "The `cursor` was not issued for this listing.",
@@ -200,7 +201,7 @@ impl ErrorCode {
             ErrorCode::MergeConflict => "The merge would conflict; nothing was written.",
             ErrorCode::TokenScopeFull => "Adding the repos would pass the most repos one token may name.",
             ErrorCode::LastOwner => "The change would leave a group without an owner; nothing was written.",
-            ErrorCode::ArtifactsUnavailable => "`/_packages/*` on an instance without `[artifacts]`.",
+            ErrorCode::ArtifactsUnavailable => "A package request on an instance without `[artifacts]`.",
             ErrorCode::ArtifactsUnreachable => "The package registry didn't answer or stalled.",
             ErrorCode::TrackerUnavailable => "The issue tracker isn't configured, or didn't answer core.",
             ErrorCode::Internal => "A server-side failure; the details are in the server log, not in the answer.",

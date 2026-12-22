@@ -5,6 +5,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::entities::{Group, User};
+use gitquarry_core::storage::audit;
 use gitquarry_i18n::Locale;
 use gitquarry_wire::ipc::{AcceptedTokens, SignedRequestBuilderExt};
 use reqwest::StatusCode;
@@ -49,14 +50,18 @@ impl Server {
         }
         Server {
             ctx,
-            url: format!("http://127.0.0.1:{port}/_internal/artifacts/namespace-permission"),
+            url: format!("http://127.0.0.1:{port}/_internal/artifacts"),
             _bucket: bucket,
         }
     }
 
     async fn ask(&self, body: &Value) -> (StatusCode, Option<Value>) {
+        self.post("namespace-permission", body).await
+    }
+
+    async fn post(&self, route: &str, body: &Value) -> (StatusCode, Option<Value>) {
         let resp = reqwest::Client::new()
-            .post(&self.url)
+            .post(format!("{}/{route}", self.url))
             .signed(TOKEN)
             .json(body)
             .send()
@@ -159,16 +164,13 @@ async fn a_request_without_the_right_token_is_a_401() {
     let server = Server::start().await;
     let body = json!({ "username": "alice", "owner": { "kind": "user", "uid": "0".repeat(32) }, "require": "guest" });
     let client = reqwest::Client::new();
-    let unsigned = client.post(&server.url).json(&body).send().await.unwrap();
-    assert_eq!(unsigned.status(), StatusCode::UNAUTHORIZED);
-    let wrong = client
-        .post(&server.url)
-        .signed("not-the-token")
-        .json(&body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    for route in ["namespace-permission", "package-removal"] {
+        let post = || client.post(format!("{}/{route}", server.url)).json(&body);
+        let unsigned = post().send().await.unwrap();
+        assert_eq!(unsigned.status(), StatusCode::UNAUTHORIZED);
+        let wrong = post().signed("not-the-token").send().await.unwrap();
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    }
 }
 
 #[tokio::test]
@@ -213,4 +215,67 @@ async fn a_user_or_group_that_does_not_decrypt_is_a_500() {
         json!({ "username": "alice", "owner": { "kind": "group", "uid": acme.uid.as_str() }, "require": "guest" });
     let (status, _) = server.ask(&body).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn a_package_removal_is_in_the_instance_s_audit_trail() {
+    let server = Server::start().await;
+    let alice = gitquarry_test_support::account(&server.ctx, "alice", None).await;
+    let report = |username: &str, uid: &str, versions: &[String], whole: bool, complete: bool| {
+        json!({
+            "username": username,
+            "owner": { "kind": "user", "uid": uid },
+            "removal": {
+                "format": "npm",
+                "name": "@alice/pad",
+                "versions": versions,
+                "package_removed": whole,
+                "freed_bytes": 9,
+            },
+            "complete": complete,
+        })
+    };
+    let one = ["1.0.0".to_string()];
+    let many: Vec<_> = (0..60).map(|i| format!("2.0.{i}")).collect();
+    let gone = "0".repeat(32);
+    for body in [
+        report("alice", alice.uid.as_str(), &one, false, true),
+        report("bob", &gone, &many, true, true),
+        report("bob", &gone, &one, false, false),
+    ] {
+        assert_eq!(server.post("package-removal", &body).await.0, StatusCode::OK, "{body}");
+    }
+    for bad in [
+        report("a/b", alice.uid.as_str(), &one, false, true),
+        report("alice", "../x", &one, false, true),
+        json!({ "username": "alice" }),
+    ] {
+        assert_eq!(server.post("package-removal", &bad).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    let entries = audit::list_recent(&server.ctx.backend(), &server.ctx.cipher)
+        .await
+        .unwrap();
+    let recorded = |actor: &str, action: &str, target: &str| {
+        let mut found = entries
+            .iter()
+            .filter(|e| e.actor == actor && e.action == action && e.target == target);
+        let entry = found.next().unwrap_or_else(|| panic!("no {action} of {target}"));
+        entry.detail.clone().unwrap()
+    };
+    assert_eq!(
+        recorded("alice", "package.delete_version", "alice/npm/@alice/pad"),
+        "1.0.0"
+    );
+    let missing_owner = format!("user:{gone}/npm/@alice/pad");
+    let detail = recorded("bob", "package.delete", &missing_owner);
+    assert!(
+        detail.starts_with("2.0.0, 2.0.1,") && detail.ends_with("2.0.49 and 10 more"),
+        "{detail}"
+    );
+    assert_eq!(
+        recorded("bob", "package.delete_version", &missing_owner),
+        "1.0.0 (the delete then failed)"
+    );
+    assert_eq!(entries.iter().filter(|e| e.action.starts_with("package.")).count(), 3);
 }

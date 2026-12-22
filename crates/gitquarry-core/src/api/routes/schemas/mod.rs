@@ -6,6 +6,7 @@
 mod account;
 mod code;
 mod merges;
+mod packages;
 mod releases;
 mod repos;
 mod search;
@@ -101,6 +102,7 @@ pub(super) fn all() -> Map<String, Value> {
         .chain(merges::merges())
         .chain(releases::releases())
         .chain(tracker::tracker())
+        .chain(packages::packages())
         .chain(search::search())
         .chain(tokens::tokens())
         .chain(account::account())

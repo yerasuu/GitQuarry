@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
 const DESCRIPTION: &str = "\
-GitQuarry's JSON API: repos, their code, merge requests and releases, issues, users, groups and tokens, for agents \
+GitQuarry's JSON API: repos, their code, merge requests and releases, issues, packages, users, groups and tokens, for agents \
 and scripts.
 
 Every request carries `Authorization: Bearer <token>`, an API access token minted on `/_account/pat`. \
@@ -108,10 +108,14 @@ fn wire<T: Serialize>(value: T) -> Value {
 fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
     let (scope, permission) = match op.access {
         Access::Token => (Value::Null, Value::Null),
-        Access::Scope(scope) => (wire(scope), Value::Null),
+        Access::Scope(scope) | Access::Packages(scope) => (wire(scope), Value::Null),
         Access::Repo(scope, permission) | Access::Tracker(scope, permission) => (wire(scope), wire(permission)),
     };
     let needs = match (&scope, &permission) {
+        (Value::String(scope), _) if matches!(op.access, Access::Packages(_)) => format!(
+            "Needs the `{scope}` scope, and a token owner who is at least a maintainer of the namespace. A \
+             namespace the owner can't read answers `not_found`, as a package that doesn't exist does."
+        ),
         (Value::String(scope), Value::String(permission)) => format!(
             "Needs the `{scope}` scope and `{permission}` on the repo: the lower of the token's ceiling there \
              and its owner's permission. A repo the token can't read is `not_found`; one it reads but can't do \
@@ -171,6 +175,10 @@ fn path_parameter(path: &str, capture: &str) -> Value {
         "user_uid" => parameter_ref("UserUid"),
         "group_uid" => parameter_ref("GroupUid"),
         "token_uid" => parameter_ref("TokenUid"),
+        "namespace" => parameter_ref("PackageNamespace"),
+        "format" => parameter_ref("PackageFormat"),
+        "package" => parameter_ref("PackageName"),
+        "version" => parameter_ref("PackageVersion"),
         other => json!({ "name": other, "in": "path", "required": true, "schema": { "type": "string" } }),
     }
 }
@@ -276,6 +284,9 @@ fn responses(op: &Op) -> Value {
     if matches!(op.access, Access::Tracker(..)) {
         codes.push(ErrorCode::TrackerUnavailable);
     }
+    if matches!(op.access, Access::Packages(_)) {
+        codes.extend([ErrorCode::ArtifactsUnavailable, ErrorCode::ArtifactsUnreachable]);
+    }
     let statuses: BTreeSet<u16> = codes.iter().map(|code| code.status().as_u16()).collect();
     for status in statuses {
         responses.insert(status.to_string(), json!({ "$ref": "#/components/responses/Error" }));
@@ -377,6 +388,32 @@ fn components(schemas: Map<String, Value>) -> Value {
                 "required": true,
                 "description": "The asset's file name as one path segment, percent-encoded.",
                 "schema": { "type": "string", "minLength": 1, "maxLength": 255 },
+            },
+            "PackageNamespace": {
+                "name": "namespace",
+                "in": "path",
+                "required": true,
+                "description": "The username or group the package belongs to, as one path segment: `team/api` is `team%2Fapi`.",
+                "schema": { "type": "string", "minLength": 1, "maxLength": 255 },
+            },
+            "PackageFormat": {
+                "name": "format",
+                "in": "path",
+                "required": true,
+                "schema": { "type": "string", "enum": ["npm", "raw"] },
+            },
+            "PackageName": {
+                "name": "package",
+                "in": "path",
+                "required": true,
+                "description": "The package's name as one path segment: `@scope/name` is `@scope%2Fname`.",
+                "schema": { "type": "string", "minLength": 1, "maxLength": 214 },
+            },
+            "PackageVersion": {
+                "name": "version",
+                "in": "path",
+                "required": true,
+                "schema": { "type": "string", "minLength": 1, "maxLength": 128 },
             },
             "UserUid": {
                 "name": "user_uid",

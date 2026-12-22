@@ -103,6 +103,10 @@ enum Access {
     /// [`Self::Repo`] with a `tracker:*` scope, answered through
     /// `gitquarry-tracker`, so it may also be `tracker_unavailable`.
     Tracker(ApiScope, Permission),
+    /// `scope` on the token, and maintainer of the package's namespace on
+    /// its owner. Answered through `gitquarry-artifacts`, so it may also be
+    /// `artifacts_unavailable` or `artifacts_unreachable`.
+    Packages(ApiScope),
 }
 
 /// The JSON Schema type of a query parameter, with its constraints.
