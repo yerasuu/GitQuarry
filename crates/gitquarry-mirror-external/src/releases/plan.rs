@@ -41,6 +41,11 @@ pub enum ReleaseSkip {
     /// The forge's release has a title or notes over the size the mirror
     /// imports; the local side is left as it is.
     TooLarge,
+    /// The local release is a draft or a prerelease and the forge's releases
+    /// have no such state (GitLab). Mirroring it would drop the flag on one
+    /// side and then read the difference as a change, so the tag is left
+    /// alone on both sides.
+    Unrepresentable,
 }
 
 /// What one tag's release needs.

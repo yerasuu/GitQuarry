@@ -98,6 +98,7 @@ pub(super) fn skip_text(skip: AssetSkip) -> &'static str {
             "the forge's copy of this signature changed or was deleted; signatures are pushed only, never imported"
         }
         AssetSkip::NameTaken => "the name of a source archive this server generates; not imported",
+        AssetSkip::NoBinaryAssets => "the forge's releases hold links, not files; assets are not synced",
     }
 }
 

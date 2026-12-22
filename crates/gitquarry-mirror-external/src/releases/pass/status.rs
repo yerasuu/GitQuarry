@@ -36,6 +36,7 @@ pub(super) fn skip_text(skip: ReleaseSkip) -> &'static str {
         }
         ReleaseSkip::Immutable => delete::IMMUTABLE_TEXT,
         ReleaseSkip::TooLarge => "the forge's title or notes are over the size limit; not imported",
+        ReleaseSkip::Unrepresentable => "the release is a draft or prerelease, which this forge's releases cannot hold",
     }
 }
 

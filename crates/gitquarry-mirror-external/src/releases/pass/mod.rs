@@ -1,7 +1,7 @@
 //! One release pass over a mirror: read both sides and the links, plan each
 //! tag, apply, then write every tag's status in one mirror write.
 
-use super::assets::{self, AssetPass, TagAssets};
+use super::assets::{self, AssetPass, AssetSkip, TagAssets};
 use super::delete::{self, Candidate, Doomed, Survivor, Verdict};
 use super::{ReleasePlan, ReleaseReport, ReleaseSide, ReleaseSkip, plan_release, resolve};
 use crate::access::{self, ExternalMirror, RefDeletionMode, ReleaseSyncState};
@@ -136,6 +136,7 @@ pub(super) async fn run(
     let mut asset_pass: Option<AssetPass> = None;
     let mut clean = ignored == 0;
     let now = now_unix();
+    let caps = api.capabilities();
 
     for tag in &tags {
         let tag = tag.as_str();
@@ -232,6 +233,15 @@ pub(super) async fn run(
             }
             (plan, _) => plan,
         };
+        let plan = match (plan, &local) {
+            (
+                ReleasePlan::Create(_) | ReleasePlan::Update(_) | ReleasePlan::Link | ReleasePlan::Conflict,
+                Some(local),
+            ) if (local.meta.is_draft && !caps.drafts) || (local.meta.is_prerelease && !caps.prerelease) => {
+                ReleasePlan::Skip(ReleaseSkip::Unrepresentable)
+            }
+            (plan, _) => plan,
+        };
         let resolution = match (plan, &local, remote) {
             (ReleasePlan::Conflict, Some(local), Some(Remote::Listed(r))) => {
                 resolve::written_side(mirror, &local.meta, r, link, now).map(|side| (side, *r))
@@ -260,6 +270,18 @@ pub(super) async fn run(
                 ReleasePlan::InSync | ReleasePlan::Link | ReleasePlan::Create(_) | ReleasePlan::Update(_)
             );
         let asset_inputs = match both_sides {
+            true if !caps.binary_assets => {
+                if let Some(local) = &local {
+                    report.assets_skipped.extend(
+                        local
+                            .meta
+                            .assets
+                            .iter()
+                            .map(|a| (tag.to_string(), a.filename.clone(), AssetSkip::NoBinaryAssets)),
+                    );
+                }
+                None
+            }
             true => {
                 let pass = match &mut asset_pass {
                     Some(pass) => pass,

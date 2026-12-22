@@ -34,6 +34,9 @@ pub enum AssetSkip {
     /// The forge's asset has the name of a source archive this server
     /// generated for the release, which is never synced.
     NameTaken,
+    /// The forge's releases hold links, not files (GitLab), so nothing is
+    /// uploaded or downloaded for this mirror.
+    NoBinaryAssets,
 }
 
 /// One side's content of an asset, as the plan compares it.
