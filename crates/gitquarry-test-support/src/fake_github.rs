@@ -7,8 +7,9 @@
 //!
 //! Every request is recorded, so a test asserts on what the client
 //! actually sent, and knobs (`limit_next`, ...) let a test stage the next
-//! response. Later work (#515) adds asset uploads, digests and the
-//! immutable-release mode on the same server.
+//! response. Asset uploads go to the `/api/uploads` tree, and downloads
+//! redirect to a signed URL on a second listener, so a client meets the
+//! host change github.com's CDN imposes.
 //!
 //! Like [`crate::tracker`], a fixture the tests start once and share; the
 //! git side is a plain bare repo (created by the caller or via [`Self::bare_repo`]),
@@ -68,6 +69,15 @@ pub struct FakeGitHubInner {
     /// it points at answers `422` exactly as an immutable GitHub release
     /// does, so the sync has to surface the refusal.
     immutable: bool,
+    /// Extra redirects the download host chains through before serving.
+    download_hops: u32,
+    /// `Location` the asset endpoint answers with instead of the download
+    /// host's signed URL.
+    redirect_override: Option<String>,
+    /// Bytes the download host serves instead of the stored ones.
+    download_override: Option<Vec<u8>>,
+    /// Uploads and listings report a digest that matches no content.
+    misreport_digest: bool,
     /// Pull requests, the JSON the MR sync consumes (`GhPullRequest`
     /// shape), oldest number first. Empty until a test stages one with
     /// [`FakeGitHub::add_pull`].
@@ -187,6 +197,43 @@ impl FakeGitHub {
         self.shared.inner.write().unwrap().fail_next_upload_502 = true;
     }
 
+    /// The download host redirects to itself `hops` more times before it
+    /// serves the bytes.
+    pub fn download_hops(&self, hops: u32) {
+        self.shared.inner.write().unwrap().download_hops = hops;
+    }
+
+    /// The asset endpoint's 302 points at `location` instead of the
+    /// download host; `None` restores the signed URL.
+    pub fn redirect_override(&self, location: Option<&str>) {
+        self.shared.inner.write().unwrap().redirect_override = location.map(str::to_string);
+    }
+
+    /// The download host serves `bytes` instead of what was uploaded, so
+    /// the size and digest the listing reports no longer match; `None`
+    /// restores the stored bytes.
+    pub fn download_override(&self, bytes: Option<&[u8]>) {
+        self.shared.inner.write().unwrap().download_override = bytes.map(<[u8]>::to_vec);
+    }
+
+    /// Uploads answer, and listings carry, a sha256 digest of no content
+    /// the fake holds.
+    pub fn misreport_digest(&self, on: bool) {
+        self.shared.inner.write().unwrap().misreport_digest = on;
+    }
+
+    /// The query string the download host's signed URLs carry and
+    /// require; a client error message that leaks it leaks a credential.
+    pub fn signed_query(&self) -> String {
+        signed_query(&self.shared.token)
+    }
+
+    /// `http://127.0.0.1:port/api/uploads` — where a GitHub Enterprise
+    /// Server takes asset uploads, off the `/api/v3` tree.
+    pub fn uploads_url(&self, owner: &str, repo: &str) -> String {
+        format!("{}/api/uploads/repos/{owner}/{repo}", self.base)
+    }
+
     /// Release-immutability mode on or off.
     pub fn immutable(&self, on: bool) {
         self.shared.inner.write().unwrap().immutable = on;
@@ -303,19 +350,42 @@ async fn handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -
         return git_smart_http(&state.git_dir, &method, &path, &query, protocol.as_deref(), body).await;
     }
 
+    let presented = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    let unauthorized = || {
+        (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(json!({"message": "Requires authentication"})),
+        )
+            .into_response()
+    };
+
+    // `POST /api/uploads/repos/<o>/<r>/releases/<id>/assets?name=`: the
+    // upload host of a GitHub Enterprise Server (`uploads.github.com` on
+    // github.com), never the `/api/v3` tree.
+    if let Some(rest) = path.strip_prefix("/api/uploads/repos/") {
+        if presented != Some(state.token.as_str()) {
+            return unauthorized();
+        }
+        let Some(rel_id) = rest
+            .strip_suffix("/assets")
+            .and_then(|h| h.rsplit_once("/releases/").map(|(_, id)| id))
+        else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if method != Method::POST {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        return upload_asset(&state.inner, rel_id, &query, &body);
+    }
+
     if let Some(rest) = path.strip_prefix("/api/v3/repos/") {
         // Every REST request presents the bearer token; missing or wrong
         // is 401 exactly as github.com answers.
-        let presented = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "));
         if presented != Some(state.token.as_str()) {
-            return (
-                StatusCode::UNAUTHORIZED,
-                axum::Json(json!({"message": "Requires authentication"})),
-            )
-                .into_response();
+            return unauthorized();
         }
         // The MR sync's endpoints: /pulls (list, POST) and /pulls/<n>
         // (GET, PATCH), PUT .../merge, and issue comments.
@@ -332,17 +402,6 @@ async fn handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -
                 .unwrap_or(api_root);
             return pulls_and_issues(&state.inner, &method, rest, &query, &body, &api_root);
         }
-        // Uploads carry their own endpoint and consume the raw body, so
-        // they route before the JSON release table.
-        if let Some(head) = rest
-            .strip_suffix("/assets")
-            .and_then(|h| h.rsplit_once("/releases/").map(|(_, id)| id))
-        {
-            if method == Method::POST {
-                return upload_asset(&state.inner, head, &query, &body);
-            }
-            return StatusCode::METHOD_NOT_ALLOWED.into_response();
-        }
         // `DELETE .../assets/<id>`: refused with 422 when the release is
         // immutable, like github.com refuses to mutate a locked release.
         if method == Method::DELETE
@@ -350,8 +409,9 @@ async fn handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -
         {
             return delete_asset(&state.inner, asset_id);
         }
-        // `GET .../assets/<id>/download`: a 302 to the second host, as
-        // github.com points browser_download_url off the API host.
+        // `GET .../releases/assets/<id>` with `Accept: application/octet-stream`:
+        // a 302 to a signed URL on the second host, as github.com sends
+        // asset bytes from a CDN off the API host.
         if method == Method::GET
             && let Some((rel_head, tail)) = rest.rsplit_once("/assets/")
             && rel_head.contains("/releases")
@@ -361,10 +421,18 @@ async fn handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -
                 .map(|id| id.parse::<u64>().is_ok())
                 .unwrap_or(false)
         {
-            let dl = state.download.read().unwrap().clone().unwrap_or_default();
+            let gh = state.inner.read().unwrap();
+            let location = gh.redirect_override.clone().unwrap_or_else(|| {
+                let dl = state.download.read().unwrap().clone().unwrap_or_default();
+                let hops = match gh.download_hops {
+                    0 => String::new(),
+                    n => format!("/hop/{n}"),
+                };
+                format!("{dl}{hops}{path}?{}", signed_query(&state.token))
+            });
             return Response::builder()
                 .status(StatusCode::FOUND)
-                .header(header::LOCATION, format!("{dl}{path}"))
+                .header(header::LOCATION, location)
                 .body(axum::body::Body::empty())
                 .unwrap();
         }
@@ -396,9 +464,33 @@ async fn handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -
     StatusCode::NOT_FOUND.into_response()
 }
 
-/// Serves raw asset bytes on the second host a redirect points at.
+/// The signed query of a download URL, derived from the token so each
+/// fixture has its own and a test can search error text for it.
+fn signed_query(token: &str) -> String {
+    format!("X-Amz-Expires=300&X-Amz-Signature=sig-{token}")
+}
+
+/// Serves raw asset bytes on the second host a redirect points at. Like
+/// the S3 signed URL github.com redirects to, it needs the signature in
+/// the query and answers 400 to a request that also carries an
+/// `Authorization` header.
 async fn download_handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -> Response {
     let path = req.uri().path().to_string();
+    let query = req.uri().query().unwrap_or("").to_string();
+    if let Some(rest) = path.strip_prefix("/hop/")
+        && let Some((n, tail)) = rest.split_once('/')
+        && let Ok(n) = n.parse::<u32>()
+    {
+        let next = match n {
+            0 | 1 => format!("/{tail}?{query}"),
+            n => format!("/hop/{}/{tail}?{query}", n - 1),
+        };
+        return Response::builder()
+            .status(StatusCode::FOUND)
+            .header(header::LOCATION, next)
+            .body(axum::body::Body::empty())
+            .unwrap();
+    }
     // Any path carrying an asset id serves it; unknown ids are 404.
     // The asset id is the segment after the last `/assets/`, possibly
     // followed by `/download`.
@@ -413,21 +505,39 @@ async fn download_handle(State(state): State<Shared>, headers: HeaderMap, req: R
     state.inner.write().unwrap().requests.push(Recorded {
         method: "DOWNLOAD".to_string(),
         path,
-        query: String::new(),
+        query: query.clone(),
         body: Vec::new(),
         headers: headers
             .iter()
             .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string())))
             .collect(),
     });
+    if headers.contains_key(header::AUTHORIZATION) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Only one auth mechanism allowed; only the X-Amz-Algorithm query parameter, Signature query string \
+             parameter or the Authorization header should be specified",
+        )
+            .into_response();
+    }
+    if query != signed_query(&state.token) {
+        return (
+            StatusCode::FORBIDDEN,
+            "Request has expired or the signature does not match",
+        )
+            .into_response();
+    }
     let gh = state.inner.read().unwrap();
     match gh.assets.iter().find(|a| a.id == id) {
-        Some(a) => (
-            StatusCode::OK,
-            [(header::CONTENT_LENGTH, HeaderValue::from(a.body.len()))],
-            a.body.clone(),
-        )
-            .into_response(),
+        Some(a) => {
+            let bytes = gh.download_override.clone().unwrap_or_else(|| a.body.clone());
+            (
+                StatusCode::OK,
+                [(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()))],
+                bytes,
+            )
+                .into_response()
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -494,7 +604,6 @@ async fn git_smart_http(
     client_protocol: Option<&str>,
     body: Bytes,
 ) -> Response {
-    eprintln!("FAKE git {method} {path}?{query}");
     let svc = if path.contains("git-upload-pack") {
         "upload-pack"
     } else if path.contains("git-receive-pack") {
@@ -550,7 +659,7 @@ async fn git_smart_http(
     // the fake only speaks smart HTTP.
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
     if !is_advertise {
         use tokio::io::AsyncWriteExt;
@@ -570,15 +679,16 @@ async fn git_smart_http(
             body_out.extend_from_slice(&out.stdout);
             (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], body_out).into_response()
         }
-        Ok(out) => {
-            eprintln!(
-                "FAKE git {svc} exited {:?}: {}",
+        Ok(out) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!(
+                "git {svc} exited {}: {}",
                 out.status,
                 String::from_utf8_lossy(&out.stderr)
-            );
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            ),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
 
@@ -596,7 +706,6 @@ fn api_v3(
     rest: &str,
     call: &ApiCall<'_>,
 ) -> Response {
-    eprintln!("FAKE api_v3 rest={rest:?} method={method}");
     // rest is `<owner>/<repo>/releases[/...]` or `<owner>/<repo>/git/...`;
     // split at the `/releases` and `/git/ref/tags/` landmarks.
     if let Some(idx) = rest.find("git/ref/tags/") {
@@ -665,7 +774,7 @@ fn api_v3(
         ("POST", []) => {
             let parsed: Value = match serde_json::from_slice(call.body) {
                 Ok(v) => v,
-                Err(_) => return (StatusCode::BAD_REQUEST, "malformed JSON").into_response(),
+                Err(e) => return (StatusCode::BAD_REQUEST, format!("malformed JSON: {e}")).into_response(),
             };
             let tag = parsed.get("tag_name").and_then(Value::as_str).unwrap_or_default();
             // The tag must exist in the underlying git repo (or be staged
@@ -898,11 +1007,10 @@ fn real_tags(git_dir: &std::path::Path) -> Vec<String> {
 /// duplicate name with 422. The response carries the `digest` field (sha256)
 /// the sync verifies.
 fn upload_asset(state: &RwLock<FakeGitHubInner>, rel_id: &str, query: &str, body: &[u8]) -> Response {
-    eprintln!("FAKE upload_asset rel={rel_id} query={query:?} len={}", body.len());
-    let name = query
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("name="))
+    let name = form_urlencoded::parse(query.as_bytes())
+        .find_map(|(k, v)| (k == "name").then(|| v.into_owned()))
         .unwrap_or_default();
+    let name = name.as_str();
     if name.is_empty() {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -930,7 +1038,11 @@ fn upload_asset(state: &RwLock<FakeGitHubInner>, rel_id: &str, query: &str, body
     }
     gh.next_asset_id += 1;
     let id = gh.next_asset_id;
-    let digest = sha256_hex(body);
+    let digest = if gh.misreport_digest {
+        "0".repeat(64)
+    } else {
+        sha256_hex(body)
+    };
     gh.assets.push(FakeAsset {
         id,
         release_id: rel_id,
@@ -945,6 +1057,7 @@ fn upload_asset(state: &RwLock<FakeGitHubInner>, rel_id: &str, query: &str, body
             "name": name,
             "size": body.len(),
             "digest": format!("sha256:{digest}"),
+            "state": "uploaded",
             "browser_download_url": format!("/releases/{rel_id}/assets/{id}/download"),
         });
         r.body["assets"] = match r.body.get("assets") {
@@ -961,6 +1074,7 @@ fn upload_asset(state: &RwLock<FakeGitHubInner>, rel_id: &str, query: &str, body
         "name": name,
         "size": body.len(),
         "digest": format!("sha256:{digest}"),
+        "state": "uploaded",
     });
     (StatusCode::CREATED, axum::Json(asset_json)).into_response()
 }

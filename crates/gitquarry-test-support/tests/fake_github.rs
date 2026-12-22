@@ -140,11 +140,12 @@ async fn release_assets_uploads_downloads_and_immutability() {
         .await
         .unwrap();
     let rel = created["id"].as_u64().unwrap();
+    let uploads = forge.uploads_url("octocat", "hello");
 
     // Staged 502 first; the retry then lands.
     forge.fail_next_upload_502();
     let failed = client
-        .post(format!("{api}/releases/{rel}/assets?name=pkg.zip"))
+        .post(format!("{uploads}/releases/{rel}/assets?name=pkg.zip"))
         .header(header::AUTHORIZATION, &auth)
         .header(header::CONTENT_LENGTH, 5)
         .body(b"data!".to_vec())
@@ -154,7 +155,7 @@ async fn release_assets_uploads_downloads_and_immutability() {
     assert_eq!(failed.status().as_u16(), 502);
 
     let uploaded: serde_json::Value = client
-        .post(format!("{api}/releases/{rel}/assets?name=pkg.zip"))
+        .post(format!("{uploads}/releases/{rel}/assets?name=pkg.zip"))
         .header(header::AUTHORIZATION, &auth)
         .header(header::CONTENT_LENGTH, 5)
         .body(b"data!".to_vec())
@@ -176,7 +177,7 @@ async fn release_assets_uploads_downloads_and_immutability() {
 
     // Duplicate name is refused.
     let dup = client
-        .post(format!("{api}/releases/{rel}/assets?name=pkg.zip"))
+        .post(format!("{uploads}/releases/{rel}/assets?name=pkg.zip"))
         .header(header::AUTHORIZATION, &auth)
         .header(header::CONTENT_LENGTH, 5)
         .body(b"data!".to_vec())
@@ -186,15 +187,41 @@ async fn release_assets_uploads_downloads_and_immutability() {
     assert_eq!(dup.status().as_u16(), 422);
     assert!(dup.text().await.unwrap().contains("already_exists"));
 
-    // Download follows a 302 to the second host and brings the bytes back.
+    // Download follows a 302 to a signed URL on the second host and
+    // brings the bytes back; reqwest drops the token on the host change.
     let download = client
-        .get(format!("{api}/releases/{rel}/assets/{asset_id}/download"))
+        .get(format!("{api}/releases/assets/{asset_id}"))
         .header(header::AUTHORIZATION, &auth)
+        .header(header::ACCEPT, "application/octet-stream")
         .send()
         .await
         .unwrap();
     assert_eq!(download.status().as_u16(), 200);
     assert_eq!(download.bytes().await.unwrap(), &b"data!"[..]);
+    let fetched = forge.requests().into_iter().rfind(|r| r.method == "DOWNLOAD").unwrap();
+    assert_eq!(fetched.query, forge.signed_query());
+    assert!(!fetched.headers.contains_key("authorization"));
+
+    // The signed URL refuses a request that also carries the token, and
+    // one without the signature.
+    let signed = format!(
+        "{}/releases/assets/{asset_id}?{}",
+        forge.download_base,
+        forge.signed_query()
+    );
+    let doubled = client
+        .get(&signed)
+        .header(header::AUTHORIZATION, &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(doubled.status().as_u16(), 400);
+    let unsigned = client
+        .get(format!("{}/releases/assets/{asset_id}", forge.download_base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unsigned.status().as_u16(), 403);
 
     // Immutable: asset deletion and release deletion both answer 422.
     forge.immutable(true);
