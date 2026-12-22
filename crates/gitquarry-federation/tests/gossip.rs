@@ -1,5 +1,17 @@
+use gitquarry_federation::entities::Peer;
 use gitquarry_federation::gossip::*;
-use std::collections::HashSet;
+
+fn linked(names: &[&str]) -> Vec<Peer> {
+    names
+        .iter()
+        .map(|name| Peer {
+            name: name.to_string(),
+            web_base_url: format!("https://{name}.example"),
+            git_base_url: format!("https://{name}.example"),
+            ..Default::default()
+        })
+        .collect()
+}
 
 #[test]
 fn report_upserts_and_accumulates_distinct_reporters() {
@@ -17,7 +29,7 @@ fn auto_link_requires_both_enough_linked_sources_and_enough_age() {
     table.report("acme", "https://acme.example", "https://acme.example", Some("linked-a"));
     table.report("acme", "https://acme.example", "https://acme.example", Some("linked-b"));
 
-    let linked: HashSet<String> = ["linked-a".to_string(), "linked-b".to_string()].into_iter().collect();
+    let linked = linked(&["linked-a", "linked-b"]);
     // Only 2 qualifying sources, threshold is 3: not yet eligible even though old enough (age 0 >= 0).
     assert!(table.auto_link_candidates(3, 0, &linked).is_empty());
     // Lower the bar to 2 sources: now eligible (age requirement is 0).
@@ -29,7 +41,7 @@ fn another_instance_announcing_a_known_name_never_takes_its_entry_over() {
     let table = GossipTable::default();
     table.report("acme", "https://acme.example", "https://acme.example", Some("linked-a"));
     table.report("acme", "https://acme.example", "https://acme.example", Some("linked-b"));
-    let linked: HashSet<String> = ["linked-a".to_string(), "linked-b".to_string()].into_iter().collect();
+    let linked = linked(&["linked-a", "linked-b"]);
 
     table.report("acme", "https://evil.example", "https://evil.example", None);
     table.report("acme", "https://evil.example", "https://evil.example", Some("linked-a"));
@@ -71,7 +83,7 @@ fn one_linked_peer_vouches_for_a_bounded_number_of_candidates() {
         let url = format!("https://c{i}.example");
         table.report(&format!("c{i}"), &url, &url, Some("linked-a"));
     }
-    let linked: HashSet<String> = ["linked-a".to_string()].into_iter().collect();
+    let linked = linked(&["linked-a"]);
     assert!(table.auto_link_candidates(1, 0, &linked).len() <= 64);
 }
 
@@ -86,7 +98,7 @@ fn an_anonymous_flood_never_evicts_a_corroborated_candidate() {
         let url = format!("https://flood{i}.example");
         table.report(&format!("flood{i}"), &url, &url, None);
     }
-    let linked: HashSet<String> = ["linked-a".to_string()].into_iter().collect();
+    let linked = linked(&["linked-a"]);
     let promoted = table.auto_link_candidates(1, 0, &linked);
     assert_eq!(promoted.len(), 1);
     assert_eq!(promoted[0].name, "acme");
@@ -114,7 +126,7 @@ fn auto_link_ignores_reporters_that_arent_currently_linked() {
         "https://acme.example",
         Some("stranger-3"),
     );
-    let linked: HashSet<String> = HashSet::new();
+    let linked = linked(&[]);
     assert!(table.auto_link_candidates(3, 0, &linked).is_empty());
 }
 
@@ -122,7 +134,7 @@ fn auto_link_ignores_reporters_that_arent_currently_linked() {
 fn auto_link_never_reoffers_an_already_linked_name() {
     let table = GossipTable::default();
     table.report("acme", "https://acme.example", "https://acme.example", Some("linked-a"));
-    let linked: HashSet<String> = ["acme".to_string(), "linked-a".to_string()].into_iter().collect();
+    let linked = linked(&["acme", "linked-a"]);
     assert!(table.auto_link_candidates(1, 0, &linked).is_empty());
 }
 

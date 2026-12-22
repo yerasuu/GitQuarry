@@ -14,11 +14,12 @@
 //! candidate qualifies.
 
 use crate::entities::Peer;
-use crate::validate::{PeerTransport, validate_gossip_candidate};
+use crate::state::FederationState;
+use crate::validate::{PeerTransport, instance_key, validate_gossip_candidate};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 
 /// Past this the oldest-by-`last_seen` entry no linked peer vouches for is
@@ -67,6 +68,10 @@ const CORROBORATE_PER_PEER: usize = 4;
 /// so far, and the next tick asks again.
 const CORROBORATE_BUDGET: Duration = ANNOUNCE_BUDGET;
 
+/// How long [`GossipTable::vouched_for`] serves the linked peers it read:
+/// anyone may ask for them, and each read costs the bucket one GET per peer.
+const VOUCHED_TTL: Duration = Duration::from_secs(30);
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -93,10 +98,18 @@ pub struct AnnounceRequest {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct AnnounceResponse {
     pub known_peers: Vec<GossipCandidateWire>,
+    /// Whether `known_peers` are the peers the answering instance has itself
+    /// linked rather than what it merely heard of. Only then do they
+    /// corroborate anything. Absent, so `false`, from an instance older than
+    /// this field, whose list mixes in whatever anyone announced to it.
+    #[serde(default)]
+    pub vouched: bool,
 }
 
 #[derive(Debug, Clone)]
 struct Candidate {
+    /// [`instance_key`] of `web_base_url`.
+    instance: String,
     web_base_url: String,
     git_base_url: String,
     first_seen: u64,
@@ -111,14 +124,17 @@ struct Candidate {
 #[derive(Default)]
 pub struct GossipTable {
     inner: RwLock<HashMap<String, Candidate>>,
+    /// Held while the peers are read, so a burst of requests reads them once.
+    vouched: tokio::sync::Mutex<Option<(Instant, Vec<GossipCandidateWire>)>>,
 }
 
 impl GossipTable {
     /// Upserts one candidate. `reporter` is `None` for a self-announcement
     /// or an entry nobody can be held to, and `Some(name)` only when it came
-    /// from linked peer `name`'s own list, fetched by this instance from the
-    /// URL it stored for `name` — a name in a request body proves nothing,
-    /// and every `Some` counts towards an auto-link. Either way
+    /// from the list of peers linked peer `name` has itself linked, fetched by
+    /// this instance from the URL it stored for `name` — a name in a request
+    /// body proves nothing, nor does an entry `name` only heard of, and every
+    /// `Some` counts towards an auto-link. Either way
     /// the caller must have already independently verified this candidate
     /// really answers at `web_base_url` before calling this (see
     /// `web::gossip`'s own doc comment): this table never trusts an
@@ -127,11 +143,17 @@ impl GossipTable {
     ///
     /// The first URLs reported under a name keep it until nobody has reported
     /// them for [`STALE_AFTER_SECS`]: a report of other URLs under that name
-    /// is dropped, not merged.
+    /// is dropped, not merged. An entry nobody vouches for holds nothing
+    /// against a linked peer's report, and an instance has one such entry at
+    /// most: names are free, so the same instance announced under many would
+    /// otherwise fill the table.
     pub fn report(&self, name: &str, web_base_url: &str, git_base_url: &str, reporter: Option<&str>) {
         if validate_gossip_candidate(name, web_base_url, git_base_url, PeerTransport::AllowInsecure).is_err() {
             return;
         }
+        let Some(instance) = instance_key(web_base_url) else {
+            return;
+        };
         let now = now_secs();
         let mut map = self.inner.write().expect("gossip table lock poisoned");
         let same_urls = |c: &Candidate| c.web_base_url == web_base_url && c.git_base_url == git_base_url;
@@ -140,9 +162,17 @@ impl GossipTable {
             // The name is self-chosen: letting other URLs replace a live entry
             // would hand any announcer the name of an instance others already
             // know, and what this instance relays under it.
-            Some(c) if now.saturating_sub(c.last_seen) < STALE_AFTER_SECS => return,
+            Some(c)
+                if now.saturating_sub(c.last_seen) < STALE_AFTER_SECS
+                    && (reporter.is_none() || !c.reported_by.is_empty()) =>
+            {
+                return;
+            }
             _ => true,
         };
+        if fresh && reporter.is_none() && map.iter().any(|(n, c)| n != name && c.instance == instance) {
+            return;
+        }
         let credit = reporter.filter(|r| {
             let already = !fresh && map.get(name).is_some_and(|c| c.reported_by.contains(*r));
             already || map.values().filter(|c| c.reported_by.contains(*r)).count() < MAX_ENTRIES_PER_REPORTER
@@ -150,10 +180,14 @@ impl GossipTable {
         if fresh && reporter.is_some() && credit.is_none() {
             return;
         }
+        if credit.is_some() {
+            map.retain(|n, c| n == name || c.instance != instance || !c.reported_by.is_empty());
+        }
         if fresh {
             map.insert(
                 name.to_string(),
                 Candidate {
+                    instance,
                     web_base_url: web_base_url.to_string(),
                     git_base_url: git_base_url.to_string(),
                     first_seen: now,
@@ -191,6 +225,7 @@ impl GossipTable {
                 continue;
             };
             if entry.web_base_url != peer.web_base_url || entry.git_base_url != peer.git_base_url {
+                entry.instance = instance_key(&peer.web_base_url).unwrap_or_default();
                 entry.web_base_url.clone_from(&peer.web_base_url);
                 entry.git_base_url.clone_from(&peer.git_base_url);
                 entry.first_seen = now_secs();
@@ -199,9 +234,46 @@ impl GossipTable {
         }
     }
 
+    /// The peers this instance vouches for: a bounded random sample of those
+    /// it has linked and not banned, never anything it only heard of, since
+    /// what one anonymous announce put in every table would otherwise come
+    /// back as every instance's word. At most [`VOUCHED_TTL`] old. A peer
+    /// gossip refuses (its git service on another host) is left out.
+    ///
+    /// # Errors
+    ///
+    /// When the peers can't be read.
+    pub async fn vouched_for(
+        &self,
+        backend: &dyn s3db::Backend,
+        cipher: &s3db::Cipher,
+        transport: PeerTransport,
+    ) -> anyhow::Result<Vec<GossipCandidateWire>> {
+        let mut cached = self.vouched.lock().await;
+        if let Some((read, linked)) = cached.as_ref()
+            && read.elapsed() < VOUCHED_TTL
+        {
+            return Ok(random_sample(linked.clone(), MAX_RELAYED_CANDIDATES));
+        }
+        let linked: Vec<_> = crate::access::list_all_peers(backend, cipher)
+            .await?
+            .into_iter()
+            .filter(|p| {
+                !p.banned && validate_gossip_candidate(&p.name, &p.web_base_url, &p.git_base_url, transport).is_ok()
+            })
+            .map(|p| GossipCandidateWire {
+                name: p.name,
+                web_base_url: p.web_base_url,
+                git_base_url: p.git_base_url,
+            })
+            .collect();
+        *cached = Some((Instant::now(), linked.clone()));
+        Ok(random_sample(linked, MAX_RELAYED_CANDIDATES))
+    }
+
     /// A bounded random sample of the table — what this instance answers an
-    /// announce or `/_federation/gossip/peers` with, so another instance is
-    /// never handed the whole table at once.
+    /// announce with, so another instance is never handed the whole table at
+    /// once. Discovery only: it vouches for none of it.
     pub fn relay(&self) -> Vec<GossipCandidateWire> {
         self.sample(MAX_RELAYED_CANDIDATES)
     }
@@ -225,50 +297,75 @@ impl GossipTable {
     /// gossip tick re-announces against, so discovery propagates
     /// transitively instead of staying pinned to the original seeds.
     pub fn sample(&self, n: usize) -> Vec<GossipCandidateWire> {
-        let mut all = self.snapshot();
-        // Fisher-Yates, `rand::random` per swap — no need to pull in a
-        // whole `rand::seq` shuffle for an at-most-500-element list.
-        let len = all.len();
-        for i in (1..len).rev() {
-            let j = (rand::random::<u64>() as usize) % (i + 1);
-            all.swap(i, j);
-        }
-        all.truncate(n);
-        all
+        random_sample(self.snapshot(), n)
     }
 
     /// Not-yet-linked candidates whose corroboration already clears both
     /// bars — `reported_by` restricted to names that are *currently*
-    /// linked peers (`linked_names`), evaluated now rather than cached,
+    /// linked and unbanned in `peers`, evaluated now rather than cached,
     /// since a source's own linked status can change after it reported.
     /// Both conditions required: source-count alone is spammable in a
     /// burst from freshly-created sock-puppet "peers", age alone is
     /// satisfied by a single slow-dripping source.
+    ///
+    /// Sources and candidates are told apart by [`instance_key`], never by
+    /// name: a peer linked under two names is one source, no instance is a
+    /// source for itself, and one stored in `peers` under any name, banned
+    /// included, is not offered again under another. A `min_sources` of 0
+    /// counts as 1, or an anonymous announce would be enough.
     pub fn auto_link_candidates(
         &self,
         min_sources: u32,
         min_age_secs: u64,
-        linked_names: &HashSet<String>,
+        peers: &[Peer],
     ) -> Vec<GossipCandidateWire> {
         let now = now_secs();
-        self.inner
-            .read()
-            .expect("gossip table lock poisoned")
+        let names: HashSet<&str> = peers.iter().map(|p| p.name.as_str()).collect();
+        let instances: HashSet<String> = peers.iter().filter_map(|p| instance_key(&p.web_base_url)).collect();
+        let sources: HashMap<&str, String> = peers
             .iter()
-            .filter_map(|(name, c)| {
-                if linked_names.contains(name) {
-                    return None;
-                }
-                let qualifying = c.reported_by.iter().filter(|r| linked_names.contains(*r)).count() as u32;
-                let old_enough = now.saturating_sub(c.first_seen) >= min_age_secs;
-                (qualifying >= min_sources && old_enough).then(|| GossipCandidateWire {
-                    name: name.clone(),
-                    web_base_url: c.web_base_url.clone(),
-                    git_base_url: c.git_base_url.clone(),
-                })
+            .filter(|p| !p.banned)
+            .filter_map(|p| Some((p.name.as_str(), instance_key(&p.web_base_url)?)))
+            .collect();
+        let map = self.inner.read().expect("gossip table lock poisoned");
+        let mut qualified: Vec<_> = map
+            .iter()
+            .filter(|(name, c)| {
+                let vouching: HashSet<&String> = c
+                    .reported_by
+                    .iter()
+                    .filter_map(|r| sources.get(r.as_str()))
+                    .filter(|source| **source != c.instance)
+                    .collect();
+                !names.contains(name.as_str())
+                    && !instances.contains(&c.instance)
+                    && vouching.len() >= min_sources.max(1) as usize
+                    && now.saturating_sub(c.first_seen) >= min_age_secs
+            })
+            .collect();
+        // One instance vouched for under two names is linked once, under the same one every time.
+        qualified.sort_by(|a, b| (&a.1.instance, a.0).cmp(&(&b.1.instance, b.0)));
+        qualified.dedup_by(|a, b| a.1.instance == b.1.instance);
+        qualified
+            .into_iter()
+            .map(|(name, c)| GossipCandidateWire {
+                name: name.clone(),
+                web_base_url: c.web_base_url.clone(),
+                git_base_url: c.git_base_url.clone(),
             })
             .collect()
     }
+}
+
+/// Fisher-Yates, `rand::random` per swap — no need to pull in a whole
+/// `rand::seq` shuffle for an at-most-500-element list.
+fn random_sample(mut all: Vec<GossipCandidateWire>, n: usize) -> Vec<GossipCandidateWire> {
+    for i in (1..all.len()).rev() {
+        let j = (rand::random::<u64>() as usize) % (i + 1);
+        all.swap(i, j);
+    }
+    all.truncate(n);
+    all
 }
 
 fn eviction_victim(map: &HashMap<String, Candidate>) -> Option<String> {
@@ -314,10 +411,20 @@ pub(crate) async fn verify_and_report(
     }
 }
 
-/// Pulls `peer`'s own gossip list from the URL this instance stored when it
+/// What this instance already knows of the instances its linked peers list,
+/// by [`instance_key`].
+struct Known {
+    linked: HashSet<String>,
+    /// Banned here, or this instance itself: neither dialed nor kept.
+    ignored: HashSet<String>,
+}
+
+/// Pulls the peers `peer` has linked from the URL this instance stored when it
 /// linked it, and credits each verified entry to `peer` — the only way a
 /// candidate gains a reporter, since an inbound announce can't prove who
-/// sent it. Capped like an inbound announce: a linked peer is trusted to
+/// sent it. A list `peer` doesn't mark as its own linked peers (an older
+/// version's) is only discovery and credits nobody; neither does an entry
+/// already linked here, which would use up what `peer` may vouch for. Capped like an inbound announce: a linked peer is trusted to
 /// vouch, not to make this instance dial an unbounded list. Every dial holds
 /// one of the tick's shared `permits`.
 async fn corroborate_from(
@@ -325,6 +432,7 @@ async fn corroborate_from(
     permits: Arc<Semaphore>,
     peer_name: String,
     web_base_url: String,
+    known: Arc<Known>,
     transport: PeerTransport,
 ) {
     let fetched = {
@@ -333,8 +441,11 @@ async fn corroborate_from(
         };
         crate::instance_client::fetch_gossip_peers(&web_base_url, transport).await
     };
-    let mut candidates = match fetched {
-        Ok(candidates) => candidates,
+    let AnnounceResponse {
+        known_peers: mut candidates,
+        vouched,
+    } = match fetched {
+        Ok(answer) => answer,
         Err(e) => {
             tracing::warn!(target: "gitquarry_federation::gossip", peer = %peer_name, error = %format!("{e:#}"), "couldn't fetch a linked peer's gossip list");
             return;
@@ -344,8 +455,14 @@ async fn corroborate_from(
     let own = Arc::new(Semaphore::new(CORROBORATE_PER_PEER));
     let mut set = tokio::task::JoinSet::new();
     for candidate in candidates {
+        let Some(instance) = instance_key(&candidate.web_base_url) else {
+            continue;
+        };
+        if known.ignored.contains(&instance) {
+            continue;
+        }
+        let reporter = (vouched && !known.linked.contains(&instance)).then(|| peer_name.clone());
         let (gossip, own, permits) = (Arc::clone(&gossip), Arc::clone(&own), Arc::clone(&permits));
-        let peer_name = peer_name.clone();
         set.spawn(async move {
             // This peer's slot first, so its queued checks don't hold shared ones.
             let Ok(_own) = own.acquire_owned().await else {
@@ -354,7 +471,7 @@ async fn corroborate_from(
             let Ok(_permit) = permits.acquire_owned().await else {
                 return;
             };
-            verify_and_report(&gossip, &candidate, Some(&peer_name), transport).await;
+            verify_and_report(&gossip, &candidate, reporter.as_deref(), transport).await;
         });
     }
     while set.join_next().await.is_some() {}
@@ -429,21 +546,17 @@ pub async fn bootstrap_seeds(
 }
 
 /// Collects corroboration by pulling every non-banned linked peer's own
-/// gossip list (at most [`CORROBORATE_CONCURRENCY`] dials at once, for at
+/// linked peers (at most [`CORROBORATE_CONCURRENCY`] dials at once, for at
 /// most [`CORROBORATE_BUDGET`]), then checks every not-yet-linked candidate against the
 /// auto-link threshold and promotes qualifying ones via the same
 /// [`crate::domain::peer::add`] path a manual admin-add uses — section 5
 /// step 5. A promotion failure (the candidate went down between
 /// corroboration and promotion, a name collision, ...) is logged and
-/// skipped, never fatal to the tick.
-pub async fn run_auto_link_tick(
-    backend: &dyn s3db::Backend,
-    cipher: &s3db::Cipher,
-    gossip: &Arc<GossipTable>,
-    min_sources: u32,
-    min_age_secs: u64,
-    transport: PeerTransport,
-) {
+/// skipped, never fatal to the tick. Promotes nothing on an instance that
+/// doesn't know its own URL ([`FederationState::self_announce`]).
+pub async fn run_auto_link_tick(state: &FederationState, min_sources: u32, min_age_secs: u64) {
+    let (backend, cipher) = (state.backend.as_ref(), state.cipher.as_ref());
+    let (gossip, transport) = (&state.gossip, state.peer_transport);
     let peers = match crate::access::list_all_peers(backend, cipher).await {
         Ok(peers) => peers,
         Err(e) => {
@@ -451,6 +564,20 @@ pub async fn run_auto_link_tick(
             return;
         }
     };
+    let own = state
+        .self_announce
+        .as_ref()
+        .and_then(|own| instance_key(&own.web_base_url));
+    let keys = |banned: bool| {
+        peers
+            .iter()
+            .filter(move |p| p.banned == banned)
+            .filter_map(|p| instance_key(&p.web_base_url))
+    };
+    let known = Arc::new(Known {
+        linked: keys(false).collect(),
+        ignored: keys(true).chain(own.clone()).collect(),
+    });
     let permits = Arc::new(Semaphore::new(CORROBORATE_CONCURRENCY));
     let mut set = tokio::task::JoinSet::new();
     for peer in peers.iter().filter(|p| !p.banned) {
@@ -459,6 +586,7 @@ pub async fn run_auto_link_tick(
             Arc::clone(&permits),
             peer.name.clone(),
             peer.web_base_url.clone(),
+            Arc::clone(&known),
             transport,
         ));
     }
@@ -469,12 +597,13 @@ pub async fn run_auto_link_tick(
     // Dropping the set aborts what is still running, nested checks included.
     drop(set);
     gossip.align_with_peers(&peers);
-    // A banned peer is no longer asked for its list, so it must not vouch for a candidate either.
-    let banned: HashSet<String> = peers.iter().filter(|p| p.banned).map(|p| p.name.clone()).collect();
-    let linked: HashSet<String> = peers.into_iter().filter(|p| !p.banned).map(|p| p.name).collect();
-    for candidate in gossip.auto_link_candidates(min_sources, min_age_secs, &linked) {
-        // Dropped from `linked` above, a banned peer would otherwise be offered again on every tick.
-        if banned.contains(&candidate.name) {
+    // The instances that linked this one list it among their peers, so without
+    // its own URL to tell it apart this instance would end up linking itself.
+    let Some(own) = own else {
+        return;
+    };
+    for candidate in gossip.auto_link_candidates(min_sources, min_age_secs, &peers) {
+        if instance_key(&candidate.web_base_url).as_ref() == Some(&own) {
             continue;
         }
         match crate::domain::peer::add(
@@ -534,14 +663,6 @@ pub async fn run_periodic_tick(
             }
             while set.join_next().await.is_some() {}
         }
-        run_auto_link_tick(
-            state.backend.as_ref(),
-            &state.cipher,
-            &state.gossip,
-            auto_link_min_sources,
-            auto_link_min_age_secs,
-            state.peer_transport,
-        )
-        .await;
+        run_auto_link_tick(&state, auto_link_min_sources, auto_link_min_age_secs).await;
     }
 }

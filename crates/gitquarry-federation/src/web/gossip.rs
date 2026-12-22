@@ -57,17 +57,29 @@ pub(crate) async fn handler_announce(State(state): State_, body: Bytes) -> Respo
         StatusCode::OK,
         &AnnounceResponse {
             known_peers: state.gossip.relay(),
+            vouched: false,
         },
     )
 }
 
-/// Pull-only variant for a tick that doesn't also want to push its own
-/// info this round.
+/// The peers this instance has linked: what other instances take as its word
+/// when they corroborate a candidate, so nothing it only heard of is in it.
 pub(crate) async fn handler_peers(State(state): State_) -> Response {
-    json_response(
-        StatusCode::OK,
-        &AnnounceResponse {
-            known_peers: state.gossip.relay(),
-        },
-    )
+    match state
+        .gossip
+        .vouched_for(state.backend.as_ref(), &state.cipher, state.peer_transport)
+        .await
+    {
+        Ok(known_peers) => json_response(
+            StatusCode::OK,
+            &AnnounceResponse {
+                known_peers,
+                vouched: true,
+            },
+        ),
+        Err(e) => {
+            tracing::warn!(target: "gitquarry_federation::gossip", error = %format!("{e:#}"), "couldn't list the linked peers");
+            (StatusCode::SERVICE_UNAVAILABLE, "linked peers unavailable").into_response()
+        }
+    }
 }

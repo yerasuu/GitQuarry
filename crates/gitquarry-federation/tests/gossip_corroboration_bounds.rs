@@ -91,15 +91,7 @@ async fn link_peers(state: &FederationState, count: usize, candidate_url: &str) 
 
 async fn tick(state: &FederationState) {
     // No candidate reaches 100 sources: only the corroboration pass runs.
-    run_auto_link_tick(
-        state.backend.as_ref(),
-        &state.cipher,
-        &state.gossip,
-        100,
-        0,
-        state.peer_transport,
-    )
-    .await;
+    run_auto_link_tick(state, 100, 0).await;
 }
 
 #[tokio::test]

@@ -253,10 +253,11 @@ pub async fn announce(
     read_json(resp, &url).await
 }
 
-/// `GET <web_base_url>/_federation/gossip/peers` — a linked peer's current
-/// gossip table, fetched by this instance itself so that what it returns can
-/// be attributed to that peer (`gossip::run_auto_link_tick`).
-pub async fn fetch_gossip_peers(web_base_url: &str, transport: PeerTransport) -> Result<Vec<GossipCandidateWire>> {
+/// `GET <web_base_url>/_federation/gossip/peers` — the peers a linked peer
+/// vouches for, fetched by this instance itself so that what it returns can
+/// be attributed to that peer (`gossip::run_auto_link_tick`). Only an answer
+/// marked [`AnnounceResponse::vouched`] is that peer's own word.
+pub async fn fetch_gossip_peers(web_base_url: &str, transport: PeerTransport) -> Result<AnnounceResponse> {
     let (url, client) = peer_request(web_base_url, "/_federation/gossip/peers", transport).await?;
     let resp = client
         .get(&url)
@@ -266,8 +267,7 @@ pub async fn fetch_gossip_peers(web_base_url: &str, transport: PeerTransport) ->
     if !resp.status().is_success() {
         bail!("{url} returned {}", resp.status());
     }
-    let resp: AnnounceResponse = read_json(resp, &url).await?;
-    Ok(resp.known_peers)
+    read_json(resp, &url).await
 }
 
 /// `POST <web_base_url>/_api/pulls/comment` — federation layer 4's PR-proxy

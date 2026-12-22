@@ -84,6 +84,13 @@ async fn an_announced_candidate_on_one_host_is_still_verified_and_relayed() {
     assert_eq!(state.gossip.snapshot().len(), 1);
 }
 
+async fn known_peers(state: &Arc<FederationState>, req: Request<Body>) -> Vec<GossipCandidateWire> {
+    let page = send(&router(Arc::clone(state)), req).await;
+    assert_eq!(page.status, StatusCode::OK);
+    let mut answer: serde_json::Value = serde_json::from_str(&page.body).unwrap();
+    serde_json::from_value(answer["known_peers"].take()).unwrap()
+}
+
 #[tokio::test]
 async fn what_is_relayed_to_another_instance_is_bounded() {
     let dir = tempfile::tempdir().unwrap();
@@ -91,17 +98,30 @@ async fn what_is_relayed_to_another_instance_is_bounded() {
     for i in 0..200 {
         let url = format!("https://c{i}.example");
         state.gossip.report(&format!("c{i}"), &url, &url, None);
+        store_peer(&state, &format!("p{i}"), &url, false).await;
     }
+    let undialed = candidate("x", "https://x.example", "https://elsewhere.example");
 
-    let page = send(
-        &router(Arc::clone(&state)),
-        Request::get("/_federation/gossip/peers").body(Body::empty()).unwrap(),
-    )
-    .await;
+    assert_eq!(known_peers(&state, announce(&undialed, &[])).await.len(), 64);
+    let list = Request::get("/_federation/gossip/peers").body(Body::empty()).unwrap();
+    assert_eq!(known_peers(&state, list).await.len(), 64);
+}
 
-    assert_eq!(page.status, StatusCode::OK);
-    let relayed: serde_json::Value = serde_json::from_str(&page.body).unwrap();
-    assert!(relayed["known_peers"].as_array().unwrap().len() <= 64);
+/// Other instances take this list as this one's word for what is on it.
+#[tokio::test]
+async fn the_peer_list_holds_linked_peers_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    state
+        .gossip
+        .report("heard", "https://heard.example", "https://heard.example", None);
+    store_peer(&state, "linked", "https://linked.example", false).await;
+    store_peer(&state, "banned", "https://banned.example", true).await;
+
+    let list = Request::get("/_federation/gossip/peers").body(Body::empty()).unwrap();
+    let names: Vec<_> = known_peers(&state, list).await.into_iter().map(|c| c.name).collect();
+
+    assert_eq!(names, ["linked"]);
 }
 
 /// A seed answering an announce with far more candidates than it may make
@@ -167,15 +187,7 @@ async fn an_entry_named_like_a_stored_peer_is_held_to_that_peer() {
         .gossip
         .report("gone", "https://gone.example", "https://gone.example", None);
 
-    gitquarry_federation::gossip::run_auto_link_tick(
-        state.backend.as_ref(),
-        &state.cipher,
-        &state.gossip,
-        3,
-        0,
-        state.peer_transport,
-    )
-    .await;
+    gitquarry_federation::gossip::run_auto_link_tick(&state, 3, 0).await;
 
     let snap = state.gossip.snapshot();
     assert_eq!(snap.len(), 1, "{snap:?}");

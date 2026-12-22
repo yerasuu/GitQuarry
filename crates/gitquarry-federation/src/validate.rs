@@ -249,3 +249,13 @@ pub fn require_same_host(web_base_url: &str, git_base_url: &str) -> Result<()> {
         _ => bail!("git URL {git_base_url} is not on the host of web URL {web_base_url}"),
     }
 }
+
+/// What tells one instance from another where instances are counted: the host
+/// and port of its web URL. A name is whatever each side typed, and two
+/// spellings of one URL (case, default port, trailing slash, path) reach the
+/// same server. `None` for a URL without a host.
+pub fn instance_key(web_base_url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(web_base_url.trim()).ok()?;
+    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    Some(format!("{host}:{}", url.port_or_known_default()?))
+}

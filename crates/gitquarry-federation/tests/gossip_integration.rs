@@ -34,12 +34,7 @@ async fn spawn_instance(root: &std::path::Path, name: &str) -> Arc<FederationSta
     });
     let probe = reqwest::Client::new();
     for _ in 0..100 {
-        if probe
-            .get(format!("http://{addr}/_federation/gossip/peers"))
-            .send()
-            .await
-            .is_ok()
-        {
+        if probe.get(format!("http://{addr}/_api/instance")).send().await.is_ok() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -115,15 +110,7 @@ async fn link_peer(observer: &FederationState, name: &str, web_base_url: &str) {
 }
 
 async fn tick(observer: &FederationState, min_sources: u32) {
-    run_auto_link_tick(
-        observer.backend.as_ref(),
-        &observer.cipher,
-        &observer.gossip,
-        min_sources,
-        0,
-        observer.peer_transport,
-    )
-    .await;
+    run_auto_link_tick(observer, min_sources, 0).await;
 }
 
 async fn is_linked(observer: &FederationState, name: &str) -> bool {
@@ -143,12 +130,7 @@ async fn auto_link_tick_promotes_a_candidate_once_corroborated_by_enough_linked_
     let candidate_info = self_info_of(&candidate);
 
     for source in [&linked_x, &linked_y] {
-        source.gossip.report(
-            &candidate_info.name,
-            &candidate_info.web_base_url,
-            &candidate_info.git_base_url,
-            None,
-        );
+        link_peer(source, &candidate_info.name, &candidate_info.web_base_url).await;
         let info = self_info_of(source);
         link_peer(&observer, &info.name, &info.web_base_url).await;
     }

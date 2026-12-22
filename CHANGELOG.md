@@ -258,6 +258,19 @@ serves for the running version.
   once, for at most 30 s; the rest wait for a later view.
 - Federation forgets the repo list of a peer that was unlinked or banned
   instead of keeping it in memory until it restarts.
+- One anonymous gossip announce can no longer get an instance auto-linked.
+  `GET /_federation/gossip/peers` now lists only the peers an instance has
+  linked and not banned (anyone can read it), marked `vouched`, and only a
+  list so marked counts towards `auto_link_min_sources`; it used to include
+  whatever anyone had announced. Sources are counted by the host and port of
+  their web URL, not by name, an instance linked or banned under one name is
+  not auto-linked under another, and an `auto_link_min_sources` of 0 counts
+  as 1. A linked peer that still runs an earlier version vouches for nothing,
+  so auto-linking pauses until enough linked peers are upgraded, and an
+  instance not upgraded stays exposed. Review the auto-linked peers on
+  `/_peers`: one linked this way before the upgrade stays linked.
+- Federation only auto-links when `own_web_base_url` and `own_git_base_url`
+  are set: without them it can't tell itself from a candidate.
 - Stopping federation no longer waits for gossip seeds it is still
   contacting at startup: the drain drops that round at once.
 - Federation's public rate limit (`/_api/*`, `/_federation/*`) counts each

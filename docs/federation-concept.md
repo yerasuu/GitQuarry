@@ -337,7 +337,10 @@ mirror sweep.
 
 - Unauthenticated peer-to-peer endpoints: `POST /_federation/gossip/announce
   {instance: {name, web_base_url, git_base_url}, known_peers: [...]}` and
-  `GET /_federation/gossip/peers`. Both answer with up to 64 random table entries.
+  `GET /_federation/gossip/peers`. The first answers with up to 64 random table
+  entries (discovery, vouching for none), the second with up to 64 of the peers
+  this instance has linked and not banned, marked `vouched: true` and read from
+  storage at most every 30 s.
 - An inbound announce truncates `known_peers` to 64 and **re-verifies** the
   announcer and each candidate against its own `/_api/instance` before storing it.
   Relayed entries carry no reporter, so an anonymous caller cannot forge
@@ -351,17 +354,23 @@ mirror sweep.
   512 bytes, git URL on the web URL's host. Eviction drops anonymous entries
   before ones a linked peer vouches for; one linked peer vouches for at most 64
   entries. An entry keeps the URLs first reported under its name: other URLs are
-  ignored until nobody reported it for 24 h. A linked or banned name always
+  ignored until nobody reported it for 24 h, except that an entry no linked peer
+  vouches for gives way to one that a linked peer does. One instance (host and
+  port of the web URL) has at most one entry nobody vouches for. A linked or banned name always
   gossips as that peer (or not at all).
 - **Corroboration**: on each tick federation pulls every non-banned linked peer's
   own `GET /_federation/gossip/peers` and credits the verified entries to that
-  peer.
+  peer. A list without `vouched: true` (an older version, which lists everything
+  it heard of) credits nobody.
 - **Auto-link**: a candidate not yet linked is promoted when at least
-  `auto_link_min_sources` linked peers vouch for it AND it has been in the table
+  `auto_link_min_sources` linked peers (at least 1, told apart by the host and
+  port of their web URL) vouch for it AND it has been in the table
   for at least `auto_link_min_age_secs`. Both conditions are required. Promotion
   uses the same path as a manual add (including the `/_api/instance` round trip)
-  with `browse_only` and `auto_linked = true`, and is logged. A banned name is
-  never promoted.
+  with `browse_only` and `auto_linked = true`, and is logged. A banned name, an
+  instance stored under another name (banned included) and this instance itself
+  are never promoted; without `own_*_base_url` nothing is, since it could not
+  recognise itself.
 
 Auto-link is a deliberate relaxation of "an admin always links explicitly": the
 threshold is the compensating control, and an auto-linked peer gets the minimum
