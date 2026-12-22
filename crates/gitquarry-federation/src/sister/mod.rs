@@ -257,10 +257,11 @@ pub const MAX_BANS_PER_SISTER: usize = 500;
 /// the next round, so a sudden mass ban arrives slowly enough to be noticed.
 pub const MAX_NEW_BANS_PER_ROUND: usize = 50;
 
-/// Whether an event was applied (or had nothing to do), or was a new ban past
-/// the sister's [`BanBudget`].
+/// What became of an event: nothing left to do, a ban stored, or a new ban
+/// past the sister's [`BanBudget`].
 enum Applied {
     Done,
+    BanStored,
     OverBudget,
 }
 
@@ -340,7 +341,7 @@ pub async fn apply_ban_event(
     event: &BanEventWire,
 ) -> Result<()> {
     match apply_one(backend, cipher, sister_name, event, &mut BanBudget::new(1)).await? {
-        Applied::Done => Ok(()),
+        Applied::Done | Applied::BanStored => Ok(()),
         Applied::OverBudget => Err(UserError::new(format!(
             "'{sister_name}' already has {MAX_BANS_PER_SISTER} bans standing here"
         ))
@@ -429,7 +430,38 @@ async fn apply_one(
     // tick catches it too, same tolerance every other periodic sync in
     // this codebase already has.
     let _ = peer.put(backend, cipher, etag.as_deref()).await?;
-    Ok(Applied::Done)
+    Ok(Applied::BanStored)
+}
+
+/// Applies an event `sister` pushed, as [`apply_ban_event`] does, and takes a
+/// ban back if the relationship ended while it was being stored.
+///
+/// # Errors
+///
+/// As [`apply_ban_event`], or a bucket error checking on `sister`.
+pub async fn receive_ban_event(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    sister: &Peer,
+    event: &BanEventWire,
+) -> Result<()> {
+    apply_ban_event(backend, cipher, &sister.name, event).await?;
+    still_applies(backend, cipher, sister, &event.peer_name).await?;
+    Ok(())
+}
+
+/// Checked after storing a ban of `peer_name`, not before: whoever ends a
+/// relationship marks it over ([`deactivate`]) and then lifts its bans, so a
+/// ban stored too late to be lifted there finds the mark here, and goes. A
+/// `sister` that is only banned keeps its bans, but nothing more of it is to
+/// be applied: `false` in both cases.
+async fn still_applies(backend: &dyn Backend, cipher: &Cipher, sister: &Peer, peer_name: &str) -> Result<bool> {
+    let now = access::get_peer(backend, cipher, &sister.name).await?;
+    let Some(now) = now.filter(|now| now.sister_confirmed && now.link_id == sister.link_id) else {
+        end::lift_ban_of(backend, cipher, &sister.name, peer_name).await?;
+        return Ok(false);
+    };
+    Ok(!now.banned)
 }
 
 /// `format_unix_secs`'s shape, `YYYY-MM-DDTHH:MM:SSZ`.
@@ -507,7 +539,7 @@ pub async fn push_ban_event(backend: &dyn Backend, cipher: &Cipher, event: &BanE
 /// on the *pull* side, converging both directions over enough ticks.
 ///
 /// The list is dropped if `sister` was banned, unlinked or linked anew while
-/// it was on its way.
+/// it was on its way, and what is left of it if that happens later.
 pub async fn reconcile_with_sister(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -539,6 +571,11 @@ pub async fn reconcile_with_sister(
         // hold back every other ban in the same list.
         match apply_one(backend, cipher, &sister.name, &event, &mut budget).await {
             Ok(Applied::Done) => {}
+            Ok(Applied::BanStored) => {
+                if !still_applies(backend, cipher, sister, &entry.peer_name).await? {
+                    return Ok(());
+                }
+            }
             Ok(Applied::OverBudget) => deferred += 1,
             Err(e) => tracing::warn!(
                 target: "gitquarry_federation::sister",

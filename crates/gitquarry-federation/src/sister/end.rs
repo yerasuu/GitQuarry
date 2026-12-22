@@ -61,7 +61,12 @@ pub async fn lift_bans_from(backend: &dyn Backend, cipher: &Cipher, sister_name:
 }
 
 /// Lifts the ban of `peer_name` if it still stands on `sister_name`'s word.
-async fn lift_ban_of(backend: &dyn Backend, cipher: &Cipher, sister_name: &str, peer_name: &str) -> Result<()> {
+pub(super) async fn lift_ban_of(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    sister_name: &str,
+    peer_name: &str,
+) -> Result<()> {
     let (peer, etag) = Peer::get(backend, cipher, peer_name).await?;
     let Some(peer) = peer.filter(|p| p.is_banned_by_sister(sister_name)) else {
         return Ok(());

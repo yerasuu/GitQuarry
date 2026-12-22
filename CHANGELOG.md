@@ -215,6 +215,8 @@ serves for the running version.
   without deleting the peer: the secret goes and the bans it brought are
   lifted. A banned sister no longer has to be unbanned first, which resumed
   the ban sync until it was deleted.
+- Deleting a sister while its ban list is being applied no longer leaves bans
+  behind that nothing would lift.
 - A user's credential for a peer is only sent to a peer linked at `full`
   access that isn't banned: the merge requests tab of a `browse_only` or
   `browse_and_fork` peer, or of a banned one, is read without it.
