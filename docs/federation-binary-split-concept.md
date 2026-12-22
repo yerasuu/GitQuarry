@@ -9,6 +9,36 @@
 > de diseño — ver `git log` para el detalle de cada commit, no asumir que
 > algo especifico de aca sigue pendiente sin verificar contra el codigo
 > actual primero.
+>
+> **Current behaviour: `docs/federation-concept.md`.** That document describes
+> the code on `develop` (routes, config keys and defaults, security model,
+> operations, what is not implemented) and wins over this one. Known places
+> where this design text differs from the code, corrected inline where marked
+> `[code]`:
+>
+> - Tokens page is `/_account/tokens`, not `/_profile/{username}/tokens`.
+> - There is no `POST /_peers/{name}/ban` or `/unban`: every `/_peers` mutation is
+>   `POST /_peers` with an `action` (`add_peer`, `delete_peer`,
+>   `set_access_level`, `ban_peer`, `unban_peer`, `set_rate_limit`,
+>   `request_sister`).
+> - Config keys are `gossip_interval_secs`, `auto_link_min_age_secs`,
+>   `rate_limit_*_window_secs` and `sister_reconcile_interval_secs` (integers in
+>   seconds, not duration strings; there is no `sister_sync_interval`).
+> - `core_internal_url` includes the `/_internal` path segment.
+> - Core's `/_internal/*` API has `authorize`, `repos/authorize-and-summarize`,
+>   `repos/public[/{*name}]`, `repos/uid-for-name`, `merge-requests*` (not
+>   `pull-requests*`; no `repos/by-uid`) and `repos/fork-from-remote`.
+> - Federation's `/_internal-out/*` has `peer/{name}`, `peers`, `peer-repos`,
+>   `credential/{peer}`, `fork`, `tokens/resolve` and `tokens/revoke-owner`; the
+>   token-as-git-credential feature the "future compatibility" note below defers
+>   is built, and its answer is `{ok, username, write}`.
+> - The sister handshake also has `POST /_federation/sister/verify`.
+> - The auto-link age is the time since the candidate was first seen in the
+>   gossip table, and the table evicts anonymous entries before vouched ones.
+> - `Peer.rate_limit_override` is settable on `/_peers` (`set_rate_limit`).
+> - Peers must be `https://` (`ssh://` for a git URL) unless
+>   `allow_insecure_peers` is set in `gitquarry-federation.toml` (and in core's
+>   `[federation]` for core's own calls).
 
 ## Contexto
 
@@ -23,10 +53,9 @@ componente opcional, desplegado por separado, no parte del binario unico.
 
 Distinto de `docs/external-mirror-concept.md` (ese es sync con forges
 externos no-gitquarry via protocolo git plano) y complementario a
-`docs/federation-concept.md` (ese documenta el diseño de federacion
-*dentro* del binario unico, ya implementado — este documento es su
-sucesor: mismas 4 capas, pero movidas a un proceso separado, mas gossip y
-moderacion nueva).
+`docs/federation-concept.md`, que hoy describe el comportamiento vigente del
+codigo (este documento es el diseño del split: mismas 4 capas movidas a un
+proceso separado, mas gossip y moderacion).
 
 ## Estado actual (verificado en el codigo)
 
@@ -76,8 +105,8 @@ moderacion nueva).
 - **Confianza de gossip / auto-link**: un candidato gossipeado se
   auto-linkea (pasa a ser un `Peer` real, browsable/forkable/searchable)
   una vez corroborado por **≥3 fuentes independientes ya-linkeadas** *y*
-  conocido continuamente por **≥24h** (`first_seen` a `last_seen` en la
-  tabla `GossipPeer`). Ambas condiciones requeridas — solo cantidad de
+  conocido por **≥24h** [code: `now - first_seen ≥ auto_link_min_age_secs`
+  en la tabla `GossipPeer`]. Ambas condiciones requeridas — solo cantidad de
   fuentes es spammeable en rafaga, solo edad se satisface con una sola
   fuente goteando lento. Es una relajacion deliberada de la postura "el
   admin siempre linkea explicitamente" de `federation-concept.md` —
@@ -182,15 +211,17 @@ compartido `internal_token` via un middleware axum chico.
 **A. Core → Federacion** (proxy de paginas/API, core valida
 sesion+CSRF+admin-gate primero, reenvia con header `X-Gitquarry-User`):
 
-- `GET/POST /_peers`, `GET/POST /_profile/{username}/tokens`,
-  `POST /_remote_pulls/comment` (proxy con gate de sesion)
+- `GET/POST /_peers`, `GET/POST /_account/tokens` [code: not
+  `/_profile/{username}/tokens`], `POST /_remote_pulls/comment` (proxy con gate
+  de sesion)
 - `GET /_api/instance`, `GET /_api/repos[/{*name}]`,
   `GET/POST /_api/pulls*`, `GET /_api/banned-peers` (byte passthrough, sin
   auth salvo `/pulls*`, federacion se auto-autentica/rate-limita, ver
   Capa de moderacion)
 - `POST /_federation/gossip/announce`, `GET /_federation/gossip/peers`
   (byte passthrough, Capa de descubrimiento)
-- `POST /_federation/sister/handshake`, `POST /_federation/sister/ban-event`,
+- `POST /_federation/sister/handshake`, `POST /_federation/sister/verify`
+  [code: added], `POST /_federation/sister/ban-event`,
   `GET /_federation/sister/bans` (byte passthrough, autenticado con
   `PeerCredential` a nivel federacion, Capa de instancias hermanas — son
   llamadas instancia-a-instancia por internet publico como el resto de
@@ -201,13 +232,19 @@ sesion+CSRF+admin-gate primero, reenvia con header `X-Gitquarry-User`):
 - `GET /_internal-out/peers` → lista de peers linkeados, reemplaza
   `AppContext::peer_cache` para la seccion federada del index `/`.
 - `GET /_internal-out/peer-repos` → `Vec<{peer_name, repos: Vec<RepoSummary>}>`,
-  con fuente en el cache de gossip de federacion (reemplaza los datos de
-  `run_periodic_refresh`).
+  [code: fetched on demand from each non-banned linked peer's `/_api/repos` and
+  cached 60 s per peer, not from the gossip table].
+- [code] Also `GET /_internal-out/credential/{peer}` (a viewer's peer
+  credential, with `web_base_url` and `link_id`, only for a `full`, unbanned
+  peer), `POST /_internal-out/fork`, `POST /_internal-out/tokens/resolve` and
+  `POST /_internal-out/tokens/revoke-owner`.
 
 **B. Federacion → Core**:
 
-- `GET /_internal/repos/public` / `/_internal/repos/public/{*name}` /
-  `/_internal/repos/by-uid?uid=` → `RepoSummary`, alimenta `/_api/repos*`.
+- `GET /_internal/repos/public` / `/_internal/repos/public/{*name}` →
+  `RepoSummary`, alimenta `/_api/repos*`. [code: also
+  `repos/authorize-and-summarize` and `repos/uid-for-name`; there is no
+  `repos/by-uid`.]
 - `POST /_internal/authorize {username, repo, require}` → `{ok: bool}` —
   envuelve `auth::access::effective_permission_for` + la logica de techo
   del lado servidor; federacion nunca recibe `Permission`/`User` por la
@@ -216,16 +253,17 @@ sesion+CSRF+admin-gate primero, reenvia con header `X-Gitquarry-User`):
   `{ok, repo_uid} | {ok:false, reason}` — envuelve la mecanica relocada de
   `fork_from_peer` + re-corre el chequeo propio de core de
   namespace/ownership.
-- `GET /_internal/pull-requests/list?repo=`,
-  `GET /_internal/pull-requests?repo=&number=`, `POST /_internal/pull-requests`,
-  `POST /_internal/pull-requests/comment`, `POST /_internal/pull-requests/merge` —
+- [code: the paths are `/_internal/merge-requests*`]
+  `GET /_internal/merge-requests/list?repo=`,
+  `GET /_internal/merge-requests?repo=&number=`, `POST /_internal/merge-requests`,
+  `POST /_internal/merge-requests/comment`, `POST /_internal/merge-requests/merge` —
   wrappers finos sobre `domain::pull_request::*` existente sin cambios;
   federacion protege cada uno con `/_internal/authorize` primero.
 
-Nota de compatibilidad futura (no se construye ahora): una futura feature
-de `git::http`/`git::ssh` aceptando un token de grano fino como credencial
-git necesitaria una llamada mas,
-`POST /_internal-out/tokens/resolve {secret, repo_uid}` → `{ok, username, ceiling}`.
+Nota de compatibilidad futura [code: ya construida para smart-HTTP, no para
+ssh]: `git::http` acepta un token de grano fino como credencial git (el token
+como usuario Basic) via
+`POST /_internal-out/tokens/resolve {secret, repo_uid}` → `{ok, username, write}`.
 
 ## 4. Config
 
@@ -238,16 +276,20 @@ contra `s3db::BackendConfig`, sin dependencia del modulo de config de
 bucket = "s3"
 passphrase = "..."                 # debe coincidir con la de core — mismo cipher, mismo namespace .conf/
 listen = "127.0.0.1:8181"          # puerto loopback de federacion, core proxea aca
-core_internal_url = "http://127.0.0.1:8090/_internal"
+core_internal_url = "http://127.0.0.1:8090/_internal"   # lleva el segmento /_internal
 internal_token = "..."             # secreto compartido, manual, debe igualar el valor de core
 seed_peers = ["https://peer1.example", "https://peer2.example"]   # bootstrap de gossip, opcional
-gossip_interval = "5m"
+gossip_interval_secs = 300
 auto_link_min_sources = 3          # peers ya-linkeados independientes que deben reportar un candidato
-auto_link_min_age = "24h"          # span minimo first_seen→last_seen antes de ser elegible para auto-link
+auto_link_min_age_secs = 86400     # tiempo minimo desde first_seen antes de ser elegible para auto-link
 rate_limit_public_max = 60         # requests por ventana, /_api/* sin autenticar
-rate_limit_public_window = "1m"
+rate_limit_public_window_secs = 60
 rate_limit_token_max = 120         # requests por ventana, llamadas autenticadas con bearer token
-rate_limit_token_window = "1m"
+rate_limit_token_window_secs = 60
+# [code] more keys: own_web_base_url, own_git_base_url, internal_token_previous,
+# rate_limit_peer_override_by_ip (true), sister_reconcile_interval_secs (300),
+# allow_insecure_peers (false), shutdown_grace_secs (120).
+# See docs/federation-concept.md section 3.
 ```
 
 Nueva seccion opcional en `gitquarry.toml`:
@@ -257,6 +299,7 @@ Nueva seccion opcional en `gitquarry.toml`:
 internal_bind = "127.0.0.1:8090"
 internal_token = "..."             # debe igualar el valor de federacion
 federation_url = "http://127.0.0.1:8181"
+# [code] also: internal_token_previous, allow_insecure_peers (false)
 ```
 
 `[federation]` ausente → core no registra rutas de proxy ni lookups de
@@ -276,7 +319,7 @@ Dos conceptos de peer, mantenidos separados:
   o auto-linkeado una vez corroborado (abajo).
 - **`GossipPeer`** (nuevo, en memoria,
   `RwLock<HashMap<name, {web_base_url, git_base_url, first_seen, last_seen, reported_by: BTreeSet<String>}>>`,
-  tope ~500 entradas, se descarta la mas vieja por `last_seen` primero) —
+  tope 500 entradas; [code] se descarta primero la entrada anonima mas vieja por `last_seen`, antes que las respaldadas por un peer linkeado) —
   catalogo de candidatos. `reported_by` trackea que peers ya-*linkeados*
   gossipearon este candidato, usado para el umbral de auto-link.
 
@@ -298,7 +341,7 @@ Join/bootstrap:
 5. **Chequeo de auto-link** corre en cada tick sobre entradas `GossipPeer`
    todavia no linkeadas: si `reported_by` (restringido a fuentes que son
    ellas mismas `Peer`s linkeados) tiene ≥`auto_link_min_sources` entradas
-   Y `last_seen - first_seen ≥ auto_link_min_age`, se promueve a `Peer`
+   Y `now - first_seen ≥ auto_link_min_age_secs` [code], se promueve a `Peer`
    real via el mismo camino `verify_instance` que usa un admin-add manual,
    y se loguea el evento de auto-link (visibilidad para el operador de una
    decision que paso sin accion explicita).
@@ -315,7 +358,7 @@ nunca cambia directamente que es browsable/forkable).
 ```rust
 access_level: PeerAccessLevel,       // BrowseOnly | BrowseAndFork | Full (default Full si lo linkeo el admin a mano, BrowseOnly si fue auto-linkeado)
 banned: bool,                        // default false
-ban_reason: Option<String>,          // obligatorio no-vacio siempre que banned == true; se valida en la accion de ban, no queda como Option suelto en otro lado
+ban_reason: Option<String>,          // [code] max 500 chars, one line; obligatorio no-vacio siempre que banned == true; se valida en la accion de ban, no queda como Option suelto en otro lado
 banned_at: Option<DateTime<Utc>>,
 banned_by: String,                   // username del admin/moderador que baneo
 rate_limit_override: Option<u32>,    // override de requests/ventana especifico para este peer; None = default de instancia
@@ -358,13 +401,14 @@ separada para ban especificamente.
 ### Accion de ban
 
 - Ruta POST nueva (proxeada como el resto de `/_peers`):
-  `POST /_peers/{name}/ban {reason: String}` — rechaza `reason` vacio o
+  [code: `POST /_peers` with `action=ban_peer`, fields `name` and `reason`; no
+  `/_peers/{name}/ban` route] `POST /_peers/{name}/ban {reason: String}` — rechaza `reason` vacio o
   solo-espacios en la validacion (mismo rigor de `validate.rs` que otros
   campos de texto libre). Setea `banned=true`, `ban_reason`, `banned_at`,
   `banned_by=acting_username`. Revoca de inmediato
   browsability/forkability/PR-proxy (el chequeo de `access_level` del
   parrafo anterior corta corto en `banned` primero).
-- `POST /_peers/{name}/unban` — limpia `banned`/`ban_reason`/`banned_at`/`banned_by`.
+- [code: `POST /_peers` with `action=unban_peer`] `POST /_peers/{name}/unban` — limpia `banned`/`ban_reason`/`banned_at`/`banned_by`.
   **No** restaura el `access_level` previo al ban automaticamente —
   unbanear devuelve un peer a `BrowseOnly`, requiriendo que un moderador
   otorgue conscientemente `Full`/`BrowseAndFork` de nuevo, para que un ban
@@ -473,7 +517,7 @@ cualquiera de los dos lados).
     `POST /_federation/sister/ban-event {peer_name, git_base_url, action: "ban"|"unban", reason, banned_by, banned_at}`
     a cada peer `sister_confirmed`.
   - Reconciliacion periodica completa: en el mismo tick que el gossip (o
-    un `sister_sync_interval` separado, default igual a `gossip_interval`),
+    [code: `sister_reconcile_interval_secs`, default 300, own timer]),
     trae `GET /_federation/sister/bans` (lista completa de bans) de cada
     hermana y hace merge-union en ambas direcciones — atrapa lo que un
     push perdido se salteo, garantizando igualdad eventual completa en vez

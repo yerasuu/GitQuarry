@@ -1,404 +1,505 @@
-# Federacion entre instancias gitquarry (estilo Mastodon): enlazar instancias, navegar y fork cross-instance
+# Federation between GitQuarry instances
 
-> **DEPRECADO (2026-08-06).** El diseño de este documento — federacion
-> viviendo dentro del binario unico `gitquarry`, en `src/federation/` — fue
-> reemplazado por un segundo binario separado, `gitquarry-federation`, mas
-> gossip P2P discovery y moderacion (roles, ban, rate limiting, listas de
-> ban compartidas entre instancias hermanas). Ver
-> `docs/federation-binary-split-concept.md` para el diseño vigente —
-> mismas 4 capas descritas mas abajo, pero movidas a un proceso separado
-> que se habla con `gitquarry-core` solo por HTTP loopback.
-> `src/federation/` (todo lo referenciado en el parrafo original de este
-> banner) ya no existe — ver `git log --grep federation` para el historial
-> completo, incluido el commit de borrado. Este documento queda solo como
-> referencia historica del diseño original de las 4 capas.
+Status: describes the code on `develop`. Where an older design document
+(`docs/federation-binary-split-concept.md`, `docs/federation-test-catalog.md`)
+disagrees with this one, the code is the tie-breaker and this document follows
+it. Written for the project owner and for operators who configure and run
+federation.
 
-## Contexto
+Federation is optional. Without a `[federation]` section in `gitquarry.toml`
+core runs standalone and every federation route answers 503
+("federation is not configured on this instance").
 
-Hoy un proceso `gitquarry` sirve UN bucket S3 (`--bucket`), totalmente
-aislado de cualquier otra instancia. Fork (`/_fork`, `src/web/fork.rs`) solo
-copia dentro del MISMO bucket (`ctx.remote(&source).copy_all_to(&ctx.remote(&dest))`,
-API S3-a-S3).
+## 1. What it is
 
-Pedido: instancias independientes (cada una con su propio storage,
-proveedor S3, cifrado, usuarios — nada compartido) que se puedan **enlazar**
-explicitamente entre si (como instancias Mastodon que se conocen), y una vez
-enlazadas, ver el contenido publico de la otra a traves de la propia — sin
-que eso implique confiar en su storage ni compartir credenciales. Sobre ese
-contenido visto, poder hacer fork hacia el propio storage.
+Independent instances (each with its own bucket, S3 provider, passphrase and
+users) can be linked. A linked instance's public repos can be listed, browsed
+and forked from the local one, and a user can act on the other side with a
+fine-grained token. Nothing is shared at the storage level: every cross-instance
+call goes through the other instance's public HTTP surface or its git URL, never
+its bucket.
 
-Dos capas separadas, igual que Mastodon separa "descubrir/ver perfiles y
-posts de otra instancia" de "traer el contenido real" (media, texto):
+A link is **unidirectional**: A links B without B doing anything; B links A
+separately if it wants the reverse. Two independent `Peer` records in two
+buckets.
 
-1. **Enlace + descubrimiento** (nuevo): que instancias se conocen, que repos
-   publicos tiene cada una — necesita una API minima entre instancias
-   (hoy la UI web es HTML server-rendered, no hay ninguna API para que OTRO
-   proceso gitquarry pregunte "que repos publicos tenes").
-2. **Contenido real** (reusa lo que ya existe): navegar archivos/commits de
-   un repo puntual, y fork — mismo protocolo `git://`/`ssh://` que ya sirve
-   cualquier cliente git hoy, sin inventar transporte nuevo.
+Four layers:
 
-## Capa 1: enlace entre instancias
+1. **Link and discovery.** Which instances this one knows, and which repos they
+   list as public (`/_api/*`, gossip).
+2. **Real content.** Browse a peer's repo through a local mirror fetched with
+   `git fetch`, and fork it into this instance.
+3. **Search.** Metadata of peers' public repos, plus content of mirrors that
+   already exist locally.
+4. **Collaboration on private repos.** Fine-grained access tokens, a per-user
+   credential for a peer, and a merge-request API and tab.
 
-### Modelo de datos: `.conf/peers/<nombre>.json`
+## 2. Process layout
 
-Mismo patron que `.conf/users/<name>.json`/`.conf/groups/<name>.json`
-(`src/auth/access.rs`): un objeto por peer, no un blob unico. Un `Peer`:
+Two processes per instance, talking only over loopback HTTP:
 
-```rust
-struct Peer {
-    name: String,       // como se muestra ("acme-instance")
-    web_base_url: String,   // https://otrohost:8080 (para linkear a su UI)
-    git_base_url: String,   // git://otrohost:9418 o ssh://otrohost:2222 (para fetch de contenido)
-    linked_at: DateTime,
-}
-```
+| Process | Binary | Listens on | Config file |
+|---|---|---|---|
+| core | `gitquarry` (crates `gitquarry-server`, `gitquarry-core`, `gitquarry-webui`) | the public web and ssh ports, plus `[federation].internal_bind` (loopback) | `gitquarry.toml` with `[federation]` |
+| federation | `gitquarry-federation` | `listen` (loopback) | `gitquarry-federation.toml` |
 
-Gestion: pagina nueva `/_peers` en la UI (mismo patron admin-gated que
-`/_users`/`/_settings`, ver `src/web/users.rs`/`src/web/settings.rs`),
-solo `is_admin` la edita. Agregar un peer valida su URL
-(`src/validate.rs`, nuevo validador de URL de instancia: esquema
-`http(s)`/`git`/`ssh`, host, puerto — mismo criterio que el resto de
-validate.rs, nunca confiar en la URL cruda) y hace un round-trip contra
-`<web_base_url>/_api/instance` (ver abajo) antes de guardarlo: si no
-responde o no es un gitquarry real, error claro en vez de guardar un peer
-muerto.
+- Core's public web port is the only externally reachable port. Other instances
+  reach federation through core, which proxies `/_api/*` and `/_federation/*`
+  byte for byte (2 MiB body cap) to federation's `listen`.
+- Both directions of the loopback calls carry the shared `internal_token`
+  (`x-internal-token`, plus a wire protocol version header; a mismatch is 401 or
+  409). Federation's whole router requires it, not only its `/_internal-out/*`
+  part.
+- Core's `/_internal/*` API binds `internal_bind`, which must be a loopback
+  address (core refuses to start otherwise). Federation's own `listen` is NOT
+  validated as loopback by the code (see section 11): keep it on `127.0.0.1`.
+- Federation owns `.conf/peers`, `.conf/tokens` and `.conf/peer-tokens/<uid>/`
+  in the same bucket as core (same passphrase, same cipher). Core never reads
+  them directly.
+- Everything stored is sealed like the rest of the bucket. A decrypt failure is
+  a hard error.
 
-**Enlace unidireccional, no mutuo** (asuncion, igual que Mastodon: cualquier
-instancia puede "seguir" a otra sin pedirle permiso, porque solo expone lo
-que ya es publico): A agrega a B como peer sin que B necesite hacer nada.
-Si B tambien quiere ver el contenido de A, agrega a A como peer por su
-lado, simetrico pero independiente — dos objetos `Peer` separados en dos
-buckets separados, ninguno coordinado.
+### Deployment contract
 
-### API minima que cada instancia expone para las demas
+Core and `gitquarry-federation` are upgraded **together**. The loopback contract
+between them changed in the unreleased line (for example
+`/_internal-out/credential/{peer}` now returns `web_base_url` and `link_id`
+because core sends a user's credential to the address federation bound it to),
+and the wire version header only catches a protocol version mismatch, not every
+field change. Deploy both from the same release and restart both.
 
-Nuevos endpoints JSON de solo lectura, sin autenticacion (igual de expuestos
-que el index publico hoy — mismo gate de visibilidad, nunca exponen repos
-`private`):
+Other operational points:
 
-- `GET /_api/instance`: `{ "name": ..., "version": ... }` — sirve para que
-  otro peer valide "esto es un gitquarry real" al enlazar.
-- `GET /_api/repos`: lista de repos `public` con metadata liviana
-  (`name`, `description`, `topics`, `star_count`, `fork_count`,
-  `default_branch`, `updated_at`) — el mismo filtro de visibilidad que ya
-  usa el index (`public` only, ver README seccion de visibility), servido
-  desde `s3::settings::get_repo_config` de cada repo igual que el index hoy.
-- `GET /_api/repos/<name>`: metadata de un repo puntual (lo mismo, para
-  cuando ya se conoce el nombre y no hace falta la lista completa).
+- `internal_token` must be identical in both configs. `internal_token_previous`
+  (optional, both sides) is accepted while rotating and never sent
+  (`docs/secret-rotation.md`; `gitquarry rotate internal-token`).
+- `passphrase` in `gitquarry-federation.toml` must equal the bucket passphrase in
+  `gitquarry.toml`.
+- `core_internal_url` in `gitquarry-federation.toml` must include the
+  `/_internal` path segment, for example `http://127.0.0.1:8090/_internal`
+  (federation appends `repos/public` etc. to it).
+- `trust_forwarded_for = true` in `gitquarry.toml` is needed behind a reverse
+  proxy. Core names the client to federation in `X-Forwarded-For` (the same
+  client address core's own rate limits use, an IPv6 client counted as its /64),
+  and federation's public rate limit keys on it. Without the setting every caller
+  behind the proxy shares the proxy's single address and one rate-limit bucket.
+  Turn it on only when the proxy always sets or appends that header; a client
+  that can set it freely rotates its own bucket.
+- `allow_insecure_peers` exists in both configs and must agree (section 9).
+- SIGTERM/SIGINT: federation stops accepting, lets open requests finish for
+  `shutdown_grace_secs` (default 120, range 1 to 3600), stops the gossip and
+  sister-reconcile passes and exits; a second signal exits at once. Core probes
+  federation's signed `/_internal/health` and reports `module:federation` down
+  when it does not answer 200 within 2 s (wrong token 401, other wire version
+  409; see `docs/operations.md`).
+- Federation listens first and contacts gossip seeds in the background, so a slow
+  or hostile seed does not delay startup.
 
-Estos tres endpoints son la UNICA superficie nueva de "comunicacion entre
-instancias" propiamente dicha — el resto (navegar archivos, fork) sigue
-yendo por `git://`/`ssh://`, protocolo que ya existe.
+## 3. Configuration
 
-### Cache local de lo que dicen los peers
+### `gitquarry.toml`, `[federation]` (optional)
 
-Cada instancia cachea localmente la respuesta de `/_api/repos` de sus peers
-(no pega a la red en cada render del index) con un TTL, mismo espiritu que
-el barrido de mirrors (`crate::gc`, `--mirrors-max-age`): un refresh
-periodico en background (tarea nueva junto a la de `gc.rs`) repuebla esta
-cache; un peer caido no rompe el index local, solo muestra su ultima copia
-conocida (o la omite si nunca respondio).
+| Key | Default | Meaning |
+|---|---|---|
+| `internal_bind` | required | Loopback address of core's `/_internal/*` API. Non-loopback is refused. |
+| `internal_token` | required | Shared secret; empty is refused. |
+| `internal_token_previous` | none | Accepted during a rotation, never sent. |
+| `federation_url` | required | Federation's `listen` address, where core forwards its proxy routes. |
+| `allow_insecure_peers` | `false` | Lets core's own peer calls (the layer-2 `git fetch`, the remote merge-request tab) use `http://` and internal addresses. Lab only. |
 
-### Index federado
+Related top-level key: `trust_forwarded_for` (default `false`).
 
-El index (`src/web/repo/mod.rs`, handler de `/`) hoy agrupa repos propios
-por namespace. Se agrega una seccion nueva por peer enlazado ("repos de
-`<peer.name>`"), poblada desde la cache de la capa anterior — mismo
-criterio visual que agrupar por namespace, pero la fuente es la cache de
-peer en vez de `s3::settings`.
+### `gitquarry-federation.toml`
 
-## Capa 2: navegar contenido real y fork (reusa lo existente)
+Resolved like core's: `GITQUARRY_FEDERATION_CONFIG`, then the current directory,
+then the git root, then the user's global config. Storage keys are the same as
+core's bucket (`driver`, `bucket`, ...). Secret values accept `env:NAME`,
+`file:/path` or a literal. Flags: `--config PATH`, `--set KEY=VALUE`.
 
-Cuando el usuario clickea un repo remoto especifico (desde la seccion de
-peer en el index), la vista de ese repo puntual sigue el mismo patron ya
-usado por `AppContext::open_mirror` (`src/app.rs:158`): lock por repo,
-`ensure_bare_repo`, sync — solo que la sync viene de `git fetch` contra
-`<peer.git_base_url>/<repo>` en vez de `sync_bare_repo_from_s3`
-(`src/gitdaemon/mirror.rs:57`). El resto de las vistas
-(`summary`/`tree`/`blob`/`log`/`blame`, bajo `src/web/repo/*`) renderiza
-igual, porque ya opera sobre el path del mirror, no sobre S3 directo
-(`src/web/repo/mod.rs:281`).
+| Key | Default | Meaning |
+|---|---|---|
+| `passphrase` | required | Must match the bucket's. Empty refused. |
+| `listen` | required | Loopback bind of federation. |
+| `core_internal_url` | required | Core's `/_internal` URL (see above). |
+| `internal_token` / `internal_token_previous` | required / none | As above. |
+| `own_web_base_url`, `own_git_base_url` | none | This instance's public URLs. Both are needed to initiate gossip and to take part in a sister handshake. Without them the instance still answers gossip but never initiates it, and answers a sister handshake with 503. If the git URL is not on the web URL's host a warning is logged, since other instances drop such an instance from gossip. |
+| `seed_peers` | `[]` | Gossip bootstrap web URLs. An invalid one (or `http://` without the opt-in) stops startup. |
+| `gossip_interval_secs` | `300` | Period of the gossip and auto-link tick. |
+| `auto_link_min_sources` | `3` | Linked peers that must vouch for a candidate. |
+| `auto_link_min_age_secs` | `86400` | Minimum time a candidate has been in the gossip table before auto-link. |
+| `rate_limit_public_max` | `60` | Requests per window, unauthenticated, per client address. |
+| `rate_limit_public_window_secs` | `60` | |
+| `rate_limit_token_max` | `120` | Requests per window with a valid token, per token owner. |
+| `rate_limit_token_window_secs` | `60` | |
+| `rate_limit_peer_override_by_ip` | `true` | Whether a peer's own `rate_limit_override` applies (heuristic, section 8). `false` ignores every override. |
+| `sister_reconcile_interval_secs` | `300` | Period of the sister ban-list reconciliation. |
+| `allow_insecure_peers` | `false` | Permits `http://` peers, gossip candidates and seeds, and internal addresses. Lab only; logged as a warning at startup. |
+| `shutdown_grace_secs` | `120` | 1 to 3600. |
 
-- Mirror remoto vive en subcarpeta separada bajo `--mirrors-dir`
-  (`_remote/<peer>/<repo>`), mismo `Locks`/`crate::gc` de siempre.
-- Nueva funcion `sync_bare_repo_from_remote_url` en `src/gitdaemon/mirror.rs`,
-  junto a `sync_bare_repo_from_s3`: `git fetch <url> '+refs/*:refs/*'` via
-  `Command::new("git")` (mismo estilo que `src/git/mod.rs`), URL siempre
-  despues de `--end-of-options`.
-- **Fork** (`src/web/fork.rs`): `ForkForm.source` acepta, ademas de un
-  nombre de repo propio, un par `(peer, repo remoto)`. El flujo:
-  1. Sincroniza el mirror remoto (arriba).
-  2. "Siembra" el repo nuevo en el bucket PROPIO desde ese mirror local —
-     operacion inversa a `sync_bare_repo_from_s3`: empaqueta con
-     `git::pack_objects_for_push` (`src/git/mod.rs:126`, ya usado hoy por
-     el hook `pre-receive`) y fija refs con `Remote::put_manifest`
-     (CAS con `expected_etag = None`, `dest` es nuevo). Helper nuevo
-     `seed_repo_from_local_mirror` en `src/gitdaemon/mirror.rs`.
-  3. Mismo resto del flujo de hoy (`fork.rs:57-131`): valida namespace del
-     caller, escribe `RepoConfig` con `forked_from` = URL completa del
-     repo de origen (peer + nombre) en vez de nombre local, registra en
-     audit log.
+There is no key for how often peers' repo lists are refreshed: federation fetches
+a peer's `/_api/repos` on demand and caches the answer for 60 s per peer.
 
-## Capa 3: busqueda de contenido remoto (extiende `/_search`)
+`gitquarry config check` validates core's `[federation]` section and reads the
+module's own config when it finds it.
 
-El index federado (Capa 1) resuelve "aparecer listado"; no resuelve
-"aparecer en `/_search`" (`src/web/search/mod.rs:31-53`), que hoy busca por
-contenido real (`filenames::search_all`, `commits::search_all` — nombres de
-archivo y mensajes de commit via `git ls-tree`/`git log --grep`, cap
-`MAX_RESULTS`), no por metadata. Buscar contenido de un repo remoto
-requiere el mirror local de la Capa 2 (`_remote/<peer>/<repo>`) — no existe
-transporte para "grep remoto" sin bajar el repo.
+## 4. Roles and who may do what
 
-Dos niveles, sin disparar fetch nuevo en cada busqueda (una query de texto
-no debe convertirse en N `git fetch` a peers — costo/latencia impredecible,
-y abre un vector de abuso: alguien busca cosas random para forzar al server
-a sincronizar medio catalogo ajeno):
+| Action | Gate (enforced in core before proxying) |
+|---|---|
+| `/_peers` (list, link, unlink, access level, ban, unban, rate limit, sister request) | session, CSRF, and `is_admin` or `is_federation_moderator` |
+| `/_account/tokens` (own tokens, own peer credentials) | any logged-in user, CSRF; answered with `Cache-Control: no-store` |
+| `POST /_remote_pulls/comment` | any logged-in user, CSRF |
+| `/_api/*`, `/_federation/*` | none at core; federation applies its own rules (sections 6 to 8, 10) |
+| `/_remote/<peer>/<repo>` | core, see section 5 |
 
-- **Metadata (siempre, barato)**: `handler_search_get` suma, a los repos
-  locales, un match por substring sobre la cache de peers (`name`,
-  `description`, `topics` — mismos campos que ya cachea `/_api/repos` en
-  Capa 1). Sin red nueva, reusa la cache con TTL que ya existe.
-- **Contenido (solo si ya hay mirror local)**: si `_remote/<peer>/<repo>`
-  ya existe (porque alguien lo navego o forkeo antes, via Capa 2),
-  `filenames::search_all`/`commits::search_all` lo escanean igual que
-  cualquier repo local — es un bare repo mas en disco, el codigo de
-  busqueda no necesita distinguir origen. Se agrega a la lista de repos
-  candidatos que arma `visible_repo_names`
-  (`src/web/repo/mod.rs:201-203`): ademas de namespaces propios, incluye
-  los mirrors bajo `_remote/*/*` que existan al momento de la query.
+`is_federation_moderator` is a global `User` flag distinct from `is_admin`: it
+grants the `/_peers` page without instance admin. Only an admin grants it.
 
-Consecuencia aceptada, no bug: un repo remoto nunca navegado/forkeado solo
-aparece por metadata (nombre/descripcion/topics), no por contenido de
-archivos o commits, hasta que alguien lo abra una vez y quede el mirror
-sincronizado. Resultado de busqueda deberia marcar visualmente "remoto,
-solo metadata" vs "remoto, contenido indexado" para que no se lea como
-busqueda incompleta por bug.
+## 5. Routes
 
-## Capa 4: colaboracion en repos privados via token delegado (fine-grained)
+### Served by core
 
-Capas 1-3 son publico-only por diseno (ver Seguridad, abajo). Pedido nuevo:
-un usuario con acceso a un repo `private`/`limited` en la instancia B debe
-poder verlo, buscarlo, y colaborar (comentar/abrir PR/push) desde la
-instancia A tambien — sin que eso implique confiar credenciales de B ni
-dar a A mas de lo que ese usuario puntual ya tiene en B.
+| Route | Notes |
+|---|---|
+| `GET /_remote/{peer}/{*repo}` | Browse a peer's repo from a local mirror. Views: summary, tree, blob, log, blame, commit, merge-requests tab. Details below. |
+| `/_peers` GET/POST, `/_account/tokens` GET/POST, `POST /_remote_pulls/comment` | Proxied to federation after the gates above, with `X-Gitquarry-User`, `-User-Uid`, `-Csrf`. |
+| `/_api/instance`, `/_api/repos`, `/_api/repos/{*name}`, `/_api/pulls` (GET, POST), `/_api/pulls/detail`, `/_api/pulls/comment`, `/_api/pulls/merge`, `/_api/banned-peers` | Public passthrough to federation; `Authorization` rides through unchanged. |
+| `/_federation/gossip/announce`, `/_federation/gossip/peers`, `/_federation/sister/handshake`, `/_federation/sister/verify`, `/_federation/sister/ban-event`, `/_federation/sister/bans` | Public passthrough. Instance to instance, over the internet, not loopback-only. |
+| `/_internal/*` on `internal_bind` | Federation to core: `authorize`, `repos/authorize-and-summarize`, `repos/public[/{*name}]`, `repos/uid-for-name`, `merge-requests[/list|/comment|/merge]`, `repos/fork-from-remote`. |
 
-Mecanismo: token personal (PAT) **fine-grained** — nunca "actua como yo en
-todo mi bucket", siempre acotado a una lista explicita de repos + un scope
-`read`/`write`. Distinto del `Peer` (Capa 1): `Peer` es a nivel instancia,
-admin-gated, solo contenido publico: esto es a nivel usuario, cada uno
-decide su propio token, sin que el admin este en el medio.
+There is no `/_profile/<user>/tokens` and no `/_peers/{name}/ban`: tokens live at
+`/_account/tokens`, and every `/_peers` mutation is one `POST /_peers` with an
+`action` field (`add_peer`, `delete_peer`, `set_access_level`, `ban_peer`,
+`unban_peer`, `set_rate_limit`, `request_sister`).
 
-### Modelo de datos en B: `AccessToken`
+### Served by federation (`listen`, reached only through core)
 
-Mismo patron `.conf/*/`-por-entidad que `Peer`/`User`/`Group`
-(`src/auth/access.rs`): nuevo modulo `src/auth/access/tokens.rs`, objeto en
-`.conf/tokens/<uid>.json`:
+- Public group, rate limited (section 8): the `/_api/*` and `/_federation/*`
+  routes above.
+- Session group: `/_peers`, `/_account/tokens`, `/_remote_pulls/comment`.
+- `GET /_internal/health` (core's readiness probe).
+- Core-only lookups `/_internal-out/*`: `peer/{name}` (web and git URL, access
+  level, banned), `peers`, `peer-repos`, `credential/{peer}`, `POST fork`,
+  `POST tokens/resolve`, `POST tokens/revoke-owner`.
 
-```rust
-struct AccessToken {
-    uid: Uid,
-    owner: Uid,              // que User lo creo
-    label: String,           // "peer A - browsing", solo display
-    token_hash: String,      // sha256 del secreto, nunca el secreto en claro
-    repos: BTreeSet<Uid>,    // fine-grained: nunca vacio/None-significa-todos
-    write: bool,             // false = read, true = read+write
-    created_at: DateTime,
-    expires_at: Option<DateTime>,
-    last_used_at: Option<DateTime>,
-}
-```
+### Remote browse (`/_remote/<peer>/<repo>`)
 
-- **Secreto**: generado una vez al crear (`token_<40 chars random>`),
-  mostrado una sola vez en la UI (mismo patron que cualquier secret-shown-
-  once), nunca recuperable despues — solo `token_hash` (SHA256 simple,
-  no Argon2: el secreto ya es alta entropia/random, no elegido por humano,
-  no hace falta KDF lento en cada request de API que lo valida).
-- **Indice de lookup**: `TOKEN_INDEX: SecondaryIndex` keyed por
-  `sha256(secreto)` → puntero `{owner_username, token_uid}`, mismo
-  doctrina "hint, no fact" que `PUBKEY_INDEX`
-  (`src/auth/access/pubkey.rs`): se re-verifica `token_hash` contra el
-  `AccessToken` real antes de confiar, index vencido/revocado falla cerrado.
-- **Techo de permiso, nunca escalada**: el token jamas da mas de lo que el
-  usuario ya tiene. Efectivo en un repo:
-  `min(access::effective_permission_for_user(user, repo), techo_del_scope)`
-  — `write: false` techa en `Permission::Reporter` (confirmado: es el
-  mismo piso que ya exige lectura de un repo `private` por git-HTTP y por
-  la web UI, `src/git/http.rs:237-246`/`src/web/repo/mod.rs:228` —
-  reusa el piso existente, no uno nuevo); `write: true` no techa mas
-  alla del permiso real del usuario. Y siempre, ademas, `repo_uid` tiene
-  que estar en `token.repos` — si no esta listado, `None` sin importar
-  el tier.
+- Resolves the peer through federation. A banned or unknown peer is a 404, at
+  any access level.
+- Only repos the peer itself lists as public open at all.
+- An **anonymous** visitor never makes the server fetch: they see what is already
+  mirrored, otherwise they are sent to the login page. A logged-in user triggers
+  the fetch.
+- Limits (core): a mirror is re-fetched at most once a minute; at most 4 peer
+  fetches run at once (a request waits up to 30 s for a slot, then 503); each git
+  run is killed after 10 minutes or once the pack it writes passes 1 GiB; a peer
+  gets at most 256 mirrors; a failed first fetch leaves no mirror behind. The
+  mirror lives under the mirrors dir at `_remote/<peer>/<repo>` and ages out
+  through the normal mirror sweep.
+- Error pages of a peer's repo do not show the git command line or the peer's
+  address; the detail goes to the log.
+- The merge-requests tab (`?view=merges`, `?view=merge`) sends an anonymous
+  visitor to the login page. A logged-in view reuses the peer's answer for 15 s
+  (3 s for a single merge request), failures included.
 
-  Nota aparte (no de Capa 4, preexistente): `git::ssh`'s `upload-pack`
-  (clone/fetch por SSH) hoy no valida ningun piso minimo — un `Guest`
-  puede clonar por SSH aunque HTTP/web exijan `Reporter` para lo mismo
-  (`src/git/ssh.rs:277-282`, sin el `>= Reporter` que si tiene
-  `git/http.rs`). Si el token de Capa 4 alguna vez se acepta tambien
-  sobre SSH (hoy el plan es solo Basic-auth sobre smart-HTTP), esta
-  inconsistencia hay que cerrarla primero — token con techo `Reporter`
-  sobre un transporte que no aplica ese piso a nadie mas seria un techo
-  de mentira.
-- **Revocacion**: borrar el `AccessToken` + su entrada en `TOKEN_INDEX` —
-  instantaneo, mismo best-effort-pero-fail-closed que `release_pubkey`.
-- **UI**: `/_profile/<user>/security` (o pestana nueva) — crear (elegir
-  repos + scope + expiracion opcional), listar (label/repos/scope/last
-  used, nunca el secreto de nuevo), revocar.
+## 6. Peers, access levels, bans, sisters
 
-### Credencial linkeada en A
+### Peer record
 
-Por (usuario local de A, peer): que token de B usa ese usuario cuando A
-necesita actuar en su nombre contra B. Nueva entidad, `.conf/peer-tokens/
-<user_uid>/<peer_name>.json` o similar — **cifrada** (mandato de cifrado
-de siempre, esto es mas sensible que cualquier cache de metadata publica).
-UI: "mis credenciales hacia peers" bajo el mismo lugar que gestiona tokens
-propios. Al desvincularla (`access::delete_peer_credential`, #337) se borra
-tambien la copia sellada que `Collection::delete` archiva en
-`.conf/peer-tokens/<user_uid>/.history/<peer_name>/`, y las que dejo
-cualquier borrado anterior de ese usuario; si alguna copia sigue en el
-bucket, el borrado falla con la credencial ya desvinculada. Lo mismo hace
-`domain::token::revoke` con `.conf/tokens/.history/` (#338).
+`.conf/peers/<name>.json`: `name`, `web_base_url`, `git_base_url`, `linked_at`,
+`access_level`, `banned` (+ `ban_reason`, `banned_at`, `banned_by`),
+`rate_limit_override`, `auto_linked`, `sister_requested`, `sister_confirmed`,
+`synced_from_sister`, `sister_ban_overridden`, and `link_id` (random, minted per
+link; see section 10, "Peer credential").
 
-### Superficie nueva en B
+The peer name is also the key under which bans, credentials and gossip refer to
+it. Linking validates the name and both URLs and does a live
+`GET <web>/_api/instance` round trip; a dead or non-gitquarry URL is refused, as
+is re-adding a name that is currently banned (unban first).
 
-- `GET /_api/repos` / `/_api/repos/<name>`: con `Authorization: Bearer
-  <token>` valido, ademas de lo publico ya devuelto (Capa 1), suma los
-  repos `private`/`limited` que ese token puede ver — mismo endpoint,
-  respuesta mas rica si viene autenticado.
-- `crate::git::http`/SSH: el token se acepta como credential adicional
-  (Basic-auth `token@host` sobre smart-HTTP, igual convencion que GitHub)
-  — reusa el path de auth existente sin cambios de logica, solo un tipo
-  mas de credencial que resuelve a `(User, techo_de_permiso)`. `git
-  clone`/`push` sobre un repo privado ya autorizado para ese token
-  funciona sin tocar `mirror::hook` — el hook sigue viendo al usuario
-  autenticado normal, el token es solo el "como te identificaste", no
-  una via de autorizacion paralela.
-- **API JSON de escritura** (nueva, la pieza mas grande): hoy
-  `repo_pull_requests::handler_create_post`/`handler_comment_post`/
-  `handler_merge_post` son POST de formulario HTML gateados por sesion +
-  CSRF. Necesitan equivalente JSON autenticado por Bearer token — misma
-  logica de dominio (`domain::pull_request::*`), superficie HTTP nueva.
-  Sin CSRF: un Bearer token en el header no viaja automatico como una
-  cookie, no hay vector CSRF que mitigar ahi.
+### URL rules (link time, gossip, core's fetch)
 
-### En A: pestana de PRs sobre un repo remoto
+- Web URL: `https://`; git URL: `https://` or `ssh://`. `http://` only with
+  `allow_insecure_peers`. `git://` is refused.
+- At most 512 bytes, no whitespace or control characters, no credentials in the
+  URL, host and ssh user plain names (letters, digits, `.`, `-`, `_`; not
+  starting with `-`), IPv6 literals only if they parse.
+- Under the secure transport a peer's git URL must resolve to public addresses
+  when linked. Outbound peer calls (federation and core) dial only public
+  addresses, are pinned to the addresses checked, never follow redirects, time
+  out at 10 s and read at most 8 MiB of response (federation). A stored peer
+  whose URL fails today's rule is sent no request or credential and is marked on
+  `/_peers`.
+- Core fetches from an `ssh://` peer at the checked address with
+  `HostKeyAlias`, batch mode, and its own `core.sshCommand`.
+- A peer linked by gossip must have its git URL on the host of its web URL; an
+  admin may link a peer whose git service is elsewhere.
 
-Capa 2 (mirror git) trae objetos git, nunca PRs — son entidad `s3db` en B,
-no viven en ningun ref. Ver/comentar PRs de un repo remoto desde A es
-**proxy en vivo**, no cache: A llama la API JSON de B (arriba) con el
-token linkeado del viewer, en el momento, nunca precalculado — a
-diferencia de Capa 1 (metadata publica, cacheable con TTL) esto es
-sensible a ACL por usuario, cachearlo mezclaria viewers.
+### Access levels
 
-## Seguridad / limites explicitos
+| Level | Allows |
+|---|---|
+| `browse_only` | Browse `/_remote/<peer>/*` and list/search its public repos. |
+| `browse_and_fork` | Adds forking from it into a local namespace. |
+| `full` | Adds sending a user's peer credential: the live merge-request tab on the peer and posting comments to it. |
 
-- Nunca se leen credenciales ni bucket del peer — todo pasa por su
-  `git://`/`ssh://`/API HTTP publica, igual que cualquier cliente externo.
-- Un repo `private` en la instancia remota jamas aparece en `/_api/repos`
-  ni es fetcheable via su `git://` sin auth (mismo gate que ya existe hoy
-  para clientes externos comunes) — la federacion no es un side-channel
-  para ver privados ajenos, **salvo** que el viewer tenga un token
-  fine-grained propio listando ese repo (Capa 4) — nunca por ser peer de
-  la instancia solamente.
-- Token nunca escala el permiso real del usuario en B, nunca cubre repos
-  no listados explicitamente, siempre revocable al instante (ver Capa 4).
-- `/_peers` gatea a `is_admin`: agregar un peer es una decision operativa
-  (quien enlazamos), no algo que cualquier usuario logueado dispare.
-  "Ver/fork remoto" para usuarios comunes actua solo sobre peers ya
-  enlazados por un admin, nunca sobre una URL libre pegada por el usuario —
-  cierra la superficie SSRF-adyacente de "cualquier usuario hace que el
-  server pegue a cualquier host".
-- `git fetch`/`seed_repo_from_local_mirror` fallan con error claro si el
-  peer no responde o el repo no existe/no es publico — nunca fallback
-  silencioso.
+A manual link starts at `full`; a gossip auto-link starts at `browse_only`. A
+moderator changes it on `/_peers`. **Ban is checked before the level** at every
+enforcement site (browse, fork, credential lookup, comment, search, listings), so
+a banned peer is cut off whatever its level.
 
-## Fuera de alcance (no se construye en esta vuelta)
+### Bans
 
-- Enlace mutuo/handshake con aprobacion del otro lado (Mastodon real
-  requiere approval en cuentas privadas; aca todo lo federado es publico
-  por definicion, no hace falta) — sigue sin hacer falta, Capa 4 es por
-  usuario/token, no cambia el enlace `Peer` en si.
-- Token con scope mas fino que read/write (ej. "puede mergear pero no
-  pushear") — v2 si hace falta, no ahora.
-- Fork como "link vivo" que se sigue actualizando solo — sigue siendo una
-  foto al momento de forkear, como hoy.
-- Cualquier acoplamiento al storage/proveedor S3 del peer: fuera de
-  alcance total, nunca se toca directo.
-- Disparar `git fetch` a un peer solo porque alguien hizo una busqueda de
-  texto: no. Busqueda de contenido remoto se limita a mirrors que ya
-  existen por navegacion/fork previos (ver Capa 3) — nunca sincroniza
-  a demanda de una query.
+- Reason is mandatory, at most 500 characters, one line, no control characters.
+  Ban sets `banned`, `ban_reason`, `banned_at`, `banned_by` (the acting username).
+- **Public by design**: `GET /_api/banned-peers` (no auth) lists every banned peer
+  with `peer_name`, `git_base_url`, `ban_reason`, `banned_at`, `banned_by`.
+  `GET /_api/instance` returns `{name, version, total_bans_issued}`;
+  `total_bans_issued` counts only bans this instance issued itself, never ones
+  inherited from a sister, and is recomputed live. `name` is this instance's own
+  public host (from `own_web_base_url`) or the fixed label `gitquarry`, never
+  derived from storage config. Nothing acts on another instance's
+  `total_bans_issued`; it is exposure only.
+- Unban clears the ban and resets the level to `browse_only` (never restores the
+  old level).
+- A banned peer cannot be deleted (the ban would be lost); unban first. A banned
+  peer is never auto-linked and is not asked for gossip.
+- Banned peers are left out of `/_internal-out/peers` and `peer-repos`, so they
+  vanish from the index and search.
 
-## Archivos a tocar (cuando se retome)
+### Sister instances (shared ban lists)
 
-- `src/auth/access.rs` (o modulo nuevo `src/auth/peers.rs`, mismo patron):
-  `Peer` struct, `.conf/peers/<name>.json`, list/get/put/delete con CAS.
-- `src/validate.rs`: validador de URL de instancia (esquema/host/puerto).
-- `src/web/peers.rs` (nuevo): handler `/_peers` (admin-gated, alta/baja de
-  peers, valida contra `/_api/instance` del candidato antes de guardar).
-- `src/web/api.rs` (nuevo) o extension de `src/web/mod.rs`: handlers
-  `/_api/instance`, `/_api/repos`, `/_api/repos/<name>` — mismo filtro de
-  visibilidad publica que el index.
-- Tarea de refresh periodico de la cache de peers: junto a la tarea
-  existente de `crate::gc` (barrido de mirrors), arrancada desde
-  `src/serve.rs`.
-- `src/gitdaemon/mirror.rs`: `sync_bare_repo_from_remote_url` y
-  `seed_repo_from_local_mirror`, junto a `sync_bare_repo_from_s3`.
-- `src/app.rs`: variante de `open_mirror` para mirrors bajo
-  `_remote/<peer>/<repo>`.
-- `src/web/fork.rs`: `ForkForm` acepta origen remoto (peer + repo);
-  rama de flujo con el seed de arriba.
-- `src/web/repo/mod.rs`: index agrega seccion por peer; ruta para abrir un
-  repo remoto puntual reusando `summary`/`tree`/`blob`/`log`; `visible_repo_names`
-  suma mirrors ya sincronizados bajo `_remote/*/*`.
-- `src/web/search/mod.rs`: `handler_search_get` suma match de metadata
-  contra cache de peers (name/description/topics), ademas del contenido
-  ya cubierto para mirrors remotos existentes.
-- `src/auth/access/tokens.rs` (nuevo, Capa 4): `AccessToken`, `TOKEN_INDEX`,
-  create/list/revoke, `effective_permission_for_token`.
-- `src/auth/access/mod.rs`: `mod tokens;` + re-export, mismo patron que el
-  resto de submodulos.
-- `src/web/security.rs` (o pestana nueva bajo `/_profile/<user>`): UI de
-  tokens propios — crear/listar/revocar — y de "mi credencial hacia
-  peer X" (token ajeno linkeado).
-- `src/git/http.rs`/`src/git/ssh.rs`: aceptar Bearer/Basic token como
-  credential adicional, resolviendo a `(User, techo_de_permiso)` via
-  `tokens::resolve_by_token`.
-- `src/web/api.rs`: `/_api/repos`/`/_api/repos/<name>` leen header
-  `Authorization` opcional, suman privados visibles para ese token.
-- `src/web/repo_pull_requests.rs` o modulo nuevo `src/web/api_pulls.rs`:
-  variantes JSON de create/comment/merge, autenticadas por Bearer token,
-  misma logica de `domain::pull_request::*`.
-- `src/web/repo/pulls.rs` (o vista nueva): pestana de PRs sobre un repo
-  remoto — proxy en vivo a la API de B con el token linkeado del viewer.
+Two instances can converge on one ban list:
 
-## Verificacion (cuando se implemente)
+1. Only a **manually linked** peer (not auto-linked) can be a sister.
+2. Both admins independently press "request sister" on their side. The first side
+   stores a handshake secret and calls the peer's
+   `POST /_federation/sister/handshake {instance_name, secret}`; the peer
+   re-checks the secret by calling back `POST /_federation/sister/verify` and
+   answers `{ok}` only if it already requested too. Until both sides did,
+   `sister_requested` waits; the second request confirms both sides. The
+   `instance_name` sent is this instance's own gossip name (section 11), which
+   the other side must have linked it under.
+3. Once confirmed: every local ban or unban is pushed to each sister
+   (`POST /_federation/sister/ban-event`, `Authorization: Bearer <secret>`), and
+   every `sister_reconcile_interval_secs` the full list of each sister
+   (`GET /_federation/sister/bans`) is merged in both directions, so a lost push
+   is repaired.
+4. A ban learned from a sister is stored with `synced_from_sister` and keeps the
+   original `banned_by` and reason. A sister's ban of an unknown name creates a
+   ban-only stub peer.
+5. Bounds on what a sister can do: at most 500 of its bans stand at once; a
+   reconciliation takes at most 50 new ones (the rest wait for a later round); it
+   cannot ban a peer that is, or is being made, a sister; its reason is clamped
+   to 500 characters and `banned_by` to 64, control characters replaced, a
+   `banned_at` that is not a timestamp replaced; a ban always lands by peer name
+   even if its git URL fails today's rules (stored without the URL). A ban echoed
+   back from the sister it came from is not re-attributed.
+6. Unbanning a peer whose ban came from a sister sticks
+   (`sister_ban_overridden`): that sister's list no longer re-bans it until it is
+   banned locally or unlinked and linked again.
 
-- `cargo test`: unitarios para el validador de URL de instancia, para
-  `Peer` CRUD con CAS, y para `sync_bare_repo_from_remote_url`/
-  `seed_repo_from_local_mirror` contra un bare repo local de prueba
-  haciendo de "peer" (`git daemon` o un segundo `gitquarry --allow-git-daemon`
-  en otro puerto).
-- Manual: levantar dos instancias con buckets/MinIO distintos
-  (`docker-compose.minio.yml` con puertos separados), enlazar A→B desde
-  `/_peers` de A, confirmar que `/_api/repos` de B aparece listado en el
-  index de A bajo la seccion del peer, navegar un repo de B desde la UI de
-  A (tree/log/blob), forkearlo hacia A, y confirmar que A tiene un repo
-  propio nuevo (`forked_from` = referencia a B) sin que B haya sido
-  tocado.
-- Buscar en A un termino que solo matchea metadata de un repo de B nunca
-  navegado: aparece por nombre/descripcion/topics, no por contenido.
-  Navegar ese repo una vez (se sincroniza el mirror), repetir con un
-  termino que solo existe en un archivo/commit de ese repo: ahora aparece
-  tambien por contenido, sin disparar un fetch nuevo en la busqueda misma.
-- `cargo clippy --all-targets` limpio (`unsafe_code = forbid`,
-  `all = warn`, sin excepciones).
-- Capa 4: crear token fine-grained en B acotado a un repo `private`,
-  confirmar que `/_api/repos` de B sin token no lo lista, con token si;
-  confirmar que un segundo repo `private` no listado en el token nunca
-  aparece aunque el usuario tenga acceso real ahi (techo por repo, no por
-  usuario); revocar el token y confirmar rechazo inmediato; probar `git
-  clone`/`push` sobre ese repo autenticando con el token via smart-HTTP;
-  abrir/comentar un PR desde A contra un repo de B usando el token
-  linkeado y confirmar que aparece en la vista normal de B tambien (mismo
-  dato, no una copia).
+Sister secrets are stored as an instance-level credential under the system uid
+sentinel and compared in constant time. They never expire or rotate (section 11).
+
+### Unlinking
+
+Deleting a peer first purges every user's credential for it and its sister
+secret, then removes the record; if a credential cannot be purged the peer stays
+linked so the unlink can be retried. Mirrors already on disk are left to the
+mirror sweep.
+
+## 7. Discovery: gossip
+
+- Unauthenticated peer-to-peer endpoints: `POST /_federation/gossip/announce
+  {instance: {name, web_base_url, git_base_url}, known_peers: [...]}` and
+  `GET /_federation/gossip/peers`. Both answer with up to 64 random table entries.
+- An inbound announce truncates `known_peers` to 64 and **re-verifies** the
+  announcer and each candidate against its own `/_api/instance` before storing it.
+  Relayed entries carry no reporter, so an anonymous caller cannot forge
+  corroboration.
+- Outbound: at start (in the background) federation announces to each
+  `seed_peers` entry (needs `own_*_base_url`), then every `gossip_interval_secs`
+  to a random sample of up to 8 table entries (each announce takes at most 30 s;
+  answers are verified 16 at a time and only the first 64 entries are considered).
+- Table (in memory, lost on restart): at most 500 entries; names must be valid
+  peer names (at most 128 bytes, no `/`, `\` or control characters), URLs at most
+  512 bytes, git URL on the web URL's host. Eviction drops anonymous entries
+  before ones a linked peer vouches for; one linked peer vouches for at most 64
+  entries. An entry keeps the URLs first reported under its name: other URLs are
+  ignored until nobody reported it for 24 h. A linked or banned name always
+  gossips as that peer (or not at all).
+- **Corroboration**: on each tick federation pulls every non-banned linked peer's
+  own `GET /_federation/gossip/peers` and credits the verified entries to that
+  peer.
+- **Auto-link**: a candidate not yet linked is promoted when at least
+  `auto_link_min_sources` linked peers vouch for it AND it has been in the table
+  for at least `auto_link_min_age_secs`. Both conditions are required. Promotion
+  uses the same path as a manual add (including the `/_api/instance` round trip)
+  with `browse_only` and `auto_linked = true`, and is logged. A banned name is
+  never promoted.
+
+Auto-link is a deliberate relaxation of "an admin always links explicitly": the
+threshold is the compensating control, and an auto-linked peer gets the minimum
+capability. To switch discovery off, leave `seed_peers` empty and
+`own_*_base_url` unset (the instance still answers announces).
+
+## 8. Rate limiting
+
+Applies to the public group (`/_api/*` and `/_federation/*`) only, as a sliding
+window kept in memory (it resets on restart):
+
+- **Public bucket**: key is the client address in `X-Forwarded-For` as set by
+  core; limit `rate_limit_public_max` per `rate_limit_public_window_secs`.
+  Exceeding it gives 429 `rate limit exceeded`.
+- **Token bucket**: a valid bearer token is limited per token owner
+  (`rate_limit_token_max` per window).
+- An unknown bearer token falls into the public bucket. A client that sent as
+  many unknown tokens as the public limit allows has its tokens ignored until the
+  window frees up, so token guessing cannot cost a bucket read each time.
+- **Per-peer override**: `/_peers` can set a linked peer's own public limit
+  (requests per window; empty returns it to the instance limit). It applies to
+  callers whose address equals the host of that peer's web or git URL. That is a
+  text match on the caller address, never an identity proof: anyone sharing the
+  peer's egress address gets the same treatment and the peer can evade it by
+  calling from elsewhere. Overrides are cached for 30 s (dropped at once by any
+  `/_peers` change); `rate_limit_peer_override_by_ip = false` ignores them all.
+- Core has its own separate limits (git, login, API); they are not federation's.
+
+## 9. Transport policy
+
+Peers are reached over `https://` only (`ssh://` also for a git URL) because peer
+calls carry tokens, credentials and the sister secret. `allow_insecure_peers` in
+`gitquarry-federation.toml` accepts `http://` and internal addresses for
+federation's calls; the same key in core's `[federation]` does the same for
+core's own fetch and merge-request tab. A lab on one host needs both set.
+Federation logs a warning at startup when it is on, and names stored peers that
+are now refused.
+
+## 10. Content, tokens and credentials (layers 2 to 4)
+
+### Fork
+
+A user forks a peer's repo into a local namespace (the fork form takes the peer
+and the source repo). Core re-checks the destination namespace and ownership;
+federation re-checks the link (not banned, level at least `browse_and_fork`);
+core then fetches the peer's git URL and seeds the new repo (`forked_from`
+records the peer). A fork is a snapshot, not a live link.
+
+### Search
+
+`/_search` includes peers' metadata (name, description, topics, from the 60 s
+peer repo cache) and the **content** of a peer repo's mirror only while the peer
+is linked, not banned, and still lists the repo as public. Mirrors of banned or
+unlinked peers, or of repos made private or deleted, stay out (they age out of
+disk). With federation down no peer mirror is searched. A search never triggers
+a fetch: content is only searchable for repos someone already browsed or forked.
+
+### Fine-grained access tokens (`/_account/tokens`)
+
+A user creates a token on instance B so that another instance (or a git client)
+can act as them on chosen repos:
+
+- Scope: an explicit non-empty list of repos (stored by core uid). Each repo must
+  exist and be usable by the creator, otherwise the form says it does not exist
+  (no existence oracle). `write` off = read, on = read+write. Never "all repos".
+- Lifetime: blank means 90 days; otherwise a whole number of days from 1 to 365,
+  anything else is refused. A token always expires.
+- Secret: `token_<40 hex>` (160 random bits), shown once; only its SHA-256 is
+  stored. Resolution re-checks the stored hash against the record, so a stale
+  index entry fails closed. Revoking deletes the token first (it dies at once),
+  then its index entries and the sealed archived copies. Deleting the owning
+  account first revokes all its tokens (core calls `tokens/revoke-owner`; if
+  federation is unreachable the account is not deleted).
+- Never an escalation: core decides on every use (`POST /_internal/authorize`)
+  against the owner's current permission; the token only adds a ceiling (`write`
+  off means at most Reporter) and a repo list.
+- Also usable as a git credential over smart-HTTP (the token as the Basic-auth
+  username, like `https://<token>@host/...`); not over ssh.
+
+### What a caller can do on `/_api`
+
+| Call | Without a token | With a token |
+|---|---|---|
+| `GET /_api/instance`, `/_api/banned-peers` | public | same |
+| `GET /_api/repos[/name]` | public repos | plus private/limited repos the token lists and its owner can still read (Reporter) |
+| `GET /_api/pulls?repo=`, `/_api/pulls/detail?repo=&number=` | public repos only | a token that lists the repo |
+| `POST /_api/pulls` (JSON: repo, source_branch, target_branch, title, description, optional source_repo) | 401 | token covering the repo, owner at least Reporter |
+| `POST /_api/pulls/comment` (repo, number, body) | 401 | same |
+| `POST /_api/pulls/merge` (repo, number, strategy) | 401 | `write` token and owner at least Developer |
+
+Errors: 401 for a missing or invalid token; 403 with one message for "token does
+not cover it", "repo does not exist" and "owner lacks access" alike; core's error
+text is never echoed (a generic 502). A bad token on `/_api/repos` is not an
+error, it just adds no repos. If core is unreachable `/_api/repos` answers 502,
+never an empty list.
+
+### Peer credential and the remote merge-request tab
+
+A user pastes, in `/_account/tokens`, a token minted on peer B for the peer's
+name; it is stored sealed and **bound to the peer's `link_id`**: a peer deleted
+and linked again under the same name, or whose address changed, needs the
+credential pasted again, and unlinking deletes it. Core reads the credential and
+the address federation bound it to in one call and sends the secret only to a
+peer that is linked at `full`, not banned, and on a permitted transport. The tab
+and its comment form (`POST /_remote_pulls/comment`, relayed through federation)
+therefore work only on `full` peers. The tab is a live proxy, never cached across
+viewers (beyond the per-view 15 s / 3 s reuse above), because it depends on the
+viewer's permission on B.
+
+## 11. Known gaps and what is NOT implemented
+
+Not implemented (do not assume them):
+
+- No federation CLI subcommand. The operator surface is the config files, the
+  `/_peers` and `/_account/tokens` pages, `gitquarry config check`,
+  `gitquarry rotate internal-token`, `gitquarry fsck --archived-credentials`, and
+  the two binaries' own flags. `gq` and `docs/api.md` do not cover federation.
+- No JSON management API for peers or tokens: management is the HTML pages.
+- No editing of an existing peer's URLs (unlink and link again, which also drops
+  its credentials).
+- No mutual-approval handshake for ordinary links (only sisters have one).
+- No token scope finer than read / read+write.
+- No `git://` transport and no ssh token auth.
+- No automatic trust scoring or auto-unlink from another instance's
+  `total_bans_issued`.
+- No signing, nonce or per-peer cryptographic identity: rate-limit override
+  attribution is by address text, and peer-to-peer calls use bearer secrets over
+  TLS with no version negotiation.
+- Sister secrets never expire or rotate.
+- The gossip table and the peer repo cache are in memory only.
+- A fork does not stay in sync with its source.
+- Browsing a peer's repo does not expose its releases, issues, settings or stats
+  (summary, tree, blob, log, blame, commit and the merge-request tab only).
+
+Weaknesses seen while verifying this document against the code (not fixed here):
+
+- Federation's own `listen` is not required to be loopback and `own_*_base_url`
+  is only checked for a same-host warning; core's `internal_bind` is enforced.
+  The whole federation router is guarded only by the shared token over plain
+  HTTP, so keep `listen` on `127.0.0.1`.
+- The gossip and sister-handshake instance name is the **bucket label** (the
+  storage bucket's name or local path), not a configured name, and a sister
+  handshake finds the requester by that name among the receiver's linked peers.
+  For gossip de-duplication and sisterhood to work, instances must link each
+  other under the name the other announces. An instance announces that label to
+  every instance it gossips with.
+- A read-only (`write` off) token can still create a merge request and comment
+  through `/_api/pulls`, which require only Reporter; only merge needs `write`.
+- `core_internal_url` in `deploy/gitquarry-federation.minio-test.toml.example`
+  omits the `/_internal` segment the code needs.
+- `docs/federation-test-catalog.md` section 8 is the original list of suspected
+  weaknesses; several (credential binding, URL rules, gossip and sister bounds,
+  token lifetimes, error hiding, anonymous `/_remote`, rate-limit attribution)
+  have been fixed since it was written.
+
+## 12. Verification
+
+The executable catalogue is `docs/federation-test-catalog.md`. Tests live in each
+crate's `tests/` and use the public surface with real sockets. Minimal manual
+check: two instances with separate buckets, each with its federation process;
+link A to B on `/_peers` (`https://`, or `allow_insecure_peers` on both of each
+instance's configs for a lab); confirm B's public repo appears in A's index and
+`/_remote/<B>/<repo>` browses after a login; fork it; create a token on B for a
+private repo, call B's `/_api/repos` with it as `Authorization: Bearer`, then
+revoke it and confirm the next call no longer lists the repo.

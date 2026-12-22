@@ -136,6 +136,24 @@ request and hands core no credential for it, and `/_peers` marks it; re-add it
 with `https://` or set the key. `shutdown_grace_secs` (default 120, 1 to 3600)
 is how long a SIGTERM lets in-flight requests finish.
 
+The other keys of `gitquarry-federation.toml`: `passphrase` (the bucket's),
+`listen` (keep it on loopback; unlike core's `internal_bind` it is not checked),
+`core_internal_url` (core's `internal_bind` address with the `/_internal` path,
+for example `http://127.0.0.1:8090/_internal`), `internal_token` and the
+optional `internal_token_previous`, `own_web_base_url` and `own_git_base_url`
+(this instance's public URLs, both needed to start gossip or a sister
+handshake), `seed_peers` (default none), `gossip_interval_secs` (300),
+`auto_link_min_sources` (3), `auto_link_min_age_secs` (86400),
+`rate_limit_public_max` (60) and `rate_limit_public_window_secs` (60) for
+unauthenticated `/_api/*` and `/_federation/*` callers per client address,
+`rate_limit_token_max` (120) and `rate_limit_token_window_secs` (60) per token
+owner, `rate_limit_peer_override_by_ip` (true) and
+`sister_reconcile_interval_secs` (300). Behind a reverse proxy set
+`trust_forwarded_for = true` in `gitquarry.toml`, or every caller shares the
+proxy's address and one public rate limit; core and `gitquarry-federation` must
+be upgraded together. The full description is
+[federation-concept.md](federation-concept.md).
+
 To run the issue tracker, add a `[tracker]` section with `internal_bind`,
 `internal_token` and `tracker_url`; `internal_bind` and the tracker's `listen`
 must be loopback unless `allow_non_loopback = true` is set (in `[tracker]` and in
