@@ -7,9 +7,12 @@ use gitquarry_federation::access;
 use gitquarry_federation::entities::Peer;
 use gitquarry_federation::sister::{self, BanAction, BanEventWire};
 use gitquarry_federation::state::FederationState;
+use gitquarry_federation::validate::PeerTransport::AllowInsecure;
 use gitquarry_federation::web::router;
 use gitquarry_test_support::{Page, federation_state, send};
+use gitquarry_wire::shutdown::ModuleShutdown;
 use std::sync::Arc;
+use std::time::Duration;
 
 async fn link(state: &FederationState, name: &str) {
     let peer = Peer {
@@ -122,4 +125,48 @@ async fn a_pending_sister_request_can_be_withdrawn() {
             .await
             .unwrap()
     );
+}
+
+async fn one_reconcile_tick(state: &FederationState) {
+    let shutdown = ModuleShutdown::default();
+    let tick = tokio::spawn(sister::run_periodic_reconcile_tick(
+        shutdown.clone(),
+        Arc::clone(&state.backend),
+        Arc::clone(&state.cipher),
+        3600,
+        AllowInsecure,
+    ));
+    // The first one comes at once.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    shutdown.begin_drain();
+    tick.await.unwrap();
+}
+
+/// What versions that didn't lift a deleted sister's bans left behind.
+#[tokio::test]
+async fn bans_of_a_sister_that_is_gone_are_lifted() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    for name in ["acme", "own", "relinked", "kept"] {
+        link(&state, name).await;
+    }
+    for name in ["sis", "banned-sis"] {
+        make_sister(&state, name).await;
+    }
+    sister_bans(&state, "deleted-sis", "acme").await;
+    sister_bans(&state, "deleted-sis", "stranger").await;
+    sister_bans(&state, "relinked", "other").await;
+    sister_bans(&state, "sis", "kept").await;
+    sister_bans(&state, "banned-sis", "kept-too").await;
+    peers_action(&state, "ban_peer", "own").await;
+    peers_action(&state, "ban_peer", "banned-sis").await;
+
+    one_reconcile_tick(&state).await;
+
+    assert!(!is_banned(&state, "acme").await);
+    assert!(get(&state, "stranger").await.is_none());
+    assert!(get(&state, "other").await.is_none(), "its sister is only a peer now");
+    for name in ["own", "kept", "kept-too", "banned-sis"] {
+        assert!(is_banned(&state, name).await, "{name}");
+    }
 }

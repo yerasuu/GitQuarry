@@ -623,7 +623,7 @@ pub async fn reconcile_with_sister(
 }
 
 /// Spawned once from `main.rs`, runs until the drain starts: every `interval_secs`,
-/// reconciles against each currently `sister_confirmed`, not banned peer. One
+/// lifts the bans of sisters that are gone, then reconciles against each currently `sister_confirmed`, not banned peer. One
 /// unreachable/failed sister is logged and skipped, never aborts the tick
 /// or blocks the others — same tolerance `gossip::run_periodic_tick`
 /// already has for one dead seed peer.
@@ -636,14 +636,17 @@ pub async fn run_periodic_reconcile_tick(
 ) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(1)));
     while shutdown.next_tick(&mut interval).await {
-        let sisters = match access::list_all_peers(backend.as_ref(), &cipher).await {
-            Ok(peers) => peers.into_iter().filter(is_active_sister).collect::<Vec<_>>(),
+        let peers = match access::list_all_peers(backend.as_ref(), &cipher).await {
+            Ok(peers) => peers,
             Err(e) => {
                 tracing::warn!(target: "gitquarry_federation::sister", error = %format!("{e:#}"), "sister reconcile tick couldn't list peers");
                 continue;
             }
         };
-        for sister in sisters {
+        if let Err(e) = end::lift_orphaned_bans(backend.as_ref(), &cipher, &peers).await {
+            tracing::warn!(target: "gitquarry_federation::sister", error = %format!("{e:#}"), "couldn't lift the bans of sisters that are gone");
+        }
+        for sister in peers.into_iter().filter(is_active_sister) {
             let secret = match credential_for(backend.as_ref(), &cipher, &sister.name).await {
                 Ok(Some(secret)) => secret,
                 _ => continue,

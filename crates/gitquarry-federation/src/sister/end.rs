@@ -6,6 +6,7 @@ use crate::entities::{Peer, PeerAccessLevel};
 use crate::user_error::UserError;
 use anyhow::Result;
 use s3db::{Backend, Cas, Cipher};
+use std::collections::HashSet;
 
 /// Ends the relationship with `name`, or withdraws the request for it, and
 /// keeps the peer linked, banned if it was: the one way out for a banned
@@ -56,6 +57,37 @@ pub async fn lift_bans_from(backend: &dyn Backend, cipher: &Cipher, sister_name:
         if listed.is_banned_by_sister(sister_name) {
             lift_ban_of(backend, cipher, sister_name, &listed.name).await?;
         }
+    }
+    Ok(())
+}
+
+/// Lifts the bans in `peers` that stand on the word of an instance that is no
+/// sister here: left by a version that didn't lift them with the sister, or by
+/// an ending cut short. A banned sister still is one, so its bans stay.
+///
+/// # Errors
+///
+/// As [`lift_bans_from`]; what is left waits for the next call.
+pub(super) async fn lift_orphaned_bans(backend: &dyn Backend, cipher: &Cipher, peers: &[Peer]) -> Result<()> {
+    let sisters: HashSet<&str> = peers
+        .iter()
+        .filter(|p| p.sister_confirmed)
+        .map(|p| p.name.as_str())
+        .collect();
+    let gone: HashSet<&str> = peers
+        .iter()
+        .filter(|p| p.banned)
+        .filter_map(|p| p.synced_from_sister.as_deref())
+        .filter(|name| !sisters.contains(name))
+        .collect();
+    for name in gone {
+        // `peers` was read a while ago; the handshake may have ended since.
+        let now = access::get_peer(backend, cipher, name).await?;
+        if now.is_some_and(|p| p.sister_confirmed) {
+            continue;
+        }
+        tracing::info!(target: "gitquarry_federation::sister", sister = %name, "lifting the bans of a sister that is gone");
+        lift_bans_from(backend, cipher, name).await?;
     }
     Ok(())
 }
