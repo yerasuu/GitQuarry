@@ -498,7 +498,7 @@ pub async fn render_issues_list(
         form method="get" action=(format!("/{}", url_encode(repo_name))) class="issue-filters" {
             input type="hidden" name="view" value="issues";
             input type="hidden" name="status" value=(status);
-            input id="issue-query" name="q" size="32" value=(query.q) aria-label=(t::query_input_label(locale))
+            input id="issue-query" data-shortcut="search" name="q" size="32" value=(query.q) aria-label=(t::query_input_label(locale))
                 placeholder=(t::query_placeholder(locale)) aria-invalid=[query.q_error.as_ref().map(|_| "true")]
                 aria-describedby=[query.q_error.as_ref().map(|_| "issue-query-error")];
             (choices.filter_select(IssueField::Priority, query.priority.as_deref(), locale))
@@ -630,6 +630,7 @@ pub async fn render_issues_list(
         @if logged_in {
             p { a class="btn" href=(format!("/{}?view=new_issue", url_encode(repo_name))) { (t::new_issue_button(locale)) } }
         }
+        (super::shortcuts::help_panel(repo_name, super::shortcuts::Shortcuts { new: logged_in, search: true, edit: false }, locale))
     }
     .into_string())
 }

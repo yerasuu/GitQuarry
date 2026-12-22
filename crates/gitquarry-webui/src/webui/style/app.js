@@ -503,3 +503,90 @@ if (window.hljs) {
     }
   }
 }
+
+// Issue-tracker keyboard shortcuts. Every target and every text comes from
+// markup the server renders on the issue pages (`data-shortcut`,
+// `#issue-shortcuts`); on any other page there is no help panel and nothing
+// here binds.
+(function () {
+  "use strict";
+  const help = document.getElementById("issue-shortcuts");
+  if (!help) return;
+  const SEQUENCE_MS = 1000;
+  let pendingG = 0;
+  let opener = null;
+
+  function typing(node) {
+    if (!(node instanceof Element)) return false;
+    return node.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName);
+  }
+
+  function target(name) {
+    return document.querySelector('[data-shortcut="' + name + '"]');
+  }
+
+  function openHelp() {
+    opener = document.activeElement;
+    help.hidden = false;
+    help.focus();
+  }
+
+  function closeHelp() {
+    help.hidden = true;
+    if (opener && opener.focus) opener.focus();
+    opener = null;
+  }
+
+  function activate(name) {
+    const node = target(name);
+    if (!node) return false;
+    if (node.tagName === "A") {
+      location.assign(node.href);
+    } else {
+      node.focus();
+      node.scrollIntoView({ block: "center" });
+    }
+    return true;
+  }
+
+  help.querySelector("[data-shortcuts-close]")?.addEventListener("click", closeHelp);
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && !help.hidden) {
+      closeHelp();
+      return;
+    }
+    if (event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented) return;
+    if (typing(event.target)) return;
+    if (document.querySelector(".composer-suggest:not([hidden])")) return;
+
+    const waiting = pendingG && Date.now() - pendingG < SEQUENCE_MS;
+    pendingG = 0;
+    if (waiting && event.key === "i") {
+      if (activate("issues")) event.preventDefault();
+      return;
+    }
+    let handled = false;
+    switch (event.key) {
+      case "g":
+        pendingG = Date.now();
+        return;
+      case "c":
+        handled = activate("new");
+        break;
+      case "/":
+        handled = activate("search");
+        break;
+      case "e":
+        handled = activate("edit");
+        break;
+      case "?":
+        if (help.hidden) openHelp();
+        else closeHelp();
+        handled = true;
+        break;
+    }
+    // Focusing a field must swallow the key, or it would be typed into it.
+    if (handled) event.preventDefault();
+  });
+})();

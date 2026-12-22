@@ -26,6 +26,7 @@ use maud::{Markup, PreEscaped, html};
 mod detail;
 mod fields;
 mod list;
+mod shortcuts;
 mod sidebar;
 mod timeline;
 
@@ -120,6 +121,7 @@ pub fn render_new_issue_form(
             (choices.select(IssueField::Kind, kind, locale))
             p { button type="submit" { (t::create_issue_button(locale)) } }
         }
+        (shortcuts::help_panel(repo_name, shortcuts::Shortcuts { new: true, search: false, edit: false }, locale))
         (composer::composer_script())
     }
 }

@@ -303,7 +303,7 @@ pub async fn render_issue_detail(
                 }
                 div class="field" {
                     label { (t::title_label(locale)) }
-                    input name="title" size="40" value=(issue.title);
+                    input name="title" size="40" value=(issue.title) data-shortcut="edit";
                 }
                 div class="field" {
                     label { (t::body_label(locale)) }
@@ -384,6 +384,7 @@ pub async fn render_issue_detail(
                 p { button type="submit" { (t::comment_button(locale)) } }
             }
         }
+        (super::shortcuts::help_panel(repo_name, super::shortcuts::Shortcuts { new: logged_in, search: false, edit: can_manage }, locale))
         (composer::composer_script())
         }
         (sidebar::Sidebar {

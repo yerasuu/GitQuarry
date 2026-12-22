@@ -284,3 +284,11 @@ msg!(task_not_found() {
     Locale::Es => "esa tarea ya no existe en el issue",
     Locale::En => "that task is no longer in the issue",
 });
+
+msg!(shortcuts_title() { Locale::Es => "atajos de teclado", Locale::En => "keyboard shortcuts" });
+msg!(shortcut_go_issues() { Locale::Es => "ir al listado de issues", Locale::En => "go to the issue list" });
+msg!(shortcut_new() { Locale::Es => "nuevo issue", Locale::En => "new issue" });
+msg!(shortcut_search() { Locale::Es => "buscar en los issues", Locale::En => "search the issues" });
+msg!(shortcut_edit() { Locale::Es => "editar este issue", Locale::En => "edit this issue" });
+msg!(shortcut_help() { Locale::Es => "mostrar esta ayuda", Locale::En => "show this help" });
+msg!(shortcut_close() { Locale::Es => "cerrar", Locale::En => "close" });

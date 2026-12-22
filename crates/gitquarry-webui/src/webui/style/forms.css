@@ -53,3 +53,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .composer-suggest-key { font-weight: 600; }
 .composer-suggest-hint { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-preview { min-height: 6em; padding: 4px 8px; border: 1px solid var(--border); background: var(--surface); }
+#issue-shortcuts { position: fixed; top: 20%; left: 50%; transform: translateX(-50%); z-index: 30; min-width: 18em;
+                   padding: 8px 16px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+                   background: var(--surface); }
+#issue-shortcuts[hidden] { display: none; }
+#issue-shortcuts ul { list-style: none; margin: 0; padding: 0; }
