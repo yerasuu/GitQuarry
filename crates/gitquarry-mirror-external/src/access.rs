@@ -398,18 +398,18 @@ pub struct ExternalMirror {
     /// (no release API to target) at validation, like `sync_merge_requests`
     /// fails loudly at forge build time; the actual phase runs only in the
     /// periodic sweep and "sync now", never pre-serve (§9).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sync_releases: bool,
     /// tag -> per-release sync state for the UI, the mirror of [`Self::ref_status`]
     /// for the release phase. Key is the tag name as the release names it
     /// (not hex-encoded; the release-links collection is hex-encoded).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub release_status: BTreeMap<String, ReleaseSyncState>,
     /// ETag of the forge's release list as of the last release pass that
     /// left every release linked and in sync (§9.4). Only then does a 304
     /// prove there is no remote release the links don't already describe;
     /// any other pass leaves it as it was.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_list_etag: Option<String>,
     /// local MR number -> failed attempts at opening it on the external
     /// side. Capped at [`MAX_MR_EXPORT_ATTEMPTS`] so an MR the forge keeps

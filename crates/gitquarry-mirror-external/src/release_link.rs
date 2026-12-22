@@ -46,25 +46,25 @@ pub struct ExternalReleaseLink {
     #[serde(default)]
     pub remote_digest: String,
     /// filename -> what the last sync knew about the asset on the forge.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assets: BTreeMap<String, ExternalReleaseAsset>,
     // Records written before the list ETag moved to
     // `ExternalMirror::release_list_etag` carry an `etag` key; serde drops
     // an unknown key, so they still load and lose it on the next write.
     /// Last error message and how many times in a row it repeated, capped
     /// by the caller; cleared on the first clean pass.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub attempts: u32,
     /// Unix seconds before which the periodic sweep does not retry this
     /// release after a failure; 0 when it is not backing off.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub retry_after: u64,
     /// The forge release under [`Self::remote_id`] was created by this
     /// mirror's push, so its dates are the push's, not the release's.
     /// `OnDiverge::NewestWins` decides nothing on such a date.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote_is_copy: bool,
     /// Whether the forge release under [`Self::remote_id`] was a draft as of
     /// the last sync; `None` on a link written before this was recorded.
@@ -76,8 +76,16 @@ pub struct ExternalReleaseLink {
     /// The versions a conflict level overwrote, oldest first, at most
     /// [`MAX_OVERWRITTEN`]: what a user puts back by hand to undo an
     /// automatic resolution. Written before the overwrite itself.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overwritten: Vec<OverwrittenRelease>,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 /// How many [`OverwrittenRelease`]s a link keeps. Every pass reads every

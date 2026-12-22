@@ -517,3 +517,38 @@ async fn storing_a_mirror_runs_the_new_checks() {
             .is_none()
     );
 }
+
+/// A mirror that never turned release sync on stores no release key, so
+/// its record stays byte-identical to one written before the feature.
+#[test]
+fn a_mirror_without_release_sync_stores_no_release_keys() {
+    let json = serde_json::to_value(sample_mirror("m1")).unwrap();
+    for key in ["sync_releases", "release_status", "release_list_etag"] {
+        assert!(json.get(key).is_none(), "{key}: {json}");
+    }
+    let json = serde_json::to_value(ExternalMirror {
+        sync_releases: true,
+        ..sample_mirror("m1")
+    })
+    .unwrap();
+    assert_eq!(json["sync_releases"], true);
+}
+
+#[test]
+fn a_fresh_release_link_stores_only_its_identity() {
+    let link = gitquarry_mirror_external::release_link::ExternalReleaseLink::default();
+    let json = serde_json::to_value(&link).unwrap();
+    for key in [
+        "assets",
+        "last_error",
+        "attempts",
+        "retry_after",
+        "remote_is_copy",
+        "remote_draft",
+        "overwritten",
+    ] {
+        assert!(json.get(key).is_none(), "{key}: {json}");
+    }
+    let back: gitquarry_mirror_external::release_link::ExternalReleaseLink = serde_json::from_value(json).unwrap();
+    assert_eq!(back, link);
+}
