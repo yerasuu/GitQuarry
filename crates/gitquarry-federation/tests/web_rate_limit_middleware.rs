@@ -163,3 +163,70 @@ async fn a_bearer_that_resolves_to_no_token_is_still_held_to_the_public_ceiling(
     // The ceiling is per caller, not global.
     assert!(allowed(&state, "9.9.9.9", None).await);
 }
+
+async fn status_of(state: &Arc<FederationState>, req: axum::http::request::Builder) -> StatusCode {
+    let req = req.header("x-forwarded-for", "5.6.7.8").body(Body::from("{}")).unwrap();
+    send(&router(Arc::clone(state)), req).await.status
+}
+
+/// How many requests like `req` pass before the first 429, of 20.
+async fn passed(state: &Arc<FederationState>, req: impl Fn() -> axum::http::request::Builder) -> usize {
+    for n in 0..20 {
+        if status_of(state, req()).await == StatusCode::TOO_MANY_REQUESTS {
+            return n;
+        }
+    }
+    20
+}
+
+/// A merge request call makes core do several times the work of a plain one,
+/// so it takes as much more of the caller's allowance.
+#[tokio::test]
+async fn a_merge_request_call_counts_for_the_core_calls_it_makes() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    // The same bucket each time, with nothing spent yet.
+    let with = |public, token| {
+        Arc::new(FederationState {
+            rate_limit_public_max: public,
+            rate_limit_token_max: token,
+            rate_limiter: Default::default(),
+            ..state.as_ref().clone()
+        })
+    };
+    let (_, secret) = gitquarry_federation::domain::token::create(
+        state.backend.as_ref(),
+        &state.cipher,
+        "alice",
+        "pulls",
+        [gitquarry_wire::Uid::from("uid".to_string())].into_iter().collect(),
+        true,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let bearer = format!("Bearer {secret}");
+
+    assert_eq!(passed(&with(12, 12), || Request::get("/_api/instance")).await, 12);
+    assert_eq!(passed(&with(12, 12), || Request::get("/_api/pulls?repo=a/b")).await, 6);
+    for (method, path, allowed) in [
+        ("GET", "/_api/instance", 12),
+        ("GET", "/_api/pulls?repo=a/b", 3),
+        ("GET", "/_api/pulls/detail?repo=a/b&number=1", 3),
+        ("POST", "/_api/pulls", 2),
+        ("POST", "/_api/pulls/comment", 4),
+        ("POST", "/_api/pulls/merge", 4),
+    ] {
+        let state = with(12, 12);
+        let req = || {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::AUTHORIZATION, &bearer)
+        };
+        assert_eq!(passed(&state, req).await, allowed, "{method} {path}");
+    }
+    // A ceiling under the cost of one call still lets one through per window.
+    assert_eq!(passed(&with(1, 1), || Request::get("/_api/pulls?repo=a/b")).await, 1);
+}

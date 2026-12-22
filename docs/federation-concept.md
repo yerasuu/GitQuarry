@@ -437,14 +437,20 @@ capability. To switch discovery off, leave `seed_peers` empty and
 
 ## 8. Rate limiting
 
-Applies to the public group (`/_api/*` and `/_federation/*`) only, as a sliding
-window kept in memory (it resets on restart):
+Applies to the public group (`/_api/*` and `/_federation/*`) and to creating
+tokens, as a sliding window kept in memory (it resets on restart):
 
 - **Public bucket**: key is the client address in `X-Forwarded-For` as set by
   core; limit `rate_limit_public_max` per `rate_limit_public_window_secs`.
   Exceeding it gives 429 `rate limit exceeded`.
 - **Token bucket**: a valid bearer token is limited per token owner
   (`rate_limit_token_max` per window).
+- **Cost**: a merge request call (`/_api/pulls*`) makes core do several calls'
+  work, so it counts as that many requests: with a token, 6 to open one, 4 to
+  list or read, 3 to comment or merge; without one, 2 to read. Everything else
+  counts as 1. A call that costs more than the whole limit takes all of it.
+- **Token form**: creating a token on `/_account/tokens` counts 1 plus 2 per repo
+  named against a limit of its own per user, with the token bucket's numbers.
 - An unknown bearer token falls into the public bucket. A client that sent as
   many unknown tokens as the public limit allows has its tokens ignored until the
   window frees up, so token guessing cannot cost a bucket read each time.
@@ -494,7 +500,7 @@ a fetch: content is only searchable for repos someone already browsed or forked.
 A user creates a token on instance B so that another instance (or a git client)
 can act as them on chosen repos:
 
-- Scope: an explicit non-empty list of repos (stored by core uid). Each repo must
+- Scope: an explicit non-empty list of at most 256 repos (stored by core uid). Each repo must
   exist and be usable by the creator, otherwise the form says it does not exist
   (no existence oracle). `write` off = read, on = read+write. Never "all repos".
 - Lifetime: blank means 90 days; otherwise a whole number of days from 1 to

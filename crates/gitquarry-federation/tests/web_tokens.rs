@@ -439,3 +439,28 @@ async fn without_core_the_page_still_lists_tokens_but_creates_none() {
     assert!(html.contains("try again later"), "{html}");
     assert_eq!(tokens_of_alice(&state).await.len(), 1);
 }
+
+/// Each repo named costs core two calls, and nothing else limits this form.
+#[tokio::test]
+async fn creating_tokens_is_limited_by_the_core_calls_it_costs() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(FederationState {
+        rate_limit_token_max: 8,
+        ..Arc::unwrap_or_clone(federation_state(dir.path(), &fake_core().await))
+    });
+    let form = "action=create&label=peer+A&repos=alice%2Fdemo,alice%2Fdemo";
+    assert!(post(&state, form).await.contains("your new token"));
+    assert!(post(&state, form).await.contains("your new token"));
+    let html = post(&state, form).await;
+    assert!(html.contains("too many tokens created"), "{html}");
+    assert_eq!(tokens_of_alice(&state).await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_token_naming_too_many_repos_is_refused_before_asking_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1/_internal");
+    let names: Vec<String> = (0..257).map(|n| format!("alice/r{n}")).collect();
+    let html = post(&state, &format!("action=create&label=peer+A&repos={}", names.join(","))).await;
+    assert!(html.contains("at most 256 repos"), "{html}");
+}

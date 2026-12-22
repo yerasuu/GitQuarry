@@ -56,12 +56,16 @@ impl Bucket {
     /// actually let through counts against the window, otherwise a caller
     /// stuck at the ceiling would never recover once new attempts keep
     /// evicting old ones from the retained set. Records only on success.
-    fn check(&self, key: &str, max: u32, window: Duration) -> bool {
+    ///
+    /// The request counts as `cost` of them, or as the whole of `max` when it
+    /// costs more, so that no ceiling makes one kind of request impossible.
+    fn check(&self, key: &str, cost: u32, max: u32, window: Duration) -> bool {
         self.with_attempts(key, window, |attempts, now| {
-            if attempts.len() as u32 >= max {
+            let cost = cost.clamp(1, max.max(1)) as usize;
+            if attempts.len() + cost > max as usize {
                 return false;
             }
-            attempts.push(now);
+            attempts.extend(std::iter::repeat_n(now, cost));
             true
         })
     }
@@ -95,21 +99,33 @@ impl Bucket {
 /// A peer's own `rate_limit_override` (looked up by the caller before
 /// calling [`Self::check_public`]) replaces `max` for that one check, never
 /// `window` — only the ceiling is peer-specific.
+///
+/// Every check takes the request's `cost`: how many calls to core it makes, 1
+/// for one that makes a single call or none. The ceilings protect core, and
+/// counting requests alone would let the dearest ones through at the price of
+/// the cheapest.
 #[derive(Default)]
 pub struct PeerRateLimiter {
     public: Bucket,
     token: Bucket,
     /// Bearer tokens that resolved to nothing, keyed like `public`.
     unresolved: Bucket,
+    /// Token creations on `/_account/tokens`, keyed by username. Apart from
+    /// `token`, so that using the form can't lock the user's tokens out.
+    token_form: Bucket,
 }
 
 impl PeerRateLimiter {
-    pub fn check_public(&self, key: &str, max: u32, window: Duration) -> bool {
-        self.public.check(key, max, window)
+    pub fn check_public(&self, key: &str, cost: u32, max: u32, window: Duration) -> bool {
+        self.public.check(key, cost, max, window)
     }
 
-    pub fn check_token(&self, key: &str, max: u32, window: Duration) -> bool {
-        self.token.check(key, max, window)
+    pub fn check_token(&self, key: &str, cost: u32, max: u32, window: Duration) -> bool {
+        self.token.check(key, cost, max, window)
+    }
+
+    pub fn check_token_form(&self, username: &str, cost: u32, max: u32, window: Duration) -> bool {
+        self.token_form.check(username, cost, max, window)
     }
 
     /// Whether a bearer token from `client` is still worth a storage lookup:
@@ -122,7 +138,7 @@ impl PeerRateLimiter {
     }
 
     pub fn record_unresolved_token(&self, client: &str, max: u32, window: Duration) {
-        self.unresolved.check(client, max, window);
+        self.unresolved.check(client, 1, max, window);
     }
 }
 

@@ -538,6 +538,11 @@ serves for the running version.
 - A peer that failed to answer once is back on the index and in `/_search`
   within seconds of recovering, not after a minute: a failure is retried
   after 5 s, doubling up to 60 s while the peer stays down.
+- A merge request call on `/_api/pulls*` counts against the federation rate limit
+  for the calls it makes core do (up to 6) instead of as one request, so a client
+  reaches `rate_limit_token_max` or `rate_limit_public_max` sooner there.
+  Creating tokens on `/_account/tokens` is limited per user in the same way, and a
+  token names at most 256 repos.
 - An account that names 10 accounts that don't exist within a minute (granting
   a repo permission, adding a group member, `GET /_api/v1/users?username=`,
   `/_packages/<namespace>/…`) is then refused with the same answer for every

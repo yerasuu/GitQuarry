@@ -193,6 +193,10 @@ fn core_unavailable(error: &anyhow::Error) -> String {
     "couldn't check the token with this server, try again later.".to_string()
 }
 
+/// Bounds what one form costs core, which no rate limit does for a single
+/// request. The same number a personal API token may name.
+const MAX_REPOS_PER_TOKEN: usize = 256;
+
 /// Days a token lives when the form leaves the field empty, unless the
 /// operator's maximum is lower.
 const DEFAULT_LIFETIME_DAYS: u32 = 90;
@@ -230,6 +234,19 @@ async fn create_token(
         .collect();
     if names.is_empty() {
         return Err("a token needs at least one repo.".to_string());
+    }
+    if names.len() > MAX_REPOS_PER_TOKEN {
+        return Err(format!("a token names at most {MAX_REPOS_PER_TOKEN} repos."));
+    }
+    // One call for the lifetime, two for each repo.
+    let core_calls = 1 + 2 * names.len() as u32;
+    if !state.rate_limiter.check_token_form(
+        username,
+        core_calls,
+        state.rate_limit_token_max,
+        state.rate_limit_token_window,
+    ) {
+        return Err("too many tokens created in a short time, try again later.".to_string());
     }
     let max_days = state
         .core

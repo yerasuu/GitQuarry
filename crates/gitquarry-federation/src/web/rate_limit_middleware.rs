@@ -8,7 +8,7 @@
 use crate::access;
 use crate::state::FederationState;
 use axum::extract::Request;
-use axum::http::{StatusCode, header};
+use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use std::future::Future;
@@ -30,11 +30,32 @@ fn client_ip(req: &Request) -> String {
         .to_string()
 }
 
+/// How many calls to core a request makes at most, by whether its token
+/// resolves: what it counts for in the caller's bucket.
+#[derive(Clone, Copy)]
+struct CoreCalls {
+    public: u32,
+    token: u32,
+}
+
+/// Only the merge request routes make several, and a token's more than an
+/// anonymous caller's: without one a write is refused before asking core, and
+/// a read stops at finding the repo public. Must follow what
+/// [`super::api_pulls`] does.
+fn core_calls(method: &Method, path: &str) -> CoreCalls {
+    match (method.as_str(), path) {
+        ("POST", "/_api/pulls") => CoreCalls { public: 1, token: 6 },
+        ("POST", "/_api/pulls/comment" | "/_api/pulls/merge") => CoreCalls { public: 1, token: 3 },
+        (_, "/_api/pulls" | "/_api/pulls/detail") => CoreCalls { public: 2, token: 4 },
+        _ => CoreCalls { public: 1, token: 1 },
+    }
+}
+
 /// Takes the already-extracted bearer/IP strings, never the `Request`
 /// itself — holding a `&Request` across the `await`s below would make the
 /// enclosing future non-`Send` (its body type isn't `Sync`), which
 /// `axum::middleware::from_fn`'s boxed future requires.
-async fn check(state: &FederationState, bearer: Option<String>, ip: String) -> bool {
+async fn check(state: &FederationState, bearer: Option<String>, ip: String, cost: CoreCalls) -> bool {
     let (public_max, public_window) = (state.rate_limit_public_max, state.rate_limit_public_window);
     if let Some(secret) = bearer
         && state.rate_limiter.may_look_up_token(&ip, public_max, public_window)
@@ -42,9 +63,12 @@ async fn check(state: &FederationState, bearer: Option<String>, ip: String) -> b
         if let Ok(Some((owner, _token))) =
             access::resolve_by_token(state.backend.as_ref(), &state.cipher, &secret).await
         {
-            return state
-                .rate_limiter
-                .check_token(&owner, state.rate_limit_token_max, state.rate_limit_token_window);
+            return state.rate_limiter.check_token(
+                &owner,
+                cost.token,
+                state.rate_limit_token_max,
+                state.rate_limit_token_window,
+            );
         }
         state
             .rate_limiter
@@ -62,7 +86,7 @@ async fn check(state: &FederationState, bearer: Option<String>, ip: String) -> b
     } else {
         public_max
     };
-    state.rate_limiter.check_public(&ip, max, public_window)
+    state.rate_limiter.check_public(&ip, cost.public, max, public_window)
 }
 
 type BoxResponseFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
@@ -75,8 +99,9 @@ pub(super) fn layer(state: Arc<FederationState>) -> impl Fn(Request, Next) -> Bo
         let state = Arc::clone(&state);
         let bearer = bearer_token(&req);
         let ip = client_ip(&req);
+        let cost = core_calls(req.method(), req.uri().path());
         Box::pin(async move {
-            if !check(&state, bearer, ip).await {
+            if !check(&state, bearer, ip, cost).await {
                 return (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
             }
             next.run(req).await
