@@ -180,7 +180,7 @@ async fn an_entry_named_like_a_stored_peer_is_held_to_that_peer() {
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
     store_peer(&state, "b", "http://127.0.0.1:1", false).await;
-    store_peer(&state, "gone", "http://127.0.0.1:1", true).await;
+    store_peer(&state, "gone", "http://127.0.0.1:2", true).await;
     state
         .gossip
         .report("b", "https://squatter.example", "https://squatter.example", None);

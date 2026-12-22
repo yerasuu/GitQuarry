@@ -126,6 +126,9 @@ pub struct GossipTable {
     inner: RwLock<HashMap<String, Candidate>>,
     /// Held while the peers are read, so a burst of requests reads them once.
     vouched: tokio::sync::Mutex<Option<(Instant, Vec<GossipCandidateWire>)>>,
+    /// [`instance_key`] of every peer banned here, as last read: an instance
+    /// in it is neither dialed nor kept, whatever name it is announced under.
+    banned: RwLock<HashSet<String>>,
     unreachable: Backoff,
 }
 
@@ -155,6 +158,9 @@ impl GossipTable {
         let Some(instance) = instance_key(web_base_url) else {
             return;
         };
+        if self.is_banned(web_base_url) {
+            return;
+        }
         let now = Instant::now();
         let mut map = self.inner.write().expect("gossip table lock poisoned");
         let same_urls = |c: &Candidate| c.web_base_url == web_base_url && c.git_base_url == git_base_url;
@@ -216,9 +222,15 @@ impl GossipTable {
     /// Holds every entry named like a peer stored here to that peer: its own
     /// URLs replace whatever gossip reported under the name, and the entry of
     /// a banned peer, or of a name known here only from a sister's ban (no web
-    /// URL), goes. Whatever this instance linked or banned under a name
+    /// URL), goes, as does any other entry at a banned peer's address, which is
+    /// refused from then on. Whatever this instance linked or banned under a name
     /// is what it relays for that name, whoever announced it first.
     pub fn align_with_peers(&self, peers: &[Peer]) {
+        let banned = banned_instances(peers);
+        self.banned
+            .write()
+            .expect("gossip bans lock poisoned")
+            .clone_from(&banned);
         let mut map = self.inner.write().expect("gossip table lock poisoned");
         for peer in peers {
             if peer.banned || peer.web_base_url.is_empty() {
@@ -236,6 +248,16 @@ impl GossipTable {
                 entry.reported_by.clear();
             }
         }
+        map.retain(|_, c| !banned.contains(&c.instance));
+    }
+
+    fn is_banned(&self, web_base_url: &str) -> bool {
+        instance_key(web_base_url).is_some_and(|instance| {
+            self.banned
+                .read()
+                .expect("gossip bans lock poisoned")
+                .contains(&instance)
+        })
     }
 
     /// Drops what is out of date: a vouch the linked peer hasn't repeated and
@@ -314,17 +336,48 @@ impl GossipTable {
         cipher: &s3db::Cipher,
         transport: PeerTransport,
     ) -> anyhow::Result<Vec<GossipCandidateWire>> {
+        let linked = self.read_peers(backend, cipher, transport).await?;
+        Ok(random_sample(linked, MAX_RELAYED_CANDIDATES))
+    }
+
+    /// Brings the bans this table holds announces to up to date with the
+    /// bucket, at most [`VOUCHED_TTL`] old. Before anything is announced or
+    /// taken in: until the peers are read once, the table knows of no ban.
+    ///
+    /// # Errors
+    ///
+    /// When the peers can't be read.
+    pub async fn refresh_bans(
+        &self,
+        backend: &dyn s3db::Backend,
+        cipher: &s3db::Cipher,
+        transport: PeerTransport,
+    ) -> anyhow::Result<()> {
+        self.read_peers(backend, cipher, transport).await.map(drop)
+    }
+
+    /// All of [`Self::vouched_for`], with the table aligned to the peers
+    /// whenever they are read anew.
+    async fn read_peers(
+        &self,
+        backend: &dyn s3db::Backend,
+        cipher: &s3db::Cipher,
+        transport: PeerTransport,
+    ) -> anyhow::Result<Vec<GossipCandidateWire>> {
         let mut cached = self.vouched.lock().await;
         if let Some((read, linked)) = cached.as_ref()
             && read.elapsed() < VOUCHED_TTL
         {
-            return Ok(random_sample(linked.clone(), MAX_RELAYED_CANDIDATES));
+            return Ok(linked.clone());
         }
-        let linked: Vec<_> = crate::access::list_all_peers(backend, cipher)
-            .await?
+        let peers = crate::access::list_all_peers(backend, cipher).await?;
+        self.align_with_peers(&peers);
+        let linked: Vec<_> = peers
             .into_iter()
             .filter(|p| {
-                !p.banned && validate_gossip_candidate(&p.name, &p.web_base_url, &p.git_base_url, transport).is_ok()
+                !p.banned
+                    && !self.is_banned(&p.web_base_url)
+                    && validate_gossip_candidate(&p.name, &p.web_base_url, &p.git_base_url, transport).is_ok()
             })
             .map(|p| GossipCandidateWire {
                 name: p.name,
@@ -333,7 +386,7 @@ impl GossipTable {
             })
             .collect();
         *cached = Some((Instant::now(), linked.clone()));
-        Ok(random_sample(linked, MAX_RELAYED_CANDIDATES))
+        Ok(linked)
     }
 
     /// A bounded random sample of the table — what this instance answers an
@@ -389,11 +442,13 @@ impl GossipTable {
     ) -> Vec<GossipCandidateWire> {
         let now = Instant::now();
         let names: HashSet<&str> = peers.iter().map(|p| p.name.as_str()).collect();
+        let banned = banned_instances(peers);
         let instances: HashSet<String> = peers.iter().filter_map(|p| instance_key(&p.web_base_url)).collect();
         let sources: HashMap<&str, String> = peers
             .iter()
             .filter(|p| is_source(p))
             .filter_map(|p| Some((p.name.as_str(), instance_key(&p.web_base_url)?)))
+            .filter(|(_, instance)| !banned.contains(instance))
             .collect();
         let map = self.inner.read().expect("gossip table lock poisoned");
         let mut qualified: Vec<_> = map
@@ -434,6 +489,14 @@ fn random_sample(mut all: Vec<GossipCandidateWire>, n: usize) -> Vec<GossipCandi
     }
     all.truncate(n);
     all
+}
+
+fn banned_instances(peers: &[Peer]) -> HashSet<String> {
+    peers
+        .iter()
+        .filter(|p| p.banned)
+        .filter_map(|p| instance_key(&p.web_base_url))
+        .collect()
 }
 
 fn eviction_victim(map: &HashMap<String, Candidate>) -> Option<String> {
@@ -479,7 +542,9 @@ impl Checks {
             web_base_url,
             git_base_url,
         } = candidate;
-        if validate_gossip_candidate(name, web_base_url, git_base_url, self.transport).is_err() {
+        if validate_gossip_candidate(name, web_base_url, git_base_url, self.transport).is_err()
+            || self.gossip.is_banned(web_base_url)
+        {
             return;
         }
         let confirmed = Arc::clone(
@@ -626,6 +691,9 @@ async fn announce_and_verify(
     self_info: &GossipCandidateWire,
     transport: PeerTransport,
 ) {
+    if gossip.is_banned(seed_url) {
+        return;
+    }
     let sample = gossip.sample(32);
     let mut candidates = match crate::instance_client::announce(seed_url, self_info, &sample, transport).await {
         Ok(resp) => {
@@ -692,20 +760,21 @@ pub async fn run_auto_link_tick(
         .self_announce
         .as_ref()
         .and_then(|own| instance_key(&own.web_base_url));
-    let keys = |banned: bool| {
-        peers
-            .iter()
-            .filter(move |p| p.banned == banned)
-            .filter_map(|p| instance_key(&p.web_base_url))
-    };
+    let banned = banned_instances(&peers);
+    // Of a peer that is still to be asked: neither banned nor at a banned one's address.
+    let open = |p: &Peer| !p.banned && instance_key(&p.web_base_url).is_none_or(|instance| !banned.contains(&instance));
     let known = Arc::new(Known {
         sources: peers.iter().filter(|p| is_source(p)).map(|p| p.name.clone()).collect(),
-        linked: keys(false).collect(),
-        ignored: keys(true).chain(own.clone()).collect(),
+        linked: peers
+            .iter()
+            .filter(|p| !p.banned)
+            .filter_map(|p| instance_key(&p.web_base_url))
+            .collect(),
+        ignored: banned.iter().cloned().chain(own.clone()).collect(),
     });
     let checks = Arc::new(Checks::new(Arc::clone(gossip), CORROBORATE_CONCURRENCY, transport));
     let mut set = tokio::task::JoinSet::new();
-    for peer in peers.iter().filter(|p| !p.banned) {
+    for peer in peers.iter().filter(|p| open(p)) {
         set.spawn(corroborate_from(
             Arc::clone(&checks),
             peer.name.clone(),

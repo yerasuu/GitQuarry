@@ -36,8 +36,8 @@ serves for the running version.
 - `gitquarry-federation.toml` needs a new key, `instance_name`: what this
   instance calls itself in gossip and in a sister handshake, instead of its
   bucket's name or path. Set it to the name other instances linked this one
-  under (until now the bucket's), or have them link it again under the new
-  one; confirmed sisters are not affected.
+  under (until now the bucket's), or have them delete it and link it again
+  under the new one; confirmed sisters are not affected.
 
 ### Added
 
@@ -285,6 +285,15 @@ serves for the running version.
   anything: link more by hand, or lower it. To make an auto-linked peer a
   source, unlink it and link it again on `/_peers`; raising its access level
   doesn't.
+- A federation ban covers the instance's address (host and port of its web URL),
+  not only its name: under another name it can't be linked by hand, auto-linked,
+  announced or made a sister until it is unbanned. A sister's ban of a name not
+  linked here carries no web URL and still applies by name only.
+- An instance already linked can't be linked again under another name: delete
+  the old link first. Two links to one address made before this stay; delete
+  one of them on `/_peers`.
+- While the bucket can't be read, `/_federation/gossip/announce` answers 503,
+  since the bans can't be checked.
 - Unlinking a federation peer now deletes its sister secret on the `files`
   storage engine too, where it stayed in the bucket. For a peer unlinked before
   this, link it again and delete it, or end the sister status on the other side.

@@ -72,11 +72,11 @@ fn unlistable(state: &FederationState, listings: usize) -> (Arc<FederationState>
     (state, backend)
 }
 
-async fn link(state: &FederationState, name: &str) {
+async fn link(state: &FederationState, name: &str, url: &str) {
     let peer = Peer {
         name: name.to_string(),
-        web_base_url: "http://127.0.0.1:1".to_string(),
-        git_base_url: "http://127.0.0.1:1".to_string(),
+        web_base_url: url.to_string(),
+        git_base_url: url.to_string(),
         ..Default::default()
     };
     access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
@@ -99,7 +99,7 @@ async fn request(state: &Arc<FederationState>, req: axum::http::request::Builder
 async fn an_unreadable_peer_list_is_an_error_on_every_route_that_lists_it() {
     let dir = tempfile::tempdir().unwrap();
     let healthy = federation_state(dir.path(), "http://127.0.0.1:1");
-    link(&healthy, "acme").await;
+    link(&healthy, "acme", "http://127.0.0.1:1").await;
     let (state, _) = unlistable(&healthy, 0);
 
     for path in [
@@ -115,11 +115,25 @@ async fn an_unreadable_peer_list_is_an_error_on_every_route_that_lists_it() {
     }
 }
 
+/// The bans can't be checked, so nothing is taken in.
+#[tokio::test]
+async fn an_announce_is_refused_while_the_bans_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _) = unlistable(&federation_state(dir.path(), "http://127.0.0.1:1"), 0);
+    let url = "http://127.0.0.1:1";
+    let body = serde_json::json!({"instance": {"name": "x", "web_base_url": url, "git_base_url": url}});
+
+    let page = request(&state, Request::post("/_federation/gossip/announce"), &body.to_string()).await;
+
+    assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE, "{}", page.body);
+    assert!(!page.body.contains("bucket unreadable"), "{}", page.body);
+}
+
 #[tokio::test]
 async fn an_action_that_worked_says_so_when_the_list_after_it_fails() {
     let dir = tempfile::tempdir().unwrap();
     let healthy = federation_state(dir.path(), "http://127.0.0.1:1");
-    link(&healthy, "acme").await;
+    link(&healthy, "acme", "http://127.0.0.1:1").await;
     let (state, _) = unlistable(&healthy, 0);
 
     let form = "csrf=csrf-from-core&action=set_access_level&name=acme&access_level=browse_only";
@@ -164,7 +178,7 @@ async fn a_failed_read_of_the_ban_list_never_makes_a_sister_lift_the_bans() {
     let app = router(b_flaky);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    link(&b, "spammer").await;
+    link(&b, "spammer", "http://127.0.0.1:2").await;
     peer::ban(b.backend.as_ref(), &b.cipher, "spammer", "spam", "admin", AllowInsecure)
         .await
         .unwrap();
@@ -177,7 +191,7 @@ async fn a_failed_read_of_the_ban_list_never_makes_a_sister_lift_the_bans() {
     access::put_peer(a.backend.as_ref(), &a.cipher, &sister_of_a, None)
         .await
         .unwrap();
-    link(&b, "a").await;
+    link(&b, "a", "http://127.0.0.1:1").await;
     for (state, name) in [(&a, "b"), (&b, "a")] {
         sister::request(state.backend.as_ref(), &state.cipher, name)
             .await

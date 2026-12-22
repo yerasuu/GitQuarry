@@ -131,6 +131,10 @@ async fn run() -> Result<()> {
     );
     shutdown.spawn(async move {
         if let Some(self_info) = &tick_state.self_announce {
+            let (backend, cipher) = (tick_state.backend.as_ref(), tick_state.cipher.as_ref());
+            if let Err(e) = tick_state.gossip.refresh_bans(backend, cipher, peer_transport).await {
+                tracing::warn!(target: "gitquarry_federation", error = %format!("{e:#}"), "couldn't read the bans before contacting the seeds; the first gossip tick drops what is banned");
+            }
             // The bootstrap only fills the in-memory gossip table, so a drain
             // drops it rather than wait for seeds that may never answer.
             tokio::select! {

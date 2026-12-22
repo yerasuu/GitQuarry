@@ -81,8 +81,8 @@ pub struct SisterBanEntry {
     pub banned_at: Option<String>,
 }
 
-/// Admin/moderator action: `Err` if `name` isn't linked at all, is banned, was
-/// auto-linked via gossip, or is already a sister. Raises the *local* flag
+/// Admin/moderator action: `Err` if `name` isn't linked at all, is banned
+/// (its address under another name included), was auto-linked via gossip, or is already a sister. Raises the *local* flag
 /// and stages a fresh handshake secret for `name`, returned for the
 /// caller to offer in the handshake — the outbound HTTP call itself is the
 /// caller's job (`web::peers`), same domain/web split every other action
@@ -97,6 +97,7 @@ pub async fn request(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resu
     if peer.banned {
         return Err(UserError::new(format!("'{name}' is banned — unban it first")).into());
     }
+    refuse_banned_address(backend, cipher, &peer).await?;
     if peer.auto_linked {
         return Err(UserError::new(format!(
             "'{name}' was auto-linked via gossip — sister status requires a manually-linked peer"
@@ -111,6 +112,19 @@ pub async fn request(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resu
     let secret = access::generate_secret();
     access::set_peer_credential(backend, cipher, &instance_uid(), &peer, &secret, "sister handshake").await?;
     Ok(secret)
+}
+
+/// An instance linked under two names, one of them banned, is banned: its
+/// other name must not get it a handshake.
+async fn refuse_banned_address(backend: &dyn Backend, cipher: &Cipher, peer: &Peer) -> Result<()> {
+    if let Some(ban) = access::ban_at(backend, cipher, &peer.web_base_url).await? {
+        return Err(UserError::new(format!(
+            "'{}' is the instance banned here as '{}' — unban it first",
+            peer.name, ban.name
+        ))
+        .into());
+    }
+    Ok(())
 }
 
 /// Inbound `POST /_federation/sister/verify`, the other half of
@@ -129,7 +143,9 @@ pub async fn verify_staged_secret(
         return Ok(false);
     }
     let stored = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await?;
-    Ok(stored.is_some_and(|c| secrets_match(&c.secret, secret)))
+    // The secret first: anyone can call this, and looking for a ban reads every peer.
+    Ok(stored.is_some_and(|c| secrets_match(&c.secret, secret))
+        && access::ban_at(backend, cipher, &peer.web_base_url).await?.is_none())
 }
 
 fn secrets_match(stored: &str, offered: &str) -> bool {
@@ -177,9 +193,10 @@ pub async fn receive_handshake(
     // retry path this comment documents permanently unreachable.
     if peer.sister_confirmed {
         let current = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await?;
-        return Ok(current.is_some_and(|c| secrets_match(&c.secret, secret)));
+        return Ok(current.is_some_and(|c| secrets_match(&c.secret, secret))
+            && access::ban_at(backend, cipher, &peer.web_base_url).await?.is_none());
     }
-    if !peer.sister_requested {
+    if !peer.sister_requested || access::ban_at(backend, cipher, &peer.web_base_url).await?.is_some() {
         return Ok(false);
     }
     if !crate::instance_client::verify_sister_secret(&peer.web_base_url, own_name, secret, transport).await? {
@@ -192,6 +209,9 @@ pub async fn receive_handshake(
     else {
         return Ok(false);
     };
+    if access::ban_at(backend, cipher, &peer.web_base_url).await?.is_some() {
+        return Ok(false);
+    }
     // Secret first: a peer marked confirmed while still holding this side's
     // own staged secret would fail every sister call until re-handshaken.
     store_shared_secret(backend, cipher, &peer, secret).await?;
@@ -211,6 +231,7 @@ pub async fn confirm_after_handshake(backend: &dyn Backend, cipher: &Cipher, nam
     if peer.banned {
         return Err(UserError::new(format!("'{name}' was banned during the handshake")).into());
     }
+    refuse_banned_address(backend, cipher, &peer).await?;
     peer.sister_confirmed = true;
     access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
     store_shared_secret(backend, cipher, &peer, secret).await

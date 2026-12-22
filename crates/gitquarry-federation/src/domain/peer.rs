@@ -36,6 +36,10 @@ use s3db::{Backend, Cas, Cipher};
 /// and is replaced; an admin's link follows the sisters again, while gossip's
 /// keeps [`Peer::sister_ban_overridden`], which wasn't its decision to drop.
 ///
+/// `Err` too if the instance at `web_base_url` is banned, or already linked,
+/// under another name: a ban is of the instance, and one linked twice would
+/// have two access levels and two bans to keep.
+///
 /// `transport` decides whether `http://` URLs, and internal addresses for
 /// the git URL, are accepted; a gossip auto-link and a manual add are held
 /// to the same rule. An auto-link's git URL must also be on its web URL's
@@ -111,6 +115,7 @@ pub(crate) async fn check_new(
         ))
         .into());
     }
+    refuse_known_instance(backend, cipher, name, web_base_url).await?;
     if auto_linked {
         require_same_host(web_base_url, git_base_url).map_err(UserError::from_check)?;
     }
@@ -120,6 +125,8 @@ pub(crate) async fn check_new(
     verify_instance(web_base_url, transport)
         .await
         .map_err(UserError::from_check)?;
+    // Again, since the dials take seconds in which it may have been banned or linked.
+    refuse_known_instance(backend, cipher, name, web_base_url).await?;
     let stub = existing.filter(Peer::is_stub);
     let peer = Peer {
         name: name.to_string(),
@@ -134,6 +141,28 @@ pub(crate) async fn check_new(
     };
     let replaces = etag.filter(|_| stub.is_some());
     Ok(CheckedPeer { peer, replaces })
+}
+
+/// Refuses the instance at `web_base_url` if it is stored under a name other
+/// than `name`, saying what to do about that one first.
+async fn refuse_known_instance(backend: &dyn Backend, cipher: &Cipher, name: &str, web_base_url: &str) -> Result<()> {
+    let mut known = access::peers_at(backend, cipher, web_base_url).await?;
+    known.retain(|p| p.name != name);
+    let refusal = if let Some(banned) = known.iter().find(|p| p.banned) {
+        format!(
+            "the instance at {web_base_url} was banned as '{}' ({}) — unban it first",
+            banned.name,
+            banned.ban_reason.as_deref().unwrap_or("no reason recorded")
+        )
+    } else if let Some(linked) = known.first() {
+        format!(
+            "the instance at {web_base_url} is already linked as '{0}' — delete '{0}' first to link it under another name",
+            linked.name
+        )
+    } else {
+        return Ok(());
+    };
+    Err(UserError::new(refusal).into())
 }
 
 /// Moderator/admin action: raises or lowers an existing linked peer's

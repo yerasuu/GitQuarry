@@ -4,6 +4,7 @@
 
 use crate::entities::Peer;
 use crate::user_error::UserError;
+use crate::validate::instance_key;
 use anyhow::{Result, bail};
 use s3db::{Backend, Cas, Cipher};
 
@@ -64,6 +65,27 @@ fn is_peer(record: &Peer) -> bool {
 /// Fetches one linked or banned peer by name — `None` means "no such peer".
 pub async fn get_peer(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<Option<Peer>> {
     Ok(Peer::get(backend, cipher, name).await?.0.filter(is_peer))
+}
+
+/// The linked or banned peers of the instance at `web_base_url`, told by
+/// [`instance_key`]: a name is free to change, so what holds for an instance
+/// has to be looked up by where it answers.
+pub(crate) async fn peers_at(backend: &dyn Backend, cipher: &Cipher, web_base_url: &str) -> Result<Vec<Peer>> {
+    let Some(instance) = instance_key(web_base_url) else {
+        return Ok(Vec::new());
+    };
+    let mut peers = list_all_peers(backend, cipher).await?;
+    peers.retain(|p| instance_key(&p.web_base_url).as_ref() == Some(&instance));
+    Ok(peers)
+}
+
+/// The ban that cuts off the instance at `web_base_url`, under whatever name
+/// it was banned.
+pub(crate) async fn ban_at(backend: &dyn Backend, cipher: &Cipher, web_base_url: &str) -> Result<Option<Peer>> {
+    Ok(peers_at(backend, cipher, web_base_url)
+        .await?
+        .into_iter()
+        .find(|p| p.banned))
 }
 
 /// CAS-writes one peer's full record to its own key.

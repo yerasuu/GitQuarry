@@ -24,10 +24,23 @@ fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response()
 }
 
+fn unavailable(error: &anyhow::Error) -> Response {
+    tracing::warn!(target: "gitquarry_federation::gossip", error = %format!("{error:#}"), "couldn't list the linked peers");
+    (StatusCode::SERVICE_UNAVAILABLE, "linked peers unavailable").into_response()
+}
+
 pub(crate) async fn handler_announce(State(state): State_, body: Bytes) -> Response {
     let Ok(mut req) = serde_json::from_slice::<AnnounceRequest>(&body) else {
         return (StatusCode::BAD_REQUEST, "invalid JSON body").into_response();
     };
+
+    if let Err(e) = state
+        .gossip
+        .refresh_bans(state.backend.as_ref(), &state.cipher, state.peer_transport)
+        .await
+    {
+        return unavailable(&e);
+    }
 
     // `req.instance.name` is whatever the anonymous caller typed, so a relayed
     // entry carries no reporter: crediting it would let anyone speak as each
@@ -97,9 +110,6 @@ pub(crate) async fn handler_peers(State(state): State_, Query(query): Query<Peer
                 ..Default::default()
             },
         ),
-        Err(e) => {
-            tracing::warn!(target: "gitquarry_federation::gossip", error = %format!("{e:#}"), "couldn't list the linked peers");
-            (StatusCode::SERVICE_UNAVAILABLE, "linked peers unavailable").into_response()
-        }
+        Err(e) => unavailable(&e),
     }
 }

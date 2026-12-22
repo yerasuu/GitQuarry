@@ -205,8 +205,8 @@ async fn add(state: &FederationState, name: &str, url: &str, auto_linked: bool) 
 async fn an_unbanned_name_can_be_linked_and_gossip_doing_it_keeps_the_unban() {
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
-    let url = spawn_instance().await;
     for name in ["by-admin", "by-gossip"] {
+        let url = spawn_instance().await;
         event(&state, "sis", name, BanAction::Ban).await;
         unban(&state, name).await;
         assert!(add(&state, name, &url, name == "by-gossip").await, "{name}");

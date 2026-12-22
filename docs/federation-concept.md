@@ -227,7 +227,9 @@ that rule under another name keeps working and can be managed and unlinked.
 The peer name is also the key under which bans, credentials and gossip refer to
 it. Linking validates the name and both URLs and does a live
 `GET <web>/_api/instance` round trip; a dead or non-gitquarry URL is refused, as
-is re-adding a name that is currently banned (unban first).
+is re-adding a name that is currently banned (unban first), or linking an
+address (host and port of the web URL) that is banned or already linked under
+another name: an instance that changed its name is deleted, then linked anew.
 
 ### URL rules (link time, gossip, core's fetch)
 
@@ -279,6 +281,10 @@ a banned peer is cut off whatever its level.
   old level).
 - A banned peer cannot be deleted (the ban would be lost); unban first. A banned
   peer is never auto-linked and is not asked for gossip.
+- A ban covers the host and port of the peer's web URL, whatever name comes with
+  it: a manual link, an auto-link, an announce and a sister handshake are all
+  refused until the unban. A ban-only stub from a sister has no web URL, so it
+  covers the name alone.
 - Banned peers are left out of `/_internal-out/peers` and `peer-repos`, so they
   vanish from the index and search.
 
