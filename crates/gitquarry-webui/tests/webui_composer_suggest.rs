@@ -231,8 +231,8 @@ async fn a_logged_in_outsider_gets_no_names_on_a_public_group_repo() {
 }
 
 #[tokio::test]
-async fn reporters_group_members_and_admins_still_get_names() {
-    let (f, app, alice) = logged_in().await;
+async fn group_members_and_admins_get_the_whole_chain_and_a_reporter_only_the_grants() {
+    let (f, app, _alice) = logged_in().await;
     team_group(&f).await;
     user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Reporter), Locale::En)
         .await
@@ -240,11 +240,34 @@ async fn reporters_group_members_and_admins_still_get_names() {
     gitquarry_test_support::user(&f.ctx, "root", true).await;
     let gina = Session::login(&app, "gina").await;
     let root = Session::login(&app, "root").await;
-    let expected = serde_json::json!([{ "username": "alice" }, { "username": "gina" }, { "username": "olga" }]);
-    for (who, session) in [("alice", &alice), ("gina", &gina), ("root", &root)] {
+    let everyone = serde_json::json!([{ "username": "alice" }, { "username": "gina" }, { "username": "olga" }]);
+    for (who, session) in [("gina", &gina), ("root", &root)] {
         let page = session.get(&app, "/_users/suggest?repo=team/proj&q=").await;
         assert_eq!(page.status, StatusCode::OK, "{who}: {}", page.body);
-        assert_eq!(json(&page.body), expected, "{who}");
+        assert_eq!(json(&page.body), everyone, "{who}");
+    }
+}
+
+#[tokio::test]
+async fn a_repo_reporter_outside_the_group_cannot_enumerate_its_members() {
+    let (f, app, alice) = logged_in().await;
+    team_group(&f).await;
+    user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Reporter), Locale::En)
+        .await
+        .unwrap();
+    for q in ["", "g", "o", "gina", "olga"] {
+        let page = alice.get(&app, &format!("/_users/suggest?repo=team/proj&q={q}")).await;
+        assert_eq!(page.status, StatusCode::OK, "q={q}: {}", page.body);
+        let names: Vec<_> = json(&page.body)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["username"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(
+            names.iter().all(|n| n == "alice"),
+            "q={q}: group members leaked: {names:?}"
+        );
     }
 }
 

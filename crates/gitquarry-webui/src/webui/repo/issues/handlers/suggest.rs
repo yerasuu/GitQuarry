@@ -100,12 +100,14 @@ pub(crate) async fn handler_issues_suggest(
 /// as `[{username}]`, for the `@` completion.
 ///
 /// Candidates are only people holding a grant on `repo`: an explicit
-/// per-repo permission, membership of the repo's group chain, or the owner of
-/// a personal namespace. The instance's user list is never searched, so the
-/// endpoint can't be used to enumerate accounts.
+/// per-repo permission (or a legacy team scoped to it) or the owner of a
+/// personal namespace. Members of the repo's group chain are added only for a
+/// caller who may read that member list on `/_group/<path>` (a global admin
+/// or a group member), so a grant on this one repo never reveals the group.
+/// The instance's user list is never searched, so the endpoint can't be used
+/// to enumerate accounts.
 ///
-/// That list is the repo's member list, which `/_group/<path>` hides from
-/// non-members, so only a caller entitled to it (see [`may_list_members`])
+/// Only a caller entitled to see who holds a grant (see [`may_list_members`])
 /// gets names; anyone else who can merely view the repo gets `[]`, the same
 /// answer as a query matching nobody.
 pub(crate) async fn handler_users_suggest(
@@ -134,26 +136,33 @@ pub(crate) async fn handler_users_suggest(
     for (user, _perm) in access::list_repo_permissions(&backend, &ctx.cipher, &resolved.uid).await? {
         names.insert(user.username);
     }
-    if let Some(namespace) = namespace {
-        let mut uids: BTreeSet<Uid> = BTreeSet::new();
-        for group in &chain {
+    // Group members are only reachable through the group chain, not through
+    // a grant on this repo, so they are listed just for the callers who may
+    // read that member list on `/_group/<path>`. Otherwise a lone per-repo
+    // Reporter grant would enumerate the whole group.
+    let sees_group = me.is_admin || chain.iter().any(|g| g.role_of(&me.uid).is_some());
+    let mut uids: BTreeSet<Uid> = BTreeSet::new();
+    for group in &chain {
+        if sees_group {
             uids.extend(group.effective_members().into_keys());
-            let scoped = group
-                .legacy_teams
-                .iter()
-                .filter(|team| team.repos.as_ref().is_some_and(|repos| repos.contains(&resolved.uid)));
-            for team in scoped {
-                uids.extend(team.members.iter().cloned());
-            }
         }
-        for uid in uids {
-            if let Some(user) = access::resolve_user_uid(backend.as_ref(), &ctx.cipher, &uid).await? {
-                names.insert(user.username);
-            }
+        let scoped = group
+            .legacy_teams
+            .iter()
+            .filter(|team| team.repos.as_ref().is_some_and(|repos| repos.contains(&resolved.uid)));
+        for team in scoped {
+            uids.extend(team.members.iter().cloned());
         }
-        if let Some(owner) = access::get_user(backend.as_ref(), &ctx.cipher, namespace).await?.0 {
-            names.insert(owner.username);
+    }
+    for uid in uids {
+        if let Some(user) = access::resolve_user_uid(backend.as_ref(), &ctx.cipher, &uid).await? {
+            names.insert(user.username);
         }
+    }
+    if let Some(namespace) = namespace
+        && let Some(owner) = access::get_user(backend.as_ref(), &ctx.cipher, namespace).await?.0
+    {
+        names.insert(owner.username);
     }
     let entitled = may_list_members(&me, &chain, namespace, &resolved.uid);
     let found: Vec<_> = names
@@ -167,9 +176,10 @@ pub(crate) async fn handler_users_suggest(
 
 /// Whether `me` may see who holds a grant on the repo `repo_uid`: a global
 /// admin, the owner of its personal namespace, a member of its group chain at
-/// any tier (the same rule `/_group/<path>` applies to its member list), or
-/// someone granted at least `Reporter` on the repo itself, explicitly or
-/// through a legacy team scoped to it.
+/// any tier, or someone granted at least `Reporter` on the repo itself,
+/// explicitly or through a legacy team scoped to it. This is the right to see
+/// the repo's own grantees; the group's wider member list stays behind the
+/// stricter `/_group/<path>` rule.
 ///
 /// Deliberately not `access::effective_permission_for_user`: that falls back
 /// to `default_permission`, which every account may carry and which says
