@@ -217,6 +217,8 @@ serves for the running version.
   the ban sync until it was deleted.
 - `/_peers` says so on a linked peer whose sister ban was lifted here, since
   sisters' bans for it are ignored from then on.
+- Federation logs every ban and unban sent to a sister, or why it wasn't
+  delivered, and every one from a sister that is refused or ignored here.
 - Deleting a sister while its ban list is being applied no longer leaves bans
   behind that nothing would lift.
 - Bans left here by a sister deleted under an earlier version are lifted at

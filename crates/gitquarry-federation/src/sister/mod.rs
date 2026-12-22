@@ -29,7 +29,7 @@ use crate::user_error::UserError;
 use crate::validate::{
     MAX_BAN_REASON_CHARS, MAX_BANNED_BY_CHARS, PeerTransport, clamp_ban_text, validate_git_base_url,
 };
-use anyhow::Result;
+use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cipher};
@@ -42,6 +42,8 @@ use subtle::ConstantTimeEq;
 fn instance_uid() -> Uid {
     Uid::default()
 }
+
+const MAX_LOGGED_NAME_CHARS: usize = 128;
 
 /// Whether ban sync runs with `peer`, in either direction. A ban suspends it
 /// without ending the relationship: both sides stay `sister_confirmed`, so an
@@ -262,11 +264,12 @@ pub const MAX_BANS_PER_SISTER: usize = 500;
 /// the next round, so a sudden mass ban arrives slowly enough to be noticed.
 pub const MAX_NEW_BANS_PER_ROUND: usize = 50;
 
-/// What became of an event: nothing left to do, a ban stored, or a new ban
-/// past the sister's [`BanBudget`].
+/// What became of an event: nothing left to do, a ban stored, a ban ignored
+/// for a peer unbanned here, or a new ban past the sister's [`BanBudget`].
 enum Applied {
     Done,
     BanStored,
+    Overridden,
     OverBudget,
 }
 
@@ -343,6 +346,10 @@ pub async fn apply_ban_event(
 ) -> Result<()> {
     match apply_one(backend, cipher, sister_name, event, &mut BanBudget::new(1)).await? {
         Applied::Done | Applied::BanStored => Ok(()),
+        Applied::Overridden => {
+            tracing::info!(target: "gitquarry_federation::sister", sister = %sister_name, peer = %event.peer_name, "sister ban ignored: an admin here lifted it");
+            Ok(())
+        }
         Applied::OverBudget => Err(UserError::new(format!(
             "'{sister_name}' already has {MAX_BANS_PER_SISTER} bans standing here"
         ))
@@ -375,7 +382,7 @@ async fn apply_one(
             ))
             .into());
         }
-        (BanAction::Ban, Some(peer)) if peer.sister_ban_overridden => return Ok(Applied::Done),
+        (BanAction::Ban, Some(peer)) if peer.sister_ban_overridden => return Ok(Applied::Overridden),
         (BanAction::Ban, existing) => {
             if existing.is_none() {
                 access::validate_new_peer_name(&event.peer_name).map_err(UserError::from_check)?;
@@ -518,20 +525,43 @@ pub async fn push_ban_event(backend: &dyn Backend, cipher: &Cipher, event: &BanE
         }
     };
     for sister in sisters {
-        let Ok(Some(secret)) = credential_for(backend, cipher, &sister.name).await else {
-            continue;
-        };
-        if let Err(e) =
-            crate::instance_client::send_sister_ban_event(&sister.web_base_url, &secret, event, transport).await
-        {
-            tracing::warn!(
+        match push_to(backend, cipher, &sister, event, transport).await {
+            Ok(()) => tracing::info!(
                 target: "gitquarry_federation::sister",
                 sister = %sister.name,
+                peer = %event.peer_name,
+                action = ?event.action,
+                "sister ban event sent"
+            ),
+            Err(e) => tracing::warn!(
+                target: "gitquarry_federation::sister",
+                sister = %sister.name,
+                peer = %event.peer_name,
+                action = ?event.action,
                 error = %format!("{e:#}"),
-                "sister ban-event push failed"
-            );
+                "sister ban event not delivered; the sister learns of it at its next reconciliation"
+            ),
         }
     }
+}
+
+async fn push_to(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    sister: &Peer,
+    event: &BanEventWire,
+    transport: PeerTransport,
+) -> Result<()> {
+    let Some(secret) = credential_for(backend, cipher, &sister.name).await? else {
+        bail!("no secret stored for it, or it was banned a moment ago");
+    };
+    crate::instance_client::send_sister_ban_event(&sister.web_base_url, &secret, event, transport).await
+}
+
+/// A peer name another instance sent, fit for one log line whether or not it
+/// is a valid one.
+pub(crate) fn loggable_name(name: &str) -> String {
+    clamp_ban_text(name, MAX_LOGGED_NAME_CHARS)
 }
 
 /// One full reconciliation round against `sister` (section 7 step 2):
@@ -574,7 +604,8 @@ pub async fn reconcile_with_sister(
         // One entry the sister got wrong (an invalid name or URL) must not
         // hold back every other ban in the same list.
         match apply_one(backend, cipher, &sister.name, &event, &mut budget).await {
-            Ok(Applied::Done) => {}
+            // Not logged: the list repeats it every round.
+            Ok(Applied::Done | Applied::Overridden) => {}
             Ok(Applied::BanStored) => {
                 if !still_applies(backend, cipher, sister, &entry.peer_name).await? {
                     return Ok(());
@@ -584,7 +615,7 @@ pub async fn reconcile_with_sister(
             Err(e) => tracing::warn!(
                 target: "gitquarry_federation::sister",
                 sister = %sister.name,
-                peer = %entry.peer_name,
+                peer = %loggable_name(&entry.peer_name),
                 error = %format!("{e:#}"),
                 "skipped a sister ban entry"
             ),

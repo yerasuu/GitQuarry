@@ -43,6 +43,13 @@ fn failure(error: &anyhow::Error, what: &str) -> Response {
     json_error(status, &explain(what, error))
 }
 
+/// Logged, as it is what a sister banned or unlinked here gets while its side
+/// still syncs. At `info` only, since anyone can cause it.
+fn unknown_sister() -> Response {
+    tracing::info!(target: "gitquarry_federation::web::sister", "sister call refused: unknown sister credential");
+    json_error(StatusCode::UNAUTHORIZED, "unknown sister credential")
+}
+
 fn bearer_token(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     Some(value.strip_prefix("Bearer ")?.trim().to_string())
@@ -113,7 +120,7 @@ pub(crate) async fn handler_ban_event_post(State(state): State_, headers: Header
     };
     let sister_peer = match sister::sister_by_secret(state.backend.as_ref(), &state.cipher, &secret).await {
         Ok(Some(peer)) => peer,
-        Ok(None) => return json_error(StatusCode::UNAUTHORIZED, "unknown sister credential"),
+        Ok(None) => return unknown_sister(),
         Err(e) => return storage_unavailable(&e),
     };
     let Ok(event) = serde_json::from_slice::<BanEventWire>(&body) else {
@@ -124,7 +131,17 @@ pub(crate) async fn handler_ban_event_post(State(state): State_, headers: Header
             state.peer_repos.forget();
             json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
         }
-        Err(e) => failure(&e, "applying the ban event"),
+        Err(e) => {
+            tracing::warn!(
+                target: "gitquarry_federation::web::sister",
+                sister = %sister_peer.name,
+                peer = %sister::loggable_name(&event.peer_name),
+                action = ?event.action,
+                error = %format!("{e:#}"),
+                "sister ban event refused"
+            );
+            failure(&e, "applying the ban event")
+        }
     }
 }
 
@@ -138,7 +155,7 @@ pub(crate) async fn handler_bans_get(State(state): State_, headers: HeaderMap) -
     };
     match sister::sister_by_secret(state.backend.as_ref(), &state.cipher, &secret).await {
         Ok(Some(_)) => {}
-        Ok(None) => return json_error(StatusCode::UNAUTHORIZED, "unknown sister credential"),
+        Ok(None) => return unknown_sister(),
         Err(e) => return storage_unavailable(&e),
     }
     let peers = match access::list_all_peers(state.backend.as_ref(), &state.cipher).await {
