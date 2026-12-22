@@ -422,6 +422,14 @@ msg!(mirror_invalid_retention_days() {
     Locale::Es => "los días de retención deben ser un número entre 1 y 365.",
     Locale::En => "retention days must be a number between 1 and 365.",
 });
+msg!(mirror_field_label_release_trash_retention() {
+    Locale::Es => "días en la papelera de una release o asset que borró este mirror, antes de purgarse para siempre (0 = nunca)",
+    Locale::En => "days a release or asset this mirror deleted stays in the trash before it is purged for good (0 = never)",
+});
+msg!(mirror_invalid_release_trash_retention() {
+    Locale::Es => "los días en la papelera deben ser un número entre 0 (nunca se purga) y 365.",
+    Locale::En => "days in the trash must be a number between 0 (never purged) and 365.",
+});
 msg!(deletions_auto_warning() {
     Locale::Es => "Atención: con borrados automáticos la siguiente sincronización puede borrar refs locales (ramas y tags) sin pedir confirmación. Cada borrado se puede restaurar mientras dure la retención.",
     Locale::En => "Warning: with automatic deletions the next sync may delete local refs (branches and tags) without asking. Each deletion can be restored for as long as the retention lasts.",

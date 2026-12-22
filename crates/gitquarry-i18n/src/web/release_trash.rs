@@ -5,8 +5,8 @@ use super::super::{Locale, msg};
 
 msg!(heading() { Locale::Es => "papelera de releases", Locale::En => "release trash" });
 msg!(prose() {
-    Locale::Es => "Releases y assets que un mirror o un usuario borró y que aún se pueden restaurar. Purgar los borra para siempre.",
-    Locale::En => "Releases and assets that a mirror or a user deleted and that can still be restored. Purging deletes them for good.",
+    Locale::Es => "Releases y assets que un mirror o un usuario borró y que aún se pueden restaurar. Purgar los borra para siempre; lo que borró un mirror se purga solo al cumplir los días de papelera de ese mirror (30 si no se cambian).",
+    Locale::En => "Releases and assets that a mirror or a user deleted and that can still be restored. Purging deletes them for good; what a mirror deleted is purged by itself after that mirror's days in the trash (30 unless changed).",
 });
 msg!(none() { Locale::Es => "La papelera está vacía.", Locale::En => "The trash is empty." });
 msg!(header_tag() { Locale::Es => "tag", Locale::En => "tag" });

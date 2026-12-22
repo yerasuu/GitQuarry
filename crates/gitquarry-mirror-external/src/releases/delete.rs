@@ -455,6 +455,12 @@ fn held_back(candidates: &[Candidate]) -> String {
 }
 
 impl Target<'_> {
+    /// The mirror even when a user approved the deletion and is its actor:
+    /// the retention that purges the record later is this mirror's.
+    fn trash_origin(&self) -> String {
+        format!("mirror:{}", self.mirror.id)
+    }
+
     async fn delete(&self, doomed: &Doomed, actor: &str, repo: &str) -> Result<Applied> {
         let tag = self.tag;
         let detail = match doomed {
@@ -463,7 +469,7 @@ impl Target<'_> {
                 let cause = TrashCause {
                     deleted_by: actor,
                     reason: &reason,
-                    origin: actor,
+                    origin: &self.trash_origin(),
                 };
                 // At the etag the deletion was judged on, so a local edit
                 // since the plan is never what goes to the trash.
@@ -532,7 +538,7 @@ impl Target<'_> {
                 let cause = TrashCause {
                     deleted_by: actor,
                     reason: &reason,
-                    origin: actor,
+                    origin: &self.trash_origin(),
                 };
                 let id = self.resolved.remote.trash_asset_at(tag, name, sha256, cause).await?;
                 format!(

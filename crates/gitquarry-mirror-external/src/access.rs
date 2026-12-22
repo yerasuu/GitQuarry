@@ -303,13 +303,17 @@ pub enum RefStatusReason {
 ///   `move_tags` off, `max_deletions_per_run` `None`, every `on_diverge`
 ///   class `Manual`, `sync_priority` 50, no reasons, and the default 30
 ///   days of `applied_retention_days` — exactly what the older binary did.
+///   `release_trash_retention_days` is the exception: missing, it means 30
+///   days too, and older binaries never purged the release trash.
 /// - An older binary reading a mirror saved by a newer one ignores the
 ///   fields it doesn't know, and drops them the next time it rewrites the
 ///   mirror, which every sync tick does (`update_mirror`). After a
 ///   downgrade every mirror therefore falls back to syncing all tags with
 ///   deletions, tag moves and automatic conflict resolution off, the side
 ///   that overwrites nothing, and deletion records kept for the default 30
-///   days; the settings have to be set again after upgrading back.
+///   days; the settings have to be set again after upgrading back. A
+///   `release_trash_retention_days` of 0 is among them: until it is set
+///   again, the upgraded binary purges.
 /// - A value a later binary adds to [`RefDeletionMode`], [`OnDiverge`] or
 ///   [`RefStatusReason`] reads as `Off`, `Manual` or `Unknown`, never as a
 ///   failure to read the mirror.
@@ -358,6 +362,11 @@ pub struct ExternalMirror {
     /// keeps for that restore; see [`Self::applied_retention`] for `None`.
     #[serde(default)]
     pub applied_retention_days: Option<u32>,
+    /// Days a release or asset this mirror deleted here stays in the release
+    /// trash before its bytes are deleted for good, 0 for never; see
+    /// [`Self::release_trash_retention`] for `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_trash_retention_days: Option<u32>,
     #[serde(default)]
     pub on_diverge: ConflictPolicy,
     #[serde(default)]
@@ -482,6 +491,20 @@ impl ExternalMirror {
         let days = self.applied_retention_days.unwrap_or(DEFAULT_APPLIED_RETENTION_DAYS);
         std::time::Duration::from_secs(u64::from(days) * 24 * 60 * 60)
     }
+
+    /// How long what this mirror moved to the release trash is kept there:
+    /// `release_trash_retention_days`, or
+    /// [`DEFAULT_RELEASE_TRASH_RETENTION_DAYS`]. `None` when it is 0: only a
+    /// person purges it then. A run of the mirror purges what is older.
+    pub fn release_trash_retention(&self) -> Option<std::time::Duration> {
+        match self
+            .release_trash_retention_days
+            .unwrap_or(DEFAULT_RELEASE_TRASH_RETENTION_DAYS)
+        {
+            0 => None,
+            days => Some(std::time::Duration::from_secs(u64::from(days) * 24 * 60 * 60)),
+        }
+    }
 }
 
 /// How long the record of an applied deletion is kept when
@@ -491,6 +514,14 @@ pub const DEFAULT_APPLIED_RETENTION_DAYS: u32 = 30;
 /// Highest `applied_retention_days` accepted. Every record keeps its ref's
 /// objects through `gitquarry repack`, storage that no ref reaches.
 pub const MAX_APPLIED_RETENTION_DAYS: u32 = 365;
+
+/// How long the release trash keeps what a mirror deleted when
+/// `release_trash_retention_days` is unset.
+pub const DEFAULT_RELEASE_TRASH_RETENTION_DAYS: u32 = 30;
+
+/// Highest `release_trash_retention_days` accepted; 0 is how to keep the
+/// trash for longer.
+pub const MAX_RELEASE_TRASH_RETENTION_DAYS: u32 = 365;
 
 /// Highest `max_deletions_per_run` accepted. The cap exists to stop a
 /// misconfigured remote from wiping a repo in one run; a value past this is
@@ -529,6 +560,14 @@ pub fn validate_external_mirror(mirror: &ExternalMirror) -> Result<()> {
         && !(1..=MAX_APPLIED_RETENTION_DAYS).contains(&days)
     {
         bail!("deletion records must be kept between 1 and {MAX_APPLIED_RETENTION_DAYS} days");
+    }
+    if mirror
+        .release_trash_retention_days
+        .is_some_and(|days| days > MAX_RELEASE_TRASH_RETENTION_DAYS)
+    {
+        bail!(
+            "the release trash must be kept between 1 and {MAX_RELEASE_TRASH_RETENTION_DAYS} days, or 0 to never purge it"
+        );
     }
     if mirror.sync_priority.0 > SyncPriority::MAX {
         bail!("sync priority must be between 0 and {}", SyncPriority::MAX);

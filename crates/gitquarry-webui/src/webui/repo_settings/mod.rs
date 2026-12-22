@@ -791,6 +791,11 @@ pub(crate) struct RepoConfForm {
     /// Empty means the default of 30 days.
     #[serde(default)]
     applied_retention_days: String,
+    /// Empty means the default of 30 days, 0 never. Absent keeps what the
+    /// mirror has: read as empty, a page loaded before the field existed
+    /// would turn on the purge of a mirror set to never.
+    #[serde(default)]
+    release_trash_retention_days: Option<String>,
     /// Empty means the default priority.
     #[serde(default)]
     sync_priority: String,

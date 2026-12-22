@@ -334,7 +334,8 @@ Purpose: a credential issued for one forge never reaches another.
 ## 4. Accepted design: data model (planned: task #256)
 
 New fields on `ExternalMirror`, all `#[serde(default)]` and all off by default,
-so an unchanged mirror behaves exactly as before.
+so an unchanged mirror behaves exactly as before. The exception, by the owner's
+choice, is `release_trash_retention_days`, which purges unless set to 0.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
@@ -343,6 +344,7 @@ so an unchanged mirror behaves exactly as before.
 | `move_tags` | bool | false | allow moving an existing, unprotected tag with a lease (§6) |
 | `max_deletions_per_run` | number | 5 | per-run cap (§7); the effective cap is the smaller of this and 10 % of `last_synced` |
 | `applied_retention_days` | number, 1-365 | 30 | days the record of an applied deletion is kept, restorable, with its objects kept by `repack` (§8.1, #286) `[V]` |
+| `release_trash_retention_days` | number, 0-365 | 30 | days what this mirror deleted stays in the release trash before its bytes are purged; 0 = never (§8.2) `[V]` |
 | `sync_releases` | bool | false | enables the release phase (§9; planned: task #266) |
 | conflict policy per class | `ConflictPolicy` for branches, tags, releases, assets | `Manual` | level of automatic resolution (§6.2; model in #256, behaviour for branches and tags built in #298, releases in #520, assets stored with no effect) |
 | `sync_priority` | number | 0 | orders mirrors of one repo and breaks ties (§6.2) |
@@ -866,14 +868,26 @@ would mean decrypting and re-sealing, and leaving it in place makes
 with the same tag is deleted. So: a `release-trash/` record in core holds the
 metadata (`deleted_at`, `deleted_by = mirror:<id>`, reason) while the assets
 stay sealed where they are, and `delete_release` respects a trashed tag
-instead of sweeping it with the next deletion of the same tag. Purging is
-manual today: only the web purge button and `gitquarry mirror releases-trash
-purge` call `purge_trashed`, and nothing is purged in the background. An
-automatic purge after a configurable retention (30 days, like soft repo
-deletion, `deleted_at` / `restore` in `domain::repo`) is future work. A button
-and a command restore it (M10). The trash enters the backup inventory (M13); the sealed bytes count
+instead of sweeping it with the next deletion of the same tag. The web purge
+button and `gitquarry mirror releases-trash purge` call `purge_trashed`. A
+button and a command restore it (M10). The trash enters the backup inventory (M13); the sealed bytes count
 against the owner's quota during retention — decision D1 of #510. A manual
 delete by a user stays as today, with confirmation.
+
+**Retention.** `ExternalMirror::release_trash_retention_days` (0 to 365,
+`None` = `DEFAULT_RELEASE_TRASH_RETENTION_DAYS` = 30, 0 = never), read through
+`ExternalMirror::release_trash_retention`. The runs that purge expired deletion
+records (§8.1) also purge what the same mirror (`origin`) moved to the trash
+longer ago (`deletion::release_trash_retention`), 50 records at most, audited
+as `release.trash.purge` by `mirror:<id>`. Unlike §8.1's records these take the
+bytes with them, so `Remote::purge_expired_trash` keeps every record in doubt:
+status, origin and age are judged on the record that the claim's CAS replaces,
+so a restore that lands first wins; a `Restored` or `Restoring` record is never
+touched; and `deleted_at` must exist, agree with the second in the record's id
+and not precede the release's or its assets' own dates, which is what a clock
+that ran behind leaves. A clock that runs ahead can't be told apart and purges
+early. An older binary drops the field on its next rewrite of the mirror, and
+0 with it. The records of a removed mirror have no retention and stay.
 
 ### 8.3 Forced sync and overwrite record (#296) `[V]` (`force/`)
 

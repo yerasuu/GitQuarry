@@ -115,6 +115,15 @@ fn apply_sync_settings(
         "" => None,
         days => Some(days.parse().map_err(|_| t::mirror_invalid_retention_days(locale))?),
     };
+    if let Some(days) = &form.release_trash_retention_days {
+        mirror.release_trash_retention_days = match days.trim() {
+            "" => None,
+            days => Some(
+                days.parse()
+                    .map_err(|_| t::mirror_invalid_release_trash_retention(locale))?,
+            ),
+        };
+    }
     mirror.sync_priority = match form.sync_priority.trim() {
         "" => SyncPriority::default(),
         priority => SyncPriority(priority.parse().map_err(|_| t::mirror_invalid_sync_priority(locale))?),
@@ -535,6 +544,11 @@ fn render_mirror_form(
                 (t::mirror_field_label_retention_days(locale)) " "
                 input type="number" name="applied_retention_days" min="1" max=(access::MAX_APPLIED_RETENTION_DAYS)
                     value=[m.applied_retention_days] placeholder=(t::mirror_retention_days_placeholder(locale));
+            }
+            label {
+                (t::mirror_field_label_release_trash_retention(locale)) " "
+                input type="number" name="release_trash_retention_days" min="0" max=(access::MAX_RELEASE_TRASH_RETENTION_DAYS)
+                    value=[m.release_trash_retention_days] placeholder=(t::mirror_retention_days_placeholder(locale));
             }
             p class="hint" { (t::mirror_deletions_hint(locale)) }
             // Always there, so choosing "automatic" in the select is read

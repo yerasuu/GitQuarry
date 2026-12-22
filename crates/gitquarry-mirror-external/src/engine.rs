@@ -1086,6 +1086,11 @@ pub async fn sync_mirror_once(
     {
         warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired forced-overwrite records");
     }
+    if trigger.may_change_history_or_delete()
+        && let Err(e) = crate::deletion::purge_expired_releases(ctx, resolved, &mirror.id).await
+    {
+        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge the expired release trash");
+    }
     Ok(report)
 }
 

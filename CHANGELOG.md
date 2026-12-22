@@ -59,7 +59,11 @@ serves for the running version.
 - A release trash: what a mirror deletes here is kept, bytes included, and
   restored or purged from the mirrors tab or with `gitquarry mirror
   releases-trash list|restore|purge` (`mirror restore --release TAG`).
-  Nothing is purged automatically.
+  **A mirror's sync deletes for good what that mirror put in the trash more
+  than 30 days ago**, freeing its quota. The mirror's new setting
+  `release_trash_retention_days` changes the days (up to 365), and 0 turns the
+  purge off. What a user or a removed mirror left there is never purged
+  automatically.
 - `[mirrors.forges."HOST"] asset_trusted_cidrs`: private ranges an asset
   download redirect from that forge may reach, for one whose asset storage is
   on a private network.

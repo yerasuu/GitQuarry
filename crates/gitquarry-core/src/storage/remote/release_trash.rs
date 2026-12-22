@@ -15,9 +15,13 @@
 //! proceeds from the other's state. Without that a restore landing between
 //! the purge's read of the live release and its deletes left a live release
 //! listing deleted objects.
+//!
+//! [`Remote::purge_expired_trash`] is the same purge decided by age instead of
+//! by a person, so it adds refusals of its own and keeps whatever is in doubt.
 
 use super::{AssetMeta, RELEASE_META_SUFFIX, RELEASES_PREFIX, ReleaseMeta, Remote};
 use crate::crypto::Cipher;
+use crate::storage::audit::format_unix_secs;
 use crate::storage::{Backend, Cas, cas_retry_backoff, get_json, list_all_keys, put_json};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -52,6 +56,12 @@ impl TrashId {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The second the record was written under. `None` when it doesn't fit,
+    /// which only a record nobody here wrote can cause.
+    fn secs(&self) -> Option<u64> {
+        self.0.rsplit_once('-').and_then(|(_, secs)| secs.parse().ok())
     }
 }
 
@@ -139,6 +149,40 @@ pub struct TrashedRelease {
     pub origin: String,
     #[serde(default)]
     pub status: TrashStatus,
+}
+
+impl TrashedRelease {
+    /// Whether the record under `id` was certainly deleted before the unix
+    /// second `cutoff` and still holds what it deleted. The bytes can't be
+    /// brought back, so anything its stamps leave in doubt answers `false`:
+    ///
+    /// - no `deleted_at`, or one the id contradicts;
+    /// - a deletion older than the release or an asset it holds, which is what
+    ///   a host whose clock ran behind (a board without a battery-backed one,
+    ///   before it reaches a time server) leaves, and which would look long
+    ///   expired once the clock is right;
+    /// - any status but `Trashed` or `Purging`: a restored record's objects
+    ///   are live, a `Restoring` one's may be.
+    fn expired(&self, id: &TrashId, cutoff: u64) -> bool {
+        let deleted_at = self.deleted_at;
+        let deleted_stamp = format_unix_secs(deleted_at);
+        // Same fixed-width `YYYY-MM-DDTHH:MM:SSZ` on both sides, so the
+        // string order is the time order; a stamp of another shape is doubt,
+        // an empty one says nothing.
+        let not_after =
+            |stamp: &str| stamp.is_empty() || (stamp.len() == deleted_stamp.len() && stamp <= deleted_stamp.as_str());
+        matches!(self.status, TrashStatus::Trashed | TrashStatus::Purging)
+            && self.kind != TrashKind::Unknown
+            && deleted_at != 0
+            && deleted_at < cutoff
+            && id
+                .secs()
+                .and_then(|secs| secs.checked_sub(deleted_at))
+                .is_some_and(|bumped| bumped < ID_ATTEMPTS)
+            && self.meta.updated_at.is_none_or(|edited| edited <= deleted_at)
+            && not_after(&self.meta.created_at)
+            && self.meta.assets.iter().all(|a| not_after(&a.uploaded_at))
+    }
 }
 
 /// Who and why, stored on the record as given.
@@ -479,14 +523,20 @@ impl Remote {
         Ok((record, etag))
     }
 
-    /// Moves the record to `to` by CAS on its etag, from one of `from`, and
-    /// returns it as written. Any other status, or a kind written by a newer
-    /// version, is [`TrashRefusal::NotTrashed`].
-    async fn claim(&self, id: &TrashId, from: &[TrashStatus], to: TrashStatus) -> Result<TrashedRelease> {
+    /// Moves the record to `to` by CAS on its etag, if `eligible` accepts it
+    /// as it is at that etag, and returns it as written. A record it doesn't
+    /// accept, or a kind written by a newer version, is
+    /// [`TrashRefusal::NotTrashed`].
+    async fn claim(
+        &self,
+        id: &TrashId,
+        eligible: impl Fn(&TrashedRelease) -> bool,
+        to: TrashStatus,
+    ) -> Result<TrashedRelease> {
         let mut tag = String::new();
         for attempt in 1..=WRITE_ATTEMPTS {
             let (mut record, etag) = self.get_record(id).await?;
-            if !from.contains(&record.status) || record.kind == TrashKind::Unknown {
+            if !eligible(&record) || record.kind == TrashKind::Unknown {
                 return Err(TrashRefusal::NotTrashed(id.clone()).into());
             }
             record.status = to;
@@ -531,7 +581,7 @@ impl Remote {
         let mut record = self
             .claim(
                 id,
-                &[TrashStatus::Trashed, TrashStatus::Restoring],
+                |record| matches!(record.status, TrashStatus::Trashed | TrashStatus::Restoring),
                 TrashStatus::Restoring,
             )
             .await?;
@@ -609,8 +659,80 @@ impl Remote {
             return self.drop_record(id).await;
         }
         let record = self
-            .claim(id, &[TrashStatus::Trashed, TrashStatus::Purging], TrashStatus::Purging)
+            .claim(
+                id,
+                |record| matches!(record.status, TrashStatus::Trashed | TrashStatus::Purging),
+                TrashStatus::Purging,
+            )
             .await?;
+        self.purge_claimed(id, &record).await
+    }
+
+    /// The ids of the records, of any tag, that may have been deleted before
+    /// the unix second `cutoff`, oldest first. Read from the key names alone,
+    /// so it costs one listing whatever the trash holds; each is only a
+    /// candidate for [`Self::purge_expired_trash`], which reads the record.
+    ///
+    /// # Errors
+    ///
+    /// The listing fails.
+    pub async fn trash_older_than(&self, cutoff: u64) -> Result<Vec<TrashId>> {
+        let dir = self.key(&format!("{TRASH_PREFIX}/"));
+        let mut old: Vec<(u64, TrashId)> = list_all_keys(self.backend.as_ref(), &dir)
+            .await?
+            .iter()
+            .filter_map(|key| {
+                let id: TrashId = key.strip_prefix(&dir)?.strip_suffix(RECORD_SUFFIX)?.parse().ok()?;
+                Some((id.secs()?, id))
+            })
+            .filter(|(secs, _)| *secs < cutoff)
+            .collect();
+        old.sort_by_key(|(secs, _)| *secs);
+        Ok(old.into_iter().map(|(_, id)| id).collect())
+    }
+
+    /// [`Self::purge_trashed`] of the record only if `origin` deleted it and
+    /// it was deleted before the unix second `cutoff`: for a retention, where
+    /// nobody looked at the record. Returns the record purged.
+    ///
+    /// `None`, with nothing changed, when it must be kept: it is gone, another
+    /// origin's, restored, being restored, written by a newer version, or its
+    /// stamps don't prove its age. All of it is judged on the record as the
+    /// claim's CAS replaces it, so a restore that lands after the caller chose
+    /// `id` always wins. A restored record is kept too, unlike in
+    /// [`Self::purge_trashed`]: it holds no bytes, only what happened.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::purge_trashed`] but the refusals above.
+    pub async fn purge_expired_trash(&self, id: &TrashId, origin: &str, cutoff: u64) -> Result<Option<TrashedRelease>> {
+        let claimed = self
+            .claim(
+                id,
+                |record| record.origin == origin && record.expired(id, cutoff),
+                TrashStatus::Purging,
+            )
+            .await;
+        let record = match claimed {
+            Ok(record) => record,
+            Err(e)
+                if matches!(
+                    e.downcast_ref::<TrashRefusal>(),
+                    Some(TrashRefusal::NoRecord(_) | TrashRefusal::NotTrashed(_))
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        self.purge_claimed(id, &record).await?;
+        Ok(Some(record))
+    }
+
+    /// Deletes the objects of a record already claimed as
+    /// [`TrashStatus::Purging`], but those something else still lists, then
+    /// the record.
+    async fn purge_claimed(&self, id: &TrashId, record: &TrashedRelease) -> Result<()> {
         let tag = &record.meta.tag;
         // The trash is read before the live release, so a trash of the live
         // release landing between the two reads is in neither: it writes its

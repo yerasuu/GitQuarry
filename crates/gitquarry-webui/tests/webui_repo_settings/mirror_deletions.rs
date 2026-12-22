@@ -184,6 +184,53 @@ async fn the_form_takes_retention_days_and_warns_about_auto() {
 }
 
 #[tokio::test]
+async fn the_form_sets_the_release_trash_retention_and_an_older_page_keeps_it() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let id = seed(&gq, RefDeletionMode::Off).await.id;
+    let uid = gq.resolved().await.uid;
+    let stored = async || {
+        let (mirror, etag) = gitquarry_mirror_external::domain::get(&gq.ctx, &uid, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        (mirror.release_trash_retention_days, etag)
+    };
+    assert_eq!(stored().await.0, None);
+
+    for (posted, expected) in [
+        (Some("0"), Some(0)),
+        // A page loaded before the field existed: "never" must survive it.
+        (None, Some(0)),
+        (Some("366"), Some(0)),
+        (Some("many"), Some(0)),
+        (Some("90"), Some(90)),
+        (Some(""), None),
+    ] {
+        let etag = stored().await.1;
+        let mut fields = vec![
+            ("conf_action", "edit_mirror"),
+            ("mirror_id", id.as_str()),
+            ("mirror_etag", etag.as_str()),
+            ("remote_url", "https://github.com/acme/demo.git"),
+            ("token", ""),
+            ("direction", "bidirectional"),
+        ];
+        fields.extend(posted.map(|days| ("release_trash_retention_days", days)));
+        let saved = gq.save(&root, &fields).await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+        let refused = matches!(posted, Some("366" | "many"));
+        assert_eq!(saved.body.contains("flash-err"), refused, "{posted:?}: {}", saved.body);
+        assert_eq!(stored().await.0, expected, "{posted:?}");
+    }
+    let html = page(&gq).await;
+    assert!(
+        html.contains(r#"name="release_trash_retention_days" min="0" max="365""#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
 async fn a_retention_out_of_range_or_not_a_number_is_refused() {
     let gq = Instance::new().await;
     let root = gq.login("root").await;

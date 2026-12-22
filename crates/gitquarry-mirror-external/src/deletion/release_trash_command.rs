@@ -38,8 +38,11 @@ else lists the ids. Audited as release.trash.restore.
 
 purge deletes a record's bytes for good. By id it needs --apply and the same
 id again in --confirm-id. --older-than-days N purges, with --apply, every
-record deleted more than N days ago that is trashed, restored or half purged;
-nothing is purged in the background. Audited as release.trash.purge.
+record deleted more than N days ago that is trashed, restored or half purged.
+Audited as release.trash.purge.
+
+A mirror's sync purges by itself what that mirror deleted longer ago than its
+release_trash_retention_days (30 by default, 0 for never; mirrors tab).
 
 Without --apply both only say what they would do.";
 
@@ -229,7 +232,7 @@ pub(crate) async fn run(rest: &[String]) -> Result<()> {
             if apply {
                 for entry in &chosen {
                     remote.purge_trashed(&entry.id).await.map_err(refusal_context)?;
-                    audit(&ctx, &args.repo, "release.trash.purge", entry).await;
+                    audit(&ctx, &args.repo, super::AUDIT_RELEASE_TRASH_PURGED, entry).await;
                 }
             } else if !chosen.is_empty() {
                 tracing::info!("(dry-run -- run again with --apply to purge)");

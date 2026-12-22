@@ -221,10 +221,22 @@ gitquarry mirror restore --release TAG  --repo OWNER/NAME [--apply]
   same id again in `--confirm-id`; the web button asks for the id too.
   `--older-than-days N` purges every record deleted more than N days ago.
   Audited as `release.trash.purge`.
-- **There is no automatic retention.** Nothing purges the trash in the
-  background: records stay until someone purges them, and until then their
-  bytes count against the owner's quota (the quota sums live assets and the
-  trash, read from their metadata).
+- **Automatic purge.** A mirror's sync purges what that mirror deleted once it
+  has been in the trash for the mirror's `release_trash_retention_days` (mirrors
+  tab; 30 by default, 1 to 365, **0 to never purge**). The bytes are gone for
+  good. It runs with the periodic sweep and "sync now" of an enabled mirror, at
+  most 50 records a run, oldest first, and each one is audited as
+  `release.trash.purge` by `mirror:<id>`. Until then the bytes count against
+  the owner's quota (the quota sums live assets and the trash, read from their
+  metadata).
+- The automatic purge keeps, for a person to purge, whatever it can't be sure
+  about: what a user or another mirror deleted (a removed or disabled mirror's
+  records stay), a restored record or one being restored, one written by a newer
+  version, and one whose deletion date is missing, contradicts its id, or is
+  earlier than the release or an asset in it (a server whose clock was behind).
+  It goes by the server's clock: keep it synchronised.
+- Deletions approved before this version under `confirm` name the approver as
+  their origin, so they stay until someone purges them.
 
 ## Limits
 

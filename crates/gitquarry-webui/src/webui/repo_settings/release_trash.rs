@@ -16,11 +16,11 @@ use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::{TrashEntry, TrashId, TrashKind, TrashRefusal, TrashStatus};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::release_trash as t;
+use gitquarry_mirror_external::deletion::AUDIT_RELEASE_TRASH_PURGED;
 use gitquarry_wire::time::format_unix_secs;
 use maud::{Markup, PreEscaped, html};
 
 const AUDIT_RESTORED: &str = "release.trash.restore";
-const AUDIT_PURGED: &str = "release.trash.purge";
 
 pub(crate) async fn fetch_release_trash(resolved: &ResolvedRepo) -> Result<Vec<TrashEntry>> {
     resolved.remote.list_release_trash(None).await
@@ -69,7 +69,11 @@ pub(super) async fn save_release_trash(
     };
     match outcome {
         Ok(Cas::Ok) => {
-            let action = if purging { AUDIT_PURGED } else { AUDIT_RESTORED };
+            let action = if purging {
+                AUDIT_RELEASE_TRASH_PURGED
+            } else {
+                AUDIT_RESTORED
+            };
             gitquarry_core::storage::audit::record(
                 ctx.backend().as_ref(),
                 &ctx.cipher,

@@ -260,6 +260,11 @@ async fn a_release_deleted_on_the_forge_waits_in_the_queue_until_approved() {
     let trash = w.repo.remote.list_release_trash(Some("v1")).await.unwrap();
     assert_eq!(trash.len(), 1);
     assert_eq!(trash[0].record.deleted_by, "alice");
+    assert_eq!(
+        trash[0].record.origin,
+        format!("mirror:{}", w.mirror.id),
+        "an approved deletion is still the mirror's, so its retention applies"
+    );
     let deleted = w.audited(releases::AUDIT_RELEASE_DELETED).await;
     assert!(deleted.len() == 1 && deleted[0].starts_with("alice "), "{deleted:?}");
     assert!(w.queue().await.is_empty(), "the spent approval stayed queued");

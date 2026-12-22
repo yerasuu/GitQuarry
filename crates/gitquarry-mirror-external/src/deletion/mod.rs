@@ -16,6 +16,7 @@ mod plan;
 mod preview;
 mod release_queue;
 mod release_trash_command;
+mod release_trash_retention;
 mod restore;
 
 pub(crate) use apply::run_deletions;
@@ -33,6 +34,8 @@ pub use plan::{
 pub use preview::{DeletionPreview, preview_deletions};
 pub use release_queue::{MAX_QUEUED_RELEASE_DELETIONS, PendingRelease, approve_release, cancel_release};
 pub(crate) use release_queue::{remove_release_entry, sync_release_queue};
+pub use release_trash_retention::AUDIT_RELEASE_TRASH_PURGED;
+pub(crate) use release_trash_retention::purge_expired_releases;
 pub use restore::{
     AUDIT_DELETION_RESTORED, RestorePlan, RestoreRefused, RestoreRequest, preview_restore, restorable,
     restore_deleted_ref,
