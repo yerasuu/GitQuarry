@@ -172,7 +172,8 @@ serves for the running version.
   those in `.gitquarry/ISSUE_TEMPLATE/`.
 - The `#` and `@` completion (`/_issues/suggest`, `/_users/suggest`) answers
   429 past 120 lookups a minute per account.
-- A deleted repository is no longer readable while it waits to be purged. Its pages, raw files and merge requests answered anyone who could read it before, on the web and through the federation API (`/_api/pulls`, `/_api/repos`). It now answers as a repository that doesn't exist, except to an admin on the web, and no list shows it.
+- A deleted repository is no longer readable while it waits to be purged. Its pages, raw files and merge requests answered anyone who could read it before, on the web and through the federation API (`/_api/pulls`, `/_api/repos`). It now answers as a repository that doesn't exist, except to an admin on the web, and no list shows it. Nor can it be changed: whoever had write permission could still create or delete its tags, branches and releases, upload assets and save its settings from the web. Only restoring it is left to its owner.
+- A fork's page and a merge request from a fork no longer name the other repository to someone who can't see it listed. In `/_api/v1`, a merge request's `source_repo` is `null` when the fork is deleted or the token can't see it; `source_repo_uid` is unchanged.
 - `tracker_url`, `artifacts_url`, `federation_url` and the modules' `core_internal_url` log a warning at startup when they are `http://` to another host, since every request carries the internal secret; `gitquarry config check` shows it for the three in `gitquarry.toml`. Use `https://` or a private network. `gitquarry-federation`'s warnings for `allow_non_loopback` now say the same, and an `https://` `core_internal_url` no longer triggers one.
 - Only a repo the peer lists as public can be forked from it. Before, anyone
   who knew the name of a peer's unlisted repo could fork it, which made a
