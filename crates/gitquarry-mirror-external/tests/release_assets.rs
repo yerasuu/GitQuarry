@@ -1,0 +1,607 @@
+//! Release assets (§9.3) through the sweep that syncs them, against
+//! `FakeGitHub`: pushed and pulled with their sha256 checked both ways,
+//! replaced on a content change, deleted only under the mirror's deletion
+//! rules, held at the owner's quota and the pass's budget.
+
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::domain::release;
+use gitquarry_core::storage::entities::OwnerRef;
+use gitquarry_core::storage::remote::TrashKind;
+use gitquarry_forge_clients::github::GitHubForge;
+use gitquarry_forge_clients::{Pacing, ReleaseApi, ReleaseFields};
+use gitquarry_i18n::Locale;
+use gitquarry_mirror_external::access::{
+    ExternalMirror, ExternalMirrorProvider, RefDeletionMode, ReleaseSyncState, SyncDirection,
+};
+use gitquarry_mirror_external::domain;
+use gitquarry_mirror_external::engine::{self, SyncTrigger};
+use gitquarry_mirror_external::publish::MirrorToken;
+use gitquarry_mirror_external::release_link;
+use gitquarry_mirror_external::releases::{self, AssetSkip, ReleaseSide};
+use gitquarry_test_support::fake_github::FakeGitHub;
+use gitquarry_test_support::{Work, account, ctx, git};
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+
+struct World {
+    _dir: tempfile::TempDir,
+    _work: Work,
+    ctx: AppContext,
+    repo: ResolvedRepo,
+    mirror: ExternalMirror,
+    fake: FakeGitHub,
+}
+
+/// A repo with `main` and tag `v1`, and a GitHub mirror of it on the fake
+/// with release sync on and `deletions` as given.
+async fn world(deletions: RefDeletionMode) -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let repo = ctx.create_repo("team/proj").await.unwrap().unwrap();
+    let work = Work::new().await;
+    work.commit(&[("f.txt", "one\n")], "one").await;
+    git(work.path(), &["tag", "v1"]).await;
+    work.push(&repo, "refs/heads/main").await;
+
+    let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
+        .await
+        .unwrap();
+    settings.mirror_extra_hosts.push("http://127.0.0.1".to_string());
+    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
+        .await
+        .unwrap();
+
+    let fake = FakeGitHub::start("acme", "demo").await;
+    let mirror = domain::create(
+        &ctx,
+        &repo.uid,
+        ExternalMirror {
+            remote_url: fake.repo_url("acme", "demo"),
+            token: MirrorToken::new(fake.token.clone()),
+            provider: ExternalMirrorProvider::GitHub,
+            direction: SyncDirection::Bidirectional,
+            enabled: true,
+            sync_releases: true,
+            deletions,
+            label: "github".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    World {
+        _dir: dir,
+        _work: work,
+        ctx,
+        repo,
+        mirror,
+        fake,
+    }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn fields(title: &str) -> ReleaseFields {
+    ReleaseFields {
+        title: title.to_string(),
+        notes: String::new(),
+        draft: false,
+        prerelease: false,
+    }
+}
+
+impl World {
+    async fn sweep(&self) {
+        engine::sync_repo_mirrors(&self.ctx, &self.repo, SyncTrigger::Sweep)
+            .await
+            .unwrap();
+    }
+
+    async fn pass(&self, trigger: SyncTrigger) -> releases::ReleaseReport {
+        releases::sync_releases_once(&self.ctx, &self.repo, &self.mirror, trigger, 0)
+            .await
+            .unwrap()
+    }
+
+    async fn stored(&self) -> ExternalMirror {
+        domain::get(&self.ctx, &self.repo.uid, &self.mirror.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+    }
+
+    async fn asset_state(&self, name: &str) -> Option<ReleaseSyncState> {
+        self.stored()
+            .await
+            .release_asset_status
+            .get("v1")
+            .and_then(|assets| assets.get(name))
+            .cloned()
+    }
+
+    async fn local_release(&self) {
+        release::create(
+            &self.ctx,
+            &self.repo,
+            "v1",
+            "One",
+            "",
+            false,
+            false,
+            "alice",
+            Locale::En,
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn add_local_asset(&self, name: &str, bytes: &[u8]) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), bytes).unwrap();
+        let cas = release::add_asset(
+            &self.ctx,
+            &self.repo,
+            release::NewAsset {
+                tag: "v1",
+                filename: name,
+                source: file.path(),
+                size: bytes.len() as u64,
+                sha256: &sha256(bytes),
+                uploaded_by: "alice",
+                signature: None,
+                locale: Locale::En,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(cas, gitquarry_core::storage::Cas::Ok);
+    }
+
+    /// The local asset's bytes, decrypted, or `None` when there is none.
+    async fn local_asset(&self, name: &str) -> Option<Vec<u8>> {
+        let asset = release::find_asset(&self.repo, "v1", name, Locale::En).await.ok()?;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        self.repo
+            .remote
+            .download_asset("v1", asset.object_name(), &path)
+            .await
+            .unwrap();
+        Some(std::fs::read(path).unwrap())
+    }
+
+    fn forge(&self) -> GitHubForge {
+        let pacing = Pacing {
+            min_write_gap: Duration::ZERO,
+            max_attempts: 1,
+            max_inline_wait: Duration::from_secs(5),
+        };
+        GitHubForge::with_pacing(&self.fake.repo_url("acme", "demo"), &self.fake.token, pacing).unwrap()
+    }
+
+    /// The forge's release for `v1`, created once the ref phase pushed the
+    /// tag there.
+    async fn forge_release(&self) -> u64 {
+        self.forge().create_release("v1", &fields("One")).await.unwrap().id
+    }
+
+    async fn upload_forge_asset(&self, release_id: u64, name: &str, bytes: &[u8]) -> u64 {
+        self.forge()
+            .upload_asset(
+                release_id,
+                name,
+                Box::new(std::io::Cursor::new(bytes.to_vec())),
+                bytes.len() as u64,
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    /// The forge's assets named `name`, as `(bytes, id)`.
+    fn forge_assets(&self, name: &str) -> Vec<(Vec<u8>, u64)> {
+        self.fake
+            .assets()
+            .into_iter()
+            .filter(|a| a.name == name)
+            .map(|a| (a.body, a.id))
+            .collect()
+    }
+
+    fn uploads(&self) -> usize {
+        self.fake
+            .requests()
+            .iter()
+            .filter(|r| r.method == "POST" && r.path.starts_with("/api/uploads/"))
+            .count()
+    }
+
+    fn downloads(&self) -> usize {
+        self.fake.requests().iter().filter(|r| r.method == "DOWNLOAD").count()
+    }
+
+    async fn entry(&self, name: &str) -> Option<release_link::ExternalReleaseAsset> {
+        release_link::get_release_link(
+            self.ctx.backend().as_ref(),
+            &self.ctx.cipher,
+            &self.repo.uid,
+            &self.mirror.id,
+            "v1",
+        )
+        .await
+        .unwrap()
+        .0
+        .and_then(|link| link.assets.get(name).cloned())
+    }
+}
+
+#[tokio::test]
+async fn a_local_asset_is_uploaded_verified_and_left_alone() {
+    let w = world(RefDeletionMode::Off).await;
+    w.local_release().await;
+    w.add_local_asset("app.bin", b"local bytes").await;
+    w.sweep().await;
+
+    assert_eq!(w.forge_assets("app.bin").len(), 1);
+    assert_eq!(w.forge_assets("app.bin")[0].0, b"local bytes");
+    let entry = w.entry("app.bin").await.unwrap();
+    assert_eq!(entry.sha256, sha256(b"local bytes"));
+    assert_eq!(w.asset_state("app.bin").await, None);
+
+    w.sweep().await;
+    w.sweep().await;
+    assert_eq!(w.uploads(), 1, "an unchanged asset was uploaded again");
+    assert_eq!(w.downloads(), 0, "the forge's copy of a pushed asset was pulled back");
+}
+
+#[tokio::test]
+async fn generated_source_archives_are_not_uploaded() {
+    let w = world(RefDeletionMode::Off).await;
+    let (mut config, etag) = w.repo.remote.get_repo_config().await.unwrap();
+    config.full_name = "team/proj".to_string();
+    gitquarry_core::storage::settings::put_repo_config(
+        w.ctx.backend().as_ref(),
+        w.repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &w.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    w.local_release().await;
+    w.add_local_asset("proj-v1.tar.gz", b"archive").await;
+    w.add_local_asset("notes.txt", b"notes").await;
+    w.sweep().await;
+
+    assert!(w.forge_assets("proj-v1.tar.gz").is_empty());
+    assert_eq!(w.forge_assets("notes.txt").len(), 1);
+}
+
+#[tokio::test]
+async fn a_forge_asset_is_downloaded_into_the_local_release() {
+    let w = world(RefDeletionMode::Off).await;
+    w.sweep().await;
+    let id = w.forge_release().await;
+    w.upload_forge_asset(id, "tool.tgz", b"forge bytes").await;
+    w.sweep().await;
+
+    assert_eq!(w.local_asset("tool.tgz").await.as_deref(), Some(&b"forge bytes"[..]));
+    let stored = release::find_asset(&w.repo, "v1", "tool.tgz", Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(stored.sha256, sha256(b"forge bytes"));
+    assert_eq!(stored.uploaded_by, format!("mirror:{}", w.mirror.id));
+    assert!(stored.signature.is_none());
+
+    w.sweep().await;
+    assert_eq!(w.downloads(), 1, "an unchanged asset was downloaded again");
+    assert_eq!(w.uploads(), 1, "the pulled asset was pushed back");
+}
+
+#[tokio::test]
+async fn a_local_change_replaces_the_forge_asset() {
+    let w = world(RefDeletionMode::Off).await;
+    w.local_release().await;
+    w.add_local_asset("app.bin", b"v1 bytes").await;
+    w.sweep().await;
+    let old_id = w.forge_assets("app.bin")[0].1;
+
+    release::remove_asset(&w.repo, "v1", "app.bin", Locale::En)
+        .await
+        .unwrap();
+    w.add_local_asset("app.bin", b"v2 bytes").await;
+    let report = w.pass(SyncTrigger::Sweep).await;
+
+    assert_eq!(
+        report.assets_written,
+        vec![("v1".to_string(), "app.bin".to_string(), ReleaseSide::Remote)]
+    );
+    let forge = w.forge_assets("app.bin");
+    assert_eq!(forge.len(), 1);
+    assert_eq!(forge[0].0, b"v2 bytes");
+    assert_ne!(forge[0].1, old_id);
+}
+
+#[tokio::test]
+async fn a_forge_change_replaces_the_local_asset_and_trashes_the_old_one() {
+    let w = world(RefDeletionMode::Off).await;
+    w.sweep().await;
+    let id = w.forge_release().await;
+    let first = w.upload_forge_asset(id, "tool.tgz", b"old").await;
+    w.sweep().await;
+    assert_eq!(w.local_asset("tool.tgz").await.as_deref(), Some(&b"old"[..]));
+
+    assert_eq!(
+        w.forge().delete_asset(first).await.unwrap(),
+        gitquarry_forge_clients::DeleteOutcome::Deleted
+    );
+    w.upload_forge_asset(id, "tool.tgz", b"new").await;
+    w.sweep().await;
+
+    assert_eq!(w.local_asset("tool.tgz").await.as_deref(), Some(&b"new"[..]));
+    let trash = w.repo.remote.list_release_trash(Some("v1")).await.unwrap();
+    assert_eq!(trash.len(), 1);
+    assert_eq!(trash[0].record.kind, TrashKind::Asset);
+    assert_eq!(trash[0].record.meta.assets[0].sha256, sha256(b"old"));
+}
+
+#[tokio::test]
+async fn a_download_that_does_not_match_the_forge_digest_stores_nothing() {
+    let w = world(RefDeletionMode::Off).await;
+    w.sweep().await;
+    let id = w.forge_release().await;
+    w.upload_forge_asset(id, "tool.tgz", b"forge bytes").await;
+    w.fake.download_override(Some(b"forged byte"));
+    w.sweep().await;
+
+    assert_eq!(w.local_asset("tool.tgz").await, None);
+    match w.asset_state("tool.tgz").await {
+        Some(ReleaseSyncState::Error(e)) => {
+            assert!(e.contains("sha256"), "{e}");
+            assert!(!e.contains(&w.fake.signed_query()), "the signed URL leaked: {e}");
+            assert!(!e.contains(&w.fake.token), "the token leaked: {e}");
+        }
+        other => panic!("expected an error state, got {other:?}"),
+    }
+    assert!(
+        w.entry("tool.tgz")
+            .await
+            .is_some_and(|e| !e.synced() && e.attempts == 1)
+    );
+
+    w.fake.download_override(None);
+    w.sweep().await;
+    assert_eq!(w.local_asset("tool.tgz").await.as_deref(), Some(&b"forge bytes"[..]));
+    assert_eq!(w.asset_state("tool.tgz").await, None);
+}
+
+#[tokio::test]
+async fn an_upload_the_forge_digests_differently_is_deleted_again() {
+    let w = world(RefDeletionMode::Off).await;
+    w.local_release().await;
+    w.add_local_asset("app.bin", b"local bytes").await;
+    w.fake.misreport_digest(true);
+    w.sweep().await;
+
+    assert!(w.forge_assets("app.bin").is_empty(), "the mismatched upload was kept");
+    assert!(matches!(w.asset_state("app.bin").await, Some(ReleaseSyncState::Error(e)) if e.contains("sha256")));
+}
+
+#[tokio::test]
+async fn a_cut_upload_leaves_no_starter_asset_and_backs_off() {
+    let w = world(RefDeletionMode::Off).await;
+    w.local_release().await;
+    w.add_local_asset("app.bin", b"local bytes").await;
+    w.fake.cut_next_upload();
+    w.sweep().await;
+
+    assert!(
+        w.forge_assets("app.bin").is_empty(),
+        "the starter asset was left behind"
+    );
+    assert!(matches!(
+        w.asset_state("app.bin").await,
+        Some(ReleaseSyncState::Error(_))
+    ));
+    assert_eq!(w.uploads(), 1);
+
+    // The first failure is retried at once, the second waits.
+    w.fake.cut_next_upload();
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+    assert!(w.forge_assets("app.bin").is_empty());
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(
+        report.assets_backing_off,
+        vec![("v1".to_string(), "app.bin".to_string())]
+    );
+    assert_eq!(w.uploads(), 2);
+
+    let report = w.pass(SyncTrigger::Manual).await;
+    assert_eq!(
+        report.assets_written,
+        vec![("v1".to_string(), "app.bin".to_string(), ReleaseSide::Remote)]
+    );
+    assert_eq!(w.forge_assets("app.bin").len(), 1);
+    let entry = w.entry("app.bin").await.unwrap();
+    assert_eq!((entry.attempts, entry.retry_after, entry.last_error), (0, 0, None));
+}
+
+#[tokio::test]
+async fn a_redirect_to_a_private_address_is_refused() {
+    let w = world(RefDeletionMode::Off).await;
+    w.sweep().await;
+    let id = w.forge_release().await;
+    w.upload_forge_asset(id, "tool.tgz", b"forge bytes").await;
+    w.fake
+        .redirect_override(Some("http://10.0.0.1/secret?X-Amz-Signature=s"));
+    w.sweep().await;
+
+    assert_eq!(w.local_asset("tool.tgz").await, None);
+    assert_eq!(w.downloads(), 0);
+    match w.asset_state("tool.tgz").await {
+        Some(ReleaseSyncState::Error(e)) => {
+            assert!(e.contains("refused"), "{e}");
+            assert!(
+                !e.contains("secret") && !e.contains("X-Amz"),
+                "the redirect target leaked: {e}"
+            );
+        }
+        other => panic!("expected an error state, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_import_over_the_owner_quota_is_refused_until_there_is_room() {
+    let w = world(RefDeletionMode::Off).await;
+    let owner = OwnerRef::User(account(&w.ctx, "alice", None).await.uid);
+    let (mut config, etag) = w.repo.remote.get_repo_config().await.unwrap();
+    config.owner = Some(owner.clone());
+    gitquarry_core::storage::settings::put_repo_config(
+        w.ctx.backend().as_ref(),
+        w.repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &w.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    gitquarry_core::storage::settings::add_owner_index(w.ctx.backend().as_ref(), &w.ctx.cipher, &owner, &w.repo.uid)
+        .await;
+    w.sweep().await;
+    let used = gitquarry_core::storage::settings::sum_owner_repo_bytes(w.ctx.backend().as_ref(), &w.ctx.cipher, &owner)
+        .await
+        .unwrap();
+    gitquarry_core::auth::domain::user::set_storage_quota(&w.ctx, "alice", Some(used + 100), Locale::En)
+        .await
+        .unwrap();
+
+    let id = w.forge_release().await;
+    w.upload_forge_asset(id, "small.txt", &[b's'; 60]).await;
+    w.upload_forge_asset(id, "zbig.bin", &[b'b'; 60]).await;
+    let report = w.pass(SyncTrigger::Sweep).await;
+
+    assert_eq!(w.local_asset("small.txt").await.map(|b| b.len()), Some(60));
+    assert_eq!(
+        w.local_asset("zbig.bin").await,
+        None,
+        "the import that crosses the quota was stored"
+    );
+    assert!(
+        report
+            .assets_skipped
+            .contains(&("v1".to_string(), "zbig.bin".to_string(), AssetSkip::OverQuota))
+    );
+    assert!(matches!(w.asset_state("zbig.bin").await, Some(ReleaseSyncState::Skipped(t)) if t.contains("quota")));
+
+    gitquarry_core::auth::domain::user::set_storage_quota(&w.ctx, "alice", None, Locale::En)
+        .await
+        .unwrap();
+    w.sweep().await;
+    assert_eq!(w.local_asset("zbig.bin").await.map(|b| b.len()), Some(60));
+    assert_eq!(w.asset_state("zbig.bin").await, None);
+}
+
+#[tokio::test]
+async fn a_pass_moves_a_bounded_number_of_assets_and_resumes() {
+    let w = world(RefDeletionMode::Off).await;
+    w.sweep().await;
+    let id = w.forge_release().await;
+    let total = releases::MAX_ASSET_TRANSFERS_PER_PASS + 1;
+    for n in 0..total {
+        w.upload_forge_asset(id, &format!("a{n:03}.txt"), format!("asset {n}").as_bytes())
+            .await;
+    }
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(
+        report.assets_written.len() as u32,
+        releases::MAX_ASSET_TRANSFERS_PER_PASS
+    );
+    assert_eq!(
+        report.assets_skipped,
+        vec![("v1".to_string(), format!("a{:03}.txt", total - 1), AssetSkip::Deferred)]
+    );
+
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(report.assets_written.len(), 1);
+    assert!(w.stored().await.release_asset_status.is_empty());
+}
+
+#[tokio::test]
+async fn an_asset_deleted_on_the_forge_stays_here_unless_deletions_are_auto() {
+    let w = world(RefDeletionMode::Off).await;
+    w.local_release().await;
+    w.add_local_asset("app.bin", b"local bytes").await;
+    w.sweep().await;
+    let id = w.forge_assets("app.bin")[0].1;
+    w.forge().delete_asset(id).await.unwrap();
+    let report = w.pass(SyncTrigger::Sweep).await;
+
+    assert_eq!(w.local_asset("app.bin").await.as_deref(), Some(&b"local bytes"[..]));
+    assert!(
+        w.forge_assets("app.bin").is_empty(),
+        "the deleted asset was uploaded again"
+    );
+    assert_eq!(
+        report.assets_skipped,
+        vec![(
+            "v1".to_string(),
+            "app.bin".to_string(),
+            AssetSkip::DeletedOn(ReleaseSide::Remote)
+        )]
+    );
+}
+
+#[tokio::test]
+async fn an_asset_deleted_on_the_forge_goes_to_the_trash_here_under_auto() {
+    let w = world(RefDeletionMode::Auto).await;
+    w.local_release().await;
+    w.add_local_asset("app.bin", b"local bytes").await;
+    w.sweep().await;
+    let id = w.forge_assets("app.bin")[0].1;
+    w.forge().delete_asset(id).await.unwrap();
+    let report = w.pass(SyncTrigger::Sweep).await;
+
+    assert_eq!(
+        report.assets_deleted,
+        vec![("v1".to_string(), "app.bin".to_string(), ReleaseSide::Local)]
+    );
+    assert_eq!(w.local_asset("app.bin").await, None);
+    let trash = w.repo.remote.list_release_trash(Some("v1")).await.unwrap();
+    assert_eq!(trash.len(), 1);
+    assert_eq!(trash[0].record.kind, TrashKind::Asset);
+    assert_eq!(w.entry("app.bin").await, None);
+    let audited = gitquarry_core::storage::audit::list_recent(&w.ctx.backend(), &w.ctx.cipher)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == releases::AUDIT_RELEASE_ASSET_DELETED)
+        .count();
+    assert_eq!(audited, 1);
+}
+
+#[tokio::test]
+async fn a_local_signature_is_pushed_as_asc_and_never_pulled_back() {
+    let w = world(RefDeletionMode::Off).await;
+    w.local_release().await;
+    w.add_local_asset("app.bin", b"local bytes").await;
+    let (mut meta, etag) = w.repo.remote.get_release("v1").await.unwrap();
+    meta.assets[0].signature = Some("-----BEGIN PGP SIGNATURE-----\nabc\n-----END PGP SIGNATURE-----\n".to_string());
+    w.repo.remote.put_release(&meta, etag.as_deref()).await.unwrap();
+    w.sweep().await;
+
+    assert_eq!(w.forge_assets("app.bin").len(), 1);
+    assert_eq!(w.forge_assets("app.bin.asc").len(), 1);
+    w.sweep().await;
+    w.sweep().await;
+    assert_eq!(w.uploads(), 2);
+    assert_eq!(w.downloads(), 0);
+    assert_eq!(
+        w.local_asset("app.bin.asc").await,
+        None,
+        "the pushed signature came back as an asset"
+    );
+}

@@ -6,7 +6,13 @@
 //! (`Remote::trash_release_at`, §8.2) so it can be restored; a forge deletion
 //! is only issued for the release id the link recorded, found again in a
 //! fresh listing.
+//!
+//! An asset linked and then deleted on one side (§9.3) follows the same
+//! rules and shares the same cap: a local one goes to the release trash
+//! (`Remote::trash_asset`), and a run's asset and release deletions are
+//! applied or held back together.
 
+use super::assets::{self, AssetSkip};
 use super::pass::{Target, rate_limited, redact};
 use super::{ReleaseReport, ReleaseSide, ReleaseSkip};
 use crate::access::{ExternalMirror, RefDeletionMode, ReleaseSyncState};
@@ -14,6 +20,7 @@ use crate::engine::SyncTrigger;
 use crate::release_link::{self, ExternalReleaseLink};
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::domain::release;
 use gitquarry_core::storage::remote::{TrashCause, TrashRefusal};
 use gitquarry_forge_clients::{DeleteOutcome, ReleaseApi};
 use std::collections::BTreeMap;
@@ -23,6 +30,8 @@ use tracing::{info, warn};
 /// Audit action for a release a mirror run deleted, on either side, with
 /// actor `mirror:<id>` (§7.9).
 pub const AUDIT_RELEASE_DELETED: &str = "mirror.release.delete";
+/// Audit action for a release asset a mirror run deleted, on either side.
+pub const AUDIT_RELEASE_ASSET_DELETED: &str = "mirror.release.asset.delete";
 
 pub(super) const DELETE_CONFLICT_TEXT: &str = "deleted on one side and changed on the other since the last sync";
 pub(super) const IMMUTABLE_TEXT: &str = "the forge refuses to delete this release (immutable)";
@@ -88,6 +97,47 @@ pub(super) fn judge(
     Verdict::Delete
 }
 
+/// What an asset deleted on one side gets: [`judge`]'s rules, except that
+/// a forge asset can't be a hidden draft.
+pub(super) enum AssetVerdict {
+    Delete,
+    Conflict,
+    Leave(AssetSkip),
+}
+
+/// Decides an asset missing on `deleted_on` whose link entry is synced.
+/// `unchanged`: the surviving side still holds what the entry recorded.
+pub(super) fn judge_asset(
+    mirror: &ExternalMirror,
+    tag: &str,
+    deleted_on: ReleaseSide,
+    unchanged: bool,
+    prior: Option<&ReleaseSyncState>,
+    trigger: SyncTrigger,
+) -> AssetVerdict {
+    if mirror.deletions == RefDeletionMode::Off || !crate::deletion::in_scope(mirror, &format!("refs/tags/{tag}")) {
+        return AssetVerdict::Leave(AssetSkip::DeletedOn(deleted_on));
+    }
+    let (target, allowed) = match deleted_on {
+        ReleaseSide::Local => (ReleaseSide::Remote, mirror.direction.allows_push()),
+        ReleaseSide::Remote => (ReleaseSide::Local, mirror.direction.allows_pull()),
+    };
+    if !unchanged {
+        return AssetVerdict::Conflict;
+    }
+    if !allowed {
+        return AssetVerdict::Leave(AssetSkip::Direction(target));
+    }
+    if mirror.deletions == RefDeletionMode::Confirm {
+        return AssetVerdict::Leave(AssetSkip::DeletionNeedsConfirm);
+    }
+    let immutable_before = matches!(prior, Some(ReleaseSyncState::Skipped(text)) if text == assets::IMMUTABLE_TEXT);
+    if target == ReleaseSide::Remote && immutable_before && !matches!(trigger, SyncTrigger::Manual) {
+        return AssetVerdict::Leave(AssetSkip::Immutable);
+    }
+    AssetVerdict::Delete
+}
+
 /// What a planned deletion removes.
 pub(super) enum Doomed {
     /// The local release, as long as it is still at the etag its digest was
@@ -95,21 +145,30 @@ pub(super) enum Doomed {
     Local { etag: String },
     /// The forge release with this id.
     Remote { id: u64 },
+    /// A local asset, as long as it still has the sha256 it was judged on.
+    LocalAsset { sha256: String },
+    /// The forge asset with this id.
+    RemoteAsset { id: u64 },
 }
 
 impl Doomed {
     fn side(&self) -> ReleaseSide {
         match self {
-            Doomed::Local { .. } => ReleaseSide::Local,
-            Doomed::Remote { .. } => ReleaseSide::Remote,
+            Doomed::Local { .. } | Doomed::LocalAsset { .. } => ReleaseSide::Local,
+            Doomed::Remote { .. } | Doomed::RemoteAsset { .. } => ReleaseSide::Remote,
         }
     }
 }
 
 pub(super) struct Candidate {
     pub(super) tag: String,
+    /// The asset of the release of `tag` to delete; `None` for the release.
+    pub(super) asset: Option<String>,
     pub(super) doomed: Doomed,
 }
+
+/// The per-asset states of a pass, tag -> name -> state.
+pub(super) type AssetStatus = BTreeMap<String, BTreeMap<String, ReleaseSyncState>>;
 
 enum Applied {
     Deleted,
@@ -127,6 +186,8 @@ pub(super) struct Run<'a> {
     pub(super) spent: u32,
     /// The release statuses the mirror held before this pass.
     pub(super) prior: &'a BTreeMap<String, ReleaseSyncState>,
+    /// The asset statuses the mirror held before this pass.
+    pub(super) prior_assets: &'a AssetStatus,
     /// The repo's name, the target its audit entries are recorded under.
     pub(super) repo: &'a str,
     /// Why this pass's listing can't be trusted to delete from: most of
@@ -147,6 +208,7 @@ pub(super) async fn apply(
     candidates: Vec<Candidate>,
     report: &mut ReleaseReport,
     status: &mut BTreeMap<String, ReleaseSyncState>,
+    asset_status: &mut AssetStatus,
 ) {
     if candidates.is_empty() {
         return;
@@ -169,7 +231,11 @@ pub(super) async fn apply(
         // A block that holds every sweep is audited when it starts or its
         // candidates change, not once per sweep.
         let blocked = ReleaseSyncState::Skipped(BLOCKED_TEXT.to_string());
-        if candidates.iter().any(|c| run.prior.get(&c.tag) != Some(&blocked)) {
+        let prior = |c: &Candidate| match &c.asset {
+            None => run.prior.get(&c.tag),
+            Some(name) => run.prior_assets.get(&c.tag).and_then(|assets| assets.get(name)),
+        };
+        if candidates.iter().any(|c| prior(c) != Some(&blocked)) {
             gitquarry_core::storage::audit::record(
                 ctx.backend().as_ref(),
                 &ctx.cipher,
@@ -182,8 +248,21 @@ pub(super) async fn apply(
         }
         warn!(repo = %run.resolved.uid, mirror = %mirror.id, %message, "release deletions blocked");
         for candidate in candidates {
-            status.insert(candidate.tag.clone(), blocked.clone());
-            report.skipped.push((candidate.tag, ReleaseSkip::DeletionBlocked));
+            match candidate.asset {
+                None => {
+                    status.insert(candidate.tag.clone(), blocked.clone());
+                    report.skipped.push((candidate.tag, ReleaseSkip::DeletionBlocked));
+                }
+                Some(name) => {
+                    asset_status
+                        .entry(candidate.tag.clone())
+                        .or_default()
+                        .insert(name.clone(), blocked.clone());
+                    report
+                        .assets_skipped
+                        .push((candidate.tag, name, AssetSkip::DeletionBlocked));
+                }
+            }
         }
         report.deletions_blocked = Some(message);
         return;
@@ -198,9 +277,49 @@ pub(super) async fn apply(
             api: run.api,
             tag: &candidate.tag,
         };
+        if let Some(name) = &candidate.asset {
+            let side = candidate.doomed.side();
+            let mut set = |state: Option<ReleaseSyncState>| {
+                let assets = asset_status.entry(candidate.tag.clone()).or_default();
+                match state {
+                    Some(state) => assets.insert(name.clone(), state),
+                    None => assets.remove(name),
+                };
+                if assets.is_empty() {
+                    asset_status.remove(&candidate.tag);
+                }
+            };
+            match target.delete_asset(name, &candidate.doomed, &actor, run.repo).await {
+                Ok(Applied::Deleted) => {
+                    set(None);
+                    report.assets_deleted.push((candidate.tag.clone(), name.clone(), side));
+                }
+                Ok(Applied::Immutable) => {
+                    set(Some(ReleaseSyncState::Skipped(assets::IMMUTABLE_TEXT.to_string())));
+                    report
+                        .assets_skipped
+                        .push((candidate.tag.clone(), name.clone(), AssetSkip::Immutable));
+                }
+                Err(e) => {
+                    if let Some(postponed) = rate_limited(&e) {
+                        report.postponed = Some(postponed);
+                        break;
+                    }
+                    let error = redact(mirror, &e);
+                    warn!(repo = %target.resolved.uid, mirror = %mirror.id, tag = %candidate.tag, asset = %name, %error, "release asset deletion failed");
+                    target.record_asset_failure(name, &error, now).await;
+                    set(Some(ReleaseSyncState::Error(error.clone())));
+                    report
+                        .errors
+                        .push((candidate.tag.clone(), format!("asset {name}: {error}")));
+                }
+            }
+            continue;
+        }
         match target.delete(&candidate.doomed, &actor, run.repo).await {
             Ok(Applied::Deleted) => {
                 status.remove(&candidate.tag);
+                asset_status.remove(&candidate.tag);
                 report.deleted.push((candidate.tag, candidate.doomed.side()));
             }
             Ok(Applied::Immutable) => {
@@ -241,7 +360,10 @@ fn held_back(candidates: &[Candidate]) -> String {
             ReleaseSide::Local => "local",
             ReleaseSide::Remote => "remote",
         };
-        let _ = write!(list, "{separator}{side} {}", c.tag);
+        let _ = match &c.asset {
+            None => write!(list, "{separator}{side} {}", c.tag),
+            Some(name) => write!(list, "{separator}{side} {} asset {name}", c.tag),
+        };
     }
     list
 }
@@ -283,6 +405,9 @@ impl Target<'_> {
                 }
                 DeleteOutcome::Immutable => return Ok(Applied::Immutable),
             },
+            Doomed::LocalAsset { .. } | Doomed::RemoteAsset { .. } => {
+                bail!("release {tag}: an asset deletion is not a release deletion")
+            }
         };
         gitquarry_core::storage::audit::record(
             self.ctx.backend().as_ref(),
@@ -302,6 +427,59 @@ impl Target<'_> {
             tag,
         )
         .await?;
+        Ok(Applied::Deleted)
+    }
+
+    async fn delete_asset(&self, name: &str, doomed: &Doomed, actor: &str, repo: &str) -> Result<Applied> {
+        let tag = self.tag;
+        let detail = match doomed {
+            Doomed::LocalAsset { sha256 } => {
+                // At the content the deletion was judged on, so an asset
+                // replaced here since the plan is never what goes to the
+                // trash. The window left is the one up to the trash's CAS.
+                let current = release::find_asset(self.resolved, tag, name, gitquarry_i18n::Locale::DEFAULT).await?;
+                if current.sha256.to_ascii_lowercase() != *sha256 {
+                    bail!("the asset {name} changed here during the sync; retried on the next pass");
+                }
+                let reason = format!("deleted on the forge of mirror {}", self.mirror.id);
+                let cause = TrashCause {
+                    deleted_by: actor,
+                    reason: &reason,
+                    origin: actor,
+                };
+                let id = self.resolved.remote.trash_asset(tag, name, cause).await?;
+                format!(
+                    "{}: release {tag} asset {name} on local, to the trash as {id}",
+                    self.mirror.id
+                )
+            }
+            Doomed::RemoteAsset { id } => match self.api.delete_asset(*id).await? {
+                DeleteOutcome::Deleted => {
+                    format!(
+                        "{}: release {tag} asset {name} on remote, forge id {id}",
+                        self.mirror.id
+                    )
+                }
+                DeleteOutcome::Gone => format!(
+                    "{}: release {tag} asset {name} on remote, forge id {id}, already gone",
+                    self.mirror.id
+                ),
+                DeleteOutcome::Immutable => return Ok(Applied::Immutable),
+            },
+            Doomed::Local { .. } | Doomed::Remote { .. } => {
+                bail!("release {tag}: a release deletion is not an asset deletion")
+            }
+        };
+        gitquarry_core::storage::audit::record(
+            self.ctx.backend().as_ref(),
+            &self.ctx.cipher,
+            actor,
+            AUDIT_RELEASE_ASSET_DELETED,
+            repo,
+            Some(detail),
+        )
+        .await;
+        self.put_asset_entry(name, None).await?;
         Ok(Applied::Deleted)
     }
 }

@@ -112,15 +112,37 @@ pub struct OverwrittenRelease {
 }
 
 /// One asset of a linked release: what §9.3's sync compares and deletes.
+///
+/// Like the link itself, an entry counts as synced only once it has a
+/// `sha256`: one written by a failed first transfer holds only the
+/// back-off, and reading it as a tombstone would take an asset that was
+/// never synced for a deletion.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExternalReleaseAsset {
     #[serde(default)]
     pub remote_id: String,
-    /// sha256 the forge reported (`digest`) or the transfer computed.
+    /// sha256 of the content both sides held as of the last sync: the
+    /// forge's `digest` or what the transfer computed, the two having been
+    /// compared whenever both existed.
     #[serde(default)]
     pub sha256: String,
     #[serde(default)]
     pub size: u64,
+    /// Consecutive failed transfers of this asset; 0 after a clean one.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// Unix seconds before which the periodic sweep does not retry this
+    /// asset; 0 when it is not backing off.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub retry_after: u64,
+}
+
+impl ExternalReleaseAsset {
+    pub fn synced(&self) -> bool {
+        !self.sha256.is_empty()
+    }
 }
 
 fn release_links_collection(uid: &Uid, mirror_id: &str) -> Collection {

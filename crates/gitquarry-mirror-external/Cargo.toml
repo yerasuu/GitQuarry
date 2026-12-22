@@ -22,6 +22,8 @@ regex-lite = "0.1.9"
 serde = { workspace = true }
 # The empty HOME of an isolated git, `git_remote::isolate`.
 tempfile = { workspace = true }
+# Release assets are hashed on their way to and from a forge, `releases::assets`.
+sha2 = { workspace = true }
 # Publish-mirror object ids are computed in memory, never written.
 sha1 = { workspace = true }
 # `.gitquarry/publish.toml`.

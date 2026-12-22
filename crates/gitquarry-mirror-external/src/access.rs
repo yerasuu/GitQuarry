@@ -405,6 +405,13 @@ pub struct ExternalMirror {
     /// (not hex-encoded; the release-links collection is hex-encoded).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub release_status: BTreeMap<String, ReleaseSyncState>,
+    /// tag -> asset name -> state, for the assets of a release that are not
+    /// in sync (§9.3): an asset missing here is in sync or has nothing to
+    /// sync. Kept apart from [`Self::release_status`] so a release whose
+    /// metadata is in sync still says so while one of its assets waits, and
+    /// sparse because a release may carry a thousand assets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub release_asset_status: BTreeMap<String, BTreeMap<String, ReleaseSyncState>>,
     /// ETag of the forge's release list as of the last release pass that
     /// left every release linked and in sync (§9.4). Only then does a 304
     /// prove there is no remote release the links don't already describe;

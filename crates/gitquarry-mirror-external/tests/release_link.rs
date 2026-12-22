@@ -27,6 +27,7 @@ fn sample(tag: &str) -> ExternalReleaseLink {
                 remote_id: "9".to_string(),
                 sha256: "abc".to_string(),
                 size: 5,
+                ..ExternalReleaseAsset::default()
             },
         )]),
         last_error: None,

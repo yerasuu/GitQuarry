@@ -1,6 +1,7 @@
 //! One release pass over a mirror: read both sides and the links, plan each
 //! tag, apply, then write every tag's status in one mirror write.
 
+use super::assets::{self, AssetPass, TagAssets};
 use super::delete::{self, Candidate, Doomed, Survivor, Verdict};
 use super::{ReleasePlan, ReleaseReport, ReleaseSide, ReleaseSkip, plan_release, resolve};
 use crate::access::{self, ExternalMirror, RefDeletionMode, RefSyncStatus, ReleaseSyncState};
@@ -11,7 +12,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::release;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::ReleaseMeta;
-use gitquarry_forge_clients::{Conditional, ForgeError, ReleaseApi, ReleaseFields, RemoteRelease};
+use gitquarry_forge_clients::{Conditional, ForgeError, ReleaseApi, ReleaseFields, RemoteAsset, RemoteRelease};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::{info, warn};
@@ -69,6 +70,15 @@ impl Remote<'_> {
         match self {
             Remote::Listed(r) => Some(r.fields.draft),
             Remote::Unchanged(link) => link.remote_draft,
+        }
+    }
+
+    /// The forge's assets of this release: listed, or after a 304 what the
+    /// link's entries recorded.
+    fn assets(&self) -> Vec<RemoteAsset> {
+        match self {
+            Remote::Listed(r) => r.assets.clone(),
+            Remote::Unchanged(link) => assets::remembered_assets(&link.assets),
         }
     }
 
@@ -268,6 +278,9 @@ pub(super) async fn run(
     let mut candidates = Vec::new();
     let mut status = mirror.release_status.clone();
     status.retain(|tag, _| tags.contains(tag));
+    let mut asset_status = mirror.release_asset_status.clone();
+    asset_status.retain(|tag, _| tags.contains(tag));
+    let mut asset_pass: Option<AssetPass> = None;
     let mut clean = ignored == 0;
     let now = now_unix();
 
@@ -348,6 +361,7 @@ pub(super) async fn run(
                         };
                         candidates.push(Candidate {
                             tag: tag.to_string(),
+                            asset: None,
                             doomed,
                         });
                         continue;
@@ -386,10 +400,33 @@ pub(super) async fn run(
             api,
             tag,
         };
+        // Assets sync for a release on both sides once its metadata did.
+        let both_sides = resolution.is_some()
+            || matches!(
+                plan,
+                ReleasePlan::InSync | ReleasePlan::Link | ReleasePlan::Create(_) | ReleasePlan::Update(_)
+            );
+        let asset_inputs = match both_sides {
+            true => {
+                let pass = match &mut asset_pass {
+                    Some(pass) => pass,
+                    None => asset_pass.insert(AssetPass::new(resolved).await?),
+                };
+                let (local_assets, excluded) = match &local {
+                    Some(local) => assets::local_assets(&local.meta, &pass.repo),
+                    None => Default::default(),
+                };
+                Some((local_assets, excluded, remote.map(Remote::assets).unwrap_or_default()))
+            }
+            false => None,
+        };
         let applied = match (resolution, local) {
-            (Some((side, r)), Some(local)) => target.overwrite(side, local.meta, &local.etag, r).await,
+            (Some((side, r)), Some(local)) => target.overwrite(side, local.meta, &local.etag, r).await.map(|()| None),
             (_, local) => target.apply(plan, local, remote, link).await,
         };
+        let created_id = applied.as_ref().ok().copied().flatten();
+        let applied = applied.map(|_| ());
+        let synced_both = applied.is_ok() && both_sides;
         match applied {
             Ok(()) if let Some((side, _)) = resolution => {
                 status.insert(tag.to_string(), ReleaseSyncState::InSync);
@@ -398,6 +435,7 @@ pub(super) async fn run(
             Ok(()) => match plan {
                 ReleasePlan::Forget => {
                     status.remove(tag);
+                    asset_status.remove(tag);
                 }
                 ReleasePlan::Conflict => {
                     status.insert(tag.to_string(), ReleaseSyncState::Skipped(CONFLICT_TEXT.to_string()));
@@ -431,6 +469,34 @@ pub(super) async fn run(
                 report.errors.push((tag.to_string(), error));
             }
         }
+        if let (true, Some(pass), Some((local, excluded, listed))) = (synced_both, asset_pass.as_mut(), asset_inputs) {
+            // Only a remembered link holding no numeric forge id has none;
+            // its assets wait for a fresh listing, which names the release.
+            let Some(release_id) = created_id.or_else(|| remote.and_then(|r| r.id().ok())) else {
+                continue;
+            };
+            let no_entries = Default::default();
+            let tag_assets = TagAssets {
+                release_id,
+                local,
+                excluded,
+                remote: &listed,
+                entries: link.map_or(&no_entries, |l| &l.assets),
+                prior: mirror.release_asset_status.get(tag),
+            };
+            let states = assets::sync_tag(&target, pass, tag_assets, trigger, &mut report, &mut candidates).await;
+            match states.is_empty() {
+                true => asset_status.remove(tag),
+                false => asset_status.insert(tag.to_string(), states),
+            };
+            if report.postponed.is_some() {
+                clean = false;
+                break;
+            }
+        }
+    }
+    if !asset_status.is_empty() || !report.assets_backing_off.is_empty() {
+        clean = false;
     }
 
     if report.postponed.is_none() && !candidates.is_empty() {
@@ -442,10 +508,11 @@ pub(super) async fn run(
             api,
             spent: deletions_spent,
             prior: &mirror.release_status,
+            prior_assets: &mirror.release_asset_status,
             repo: &repo,
             vanished,
         };
-        delete::apply(run, candidates, &mut report, &mut status).await;
+        delete::apply(run, candidates, &mut report, &mut status, &mut asset_status).await;
     }
 
     // An ETag names one state of the list. Once this pass wrote to the
@@ -459,15 +526,24 @@ pub(super) async fn run(
         .chain(&report.updated)
         .chain(&report.deleted)
         .chain(&report.resolved)
-        .any(|(_, side)| *side == ReleaseSide::Remote);
+        .any(|(_, side)| *side == ReleaseSide::Remote)
+        || asset_pass.as_ref().is_some_and(|p| p.wrote_forge)
+        || report
+            .assets_deleted
+            .iter()
+            .any(|(_, _, side)| *side == ReleaseSide::Remote);
     let etag = match (wrote_forge, clean, remote_list.is_some()) {
         (true, _, _) => None,
         (false, true, true) => list_etag,
         _ => mirror.release_list_etag.clone(),
     };
-    if status != mirror.release_status || etag != mirror.release_list_etag {
+    if status != mirror.release_status
+        || asset_status != mirror.release_asset_status
+        || etag != mirror.release_list_etag
+    {
         access::update_mirror(backend.as_ref(), &ctx.cipher, uid, &mirror.id, "release status", |m| {
             m.release_status = status.clone();
+            m.release_asset_status = asset_status.clone();
             m.release_list_etag = etag.clone();
         })
         .await?;
@@ -510,8 +586,9 @@ impl Target<'_> {
         local: Option<Local>,
         remote: Option<&Remote<'_>>,
         link: Option<&ExternalReleaseLink>,
-    ) -> Result<()> {
+    ) -> Result<Option<u64>> {
         let tag = self.tag;
+        let mut created_id = None;
         match plan {
             ReleasePlan::InSync => {
                 // A link from before `remote_draft` was recorded gets it the
@@ -551,6 +628,7 @@ impl Target<'_> {
                 };
                 let fields = local_fields(&local.meta);
                 let created = self.api.create_release(tag, &fields).await?;
+                created_id = Some(created.id);
                 self.write_link(
                     created.id,
                     fields.digest(),
@@ -630,7 +708,7 @@ impl Target<'_> {
                 .await?;
             }
         }
-        Ok(())
+        Ok(created_id)
     }
 
     /// The forge's release `id`, read again right before an edit and refused

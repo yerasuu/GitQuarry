@@ -1,8 +1,8 @@
 //! The release phase (`docs/external-mirror-concept.md` §9, plan M6 of
 //! #510): release metadata (title, notes, draft, prerelease) synced both
 //! ways between a repo and a mirror with `sync_releases` on, three-way
-//! against the mirror's [`crate::release_link`] records. Assets are not
-//! synced here. A release deleted on one side is deleted on the other only
+//! against the mirror's [`crate::release_link`] records, and its assets
+//! per asset (`assets`, §9.3). A release deleted on one side is deleted on the other only
 //! under the mirror's `Auto` deletions, within its cap, audited, and into
 //! the release trash when the deletion is local (`delete`, §9.5). A release
 //! changed on both sides is a conflict unless the mirror's
@@ -13,12 +13,14 @@
 //! [`crate::engine::SyncTrigger::may_change_history_or_delete`]: the release
 //! API is far too slow for the pre-serve bound.
 
+mod assets;
 mod delete;
 mod pass;
 mod plan;
 mod resolve;
 
-pub use delete::AUDIT_RELEASE_DELETED;
+pub use assets::{AssetSkip, MAX_ASSET_BYTES_PER_PASS, MAX_ASSET_TRANSFERS_PER_PASS, MAX_ASSETS_PER_RELEASE};
+pub use delete::{AUDIT_RELEASE_ASSET_DELETED, AUDIT_RELEASE_DELETED};
 pub use plan::{ReleasePlan, ReleaseSide, ReleaseSkip, plan_release};
 pub use resolve::{AUDIT_RELEASE_FORCE, RELEASE_DATE_TOLERANCE};
 
@@ -59,6 +61,18 @@ pub struct ReleaseReport {
     pub postponed: Option<String>,
     /// The mirror's provider has no release sync, so nothing was tried.
     pub unsupported: Option<String>,
+    /// `(tag, asset, side written)` for each asset uploaded or downloaded,
+    /// a replacement included.
+    pub assets_written: Vec<(String, String, ReleaseSide)>,
+    /// `(tag, asset, side deleted on)`; a local one went to the release trash.
+    pub assets_deleted: Vec<(String, String, ReleaseSide)>,
+    /// `(tag, asset)` changed on both sides, or present on both with
+    /// different content and nothing linking them; nothing was written.
+    pub asset_conflicts: Vec<(String, String)>,
+    /// Assets left alone for a reason that is not a failure.
+    pub assets_skipped: Vec<(String, String, AssetSkip)>,
+    /// `(tag, asset)` not tried because an earlier failure is backing off.
+    pub assets_backing_off: Vec<(String, String)>,
 }
 
 impl ReleaseReport {
@@ -87,8 +101,37 @@ impl ReleaseReport {
                 self.conflicts.join(", ")
             ));
         }
+        if !self.asset_conflicts.is_empty() {
+            let named: Vec<String> = self
+                .asset_conflicts
+                .iter()
+                .map(|(tag, name)| format!("{tag} {name}"))
+                .collect();
+            return Some(format!(
+                "release asset(s) changed on both sides since the last sync: {}",
+                named.join(", ")
+            ));
+        }
         None
     }
+}
+
+/// Where this mirror's asset downloads may be redirected: the public
+/// internet, plus the forge's own address when the operator allowed the
+/// mirror's host as an IP literal (`mirror_extra_hosts`, checked before
+/// this runs). Such a forge, a GitHub Enterprise Server on a private
+/// network say, serves its asset bytes from that same machine, which the
+/// server already reaches with the mirror's token; a redirect there carries
+/// none. Any other private address stays refused.
+///
+/// TODO: a GitHub Enterprise Server whose asset storage sits on another
+/// private host needs `RedirectPolicy`'s `allow_cidrs` set from the
+/// operator's config, which nothing wires yet (follow-up of #584).
+fn asset_redirects(remote_url: &str) -> forge::RedirectPolicy {
+    let own = crate::validate::mirror_host(remote_url)
+        .and_then(|host| host.parse::<std::net::IpAddr>().ok())
+        .and_then(|ip| ip.to_string().parse::<forge::Cidr>().ok());
+    forge::RedirectPolicy::new(std::sync::Arc::new(forge::SystemResolver), own.into_iter().collect())
 }
 
 /// One release pass for `mirror`, which only needs its id: the stored
@@ -131,10 +174,10 @@ pub async fn sync_releases_once(
         bail!("no such external mirror: {}", mirror.id);
     };
     let api: Box<dyn ReleaseApi> = match mirror.provider {
-        ExternalMirrorProvider::GitHub => Box::new(forge::github::GitHubForge::new(
-            &mirror.remote_url,
-            mirror.token.expose(),
-        )?),
+        ExternalMirrorProvider::GitHub => Box::new(
+            forge::github::GitHubForge::new(&mirror.remote_url, mirror.token.expose())?
+                .with_asset_redirects(asset_redirects(&mirror.remote_url)),
+        ),
         ExternalMirrorProvider::GitLab | ExternalMirrorProvider::Codeberg => {
             return Ok(ReleaseReport {
                 unsupported: Some(format!(
