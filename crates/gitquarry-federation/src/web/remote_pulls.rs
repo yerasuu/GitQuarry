@@ -36,6 +36,16 @@ fn json_error(status: StatusCode, message: &str) -> Response {
     json_response(status, &ApiError { error: message })
 }
 
+/// A bucket that can't be read must not pass for a peer or a credential that
+/// isn't there: the user would link again what already is.
+fn storage_unavailable(error: &anyhow::Error) -> Response {
+    tracing::error!(target: "gitquarry_federation::web::remote_pulls", error = %format!("{error:#}"), "couldn't read a peer or its credential");
+    json_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the linked peer can't be read, try again later",
+    )
+}
+
 #[derive(Deserialize)]
 pub(crate) struct RemoteCommentForm {
     peer: String,
@@ -59,7 +69,8 @@ pub(crate) async fn handler_comment_post(
     };
     let peer = match access::get_peer(state.backend.as_ref(), &state.cipher, &form.peer).await {
         Ok(Some(peer)) => peer,
-        _ => return json_error(StatusCode::NOT_FOUND, "no such linked peer"),
+        Ok(None) => return json_error(StatusCode::NOT_FOUND, "no such linked peer"),
+        Err(e) => return storage_unavailable(&e),
     };
     if peer.banned {
         return json_error(StatusCode::FORBIDDEN, "peer is banned");
@@ -69,7 +80,8 @@ pub(crate) async fn handler_comment_post(
     }
     let credential = match domain::peer_credential::get(state.backend.as_ref(), &state.cipher, &user_uid, &peer).await {
         Ok(Some(credential)) => credential,
-        _ => return json_error(StatusCode::FORBIDDEN, "no linked credential for this peer"),
+        Ok(None) => return json_error(StatusCode::FORBIDDEN, "no linked credential for this peer"),
+        Err(e) => return storage_unavailable(&e),
     };
     match instance_client::post_comment(
         &peer.web_base_url,

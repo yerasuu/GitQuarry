@@ -158,6 +158,8 @@ serves for the running version.
   answer that they can't tell, not that the repo or merge request doesn't exist.
 - `/_api/repos` with a token answers 502 when one of the token's repos can't be
   read, instead of a 200 that leaves it out.
+- Commenting on a peer's merge request answers 503 when the peer or the
+  credential can't be read, instead of saying there is none.
 - Downloading a package file whose content is gone from the bucket answers a
   404 that says so and how to get it back, instead of a 500, and a `HEAD` for
   it answers 404 too, instead of 200.

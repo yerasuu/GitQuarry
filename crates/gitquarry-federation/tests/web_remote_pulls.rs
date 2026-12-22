@@ -74,3 +74,38 @@ async fn rejects_without_a_linked_credential() {
     let uid = Uid::new();
     assert_eq!(post_comment(&state, Some(&uid)).await, StatusCode::FORBIDDEN);
 }
+
+/// "No such peer" and "no credential" would send the user off to link again
+/// what is already there.
+#[tokio::test]
+async fn a_peer_or_credential_that_cannot_be_read_is_an_outage() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let peer = Peer {
+        name: "acme".to_string(),
+        web_base_url: "https://acme.example".to_string(),
+        git_base_url: "https://acme.example".to_string(),
+        access_level: PeerAccessLevel::Full,
+        ..Default::default()
+    };
+    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+        .await
+        .unwrap();
+    let uid = Uid::new();
+    for key in [
+        format!(".conf/peer-tokens/{uid}/acme.json"),
+        ".conf/peers/acme.json".to_string(),
+    ] {
+        let (_, etag) = state.backend.get(&key).await.unwrap();
+        state
+            .backend
+            .put_cas(&key, b"not a sealed record".to_vec(), etag.as_deref())
+            .await
+            .unwrap();
+        assert_eq!(
+            post_comment(&state, Some(&uid)).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{key}"
+        );
+    }
+}
