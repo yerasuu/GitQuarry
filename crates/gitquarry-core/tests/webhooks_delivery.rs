@@ -339,8 +339,6 @@ async fn a_push_is_delivered_once_signed_with_every_header() {
             "repository": { "uid": uid.as_str(), "path": "alice/proj" },
             "sender": { "name": "alice" },
             "number": null,
-            "head_sha": null,
-            "merge_commit_sha": null,
             "refs": [{
                 "ref": "refs/heads/main",
                 "before": null,
@@ -427,7 +425,7 @@ async fn the_bus_consumer_queues_only_subscribed_events() {
         serde_json::json!({
             "schema": 1, "event": "issue", "action": "opened",
             "repository": { "uid": uid.as_str(), "path": "alice/proj" },
-            "sender": null, "number": 3, "head_sha": null, "merge_commit_sha": null,
+            "sender": null, "number": 3,
             "refs": [], "refs_truncated": false,
         })
     );
@@ -485,7 +483,7 @@ async fn comment_and_review_events_reach_only_the_webhooks_subscribed_to_them() 
         serde_json::json!({
             "schema": 1, "event": "merge_request_comment", "action": "created",
             "repository": { "uid": uid.as_str(), "path": "alice/proj" },
-            "sender": { "name": "bob" }, "number": 5, "head_sha": null, "merge_commit_sha": null,
+            "sender": { "name": "bob" }, "number": 5,
             "refs": [], "refs_truncated": false,
         })
     );
@@ -540,6 +538,10 @@ async fn new_commits_go_only_to_merge_request_updated_and_edits_only_to_merge_re
                 let body: serde_json::Value = serde_json::from_str(&r.body).unwrap();
                 assert_eq!(body["action"], "updated");
                 assert_eq!(body["head_sha"], "c".repeat(40));
+                assert!(
+                    body.get("merge_commit_sha").is_none(),
+                    "unknown merge_commit_sha is omitted, not null"
+                );
                 (
                     r.header("x-gitquarry-event").unwrap().to_string(),
                     body["event"].as_str().unwrap().to_string(),

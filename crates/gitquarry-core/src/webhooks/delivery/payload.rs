@@ -1,5 +1,6 @@
-//! The JSON body of a delivery, schema 1. Every key is always present, so a
-//! receiver can parse every event with one shape:
+//! The JSON body of a delivery, schema 1. Every key is always present except
+//! `head_sha` and `merge_commit_sha`, which are left out when unknown (never
+//! sent as `null`), so a receiver ignoring unknown keys keeps working:
 //!
 //! ```json
 //! {
@@ -11,8 +12,8 @@
 //!   "repository": { "uid": "<32 hex>", "path": "<owner>/<name>" },
 //!   "sender": null | { "name": "<username>" },
 //!   "number": null | 42,
-//!   "head_sha": null | "<sha>",
-//!   "merge_commit_sha": null | "<sha>",
+//!   "head_sha": "<sha>",            // optional
+//!   "merge_commit_sha": "<sha>",    // optional
 //!   "refs": [ { "ref": "refs/heads/main", "before": null | "<sha>", "after": null | "<sha>" } ],
 //!   "refs_truncated": false
 //! }
@@ -30,9 +31,9 @@
 //! `created`; a review's is its verdict.
 //!
 //! On a `merge_request` or `merge_request_updated` event, `head_sha` is the
-//! source branch's head when the event was raised (`null` if the branch or
+//! source branch's head when the event was raised (absent if the branch or
 //! its fork is gone) and `merge_commit_sha` is the commit a `merged` landed
-//! as; both are `null` on every other event, and `merge_commit_sha` on every
+//! as; both are absent on every other event, and `merge_commit_sha` on every
 //! other action. A `merge_request` `updated` is an edit of its metadata.
 //! Commits reaching the source branch of an open merge request (a push, an
 //! API commit, or a merge in GitQuarry whose target is that branch) raise
@@ -68,7 +69,9 @@ struct Body<'a> {
     repository: Repository<'a>,
     sender: Option<Sender<'a>>,
     number: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     head_sha: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     merge_commit_sha: Option<&'a str>,
     refs: &'a [Ref<'a>],
     refs_truncated: bool,

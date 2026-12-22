@@ -102,7 +102,8 @@ def verify(secret: bytes, headers, body: bytes, window: int = 300) -> bool:
     return hmac.compare_digest(expected, headers["X-GitQuarry-Signature"])
 ```
 
-The body is JSON, schema 1, at most 64 KiB, every key always present:
+The body is JSON, schema 1, at most 64 KiB, every key always present except the optional
+`head_sha` and `merge_commit_sha`, which are omitted (never `null`) when unknown:
 
 ```json
 {
@@ -112,8 +113,6 @@ The body is JSON, schema 1, at most 64 KiB, every key always present:
   "repository": { "uid": "<32 hex>", "path": "alice/proj" },
   "sender": { "name": "alice" },
   "number": null,
-  "head_sha": null,
-  "merge_commit_sha": null,
   "refs": [ { "ref": "refs/heads/main", "before": "<sha>", "after": "<sha>" } ],
   "refs_truncated": false
 }
@@ -138,9 +137,10 @@ issue events and for a close or merge an external mirror recorded from
 upstream.
 
 On a `merge_request` or `merge_request_updated` event, `head_sha` is the head
-of the source branch when the event was raised (`null` if that branch or its
+of the source branch when the event was raised (omitted if that branch or its
 fork is gone) and `merge_commit_sha` is the commit a `merged` landed as; both
-are `null` on every other event, and `merge_commit_sha` on every other action.
+are omitted on every other event, and `merge_commit_sha` on every other action.
+Receivers must treat both as optional; adding them did not change `schema`.
 A `merge_request` `updated` is an edit of its title, description, labels,
 assignees, reviewers or milestone. Commits reaching the source branch of an
 open merge request (a push over ssh or HTTP, `POST
