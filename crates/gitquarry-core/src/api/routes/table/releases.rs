@@ -86,8 +86,9 @@ pub(super) fn release_routes() -> Vec<Route> {
                 .doc(
                     "Upload a release asset",
                     "The request body, as is, becomes the asset `name`, streamed, up to 2 GiB; past that \
-                         `request_too_large` with nothing stored. A dry run reads no body: `size` is how it checks \
-                         the real file against the cap. Needs developer from the token and its owner both.",
+                         `request_too_large` with nothing stored. `forbidden` when the repo owner's storage quota \
+                         has no room for it. A dry run reads no body: `size` is how it checks the real file \
+                         against the cap and the quota. Needs developer from the token and its owner both.",
                 )
                 .needs(write)
                 .query(UPLOAD_QUERY)

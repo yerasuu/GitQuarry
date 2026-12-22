@@ -13,8 +13,9 @@ use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::storage::audit;
-use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::remote::{AssetMeta, ReleaseMeta};
+use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, get_json, list_all_keys, put_json};
 use gitquarry_i18n::Locale;
@@ -699,6 +700,71 @@ async fn a_dry_run_upload_checks_the_declared_size() {
     let page = fx.upload(&format!("{dry}&size=lots"), &bob, Vec::new()).await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
     assert_eq!(code(&page), "invalid_parameter");
+}
+
+/// The owner's live release assets count toward their quota: an upload that
+/// would fit beside the packs and LFS objects alone is refused, dry run and
+/// real, with nothing stored, while one that fits beside the assets too lands.
+#[tokio::test]
+async fn an_upload_that_fits_only_without_the_release_assets_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.release_v1(&bob).await;
+    let remote = &fx.resolved.remote;
+    let (mut release, etag) = remote.get_release("v1.0").await.unwrap();
+    release.assets.push(AssetMeta {
+        filename: "big.bin".to_string(),
+        size: 10_000,
+        sha256: "0".repeat(64),
+        uploaded_at: String::new(),
+        uploaded_by: "alice".to_string(),
+        signature: None,
+        signature_verified: false,
+        object: Some("big-object".to_string()),
+    });
+    assert_eq!(remote.put_release(&release, etag.as_deref()).await.unwrap(), Cas::Ok);
+    let (alice, _) = gitquarry_core::auth::access::get_user(fx.ctx.backend().as_ref(), &fx.ctx.cipher, "alice")
+        .await
+        .unwrap();
+    let owner = OwnerRef::User(alice.unwrap().uid);
+    let (mut config, etag) = remote.get_repo_config().await.unwrap();
+    config.owner = Some(owner.clone());
+    let backend = fx.ctx.backend();
+    let put = settings::put_repo_config(
+        backend.as_ref(),
+        fx.repo.as_str(),
+        &config,
+        etag.as_deref(),
+        &fx.ctx.cipher,
+    );
+    assert_eq!(put.await.unwrap(), Cas::Ok);
+    settings::add_owner_index(backend.as_ref(), &fx.ctx.cipher, &owner, &fx.repo).await;
+    let used = settings::sum_owner_repo_bytes(backend.as_ref(), &fx.ctx.cipher, &owner)
+        .await
+        .unwrap();
+    assert!(used >= config.pack_bytes + config.lfs_bytes + 10_000, "{used}");
+    domain::user::set_storage_quota(&fx.ctx, "alice", Some(used + 3), Locale::En)
+        .await
+        .unwrap();
+    let before = fx.asset_objects().await;
+    let upload = "/_api/v1/repos/:uid/releases/v1.0/assets";
+
+    let page = fx
+        .upload(&format!("{upload}?name=tool.bin&dry_run=true&size=4"), &bob, Vec::new())
+        .await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert_eq!(code(&page), "forbidden");
+    let page = fx
+        .upload(&format!("{upload}?name=tool.bin"), &bob, b"tool".to_vec())
+        .await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert_eq!(code(&page), "forbidden");
+    assert!(body(&page)["hint"].is_string());
+    assert_eq!(fx.asset_objects().await, before);
+
+    let page = fx.upload(&format!("{upload}?name=ok.bin"), &bob, b"ok!".to_vec()).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
 }
 
 #[tokio::test]

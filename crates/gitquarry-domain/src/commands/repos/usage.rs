@@ -16,8 +16,8 @@ pub(super) struct OwnerUsage {
     /// Pack plus LFS bytes of those repos.
     pub selected_bytes: u64,
     /// What the quota gate counts for the whole owner (selection ignored,
-    /// release trash included); `None` for repos with no owner, which no
-    /// quota covers.
+    /// release assets included, live and trashed); `None` for repos with no
+    /// owner, which no quota covers.
     pub used: Option<u64>,
     pub limit: Option<u64>,
 }

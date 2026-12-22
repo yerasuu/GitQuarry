@@ -166,6 +166,15 @@ msg!(
 );
 
 msg!(
+    /// `domain::release::check_asset_quota`: storing the asset would take the
+    /// repo's owner past their storage quota.
+    asset_over_quota(size: u64, used: u64, limit: u64) {
+        Locale::Es => "el archivo ({size} bytes) superaria la cuota de almacenamiento del propietario ({used} de {limit} bytes usados)",
+        Locale::En => "the file ({size} bytes) would exceed the owner's storage quota ({used} of {limit} bytes used)",
+    }
+);
+
+msg!(
     /// `webui::repo::releases::handler_upload_asset_post`: the form had no
     /// `file` multipart field at all.
     missing_file_to_upload() {

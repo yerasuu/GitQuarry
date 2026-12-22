@@ -136,6 +136,41 @@ pub async fn check_new_asset(
     Ok((release, etag))
 }
 
+/// Refuses an asset of `size` bytes when the repo's owner has a storage
+/// quota and the asset would not fit in what is left of it. Unlike the
+/// "already over" gate pushes get (`auth::access::check_quota`), the size is
+/// known before anything is stored, so it is weighed as the mirror's asset
+/// sync weighs it. A repo with no owner, or an owner with no limit, always
+/// passes.
+///
+/// # Errors
+///
+/// [`RejectionKind::OverQuota`]; a storage failure reading the config, the
+/// limit or the usage otherwise.
+pub async fn check_asset_quota(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    size: u64,
+    locale: gitquarry_i18n::Locale,
+) -> Result<()> {
+    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    let Some(owner) = config.owner else {
+        return Ok(());
+    };
+    let backend = ctx.backend();
+    let Some(limit) = crate::auth::access::quota_limit(backend.as_ref(), &ctx.cipher, &owner).await? else {
+        return Ok(());
+    };
+    let used = crate::storage::settings::sum_owner_repo_bytes(backend.as_ref(), &ctx.cipher, &owner).await?;
+    if used.saturating_add(size) > limit {
+        return Err(reject(
+            RejectionKind::OverQuota,
+            msg::asset_over_quota(locale, size, used, limit),
+        ));
+    }
+    Ok(())
+}
+
 /// Uploads `source`'s bytes (streaming, via
 /// [`crate::storage::remote::Remote::upload_asset`]) then registers the
 /// metadata via CAS. Refused as [`check_new_asset`] refuses: replacing an
@@ -380,6 +415,7 @@ pub async fn generate_source_archives(
 ) -> Result<()> {
     let mirror_path = ctx.open_mirror(resolved).await?.path.clone();
     let (tar_gz, zip) = git::browse::archive_pair(&mirror_path, tag).await?;
+    check_asset_quota(ctx, resolved, (tar_gz.len() + zip.len()) as u64, locale).await?;
 
     for (fmt, bytes) in [("tar.gz", tar_gz), ("zip", zip)] {
         let sha256 = encode_hex(&Sha256::digest(&bytes));

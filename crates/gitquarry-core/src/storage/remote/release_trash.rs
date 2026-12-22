@@ -21,7 +21,6 @@ use crate::crypto::Cipher;
 use crate::storage::{Backend, Cas, cas_retry_backoff, get_json, list_all_keys, put_json};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
@@ -631,23 +630,46 @@ impl Remote {
     }
 }
 
-/// Plaintext bytes of the assets a repo's trash still holds, for the
+/// Plaintext bytes of a repo's release assets, live and trashed, for the
 /// owner's storage quota. `repo` is the bare uid, as
 /// `storage::settings::get_repo_config` takes it.
 ///
-/// An object the tag's live release lists is not counted: a restore whose
-/// record update was lost, or that a retry found already done, leaves the
-/// record unrestored while the release is live again.
+/// Read from the sizes the release metadata and the trash records store,
+/// not from a counter: every asset write already rewrites one of those, so
+/// the figure can't drift and needs no reconcile, and no object is listed
+/// or fetched. One listing of `releases/` and one of the trash, then one
+/// read per release and per record.
+///
+/// An object counts once even when a trash record lists it too: a restore
+/// whose record update was lost, or that a retry found already done, leaves
+/// the record unrestored while the release lists the object again.
 ///
 /// # Errors
 ///
 /// A record or a live release that can't be read or decrypted, like
-/// [`Remote::list_release_trash`].
-pub(crate) async fn trashed_bytes(backend: &dyn Backend, cipher: &Cipher, repo: &str) -> Result<u64> {
+/// [`Remote::list_release_trash`]: skipping it would undercount the quota.
+pub(crate) async fn release_bytes(backend: &dyn Backend, cipher: &Cipher, repo: &str) -> Result<u64> {
     let repo_dir = format!("{}/{repo}", crate::storage::REPOS_PREFIX);
-    let dir = format!("{repo_dir}/{TRASH_PREFIX}/");
+    let releases_dir = format!("{repo_dir}/{RELEASES_PREFIX}/");
     let mut live = BTreeMap::new();
     let mut total = 0u64;
+    for tag in super::release_tags(backend, cipher, &releases_dir).await? {
+        let (release, _etag): (ReleaseMeta, _) =
+            get_json(backend, &format!("{releases_dir}{tag}/{RELEASE_META_SUFFIX}"), cipher)
+                .await
+                .with_context(|| format!("reading release {tag}"))?;
+        total = release.assets.iter().fold(total, |sum, a| sum.saturating_add(a.size));
+        live.insert(
+            tag,
+            release
+                .assets
+                .iter()
+                .map(|a| a.object_name().to_string())
+                .collect::<BTreeSet<_>>(),
+        );
+    }
+    let dir = format!("{repo_dir}/{TRASH_PREFIX}/");
+    let unlisted = BTreeSet::new();
     for key in list_all_keys(backend, &dir).await? {
         if !key.ends_with(RECORD_SUFFIX) {
             continue;
@@ -658,22 +680,7 @@ pub(crate) async fn trashed_bytes(backend: &dyn Backend, cipher: &Cipher, repo: 
         if record.status == TrashStatus::Restored {
             continue;
         }
-        let listed = match live.entry(record.meta.tag) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let release_key = format!("{repo_dir}/{RELEASES_PREFIX}/{}/{RELEASE_META_SUFFIX}", entry.key());
-                let (release, _etag): (ReleaseMeta, _) = get_json(backend, &release_key, cipher)
-                    .await
-                    .with_context(|| format!("reading release {}", entry.key()))?;
-                entry.insert(
-                    release
-                        .assets
-                        .iter()
-                        .map(|a| a.object_name().to_string())
-                        .collect::<BTreeSet<_>>(),
-                )
-            }
-        };
+        let listed = live.get(&record.meta.tag).unwrap_or(&unlisted);
         total = record
             .meta
             .assets

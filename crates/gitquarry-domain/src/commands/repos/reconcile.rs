@@ -1,7 +1,9 @@
 //! `gitquarry repos reconcile-usage`: set each repo's `lfs_bytes` counter to
 //! what its LFS objects hold. Uploads only ever add to the counter, so an
 //! upload counted before it landed, or an object deleted out of band, leaves
-//! drift that charges the owner's quota for bytes nobody stores.
+//! drift that charges the owner's quota for bytes nobody stores. Release
+//! assets have no counter to reconcile: the quota reads their sizes from the
+//! release metadata and trash records each time it sums.
 
 use anyhow::Result;
 use gitquarry_core::app::AppContext;

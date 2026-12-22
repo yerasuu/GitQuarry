@@ -279,32 +279,34 @@ pub async fn touch_last_push(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, 
     let _ = put_repo_config(backend, uid.as_str(), &config, etag.as_deref(), cipher).await;
 }
 
-/// Sum of `pack_bytes + lfs_bytes`, plus the bytes held in the release
-/// trash, across every repo currently indexed under `owner` — what
-/// `auth::access::quota::check` compares against the owner's own limit. One
-/// `RepoConfig` fetch per owned repo (a bounded, per-owner count, not a
-/// bucket-wide scan) rather than maintaining a second, separate aggregate
-/// that would need its own consistency story on top of each repo's own
-/// best-effort fields.
+/// Sum of `pack_bytes + lfs_bytes`, plus the bytes of every release asset,
+/// live or in the release trash, across every repo currently indexed under
+/// `owner` — what `auth::access::quota::check` compares against the owner's
+/// own limit. One `RepoConfig` fetch per owned repo (a bounded, per-owner
+/// count, not a bucket-wide scan) rather than maintaining a second, separate
+/// aggregate that would need its own consistency story on top of each repo's
+/// own best-effort fields.
 ///
-/// The trash is counted from its records (one listing per repo) rather
-/// than a counter, decision D1 of #510: trashed bytes stay billed to the
-/// owner for as long as they are kept, and the records are the exact figure.
+/// Release assets are counted from their release metadata and trash records
+/// (`remote::release_bytes`) rather than a counter: the trash per decision
+/// D1 of #510, trashed bytes stay billed to the owner for as long as they
+/// are kept, and the live assets the same way so a trash or a restore moves
+/// bytes between the two without changing the total.
 ///
 /// # Errors
 ///
-/// A trash record that can't be read or decrypted fails the sum, unlike a
-/// stale config, which is skipped.
+/// A release or trash record that can't be read or decrypted fails the sum,
+/// unlike a stale config, which is skipped.
 pub async fn sum_owner_repo_bytes(backend: &dyn Backend, cipher: &Cipher, owner: &OwnerRef) -> Result<u64> {
     let uids = list_owned_repo_uids(backend, owner).await?;
     let mut total = 0u64;
     for uid in uids {
         if let Ok((config, _etag)) = get_repo_config(backend, uid.as_str(), cipher).await {
-            let trashed = super::remote::trashed_bytes(backend, cipher, uid.as_str()).await?;
+            let releases = super::remote::release_bytes(backend, cipher, uid.as_str()).await?;
             total = total
                 .saturating_add(config.pack_bytes)
                 .saturating_add(config.lfs_bytes)
-                .saturating_add(trashed);
+                .saturating_add(releases);
         }
     }
     Ok(total)

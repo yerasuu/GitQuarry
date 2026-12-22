@@ -10,7 +10,7 @@ use tracing::warn;
 
 mod release_trash;
 
-pub(crate) use release_trash::trashed_bytes;
+pub(crate) use release_trash::release_bytes;
 pub use release_trash::{TrashCause, TrashEntry, TrashId, TrashKind, TrashRefusal, TrashStatus, TrashedRelease};
 
 /// Name of the object that acts as a repo's source of truth: refs + HEAD.
@@ -74,6 +74,33 @@ impl AssetMeta {
 /// object without any chance of removing bytes another asset references.
 pub fn unique_asset_object(filename: &str) -> String {
     format!("{:032x}-{filename}", rand::random::<u128>())
+}
+
+/// [`Remote::list_release_tags`] over `prefix`, the repo's `releases/` with
+/// its trailing `/`. Free of a [`Remote`] so the quota sum, which holds only
+/// a borrowed backend, can list releases too.
+async fn release_tags(backend: &dyn Backend, cipher: &Cipher, prefix: &str) -> Result<Vec<String>> {
+    let suffix = format!("/{RELEASE_META_SUFFIX}");
+    let mut tags: BTreeSet<String> = list_all_keys(backend, prefix)
+        .await?
+        .into_iter()
+        .filter_map(|key| key.strip_prefix(prefix)?.strip_suffix(&suffix).map(str::to_string))
+        .collect();
+    let mut legacy_assets = Vec::new();
+    for tag in &tags {
+        let Some(parent) = tag.strip_suffix("/assets").filter(|parent| tags.contains(*parent)) else {
+            continue;
+        };
+        let (release, _etag): (ReleaseMeta, _) =
+            get_json(backend, &format!("{prefix}{parent}/{RELEASE_META_SUFFIX}"), cipher).await?;
+        if release.assets.iter().any(|a| a.object_name() == RELEASE_META_SUFFIX) {
+            legacy_assets.push(tag.clone());
+        }
+    }
+    for tag in &legacy_assets {
+        tags.remove(tag);
+    }
+    Ok(tags.into_iter().collect())
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -624,27 +651,12 @@ impl Remote {
     /// latter is listed by `<tag>`'s own metadata, which is read to tell them
     /// apart when both candidates are present.
     pub async fn list_release_tags(&self) -> Result<Vec<String>> {
-        let prefix = self.key(&format!("{RELEASES_PREFIX}/"));
-        let suffix = format!("/{RELEASE_META_SUFFIX}");
-        let mut tags: BTreeSet<String> = list_all_keys(self.backend.as_ref(), &prefix)
-            .await?
-            .into_iter()
-            .filter_map(|key| key.strip_prefix(&prefix)?.strip_suffix(&suffix).map(str::to_string))
-            .collect();
-        let mut legacy_assets = Vec::new();
-        for tag in &tags {
-            let Some(parent) = tag.strip_suffix("/assets").filter(|parent| tags.contains(*parent)) else {
-                continue;
-            };
-            let (release, _etag) = self.get_release(parent).await?;
-            if release.assets.iter().any(|a| a.object_name() == RELEASE_META_SUFFIX) {
-                legacy_assets.push(tag.clone());
-            }
-        }
-        for tag in &legacy_assets {
-            tags.remove(tag);
-        }
-        Ok(tags.into_iter().collect())
+        release_tags(
+            self.backend.as_ref(),
+            &self.cipher,
+            &self.key(&format!("{RELEASES_PREFIX}/")),
+        )
+        .await
     }
 
     /// Uploads one release asset's bytes as `object` (streaming — same

@@ -248,8 +248,9 @@ impl AssetPass {
     }
 
     /// Whether `size` more bytes stay within the owner's quota, counting
-    /// what this pass already imported: `sum_owner_repo_bytes` does not see
-    /// those until they are billed.
+    /// what this pass already imported: `sum_owner_repo_bytes`, which counts
+    /// live and trashed release assets, is read once per pass, so it misses
+    /// the assets this pass stored after that read.
     pub(super) async fn quota_allows(&mut self, target: &Target<'_>, size: u64) -> Result<bool> {
         if let Quota::Unread = self.quota {
             let backend = target.ctx.backend();

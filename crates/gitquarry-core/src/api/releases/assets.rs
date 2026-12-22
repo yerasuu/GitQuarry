@@ -52,8 +52,10 @@ fn query(uri: &Uri, key: &str) -> Option<String> {
 /// request_too_large` past `release::MAX_ASSET_BYTES` with nothing stored:
 /// up front when `size` or `Content-Length` says so, else once that many
 /// bytes arrived. Nothing is read before the token, the release and the
-/// name pass. A dry run reads no body, so `size` is how it previews the
-/// real file against the cap; on a real upload the body decides. Answers
+/// name pass, nor once the owner's storage quota has no room for the
+/// declared size (`403 forbidden`, checked again for the real size). A dry
+/// run reads no body, so `size` is how it previews the real file against
+/// the cap and the quota; on a real upload the body decides. Answers
 /// `201` with the asset and its download URL in `Location`.
 pub(in crate::api) async fn upload(
     State(ctx): State<Arc<AppContext>>,
@@ -97,6 +99,13 @@ pub(in crate::api) async fn upload(
             return Err(domain_error(&e));
         }
     }
+    // A keyed retry of an upload that landed is already billed for it; the
+    // check inside the write decides only when there is no stored answer.
+    if !write.keyed() {
+        release::check_asset_quota(&ctx, resolved, size.or(content_length).unwrap_or(0), Locale::DEFAULT)
+            .await
+            .map_err(|e| domain_error(&e))?;
+    }
     if write.mode() == Mode::DryRun {
         return Ok(Json(UploadPreview {
             content_type: validate::guess_content_type(&name),
@@ -119,6 +128,9 @@ pub(in crate::api) async fn upload(
     let (ctx, principal, gate, tag, name, spooled) = (&ctx, &principal, &gate, &tag, &name, &spooled);
     let response = write
         .run(ctx, principal, &spooled.sha256, |_mode| async move {
+            release::check_asset_quota(ctx, resolved, spooled.size, Locale::DEFAULT)
+                .await
+                .map_err(|e| domain_error(&e))?;
             let username = principal.user().username.as_str();
             let asset = NewAsset {
                 tag,

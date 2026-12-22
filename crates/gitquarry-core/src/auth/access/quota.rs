@@ -1,8 +1,8 @@
 //! Per-owner storage quota: `User::storage_quota_bytes`/
 //! `Group::storage_quota_bytes` (`None` = unlimited, the default — no quota
 //! unless an admin sets one) capped against the summed `pack_bytes +
-//! lfs_bytes` and release-trash bytes of every repo that owner has
-//! (`storage::settings::sum_owner_repo_bytes`).
+//! lfs_bytes` and release asset bytes, live and trashed, of every repo that
+//! owner has (`storage::settings::sum_owner_repo_bytes`).
 //!
 //! Deliberately a soft "you're already over, no more writes until you free
 //! space" gate, checked once up front (`mirror::hook::run_pre_receive_hook`,
@@ -10,7 +10,10 @@
 //! incoming push's exact size, which nothing in this codebase (or git
 //! itself, before the pack is actually built) knows ahead of time anyway.
 //! A push that lands while already under quota is never rejected mid-way
-//! even if it pushes the owner over; the *next* one is.
+//! even if it pushes the owner over; the *next* one is. A release asset's
+//! size is known before it is stored, so its uploads weigh it against the
+//! room left instead (`domain::release::check_asset_quota`, and the external
+//! mirror's asset sync).
 
 use super::{resolve_group_uid, resolve_user_uid};
 use crate::crypto::Cipher;

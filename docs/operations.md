@@ -199,7 +199,8 @@ script can capture the digest from stdout and feed it back.
 per owner in the selection with its repo count and `selected_bytes` (pack
 plus LFS of the selected repos), then `used_bytes` against `quota_bytes` and
 the `percent` used. `used_bytes` and `quota_bytes` are the figures the push
-quota gate uses (the whole owner, release trash included; no quota is `-`),
+quota gate uses (the whole owner, release assets included, live and in the
+release trash, read from their metadata; no quota is `-`),
 so the report agrees with what gets refused; repos without an owner have
 none. Below come the `--top N` largest repos of the selection (default 10).
 Selectors narrow it, so `--inactive-since 365d --usage` shows what idle
@@ -221,6 +222,8 @@ be overwritten) each drifted repo is written and audited as
 is reported as `conflict` and left alone, and a repo with a purge under way
 (`purging`) is never touched. Exit 1 if any repo ended in `conflict` or
 `failed`. `pack_bytes` is not touched here: `gitquarry repack` corrects it.
+Release assets have no counter to correct: the quota reads their sizes from
+the release metadata and trash records each time it sums.
 With `--json`: `applied` and `repos` (`recorded_bytes`, `actual_bytes`,
 `delta_bytes`, `state`, `error`).
 

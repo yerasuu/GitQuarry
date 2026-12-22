@@ -17,6 +17,8 @@ pub enum RejectionKind {
     AlreadyExists,
     /// An asset over [`super::MAX_ASSET_BYTES`].
     TooLarge,
+    /// An asset that would take the repo's owner past their storage quota.
+    OverQuota,
 }
 
 /// A refusal with its [`RejectionKind`]. `Display` is the localized

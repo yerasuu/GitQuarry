@@ -53,6 +53,8 @@ options:
 objects hold; without --apply it only prints the drift, with --apply it
 writes the measured value (no --plan-digest: each write is checked against
 the config it read, and the value is measured again at write time).
+Release assets need no reconcile: their bytes are read from the release
+metadata each time the quota or --usage sums them.
 
 Actions refuse to run when the selection changed since the plan was made.
 'purge' acts only on soft-deleted repos (it forces --deleted and refuses

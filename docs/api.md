@@ -77,7 +77,7 @@ changes, and everything in a repo below it:
 | `POST /_api/v1/repos/{uid}/merges/{number}/{merge,close,reopen,ready,draft}` | Merge or change its state |
 | `GET`, `POST /_api/v1/repos/{uid}/releases` | List releases (drafts only for a token that could publish them), create one, creating its tag at `target` when missing |
 | `GET`, `PATCH`, `DELETE /_api/v1/repos/{uid}/releases/{tag}` | One release; edit its title, notes, draft and prerelease flags; delete it and its assets (the tag stays) |
-| `POST /_api/v1/repos/{uid}/releases/{tag}/assets?name=` | Upload the request body as an asset, streamed, up to 2 GiB |
+| `POST /_api/v1/repos/{uid}/releases/{tag}/assets?name=` | Upload the request body as an asset, streamed, up to 2 GiB and within the owner's storage quota (`403 forbidden` past it) |
 | `GET`, `DELETE /_api/v1/repos/{uid}/releases/{tag}/assets/{name}` | Download an asset, delete it |
 | `POST /_api/v1/tokens/self/repos` `{"repos": [uid...], "ceiling"}` | Add repos this token created or forked to its own scope (`repo:admin`; 32 per request, 256 per token; a repeat changes nothing) |
 
