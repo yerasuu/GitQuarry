@@ -151,6 +151,11 @@ serves for the running version.
 - A user's credential for a peer is only sent to a peer linked at `full`
   access that isn't banned: the merge requests tab of a `browse_only` or
   `browse_and_fork` peer, or of a banned one, is read without it.
+- `/_search` only searches the mirror of a peer's repo while that peer is
+  linked, not banned, and lists the repo as public. Mirrors of a banned or
+  unlinked peer, or of a repo it made private or deleted, stay out of the
+  results (they age out of the disk through the mirror sweep), and with
+  federation down no peer mirror is searched.
 
 ## [0.7.0] — 2026-12-19
 

@@ -5,11 +5,12 @@
 use axum::body::Bytes;
 use axum::http::StatusCode;
 use gitquarry_core::app::{AppContext, FederationLink, ResolvedRepo};
+use gitquarry_core::peer_guard::PeerTransport;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::search_index::{IndexedCommit, SearchIndex, put_search_index};
 use gitquarry_test_support::{Session, Work, ctx};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 /// The rendered `/_search` page for `query` (already URL-encoded).
 async fn search(ctx: &Arc<AppContext>, query: &str) -> String {
@@ -187,16 +188,34 @@ async fn a_repo_without_a_stored_index_falls_back_to_live_git() {
     assert!(html.contains(">add live file<"), "{html}");
 }
 
-async fn spawn_fake_peer_repos(reply: serde_json::Value) -> String {
+/// A stand-in for the federation process answering `/_internal-out/peer-repos`
+/// with whatever `reply` holds at the time of the call, so a test can link,
+/// ban or unlist between two searches.
+async fn spawn_fake_federation(reply: Arc<RwLock<serde_json::Value>>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let body = Bytes::from(serde_json::to_vec(&reply).unwrap());
     let app = axum::Router::new().route(
         "/_internal-out/peer-repos",
-        axum::routing::get(move || async move { ([("content-type", "application/json")], body) }),
+        axum::routing::get(move || async move {
+            let body = Bytes::from(serde_json::to_vec(&*reply.read().unwrap()).unwrap());
+            ([("content-type", "application/json")], body)
+        }),
     );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{addr}")
+}
+
+async fn spawn_fake_peer_repos(reply: serde_json::Value) -> String {
+    spawn_fake_federation(Arc::new(RwLock::new(reply))).await
+}
+
+fn federation_link(base_url: String, peer_transport: PeerTransport) -> Option<FederationLink> {
+    Some(FederationLink {
+        base_url,
+        internal_token: "tok".to_string(),
+        http: reqwest::Client::new(),
+        peer_transport,
+    })
 }
 
 #[tokio::test]
@@ -213,12 +232,7 @@ async fn peer_metadata_hits_link_to_the_remote_browse_view() {
     .await;
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(AppContext {
-        federation: Some(FederationLink {
-            base_url,
-            internal_token: "tok".to_string(),
-            http: reqwest::Client::new(),
-            peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
-        }),
+        federation: federation_link(base_url, PeerTransport::SecureOnly),
         ..ctx(dir.path())
     });
     let html = search(&ctx, "?q=mirrored").await;
@@ -227,14 +241,18 @@ async fn peer_metadata_hits_link_to_the_remote_browse_view() {
     assert!(!html.contains("acme/unrelated"), "{html}");
 }
 
-/// Real socket end to end: a linked peer's repo is searchable once someone
-/// has opened (and so mirrored) it, labelled as remote — and a search never
-/// fetches from that peer by itself: what it finds is what's already on
-/// disk, until something else syncs the mirror again.
-#[tokio::test]
-async fn a_peer_repo_is_searched_from_its_mirror_and_never_synced_by_search() {
-    let dir_b = tempfile::tempdir().unwrap();
-    let ctx_b = Arc::new(ctx(dir_b.path()));
+/// Instance B over a real socket, holding the public `acme/demo` with one
+/// commit adding `needle.txt`.
+struct PeerB {
+    url: String,
+    resolved: ResolvedRepo,
+    work: Work,
+    _dir: tempfile::TempDir,
+}
+
+async fn spawn_peer_b() -> PeerB {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx_b = Arc::new(ctx(dir.path()));
     let resolved = repo(&ctx_b, "acme/demo", Visibility::Public, None).await;
     let work = Work::new().await;
     work.commit(&[("needle.txt", "needle.txt content\n")], "add needle")
@@ -242,23 +260,46 @@ async fn a_peer_repo_is_searched_from_its_mirror_and_never_synced_by_search() {
     work.push(&resolved, "refs/heads/main").await;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let peer_url = format!("http://{}", listener.local_addr().unwrap());
-    let app_b = gitquarry_webui::webui::router(Arc::clone(&ctx_b));
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app_b = gitquarry_webui::webui::router(ctx_b);
     tokio::spawn(async move {
         axum::serve(listener, app_b.into_make_service_with_connect_info::<SocketAddr>())
             .await
             .unwrap()
     });
+    PeerB {
+        url,
+        resolved,
+        work,
+        _dir: dir,
+    }
+}
 
+fn listing(peer: &str, repos: &[&str]) -> serde_json::Value {
+    let repos: Vec<_> = repos.iter().map(|name| serde_json::json!({ "name": name })).collect();
+    serde_json::json!([{ "peer_name": peer, "repos": repos }])
+}
+
+/// Real socket end to end: a linked peer's repo is searchable once someone
+/// has opened (and so mirrored) it, labelled as remote — and a search never
+/// fetches from that peer by itself: what it finds is what's already on
+/// disk, until something else syncs the mirror again.
+#[tokio::test]
+async fn a_peer_repo_is_searched_from_its_mirror_and_never_synced_by_search() {
+    let b = spawn_peer_b().await;
+    let federation = spawn_fake_peer_repos(listing("instance-b", &["acme/demo"])).await;
     let dir_a = tempfile::tempdir().unwrap();
-    let ctx_a = Arc::new(gitquarry_test_support::lab_peers(dir_a.path()));
+    let ctx_a = Arc::new(AppContext {
+        federation: federation_link(federation, PeerTransport::AllowInsecure),
+        ..ctx(dir_a.path())
+    });
 
     // Not opened yet, so not a candidate — and searching doesn't make it one.
     let html = search(&ctx_a, "?q=needle").await;
     assert!(!html.contains("needle.txt"), "{html}");
 
     ctx_a
-        .open_remote_mirror_at("instance-b", &peer_url, "acme/demo")
+        .open_remote_mirror_at("instance-b", &b.url, "acme/demo")
         .await
         .unwrap();
     let html = search(&ctx_a, "?q=needle").await;
@@ -267,14 +308,16 @@ async fn a_peer_repo_is_searched_from_its_mirror_and_never_synced_by_search() {
     assert!(html.contains(r#"href="/_remote/instance-b/acme/demo""#), "{html}");
     assert!(html.contains("instance-b/acme/demo (remote)"), "{html}");
 
-    work.commit(&[("fresh.txt", "fresh.txt content\n")], "add fresh").await;
-    work.push(&resolved, "refs/heads/main").await;
+    b.work
+        .commit(&[("fresh.txt", "fresh.txt content\n")], "add fresh")
+        .await;
+    b.work.push(&b.resolved, "refs/heads/main").await;
     let html = search(&ctx_a, "?q=fresh").await;
     assert!(!html.contains("fresh.txt"), "search fetched from the peer: {html}");
 
     // Opening it again this soon wouldn't fetch (one fetch a minute per
     // mirror), so the resync is the fetch itself.
-    let peer = gitquarry_core::peer_guard::check(&format!("{peer_url}/acme/demo"), ctx_a.peer_transport())
+    let peer = gitquarry_core::peer_guard::check(&format!("{}/acme/demo", b.url), ctx_a.peer_transport())
         .await
         .unwrap();
     gitquarry_core::git::fetch_remote_url(
@@ -289,4 +332,46 @@ async fn a_peer_repo_is_searched_from_its_mirror_and_never_synced_by_search() {
         html.contains(">fresh.txt<"),
         "the resynced mirror should now match: {html}"
     );
+}
+
+/// A mirror stays on disk after its peer is banned or unlinked, or after the
+/// peer stops listing the repo as public (made private, deleted): none of
+/// that may stay searchable here (FED-E-009, FED-O-009, FED-O-010). What
+/// federation reports right now (linked, not banned, listed) is the scope.
+#[tokio::test]
+async fn a_mirror_is_searched_only_while_its_peer_links_and_lists_it() {
+    let b = spawn_peer_b().await;
+    let reply = Arc::new(RwLock::new(listing("instance-b", &["acme/demo"])));
+    let federation = spawn_fake_federation(Arc::clone(&reply)).await;
+    let dir_a = tempfile::tempdir().unwrap();
+    let ctx_a = Arc::new(AppContext {
+        federation: federation_link(federation, PeerTransport::AllowInsecure),
+        ..ctx(dir_a.path())
+    });
+    ctx_a
+        .open_remote_mirror_at("instance-b", &b.url, "acme/demo")
+        .await
+        .unwrap();
+    assert!(search(&ctx_a, "?q=needle").await.contains(">needle.txt<"));
+
+    let cases = [
+        ("banned or unlinked", serde_json::json!([])),
+        ("no longer public", listing("instance-b", &["acme/other"])),
+        ("another peer lists that name", listing("instance-c", &["acme/demo"])),
+    ];
+    for (case, now) in cases {
+        *reply.write().unwrap() = now;
+        let html = search(&ctx_a, "?q=needle").await;
+        assert!(!html.contains("needle.txt"), "{case}: {html}");
+        assert!(!html.contains("add needle"), "{case}: {html}");
+    }
+
+    let dir_off = tempfile::tempdir().unwrap();
+    let unreachable = Arc::new(AppContext {
+        federation: federation_link("http://127.0.0.1:9".to_string(), PeerTransport::AllowInsecure),
+        mirrors_root: ctx_a.mirrors_root.clone(),
+        ..ctx(dir_off.path())
+    });
+    let html = search(&unreachable, "?q=needle").await;
+    assert!(!html.contains("needle.txt"), "federation down: {html}");
 }

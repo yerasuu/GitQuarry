@@ -22,11 +22,14 @@
 //! by [`list_synced_peer_repos`]. Never triggers a new `git fetch` on its
 //! own — a peer repo nobody has opened yet simply isn't a candidate, same
 //! "search reads what's already there, never syncs on demand" rule
-//! [`mirror_and_head`] enforces for the peer branch. Metadata search (name/
-//! description/topics, via [`search_peer_metadata`]) is `[]` unless
-//! `[federation]` is configured, otherwise a live call to that separate
-//! process (`docs/federation-binary-split-concept.md` section 8) — no repo
-//! candidate list involved at all either way.
+//! [`mirror_and_head`] enforces for the peer branch. A mirror outlives the
+//! link it came from, so only the ones federation still reports (peer
+//! linked and not banned, repo listed as public by that peer right now) are
+//! candidates, the same rule `/_remote/<peer>/<repo>` opens a repo by.
+//! Metadata search (name/description/topics, via [`search_peer_metadata`])
+//! reads that same report: `[]` unless `[federation]` is configured,
+//! otherwise a live call to that separate process
+//! (`docs/federation-binary-split-concept.md` section 8).
 
 mod commits;
 mod filenames;
@@ -37,8 +40,9 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Response};
 use gitquarry_core::app::AppContext;
+use gitquarry_wire::RepoSummary;
 use maud::{Markup, html};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Hard cap on hits shown per section (filenames, commits) — a query broad
 /// enough to exceed it gets a "refine your search" notice instead of an
@@ -80,14 +84,18 @@ pub(crate) async fn handler_search_get(
             repo_names.push(name.clone());
             labels.insert(name, label);
         }
+        let peer_repos = match &ctx.federation {
+            Some(federation) => crate::webui::federation_client::peer_repos(federation).await,
+            None => Vec::new(),
+        };
         // Federation layer 3: a linked peer's repo whose mirror already
         // exists locally rides the same scan — no label lookup for these,
         // `labels.get`'s own fallback below just shows their `_remote/...`
         // path as-is.
-        repo_names.extend(list_synced_peer_repos(&ctx).await);
+        repo_names.extend(list_synced_peer_repos(&ctx, &peer_repos).await);
         let (file_hits, files_truncated) = filenames::search_all(&ctx, &repo_names, &q).await;
         let (commit_hits, commits_truncated) = commits::search_all(&ctx, &repo_names, &q).await;
-        let peer_metadata_hits = search_peer_metadata(&ctx, &q).await;
+        let peer_metadata_hits = search_peer_metadata(peer_repos, &q);
         Some(SearchResults {
             file_hits,
             files_truncated,
@@ -156,15 +164,27 @@ async fn mirror_and_head(ctx: &AppContext, repo: &str) -> Option<(std::path::Pat
 /// find any mirror, just scoped to the `_remote/` subtree and not shared
 /// with `gc` (that one also needs size/mtime for eviction, this only needs
 /// the relative path). Returns `"_remote/<peer>/<repo...>"` strings, ready
-/// to hand straight to [`mirror_and_head`].
-async fn list_synced_peer_repos(ctx: &AppContext) -> Vec<String> {
+/// to hand straight to [`mirror_and_head`], and only for a repo `listed`
+/// names under that peer: the walk, not the peer's list, decides which paths
+/// exist, so a peer-supplied name never becomes a path read here.
+async fn list_synced_peer_repos(ctx: &AppContext, listed: &[(String, Vec<RepoSummary>)]) -> Vec<String> {
+    let allowed: HashSet<String> = listed
+        .iter()
+        .flat_map(|(peer, repos)| repos.iter().map(move |repo| format!("_remote/{peer}/{}", repo.name)))
+        .collect();
+    if allowed.is_empty() {
+        return Vec::new();
+    }
     let root = ctx.mirrors_root.join("_remote");
     let mut out = Vec::new();
     let mut stack = vec![root];
     while let Some(dir) = stack.pop() {
         if tokio::fs::try_exists(dir.join("HEAD")).await.unwrap_or(false) {
             if let Ok(rel) = dir.strip_prefix(&ctx.mirrors_root) {
-                out.push(rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"));
+                let rel = rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+                if allowed.contains(&rel) {
+                    out.push(rel);
+                }
             }
             continue;
         }
@@ -187,17 +207,10 @@ pub(super) struct PeerMetadataHit {
 }
 
 /// Substring match on name/description/topics against every linked peer's
-/// repo list — `[]` if `[federation]` isn't configured, otherwise a live
-/// `GET /_internal-out/peer-repos` call against the separate
-/// `gitquarry-federation` process (`docs/federation-binary-split-concept.md`
-/// section 8). A repo nobody has browsed/forked yet (so no local mirror
-/// exists) still shows up here — content search is what needs the mirror,
-/// metadata search doesn't.
-async fn search_peer_metadata(ctx: &AppContext, q: &str) -> Vec<PeerMetadataHit> {
-    let entries = match &ctx.federation {
-        Some(federation) => crate::webui::federation_client::peer_repos(federation).await,
-        None => Vec::new(),
-    };
+/// repo list, as `GET /_internal-out/peer-repos` reported it. A repo nobody
+/// has browsed/forked yet (so no local mirror exists) still shows up here —
+/// content search is what needs the mirror, metadata search doesn't.
+fn search_peer_metadata(entries: Vec<(String, Vec<RepoSummary>)>, q: &str) -> Vec<PeerMetadataHit> {
     let q_lower = q.to_ascii_lowercase();
     let mut hits = Vec::new();
     for (peer, repos) in entries {
