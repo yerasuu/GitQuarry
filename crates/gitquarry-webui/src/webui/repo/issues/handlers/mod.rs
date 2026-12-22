@@ -18,6 +18,7 @@ mod field;
 mod preview;
 mod relations;
 mod status;
+mod suggest;
 
 pub(crate) use bulk::handler_bulk_post;
 pub(crate) use comments::{handler_comment_delete_post, handler_comment_edit_post, handler_comment_post};
@@ -27,6 +28,7 @@ pub(crate) use field::handler_field_post;
 pub(crate) use preview::handler_preview_post;
 pub(crate) use relations::handler_relations_post;
 pub(crate) use status::{handler_close_post, handler_reopen_post, handler_transition_post};
+pub(crate) use suggest::{handler_issues_suggest, handler_users_suggest};
 
 use super::{NewIssueDraft, can_manage, fields, render_issue_actions, render_new_issue_form};
 

@@ -377,6 +377,14 @@ fn tracker_routes(router: Router<Arc<AppContext>>) -> Router<Arc<AppContext>> {
             "/_markdown/preview",
             axum::routing::post(repo::issues::handler_preview_post),
         )
+        .route(
+            "/_issues/suggest",
+            axum::routing::get(repo::issues::handler_issues_suggest),
+        )
+        .route(
+            "/_users/suggest",
+            axum::routing::get(repo::issues::handler_users_suggest),
+        )
         .route("/_issues/edit", axum::routing::post(repo::issues::handler_edit_post))
         .route("/_issues/field", axum::routing::post(repo::issues::handler_field_post))
         .route(

@@ -166,6 +166,11 @@ msg!(composer_quote() { Locale::Es => "cita", Locale::En => "quote" });
 msg!(composer_preview_empty() { Locale::Es => "nada que previsualizar", Locale::En => "nothing to preview" });
 msg!(composer_preview_loading() { Locale::Es => "cargando...", Locale::En => "loading..." });
 msg!(composer_preview_failed() { Locale::Es => "no se pudo generar la vista previa", Locale::En => "the preview could not be rendered" });
+msg!(composer_suggestions() { Locale::Es => "sugerencias", Locale::En => "suggestions" });
+msg!(composer_suggest_too_long(max: usize) {
+    Locale::Es => "la consulta supera los {max} caracteres",
+    Locale::En => "the query is over {max} characters",
+});
 msg!(composer_preview_too_large(max: usize) {
     Locale::Es => "el texto supera el maximo de {max} bytes para la vista previa",
     Locale::En => "the text is over the {max}-byte preview limit",
