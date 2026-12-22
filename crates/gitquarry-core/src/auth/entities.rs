@@ -365,6 +365,11 @@ pub enum ApiScope {
     RepoRead,
     #[serde(rename = "repo:write")]
     RepoWrite,
+    /// Merges merge requests, and reads the repo to do so. Not implied by
+    /// [`Self::RepoWrite`], so a token can propose changes without landing
+    /// them, nor implying it.
+    #[serde(rename = "repo:merge")]
+    RepoMerge,
     #[serde(rename = "repo:admin")]
     RepoAdmin,
     #[serde(rename = "tracker:read")]
@@ -398,9 +403,10 @@ pub enum ApiScope {
 }
 
 impl ApiScope {
-    pub const ALL: [ApiScope; 11] = [
+    pub const ALL: [ApiScope; 12] = [
         ApiScope::RepoRead,
         ApiScope::RepoWrite,
+        ApiScope::RepoMerge,
         ApiScope::RepoAdmin,
         ApiScope::TrackerRead,
         ApiScope::TrackerWrite,
@@ -419,6 +425,7 @@ impl ApiScope {
             self,
             ApiScope::RepoRead
                 | ApiScope::RepoWrite
+                | ApiScope::RepoMerge
                 | ApiScope::RepoAdmin
                 | ApiScope::TrackerRead
                 | ApiScope::TrackerWrite
@@ -429,6 +436,7 @@ impl ApiScope {
         match self {
             ApiScope::RepoRead => "repo:read",
             ApiScope::RepoWrite => "repo:write",
+            ApiScope::RepoMerge => "repo:merge",
             ApiScope::RepoAdmin => "repo:admin",
             ApiScope::TrackerRead => "tracker:read",
             ApiScope::TrackerWrite => "tracker:write",

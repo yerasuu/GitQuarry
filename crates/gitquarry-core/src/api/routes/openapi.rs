@@ -15,7 +15,7 @@ GitQuarry's JSON API: repos, their code, merge requests and releases, issues, pa
 and scripts.
 
 Every request carries `Authorization: Bearer <token>`, an API access token minted on `/_account/pat`. \
-A token holds scopes (`repo:read`, `repo:write`, `repo:admin`, ...) and names the repos it reaches, each \
+A token holds scopes (`repo:read`, `repo:write`, `repo:merge`, `repo:admin`, ...) and names the repos it reaches, each \
 with a ceiling. On a repo a request acts with the lower of that ceiling and the token owner's own \
 permission, and each operation says the scope and the permission it needs. A repo the token can't read \
 answers `not_found`, never `forbidden`, so a token can't probe which repos exist. `GET /_api/v1/whoami` \

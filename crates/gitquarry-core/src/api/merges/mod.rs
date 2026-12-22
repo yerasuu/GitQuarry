@@ -14,9 +14,10 @@
 //! Reads need `repo:read`. Opening, commenting and reviewing need
 //! `repo:write` on the token and read on the repo for its owner, as the
 //! web UI asks a signed-in reader. Editing, closing, reopening and the
-//! draft flag of someone else's merge request, and merging any, need
-//! `Developer` from the owner and the token both. A token confined to
-//! paths in the repo gets none of these: a merge request spans the tree.
+//! draft flag of someone else's merge request need `Developer` from the
+//! owner and the token both. So does merging any, under `repo:merge`
+//! ([`Area::Merge`]) rather than `repo:write`. A token confined to paths in
+//! the repo gets none of these: a merge request spans the tree.
 
 mod merge;
 mod read;
@@ -160,6 +161,8 @@ enum Access {
     /// Open, comment, review, or manage one's own: the token must allow
     /// writing, its owner only reading.
     Write,
+    /// Merge: `repo:write` is not enough, see [`Area::Merge`].
+    Merge,
 }
 
 /// Refuses a token confined to paths in `uid`, the target or the source
@@ -189,13 +192,33 @@ impl Gate {
         let (target, permission) = repo(ctx, principal, Area::Repo, uid, Operation::Read).await?;
         let uid = &target.resolved.uid;
         require_whole_repo(principal, uid)?;
-        if access == Access::Write && principal.ceiling(Area::Repo, uid) < Some(Permission::Developer) {
-            return Err(
-                ApiError::new(ErrorCode::Forbidden, "this needs the `repo:write` scope on this repo")
-                    .with_hint("use a token with `repo:write` whose ceiling on the repo is developer or higher"),
-            );
+        let (area, message, hint) = match access {
+            Access::Read => return Ok(Gate { target, permission }),
+            Access::Write => (
+                Area::Repo,
+                "this needs the `repo:write` scope on this repo",
+                "use a token with `repo:write` whose ceiling on the repo is developer or higher",
+            ),
+            Access::Merge => (
+                Area::Merge,
+                "merging needs the `repo:merge` scope on this repo",
+                "`repo:write` does not merge: use a token with `repo:merge` whose ceiling on the repo is developer \
+                 or higher, or leave the merge to someone who may",
+            ),
+        };
+        if principal.ceiling(area, uid) < Some(Permission::Developer) {
+            return Err(ApiError::new(ErrorCode::Forbidden, message).with_hint(hint));
         }
         Ok(Gate { target, permission })
+    }
+
+    /// Whether the token and its owner may both merge here right now.
+    async fn can_merge(&self, ctx: &AppContext, principal: &ApiPrincipal) -> Result<bool, ApiError> {
+        let permission = principal
+            .permission_on(ctx, Area::Merge, &self.target.resolved.uid, &self.target.full_name)
+            .await
+            .map_err(|e| ApiError::internal(&e))?;
+        Ok(mrs::may_merge(permission))
     }
 
     /// `mr` in the [`Resource`] envelope, as every endpoint here answers

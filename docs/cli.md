@@ -33,7 +33,7 @@ gq auth status
 | `gq user create NAME` / `delete NAME [--yes]` | Create or delete a user (admin, `admin:write`) |
 | `gq group list` / `view` / `create [--parent PATH]` / `edit` / `delete [--yes]` | Groups, by path |
 | `gq group member add` / `edit` / `remove GROUP USER [--role ROLE]` | A group's members (its owners) |
-| `gq mr list` / `view` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number |
+| `gq mr list` / `view` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number; `merge` needs a token with `repo:merge` or `repo:admin`, not just `repo:write` |
 | `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
 | `gq issue list` / `view` / `create` / `edit` / `close` / `reopen` | Issues, by number (`tracker:read` to read, `tracker:write` to change). `list --q QUERY --status S` takes the tracker's search syntax; `view --timeline` adds comments and events; `edit` takes `--title`, `--body`, `--label`, `--assignee`, `--milestone`, `--priority`, `--kind` and `--if-match VERSION` |
 | `gq issue comment list` / `add` / `edit` / `delete` | An issue's comments; `edit` takes `--if-match` with the comment's `etag`, `delete` asks first |
@@ -157,7 +157,7 @@ gq code commit --branch fix-login --create-branch --put src/auth.rs=auth.rs -m "
 gq mr create --source fix-login --target main --title "Fix login redirect" --json
 gq mr view 12 --json                           # reviews, head_sha, mergeability
 gq mr review 12 --approve --head <head_sha> --json
-gq mr merge 12 --strategy squash --dry-run --json && gq mr merge 12 --strategy squash --yes --json
+gq mr merge 12 --strategy squash --dry-run --json && gq mr merge 12 --strategy squash --yes --json   # needs repo:merge
 ```
 
 A large file comes back cut on a line boundary with `"truncated": true` and

@@ -11,11 +11,39 @@ works: git tokens clone and push over HTTPS, API tokens work on `/_api/v1`
 and `/_packages/*`. An API token carries scopes, a ceiling per repo and
 optional paths; the read-only scopes (`repo:read`, `tracker:read`,
 `packages:read`, `account:read`, `admin:read`) are how a token is kept to
-reading. `account:*` reaches the owner's own account, tokens and groups;
+reading. `repo:write` never merges (see [Merging](#merging) below).
+`account:*` reaches the owner's own account, tokens and groups;
 `admin:*` every user, group and token, and only while the owner is an
 instance admin: the check is made on each request, so a demoted admin's
 tokens lose it at once. Neither needs a repo, and neither reaches into a
 repo.
+
+### Merging
+
+Merging a merge request, a dry run included, needs `repo:merge` or
+`repo:admin`, a ceiling of developer or more on the repo, and developer from
+the token's owner. `repo:write` does not include it, so a token for an agent
+can commit to a feature branch and open a merge request that somebody else
+merges. `repo:merge` reads the repo and merges, and writes nothing else: a
+token that also commits, comments or reviews needs `repo:write` too.
+
+Before this scope existed `repo:write` could merge. A token created then keeps
+its scopes, so it no longer merges: that is `forbidden`, with a hint naming
+`repo:merge`. A token's scopes can't be changed, so create a new one where
+merging is wanted, and revoke the old one.
+
+What withholding `repo:merge` does not stop:
+
+- `POST .../commits` never writes to the default branch or a protected one,
+  but `repo:write` does write to any other branch. Protect a branch that
+  merge requests target if it isn't the default one.
+- A review with `repo:write` counts as its owner's, so it can be the approval
+  a merge request was waiting for.
+- API tokens are refused by git, but a git token or an SSH key pushes with its
+  own rules, and a federation read+write token merges through `/_api/pulls`.
+  Don't hand those to an agent that must not merge.
+
+### Lifetime
 
 A token expires after 90 days unless another lifetime is picked: 30 days, a
 custom number of days, the maximum, or (with no maximum) no expiry.
@@ -74,7 +102,8 @@ changes, and everything in a repo below it:
 | `GET`, `POST /_api/v1/repos/{uid}/merges` | List merge requests (`?status=`, `?q=`), open one (from a fork: `source_repo` is its uid) |
 | `GET`, `PATCH /_api/v1/repos/{uid}/merges/{number}` | One merge request; edit its title, description, labels, assignees, reviewers |
 | `POST /_api/v1/repos/{uid}/merges/{number}/{comments,reviews}` | Comment, review |
-| `POST /_api/v1/repos/{uid}/merges/{number}/{merge,close,reopen,ready,draft}` | Merge or change its state |
+| `POST /_api/v1/repos/{uid}/merges/{number}/merge` | Merge it (`repo:merge`) |
+| `POST /_api/v1/repos/{uid}/merges/{number}/{close,reopen,ready,draft}` | Change its state |
 | `GET`, `POST /_api/v1/repos/{uid}/releases` | List releases (drafts only for a token that could publish them), create one, creating its tag at `target` when missing |
 | `GET`, `PATCH`, `DELETE /_api/v1/repos/{uid}/releases/{tag}` | One release; edit its title, notes, draft and prerelease flags; delete it and its assets (the tag stays) |
 | `POST /_api/v1/repos/{uid}/releases/{tag}/assets?name=` | Upload the request body as an asset, streamed, up to 2 GiB and within the owner's storage quota (`403 forbidden` past it) |
@@ -143,7 +172,7 @@ Every resource answer starts with the same fields:
 | `url` | Its absolute API URL, from the request's `Host` |
 | `created_at`, `updated_at` | RFC 3339 UTC, `null` where not recorded (a repo made before 0.7.0, a release's `updated_at`) |
 | `permission` | The lower of the token owner's permission and the token's ceiling; `null` when the token doesn't name the repo |
-| `can` | What this token may do on it: `read`, `write` (push, merge requests, releases), `admin` (settings) |
+| `can` | What this token may do on it: `read`, `write` (commit, merge requests, releases), `admin` (settings). Merging isn't in it: a merge request's `can_merge` says so |
 
 A `GET` of a resource answers a strong `ETag`. A `PATCH` or `DELETE` takes
 `If-Match` with it to apply only to that version:

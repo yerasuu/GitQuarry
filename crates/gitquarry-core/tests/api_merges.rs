@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 const READ: &[ApiScope] = &[ApiScope::RepoRead];
 const WRITE: &[ApiScope] = &[ApiScope::RepoWrite];
+const MERGE: &[ApiScope] = &[ApiScope::RepoWrite, ApiScope::RepoMerge];
 
 /// Branches cut from `main`'s first commit, each touching its own file, so
 /// any of them merges cleanly on its own.
@@ -311,7 +312,7 @@ async fn a_reporter_level_token_cannot_merge() {
 
     // carol is a reporter on the repo, whatever her token allows; alice
     // owns it, but her token only reads.
-    for bearer in [fx.token("carol", WRITE).await, fx.token("alice", READ).await] {
+    for bearer in [fx.token("carol", MERGE).await, fx.token("alice", READ).await] {
         let page = fx.post(&uri, &bearer, json!({})).await;
         assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
         assert_eq!(code(&page), "forbidden");
@@ -320,12 +321,78 @@ async fn a_reporter_level_token_cannot_merge() {
     assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
 }
 
+/// What an agent's token carries: everything up to an open merge request,
+/// and never the merge, even where its owner owns the repo.
+#[tokio::test]
+async fn a_repo_write_token_opens_a_merge_request_but_cannot_merge_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let alice = fx.token("alice", WRITE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    let uri = format!("/_api/v1/repos/:uid/merges/{number}/merge");
+
+    for bearer in [&bob, &alice] {
+        for uri in [format!("{uri}?dry_run=true"), uri.clone()] {
+            let page = fx.post(&uri, bearer, json!({})).await;
+            assert_eq!(page.status, StatusCode::FORBIDDEN, "{uri}: {}", page.body);
+            assert_eq!(code(&page), "forbidden");
+            assert!(page.body.contains("`repo:merge`"), "{}", page.body);
+        }
+        let view = fx.view(number, bearer).await;
+        assert_eq!(view["can_manage"], true);
+        assert_eq!(view["can_merge"], false);
+        assert_eq!(view["status"], "open");
+    }
+    assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
+}
+
+#[tokio::test]
+async fn a_repo_merge_token_reads_and_merges_and_writes_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let number = fx.open(&fx.token("bob", WRITE).await, "topic-merge").await;
+    let merger = fx.token("alice", &[ApiScope::RepoMerge]).await;
+    let mr = format!("/_api/v1/repos/:uid/merges/{number}");
+
+    let view = fx.view(number, &merger).await;
+    assert_eq!(view["can"], json!(["read"]));
+    assert_eq!(view["can_manage"], false);
+    assert_eq!(view["can_merge"], true);
+    let commit = json!({"branch": "topic-ff", "base_sha": fx.tips["topic-ff"], "message": "x",
+        "changes": [{"op": "put", "path": "x.txt", "content": "x"}]});
+    for page in [
+        fx.post(&format!("{mr}/comments"), &merger, json!({"body": "hi"})).await,
+        fx.post(&format!("{mr}/close"), &merger, json!({})).await,
+        fx.post("/_api/v1/repos/:uid/commits", &merger, commit).await,
+    ] {
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    }
+
+    let page = fx.post(&format!("{mr}/merge"), &merger, json!({})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(body(&page)["merge_request"]["merged_by"], "alice");
+}
+
+#[tokio::test]
+async fn repo_admin_still_merges() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let admin = fx.token("alice", &[ApiScope::RepoAdmin]).await;
+    let number = fx.open(&admin, "topic-merge").await;
+    assert_eq!(fx.view(number, &admin).await["can_merge"], true);
+    let page = fx
+        .post(&format!("/_api/v1/repos/:uid/merges/{number}/merge"), &admin, json!({}))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+}
+
 #[tokio::test]
 async fn a_path_confined_token_reaches_no_merge_request() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;
     let number = fx.open(&fx.token("bob", WRITE).await, "topic-merge").await;
-    let confined = fx.token_for("alice", WRITE, &["docs"]).await;
+    let confined = fx.token_for("alice", MERGE, &["docs"]).await;
     let mr = format!("/_api/v1/repos/:uid/merges/{number}");
     let open = json!({"source_branch": "topic-squash", "target_branch": "main"});
     for page in [
@@ -374,7 +441,7 @@ async fn the_same_idempotency_key_opens_one_merge_request() {
 async fn a_dry_run_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;
-    let bob = fx.token("bob", WRITE).await;
+    let bob = fx.token("bob", MERGE).await;
 
     let page = fx
         .post(
@@ -482,7 +549,7 @@ async fn comment_edit_and_state_changes_follow_the_web_ui_rules() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;
     let carol = fx.token("carol", WRITE).await;
-    let bob = fx.token("bob", WRITE).await;
+    let bob = fx.token("bob", MERGE).await;
     let mine = fx.open(&carol, "topic-merge").await;
     let bobs = fx.open(&bob, "topic-squash").await;
     let mr = |number: u64| format!("/_api/v1/repos/:uid/merges/{number}");
@@ -560,7 +627,7 @@ async fn comment_edit_and_state_changes_follow_the_web_ui_rules() {
 async fn merge_lands_with_each_strategy() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;
-    let bob = fx.token("bob", WRITE).await;
+    let bob = fx.token("bob", MERGE).await;
     let at = |number: u64| format!("/_api/v1/repos/:uid/merges/{number}/merge");
 
     // Only cut from main's tip can fast-forward; the topics fork earlier.
@@ -608,7 +675,7 @@ async fn merge_lands_with_each_strategy() {
 async fn fast_forward_moves_main_to_the_source_tip() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;
-    let bob = fx.token("bob", WRITE).await;
+    let bob = fx.token("bob", MERGE).await;
     git(fx.work.path(), &["checkout", "-q", "-b", "ahead", "main"]).await;
     let tip = fx.work.commit(&[("ahead.txt", "next\n")], "ahead of main").await;
     fx.work.push(&fx.resolved, "refs/heads/main").await;
@@ -631,7 +698,7 @@ async fn fast_forward_moves_main_to_the_source_tip() {
 async fn a_conflicting_merge_is_refused_and_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;
-    let bob = fx.token("bob", WRITE).await;
+    let bob = fx.token("bob", MERGE).await;
     let number = fx.open(&bob, "clash").await;
     assert_eq!(
         fx.view(number, &bob).await["mergeability"]["conflicts"],
@@ -685,7 +752,7 @@ async fn a_merge_request_answers_in_the_resource_envelope() {
 async fn if_match_applies_a_write_only_to_the_version_read() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;
-    let bob = fx.token("bob", WRITE).await;
+    let bob = fx.token("bob", MERGE).await;
     let number = fx.open(&bob, "topic-merge").await;
     let mr = format!("/_api/v1/repos/:uid/merges/{number}");
 
@@ -735,7 +802,7 @@ async fn if_match_applies_a_write_only_to_the_version_read() {
 async fn a_malformed_or_missing_number_answers_as_one_not_found() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;
-    let bob = fx.token("bob", WRITE).await;
+    let bob = fx.token("bob", MERGE).await;
     fx.open(&bob, "topic-merge").await;
     let reference = fx.get("/_api/v1/repos/:uid/merges/99", &bob).await;
     assert_eq!(reference.status, StatusCode::NOT_FOUND);
@@ -808,7 +875,7 @@ async fn the_name_addressed_merge_routes_are_gone() {
 async fn a_push_to_the_source_fails_a_merge_under_the_tag_read_before_it() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;
-    let bob = fx.token("bob", WRITE).await;
+    let bob = fx.token("bob", MERGE).await;
     let number = fx.open(&bob, "topic-merge").await;
     let mr = format!("/_api/v1/repos/:uid/merges/{number}");
     let read = etag(&fx.get(&mr, &bob).await);

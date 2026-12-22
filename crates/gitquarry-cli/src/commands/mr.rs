@@ -188,6 +188,7 @@ Examples:
     Draft(StateArgs),
     /// Merge into the target branch (asks first; --yes to skip)
     #[command(after_help = "\
+Needs a token with repo:merge or repo:admin; repo:write alone does not merge.
 Without --yes, gq asks on the terminal, and refuses (exit 2) when there is none.
 --dry-run runs every gate and the conflict check, merges nothing, and needs no --yes.
 

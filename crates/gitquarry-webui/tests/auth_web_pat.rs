@@ -229,6 +229,26 @@ async fn an_api_token_is_created_with_its_scopes_and_paths() {
 }
 
 #[tokio::test]
+async fn the_merge_scope_has_a_box_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session) = app_with_alice(dir.path()).await;
+    let html = pat_page(&app, &session).await;
+    assert!(html.contains(r#"name="repo:merge""#), "{html}");
+
+    for (label, scope) in [("proposer", "repo:write"), ("merger", "repo:merge")] {
+        let fields = [
+            ("pat_action", "create"),
+            ("label", label),
+            ("kind", "api"),
+            ("scopes", "alice/proj:developer"),
+            (scope, "1"),
+        ];
+        let html = session.post(&app, "/_account/pat", &fields).await.body;
+        assert!(html.contains(&format!("API <code>{scope}</code></td>")), "{html}");
+    }
+}
+
+#[tokio::test]
 async fn bad_paths_and_paths_on_a_git_token_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (app, session) = app_with_alice(dir.path()).await;

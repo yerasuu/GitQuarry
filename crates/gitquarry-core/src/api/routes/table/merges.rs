@@ -3,7 +3,7 @@ use crate::api::merges;
 use crate::api::routes::Access::Repo;
 use crate::api::routes::Kind::{OneOf, Text};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
-use crate::auth::entities::ApiScope::{RepoRead, RepoWrite};
+use crate::auth::entities::ApiScope::{RepoMerge, RepoRead, RepoWrite};
 use crate::auth::entities::Permission::{Developer, Reporter};
 
 const MERGES_QUERY: &[Param] = &[
@@ -116,11 +116,12 @@ pub(super) fn merge_routes() -> Vec<Route> {
                     .doc(
                         "Merge a merge request",
                         "Lands it on its target branch through the web UI's gates. Needs developer from the \
-                         token and its owner both, the author included. A conflict is `merge_conflict` with \
+                         token and its owner both, the author included; `repo:write` alone does not merge, \
+                         `repo:admin` does. A conflict is `merge_conflict` with \
                          nothing written; a dry run runs every gate and the conflict probe. With `If-Match`, \
                          only while the source head is the one read.",
                     )
-                    .needs(Repo(RepoWrite, Developer))
+                    .needs(Repo(RepoMerge, Developer))
                     .body(Body::Json("MergeOptions"))
                     .if_match(),
             ],

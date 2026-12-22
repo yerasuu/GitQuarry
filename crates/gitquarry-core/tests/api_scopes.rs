@@ -87,7 +87,7 @@ async fn no_scope_raises_the_owners_permission() {
     for scopes in sets {
         let secret = api_token(&ctx, &bob.uid, &proj, Permission::Owner, grant(&scopes)).await;
         let bob = principal(&ctx, &secret).await.unwrap();
-        for area in [Area::Repo, Area::Tracker] {
+        for area in [Area::Repo, Area::Merge, Area::Tracker] {
             let permission = bob.permission_on(&ctx, area, &proj, "alice/proj").await.unwrap();
             assert!(
                 permission <= Some(Permission::Reporter),
@@ -168,6 +168,26 @@ async fn a_token_without_repo_admin_cannot_administer() {
     );
     // `repo:admin` alone gives nothing on the tracker.
     assert_eq!(admin.ceiling(Area::Tracker, &proj), None);
+}
+
+#[tokio::test]
+async fn only_repo_merge_and_repo_admin_reach_the_merge_tier() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let alice = account(&ctx, "alice").await;
+    let proj = repo(&ctx, "alice/proj").await;
+    for (scope, ceiling, expected) in [
+        (ApiScope::RepoRead, Permission::Owner, None),
+        (ApiScope::RepoWrite, Permission::Owner, None),
+        (ApiScope::TrackerWrite, Permission::Owner, None),
+        (ApiScope::RepoMerge, Permission::Owner, Some(Permission::Developer)),
+        (ApiScope::RepoMerge, Permission::Reporter, Some(Permission::Reporter)),
+        (ApiScope::RepoAdmin, Permission::Owner, Some(Permission::Owner)),
+    ] {
+        let secret = api_token(&ctx, &alice.uid, &proj, ceiling, grant(&[scope])).await;
+        let alice = principal(&ctx, &secret).await.unwrap();
+        assert_eq!(alice.ceiling(Area::Merge, &proj), expected, "{scope:?} {ceiling:?}");
+    }
 }
 
 #[tokio::test]

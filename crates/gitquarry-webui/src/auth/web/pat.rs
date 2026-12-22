@@ -180,6 +180,8 @@ pub(crate) struct PatForm {
     repo_read: Option<String>,
     #[serde(default, rename = "repo:write")]
     repo_write: Option<String>,
+    #[serde(default, rename = "repo:merge")]
+    repo_merge: Option<String>,
     #[serde(default, rename = "repo:admin")]
     repo_admin: Option<String>,
     #[serde(default, rename = "tracker:read")]
@@ -208,6 +210,7 @@ impl PatForm {
         [
             (ApiScope::RepoRead, &self.repo_read),
             (ApiScope::RepoWrite, &self.repo_write),
+            (ApiScope::RepoMerge, &self.repo_merge),
             (ApiScope::RepoAdmin, &self.repo_admin),
             (ApiScope::TrackerRead, &self.tracker_read),
             (ApiScope::TrackerWrite, &self.tracker_write),

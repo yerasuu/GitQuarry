@@ -64,6 +64,9 @@ fn invalid_token() -> ApiError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Area {
     Repo,
+    /// Landing a merge request. Apart from [`Self::Repo`], where
+    /// `repo:write` reaches the tier merging asks for.
+    Merge,
     Tracker,
 }
 
@@ -76,7 +79,12 @@ fn scope_ceiling(scopes: &BTreeSet<ApiScope>, area: Area) -> Option<Permission> 
         Area::Repo => &[
             (ApiScope::RepoAdmin, Permission::Owner),
             (ApiScope::RepoWrite, Permission::Developer),
+            (ApiScope::RepoMerge, Permission::Reporter),
             (ApiScope::RepoRead, Permission::Reporter),
+        ],
+        Area::Merge => &[
+            (ApiScope::RepoAdmin, Permission::Owner),
+            (ApiScope::RepoMerge, Permission::Developer),
         ],
         Area::Tracker => &[
             (ApiScope::TrackerWrite, Permission::Developer),

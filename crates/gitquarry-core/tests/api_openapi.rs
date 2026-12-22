@@ -270,6 +270,16 @@ async fn the_document_is_structurally_valid_openapi_3_1() {
 }
 
 #[tokio::test]
+async fn the_document_asks_repo_merge_for_a_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir.path()).await;
+    let spec = fixture.get("/_api/v1/openapi.json").await;
+    let merge = &spec["paths"]["/_api/v1/repos/{uid}/merges/{number}/merge"]["post"];
+    assert_eq!(merge["x-gitquarry-scope"], "repo:merge");
+    assert_eq!(merge["x-gitquarry-permission"], "developer");
+}
+
+#[tokio::test]
 async fn every_error_code_is_in_the_document_with_its_status() {
     let dir = tempfile::tempdir().unwrap();
     let fixture = fixture(dir.path()).await;

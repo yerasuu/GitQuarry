@@ -49,10 +49,10 @@ fn conflict(paths: &[String]) -> ApiError {
 /// `POST /_api/v1/repos/{uid}/merges/{number}/merge`: lands the merge
 /// request on its target branch with `strategy` (`merge`, `squash`,
 /// `rebase` or `fast_forward`), through the same gates as the web UI's
-/// merge button. Needs `Developer` from the owner and the token both, the
-/// author included. A conflict is `merge_conflict` with nothing written; a
-/// dry run runs every gate and the conflict probe and lands nothing. With
-/// `If-Match`, only while the merge request still answers that `ETag`, which
+/// merge button. Needs `repo:merge` or `repo:admin`, and `Developer` from
+/// the owner and the token both, the author included. A conflict is
+/// `merge_conflict` with nothing written; a dry run runs every gate and the
+/// conflict probe and lands nothing. With `If-Match`, only while the merge request still answers that `ETag`, which
 /// covers its source head; without, the head current when the merge runs
 /// lands.
 pub(in crate::api) async fn merge(
@@ -64,12 +64,12 @@ pub(in crate::api) async fn merge(
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let gate = Gate::open(&ctx, &principal, uid, Access::Write).await?;
+    let gate = Gate::open(&ctx, &principal, uid, Access::Merge).await?;
     let number = number.get()?;
-    if !mrs::may_merge(Some(gate.permission)) {
+    if !gate.can_merge(&ctx, &principal).await? {
         return Err(
             ApiError::new(ErrorCode::Forbidden, "merging needs developer on this repo")
-                .with_hint("the token's scopes, its ceiling on the repo, or its owner's permission are too low"),
+                .with_hint("the token's owner has a lower permission there"),
         );
     }
     let (ctx, principal, gate, headers) = (&ctx, &principal, &gate, &headers);

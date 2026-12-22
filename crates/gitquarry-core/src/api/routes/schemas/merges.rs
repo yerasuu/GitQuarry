@@ -38,7 +38,7 @@ pub(super) fn merges() -> Vec<(&'static str, Value)> {
             })),
             "comments": { "type": "array", "items": reference("Comment") },
             "can_manage": { "type": "boolean", "description": "Whether this token may edit, close, reopen or flip the draft flag." },
-            "can_merge": flag(),
+            "can_merge": { "type": "boolean", "description": "Whether this token (`repo:merge` or `repo:admin`) and its owner may merge here." },
         });
         if let Value::Object(details) = details {
             fields.extend(details);

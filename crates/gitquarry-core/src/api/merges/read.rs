@@ -291,7 +291,7 @@ pub(super) async fn view_resource(
 
     let can_write = principal.ceiling(Area::Repo, &target.uid) >= Some(Permission::Developer);
     let can_manage = can_write && mrs::may_manage(&mr.author, &principal.user().username, Some(gate.permission));
-    let can_merge = mrs::may_merge(Some(gate.permission));
+    let can_merge = gate.can_merge(ctx, principal).await?;
     let (id, stamps) = gate.identity(&mr);
     let body = ViewBody {
         mr: MrBody::from(mr),
