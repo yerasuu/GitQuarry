@@ -979,26 +979,20 @@ pub(crate) async fn handler_repo(
 }
 
 /// Reads `filename` from the repo's default branch tree, if any — the
-/// pre-fill source for `new_issue`/`new_merge`'s body/description textarea
-/// (`ISSUE_TEMPLATE.md`/`MERGE_REQUEST_TEMPLATE.md`, GitHub's own file
-/// names and root-level-only location). `None` for a missing file, a repo
-/// with no default branch yet, or any git error — this is a convenience,
-/// never something worth failing the new-issue/new-MR page render over.
+/// pre-fill source for `new_merge`'s description textarea
+/// (`MERGE_REQUEST_TEMPLATE.md`, GitHub's own file name and root-level-only
+/// location). `None` for a missing file, a repo with no default branch yet,
+/// or any git error — this is a convenience, never something worth failing
+/// the new-MR page render over.
 async fn read_repo_template(
     resolved: &gitquarry_core::app::ResolvedRepo,
     mirror_path: &std::path::Path,
     filename: &str,
 ) -> Option<String> {
-    let head = default_branch_head(resolved).await?;
+    let (manifest, _etag) = resolved.remote.get_manifest().await.ok()?;
+    let head = manifest.head?;
     let bytes = git::browse::read_blob(mirror_path, &head, filename).await.ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// The ref the manifest's `HEAD` points at, `None` for a repo with no default
-/// branch yet or an unreadable manifest.
-async fn default_branch_head(resolved: &gitquarry_core::app::ResolvedRepo) -> Option<String> {
-    let (manifest, _etag) = resolved.remote.get_manifest().await.ok()?;
-    manifest.head
 }
 
 /// Bundled args for [`render_tracker_view`] — one struct instead of the same
@@ -1049,19 +1043,18 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
             render_issue_detail(a.ctx, a.resolved, a.name, number, a.headers, a.locale).await
         }
         "new_issue" => {
-            let legacy = read_repo_template(a.resolved, a.mirror_path, "ISSUE_TEMPLATE.md").await;
-            let list = issues::templates::load(a.resolved, a.mirror_path).await;
+            let templates = issues::templates::load(a.resolved, a.mirror_path).await;
             let selected = a
                 .params
                 .get("template")
                 .filter(|id| issues::templates::valid_id(id))
-                .and_then(|id| list.iter().find(|t| t.id == *id));
+                .and_then(|id| templates.list.iter().find(|t| t.id == *id));
             let (config, _etag) = a.resolved.remote.get_repo_config().await?;
             Ok(render_new_issue_form(
                 a.name,
                 &issues::templates::NewIssueTemplates {
-                    legacy: legacy.as_deref(),
-                    list: &list,
+                    legacy: templates.legacy.as_deref(),
+                    list: &templates.list,
                     selected,
                 },
                 &NewIssueDraft::default(),

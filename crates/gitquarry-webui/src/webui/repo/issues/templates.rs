@@ -1,10 +1,19 @@
 //! `.gitquarry/ISSUE_TEMPLATE/*.md` on the repo's default branch: the
-//! choices the new-issue form offers and the prefill each one carries.
+//! choices the new-issue form offers and the prefill each one carries, plus
+//! the root-level `ISSUE_TEMPLATE.md`.
 
+use anyhow::{Context, Result};
 use gitquarry_core::app::ResolvedRepo;
 use gitquarry_core::git;
+use gitquarry_core::git::browse::TreeEntry;
+use gitquarry_core::storage::uid::Uid;
+use lru::LruCache;
+use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use tokio::sync::OnceCell;
 
+const LEGACY: &str = "ISSUE_TEMPLATE.md";
 const DIR: &str = ".gitquarry/ISSUE_TEMPLATE";
 const MAX_TEMPLATES: usize = 20;
 const MAX_FILE_BYTES: u64 = 64 * 1024;
@@ -43,36 +52,96 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// The templates of the default branch, at most [`MAX_TEMPLATES`]. Empty for
-/// a repo with no default branch, no such directory or any git error: the
-/// form simply stays as it was.
-pub async fn load(resolved: &ResolvedRepo, mirror_path: &Path) -> Vec<IssueTemplate> {
-    let Some(head) = super::super::default_branch_head(resolved).await else {
-        return Vec::new();
+/// Every template of one commit.
+#[derive(Default)]
+pub struct RepoTemplates {
+    /// See [`NewIssueTemplates::legacy`].
+    pub legacy: Option<String>,
+    /// At most [`MAX_TEMPLATES`].
+    pub list: Vec<IssueTemplate>,
+}
+
+/// Commits whose templates stay in memory. At most about 1.3 MiB each
+/// ([`MAX_TEMPLATES`] files and the root one, of [`MAX_FILE_BYTES`]).
+const CACHED_COMMITS: NonZeroUsize = NonZeroUsize::new(64).unwrap();
+
+/// By repo and commit. The form is open to anonymous visitors of a public
+/// repo and reading the templates starts a git process per file. A commit's
+/// files never change, so an entry can't go stale, and a push is read under
+/// its new commit. The uid keeps repos sharing a commit (a fork) apart.
+type Cache = LruCache<(Uid, String), Arc<OnceCell<Arc<RepoTemplates>>>>;
+
+static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(LruCache::new(CACHED_COMMITS)));
+
+/// The templates of the default branch. Empty for a repo with no default
+/// branch, none of the files or any git error: the form simply stays as it
+/// was. A git error isn't remembered.
+///
+/// The caller must have checked that the requester may read the repo: the
+/// answer can come from memory, filled by someone else's request.
+pub async fn load(resolved: &ResolvedRepo, mirror_path: &Path) -> Arc<RepoTemplates> {
+    let Some(commit) = default_branch_commit(resolved).await else {
+        return Arc::default();
     };
-    let Ok(entries) = git::browse::ls_tree_sized(mirror_path, &head, DIR).await else {
-        return Vec::new();
+    let slot = {
+        let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(cache.get_or_insert_mut((resolved.uid.clone(), commit.clone()), Arc::default))
     };
-    let mut templates = Vec::new();
-    for entry in entries {
-        if templates.len() == MAX_TEMPLATES {
-            break;
+    match slot
+        .get_or_try_init(|| async { read(mirror_path, &commit).await.map(Arc::new) })
+        .await
+    {
+        Ok(templates) => Arc::clone(templates),
+        Err(error) => {
+            tracing::warn!(target: "gitquarry_webui::issues", repo = %resolved.uid, error = %format!("{error:#}"), "couldn't read the issue templates");
+            Arc::default()
         }
-        // 120000 is a symlink, which `cat-file` would read through to its target's text.
-        let regular = entry.kind == "blob" && matches!(entry.mode.as_str(), "100644" | "100755");
-        let Some(id) = entry.name.strip_suffix(".md").filter(|id| valid_id(id)) else {
-            continue;
-        };
-        if !regular || entry.size.is_none_or(|size| size > MAX_FILE_BYTES) {
-            continue;
-        }
-        let path = format!("{DIR}/{}", entry.name);
-        let Ok(bytes) = git::browse::read_blob(mirror_path, &head, &path).await else {
-            continue;
-        };
-        templates.push(parse(id, &String::from_utf8_lossy(&bytes)));
     }
-    templates
+}
+
+/// `None` for a repo with no default branch yet or an unreadable manifest.
+async fn default_branch_commit(resolved: &ResolvedRepo) -> Option<String> {
+    let (mut manifest, _etag) = resolved.remote.get_manifest().await.ok()?;
+    manifest.refs.remove(&manifest.head?)
+}
+
+async fn read(mirror_path: &Path, commit: &str) -> Result<RepoTemplates> {
+    let legacy = match git::browse::entry_at(mirror_path, commit, LEGACY).await? {
+        Some(entry) if readable(&entry) => Some(read_text(mirror_path, commit, LEGACY).await?),
+        _ => None,
+    };
+    let has_dir = git::browse::entry_at(mirror_path, commit, DIR)
+        .await?
+        .is_some_and(|entry| entry.kind == "tree");
+    let mut list = Vec::new();
+    if has_dir {
+        for entry in git::browse::ls_tree_sized(mirror_path, commit, DIR).await? {
+            if list.len() == MAX_TEMPLATES {
+                break;
+            }
+            let Some(id) = entry.name.strip_suffix(".md").filter(|id| valid_id(id)) else {
+                continue;
+            };
+            if readable(&entry) {
+                let text = read_text(mirror_path, commit, &format!("{DIR}/{}", entry.name)).await?;
+                list.push(parse(id, &text));
+            }
+        }
+    }
+    Ok(RepoTemplates { legacy, list })
+}
+
+fn readable(entry: &TreeEntry) -> bool {
+    // 120000 is a symlink, which `cat-file` would read through to its target's text.
+    let regular = entry.kind == "blob" && matches!(entry.mode.as_str(), "100644" | "100755");
+    regular && entry.size.is_some_and(|size| size <= MAX_FILE_BYTES)
+}
+
+async fn read_text(mirror_path: &Path, commit: &str, path: &str) -> Result<String> {
+    let bytes = git::browse::read_blob(mirror_path, commit, path)
+        .await
+        .with_context(|| format!("reading {path}"))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Front matter is a leading `---` line, `key: value` lines and a closing

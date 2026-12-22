@@ -116,6 +116,9 @@ serves for the running version.
   completion and `GET /_api/v1/repos/{uid}/issues`. A change made through it
   shows at once, one made to the bucket by another process within those 10
   seconds, and access to the repo is still checked on every request.
+- The new-issue form reads a commit's templates from git once instead of on
+  every view, and ignores a root `ISSUE_TEMPLATE.md` over 64 KiB, as it did
+  those in `.gitquarry/ISSUE_TEMPLATE/`.
 - Only a repo the peer lists as public can be forked from it. Before, anyone
   who knew the name of a peer's unlisted repo could fork it, which made a
   public, listed copy here.
