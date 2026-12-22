@@ -82,3 +82,28 @@ fn a_non_loopback_listen_warns_that_the_internal_secret_travels_unencrypted() {
     });
     assert_eq!(logs, "");
 }
+
+#[test]
+fn a_core_internal_url_that_sends_the_internal_secret_in_clear_warns() {
+    let logs = |url: &str| {
+        let toml = VALID.replace("http://127.0.0.1:9090/_internal", url);
+        warnings(|| {
+            load_toml(&toml).unwrap();
+        })
+    };
+    for url in ["http://10.0.0.7:9090/_internal", "http://core.example:9090/_internal"] {
+        let logs = logs(url);
+        assert!(
+            logs.contains("core_internal_url") && logs.contains("plain HTTP") && logs.contains("TLS"),
+            "{url}: {logs}"
+        );
+    }
+    for url in [
+        "http://127.0.0.1:9090/_internal",
+        "http://[::1]:9090/_internal",
+        "http://localhost:9090/_internal",
+        "https://core.example/_internal",
+    ] {
+        assert_eq!(logs(url), "", "{url}");
+    }
+}

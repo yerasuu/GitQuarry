@@ -123,7 +123,7 @@ core's bucket (`driver`, `bucket`, ...). Secret values accept `env:NAME`,
 | `instance_name` | required | What this instance calls itself in gossip and in a sister handshake: the name others must link it under. Same rule as a new peer name (section 6). |
 | `listen` | required | `ip:port` federation binds, on loopback. |
 | `core_internal_url` | required | Core's `/_internal` URL (see above), on loopback. Any other path stops startup. |
-| `allow_non_loopback` | `false` | Lets `listen` and `core_internal_url` leave loopback; logged as a warning at startup. |
+| `allow_non_loopback` | `false` | Lets `listen` and `core_internal_url` leave loopback. Plain HTTP there carries `internal_token` in clear, so it is logged as a warning at startup and needs a private network or TLS ([configuration.md](configuration.md)); an `https://` `core_internal_url` doesn't warn. |
 | `internal_token` / `internal_token_previous` | required / none | As above. |
 | `own_web_base_url`, `own_git_base_url` | none | This instance's public URLs. Both are needed to initiate gossip and to take part in a sister handshake. They follow the rule for a peer's URLs: `https://` (the git one may be `ssh://`) and no internal address or `localhost`, unless `allow_insecure_peers`. Without them the instance still answers gossip but never initiates it, and answers a sister handshake with 503. If the git URL is not on the web URL's host a warning is logged, since other instances drop such an instance from gossip. |
 | `seed_peers` | `[]` | Gossip bootstrap web URLs. An invalid one (or `http://` without the opt-in) stops startup. |

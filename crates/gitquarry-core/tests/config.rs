@@ -736,3 +736,62 @@ fn a_non_loopback_tracker_bind_warns_that_the_internal_secret_travels_unencrypte
     });
     assert_eq!(logs, "");
 }
+
+#[test]
+fn a_module_url_that_sends_the_internal_secret_in_clear_warns() {
+    for (section, key) in [
+        ("federation", "federation_url"),
+        ("tracker", "tracker_url"),
+        ("artifacts", "artifacts_url"),
+    ] {
+        let logs = |url: &str| {
+            let toml = format!(
+                r#"{MIRRORS_BASE}
+                [{section}]
+                internal_bind = "127.0.0.1:8091"
+                internal_token = "t"
+                {key} = "{url}"
+                "#
+            );
+            warnings(|| {
+                load(&toml).unwrap();
+            })
+        };
+        for url in ["http://10.0.0.7:9092", "HTTP://user:pw@modules.example:9092"] {
+            let logs = logs(url);
+            assert!(
+                logs.contains(&format!("[{section}] {key}")) && logs.contains("plain HTTP") && logs.contains("TLS"),
+                "{url}: {logs}"
+            );
+            assert!(!logs.contains("pw"), "{logs}");
+        }
+        for url in [
+            "http://127.0.0.1:9092",
+            "http://[::1]:9092",
+            "http://localhost:9092",
+            "https://modules.example",
+        ] {
+            assert_eq!(logs(url), "", "{url}");
+        }
+    }
+}
+
+/// The pre-receive hook loads the config once per push.
+#[test]
+fn a_quiet_load_does_not_repeat_the_cleartext_url_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gitquarry.toml");
+    let toml = format!(
+        r#"{MIRRORS_BASE}
+        [tracker]
+        internal_bind = "127.0.0.1:8091"
+        internal_token = "t"
+        tracker_url = "http://10.0.0.7:9092"
+        "#
+    );
+    gitquarry_test_support::private_file::write_private(&path, toml).unwrap();
+    let logs = warnings(|| {
+        Config::load_from_quiet(&path).unwrap();
+    });
+    assert_eq!(logs, "");
+}

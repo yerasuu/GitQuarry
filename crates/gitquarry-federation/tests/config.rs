@@ -1,4 +1,5 @@
 use gitquarry_federation::config::*;
+use gitquarry_test_support::warnings;
 
 #[test]
 fn rejects_a_config_missing_the_passphrase() {
@@ -219,5 +220,32 @@ fn the_instance_name_is_mandatory_and_a_valid_peer_name() {
     refusal(Config::load_from(&path), "instance_name");
     for name in ["", "/srv/git/bucket", "..", "-rf", "<b>", "\u{430}cme"] {
         refusal(load_with("instance_name", name, ""), "invalid `instance_name`");
+    }
+}
+
+#[test]
+fn an_address_off_loopback_warns_that_the_internal_secret_travels_unencrypted() {
+    let logs = |key: &str, value: &str| {
+        warnings(|| {
+            load_with(key, value, "allow_non_loopback = true").unwrap();
+        })
+    };
+    for (key, value) in [
+        ("listen", "0.0.0.0:8181"),
+        ("core_internal_url", "http://10.0.0.7:8090/_internal"),
+        ("core_internal_url", "http://core.example:8090/_internal"),
+    ] {
+        let logs = logs(key, value);
+        assert!(
+            logs.contains(key) && logs.contains("plain HTTP") && logs.contains("TLS"),
+            "{value}: {logs}"
+        );
+    }
+    for (key, value) in [
+        ("listen", "127.0.0.1:8181"),
+        ("core_internal_url", "http://localhost:8090/_internal"),
+        ("core_internal_url", "https://core.example/_internal"),
+    ] {
+        assert_eq!(logs(key, value), "", "{value}");
     }
 }

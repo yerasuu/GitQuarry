@@ -24,13 +24,13 @@ use crate::access::validate_new_peer_name;
 use crate::validate::{PeerTransport, require_public_host, validate_git_base_url, validate_web_base_url};
 use anyhow::{Context, Result, bail};
 use gitquarry_config::{ConfigFile, Secret};
-use gitquarry_wire::ipc::AcceptedTokens;
+use gitquarry_wire::ipc::{AcceptedTokens, is_loopback_url, warn_cleartext_url};
 use gitquarry_wire::shutdown::Grace;
 use s3db::BackendConfig;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 const CONFIG_FILE: ConfigFile = ConfigFile {
@@ -83,8 +83,9 @@ pub struct Config {
     pub instance_name: String,
     pub listen: String,
     /// Lets `listen` and `core_internal_url` be non-loopback addresses. Off by
-    /// default: both carry plain HTTP behind one shared token, so putting
-    /// them on a network is a deliberate choice.
+    /// default: both are guarded by one shared token, so putting them on a
+    /// network is a deliberate choice, logged as a warning at startup where
+    /// that token would travel over plain HTTP.
     #[serde(default)]
     pub allow_non_loopback: bool,
     /// Core's `internal_bind` with the `/_internal` path.
@@ -268,11 +269,15 @@ impl Config {
                 path.display()
             );
         }
-        tracing::warn!(listen = %self.listen, "listen is not loopback: allow_non_loopback is set");
+        tracing::warn!(
+            listen = %self.listen,
+            "listen is not loopback: it speaks plain HTTP and requests carry the internal secret, \
+             so only expose it on a private network or behind TLS"
+        );
         Ok(())
     }
 
-    /// Every call to core carries `internal_token` in clear, and a URL
+    /// Every call to core carries `internal_token`, and a URL
     /// without `/_internal` gets a 404 from core for each of them.
     fn check_core_internal_url(&self) -> Result<()> {
         let url = reqwest::Url::parse(&self.core_internal_url).context("not a URL")?;
@@ -285,19 +290,13 @@ impl Config {
         if url.path().trim_end_matches('/') != "/_internal" {
             bail!("its path must be /_internal, as in http://127.0.0.1:8090/_internal");
         }
-        let host = url.host_str().unwrap_or_default();
-        let loopback = host == "localhost"
-            || host
-                .trim_matches(['[', ']'])
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
-        if loopback {
-            return Ok(());
+        if !is_loopback_url(&url) && !self.allow_non_loopback {
+            bail!(
+                "{} is not loopback (set `allow_non_loopback = true` to reach core over a network on purpose)",
+                url.host_str().unwrap_or_default()
+            );
         }
-        if !self.allow_non_loopback {
-            bail!("{host} is not loopback (set `allow_non_loopback = true` to reach core over a network on purpose)");
-        }
-        tracing::warn!(host, "core_internal_url is not loopback: allow_non_loopback is set");
+        warn_cleartext_url("core_internal_url", &self.core_internal_url);
         Ok(())
     }
 

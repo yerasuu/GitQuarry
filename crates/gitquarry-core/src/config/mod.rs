@@ -497,12 +497,34 @@ pub struct Config {
 
 impl Config {
     pub fn load_from(path: &Path) -> Result<Self> {
-        Self::from_raw(CONFIG_FILE.load(path, READ_HINT)?, path)
+        let config = Self::from_raw(CONFIG_FILE.load(path, READ_HINT)?, path)?;
+        config.warn_cleartext_module_urls();
+        Ok(config)
+    }
+
+    fn warn_cleartext_module_urls(&self) {
+        let urls = [
+            (
+                "[federation] federation_url",
+                self.federation.as_ref().map(|s| &s.federation_url),
+            ),
+            ("[tracker] tracker_url", self.tracker.as_ref().map(|s| &s.tracker_url)),
+            (
+                "[artifacts] artifacts_url",
+                self.artifacts.as_ref().map(|s| &s.artifacts_url),
+            ),
+        ];
+        for (key, url) in urls {
+            if let Some(url) = url {
+                gitquarry_wire::ipc::warn_cleartext_url(key, url);
+            }
+        }
     }
 
     /// [`Config::load_from`] without the warnings about a config or `file:`
     /// secret group or others can read (see
-    /// [`gitquarry_config::load_toml_quiet`]); refusals and validation are the
+    /// [`gitquarry_config::load_toml_quiet`]) or a module URL that sends the
+    /// internal secret in clear; refusals and validation are the
     /// same. Meant for the pre-receive hook, which would otherwise log them
     /// once per push.
     ///

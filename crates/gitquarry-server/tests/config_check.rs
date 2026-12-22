@@ -402,3 +402,27 @@ fn the_former_global_asset_trusted_cidrs_fails_naming_the_new_shape() {
         text(&out)
     );
 }
+
+#[test]
+fn a_module_url_that_sends_the_internal_secret_in_clear_warns() {
+    let s = Setup::new();
+    let config = s.config(
+        PASSPHRASE,
+        &format!(
+            "\n[artifacts]\ninternal_bind = \"127.0.0.1:1\"\ninternal_token = {TOKEN:?}\n\
+             artifacts_url = \"http://10.0.0.7:9092\"\n"
+        ),
+    );
+
+    let out = s.check(&config, |_| {});
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_clean(&out);
+    assert!(
+        stdout_lines(&out)
+            .iter()
+            .any(|l| l.starts_with("warn load: [artifacts] artifacts_url is not loopback") && l.contains("10.0.0.7")),
+        "{}",
+        text(&out)
+    );
+}

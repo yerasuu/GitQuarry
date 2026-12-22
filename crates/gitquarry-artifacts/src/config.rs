@@ -14,7 +14,7 @@
 
 use anyhow::{Context, Result, bail};
 use gitquarry_config::{ConfigFile, Secret};
-use gitquarry_wire::ipc::AcceptedTokens;
+use gitquarry_wire::ipc::{AcceptedTokens, warn_cleartext_url};
 use gitquarry_wire::shutdown::Grace;
 use s3db::BackendConfig;
 use serde::Deserialize;
@@ -207,6 +207,7 @@ impl Config {
             );
         }
         config.check_listen(path)?;
+        warn_cleartext_url("core_internal_url", &config.core_internal_url);
         let limits = [
             ("max_blob_bytes", config.max_blob_bytes, &MAX_BLOB_BYTES_RANGE),
             ("quota_bytes", config.quota_bytes, &QUOTA_BYTES_RANGE),

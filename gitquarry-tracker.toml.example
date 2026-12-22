@@ -33,6 +33,9 @@ listen = "127.0.0.1:8093"
 # allow_non_loopback = true
 
 ## Where core's /_internal/* API listens, including the /_internal segment.
+## Every call carries internal_token: a host other than this one needs https://
+## or a private network (http:// starts with a warning, see
+## docs/configuration.md).
 core_internal_url = "http://127.0.0.1:8094/_internal"
 
 ## Required, non-empty: must match core's [tracker].internal_token.

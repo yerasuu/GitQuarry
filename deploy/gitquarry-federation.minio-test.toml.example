@@ -51,6 +51,9 @@ listen = "127.0.0.1:8181"
 ## Where core's own /_internal/* API listens -- core's
 ## [federation].internal_bind plus the /_internal path, without which
 ## startup stops.
+## Every call carries internal_token: a host other than this one needs
+## allow_non_loopback, and https:// or a private network (http:// starts with
+## a warning, see docs/configuration.md).
 core_internal_url = "http://127.0.0.1:8091/_internal"
 
 internal_token = "local-test-internal-token-not-secret"

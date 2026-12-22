@@ -29,6 +29,9 @@ passphrase = "local-test-passphrase-not-secret"
 listen = "127.0.0.1:9092"
 
 ## Where core's /_internal/* API listens, including the /_internal segment.
+## Every call carries internal_token: a host other than this one needs https://
+## or a private network (http:// starts with a warning, see
+## docs/configuration.md).
 core_internal_url = "http://127.0.0.1:8091/_internal"
 
 ## Required, non-empty: must match core's [artifacts].internal_token.

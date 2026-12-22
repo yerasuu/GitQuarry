@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use std::net::IpAddr;
 use std::time::Duration;
 use subtle::{Choice, ConstantTimeEq};
 
@@ -104,6 +105,36 @@ pub fn streaming_loopback_client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(LOOPBACK_CONNECT_TIMEOUT)
         .build()
+}
+
+/// Whether `url`'s host is this one: `localhost` or an IP in the loopback
+/// range, never another name, since that could resolve anywhere.
+pub fn is_loopback_url(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
+}
+
+/// Logs a warning when calls to `url`, the value of the config key `key`,
+/// would put the internal secret on a network in clear: `http://` to a host
+/// other than this one. A value that isn't a URL is let through in silence,
+/// for whoever dials it to refuse.
+pub fn warn_cleartext_url(key: &str, url: &str) {
+    if let Ok(url) = reqwest::Url::parse(url)
+        && url.scheme() == "http"
+        && !is_loopback_url(&url)
+    {
+        // Only the host: the URL may hold credentials.
+        tracing::warn!(
+            host = url.host_str().unwrap_or_default(),
+            "{key} is not loopback: it is plain HTTP and requests carry the internal secret, \
+             so only use it over a private network, or switch to https:// (TLS)"
+        );
+    }
 }
 
 #[derive(Serialize)]

@@ -163,7 +163,8 @@ name, ASCII letters, digits, spaces and `.`, `_`, `-`, `:`),
 `listen` (an ip:port on loopback), `core_internal_url` (core's `internal_bind`
 address with the `/_internal` path, for example
 `http://127.0.0.1:8090/_internal`; also on loopback), `allow_non_loopback`
-(false; true lets those two leave loopback, with a warning at startup),
+(false; true lets those two leave loopback, with a warning at startup when
+`internal_token` would travel over plain HTTP),
 `internal_token` and the optional `internal_token_previous`, `own_web_base_url`
 and `own_git_base_url` (this instance's public URLs, both needed to start
 gossip or a sister handshake; held to the same rule as a peer's, so `https://`
@@ -197,6 +198,15 @@ each, and use its `https://` address in `tracker_url` and `core_internal_url`.
 Firewall the ports to the other host either way. `[federation]` and
 `[artifacts]` have no such option: core's `internal_bind` for them is always
 loopback.
+
+The same goes for the addresses each side calls: `tracker_url`, `artifacts_url`,
+`federation_url` and every module's `core_internal_url` get `internal_token` with
+each request. An `http://` one whose host isn't `localhost` or a loopback IP is
+accepted but logged as a warning at startup (`gitquarry config check` prints it
+for the three in `gitquarry.toml`), since it is only safe over a private network
+like the above; use `https://` otherwise. `gitquarry-federation` also refuses a
+`core_internal_url` off loopback, `https://` included, without
+`allow_non_loopback = true`.
 
 The optional `gitquarry-artifacts` binary (package registry; CI artifacts are
 not wired in yet) reads its own `gitquarry-artifacts.toml`, found as `GITQUARRY_ARTIFACTS_CONFIG`
