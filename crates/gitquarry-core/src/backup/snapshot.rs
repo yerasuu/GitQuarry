@@ -493,9 +493,10 @@ pub struct RestoreReport {
 /// that don't open in [`RestoreReport::failures`] and writes nothing; the caller
 /// (`gitquarry restore`) is what makes the operator confirm.
 ///
-/// A snapshot holding git data restores each repo's `refs.json` only if
-/// every pack of that repo opened; otherwise the live `refs.json` is left as
-/// it is and the withheld one is listed in the failures.
+/// A snapshot holding git data restores each repo's `packs.json` and
+/// `refs.json` only if every pack of that repo opened; otherwise the live
+/// ones are left as they are and the withheld ones are listed in the
+/// failures.
 #[allow(clippy::too_many_arguments)] // Same as `capture`: two (backend, cipher) pairs are the real shape of this operation.
 pub async fn restore(
     snapshot: &Arc<dyn Backend>,
@@ -519,10 +520,11 @@ pub async fn restore(
     };
 
     // Repos (`repos/<uid>/`) one of whose packs failed. Listings are in key
-    // order, so a repo's `objects/pack/*` come before its `refs.json`, and
-    // that refs.json is withheld: refs naming a pack that isn't there break
-    // every clone, while the live refs still point at packs that exist (kb
-    // note #30, same rule as `restore_repo`).
+    // order, so a repo's `objects/pack/*` come before its `packs.json` and
+    // its `refs.json`, and both are withheld: refs naming a pack that isn't
+    // there break every clone, while the live refs still point at packs that
+    // exist (kb note #30, same rule as `restore_repo`), and the catalog
+    // follows the refs (decision #588).
     let mut broken_repos: HashSet<String> = HashSet::new();
     let mut keys = KeyPages::new(Arc::clone(snapshot), &prefix);
     while let Some((snapshot_key, size)) = keys.next().await? {
@@ -531,7 +533,7 @@ pub async fn restore(
         };
         let repo = live_key.strip_prefix("repos/").and_then(|rest| rest.split_once('/'));
         if let Some((uid, tail)) = repo
-            && tail == crate::storage::remote::MANIFEST_SUFFIX
+            && (tail == crate::storage::remote::MANIFEST_SUFFIX || tail == crate::storage::remote::PACK_CATALOG_SUFFIX)
             && broken_repos.contains(uid)
         {
             report

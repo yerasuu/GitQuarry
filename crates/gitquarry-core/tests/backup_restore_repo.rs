@@ -7,8 +7,9 @@ use gitquarry_core::backup::restore_repo::{EntitySource, restore_repo};
 use gitquarry_core::backup::schedule;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::remote::{PACK_CATALOG_FORMAT, PackCatalog, UnsupportedPackCatalog};
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_core::storage::{self, Backend, list_all_keys};
+use gitquarry_core::storage::{self, Backend, Cas, list_all_keys, put_json};
 use gitquarry_test_support::{Work, backend, git};
 use std::sync::Arc;
 
@@ -147,7 +148,17 @@ struct Purged {
     uid: Uid,
 }
 
-/// One repo pushed with `content` in a file, backed up, then purged.
+fn catalog(format: u32) -> PackCatalog {
+    PackCatalog {
+        format,
+        generation: 1,
+        packs: Vec::new(),
+        retired: Vec::new(),
+    }
+}
+
+/// One repo pushed with `content` in a file and given a pack catalog, backed
+/// up, then purged.
 async fn purged_repo_with(content: &str) -> Purged {
     let dir = tempfile::tempdir().unwrap();
     let backup_dir = tempfile::tempdir().unwrap();
@@ -163,6 +174,17 @@ async fn purged_repo_with(content: &str) -> Purged {
     let work = Work::new().await;
     work.commit(&[("data.txt", content)], "first").await;
     work.push(&resolved, "refs/heads/main").await;
+    let catalog_key = format!("repos/{}/packs.json", resolved.uid);
+    let written = put_json(
+        live.as_ref(),
+        &catalog_key,
+        &catalog(PACK_CATALOG_FORMAT),
+        None,
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(written, Cas::Ok));
     repo::delete(&ctx, &resolved, "team/proj").await.unwrap();
     let source = Source {
         bucket_name: &ctx.bucket,
@@ -212,6 +234,10 @@ async fn a_corrupt_replica_pack_is_refused(content: &str, min_pack_bytes: usize,
     assert!(report.failures[0].contains("doesn't decrypt"), "{report:?}");
     assert!(read(live, &format!("{prefix}refs.json")).await.is_none());
     assert!(
+        read(live, &format!("{prefix}packs.json")).await.is_none(),
+        "the catalog waits for the packs, like refs.json"
+    );
+    assert!(
         read(live, &pack).await.is_none(),
         "a pack that doesn't open is never written"
     );
@@ -246,9 +272,37 @@ async fn a_large_clean_replica_pack_restores() {
     assert!(report.failures.is_empty() && report.refs_restored, "{report:?}");
     assert!(report.replica_bytes > 1 << 20, "{report:?}");
     let prefix = format!("repos/{uid}/");
+    let catalog_key = format!("{prefix}packs.json");
+    assert!(read(live, &catalog_key).await.is_some());
     for key in list_all_keys(backup.as_ref(), &prefix).await.unwrap() {
-        if key.ends_with("/refs.json") || key.contains("/objects/pack/") {
+        if key.ends_with("/refs.json") || key == catalog_key || key.contains("/objects/pack/") {
             assert_eq!(read(live, &key).await, read(backup, &key).await, "{key}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_catalog_of_an_unknown_format_is_refused_before_writing() {
+    let Purged {
+        ctx, live, backup, uid, ..
+    } = &purged_repo_with("hello\n").await;
+    let prefix = format!("repos/{uid}/");
+    let catalog_key = format!("{prefix}packs.json");
+    let (_, etag) = backup.get(&catalog_key).await.unwrap();
+    let written = put_json(
+        backup.as_ref(),
+        &catalog_key,
+        &catalog(PACK_CATALOG_FORMAT + 1),
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(written, Cas::Ok));
+
+    let err = restore_repo(backup, live, &ctx.cipher, uid, None, false)
+        .await
+        .expect_err("a catalog this binary can't read is not restored");
+    assert!(err.downcast_ref::<UnsupportedPackCatalog>().is_some(), "{err:#}");
+    assert!(list_all_keys(live.as_ref(), &prefix).await.unwrap().is_empty());
 }

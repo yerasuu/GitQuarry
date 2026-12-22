@@ -24,7 +24,9 @@
 //! `refs.json` is read before anything is written and written last, and only
 //! when every other object made it (kb note #30): refs pointing at a pack not
 //! yet copied is a repo every clone fails on, while packs without refs are
-//! just unreachable data the next run overwrites.
+//! just unreachable data the next run overwrites. The pack catalog
+//! `packs.json` follows the same rule one step earlier (decision #588): read
+//! and checked up front, written after the packs and before `refs.json`.
 //!
 //! What it leaves alone: permission grants live on the users and groups
 //! (`User::repos`), which a purge never touches; the repo's name claim and
@@ -38,7 +40,7 @@ use crate::backup::replica::DEFAULT_CONCURRENCY;
 use crate::backup::snapshot;
 use crate::crypto::Cipher;
 use crate::storage::entities::RepoConfig;
-use crate::storage::remote::MANIFEST_SUFFIX;
+use crate::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX, PackCatalog};
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, INDEX_PREFIX, REPOS_PREFIX, get_json, settings};
 use anyhow::{Context, Result, bail};
@@ -66,8 +68,8 @@ pub enum EntitySource {
 #[derive(Debug)]
 pub struct RepoRestoreReport {
     pub entities_from: EntitySource,
-    /// Packs, LFS objects, release files and unclassified keys copied from
-    /// the replica. `refs.json` is not counted here.
+    /// Packs, `packs.json`, LFS objects, release files and unclassified keys
+    /// copied from the replica. `refs.json` is not counted here.
     pub replica_objects: u64,
     pub replica_bytes: u64,
     pub entity_objects: u64,
@@ -88,6 +90,7 @@ struct RepoKeys {
     prefix: String,
     config: String,
     refs: String,
+    catalog: String,
     /// `.conf/index/mirrors-enabled/<uid>.json` lives outside the repo
     /// prefix and has no rebuild path (`backup::inventory` classifies it as
     /// an entity); without it a restored repo's enabled mirrors never sync.
@@ -100,6 +103,7 @@ impl RepoKeys {
         Ok(RepoKeys {
             config: RepoConfig::COLLECTION.key(uid.as_str())?,
             refs: format!("{prefix}{MANIFEST_SUFFIX}"),
+            catalog: format!("{prefix}{PACK_CATALOG_SUFFIX}"),
             mirrors_index: format!("{INDEX_PREFIX}/mirrors-enabled/{uid}.json"),
             prefix,
         })
@@ -119,7 +123,9 @@ impl RepoKeys {
 /// Before anything is written: the backup and `live` don't share their
 /// `.conf/encryption.json` (the replica's ciphertext wouldn't open here),
 /// the backup holds no config for the repo, or its config or `refs.json`
-/// doesn't decrypt under `cipher`. A decrypt failure is never worked around.
+/// doesn't decrypt under `cipher`, or its `packs.json` doesn't decrypt or is
+/// of a format this binary doesn't read. A decrypt failure is never worked
+/// around.
 /// After writing started: a failed listing, or a failure clearing
 /// `deleted_at`. A single object's failure, including a replica object that
 /// doesn't decrypt under its own key, is reported in
@@ -160,6 +166,7 @@ pub async fn restore_repo(
         }
         None => None,
     };
+    let catalog = read_catalog(backup.as_ref(), cipher, &keys.catalog).await?;
 
     let mut report = RepoRestoreReport {
         entities_from,
@@ -174,6 +181,7 @@ pub async fn restore_repo(
     let blobs = keys_under(backup, &keys.prefix).try_filter(|(key, _)| {
         future::ready(
             *key != keys.refs
+                && *key != keys.catalog
                 && matches!(
                     inventory::classify(key),
                     Class::Git | Class::Lfs | Class::Releases | Class::Unknown
@@ -235,11 +243,21 @@ pub async fn restore_repo(
         return Ok(report);
     }
     if dry_run {
+        if let Some(bytes) = &catalog {
+            report.replica_objects += 1;
+            report.replica_bytes += bytes.len() as u64;
+        }
         report.refs_restored = refs.is_some();
         return Ok(report);
     }
     if report.undeleted {
         undelete(live.as_ref(), cipher, uid).await?;
+    }
+    if let Some(bytes) = catalog {
+        report.replica_bytes += overwrite(live.as_ref(), &keys.catalog, bytes)
+            .await
+            .context("writing packs.json")?;
+        report.replica_objects += 1;
     }
     if let Some(bytes) = refs {
         overwrite(live.as_ref(), &keys.refs, bytes)
@@ -248,6 +266,22 @@ pub async fn restore_repo(
         report.refs_restored = true;
     }
     Ok(report)
+}
+
+/// The replica's `packs.json`, sealed as it stands, or `None` when the repo
+/// has none. Decoded only to refuse a catalog this binary can't read before
+/// anything is written, rather than restoring one the restored repo then
+/// fails on.
+async fn read_catalog(backup: &dyn Backend, cipher: &Cipher, key: &str) -> Result<Option<Vec<u8>>> {
+    let (sealed, etag) = backup.get(key).await.context("reading the replica's packs.json")?;
+    if etag.is_none() {
+        return Ok(None);
+    }
+    let plain = cipher
+        .open(key, &sealed)
+        .context("decrypting the replica's packs.json")?;
+    PackCatalog::decode(key, &plain)?;
+    Ok(Some(sealed))
 }
 
 /// Read-only twin of `replica::ensure_same_data_key`, which would install

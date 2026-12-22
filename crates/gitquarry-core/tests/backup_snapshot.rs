@@ -593,13 +593,14 @@ async fn restoring_into_a_bucket_without_a_data_key_writes_nothing() {
 }
 
 #[tokio::test]
-async fn a_pack_that_fails_its_restore_withholds_that_repos_refs() {
+async fn a_pack_that_fails_its_restore_withholds_that_repos_catalog_and_refs() {
     let dir = tempfile::tempdir().unwrap();
     let restored_dir = tempfile::tempdir().unwrap();
     let src = backend(dir.path());
     let restored = backend(restored_dir.path());
     let c = cipher();
     put_stream_sealed(&src, &c, "repos/r1/objects/pack/pack-aa.pack", &patterned(200)).await;
+    put_sealed(&src, &c, "repos/r1/packs.json", b"{\"format\":1}").await;
     put_sealed(&src, &c, "repos/r1/refs.json", b"{\"new\":true}").await;
     put_stream_sealed(&src, &c, "repos/r2/objects/pack/pack-bb.pack", &patterned(200)).await;
     put_sealed(&src, &c, "repos/r2/refs.json", b"{\"r2\":true}").await;
@@ -616,9 +617,14 @@ async fn a_pack_that_fails_its_restore_withholds_that_repos_refs() {
         let report = snapshot::restore(&src, &c, restored.as_ref(), &c, "snap1", dry_run)
             .await
             .unwrap();
-        assert_eq!(report.failures.len(), 2, "{dry_run}: {:?}", report.failures);
+        assert_eq!(report.failures.len(), 3, "{dry_run}: {:?}", report.failures);
         assert!(
-            report.failures[1].starts_with("repos/r1/refs.json: withheld"),
+            report.failures[1].starts_with("repos/r1/packs.json: withheld"),
+            "{:?}",
+            report.failures
+        );
+        assert!(
+            report.failures[2].starts_with("repos/r1/refs.json: withheld"),
             "{:?}",
             report.failures
         );
@@ -628,6 +634,7 @@ async fn a_pack_that_fails_its_restore_withholds_that_repos_refs() {
         read_sealed(&restored, &c, "repos/r1/refs.json").await.unwrap(),
         b"{\"old\":true}"
     );
+    assert!(read_sealed(&restored, &c, "repos/r1/packs.json").await.is_none());
     assert_eq!(
         read_sealed(&restored, &c, "repos/r2/refs.json").await.unwrap(),
         b"{\"r2\":true}"
