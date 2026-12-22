@@ -75,6 +75,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{domain, git, storage, validate};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -698,6 +699,16 @@ pub(crate) async fn can_list_repo(
         }
         None => false,
     })
+}
+
+/// The config of the repo `uid`, for a page of another repo to name it as its
+/// fork source or as where a merge request comes from. `None` if it is gone or
+/// this request may not see it listed ([`can_list_repo`]): seeing the page
+/// says nothing about the repo it points at.
+async fn listable_repo(ctx: &AppContext, headers: &HeaderMap, uid: &Uid) -> Result<Option<RepoConfig>, AppError> {
+    let (config, etag) = ctx.remote_for_uid(uid).get_repo_config().await?;
+    let listable = etag.is_some() && can_list_repo(ctx, headers, &config.full_name, &config).await?;
+    Ok(listable.then_some(config))
 }
 
 pub(crate) fn require_sha(params: &HashMap<String, String>, locale: gitquarry_i18n::Locale) -> Result<&str, AppError> {

@@ -681,19 +681,17 @@ pub(super) async fn render_merge_detail(
     let thread: Vec<_> = thread_indexes.iter().map(|&index| &comments[index]).collect();
 
     // A cross-fork MR's source branch lives on a different repo — resolve
-    // that repo's current display name (best-effort: a deleted fork just
-    // falls back to its raw uid, same dangling-fork tolerance
+    // that repo's current display name (best-effort: a deleted fork, or one
+    // this viewer may not see listed, falls back to its raw uid, same dangling-fork tolerance
     // `webui::repo::summary::render_summary`'s `forked_from` link already has)
     // so the source shows as `owner/name:branch`, not a bare branch name
     // that'd otherwise look same-repo.
     let source_label = if mr.source_repo == target.uid {
         mr.source_branch.clone()
     } else {
-        let (source_config, etag) = ctx.remote_for_uid(&mr.source_repo).get_repo_config().await?;
-        let repo_label = if etag.is_some() && source_config.deleted_at.is_none() {
-            crate::webui::repo_label(&source_config.full_name, source_config.display_name.as_deref())
-        } else {
-            mr.source_repo.to_string()
+        let repo_label = match super::listable_repo(ctx, headers, &mr.source_repo).await? {
+            Some(source) => crate::webui::repo_label(&source.full_name, source.display_name.as_deref()),
+            None => mr.source_repo.to_string(),
         };
         format!("{repo_label}:{}", mr.source_branch)
     };

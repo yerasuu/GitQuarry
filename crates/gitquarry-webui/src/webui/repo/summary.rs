@@ -13,7 +13,6 @@ use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::{Group, User};
 use gitquarry_core::git;
-use gitquarry_core::storage;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::web::repo::summary as t;
 use maud::{Markup, PreEscaped, html};
@@ -80,18 +79,18 @@ pub(super) async fn render_about(
     // language bar) already paid for one this same request.
     let locale = effective_locale(ctx, headers).await;
     // Resolving `forked_from` (a uid, not a name) *is* the existence check
-    // the old raw-name hyperlink never had: a fetch that comes back with no
-    // etag (source deleted) or errors just omits the line below, instead of
-    // rendering a dead link. Recovers the source's current name too, so
+    // the old raw-name hyperlink never had: a source that is gone, that this
+    // viewer may not see listed or that can't be read just omits the line
+    // below, instead of rendering a dead link or naming a private repo. Recovers the source's current name too, so
     // this line survives the source being renamed any number of times.
     let forked_from = match &config.forked_from {
-        Some(uid) => storage::settings::get_repo_config(ctx.backend().as_ref(), uid.as_str(), &ctx.cipher)
+        Some(uid) => super::listable_repo(ctx, headers, uid)
             .await
             .ok()
-            .filter(|(source_config, etag)| etag.is_some() && source_config.deleted_at.is_none())
-            .map(|(source_config, _etag)| {
-                let label = crate::webui::repo_label(&source_config.full_name, source_config.display_name.as_deref());
-                (source_config.full_name, label)
+            .flatten()
+            .map(|source| {
+                let label = crate::webui::repo_label(&source.full_name, source.display_name.as_deref());
+                (source.full_name, label)
             }),
         None => None,
     };
