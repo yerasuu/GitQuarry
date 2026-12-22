@@ -18,6 +18,7 @@ pub mod force;
 pub mod git_remote;
 mod mr_sync;
 pub mod publish;
+mod pulled_refs;
 pub mod release_link;
 pub mod releases;
 // Lives in the forge clients, whose `since` cutoff needs the same

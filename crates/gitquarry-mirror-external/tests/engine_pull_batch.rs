@@ -1,0 +1,416 @@
+//! What a sweep that pulls many refs writes to the bucket: one pack, then one
+//! manifest, and what happens to each ref when that write is raced or fails.
+
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::remote::{MANIFEST_SUFFIX, Manifest};
+use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once};
+use gitquarry_mirror_external::{access, domain};
+use gitquarry_test_support::{Work, ctx, git};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// What happens to the next manifest write.
+enum Trap {
+    /// Another host writes this manifest first.
+    Raced(ResolvedRepo, Manifest),
+    Fails,
+}
+
+/// Records the packs and manifests written, and springs one [`Trap`].
+struct Watched {
+    inner: Arc<dyn Backend>,
+    writes: Mutex<Vec<&'static str>>,
+    trap: Mutex<Option<Trap>>,
+}
+
+impl std::fmt::Debug for Watched {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Watched")
+    }
+}
+
+#[async_trait::async_trait]
+impl Backend for Watched {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.inner.get(key).await
+    }
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        if key.ends_with(MANIFEST_SUFFIX) {
+            self.writes.lock().unwrap().push("manifest");
+            let trap = self.trap.lock().unwrap().take();
+            match trap {
+                Some(Trap::Raced(repo, manifest)) => {
+                    let (_, etag) = repo.remote.get_manifest().await?;
+                    assert_eq!(repo.remote.put_manifest(&manifest, etag.as_deref()).await?, Cas::Ok);
+                }
+                Some(Trap::Fails) => anyhow::bail!("the bucket is down"),
+                None => {}
+            }
+        }
+        self.inner.put_cas(key, body, expected_etag).await
+    }
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete(key).await
+    }
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete_many(keys).await
+    }
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.inner.list_prefix(prefix).await
+    }
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        if key.ends_with(".pack") {
+            self.writes.lock().unwrap().push("pack");
+        }
+        self.inner.put_stream(key, source).await
+    }
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.inner.get_stream(key, dest).await
+    }
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.get_range(key, offset, len).await
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// A repo with `refs/heads/main` at `base`, and a pulling mirror of a forge
+/// that has the same and nothing else yet.
+struct World {
+    root: tempfile::TempDir,
+    ctx: AppContext,
+    /// The same bucket without the watch: another host's view of it.
+    other_host: AppContext,
+    watched: Arc<Watched>,
+    repo: ResolvedRepo,
+    mirror_id: String,
+    work: Work,
+    target: PathBuf,
+    base: String,
+}
+
+impl World {
+    async fn new() -> World {
+        let root = tempfile::tempdir().unwrap();
+        let other_host = ctx(root.path());
+        let watched = Arc::new(Watched {
+            inner: Arc::clone(&other_host.backend),
+            writes: Mutex::default(),
+            trap: Mutex::default(),
+        });
+        let ctx = AppContext {
+            backend: Arc::clone(&watched) as Arc<dyn Backend>,
+            mirrors_root: root.path().join("watched-mirrors"),
+            ..ctx_over(&other_host, root.path())
+        };
+        let repo = ctx.create_repo("alice/source").await.unwrap().unwrap();
+        let work = Work::new().await;
+        let base = work.commit(&[("f.txt", "base\n")], "base\n").await;
+        work.push(&repo, "refs/heads/main").await;
+
+        let target = root.path().join("target.git");
+        git(
+            root.path(),
+            &["clone", "-q", "--bare", &work.path().to_string_lossy(), "target.git"],
+        )
+        .await;
+
+        let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
+            .await
+            .unwrap();
+        settings.mirror_extra_hosts.push("example.invalid".to_string());
+        gitquarry_core::storage::settings::put_settings(
+            ctx.backend().as_ref(),
+            &settings,
+            etag.as_deref(),
+            &ctx.cipher,
+        )
+        .await
+        .unwrap();
+        let mirror = domain::create(
+            &ctx,
+            &repo.uid,
+            access::ExternalMirror {
+                remote_url: "https://example.invalid/acme/target.git".to_string(),
+                token: gitquarry_mirror_external::publish::MirrorToken::new("t".to_string()),
+                enabled: true,
+                direction: access::SyncDirection::PullOnly,
+                label: "target".to_string(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let world = World {
+            root,
+            ctx,
+            other_host,
+            watched,
+            repo,
+            mirror_id: mirror.id,
+            work,
+            target,
+            base,
+        };
+        world.sync().await;
+        world.take_writes();
+        world
+    }
+
+    /// A commit on top of `base`, pushed to the forge as each of `names`.
+    async fn forge_gets(&self, names: &[&str], content: &str) -> String {
+        let sha = self.commit(content).await;
+        for name in names {
+            git(
+                self.work.path(),
+                &["push", "-q", &self.target.to_string_lossy(), &format!("{sha}:{name}")],
+            )
+            .await;
+        }
+        sha
+    }
+
+    async fn commit(&self, content: &str) -> String {
+        git(self.work.path(), &["checkout", "-q", &self.base]).await;
+        self.work.commit(&[("f.txt", content)], content).await
+    }
+
+    async fn stored(&self) -> access::ExternalMirror {
+        domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+    }
+
+    async fn sync(&self) -> SyncReport {
+        let mut mirror = self.stored().await;
+        mirror.remote_url = self.target.to_string_lossy().to_string();
+        sync_mirror_once(&self.ctx, &self.repo, &mirror, SyncTrigger::Sweep)
+            .await
+            .unwrap()
+    }
+
+    fn take_writes(&self) -> Vec<&'static str> {
+        std::mem::take(&mut self.watched.writes.lock().unwrap())
+    }
+
+    /// Makes another host push `name` at `sha`, objects and all, right before
+    /// the sweep's next manifest write.
+    async fn race(&self, name: &str, sha: &str) {
+        let repo = self.other_host.resolve_repo("alice/source").await.unwrap().unwrap();
+        let packs = tempfile::tempdir().unwrap();
+        let pack = gitquarry_core::git::pack_objects_for_push(
+            &self.work.git_dir(),
+            sha,
+            std::slice::from_ref(&self.base),
+            packs.path(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        repo.remote
+            .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
+            .await
+            .unwrap();
+        let (mut manifest, _) = repo.remote.get_manifest().await.unwrap();
+        manifest.refs.insert(name.to_string(), sha.to_string());
+        *self.watched.trap.lock().unwrap() = Some(Trap::Raced(repo, manifest));
+    }
+
+    async fn manifest(&self) -> Manifest {
+        self.repo.remote.get_manifest().await.unwrap().0
+    }
+
+    async fn holds(&self, name: &str) -> Option<String> {
+        self.manifest().await.refs.get(name).cloned()
+    }
+
+    /// Clones the repo's mirror from the bucket alone and walks every ref:
+    /// fails if the manifest names an object no uploaded pack holds.
+    async fn assert_bucket_is_whole(&self) {
+        let fresh = AppContext {
+            mirrors_root: tempfile::tempdir_in(self.root.path()).unwrap().keep(),
+            ..ctx_over(&self.other_host, self.root.path())
+        };
+        let served = fresh.open_mirror(&self.repo).await.unwrap();
+        git(&served.path, &["fsck", "--connectivity-only"]).await;
+        let refs = gitquarry_mirror_external::git_remote::list_refs_with_sha(&served.path)
+            .await
+            .unwrap();
+        assert_eq!(
+            refs.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+            self.manifest().await.refs
+        );
+    }
+}
+
+/// Another process over `base`'s bucket: its own locks, the same redb handle,
+/// which can't be opened twice.
+fn ctx_over(base: &AppContext, root: &Path) -> AppContext {
+    AppContext {
+        bucket: base.bucket.clone(),
+        ssh_bind: base.ssh_bind.clone(),
+        mirrors_root: root.join("mirrors"),
+        config_path: base.config_path.clone(),
+        exe_path: base.exe_path.clone(),
+        backend: Arc::clone(&base.backend),
+        ..ctx(&root.join("unused"))
+    }
+}
+
+#[tokio::test]
+async fn many_new_refs_cost_one_pack_and_one_manifest_write() {
+    let w = World::new().await;
+    let mut expected = w.manifest().await;
+    for i in 0..12 {
+        let name = format!("refs/heads/b{i:02}");
+        let sha = w.forge_gets(&[&name], &format!("{i}\n")).await;
+        git(&w.target, &["update-ref", &format!("refs/tags/v{i}"), &sha]).await;
+        expected.refs.insert(name, sha.clone());
+        expected.refs.insert(format!("refs/tags/v{i}"), sha);
+    }
+
+    let report = w.sync().await;
+
+    assert_eq!(report.failure_summary(), None);
+    assert_eq!(report.pulled, 24);
+    assert_eq!(w.take_writes(), ["pack", "manifest"]);
+    assert_eq!(w.manifest().await, expected);
+    w.assert_bucket_is_whole().await;
+    let stored = w.stored().await;
+    for (name, sha) in &expected.refs {
+        assert_eq!(stored.last_synced.get(name), Some(sha), "{name}");
+    }
+    let (config, _) = w.repo.remote.get_repo_config().await.unwrap();
+    assert!(config.pack_bytes > 0, "the pulled pack counts against the quota");
+    assert_eq!(config.last_push_branch.as_deref(), Some("b00"));
+
+    assert_eq!(w.sync().await.pulled, 0);
+    assert!(w.take_writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_push_of_another_ref_during_the_write_is_kept() {
+    let w = World::new().await;
+    let pulled = w.forge_gets(&["refs/heads/one", "refs/heads/two"], "pulled\n").await;
+    // Its objects never reach this host before the retry.
+    let pushed = w.commit("pushed\n").await;
+    w.race("refs/heads/pushed", &pushed).await;
+
+    let report = w.sync().await;
+
+    assert_eq!(report.failure_summary(), None);
+    assert_eq!(report.pulled, 2);
+    assert_eq!(w.holds("refs/heads/one").await, Some(pulled.clone()));
+    assert_eq!(w.holds("refs/heads/two").await, Some(pulled));
+    assert_eq!(w.holds("refs/heads/pushed").await, Some(pushed));
+    w.assert_bucket_is_whole().await;
+}
+
+#[tokio::test]
+async fn a_push_of_a_pulled_ref_during_the_write_wins_and_the_rest_still_land() {
+    let w = World::new().await;
+    let pulled = w.forge_gets(&["refs/heads/main", "refs/heads/new"], "pulled\n").await;
+    let pushed = w.commit("pushed\n").await;
+    w.race("refs/heads/main", &pushed).await;
+
+    let report = w.sync().await;
+
+    assert_eq!(report.pulled, 1);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(report.errors[0].0, "refs/heads/main");
+    assert_eq!(w.holds("refs/heads/main").await, Some(pushed));
+    assert_eq!(w.holds("refs/heads/new").await, Some(pulled));
+    let stored = w.stored().await;
+    assert_eq!(stored.last_synced.get("refs/heads/main"), Some(&w.base));
+    assert!(matches!(
+        stored.ref_status.get("refs/heads/main"),
+        Some(access::RefSyncStatus::Error(_))
+    ));
+    w.assert_bucket_is_whole().await;
+
+    assert_eq!(w.sync().await.diverged, ["refs/heads/main"]);
+}
+
+#[tokio::test]
+async fn a_failed_manifest_write_pulls_nothing_and_the_next_sweep_pulls_it_all() {
+    let w = World::new().await;
+    let pulled = w.forge_gets(&["refs/heads/main", "refs/heads/new"], "pulled\n").await;
+    let before = w.manifest().await;
+    *w.watched.trap.lock().unwrap() = Some(Trap::Fails);
+
+    let report = w.sync().await;
+
+    assert_eq!(report.pulled, 0);
+    assert_eq!(report.errors.len(), 2, "{report:?}");
+    assert_eq!(w.manifest().await, before);
+    assert_eq!(w.stored().await.last_synced.get("refs/heads/new"), None);
+
+    let report = w.sync().await;
+
+    assert_eq!(report.failure_summary(), None);
+    assert_eq!(report.pulled, 2);
+    assert_eq!(w.holds("refs/heads/main").await, Some(pulled.clone()));
+    assert_eq!(w.holds("refs/heads/new").await, Some(pulled));
+    w.assert_bucket_is_whole().await;
+}
+
+#[tokio::test]
+async fn a_ref_that_cannot_be_written_does_not_stop_the_others() {
+    let w = World::new().await;
+    let good = w.forge_gets(&["refs/heads/good", "refs/heads/dir/new"], "good\n").await;
+    // `dir` here and `dir/new` there can't both exist in one repo.
+    let (mut manifest, etag) = w.repo.remote.get_manifest().await.unwrap();
+    manifest.refs.insert("refs/heads/dir".to_string(), w.base.clone());
+    w.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    // The same commit without its tree on both sides, so nothing is fetched
+    // and only packing it can tell.
+    let broken = {
+        let served = w.ctx.open_mirror(&w.repo).await.unwrap();
+        let body = w.root.path().join("broken-commit");
+        std::fs::write(
+            &body,
+            "tree 1111111111111111111111111111111111111111\nauthor T <t@example.com> 0 +0000\n\
+             committer T <t@example.com> 0 +0000\n\nbroken\n",
+        )
+        .unwrap();
+        let body = body.to_string_lossy();
+        let args = ["hash-object", "-t", "commit", "-w", &body];
+        git(&w.target, &args).await;
+        git(&served.path, &args).await
+    };
+    git(&w.target, &["update-ref", "refs/heads/broken", &broken]).await;
+    w.take_writes();
+
+    let report = w.sync().await;
+
+    assert_eq!(report.pulled, 1, "{report:?}");
+    let failed: Vec<_> = report.errors.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(failed, ["refs/heads/dir/new", "refs/heads/broken"]);
+    assert_eq!(w.take_writes(), ["pack", "manifest"]);
+    manifest.refs.insert("refs/heads/good".to_string(), good);
+    assert_eq!(w.manifest().await, manifest);
+    w.assert_bucket_is_whole().await;
+}
+
+/// A served mirror left ahead of the manifest by a run cut short. The
+/// manifest hasn't changed since, so opening the mirror doesn't correct it.
+#[tokio::test]
+async fn a_served_mirror_ahead_of_the_manifest_recovers_on_the_next_sweep() {
+    let w = World::new().await;
+    let pulled = w.forge_gets(&["refs/heads/stray"], "pulled\n").await;
+    {
+        let served = w.ctx.open_mirror(&w.repo).await.unwrap();
+        git(&served.path, &["update-ref", "refs/heads/stray", &w.base]).await;
+    }
+
+    w.sync().await;
+    let report = w.sync().await;
+
+    assert_eq!(report.failure_summary(), None);
+    assert_eq!(w.holds("refs/heads/stray").await, Some(pulled));
+    w.assert_bucket_is_whole().await;
+}

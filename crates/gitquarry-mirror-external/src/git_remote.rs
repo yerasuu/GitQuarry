@@ -331,6 +331,43 @@ async fn push(bare_repo: &Path, url: &str, token: &str, flags: &[&OsStr], refspe
     Ok(())
 }
 
+/// Whether git would let `ref_name` move to `sha` in `git_dir`, asked with a
+/// transaction that is prepared and then aborted, so nothing moves. It takes
+/// git's own answer because a name it refuses (its format, a component longer
+/// than the filesystem takes, `a` next to `a/b`) would, once in the manifest,
+/// fail every later sync of the served mirror.
+///
+/// # Errors
+///
+/// git refuses the update, or can't be run.
+pub(crate) async fn check_ref_update(git_dir: &Path, ref_name: &str, sha: &str) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    // `-z`: the name is the remote's, and in the line format a space in it
+    // would shift the fields after it.
+    let input = format!("start\0update {ref_name}\0{sha}\0\0prepare\0abort\0");
+    let mut child = Command::from(gitquarry_config::child_command("git"))
+        .env("GIT_DIR", git_dir)
+        .args(["update-ref", "-z", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .context("couldn't run git update-ref")?;
+    let mut stdin = child.stdin.take().context("git update-ref has no stdin")?;
+    // git may refuse and exit before reading it all; its exit says why.
+    let written = stdin.write_all(input.as_bytes()).await;
+    drop(stdin);
+    let out = child.wait_with_output().await.context("git update-ref")?;
+    if !out.status.success() {
+        bail!(
+            "git refuses '{ref_name}': {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    written.context("writing to git update-ref")
+}
+
 /// The ids among `shas` that `git_dir` holds no object for, asked in one
 /// `git cat-file --batch-check` however many there are.
 pub(crate) async fn missing_objects<'a>(

@@ -181,12 +181,20 @@ redundant `Record` next tick.
 
 ### 2.4 Pull and push mechanics `[V]`
 
-- **Pull.** `gate.check(...)`, then `git::update_ref` on the local bare repo,
-  then `persist_pulled_ref_to_s3`: pack the new objects against the manifest's
-  tips, upload the pack, CAS the manifest (8 retries), and only on success bump
-  the owner's pack-bytes quota and, for a branch, the repo's last-push stamp.
-  Without the S3 step the next `open_mirror` would re-sync the bare repo from
-  the stale manifest and silently discard the pull.
+- **Pull.** In the ref loop, `gate.check(...)` and a prepared-then-aborted
+  `git update-ref` transaction (`git_remote::check_ref_update`), which refuses a
+  name git wouldn't store. The refs that pass are written together after the
+  loop by `pulled_refs::persist_pulled_refs`: one pack of what the manifest's
+  tips don't reach, then one CAS of the manifest (8 attempts), then the bare
+  repo, the owner's pack-bytes quota and, if a branch moved, the repo's
+  last-push stamp (the default branch names it when several moved).
+  Each attempt re-reads the manifest and leaves out, as an `Error` of that ref
+  alone, one that no longer holds the sha the run planned against, one whose
+  name can't coexist with another (`a` and `a/b`), and one whose history is
+  incomplete here. A failed upload or manifest write fails every ref of the
+  batch and moves none.
+  The manifest goes before the bare repo: a ref moved only in the bare repo
+  would look in sync to the next run, which would record it and never write it.
 - **Push.** `git push --end-of-options <url> <ref>:<ref>` with no force. The
   crate also has `push_atomic_to_remote_url` and `push_atomic_with_leases`
   (`--atomic` plus `--force-with-lease=<ref>:<expected>`, an empty expected
@@ -212,7 +220,7 @@ it peels to. They are never ordered by ancestry.
 |---|---|---|---|
 | a tree or a blob on either side (`git cat-file -t <sha>^{}` is not `commit`) | any | any | `Diverged`, reason `NotACommit`; nothing moves |
 | local moved, remote `== S` | set | `move_tags`, tag not protected, trigger not `PreServe`, direction pushes | remote moved with `push --atomic --force-with-lease=<ref>:<S>`; recorded `InSync` at the new sha |
-| remote moved, local `== S` | set | the same, direction pulls | local moved: pull gate (`InboundGate`), then the manifest CAS refusing unless it still holds `S` (`persist_pulled_ref_to_s3` with a lease), then the bare repo; recorded `InSync` |
+| remote moved, local `== S` | set | the same, direction pulls | local moved: pull gate (`InboundGate`), then the manifest CAS refusing unless it still holds `S` (`persist_pulled_refs`, with the other pulls of the run), then the bare repo; recorded `InSync` |
 | one side moved | set | `move_tags` off, protected tag, `PreServe`, or a direction that can't write the side still at `S` | `Diverged`, reason `TagMoved`; nothing moves, no push is attempted |
 | both moved (neither `== S`) | set | any | `Diverged`, reason `TagMoved`; the `tags` conflict level may settle it after the ref loop (§6.2) |
 | both present, different | none | any | `Diverged`, reason `TagMoved`: nothing tells which side moved; the `tags` conflict level may settle it (§6.2) |
@@ -405,7 +413,7 @@ The lease is what makes a deletion or move safe under a race: the remote
 refuses it if somebody moved the ref between `ls-remote` and the push
 ([git-push: --force-with-lease](https://git-scm.com/docs/git-push#Documentation/git-push.txt---force-with-leaseltrefnamegtltexpectgt)).
 The helper `push_atomic_with_leases` already exists. Locally the equivalent is a
-CAS of the manifest (the shape of `persist_pulled_ref_to_s3`) that removes or
+CAS of the manifest (the shape of `persist_pulled_refs`) that removes or
 moves the ref only if it is still at `S`. Never `git push --mirror`.
 
 Deletions and moves run only in the periodic sweep and in "sync now", never in
@@ -939,7 +947,7 @@ everything happens from there; the served mirror is never written.
   A lost lease (the forge moved after the fetch) removes the
   record and reports `Moved(Remote)`; the uploaded pack is then unreferenced
   until the next `repack` drops it.
-- `RemoteWins`: the record, then `engine::persist_pulled_ref_to_s3` from the
+- `RemoteWins`: the record, then `pulled_refs::persist_pulled_refs` from the
   workspace with the local pin as lease (pack upload, manifest CAS, quota,
   last push); a lost lease removes the record and reports `Moved(Local)`.
 

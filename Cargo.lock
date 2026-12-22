@@ -2103,6 +2103,7 @@ name = "gitquarry-mirror-external"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "futures",
  "gitquarry-config",

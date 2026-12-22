@@ -10,21 +10,16 @@
 
 use crate::access::{self, RefStatusReason, RefSyncStatus};
 use crate::git_remote::peels_to_commit;
+use crate::pulled_refs::{Persisted, PulledRef, persist_pulled_refs};
 use anyhow::{Result, bail};
 use futures::stream::{self, TryStreamExt};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
-use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, warn};
-
-/// How many CAS-conflict retries [`persist_pulled_ref_to_s3`] attempts
-/// before giving up — same bound `storage::merge_requests::next_mr_number`
-/// uses for its own CAS retry loop.
-pub(crate) const MANIFEST_CAS_MAX_RETRIES: u32 = 8;
 
 /// How often [`run_periodic_sync`] sweeps every repo with at least one
 /// enabled mirror — same granularity as `mirror::gc::SWEEP_INTERVAL`; no
@@ -328,8 +323,10 @@ pub struct SyncReport {
     /// as a failure left the mirror permanently red — and every "sync now"
     /// click reporting an error — until the other side was deleted too.
     pub deleted: Vec<String>,
-    /// `(ref name, error)`, in sweep order. Already redacted: every git
-    /// call that takes a credentialed URL redacts its own `Err`.
+    /// `(ref name, error)`, in sweep order. A pull that failed to be written
+    /// comes after the rest, since pulls are written together at the end.
+    /// Already redacted: every git call that takes a credentialed URL redacts
+    /// its own `Err`.
     pub errors: Vec<(String, String)>,
     /// Refs deleted this run on the side that still had them (#258), each
     /// with a record that can restore it (`deletion::PendingStatus::Applied`).
@@ -563,110 +560,6 @@ async fn check_inbound(
     }
 }
 
-/// Makes a pulled ref real, not just a local cache hit: `RefAction::Pull`'s
-/// `gitquarry_core::git::update_ref` only touches `bare_repo` on disk, but
-/// S3 (the actual source of truth every other reader — ssh/http serving,
-/// the web UI, and critically `AppContext::open_mirror`'s own
-/// `sync_bare_repo_from_s3`) has no idea a pull ever happened until this
-/// also runs. Without it, the very next `open_mirror` call *anywhere*
-/// (including this same mirror's next sync tick) resyncs `bare_repo` from
-/// the still-stale manifest and quietly throws the pulled ref away — from
-/// every other caller's perspective, the pull never happened. Same
-/// pack-then-CAS-manifest shape `mirror::hook::run_pre_receive_hook` uses
-/// for a real push, with the same CAS-conflict retry loop for a concurrent
-/// write (a real push landing on this ref at the same moment) racing this
-/// one.
-///
-/// With a `lease`, the manifest must still hold exactly that sha for
-/// `ref_name` on every attempt, or nothing is written: what replaces an
-/// existing ref is decided against the sha the planner saw, never whatever
-/// landed since.
-pub(crate) async fn persist_pulled_ref_to_s3(
-    ctx: &AppContext,
-    resolved: &ResolvedRepo,
-    bare_repo: &Path,
-    ref_name: &str,
-    sha: &str,
-    lease: Option<&str>,
-) -> Result<()> {
-    for attempt in 1..=MANIFEST_CAS_MAX_RETRIES {
-        let (manifest, etag) = resolved.remote.get_manifest().await?;
-        let old_sha = manifest.refs.get(ref_name).cloned();
-        if let Some(lease) = lease
-            && old_sha.as_deref() != Some(lease)
-        {
-            bail!("'{ref_name}' changed in this repo since the sync read it at {lease}; not moved");
-        }
-        let have_tips: Vec<String> = manifest.refs.values().cloned().collect();
-        let scratch = gitquarry_core::git::scratch_dir(bare_repo)?;
-        let mut uploaded_bytes = 0;
-        if let Some(pack) =
-            gitquarry_core::git::pack_objects_for_push(bare_repo, sha, &have_tips, scratch.path()).await?
-        {
-            // Best-effort size read, same tolerance the pre-receive hook's
-            // own accounting has.
-            if let Ok(meta) = tokio::fs::metadata(&pack.pack_path).await {
-                uploaded_bytes = meta.len();
-            }
-            resolved
-                .remote
-                .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
-                .await?;
-        }
-        let mut new_manifest = manifest;
-        new_manifest.refs.insert(ref_name.to_string(), sha.to_string());
-        if new_manifest.head.is_none() {
-            new_manifest.head = Some(ref_name.to_string());
-        }
-        match resolved.remote.put_manifest(&new_manifest, etag.as_deref()).await? {
-            Cas::Ok => {
-                // Counted exactly like a push's own packs
-                // (`mirror::hook::run_pre_receive_hook`): without this the
-                // owner's quota never grows from mirrored data, so the
-                // quota check `mirror::policy` applies to a pull could
-                // never trip no matter how much arrives that way.
-                if uploaded_bytes > 0 {
-                    gitquarry_core::storage::settings::bump_pack_bytes(
-                        ctx.backend().as_ref(),
-                        &ctx.cipher,
-                        &resolved.uid,
-                        uploaded_bytes,
-                    )
-                    .await;
-                }
-                // Same scoping as the pre-receive hook's own call: any
-                // branch counts, a tag doesn't (it surfaces as a release).
-                if let Some(branch) = ref_name.strip_prefix("refs/heads/") {
-                    let range = match &old_sha {
-                        Some(old) => format!("{old}..{sha}"),
-                        None => sha.to_string(),
-                    };
-                    let commits = gitquarry_core::git::rev_list_count(bare_repo, &range)
-                        .await
-                        .unwrap_or(0);
-                    gitquarry_core::storage::settings::touch_last_push(
-                        ctx.backend().as_ref(),
-                        &ctx.cipher,
-                        &resolved.uid,
-                        commits.try_into().unwrap_or(u32::MAX),
-                        branch,
-                    )
-                    .await;
-                }
-                return Ok(());
-            }
-            Cas::Conflict if attempt < MANIFEST_CAS_MAX_RETRIES => {
-                gitquarry_core::storage::cas_retry_backoff(attempt).await;
-                continue;
-            }
-            Cas::Conflict => break,
-        }
-    }
-    bail!(
-        "too many CAS conflicts persisting pulled ref '{ref_name}' to S3 (giving up after {MANIFEST_CAS_MAX_RETRIES} attempts)"
-    )
-}
-
 /// Best-effort per-ref status write, with the reason that explains it (or
 /// none). Deliberately not `?` at the call sites: this sweep's contract is
 /// that one ref's trouble never stops the rest, and a bucket write failing
@@ -692,6 +585,124 @@ async fn record_ref_status(
     .await
     {
         warn!("couldn't record status for '{ref_name}' on mirror {}: {e:#}", mirror.id);
+    }
+}
+
+/// Records what became of a ref this sweep tried to sync: `outcome` is the
+/// sha both sides hold now, or why they don't.
+async fn record_outcome(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &access::ExternalMirror,
+    ref_name: &str,
+    outcome: Result<String>,
+    report: &mut SyncReport,
+) {
+    match outcome {
+        Ok(sha) => {
+            // Logged, not propagated: the ref itself did sync. Losing
+            // the bookkeeping only costs a redundant `Record` next
+            // tick, which is no reason to drop the refs still queued.
+            if let Err(e) = access::update_last_synced(
+                ctx.backend().as_ref(),
+                &ctx.cipher,
+                &resolved.uid,
+                &mirror.id,
+                ref_name,
+                &sha,
+            )
+            .await
+            {
+                warn!(
+                    "'{ref_name}' synced but recording it on mirror {} failed: {e:#}",
+                    mirror.id
+                );
+            }
+        }
+        Err(e) => {
+            let error = e.to_string();
+            record_ref_status(
+                ctx,
+                resolved,
+                mirror,
+                ref_name,
+                RefSyncStatus::Error(error.clone()),
+                None,
+            )
+            .await;
+            report.errors.push((ref_name.to_string(), error));
+        }
+    }
+}
+
+/// Writes the refs the loop decided to pull, then brings the served mirror in
+/// line. The manifest goes first: a ref moved here and not there would look
+/// in sync to the next run, which would then record it and never write it.
+async fn apply_pulls(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &access::ExternalMirror,
+    bare_repo: &Path,
+    pulls: &[PulledRef],
+    moved_tags: &BTreeSet<String>,
+    report: &mut SyncReport,
+) {
+    if pulls.is_empty() {
+        return;
+    }
+    let outcomes = persist_pulled_refs(ctx, resolved, bare_repo, pulls).await;
+    if outcomes.iter().any(Result::is_err) {
+        let failed = pulls.iter().zip(&outcomes).filter(|(_, o)| o.is_err());
+        realign(resolved, bare_repo, failed.map(|(pull, _)| pull)).await;
+    }
+    for (pull, outcome) in pulls.iter().zip(outcomes) {
+        let PulledRef {
+            ref_name,
+            sha,
+            expected,
+        } = pull;
+        if let Ok(persisted) = outcome {
+            // Logged: the manifest is what every reader goes by, and the next
+            // `open_mirror` applies it.
+            if let Err(e) = gitquarry_core::git::update_ref(bare_repo, ref_name, sha).await {
+                warn!(repo = %resolved.uid, ref_name, error = %format!("{e:#}"), "pulled into the manifest, not yet into the bare repo");
+            }
+            report.pulled += 1;
+            if persisted == Persisted::Written
+                && moved_tags.contains(ref_name)
+                && let Some(old) = expected
+            {
+                audit_ref_move(ctx, resolved, mirror, "local", ref_name, old, sha).await;
+            }
+        }
+        let outcome = outcome.map(|_| sha.clone()).map_err(anyhow::Error::msg);
+        record_outcome(ctx, resolved, mirror, ref_name, outcome, report).await;
+    }
+}
+
+/// Puts refs the served mirror already had back at what the manifest holds. A
+/// mirror that disagrees with a manifest unchanged since its last sync (a run
+/// cut short before the manifest was written) is not synced again by
+/// `open_mirror`, so every later run would plan the same refused pull.
+///
+/// Best-effort: a sha whose objects aren't here belongs to a manifest that did
+/// change, which the next `open_mirror` applies.
+async fn realign(resolved: &ResolvedRepo, bare_repo: &Path, failed: impl Iterator<Item = &PulledRef>) {
+    let Ok((manifest, _etag)) = resolved.remote.get_manifest().await else {
+        return;
+    };
+    for PulledRef { ref_name, expected, .. } in failed {
+        let current = manifest.refs.get(ref_name);
+        if expected.is_none() || current == expected.as_ref() {
+            continue;
+        }
+        let realigned = match current {
+            Some(sha) => gitquarry_core::git::update_ref(bare_repo, ref_name, sha).await,
+            None => gitquarry_core::git::delete_ref(bare_repo, ref_name).await,
+        };
+        if let Err(e) = realigned {
+            debug!(repo = %resolved.uid, ref_name, error = %format!("{e:#}"), "couldn't realign a ref with the manifest");
+        }
     }
 }
 
@@ -852,6 +863,9 @@ pub async fn sync_mirror_once(
     // opens its own workspace over the served mirror and takes that lock
     // shared.
     let mut to_resolve = Vec::new();
+    // Written together after the loop, see `pulled_refs`.
+    let mut pulls = Vec::new();
+    let mut moved_tags = BTreeSet::new();
     for ref_name in ref_names {
         if settled.contains(&ref_name) {
             continue;
@@ -959,14 +973,22 @@ pub async fn sync_mirror_once(
                     .map(|()| sha)
             }
             Some(RefAction::Pull(sha)) => {
-                async {
+                let allowed = async {
                     check_inbound(gate.as_ref(), ctx, bare_repo, &ref_name, local_sha, &sha).await?;
-                    gitquarry_core::git::update_ref(bare_repo, &ref_name, &sha).await?;
-                    persist_pulled_ref_to_s3(ctx, resolved, bare_repo, &ref_name, &sha, None).await?;
-                    report.pulled += 1;
-                    Ok(sha)
+                    crate::git_remote::check_ref_update(bare_repo, &ref_name, &sha).await
                 }
-                .await
+                .await;
+                match allowed {
+                    Ok(()) => {
+                        pulls.push(PulledRef {
+                            ref_name,
+                            sha,
+                            expected: local_sha.map(str::to_string),
+                        });
+                        continue;
+                    }
+                    Err(e) => Err(e),
+                }
             }
             Some(RefAction::MoveRemote { lease, to }) => {
                 let pushed = crate::git_remote::push_atomic_with_leases(
@@ -984,17 +1006,18 @@ pub async fn sync_mirror_once(
                 pushed.map(|()| to)
             }
             Some(RefAction::MoveLocal { lease, to }) => {
-                async {
-                    check_inbound(gate.as_ref(), ctx, bare_repo, &ref_name, local_sha, &to).await?;
-                    // The manifest before the bare repo, unlike a pull: a
-                    // lost lease must leave nothing moved anywhere.
-                    persist_pulled_ref_to_s3(ctx, resolved, bare_repo, &ref_name, &to, Some(&lease)).await?;
-                    gitquarry_core::git::update_ref(bare_repo, &ref_name, &to).await?;
-                    report.pulled += 1;
-                    audit_ref_move(ctx, resolved, mirror, "local", &ref_name, &lease, &to).await;
-                    Ok(to)
+                match check_inbound(gate.as_ref(), ctx, bare_repo, &ref_name, local_sha, &to).await {
+                    Ok(()) => {
+                        moved_tags.insert(ref_name.clone());
+                        pulls.push(PulledRef {
+                            ref_name,
+                            sha: to,
+                            expected: Some(lease),
+                        });
+                        continue;
+                    }
+                    Err(e) => Err(e),
                 }
-                .await
             }
             // Both get `RefSyncStatus::Diverged`: the two sides disagree
             // and this sweep refuses to force either one. Giving a deletion
@@ -1032,41 +1055,9 @@ pub async fn sync_mirror_once(
             }
         };
 
-        match outcome {
-            Ok(sha) => {
-                // Logged, not propagated: the ref itself did sync. Losing
-                // the bookkeeping only costs a redundant `Record` next
-                // tick, which is no reason to drop the refs still queued.
-                if let Err(e) = access::update_last_synced(
-                    ctx.backend().as_ref(),
-                    &ctx.cipher,
-                    &resolved.uid,
-                    &mirror.id,
-                    &ref_name,
-                    &sha,
-                )
-                .await
-                {
-                    warn!(
-                        "'{ref_name}' synced but recording it on mirror {} failed: {e:#}",
-                        mirror.id
-                    );
-                }
-            }
-            Err(e) => {
-                record_ref_status(
-                    ctx,
-                    resolved,
-                    mirror,
-                    &ref_name,
-                    RefSyncStatus::Error(e.to_string()),
-                    None,
-                )
-                .await;
-                report.errors.push((ref_name.clone(), e.to_string()));
-            }
-        }
+        record_outcome(ctx, resolved, mirror, &ref_name, outcome, &mut report).await;
     }
+    apply_pulls(ctx, resolved, mirror, bare_repo, &pulls, &moved_tags, &mut report).await;
     // The quarantine sits inside the served mirror: removed while its lock
     // is still held.
     drop(prefetch);

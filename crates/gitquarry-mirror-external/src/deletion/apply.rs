@@ -273,7 +273,7 @@ impl Applier<'_> {
 
     /// Removes the ref from the manifest by compare-and-swap, only while it
     /// still holds the planned sha (the counterpart of the lease in
-    /// `engine::persist_pulled_ref_to_s3`), then from the bare repo.
+    /// `pulled_refs::persist_pulled_refs`), then from the bare repo.
     ///
     /// Its objects stay in the repo's packs in the bucket, which nothing here
     /// rewrites; that is what a restore recreates the ref from (§8.1).
@@ -308,7 +308,7 @@ impl Applier<'_> {
                 )));
             }
         }
-        let max = crate::engine::MANIFEST_CAS_MAX_RETRIES;
+        let max = crate::pulled_refs::MANIFEST_CAS_MAX_RETRIES;
         for attempt in 1..=max {
             let (mut manifest, etag) = remote.get_manifest().await.map_err(bucket_failure)?;
             if manifest.refs.get(ref_name) != Some(&candidate.expected_sha) {

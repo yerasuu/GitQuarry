@@ -1,0 +1,248 @@
+//! Writing the refs a sync took from a remote into the bucket: one pack and
+//! one manifest compare-and-swap however many refs there are. The manifest is
+//! one object holding every ref of the repo, so a write per ref would upload
+//! it, growing, once for each.
+
+use anyhow::{Result, bail};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::Cas;
+use std::collections::BTreeMap;
+use std::path::Path;
+use tracing::warn;
+
+/// How many times a manifest compare-and-swap is attempted before giving up,
+/// the bound `storage::merge_requests::next_mr_number` uses for its own loop.
+pub(crate) const MANIFEST_CAS_MAX_RETRIES: u32 = 8;
+
+/// A ref to move in the manifest.
+pub(crate) struct PulledRef {
+    pub(crate) ref_name: String,
+    pub(crate) sha: String,
+    /// What the ref held when the move was decided, `None` for a ref that
+    /// didn't exist. The move only happens while the manifest still agrees:
+    /// what landed since was never compared with `sha`.
+    pub(crate) expected: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Persisted {
+    Written,
+    /// Another writer had already put the ref at the same sha.
+    AlreadyThere,
+}
+
+type Outcome = Result<Persisted, String>;
+
+/// Moves every ref of `pulled` in the manifest, in one write, after uploading
+/// one pack with what the bucket lacks of them. Returns one outcome per ref,
+/// in the order of `pulled`.
+///
+/// The bucket is the source of truth: a ref moved only in the served mirror
+/// is undone by the next `AppContext::open_mirror`. The caller must hold the
+/// objects of every sha in `git_dir` and have applied the repo's own policy.
+///
+/// A ref that can't be written alone is left out and the rest still land: one
+/// that no longer holds its `expected`, one whose name can't coexist with
+/// another ref, one whose history is incomplete in `git_dir`. A failure of
+/// the upload or of the write itself fails every ref not settled by then, and
+/// moves none of them.
+pub(crate) async fn persist_pulled_refs(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    git_dir: &Path,
+    pulled: &[PulledRef],
+) -> Vec<Outcome> {
+    let mut settled = vec![None; pulled.len()];
+    let rest = match write_unsettled(ctx, resolved, git_dir, pulled, &mut settled).await {
+        Ok(()) => Ok(Persisted::Written),
+        Err(e) => {
+            warn!(repo = %resolved.uid, refs = pulled.len(), error = %format!("{e:#}"), "couldn't persist pulled refs");
+            Err(e.to_string())
+        }
+    };
+    settled
+        .into_iter()
+        .map(|outcome| outcome.unwrap_or_else(|| rest.clone()))
+        .collect()
+}
+
+/// Leaves `None` in `settled` for the refs the returned result is about.
+async fn write_unsettled(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    git_dir: &Path,
+    pulled: &[PulledRef],
+    settled: &mut [Option<Outcome>],
+) -> Result<()> {
+    for attempt in 1..=MANIFEST_CAS_MAX_RETRIES {
+        let (mut manifest, etag) = resolved.remote.get_manifest().await?;
+        let mut have_tips: Vec<String> = manifest.refs.values().cloned().collect();
+        for (pull, outcome) in pulled.iter().zip(settled.iter_mut()).filter(|(_, o)| o.is_none()) {
+            *outcome = settle_against(&manifest.refs, pull);
+            if outcome.is_none() {
+                manifest.refs.insert(pull.ref_name.clone(), pull.sha.clone());
+                if manifest.head.is_none() {
+                    manifest.head = Some(pull.ref_name.clone());
+                }
+            }
+        }
+        let unsettled: Vec<&PulledRef> = pulled
+            .iter()
+            .zip(settled.iter())
+            .filter_map(|(pull, outcome)| outcome.is_none().then_some(pull))
+            .collect();
+        if unsettled.is_empty() {
+            return Ok(());
+        }
+
+        // A tip another host pushed since this mirror was synced has no
+        // object here, and git refuses to exclude what it can't find.
+        // Leaving it out only makes the pack larger.
+        let absent = crate::git_remote::missing_objects(git_dir, have_tips.iter().map(String::as_str)).await?;
+        have_tips.retain(|tip| !absent.contains(tip));
+        let scratch = gitquarry_core::git::scratch_dir(git_dir)?;
+        let new_tips = unsettled.iter().map(|pull| pull.sha.as_str());
+        let pack = match gitquarry_core::git::pack_objects_for_tips(git_dir, new_tips, &have_tips, scratch.path()).await
+        {
+            Ok(pack) => pack,
+            Err(e) => {
+                if !settle_incomplete(git_dir, pulled, settled).await? {
+                    return Err(e);
+                }
+                // Everything incomplete was just settled, so this costs
+                // one attempt, once.
+                continue;
+            }
+        };
+        let mut uploaded_bytes = 0;
+        if let Some(pack) = pack {
+            // Best-effort size read, same tolerance the pre-receive hook's
+            // own accounting has.
+            if let Ok(meta) = tokio::fs::metadata(&pack.pack_path).await {
+                uploaded_bytes = meta.len();
+            }
+            // Before the manifest, always: a ref must never be readable
+            // ahead of its objects.
+            resolved
+                .remote
+                .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
+                .await?;
+        }
+        match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
+            Cas::Ok => {
+                account(
+                    ctx,
+                    resolved,
+                    git_dir,
+                    &unsettled,
+                    manifest.head.as_deref(),
+                    uploaded_bytes,
+                )
+                .await;
+                return Ok(());
+            }
+            Cas::Conflict if attempt < MANIFEST_CAS_MAX_RETRIES => {
+                gitquarry_core::storage::cas_retry_backoff(attempt).await;
+            }
+            Cas::Conflict => break,
+        }
+    }
+    bail!("too many CAS conflicts persisting pulled refs to S3 (giving up after {MANIFEST_CAS_MAX_RETRIES} attempts)")
+}
+
+/// `None` when `pull` can be written over `refs`, its outcome otherwise.
+fn settle_against(refs: &BTreeMap<String, String>, pull: &PulledRef) -> Option<Outcome> {
+    let ref_name = &pull.ref_name;
+    let current = refs.get(ref_name);
+    if current == Some(&pull.sha) {
+        return Some(Ok(Persisted::AlreadyThere));
+    }
+    if current != pull.expected.as_ref() {
+        let read = pull.expected.as_deref().unwrap_or("absent");
+        return Some(Err(format!(
+            "'{ref_name}' changed in this repo since the sync read it at {read}; not moved"
+        )));
+    }
+    // git keeps `a` and `a/b` as a file and a directory of one name. With
+    // both in the manifest no served mirror could be synced from it again.
+    let children = format!("{ref_name}/");
+    let child = refs
+        .range(children.clone()..)
+        .next()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| name.starts_with(&children));
+    let parent = || {
+        ref_name
+            .match_indices('/')
+            .map(|(at, _)| &ref_name[..at])
+            .find(|parent| refs.contains_key(*parent))
+    };
+    child
+        .or_else(parent)
+        .map(|other| Err(format!("'{ref_name}' can't exist next to '{other}' in this repo")))
+}
+
+/// Fails each unsettled ref whose history isn't whole in `git_dir`, which is
+/// what makes one ref break the pack of all of them. `false` if there is none.
+async fn settle_incomplete(git_dir: &Path, pulled: &[PulledRef], settled: &mut [Option<Outcome>]) -> Result<bool> {
+    let mut found = false;
+    for (pull, outcome) in pulled.iter().zip(settled).filter(|(_, o)| o.is_none()) {
+        if !gitquarry_core::git::objects_complete(git_dir, &pull.sha).await? {
+            *outcome = Some(Err(format!(
+                "the history of '{}' at {} is incomplete here; not pulled",
+                pull.ref_name, pull.sha
+            )));
+            found = true;
+        }
+    }
+    Ok(found)
+}
+
+/// Counts a landed write the way the pre-receive hook counts a push
+/// (`mirror::hook`). Without the pack bytes the owner's quota would never
+/// grow from mirrored data, and the quota check `mirror::policy` applies to a
+/// pull could never trip. Any branch moves the last-push stamp, the default
+/// one naming it when several moved; a tag doesn't (it surfaces as a release).
+async fn account(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    git_dir: &Path,
+    written: &[&PulledRef],
+    head: Option<&str>,
+    uploaded_bytes: u64,
+) {
+    let backend = ctx.backend();
+    if uploaded_bytes > 0 {
+        gitquarry_core::storage::settings::bump_pack_bytes(
+            backend.as_ref(),
+            &ctx.cipher,
+            &resolved.uid,
+            uploaded_bytes,
+        )
+        .await;
+    }
+    let branches = || {
+        written
+            .iter()
+            .filter_map(|pull| Some((pull, pull.ref_name.strip_prefix("refs/heads/")?)))
+    };
+    let Some((pull, branch)) = branches()
+        .find(|(pull, _)| head == Some(pull.ref_name.as_str()))
+        .or_else(|| branches().next())
+    else {
+        return;
+    };
+    let range = match &pull.expected {
+        Some(old) => format!("{old}..{}", pull.sha),
+        None => pull.sha.clone(),
+    };
+    let commits = gitquarry_core::git::rev_list_count(git_dir, &range).await.unwrap_or(0);
+    gitquarry_core::storage::settings::touch_last_push(
+        backend.as_ref(),
+        &ctx.cipher,
+        &resolved.uid,
+        commits.try_into().unwrap_or(u32::MAX),
+        branch,
+    )
+    .await;
+}

@@ -122,6 +122,9 @@ serves for the running version.
   it out needs the right to manage the source namespace.
 - Webhook payloads leave out `head_sha` and `merge_commit_sha` when they
   aren't known.
+- A mirror sweep writes all the branches and tags it pulls with one pack and
+  one manifest update instead of one of each per ref, so pulling many new tags
+  uploads far less. If that write fails, none of them is pulled in that run.
 
 ### Fixed
 
@@ -145,6 +148,11 @@ serves for the running version.
   with a `refs.json` or a package version whose pack or file it lacks. If a pack
   of a repo can't be copied, the replica keeps that repo's previous `refs.json`,
   a snapshot leaves it out, and the run ends as partial and names it.
+- A mirror pull no longer overwrites a push to the same branch that landed
+  from another host while the sweep ran: the ref shows an error and the next
+  run compares it again. A push to another ref no longer makes the pull fail.
+- A pull whose write to the bucket failed is retried by the next sweep; it
+  could be recorded as in sync without ever having been stored.
 
 ### Security
 

@@ -47,6 +47,7 @@ use crate::access::{ExternalMirror, OnDiverge};
 use crate::divergence::{
     CommitPage, DiffLimits, Divergence, DivergenceRefused, MirrorRefName, Offsets, Pins, Side, Workspace,
 };
+use crate::pulled_refs::{Persisted, PulledRef, persist_pulled_refs};
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use std::fmt;
@@ -517,17 +518,19 @@ async fn force_local(
 ) -> Result<ForcedOverwrite> {
     let ref_name = &wanted.ref_name;
     let (name, record) = record::record_forced(ctx, &resolved.uid, &mirror.id, wanted).await?;
-    let persisted = crate::engine::persist_pulled_ref_to_s3(
-        ctx,
-        resolved,
-        workspace.git_dir(),
-        ref_name,
-        &wanted.written_sha,
-        Some(&wanted.overwritten_sha),
-    )
-    .await;
-    let Err(e) = persisted else {
-        return Ok(record);
+    let moved = PulledRef {
+        ref_name: ref_name.clone(),
+        sha: wanted.written_sha.clone(),
+        expected: Some(wanted.overwritten_sha.clone()),
+    };
+    let error = match persist_pulled_refs(ctx, resolved, workspace.git_dir(), &[moved])
+        .await
+        .pop()
+    {
+        Some(Ok(Persisted::Written)) => return Ok(record),
+        Some(Err(error)) => error,
+        // Somebody else's move: this force overwrote nothing to restore.
+        Some(Ok(Persisted::AlreadyThere)) | None => format!("'{ref_name}' was not moved by this force"),
     };
     discard_record(ctx, resolved, mirror, &name).await;
     let now = resolved
@@ -540,7 +543,7 @@ async fn force_local(
         Some(now) if now.as_deref() != Some(wanted.overwritten_sha.as_str()) => {
             Err(DivergenceRefused::Moved(Side::Local).into())
         }
-        _ => Err(e),
+        _ => Err(anyhow::anyhow!(error)),
     }
 }
 
