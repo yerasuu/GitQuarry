@@ -1875,6 +1875,7 @@ dependencies = [
  "gitquarry-config",
  "gitquarry-core",
  "gitquarry-domain",
+ "gitquarry-federation",
  "gitquarry-i18n",
  "gitquarry-mirror-external",
  "gitquarry-test-support",

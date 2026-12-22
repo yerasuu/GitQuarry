@@ -30,8 +30,8 @@ Validates the configuration without starting the server or writing to any
 bucket: resolves every secret source (env:, file:) and checks file modes as
 startup does, opens each bucket with its passphrase (an uninitialised bucket
 is reported, not created), validates [federation], [tracker] and
-[artifacts], reading the module binaries' own config files when found, and
-reports the [webhooks] destination policy and the [mirrors] asset ranges.
+[artifacts], reading the module binaries' own config files when found (what
+would stop gitquarry-federation from starting is a warning), and reports the [webhooks] destination policy and the [mirrors] asset ranges.
 
 PATH defaults to the usual lookup: $GITQUARRY_CONFIG, ./gitquarry.toml, the
 git root's gitquarry.toml, then the user config dir.
@@ -46,7 +46,8 @@ const SECRET_KEYS: [&str; 3] = ["passphrase", "internal_token", "internal_token_
 const BACKEND_SECRET_KEYS: [&str; 2] = ["access_key_id", "secret_access_key"];
 
 /// The config files the module binaries read, named as in each module
-/// crate's `config.rs`: those are separate binaries this one never links.
+/// crate's `config.rs`. Of those crates only federation's is linked, for its
+/// config rules ([`load_module`]).
 const FEDERATION_FILE: ConfigFile = ConfigFile {
     env_var: "GITQUARRY_FEDERATION_CONFIG",
     local_name: "gitquarry-federation.toml",
@@ -349,6 +350,22 @@ struct ModuleConfig {
     internal_token_previous: Option<Secret>,
 }
 
+/// The two tokens in a module's own config, read as its binary would.
+///
+/// `gitquarry-federation` refuses to start on far more than a file that
+/// doesn't parse (an address off loopback, a key it doesn't know), so its own
+/// loader is what reads the file.
+fn load_module(module: &str, file: &ConfigFile, path: &Path) -> Result<ModuleConfig> {
+    if module != "federation" {
+        return file.load(path, "the module's own config");
+    }
+    let config = gitquarry_federation::config::Config::load_from(path)?;
+    Ok(ModuleConfig {
+        internal_token: Some(config.internal_token),
+        internal_token_previous: config.internal_token_previous,
+    })
+}
+
 /// `section` is the module's `internal_token` and `internal_token_previous`
 /// in `gitquarry.toml`, `None` when its section is absent.
 fn check_module(module: &str, file: &ConfigFile, section: Option<(&Secret, Option<&Secret>)>, report: &mut Report) {
@@ -364,7 +381,7 @@ fn check_module(module: &str, file: &ConfigFile, section: Option<(&Secret, Optio
         Ok(path) => return report.line(Status::Ok, &check, format_args!("not found ({})", path.display())),
         Err(e) => return report.line(Status::Ok, &check, format_args!("not found ({e:#})")),
     };
-    let own = match file.load::<ModuleConfig>(&path, "the module's own config") {
+    let own = match load_module(module, file, &path) {
         Ok(own) => own,
         Err(e) => return report.line(Status::Warn, &check, format_args!("{e:#}")),
     };

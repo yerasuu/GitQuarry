@@ -124,6 +124,8 @@ serves for the running version.
   it out needs the right to manage the source namespace.
 - Webhook payloads leave out `head_sha` and `merge_commit_sha` when they
   aren't known.
+- `gitquarry config check` holds `gitquarry-federation.toml` to every rule that
+  binary applies at startup, and warns about the one it breaks.
 - A mirror sweep writes all the branches and tags it pulls with one pack and
   one manifest update instead of one of each per ref, so pulling many new tags
   uploads far less. If that write fails, none of them is pulled in that run.

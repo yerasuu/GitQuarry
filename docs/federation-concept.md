@@ -148,8 +148,9 @@ answer up to 5 minutes old is still served while the new one is fetched in the
 background; only a peer with nothing to show is waited for, at most 3 s. At most
 8 peers are asked at once, for at most 30 s per round.
 
-`gitquarry config check` validates core's `[federation]` section and reads the
-module's own config when it finds it.
+`gitquarry config check` validates core's `[federation]` section and, when it
+finds the module's own config, warns about whatever in it would stop
+`gitquarry-federation` from starting.
 
 ## 4. Roles and who may do what
 

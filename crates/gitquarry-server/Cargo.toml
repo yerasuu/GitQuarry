@@ -41,6 +41,9 @@ serde = { workspace = true }
 # kind, and module config files through the shared loader.
 toml = { workspace = true }
 gitquarry-config = { workspace = true }
+# Only for `config check`, which holds gitquarry-federation.toml to that
+# binary's own rules; nothing of federation runs in this process.
+gitquarry-federation = { path = "../gitquarry-federation" }
 # Compares the setup wizard's one-time token (setup.rs) in constant time.
 subtle = { workspace = true }
 # `rotate internal-token` (rotate.rs): the OS random source and the token's encoding.

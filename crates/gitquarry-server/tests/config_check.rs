@@ -426,3 +426,59 @@ fn a_module_url_that_sends_the_internal_secret_in_clear_warns() {
         text(&out)
     );
 }
+
+/// What stops `gitquarry-federation` at startup shows here first, with the
+/// binary's own wording.
+#[test]
+fn the_federation_module_config_is_held_to_its_own_startup_rules() {
+    let s = Setup::new();
+    s.initialise(&s.config(PASSPHRASE, ""));
+    let core = format!(
+        "\n[federation]\ninternal_bind = \"127.0.0.1:1\"\ninternal_token = {TOKEN:?}\nfederation_url = \"http://127.0.0.1:2\"\n"
+    );
+    let config = s.config(PASSPHRASE, &core);
+    let module = s.path("gitquarry-federation.toml");
+    let good = format!(
+        "driver = \"local\"\nbucket = \"/nonexistent\"\npassphrase = {PASSPHRASE:?}\ninstance_name = \"acme\"\n\
+         listen = \"127.0.0.1:2\"\ncore_internal_url = \"http://127.0.0.1:1/_internal\"\ninternal_token = {TOKEN:?}\n"
+    );
+    let check_with = |text: &str| {
+        write_private(&module, text).unwrap();
+        let out = s.check(&config, |_| {});
+        assert_eq!(out.status.code(), Some(0), "{}", self::text(&out));
+        assert_clean(&out);
+        out
+    };
+
+    let out = check_with(&good);
+    assert_has(
+        &out,
+        &format!(
+            "ok federation-config: {}: internal_token matches [federation]",
+            module.display()
+        ),
+    );
+
+    for (bad, named) in [
+        (good.replace("instance_name = \"acme\"\n", ""), "instance_name"),
+        (good.replace("/_internal", ""), "core_internal_url"),
+        (good.replace("127.0.0.1:2", "0.0.0.0:2"), "listen"),
+        (format!("{good}auto_link_min_sources = 0\n"), "auto_link_min_sources"),
+        (format!("{good}rate_limit_publik_max = 9\n"), "rate_limit_publik_max"),
+        (
+            format!("{good}own_web_base_url = \"http://git.example.org\"\n"),
+            "own_web_base_url",
+        ),
+    ] {
+        let out = check_with(&bad);
+        let warned: Vec<String> = stdout_lines(&out)
+            .into_iter()
+            .filter(|l| l.starts_with("warn federation-config: "))
+            .collect();
+        assert!(
+            warned.len() == 1 && warned[0].contains(named),
+            "{named}: {}",
+            self::text(&out)
+        );
+    }
+}
