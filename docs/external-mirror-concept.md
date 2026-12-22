@@ -344,7 +344,7 @@ so an unchanged mirror behaves exactly as before.
 | `max_deletions_per_run` | number | 5 | per-run cap (§7); the effective cap is the smaller of this and 10 % of `last_synced` |
 | `applied_retention_days` | number, 1-365 | 30 | days the record of an applied deletion is kept, restorable, with its objects kept by `repack` (§8.1, #286) `[V]` |
 | `sync_releases` | bool | false | enables the release phase (§9; planned: task #266) |
-| conflict policy per class | `ConflictPolicy` for branches, tags, releases, assets | `Manual` | level of automatic resolution (§6.2; model in #256, behaviour for branches and tags built in #298, releases and assets stored with no effect) |
+| conflict policy per class | `ConflictPolicy` for branches, tags, releases, assets | `Manual` | level of automatic resolution (§6.2; model in #256, behaviour for branches and tags built in #298, releases in #520, assets stored with no effect) |
 | `sync_priority` | number | 0 | orders mirrors of one repo and breaks ties (§6.2) |
 
 `ConflictPolicy` levels: `Manual` (default), `LocalWins`, `RemoteWins`,
