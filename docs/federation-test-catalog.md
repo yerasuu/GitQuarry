@@ -6,9 +6,9 @@ The catalogue is written to be executed. Every case has an ID, steps, an expecte
 
 Read this first:
 
-- Everything here was derived by reading the code at `develop` (`7cc7535b`), not by running it. Where behaviour could not be confirmed from the code the case says `UNVERIFIED`.
+- Everything here was derived by reading the code at `develop` (first at `7cc7535b`, then brought up to `c07c2b96`), not by running it. Where behaviour could not be confirmed from the code the case says `UNVERIFIED`.
 - `RISK` marks a case whose current behaviour looks weak from the code. Each RISK is explained in the case and ranked in section 8.
-- `docs/federation-concept.md` is deprecated and `docs/federation-binary-split-concept.md` is partly historic. Where they disagree with the code, the code wins (for example the concept names `/_profile/<user>/tokens`; the code serves `/_account/tokens`; the concept has no `/_federation/sister/verify`, the code does).
+- `docs/federation-concept.md` describes the code on `develop`; `docs/federation-binary-split-concept.md` is partly historic. Where they disagree with the code, the code wins.
 - There is no `gq`/`gitquarry` CLI subcommand for federation (grep of `crates/gitquarry-cli/src` finds none; `docs/cli.md` and `docs/api.md` do not mention it). The only operator CLI surface is `gitquarry config check`, `gitquarry rotate internal-token`, `gitquarry fsck --archived-credentials`, and the two binaries' own flags. CLI cases are limited to those.
 
 ## Contents
@@ -67,10 +67,11 @@ Federation owns `.conf/peers`, `.conf/tokens`, `.conf/peer-tokens/<uid>` in the 
 ### 1.3 Safe-data rule (mandatory)
 
 - Never use a real bucket, never real credentials, never the repo-root `gitquarry*.toml`, never a user-global `~/.config/gitquarry*`. Do not read or copy them.
-- The lab lives under one scratch directory `$LAB` (for example `$(mktemp -d /tmp/gq-fed-lab.XXXXXX)`), with `driver = "local"` buckets inside it, test passphrases and ports in the 18000 to 38000 range on `127.0.0.1` only.
+- The lab lives under one scratch directory `$LAB` inside the worktree (`<worktree>/target/lab/fed`, ignored by git), with `driver = "local"` buckets inside it, test passphrases and ports in the 18000 to 38999 range on `127.0.0.1` only (the 38000 block is inside Linux's default ephemeral range, so check it is free).
+- Nothing the lab writes leaves the worktree: pass `--mirrors-dir` to every core (the default is `~/.cache/gitquarry/mirrors/`), and set `XDG_CACHE_HOME`, `XDG_DATA_HOME` (s3db's default spool lives there) and `TMPDIR` under the worktree.
 - Set `GITQUARRY_CONFIG` and `GITQUARRY_FEDERATION_CONFIG` explicitly for every process so the cwd and git-root fallbacks (which would find the repo-root files) are never used. Run the processes from `$LAB`, not from the repo.
-- Never delete bucket data outside `$LAB`. Teardown removes only `$LAB`, after printing it.
-- Build with `CARGO_TARGET_DIR=$HOME/.cache/gq-fedcat CARGO_BUILD_JOBS=3 CARGO_INCREMENTAL=0 nice -n 10 cargo build -p gitquarry-server -p gitquarry-federation` and leave no `target/` in the worktree.
+- Never delete bucket data outside `$LAB`. Teardown prints `$LAB` and leaves it for the owner.
+- Build from the worktree root into its own `target/` (no `CARGO_TARGET_DIR` elsewhere): `CARGO_BUILD_JOBS=3 CARGO_INCREMENTAL=0 nice -n 10 cargo build -p gitquarry -p gitquarry-federation`. The core package is `gitquarry` (directory `crates/gitquarry-server`).
 
 ### 1.4 Topology
 
@@ -91,37 +92,38 @@ Because the lab runs on loopback over `http://`, every federation and core confi
 
 ### 1.5 Exact configs (template, per instance; substitute N)
 
-`$LAB/N/gitquarry.toml`:
+In these templates `L` is the instance letter (`a`, `b`, `c`) and `P` its port digit (1, 2, 3).
+
+`$LAB/L/gitquarry.toml`:
 
 ```toml
 shutdown_grace_secs = 10
 
-[buckets.fed-N]
+[buckets.fed-L]
 driver = "local"
-bucket = "/tmp/gq-fed-lab.XXXX/N/bucket"      # absolute path inside $LAB; UNVERIFIED: whether LocalParams needs an extra
-                                              # `engine = "files"` key, check with `gitquarry config check` first
-passphrase = "passN-test-only"
+bucket = "<LAB>/L/bucket"                     # absolute path inside $LAB
+passphrase = "passL-test-only"
 
 [federation]
-internal_bind = "127.0.0.1:N8091"
-internal_token = "tokN-internal-test"
-federation_url = "http://127.0.0.1:N8181"
+internal_bind = "127.0.0.1:P8091"
+internal_token = "tokL-internal-test"
+federation_url = "http://127.0.0.1:P8181"
 allow_insecure_peers = true                   # lab only; false in the strict pass
 ```
 
-`$LAB/N/gitquarry-federation.toml`:
+`$LAB/L/gitquarry-federation.toml`:
 
 ```toml
 driver = "local"
-bucket = "/tmp/gq-fed-lab.XXXX/N/bucket"      # the SAME path core uses
-passphrase = "passN-test-only"                # must equal core's
-instance_name = "N"                           # the name the other instances link this one under
-listen = "127.0.0.1:N8181"
-core_internal_url = "http://127.0.0.1:N8091/_internal"
-internal_token = "tokN-internal-test"
-own_web_base_url = "http://127.0.0.1:N8081"
-own_git_base_url = "http://127.0.0.1:N8081"   # git smart HTTP is served by core on the web port
-seed_peers = []                               # B and C: ["http://127.0.0.1:18081"] for the gossip cases
+bucket = "<LAB>/L/bucket"                     # the SAME path core uses
+passphrase = "passL-test-only"                # must equal core's
+instance_name = "L"                           # mandatory; the other instances link this one under exactly this name
+listen = "127.0.0.1:P8181"
+core_internal_url = "http://127.0.0.1:P8091/_internal"   # the /_internal path is required
+internal_token = "tokL-internal-test"
+own_web_base_url = "http://127.0.0.1:P8081"
+own_git_base_url = "http://127.0.0.1:P8081"   # git smart HTTP is served by core on the web port
+seed_peers = []                               # b and c: ["http://127.0.0.1:18081"] for the gossip cases
 gossip_interval_secs = 5
 auto_link_min_sources = 3
 auto_link_min_age_secs = 10                   # short in the lab; 86400 is the default
@@ -136,8 +138,8 @@ allow_insecure_peers = true
 Start order for a normal run: `gitquarry config check`, then core, then federation (readiness `module:federation` is 503 until federation answers). Commands:
 
 ```
-GITQUARRY_CONFIG=$LAB/A/gitquarry.toml gitquarry --web-bind 127.0.0.1:18081 --ssh-bind 127.0.0.1:18022
-GITQUARRY_FEDERATION_CONFIG=$LAB/A/gitquarry-federation.toml gitquarry-federation
+GITQUARRY_CONFIG=$LAB/a/gitquarry.toml gitquarry --web-bind 127.0.0.1:18081 --ssh-bind 127.0.0.1:18022 --mirrors-dir $LAB/a/mirrors
+GITQUARRY_FEDERATION_CONFIG=$LAB/a/gitquarry-federation.toml gitquarry-federation
 ```
 
 First run of core starts the setup wizard (`setup.rs`, prints a tokenised URL). Create an admin user per instance there. UNVERIFIED: the exact non-interactive way to seed users; use the wizard, then create ordinary users `alice`, `bob`, `mod` from the admin UI.
@@ -172,7 +174,7 @@ Repos on B (the "remote" for A): `alice/pub` public with 3 commits, a tag and br
 |---|---|---|---|---|---|
 | FED-A-001 | AE | Federation refuses config without passphrase | Remove `passphrase` from `gitquarry-federation.toml`, start | Exit non-zero, message names the file and the missing key; process never binds | `gitquarry-federation/tests/config.rs::rejects_a_config_missing_the_passphrase` |
 | FED-A-002 | AM | Blank or whitespace `passphrase` refused | `passphrase = "   "` | Same refusal as A-001 (code trims) | none |
-| FED-A-003 | AM | Blank `internal_token` refused | `internal_token = " "` | Refused at load (empty token would equal an empty header) | none (core side: A-010) |
+| FED-A-003 | AE | Blank `internal_token` refused | `internal_token = " "` | Refused at load (empty token would equal an empty header) | none (core side: A-010) |
 | FED-A-004 | AM | Blank `internal_token_previous` refused | `internal_token_previous = ""` | Refused with the "remove the key" message | none |
 | FED-A-005 | AE | `allow_insecure_peers` defaults to false | Load minimal config | `peer_transport()` is `SecureOnly` | `config.rs::insecure_peers_are_off_unless_opted_in` |
 | FED-A-006 | AE | http seed refused without the opt-in | `seed_peers=["http://x"]` | Load fails naming `seed_peers` | `config.rs::an_http_seed_peer_fails_the_load_without_the_opt_in` |
@@ -207,15 +209,15 @@ Repos on B (the "remote" for A): `alice/pub` public with 3 commits, a tag and br
 | FED-B-005 | AE | Rotation of `internal_token` | Phases A, B, C of `docs/secret-rotation.md` | Processes restart one at a time without a 401 window | `gitquarry-core/tests/internal_token_rotation.rs` (tracker listener only) , federation pair AM |
 | FED-B-006 | SEC | Spoofed `X-Gitquarry-User` without the token | `curl 127.0.0.1:18181/_peers -H 'x-gitquarry-user: admin'` | 401 (token missing) | covered by B-002 once written |
 | FED-B-007 | SEC | Spoofed `X-Gitquarry-User` WITH the token | A process holding the token sends `x-gitquarry-user: x` to `/_peers` POST `ban_peer` | Accepted: federation trusts core entirely. This is the documented trust boundary. Hardening expectation: the token is the single point of failure, so it must be long and never logged or in argv (R group) | `web_peers.rs::is_refused_without_the_user_core_forwards` |
-| FED-B-008 | SEC | `X-Forwarded-For` set by an external client | Via core: `curl -H 'x-forwarded-for: 1.2.3.4' http://A/_api/instance` 100 times | Core overwrites with the socket peer (`passthrough_headers` forwards only `authorization` and `content-type`, then pushes the real IP); the rate limit key must be the real IP, never the spoofed header | `webui_federation_proxy.rs::a_public_api_call_forwards_its_bearer_token_and_nothing_session_related` |
+| FED-B-008 | SEC | `X-Forwarded-For` set by an external client | Via core: `curl -H 'x-forwarded-for: 1.2.3.4' http://A/_api/instance` 100 times | Core forwards only `authorization` and `content-type` and writes the client address itself (`api::limits::client`): the socket address, IPv6 cut to its /64, or, with `trust_forwarded_for = true` in `gitquarry.toml`, the last `X-Forwarded-For` entry, which is the one the trusted proxy appended. Without that option a spoofed header must never change the key | `webui_federation_proxy.rs::a_public_api_call_forwards_its_bearer_token_and_nothing_session_related`, `federation_is_told_the_client_core_s_own_limits_count` |
 | FED-B-009 | SEC | Bypass core and hit federation directly with `X-Forwarded-For` | Holder of the token sends many requests with rotating `x-forwarded-for` | Not a boundary crossing (token holder is trusted) but proves the limiter is bypassable by whoever holds the token; note only | none |
 | FED-B-010 | RES | Federation down while core serves | Kill federation | Core public pages keep working; `/_api/*` and `/_peers` answer 502 "couldn't reach federation"; index federated section empty; git clone with a federation token fails closed (401) | `webui_federation_proxy.rs::an_unreachable_federation_is_a_bad_gateway`, `gitquarry-core/tests/git_http.rs::a_token_is_just_an_unknown_username_without_federation_configured` |
-| FED-B-011 | RES | Core down while federation serves | Kill core | Federation public routes needing core (`/_api/repos`) return an empty list silently; PR and token routes return 502 not 401/403 | `web_api_pulls.rs::an_unreachable_core_is_a_bad_gateway_not_an_access_verdict`; `/_api/repos` returning `[]` on core failure is RISK (see I-012) |
+| FED-B-011 | RES | Core down while federation serves | Kill core | `/_api/repos` answers 502 "repo listing unavailable"; PR and token routes return 502, never 401/403 | `web_api_pulls.rs::an_unreachable_core_is_a_bad_gateway_not_an_access_verdict`, `web_api.rs::the_repo_listing_says_so_when_core_is_down_instead_of_listing_nothing` |
 | FED-B-012 | AE | Core client request timeout | Core accepts and never answers | Fails within `LOOPBACK_REQUEST_TIMEOUT` (15 s) | `core_client.rs::a_core_that_never_answers_fails_within_the_request_timeout` |
 | FED-B-013 | AE | Core client encodes names | Repo name with `/`, `&`, `..`, `%` | Percent-encoded, dot segments refused, no second query parameter | `core_client.rs::query_values_cannot_add_a_second_parameter`, `repo_name_in_a_path_is_percent_encoded`, `repo_name_with_a_dot_segment_is_refused_before_any_request` |
 | FED-B-014 | AE | Core proxy path-escape | `/_api/..%2f_peers`, backslash, `;` forms | Never reaches federation outside `_api`/`_federation` | `webui_federation_proxy.rs::a_path_that_climbs_out_of_the_api_surface_never_reaches_federation` and the two siblings |
 | FED-B-015 | AM | Core response from federation is relayed with headers stripped | Federation sets `set-cookie`, `location`, `content-security-policy` | RISK: only hop-by-hop headers are stripped (`is_hop_by_hop`), so any header federation sets (including `Set-Cookie`) reaches the browser on the core origin. Expect: federation never sets any; assert that | `webui_federation_proxy.rs::federation_s_response_is_relayed_without_its_hop_by_hop_headers` |
-| FED-B-016 | AE | Federation pages render inside core's page | `/_peers`, `/_account/tokens` | Core puts federation's HTML inside its own layout (stylesheet, menus) and keeps the status and `Cache-Control`; federation's markup has no inline style or handler, which the CSP drops | `webui_federation_proxy.rs::federation_s_pages_are_shown_inside_this_site_s_own`; `web_peers.rs::the_page_needs_no_inline_style_or_handler` |
+| FED-B-016 | AE | Federation pages render inside core's page | `/_peers`, `/_account/tokens` | Federation answers a fragment and core wraps it in its own layout (stylesheet, menus, theme), keeping status and `Cache-Control`; the markup has no inline style or handler, which the CSP drops | `webui_federation_proxy.rs::federation_s_pages_are_shown_inside_this_site_s_own`; `web_peers.rs::the_page_needs_no_inline_style_or_handler` |
 | FED-B-017 | AM | Concurrency: core proxy to a slow federation | 200 parallel `/_api/repos` while federation sleeps | Bounded by 15 s timeout per request; core stays responsive for non-federation routes (separate tasks) | none |
 
 ### C. Peer transport policy, SSRF, redirects, pinning
@@ -237,16 +239,16 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-C-011 | AE | Core refuses internal peer for fetch | Peer git URL on loopback | Never fetched | `peer_guard.rs::a_remote_mirror_never_fetches_from_an_internal_peer_by_default`, `a_peer_on_an_internal_address_is_never_contacted_by_default` (webui) |
 | FED-C-012 | SEC | DNS rebinding on the federation side | A hostname whose A record is public at check time and loopback at connect time (use a local resolver that alternates, TTL 0) | Federation resolves once and pins with `resolve_to_addrs`; the connect goes to the checked address; the internal listener sees 0 hits | none; AM with an injectable resolver is hard: manual with `dnsmasq`/`unbound` on 127.0.0.2 UNVERIFIED |
 | FED-C-013 | SEC | DNS rebinding on core's `git fetch` over `https://` | Same | `http.curloptResolve` pins the checked IPs (git >= 2.37; older git ignores the key, record `git --version`) | none |
-| FED-C-014 | SEC | `ssh://` peer rebinding | `ssh://rebind.example/repo` | RISK: "ssh resolves the name itself, window stays open" (documented in `peer_guard.rs`). Hardening expectation: bounded to an ssh connection; confirm no key auth is attempted with any local private key and `StrictHostKeyChecking` behaviour (UNVERIFIED: no `-c core.sshCommand` or `GIT_SSH_COMMAND` is set in `git_args`, so the user's ssh config and agent apply) | none |
-| FED-C-015 | SEC | `git_base_url` is never verified, only `web_base_url` is | Add or gossip a candidate with a good web URL and `git_base_url = ssh://internal-host:22/` or an `https://` URL on a different public host | RISK: `verify_instance` probes only the web URL; the git URL is only scheme-validated and then used by core for `git fetch`. An attacker-controlled candidate can aim core's fetch (and a fork) at any public host or ssh host. Hardening expectation: git URL host must equal the web URL host, or be probed | none |
-| FED-C-016 | SEC | ssh option injection | `git_base_url = ssh://-oProxyCommand=touch$IFS/tmp/pwn/x` (no spaces so it passes `validate_url`), and user part `ssh://user@-oProxyCommand=...` | Must never execute. `validate_url` blocks only whitespace/control chars. Safe only if git (>= 2.17) rejects dash-leading ssh hosts; record `git --version` and assert `/tmp/pwn/x` is not created. Hardening expectation: validate that the host does not start with `-` | none |
+| FED-C-014 | SEC | `ssh://` peer rebinding | `ssh://rebind.example/repo` | Core resolves the name, refuses any internal address, rewrites the URL to the first checked address and runs ssh with `HostKeyAlias` and `BatchMode=yes`, so a changed DNS answer is never used. See `federation-concept.md` for what this stops inheriting from `~/.ssh/config`. Check that the fetch with an unknown host key fails instead of prompting | `peer_guard.rs::an_ssh_peer_is_pinned_to_the_checked_address` |
+| FED-C-015 | SEC | `git_base_url` is not probed with `/_api/instance` | Add, then gossip, a candidate with a good web URL and `git_base_url` on an internal host, then on a different public host | Internal: refused at link time, before the peer is dialed, and again by core at fetch time. Different public host: a gossiped or auto-linked candidate is dropped (git URL must be on the web URL's host); a manual link accepts it (the admin's choice) | `peer_git_url.rs::an_internal_git_url_is_refused_before_the_peer_is_dialed`, `a_gossiped_peer_keeps_its_git_url_on_its_own_host` |
+| FED-C-016 | AE | ssh option injection | `git_base_url = ssh://-oProxyCommand=touch$IFS/tmp/pwn/x` (no spaces so it passes `validate_url`), and user part `ssh://user@-oProxyCommand=...` | Refused by federation at link time and by core at fetch time, also with `allow_insecure_peers`: host and ssh user are letters, digits, `.`, `-`, `_` and never start with `-`. `/tmp/pwn/x` is not created | `validate.rs::rejects_an_ssh_host_or_user_that_reads_as_an_option`, `peer_git_url.rs::a_dash_leading_ssh_host_is_never_stored`, `peer_guard.rs::an_ssh_host_or_user_that_reads_as_an_option_is_refused_even_in_a_lab` |
 | FED-C-017 | SEC | Other git transports | `git_base_url = ext::sh -c ...` , `file:///`, `fd::`, `git://` , `HTTP://` case variants, `ssh://` with `?`/`#` | Scheme allow-list: `https`, `ssh`, and `http` only with opt-in; `protocol.allow=never` plus the one scheme; `git://` refused | `validate.rs::rejects_the_dropped_git_daemon_scheme`; `peer_guard.rs::a_peer_url_with_another_git_transport_is_refused_even_in_a_lab` |
-| FED-C-018 | SEC | URL userinfo and odd authority | `https://good.example@evil.example/`, `https://evil.example\@good.example`, `https://[::1]:80@x`, `https://host:99999`, `https://host:0`, trailing dots, uppercase scheme, percent-encoded host | Treated by a real URL parser; the host actually dialed is the one checked. `validate_url` only checks the prefix; the dial uses `reqwest::Url`, so check that a userinfo URL is not accepted as `host` for the override matching (`url_host` in the rate limiter splits on `:` and `/` and would read `good.example@evil.example` wrongly) | none |
-| FED-C-019 | SEC | Name resolves to a mix of public and internal addresses | FP with a name returning both | Refused if ANY address is internal ("Every resolved address must pass") | none for federation; core: UNVERIFIED |
-| FED-C-020 | SEC | IPv6 literal and `url_host` | Peer `https://[2001:db8::1]:8443` | Dial uses brackets correctly; rate-limit host match: RISK `url_host` splits at `:` giving `[2001`, never matches; only the override heuristic is affected | none |
+| FED-C-018 | SEC | URL userinfo and odd authority | `https://good.example@evil.example/`, `https://evil.example\@good.example`, `https://[::1]:80@x`, `https://host:99999`, `https://host:0`, trailing dots, uppercase scheme, percent-encoded host | A password, or a username on a non-ssh URL, is refused without echoing the URL; the host must be a plain name or an IPv6 literal. The rate limiter takes hosts from a real URL parser. Run the odd-authority list and confirm the dialed host is the checked one | `validate.rs::rejects_credentials_in_a_peer_url_without_echoing_them`, `peer_guard.rs::a_peer_url_with_credentials_is_refused` |
+| FED-C-019 | SEC | Name resolves to a mix of public and internal addresses | FP with a name returning both | Refused if ANY resolved address is internal, in federation and in core | none for federation; core: UNVERIFIED |
+| FED-C-020 | SEC | IPv6 literal and `url_host` | Peer `https://[2001:db8::1]:8443` | Dial uses brackets correctly; a per-peer rate limit set on an IPv6 peer applies to its whole /64 | `web_rate_limit_middleware.rs::an_ipv6_peer_gets_its_override_for_its_whole_64` |
 | FED-C-021 | AM | 5xx, 4xx and non-JSON from a peer on verify | FP `status:500`, `status:404`, `bad-json`, `wrong-type` (`name` as number) | Add fails with a clear message and stores nothing | `domain_peer.rs::add_rejects_a_peer_thats_unreachable` (unreachable only) |
 | FED-C-022 | AM | Peer that is not gitquarry (any server returning `{"name":"x","version":"y"}`) | FP answers valid JSON on `/_api/instance` | RISK: `verify_instance` checks only that the JSON parses as `InstanceInfo`; any server qualifies as a "real gitquarry". Hardening expectation: documented limit, no identity binding (see C-023) | none |
-| FED-C-023 | SEC | Identity is not bound to the name | Link peer `partner` at URL U1; FP at U1 later answers `/_api/instance` with another name or version; or admin re-adds `partner` at U2 | RISK (trust-on-first-use without pinning): neither the instance `name` nor any key is compared on later calls; a changed identity is not detected. Expect: nothing notices | none |
+| FED-C-023 | SEC | Identity is not bound to the name | Link peer `partner` at URL U1; FP at U1 later answers `/_api/instance` with another name or version; or admin re-adds `partner` at U2 | The instance `name` and version are not compared on later calls, and no key identifies an instance, so a changed identity behind the same URL goes unnoticed. What is bound: a stored credential or sister secret belongs to one link (`link_id` and web URL), so re-adding the name elsewhere receives none (D-007) | none |
 
 ### D. Peer link management (`/_peers`, `domain::peer`)
 
@@ -257,19 +259,19 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-D-003 | AE | Peer name abuse | `%2e%2e`, `a?b`, `a#b`, `a@b`, markup, RTL override U+202E, zero-width joiners, homoglyph of an existing peer (`bаd` with Cyrillic a), leading `-` or `.` | A new name (added by an admin, gossiped, or brought by a sister's ban) is ASCII letters, digits, spaces, `.`, `_`, `-`, `:`, starting with a letter or digit. A peer stored under an older name still loads, and can be managed and unlinked. | `access_peers.rs::a_new_peer_name_is_plain_ascii_and_safe_in_a_url`; `web_peers.rs::a_peer_is_not_linked_under_a_name_that_misleads`, `a_peer_stored_under_an_older_name_still_loads_and_is_unlinked`; `sister_bans.rs::a_sister_ban_makes_no_stub_under_a_misleading_name_but_still_reaches_a_linked_one` |
 | FED-D-004 | AE | Duplicate add | Add the same name twice | Second says "already exists", first row untouched | `domain_peer.rs` covers `Cas::Conflict` indirectly; UI message AM |
 | FED-D-005 | AM | Add race | Two admins add the same name concurrently with different URLs | Exactly one wins (create-only CAS), no overwritten record | none |
-| FED-D-006 | AE | Delete peer | Click delete | Row gone; unknown name is a no-op | `domain_peer.rs` (indirect) |
-| FED-D-007 | SEC | Delete does not purge credentials or mirrors | Users hold credentials for peer `b`; admin deletes `b`; a different admin (or gossip auto-link) later adds `b` at another URL | RISK: `domain::peer::delete` removes only `.conf/peers/b.json`; `.conf/peer-tokens/<uid>/b.json` stay; a new peer named `b` then receives those users' secrets in `post_comment` and in `/_internal-out/credential/b`; `_remote/b/*` mirrors stay on disk and in search. Hardening expectation: credentials bound to the URL or purged on delete | none |
-| FED-D-008 | SEC | Re-point (delete and re-add same name, other host) | As D-007 | Same as D-007; also sister secrets stored under the empty uid for that name | none |
+| FED-D-006 | AE | Delete peer | Click delete | Row gone; unknown name is a no-op. A banned peer is refused (D-010). Every user's credential for it, its sister secret and the bans it brought go with it | `domain_peer.rs` (indirect), `peer_identity.rs::deleting_a_peer_purges_every_users_credential_and_its_sister_secret` |
+| FED-D-007 | AE | Delete purges credentials | Users hold credentials for peer `b`; admin deletes `b`; a different admin (or gossip auto-link) later adds `b` at another URL | Credentials and sister secret are deleted with the peer, and a credential is only sent to the link and address it was pasted for, so a new peer named `b` receives nothing. `_remote/b/*` mirrors stay on disk until GC but are not searched while `b` is unlinked, nor for a repo the new `b` does not list | `peer_identity.rs::deleting_a_peer_purges_every_users_credential_and_its_sister_secret`, `a_peer_linked_again_under_the_same_name_never_receives_the_old_credential` |
+| FED-D-008 | AE | Re-point (delete and re-add same name, other host) | As D-007 | As D-007: nothing from the old link is sent to the new host, including a peer record repointed in the bucket | `peer_identity.rs::a_peer_record_repointed_at_another_host_never_receives_the_credential` |
 | FED-D-009 | AE | Re-add over a banned peer | Ban `b`, then add `b` again | Error "was previously banned ... unban it first" | `domain_peer.rs::add_refuses_to_re_add_a_banned_peer_without_an_explicit_unban` |
-| FED-D-010 | SEC | Delete a banned peer then re-add | Ban `b`, delete `b`, add `b` | RISK: delete removes the ban record, so the explicit-unban rule is bypassed by delete plus add; the public ban list and `total_bans_issued` also drop it. Hardening expectation: a ban survives delete or delete of a banned peer needs a reason | none |
+| FED-D-010 | AE | Delete a banned peer | Ban `b`, delete `b` | Refused: unban first (for a banned sister, end the sister status first). The ban, the public list entry and `total_bans_issued` stay | `domain_peer.rs::delete_refuses_a_banned_peer_so_the_ban_survives` |
 | FED-D-011 | MB | Authorization of `/_peers` | Anonymous, `bob`, `mod`, `admin`, admin without `is_federation_moderator`, a fresh instance with no bootstrap grant | Anonymous redirect to login; `bob` refused; `mod` and `admin` allowed | `webui_federation_proxy.rs::peers_is_gated_before_anything_is_forwarded`, `a_federation_moderator_reaches_peers_without_being_admin`, `a_fresh_instance_keeps_peers_closed_without_the_bootstrap_grant` |
 | FED-D-012 | SEC | CSRF on every `/_peers` mutation | POST each action without, with a stale, with another session's `csrf` | Rejected by core, never forwarded | `webui_federation_proxy.rs::a_peers_mutation_is_forwarded_only_with_this_session_s_csrf_token` |
 | FED-D-013 | AE | XSS in peer name on the page | Peer named `<script>` (set directly in the bucket or via sister stub) | Escaped everywhere on the page | `web_peers.rs::escapes_a_hostile_peer_name`; other fields (urls, ban reason, access-level selects, hidden inputs) AM |
-| FED-D-014 | AM | Page renders hostile ban reason, URLs, `linked_at` | Stub with reason `"><script>`, 5 MB reason | Escaped; page stays bounded (RISK: reason length is unbounded when received from a sister) | none |
-| FED-D-015 | AM | `/_peers` with 5000 peers | Seed many peer objects | Page renders; `list_all_peers` does N sequential S3 GETs per render (and per public request, see P-007); measure and bound | none |
+| FED-D-014 | AM | Page renders hostile ban reason, URLs, `linked_at` | Stub with reason `"><script>`, 5 MB reason from a sister | Escaped; a sister's reason is cut to 500 characters before it is stored | none |
+| FED-D-015 | AM | `/_peers` with 5000 peers | Seed many peer objects | Page renders; `list_all_peers` does N sequential S3 GETs per render. Public requests no longer pay that each time (P-007, O-015). Measure and bound the page | none |
 | FED-D-016 | AM | Unknown action, empty action, oversized form | POST `action=zzz`, 3 MB body | "unknown action" banner; 413 at core past 2 MiB | `webui_federation_proxy.rs::an_oversized_public_api_body_is_refused_before_reaching_federation` (public only) |
 | FED-D-017 | AM | Set access level to an invalid value or unknown peer | `access_level=root` and unknown name | Banner "invalid access level"; unknown name a silent no-op (banner would be better) | none |
-| FED-D-018 | AM | `rate_limit_override` can be set? | Search the UI for a control | UNVERIFIED/dead path: the field exists in `Peer` and is read by the middleware, but no form action or API sets it. Either add the control or remove the field | none |
+| FED-D-018 | AE | A linked peer can be given its own rate limit | On `/_peers` set "public requests per window", then clear it | Applies to the next request from the address of its web or git URL; empty returns to the instance limit; a non-number shows "invalid rate limit" | `web_peers.rs::a_moderator_sets_and_clears_a_peers_rate_limit` |
 | FED-D-019 | AM | Stored insecure peer under strict policy | See A-022 | Page marks it; no dial; credential lookup 403 | `peer_transport.rs::the_peers_page_marks_a_stored_http_peer_as_refused` |
 | FED-D-020 | MB | Page chrome | Light/dark, narrow viewport | See section 5 | none |
 
@@ -277,7 +279,7 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 
 | ID | Type | Case | Steps | Expected / hardening | Existing |
 |---|---|---|---|---|---|
-| FED-E-001 | AE | Ban needs a reason | Empty and whitespace | Refused "a ban needs a reason" | `domain_peer.rs::ban_rejects_an_empty_reason` |
+| FED-E-001 | AE | Ban needs a reason | Empty, whitespace, 501 characters, two lines | Refused: a reason is required, one line, at most 500 characters | `domain_peer.rs::ban_rejects_an_empty_reason`, `sister_bans.rs::a_local_ban_reason_is_held_to_what_a_sister_accepts` |
 | FED-E-002 | AE | Ban unknown peer | n/a | Reports false, nothing created | `domain_peer.rs::ban_is_a_no_op_success_for_an_unknown_peer` |
 | FED-E-003 | AE | Ban then unban resets to browse-only | Ban a `full` peer, unban | Level is `browse_only`, reason and actor cleared | `domain_peer.rs::ban_then_unban_roundtrips_and_unban_resets_to_browse_only` |
 | FED-E-004 | AE | Unban of a peer not banned | n/a | false | `domain_peer.rs::unban_is_a_no_op_for_a_peer_thats_not_banned` |
@@ -285,14 +287,14 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-E-006 | AE | Banned peer cannot be forked from | Fork request for a banned peer even at `full` | Error "is banned" | `domain_fork.rs::request_fork_rejects_a_banned_peer_even_at_full_access_level` |
 | FED-E-007 | AM | Banned peer cannot receive PR-proxy comments | POST `/_remote_pulls/comment` | 403 "peer is banned" | `web_remote_pulls.rs` has only level and credential cases; banned AM |
 | FED-E-008 | AM | Banned peer excluded from the index and search | Ban, load `/` and `/_search?q=` | Not listed (`peers_list`, `peer_repos` filter `banned`) | none |
-| FED-E-009 | SEC | Ban does not cut search over its synced mirrors | Browse `b/alice/pub` once, ban `b`, search a string only in that repo's files | RISK: `list_synced_peer_repos` walks `_remote/*` on disk with no check of peer status, so content of a banned (or deleted) peer's mirror still appears in `/_search`. Hardening expectation: only linked, non-banned peers' mirrors | none |
-| FED-E-010 | SEC | Banned peer still gets the credential via lookup | `GET /_internal-out/credential/b` for a banned peer | RISK: `handler_credential_lookup` does not check `banned` or `access_level` (only transport). Core's browse handler checks banned first, so exposure needs a core bug; defence in depth missing | none |
-| FED-E-011 | SEC | `BrowseOnly` peer and the PR tab | Peer at `browse_only`; open `/_remote/b/alice/pub?view=merges` while logged in with a linked credential | RISK: core's `merges` branch does not read `access_level`; it fetches the credential and sends it to the peer's `/_api/pulls`. Spec says PR-proxy needs `full`. Expect: the credential is sent to a browse-only peer | none |
+| FED-E-009 | AE | Ban cuts search over its synced mirrors | Browse `b/alice/pub` once, ban `b`, search a string only in that repo's files | `/_search` reads a mirror only while its peer is linked, not banned and lists the repo as public; with federation down no peer mirror is searched. The files stay on disk until GC | `search_web.rs::a_mirror_is_searched_only_while_its_peer_links_and_lists_it` |
+| FED-E-010 | AE | Credential lookup for a banned peer | `GET /_internal-out/credential/b` for a banned peer | 403 for a banned peer and for any level below `full` | `credential_lookup.rs::a_banned_peer_never_gets_the_credential_even_at_full` |
+| FED-E-011 | AE | `BrowseOnly` peer and the PR tab | Peer at `browse_only`; open `/_remote/b/alice/pub?view=merges` while logged in with a linked credential | The tab loads without the credential (federation refuses the lookup below `full`); an anonymous visitor is sent to the login page and the peer is not called | `credential_lookup.rs::a_peer_below_full_never_gets_the_credential`, `webui_remote_pulls.rs::a_visitor_cannot_make_the_server_call_the_peer_for_merge_requests` |
 | FED-E-012 | AM | Level matrix | For each of browse_only, browse_and_fork, full: browse, fork, comment | browse ok all; fork needs >= browse_and_fork; comment needs full | `domain_fork.rs::request_fork_rejects_a_browse_only_peer`; `web_remote_pulls.rs::rejects_a_peer_thats_not_full_access_level` |
 | FED-E-013 | AE | Public ban list | `GET /_api/banned-peers` anonymous | Lists only banned peers with name, git URL, reason, banned_at, banned_by | `web_api.rs::banned_peers_lists_only_banned_ones_with_reason_and_actor` |
 | FED-E-014 | AE | `total_bans_issued` is live | Ban, unban | Count follows; sister-synced bans excluded | `web_api.rs::instance_get_reports_a_live_count_of_currently_banned_peers` |
-| FED-E-015 | SEC | Ban list leaks | Read `/_api/banned-peers` as anonymous | Exposes the ban reason and who banned (by design, public). Hardening expectation: reason text must not contain internal data; operators warned in UI that reason is public (check the form hint says so) | none |
-| FED-E-016 | AM | Ban then concurrent ban | Two moderators ban the same peer concurrently with different reasons | One wins by CAS; no lost field mix; `banned_by` matches `ban_reason` | none |
+| FED-E-015 | SEC | Ban list leaks | Read `/_api/banned-peers` as anonymous | Exposes the ban reason and who banned (by design, public). The reason is one line of at most 500 characters. Hardening expectation: operators warned in the UI that it is public (check the form hint says so) | none |
+| FED-E-016 | AM | Ban then concurrent ban | Two moderators ban the same peer concurrently with different reasons | One wins by CAS, the other is told to try again; no lost field mix; `banned_by` matches `ban_reason` | none |
 | FED-E-017 | AM | Ban while a fork or browse is in flight | Start a fork of a big repo, ban mid-flight | RISK: checks happen before the fetch; the in-flight operation completes; document | none |
 | FED-E-018 | MB | `is_federation_moderator` toggle | Admin toggles on `bob`; `bob` opens `/_peers`; toggle off | Access granted then revoked immediately (session re-evaluated per request); a non-admin cannot toggle | `webui_federation_proxy.rs::a_federation_moderator_reaches_peers_without_being_admin` |
 | FED-E-019 | SEC | Moderator privilege confusion | `mod` (not admin) tries admin pages (`/_users`, `/_settings`) and `mod` tries to toggle their own flag | Refused; the flag grants only `/_peers` | none |
@@ -304,46 +306,46 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-F-001 | AE | Transitive discovery | A seeds B, B seeds C | A learns C without auto-link | `gossip_integration.rs::gossip_propagates_transitively_without_crossing_the_auto_link_threshold` |
 | FED-F-002 | AE | Table upsert, reporters, empty names | Report same name from several sources, empty name or url | Accumulates distinct reporters; empties ignored | `gossip.rs::report_upserts_and_accumulates_distinct_reporters`, `report_ignores_an_empty_name_or_url` |
 | FED-F-003 | AE | Re-announce with other URLs resets corroboration | Same name, new URLs | `first_seen` and `reported_by` reset | `gossip.rs::reannouncing_a_corroborated_name_with_other_urls_starts_corroboration_over` |
-| FED-F-004 | AM | Announce body validation | Not JSON, `known_peers` not an array, 3 MB body, missing `instance`, `name` of 1 MB, null bytes | 400 for bad JSON; 413 at core past 2 MiB | none; RISK: the table does not cap `name` length, so up to ~2 MiB per entry x 500 entries is held in memory |
-| FED-F-005 | AM | `known_peers` fan-out cap | Announce with 64, 65, 1000 candidates, each pointing at the counting listener | At most 64 candidates verified per announce (truncate), the rest dropped; counter shows <= 65 dials | none (only the constant is documented) |
-| FED-F-006 | SEC | Announce as a probe amplifier | Unauthenticated caller sends 60 announces/minute x 64 candidates | RISK: up to ~3,900 outbound dials per minute per client IP, each up to 10 s, to attacker-chosen public hosts; the 60/min limit is per IP and trusts one bucket. Expect no cap on concurrent outbound probes in total. Hardening expectation: global concurrency cap and per-announce budget | none |
-| FED-F-007 | SEC | Name squatting and hijack of a table entry | Announce candidate named `b` (an existing legitimate entry) with your own verified URLs | RISK: `report` overwrites URLs and resets corroboration for that name, then `snapshot` serves the hijacked URLs to every other instance asking `/_federation/gossip/peers`. Verification only proves "something answers /_api/instance". Hardening expectation: first-claim wins or entries bound to the verified URL | `gossip.rs::reannouncing...` shows reset, not prevention |
-| FED-F-008 | SEC | Table flooding / eviction | Announce 600 distinct verified names from one controlled server | Oldest by `last_seen` evicted (cap 500); legitimate, corroborated candidates are evicted and their age is lost, which delays or prevents auto-link. RISK | none |
-| FED-F-009 | SEC | Announce names unchecked until link time | Announce `name = "../x"`, newline, `<script>`, 10 KB | Stored and echoed in `/_federation/gossip/peers` (no `validate_peer_name` at report time); auto-link later applies the validator. Hardening expectation: validate at report time | none |
-| FED-F-010 | AM | Self announce loops | Announce about itself, and a candidate whose name equals this instance's own | Not stored as its own peer; `announce_once` skips the own name only in the answer path | none |
-| FED-F-011 | AM | Unverified candidate | Announce a candidate whose `/_api/instance` returns 500, times out, redirects, returns an HTML page | Dropped silently, not stored, not retried | `peer_outbound.rs::a_gossiped_internal_candidate_is_not_probed` (internal only) |
-| FED-F-012 | SEC | Hostile seed returns thousands of candidates | FP `many-candidates:5000` as a seed | RISK: `announce_once` verifies every candidate in the answer sequentially with no cap (the inbound path caps at 64, the outbound path does not); each unreachable candidate costs up to 10 s; the 8 MiB response cap is the only bound. Expect the tick to stall for hours | none |
-| FED-F-013 | SEC | Hostile or slow seed blocks startup | `seed_peers` with FP `slow-headers` | RISK: `bootstrap_seeds` runs sequentially BEFORE `web::run_server` binds, so a slow seed (10 s each, plus candidate verification) delays the listener; core `/_readyz` reports `module:federation` down for that time | none |
+| FED-F-004 | AE | Announce body validation | Not JSON, `known_peers` not an array, 3 MB body, missing `instance`, `name` of 1 MB, null bytes | 400 for bad JSON; 413 at core past 2 MiB; a candidate whose name is not a valid new peer name (at most 128 bytes) or whose URL exceeds 512 bytes is never stored | `gossip.rs::report_refuses_an_oversized_or_malformed_url`, `report_refuses_a_name_no_peer_could_be_linked_under` |
+| FED-F-005 | AE | `known_peers` fan-out cap | Announce with 64, 65, 1000 candidates, each pointing at the counting listener | At most 64 candidates per announce (the announcer included), one dial per instance (host and port); counter shows <= 64 dials | `gossip_ingest.rs::what_is_relayed_to_another_instance_is_bounded`, `gossip_expiry.rs::one_announce_dials_a_target_once` |
+| FED-F-006 | SEC | Announce as a probe amplifier | Unauthenticated caller sends 60 announces/minute x 64 candidates | Per announce at most 64 dials; a target that fails is left alone 5 minutes, doubling to an hour. RISK (open): no cap on concurrent probes across announces, only the per-client rate limit | none |
+| FED-F-007 | AE | Name squatting and hijack of a table entry | Announce candidate named `b` (an existing legitimate entry) with your own verified URLs | The entry keeps the URLs first reported under its name: other URLs are ignored until nobody has reported it for 24 h (a linked peer's report may replace an entry no linked peer vouches for). A name is only accepted if the instance at that URL confirms it, and a linked or banned name gossips as that peer or not at all | `gossip.rs::another_instance_announcing_a_known_name_never_takes_its_entry_over`, `gossip_names.rs::a_name_is_not_taken_by_an_instance_that_goes_by_another` |
+| FED-F-008 | AE | Table flooding / eviction | Announce 600 distinct verified names from one controlled server | Cap 500; entries no linked peer vouches for are evicted first, and one linked peer vouches for at most 64 | `gossip.rs::an_anonymous_flood_never_evicts_a_corroborated_candidate`, `one_linked_peer_vouches_for_a_bounded_number_of_candidates` |
+| FED-F-009 | AE | Announce names are validated before they are stored | Announce `name = "../x"`, newline, `<script>`, 10 KB | Never stored nor echoed: the new-peer name rule applies at report time | `gossip.rs::report_refuses_a_name_no_peer_could_be_linked_under` |
+| FED-F-010 | AM | Self announce loops | Announce about itself, and a candidate whose name equals this instance's own | Never stored as its own peer: the own name is dropped from a seed's answer and auto-link skips the own instance | `gossip_sybil.rs::an_instance_never_auto_links_itself` |
+| FED-F-011 | AE | Unverified candidate | Announce a candidate whose `/_federation/gossip/peers?confirm=` returns 500, times out, redirects, returns HTML or says no | Not stored. Unreachable targets are backed off (5 minutes, doubling to an hour). An instance on an earlier version, or without `own_*_base_url`, cannot confirm and is never gossiped | `gossip_names.rs::an_instance_that_cannot_confirm_its_name_is_not_kept`, `gossip_expiry.rs::a_target_that_failed_is_not_dialed_again_until_its_wait_is_over` |
+| FED-F-012 | AE | Hostile seed returns thousands of candidates | FP `many-candidates:5000` as a seed | Only the first 64 entries are checked, 16 at a time, and one announce takes at most 30 s | `gossip_bounds.rs::a_seed_answer_is_verified_only_up_to_the_relay_cap`, `candidates_that_never_answer_cost_one_timeout_not_one_each` |
+| FED-F-013 | AE | Hostile or slow seed blocks startup | `seed_peers` with FP `slow-headers` | The listener binds first and seeds are contacted in the background; SIGTERM drops that round | `gossip_bounds.rs::a_seed_that_never_answers_does_not_hold_the_listener_back`, `a_drain_does_not_wait_for_a_seed_that_never_answers` |
 | FED-F-014 | AE | http seed never announced to | Flag off | No dial | `peer_transport.rs::an_http_seed_is_never_announced_to_by_default` |
 | FED-F-015 | AE | http candidate dropped by default | Announce candidate `http://` | Dropped without dial | `peer_transport.rs::a_gossiped_http_candidate_is_dropped_by_default_without_being_dialed`, `..._is_verified_with_the_opt_in` |
-| FED-F-016 | AM | Tick ordering and serial dialing | Table with 8 slow candidates | The tick is serial: one tick can take 8 x 10 s plus candidate verification, longer than `gossip_interval_secs`; check that overlapping ticks do not pile up and that shutdown interrupts it | none |
+| FED-F-016 | AE | Tick dialing and budgets | Table with 8 slow candidates | The tick announces to its sampled peers at once (30 s each); corroboration makes at most 32 dials at once, 4 per peer's list, in at most 30 s; a candidate several peers list is checked once; shutdown drops the tick | `gossip_corroboration_bounds.rs::corroboration_takes_at_most_its_budget`, `gossip_drain.rs::a_drain_drops_the_announces_in_flight` |
 | FED-F-017 | AM | Seed list with unreachable and reachable mix | `seed_peers = [dead, B]` | One dead seed never stops the others or startup | none |
 | FED-F-018 | AM | Replay of an announce | Capture and replay the same announce 1000 times | Idempotent upsert; `last_seen` refresh only; per-IP limit applies | none |
-| FED-F-019 | AM | Announce with no `own_*` configured on the receiver | Receiver without own URLs | Still answers announce (only initiating is disabled) | `web_sister.rs::a_handshake_without_an_own_identity_cannot_be_verified` (sister only) |
-| FED-F-020 | AM | `GET /_federation/gossip/peers` data exposure | Anonymous call | Returns the whole candidate table (names, web and git URLs of every instance this node has heard of); by design public, but it also reveals unverified-then-promoted nodes and internal topology. Document as accepted | none |
+| FED-F-019 | AM | Announce with no `own_*` configured on the receiver | Receiver without own URLs | Still answers announce; it confirms no name, so others never gossip about it | `gossip_names.rs::an_instance_that_cannot_confirm_its_name_is_not_kept` |
+| FED-F-020 | AE | `GET /_federation/gossip/peers` data exposure | Anonymous call | Returns only linked, non-banned peers (a random 64 at most), marked `vouched`; unverified announcements are not listed. Public by design; document as accepted | `gossip_ingest.rs::the_peer_list_holds_linked_peers_only` |
 | FED-F-021 | AM | Announce vs ban | Announce a candidate whose name matches a banned peer | Stored in the table (table never consults bans) but never auto-linked (banned skipped) | `gossip_integration.rs::auto_link_tick_ignores_banned_peers_as_sources` (sources only); candidate-side AM |
-| FED-F-022 | AM | Many names, same URLs | 500 names for one URL | Each name counts; confirm one URL cannot create 3 "independent" candidates that corroborate each other | none |
+| FED-F-022 | AE | Many names, same URLs | 500 names for one URL | Names announced for one instance take one entry, and an instance vouched for under many names is linked once | `gossip_sybil.rs::an_instance_announced_under_many_names_takes_one_entry`, `an_instance_vouched_for_under_many_names_is_linked_once` |
 
 ### G. Auto-link by corroboration
 
 | ID | Type | Case | Steps | Expected / hardening | Existing |
 |---|---|---|---|---|---|
-| FED-G-001 | AE | Needs both sources and age | 3 sources and young; 1 source and old | Neither promoted | `gossip.rs::auto_link_requires_both_enough_linked_sources_and_enough_age` |
-| FED-G-002 | AE | Promotes once corroborated | 3 linked peers list candidate `x`, age passed | `x` linked as `browse_only`, `auto_linked=true` | `gossip_integration.rs::auto_link_tick_promotes_a_candidate_once_corroborated_by_enough_linked_sources` |
+| FED-G-001 | AE | Needs both sources and age | 3 sources and young; 1 source and old | Neither promoted. Sources are manually linked, non-banned peers, counted by the host and port of their web URL | `gossip.rs::auto_link_requires_both_enough_linked_sources_and_enough_age` |
+| FED-G-002 | AE | Promotes once corroborated | 3 manually linked peers list `x` in their `/_federation/gossip/peers`, age passed, `own_*` URLs set | `x` linked as `browse_only`, `auto_linked=true` | `gossip_integration.rs::auto_link_tick_promotes_a_candidate_once_corroborated_by_enough_linked_sources` |
 | FED-G-003 | AE | Announce naming linked peers corroborates nothing | Anonymous announce claims `reporter = linked peer` | Not credited | `gossip_integration.rs::an_announce_naming_linked_peers_corroborates_nothing` |
 | FED-G-004 | AE | Reporters must be currently linked | Source unlinked after reporting | Not counted | `gossip.rs::auto_link_ignores_reporters_that_arent_currently_linked` |
 | FED-G-005 | AE | Banned peers are not sources | Ban a source | Not asked, not counted | `gossip_integration.rs::auto_link_tick_ignores_banned_peers_as_sources` |
 | FED-G-006 | AE | Already-linked is not re-offered | n/a | skipped | `gossip.rs::auto_link_never_reoffers_an_already_linked_name` |
-| FED-G-007 | SEC | Sybil with three admin-linked puppets | Attacker runs three instances that the admin linked (or one operator, three names), all list candidate `evil` | Promoted to `browse_only` with `auto_linked = true`; that is the documented relaxation. Hardening expectation: lab must show the exact threshold, the log line "auto-linked after gossip corroboration", and that nothing above `browse_only` is granted | none |
-| FED-G-008 | SEC | Age from anonymous announce | Attacker announces `evil` once, waits `auto_link_min_age`, then three linked peers (compromised) report it | `first_seen` was set by an anonymous announce; age needs no corroboration. By design; RISK note: age and sources are independent, so a long-lived anonymous entry plus a later burst of three compromised peers qualifies at once | none |
-| FED-G-009 | SEC | Auto-link points git URL at a different host | Candidate web URL honest, `git_base_url` elsewhere | Promoted with the candidate's own git URL (see C-015). RISK | none |
-| FED-G-010 | SEC | Promoted peer name is attacker-chosen | Candidate named `github` or `Admin` or lookalike | Promoted under that label; shown in the index and used in `_remote/<name>` paths. RISK (spoofing), see D-003 | none |
+| FED-G-007 | SEC | Sybil with three admin-linked puppets | Attacker runs three instances that the admin linked by hand, all list candidate `evil` | Promoted to `browse_only` with `auto_linked = true`; that is the documented relaxation. Auto-linked peers never count as sources. Lab must show the threshold, the log line "auto-linked after gossip corroboration", and that nothing above `browse_only` is granted | `gossip_sybil.rs::an_auto_linked_peer_is_not_a_source` |
+| FED-G-008 | AE | Age from anonymous announce | Attacker announces `evil` once, waits `auto_link_min_age` | An anonymous announce never counts as a source. Age (`first_seen`) may still come from it, so an old anonymous entry qualifies as soon as three manually linked peers list it (by design) | `gossip_sybil.rs::one_anonymous_announce_never_comes_back_as_corroboration` |
+| FED-G-009 | AE | Auto-link points git URL at a different host | Candidate web URL honest, `git_base_url` elsewhere | Refused: a gossiped candidate whose git URL is not on the web URL's host is dropped before it is dialed | `peer_git_url.rs::a_gossiped_peer_keeps_its_git_url_on_its_own_host` |
+| FED-G-010 | SEC | Promoted peer name is attacker-chosen | Candidate named `github` or `Admin` or lookalike | Plain-ASCII lookalikes such as `github` or `Admin` are still valid names: whoever runs an instance picks its `instance_name`. RISK (spoofing), limited to the charset in D-003 | none |
 | FED-G-011 | AM | Promotion race with admin add | Admin adds `x` at the same moment as the tick | One create-only write wins, the other logs "collision" | none |
 | FED-G-012 | AM | Promotion failure is non-fatal | Candidate goes down between corroboration and add | Logged, tick continues | none |
 | FED-G-013 | AM | Auto-linked peer cannot be sister | Request sister for an auto-linked peer | Refused in `request` and `receive_handshake`, UI shows "n/a (auto-linked)" | `sister.rs::request_rejects_an_auto_linked_peer` |
 | FED-G-014 | AM | Moderator raises an auto-linked peer to full | Set level `full` | Allowed (manual override); `auto_linked` stays true | none |
 | FED-G-015 | AE | `auto_link_min_sources = 0` | Misconfiguration | Refused at load: 0 sources would promote every verified candidate | `config.rs::auto_link_needs_at_least_one_source` |
-| FED-G-016 | AM | Corroborate fetch from a linked peer that lies or is huge | Linked peer FP returns 8 MiB of candidates | Truncated to 64 per peer and tick; others ignored | none |
+| FED-G-016 | AM | Corroborate fetch from a linked peer that lies or is huge | Linked peer FP returns 8 MiB of candidates | Truncated to 64 per peer and tick, one dial per instance; others ignored | `gossip_corroboration_bounds.rs::corroboration_dials_a_bounded_number_of_candidates_at_once` |
 
 ### H. Sister instances (mutual handshake and ban sync)
 
@@ -357,22 +359,22 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-H-006 | AE | Ban-event and bans need the secret | No, wrong, unconfirmed secrets | 401 | `web_sister.rs::ban_event_and_bans_get_require_a_valid_sister_secret` |
 | FED-H-007 | AE | Ban event applies and lists | Ban at A, event at B | B lists the ban with provenance | `web_sister.rs::ban_event_applies_and_bans_get_reflects_it` |
 | FED-H-008 | AE | Stub peer for unknown name | Ban of an unlinked name | Stub `Peer` with `banned=true`, browse-only, `synced_from_sister` set | `sister.rs::apply_ban_event_creates_a_stub_peer_for_an_unknown_name` |
-| FED-H-009 | AE | Invalid name or git URL in an event | `../x`, `javascript:` | Refused, nothing stored | `sister.rs::apply_ban_event_refuses_an_invalid_name_or_url` |
+| FED-H-009 | AE | Invalid name or git URL in an event | Name `../x`; then a valid unknown name with git URL `javascript:` | Invalid name: refused, nothing stored. Invalid git URL: the ban still lands, on a stub stored without the URL, with a warning in the log | `sister.rs::apply_ban_event_refuses_an_invalid_name`, `sister_bans.rs::a_sister_ban_for_an_unknown_name_with_a_bad_url_lands_as_a_stub_without_it` |
 | FED-H-010 | AE | Sister unban lifts only its own bans | A bans, B (sister) unbans | Local bans and those of other sisters remain | `sister.rs::a_sister_unban_never_lifts_a_ban_it_did_not_put_here` |
-| FED-H-011 | AE | Echo of a local ban stays local | A bans, B echoes back | Stays this instance's (counts in `total_bans_issued`) | `sister.rs::a_local_ban_echoed_back_by_a_sister_stays_this_instances_own` |
+| FED-H-011 | AE | Echo of a local ban stays local | A bans, B echoes back | Stays this instance's (counts in `total_bans_issued`). A local ban of a peer a sister had banned also becomes this instance's own | `sister.rs::a_local_ban_echoed_back_by_a_sister_stays_this_instances_own`, `sister_bans.rs::a_local_ban_of_a_peer_a_sister_banned_becomes_this_instances_own` |
 | FED-H-012 | AE | http sister gets nothing | Stored `http://` sister, flag off | No event, no secret leaves | `peer_transport.rs::a_stored_http_sister_is_sent_no_ban_event_or_secret` |
 | FED-H-013 | AM | Reconcile converges after a lost push | Drop the push (FP or firewall), wait a tick | Both lists converge to the same set; unban also converges | none (`sister_reconcile_interval_secs=5` makes it fast) |
-| FED-H-014 | AM | Reconcile with an empty list from a hostile sister | Sister returns `[]` | All bans synced from it are lifted (by design); flag: single compromised sister can mass-unban what it put | none |
-| FED-H-015 | SEC | Compromised sister mass-bans | Sister sends 10,000 ban events for every linked peer name and for random names | RISK: each unknown name creates a stub peer (unbounded storage, one S3 object each); each known peer is banned (federation denial of service). No cap, no approval, no per-sister limit. Hardening expectation: bounded and visible | none |
-| FED-H-016 | SEC | Unbounded `reason` and `banned_by` from a sister | 2 MiB reason, HTML and control chars, spoofed `banned_by = "admin"` | RISK: not length-limited or sanitised in `apply_ban_event`; reason is then shown on `/_peers` (escaped) and served in JSON by public `/_api/banned-peers`. Provenance (`banned_by`) is whatever the sister says | none |
-| FED-H-017 | SEC | Local moderator cannot override a sister's ban | Unban locally a ban inherited from sister | RISK/design: the next reconcile pulls the ban again (sister still lists it), so the local decision is undone within one interval. Document or make unban sticky | none |
+| FED-H-014 | AM | Reconcile with an empty list from a hostile sister | Sister returns `[]` | All bans synced from it are lifted (by design). It can lift only bans it brought | none |
+| FED-H-015 | AE | Compromised sister mass-bans | Sister sends 10,000 ban events for every linked peer name and for random names | At most 500 of one sister's bans stand here and a reconciliation takes at most 50 new ones; a sister here cannot be banned by another; new names follow the peer name rule. It can still ban up to 500 linked peers (by design) | `sister_bans.rs::a_sister_brings_a_bounded_number_of_bans_per_round_and_in_total`, `a_sister_cannot_ban_a_sister_or_itself` |
+| FED-H-016 | AE | Long or hostile `reason`, `banned_by`, `banned_at` from a sister | 2 MiB reason, HTML and control chars, spoofed `banned_by = "admin"` | Reason cut to 500 characters and `banned_by` to 64, control characters replaced, a `banned_at` that is not a timestamp replaced. `banned_by` is still whatever the sister says | `sister_bans.rs::a_sister_ban_carries_bounded_text` |
+| FED-H-017 | AE | A local unban of a sister's ban sticks | Unban locally a ban inherited from a sister, wait a reconcile | Stays unbanned; `/_peers` says sisters' bans for that peer are ignored until it is linked anew | `sister_bans.rs::a_local_unban_outlives_the_sister_that_still_lists_the_ban`, `relinking_a_peer_drops_the_local_override` |
 | FED-H-018 | SEC | Handshake DoS and dial-back abuse | Anonymous flood of `/_federation/sister/handshake` for linked names | Each call triggers one outbound dial-back to the REGISTERED URL (not attacker chosen) only if `sister_requested`; otherwise returns false early. Per-IP limit applies | none |
 | FED-H-019 | SEC | Verify oracle | `/_federation/sister/verify` with guesses | Answers only yes/no, requires the exact secret (constant time); rate-limited by IP only; staged secrets are 160 bit | none |
 | FED-H-020 | SEC | Sister secret in transit | Capture traffic in the lab | Secret is sent in a JSON body (handshake) and as bearer (events) over `http://` in the lab; in strict mode https only | `peer_transport.rs` family |
 | FED-H-021 | AM | Sister request when `own_*` unset | Request in UI | "sister requested locally ... set both" message; no half state shown as confirmed | none |
-| FED-H-022 | AM | Peer deleted while sister | Delete a confirmed sister, re-add | RISK: the secret stays in `.conf/peer-tokens//<name>`; re-adding the same name resumes an old secret only if confirmed again (needs `sister_confirmed`), but stale secret is not purged | none |
-| FED-H-023 | AM | Replays | Replay a captured ban-event | Idempotent: same ban state; reason or time are not updated for an already-banned peer unless from the same sister (then overwritten with the replayed content) | none |
-| FED-H-024 | AM | `sister_by_secret` cost | Unauthenticated requests with random bearer | Each walks all peers reading each credential (N S3 GETs); rate limited by IP only | none |
+| FED-H-022 | AE | Sister ended or deleted | On `/_peers` end the sister status (or withdraw a pending request); separately, delete a confirmed sister and re-add it | Secret deleted and the bans it brought lifted, without deleting the peer in the first case; a re-added peer starts with no secret. A banned sister can be cut loose without being unbanned | `sister_end.rs::a_banned_sister_can_be_cut_loose_and_deleted_without_the_sync_resuming`, `a_pending_sister_request_can_be_withdrawn`, `bans_of_a_sister_that_is_gone_are_lifted` |
+| FED-H-023 | AM | Replays | Replay a captured ban-event | Idempotent: an identical replay changes nothing; a replay with older content from the same sister overwrites its own ban's reason and time | none |
+| FED-H-024 | AE | `sister_by_secret` cost | Unauthenticated requests with random bearer | At most three bucket reads per call, one for a secret nobody holds (`.conf/index/sister-secret/`) | `sister_index.rs` |
 
 ### I. Public API (`/_api/instance`, `/_api/repos`, `/_api/banned-peers`)
 
@@ -388,11 +390,11 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-I-008 | SEC | Private repo name via a different case or Unicode normalisation | `/_api/repos/ALICE/PRIV` | Same answer as nonexistent | none |
 | FED-I-009 | SEC | Response timing and size reveal private repos | Compare size and latency of `/_api/repos` anonymous vs with token for a repo not in token | Equal | none |
 | FED-I-010 | SEC | CORS and caching headers | `OPTIONS`, `Origin: https://evil` | No permissive CORS. UNVERIFIED: no CORS layer is in `public_routes`; browsers cannot read cross-origin without it (good). Caching: I-011 | none |
-| FED-I-011 | AE | Tokened answer cached by an intermediate proxy | Same URL with and without `Authorization` through a caching proxy | `Vary: Authorization` on every `/_api/*` and `/_federation/*` answer, `Cache-Control: no-store` when the request carried a token | `web_api.rs::an_answer_to_a_token_is_never_cached_nor_shared_with_anonymous_callers` |
-| FED-I-012 | RES | Core failure reads as "no repos" | Stop core, `curl /_api/repos` | RISK: `visible_repos` does `public_repos().await.unwrap_or_default()`, so a core outage returns `200 []`; a peer's `fetch_repos` then caches an empty list for 60 s and the index shows the peer as empty. Hardening expectation: 502 | none |
+| FED-I-011 | AE | Tokened answer cached by an intermediate proxy | Same URL with and without `Authorization` through a caching proxy | `Vary: Authorization` on every `/_api/*` and `/_federation/*` answer, `Cache-Control: no-store` when the request carried an `Authorization` header | `web_api.rs::an_answer_to_a_token_is_never_cached_nor_shared_with_anonymous_callers` |
+| FED-I-012 | AE | Core failure is an error | Stop core, `curl /_api/repos` | 502 "repo listing unavailable", never `200 []` | `web_api.rs::the_repo_listing_says_so_when_core_is_down_instead_of_listing_nothing` |
 | FED-I-013 | AM | `banned-peers` with a hostile stored reason | See H-016 | JSON-encoded, content type `application/json` | `web_api.rs::banned_peers_lists_only_banned_ones_with_reason_and_actor` |
 | FED-I-014 | AM | Method and content-type handling | POST to GET routes, `HEAD`, `TRACE` | 405; HEAD handled; nothing stateful on GET | none |
-| FED-I-015 | AM | Large listings | 20,000 public repos | Response size, memory and latency bounded; `/_api/repos` has no pagination RISK (core `/_api/v1` has `max_page_size`, federation has none); remote caps at 8 MiB so a large instance becomes un-linkable | none |
+| FED-I-015 | AM | Large listings | 20,000 public repos | Response size, memory and latency bounded. RISK (open): `/_api/repos` has no pagination; callers refuse an answer over 8 MiB, so a very large instance lists nothing on its peers | none |
 
 ### J. Fine-grained tokens
 
@@ -401,8 +403,8 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-J-001 | AE | Create returns the secret once | `/_account/tokens` create with label, repo, write on/off, expiry | Secret shown once, only hash stored (`token_<40 hex>`), resolves to owner | `web_tokens.rs::a_created_token_is_shown_once_and_resolves_to_its_owner` |
 | FED-J-002 | AE | Empty repo list refused | no repos | refused | `domain_token.rs::create_rejects_an_empty_repo_set` |
 | FED-J-003 | AE | Unknown repo or bad label creates nothing | n/a | refused | `web_tokens.rs::creating_a_token_for_an_unknown_repo_or_with_a_bad_label_creates_nothing`; `access_tokens.rs::validate_token_label_*` |
-| FED-J-004 | SEC | Existence oracle for private repo names | Logged-in `bob` creates a token for `alice/priv` | RISK: `create_token` resolves names through core `uid-for-name` which answers for private repos ("repo doesn't exist" vs success), so any logged-in user can enumerate private repo names. Token creation itself is harmless (no access without owner's permission), the name leak is not | `internal_api.rs::uid_for_name_finds_a_private_repo_by_exact_name` (shows the lookup ignores visibility) |
-| FED-J-005 | SEC | Invalid expiry becomes "never" | Create with `expires_days = abc`, `-1`, `1.5`, ` `, `99999999999` | RISK: `parse::<u32>().ok()` then `.flatten()`: a non-number silently yields no expiry; the UI says "token created". Hardening expectation: reject invalid input; also cap lifetimes (core `/_api/v1` has `max_token_lifetime_days`, federation has none) | none |
+| FED-J-004 | AE | Existence oracle for private repo names | Logged-in `bob` creates a token for `alice/priv` | Same message, "repo doesn't exist", for a repo that does not exist and one the user has no `reporter` on | `web_tokens.rs::a_repo_the_user_cannot_use_reads_like_one_that_does_not_exist` |
+| FED-J-005 | AE | Token lifetime is bounded | Create with `expires_days` blank, `abc`, `-1`, `0`, `1.5`, `366`, `99999999999` | Blank means 90 days; the maximum is 365; anything else is refused and creates no token | `web_tokens.rs::a_bad_lifetime_creates_no_token_instead_of_one_that_never_expires`, `a_token_without_a_lifetime_gets_the_default_and_never_lasts_forever` |
 | FED-J-006 | AM | Expiry boundary | Token with 1 day; set the clock past it (change `expires_at` in a test bucket) | Refused at or after the instant (`<=` comparison on fixed-width strings) | none (`resolve_by_token` covered only via web test above) |
 | FED-J-007 | SEC | Clock skew | Move host clock backwards and forwards by 25 h while using an expiring token | Token validity follows the verifying host's clock only; `format_unix_secs` lexical compare: year 10000 and negative edge UNVERIFIED | none |
 | FED-J-008 | AE | Revoke is owner scoped and reports | Revoke as owner, as other user, unknown uid | true / false / false | `domain_token.rs::create_then_revoke_roundtrips_and_revoke_is_owner_scoped`, `web_tokens.rs::revoking_reports_whether_a_token_was_actually_revoked` |
@@ -430,12 +432,12 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-K-002 | AE | Overwrite and list | Link twice | Overwrites, lists sorted | `domain_peer_credential.rs::set_then_get_roundtrips_and_a_second_set_overwrites`, `list_and_delete_roundtrip` |
 | FED-K-003 | AE | Unlink purges sealed copies | After unlink | no history copy | `domain_peer_credential.rs::deleting_a_credential_leaves_no_copy_of_its_secret`, `..._purges_the_copy_an_earlier_deletion_left` |
 | FED-K-004 | AE | Validation | empty, 513 chars, control chars, long label | Refused | `access_peer_tokens.rs::validate_peer_credential_rejects_*` |
-| FED-K-005 | SEC | Credential is bound to a name, not a URL | See D-007, D-008 | RISK: re-pointed or re-created peer receives stored user secrets | none |
+| FED-K-005 | AE | Credential is bound to one link of a peer | See D-007, D-008 | Bound to the link id and web URL it was pasted for: a re-pointed or re-created peer receives nothing and the user pastes it again | `peer_identity.rs::a_peer_record_repointed_at_another_host_never_receives_the_credential` |
 | FED-K-006 | SEC | Credential is shown back? | Open `/_account/tokens` after linking | The page lists peer, label, time only; never the secret | `web_tokens.rs` page tests (partial) |
 | FED-K-007 | SEC | Credential lookup is only for the caller's own uid | `GET /_internal-out/credential/b` with another user's uid header | Only the internal-token holder can ask; the header decides whose secret: trust boundary is core. Verify core always passes the session's own uid (`remote_repo` uses `u.uid`) | `peer_transport.rs::core_is_not_handed_a_credential_for_a_stored_http_peer` |
-| FED-K-008 | SEC | Credential sent to the peer on the merges tab | Open merges tab with a linked credential | Secret goes only to the peer's `web_base_url` through the SSRF guard, no redirects; never to a banned peer; RISK for browse-only (E-011) | `webui_remote_pulls.rs` (internal and redirect cases) |
+| FED-K-008 | SEC | Credential sent to the peer on the merges tab | Open merges tab with a linked credential | Sent only for a `full`, non-banned peer, to the `web_base_url` returned with the secret, through the SSRF guard, no redirects | `webui_remote_pulls.rs::the_credential_only_goes_to_the_address_federation_bound_it_to`, `credential_lookup.rs` |
 | FED-K-009 | SEC | Sister secrets share storage with user credentials | `.conf/peer-tokens//<peer>` (empty uid) | A user whose uid is empty (pre-uid record) must never be accepted | `web_tokens.rs::an_empty_forwarded_uid_is_refused...` |
-| FED-K-010 | AM | Unlinking when the peer is deleted | Delete peer, open the page | Credential rows for deleted peers are not listed (`list` shows all stored) and cannot be unlinked from the UI if the peer select is empty: UNVERIFIED | none |
+| FED-K-010 | AE | Credentials go when the peer is deleted | Delete peer, open `/_account/tokens` | No row left for it | `peer_identity.rs::deleting_a_peer_purges_every_users_credential_and_its_sister_secret` |
 
 ### L. PR proxy (inbound `/_api/pulls*`, outbound comment, PR tab)
 
@@ -445,16 +447,16 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-L-002 | AE | Core failure is not a verdict | Core down | 502, never 401/403/404 | `web_api_pulls.rs::an_unreachable_core_is_a_bad_gateway_not_an_access_verdict` |
 | FED-L-003 | AE | Reporter opens a same-repo MR | read+write token with reporter; a read-only one | Created; 403 | `web_api_pulls.rs::a_reporter_opens_a_same_repo_merge_request` |
 | FED-L-004 | AE | Cross-repo source needs read on the source | Token owner cannot read the source private fork | Refused | `web_api_pulls.rs::a_merge_request_from_a_private_fork_the_token_owner_cannot_read_is_refused` |
-| FED-L-005 | AM | Merge needs `write` token AND developer | read-only token merge; write token for a reporter owner | 403 both | none |
+| FED-L-005 | AE | Merge needs `write` token AND developer | read-only token merge; write token for a reporter owner | 403 both | `web_api_pulls.rs::a_read_only_token_neither_opens_a_merge_request_nor_comments` |
 | FED-L-006 | SEC | IDOR across repos | Token for repo X posts to repo Y (name), by uid trick `uid_for_name` | 403 "lacks sufficient access"; repo not in token | none |
-| FED-L-007 | SEC | Repo existence oracle | Token holder asks for a nonexistent repo vs an existing private repo not in the token | RISK: 404 "no such repo" vs 403: `authorize` resolves the name before checking token scope, so a valid token holder can enumerate private repo names. Hardening expectation: same answer | none |
+| FED-L-007 | AE | Repo existence oracle | Token holder asks for a nonexistent repo vs an existing private repo not in the token | The same 403 for both | `web_api_pulls.rs::a_missing_repo_and_a_forbidden_one_answer_alike` |
 | FED-L-008 | SEC | Public repo reads need no token | `GET /_api/pulls?repo=public`, `/detail` | Allowed for anonymous; private requires token; writes always require token | none (HTTP level) |
-| FED-L-009 | SEC | Error text leakage | Make core return an error (bad repo name, storage down) on `list`, `detail`, `create`, `comment`, `merge` | RISK: these handlers return `json_error(BAD_GATEWAY, &e.to_string())`, which includes the core internal URL (`couldn't reach core at http://127.0.0.1:...`) and core's own error text, to an anonymous or token caller; `upstream_error` (used by `authorize`) correctly hides it | none |
+| FED-L-009 | AE | Error text leakage | Make core return an error (bad repo name, storage down) on `list`, `detail`, `create`, `comment`, `merge` | No core text or internal address: a dependency failure is 502 "... failed, try again later"; what core refuses as a client error keeps its status and reason (bad branch 422, unknown merge request 404) | `web_api_pulls.rs::a_core_failure_does_not_reach_the_caller_as_core_text`, `what_core_refuses_is_a_client_error_with_its_reason` |
 | FED-L-010 | SEC | Injection through MR fields | Titles, branches (`--upload-pack=`, `../`, `refs/heads/x y`), description 5 MB, comment body with markup | Validated by core; stored as text; rendered escaped; branch args after `--end-of-options` | none (core domain tests UNVERIFIED) |
 | FED-L-011 | SEC | Comment spoofing | Token owner posts comments; `author` is the token owner's username on the receiving instance | A user of A commenting on B appears as B's owner of the token, not as A's user; check the UI shows the credential label origin. UNVERIFIED | none |
 | FED-L-012 | AE | Outbound comment gates | no uid, not full, no credential | 401 / 403 / 403 | `web_remote_pulls.rs::rejects_without_the_forwarded_uid_header`, `rejects_a_peer_thats_not_full_access_level`, `rejects_without_a_linked_credential` |
 | FED-L-013 | AE | http peer never receives the comment | Stored `http://` peer | Never leaves | `peer_transport.rs::a_remote_comment_to_a_stored_http_peer_never_leaves_this_instance` |
-| FED-L-014 | SEC | Peer error body reflected | Peer FP returns 500 with HTML or 8 MB | `post_comment` includes the peer's body (capped at 8 MiB) in the error string; shown as JSON to the viewer; ensure no HTML reflection (JSON content type) and size bound for the message (RISK: 8 MiB) | none |
+| FED-L-014 | AE | Peer error body reflected | Peer FP returns 500 with HTML or 8 MB | The viewer sees the peer's status code only, not its body, URL or address; the detail goes to the log | `error_text.rs::a_peer_that_refuses_a_comment_is_reported_without_its_text_or_address` |
 | FED-L-015 | MB | PR tab renders hostile peer data | FP serving PR titles/comments with markup | Everything escaped, links not clickable `javascript:` | `webui_remote_pulls.rs` (guard only) |
 | FED-L-016 | AM | Replay of a comment POST | Resubmit the same form | Duplicate comment is created (no idempotency key); document as accepted or add dedupe | none |
 | FED-L-017 | SEC | Token carried on the wrong route | `Bearer` token on `/_federation/sister/*` | Ignored/401 | none |
@@ -464,13 +466,13 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | ID | Type | Case | Steps | Expected / hardening | Existing |
 |---|---|---|---|---|---|
 | FED-M-001 | MB | Summary, tree, blob, log, blame, commit | A: `/_remote/b/alice/pub`, `?view=tree&path=`, `?view=blob&path=README`, `?view=log`, `?view=blame&path=...`, `?view=commit&sha=` | Pages render with `remote` badge, links stay under `/_remote/b/alice/pub`, refs table lists branches/tags | none (UI) |
-| FED-M-002 | SEC | Anonymous visitor triggers a fetch | Anonymous GET of `/_remote/b/<any existing public repo>` | RISK: no login or rate limit; every request runs `git ls-remote` and `git fetch --prune` against the peer, holding the per-repo write lock for the duration. Anonymous clients can force outbound fetches and disk growth under `mirrors_root/_remote` (one directory per attempted `<repo>` name that passes `ensure_bare_repo`). Hardening expectation: only repos listed by the peer, auth or rate limit, size cap | none |
-| FED-M-003 | SEC | Arbitrary repo names create mirror directories | `/_remote/b/aaaa1 ... aaaaN` for nonexistent repos | Each failed fetch must not leave an unbounded set of bare repos; GC sweep reclaims by age; confirm directory count and disk after 10,000 names | none |
+| FED-M-002 | AE | Anonymous visitor cannot trigger a fetch | Anonymous GET of `/_remote/b/<any existing public repo>` | Sees only what is already mirrored and otherwise is sent to the login page; a repo the peer does not list as public is 404 for everyone. A logged-in view fetches at most once a minute per mirror, with at most 4 peer fetches at once (503 after 30 s of waiting) | `webui_remote_repo.rs::an_anonymous_visit_never_makes_this_server_fetch`, `a_repo_the_peer_does_not_list_is_never_fetched_even_logged_in` |
+| FED-M-003 | AE | Arbitrary repo names create mirror directories | `/_remote/b/aaaa1 ... aaaaN` for nonexistent repos | Unlisted names are refused before anything is created; a peer gets at most 256 mirrors; a failed first fetch leaves none behind | `webui_remote_repo.rs`, `peer_fetch.rs` |
 | FED-M-004 | SEC | Path traversal in the repo and peer segments | `/_remote/b/..%2f..%2f`, `/_remote/..%2fx/y`, `%00`, backslash, very long, `.git` suffix, encoded slashes | `sanitize_path` and `mirror_path` (only normal components, inside `mirrors_root`) refuse; peer name resolved as one literal segment | `webui_federation_proxy.rs::a_remote_peer_name_cannot_leave_the_peer_lookup_route`, `a_remote_peer_name_is_looked_up_as_one_segment` (peer side); repo side AM |
-| FED-M-005 | SEC | Private on the peer after caching | Browse `b/alice/pub`, make it private on B, browse again | Fetch fails (auth required) and the page errors; but the old mirror remains on disk, and RISK: `/_search` still serves it (E-009). The browse view itself does not serve stale content (fetch error aborts) | none |
+| FED-M-005 | SEC | Private on the peer after caching | Browse `b/alice/pub`, make it private on B, browse again | 404 once core's peer list no longer has it (the list is refreshed about every 60 s, and may be shown up to 5 minutes old while a slow peer is asked again). The old mirror stays on disk until GC and is not searched | none |
 | FED-M-006 | SEC | Peer repo deleted or force-pushed | Delete and rewrite history on B | `--prune` and `+refs/*:refs/*` follow; mirror reflects; no stale refs; HEAD symref updated only if the target ref exists | none |
-| FED-M-007 | SEC | Hostile git repo contents | Peer repo with: 1M refs, a 5 GiB pack, a deep tree of 100k directories, a file named `-p`, a `.git` directory inside a tree, symlink to `/etc/passwd` and `../../`, a path 4096 chars, case-colliding names, invalid UTF-8, a submodule URL, `.gitattributes` with filters, huge blame | Browsing reads objects only (no checkout); size and time bounded. UNVERIFIED: no timeout, ref count or pack size limit is visible in `fetch_remote_url` (`run` may have its own limit) RISK | none |
-| FED-M-008 | SEC | Slow peer git service | FP git smart HTTP that trickles bytes | RISK: no total-time or idle timeout on `git fetch` visible (only the resolve step has 10 s); the per-repo lock is held during the fetch, blocking every browser of that mirror and the search (which takes the same lock). Hardening expectation: `http.lowSpeedLimit/Time` and an overall timeout | none |
+| FED-M-007 | SEC | Hostile git repo contents | Peer repo with: 1M refs, a 5 GiB pack, a deep tree of 100k directories, a file named `-p`, a `.git` directory inside a tree, symlink to `/etc/passwd` and `../../`, a path 4096 chars, case-colliding names, invalid UTF-8, a submodule URL, `.gitattributes` with filters, huge blame | Each git run against a peer is killed after 10 minutes or once the pack received passes 1 GiB. RISK (open): ref count, tree size and blame cost are not bounded | none |
+| FED-M-008 | AE | Slow peer git service | FP git smart HTTP that trickles bytes | http(s) transfers under 1000 B/s for 60 s are aborted, and any git run is killed after 10 minutes; at most 4 run at once. The per-repo lock is still held during the fetch | `gitquarry-core/tests/peer_fetch.rs` |
 | FED-M-009 | SEC | Markup in README and file names | Hostile README (`<script>`, `javascript:` links, SVG with script, huge image), file names with HTML | Rendered with the same sanitising as local repos; SVG and HTML blobs served with nosniff and `Content-Disposition` or as text | none |
 | FED-M-010 | SEC | Peer-provided names in links | Branch `x"><script>`, tag with `'`, ref with unicode RTL | Escaped in tables and hrefs (percent-encoded) | none |
 | FED-M-011 | AM | Empty repo and repo without HEAD | Empty repo on B | "Empty repo" message, no 500 | none |
@@ -487,21 +489,21 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | ID | Type | Case | Steps | Expected / hardening | Existing |
 |---|---|---|---|---|---|
 | FED-N-001 | MB | Fork happy path | Logged in as `alice@A`, summary of `b/alice/pub`, fork to own namespace | New repo `alice/pub` on A, public, same refs/HEAD, `forked_from_peer = {peer b, repo}`, audit record `repo.fork`; B untouched | `internal_api.rs` covers rejection only; happy path AM |
-| FED-N-002 | AE | Unlinked, browse-only, banned peers | n/a | Refused with reasons | `domain_fork.rs::request_fork_rejects_a_peer_that_isnt_linked`, `..._a_browse_only_peer`, `..._a_banned_peer_even_at_full_access_level` |
+| FED-N-002 | AE | Unlinked, browse-only, banned peers | Also: a repo the peer does not list as public | Refused with reasons; only a repo the peer lists as public can be forked | `domain_fork.rs::request_fork_rejects_a_peer_that_isnt_linked`, `..._a_browse_only_peer`, `..._a_banned_peer_even_at_full_access_level`, `a_repo_the_peer_does_not_list_is_never_forked` |
 | FED-N-003 | AE | Namespace control re-verified in core | Acting user does not control the destination | `ok:false` | `internal_api.rs::fork_from_remote_rejects_a_namespace_the_acting_user_doesnt_control` |
 | FED-N-004 | SEC | Privilege confusion: fork into another user's or group's namespace | `namespace=bob` as `alice`; group `team` without owner; `dest_owner_uid` of another user | Refused (`acting_user_controls_namespace`: own uid, admin, or group owner) | same test; group variant AM |
 | FED-N-005 | SEC | Direct call to `/_internal-out/fork` with forged `acting_username` | Holder of the token claims admin | Accepted (trust boundary, see B-007); core still rechecks namespace for the claimed user | none |
 | FED-N-006 | SEC | Fork of a name that exists | Destination exists | `ok:false` "already exists"; no overwrite | none |
 | FED-N-007 | SEC | Race: two forks to the same destination | Concurrent | One wins (`create_repo`), the other fails cleanly, no half-written repo | none |
-| FED-N-008 | RES | Peer dies mid-fork | Kill B during the fetch | Error; no repo record left half-created. RISK: `seed_from_remote` calls `create_repo` BEFORE seeding, so a failure after it leaves an empty destination repo (no cleanup visible: UNVERIFIED) | none |
-| FED-N-009 | SEC | Disk and quota | Fork a 5 GiB repo | RISK: no size limit; the fork packs ALL objects (`pack_all_objects`) and uploads to the bucket, plus the mirror on disk. Hardening expectation: limit or quota | none |
-| FED-N-010 | SEC | Description and metadata from the peer | Peer description 1 MB, markup | Description is taken from the cached peer list (`peer_repos`), stored unvalidated in `RepoConfig.description` (UNVERIFIED length cap), then shown on the new repo page escaped | none |
+| FED-N-008 | RES | Peer dies mid-fork | Kill B during the fetch | Error; no repo record left half-created. The mirror is fetched before the destination is created, but a failure while packing or uploading still leaves an empty destination (`seed_from_remote` calls `create_repo` first and has no cleanup). RISK (open) | none |
+| FED-N-009 | SEC | Disk and quota | Fork a 5 GiB repo | The source fetch is capped (1 GiB pack, 10 minutes). RISK (open): the fork itself checks no quota | none |
+| FED-N-010 | SEC | Description and metadata from the peer | Peer description 1 MB, markup | Description cut to 500 characters when federation reads the listing, then shown escaped | none |
 | FED-N-011 | SEC | Forked repo visibility | Peer repo public; fork | Always `Public` on A even if A's default is private. By design; make sure the UI says so | none |
 | FED-N-012 | SEC | Repo name rules for destination | `name` with `..`, `/`, 300 chars, reserved names | `new_repo_name` rules apply | none |
 | FED-N-013 | AM | Fork provenance spoof | Peer label `b` is only a label | `forked_from_peer` records the peer name, not the URL: a later re-point of `b` changes what the badge claims. RISK minor | none |
 | FED-N-014 | SEC | LFS, hooks, submodules | Peer repo with LFS pointers, `.gitmodules`, hooks dir | Only objects and refs are copied; no hooks executed; LFS pointers stay pointers | none |
 | FED-N-015 | SEC | CSRF on the fork form | POST `/_fork/...` without token | Refused | none (UI test UNVERIFIED) |
-| FED-N-016 | AM | Source repo not public on the peer | `source_repo_name` of a private repo | Fetch fails without credentials (no token is ever sent for git fetch); error text does not reveal existence | none |
+| FED-N-016 | AM | Source repo not public on the peer | `source_repo_name` of a private repo | Refused before any fetch: the peer's public list does not hold it, and the message does not say whether it exists | none |
 
 ### O. Federated index, search, caches
 
@@ -509,19 +511,19 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 |---|---|---|---|---|---|
 | FED-O-001 | MB | Index federated section | `/` on A with peer `b` | Section per peer with that peer's public repos, links to `/_remote/b/<repo>` | none |
 | FED-O-002 | AE | Peer repo list cached for a minute | Reload repeatedly | One fetch per minute per peer | `peer_outbound.rs::peer_repos_are_fetched_once_for_repeated_views` |
-| FED-O-003 | SEC | Cache stampede | 200 simultaneous anonymous views at expiry | RISK: `get` then `put` with no singleflight, so concurrent views each dial the peer; fan-out is per linked peer (JoinSet, unbounded). Hardening expectation: single refresh in flight | none |
-| FED-O-004 | SEC | Failure cached as empty | Peer down for 5 s | Empty list cached 60 s; stale decision: a recovering peer stays invisible; and an attacker-induced failure (see I-012) hides repos | none |
+| FED-O-003 | AE | Cache stampede | 200 simultaneous anonymous views at expiry | One view is built at a time for any number of requests and served again for 10 s; each peer's list is kept 60 s; at most 8 peers are asked at once, for at most 30 s | `peer_repos_cache.rs::a_burst_of_views_on_a_cold_cache_dials_each_peer_once`, `a_cold_cache_dials_a_few_peers_at_a_time` |
+| FED-O-004 | AE | Failure shows an empty list, briefly | Peer down for 5 s | A failed fetch shows that peer without repos and is retried after 5 s, doubling up to 60 s | `peer_repos_cache.rs::a_peer_that_failed_once_is_back_soon_after_it_recovers`, `a_peer_that_keeps_failing_is_dialed_less_and_less` |
 | FED-O-005 | AE | Hostile peer listing | FP returns repos named like local repos, with `name = ../x`, huge descriptions, 100,000 repos (8 MiB), duplicates | Entries are shown only under that peer's section; a repo whose name isn't a valid repo path is dropped, a description is cut to 500 characters and topics to 20 of 50; the count is bounded only by the 8 MiB answer cap | `peer_listing.rs` |
 | FED-O-006 | SEC | XSS via peer metadata (index) | FP repos with name, description, topics `"><script>`, `javascript:`, SVG, 10 KB | Escaped by maud at core; topics rendered as text, not links with unescaped hrefs | none |
 | FED-O-007 | SEC | XSS via peer metadata (search) | `/_search?q=` matching hostile peer metadata | Escaped | `search_web.rs::peer_metadata_hits_link_to_the_remote_browse_view` (links) |
 | FED-O-008 | AE | Search never syncs a peer | Search with a peer repo not yet mirrored | No fetch, only metadata hits | `search_web.rs::a_peer_repo_is_searched_from_its_mirror_and_never_synced_by_search` |
-| FED-O-009 | SEC | Search shows banned or deleted peers' mirrors | See E-009 | RISK | none |
-| FED-O-010 | SEC | Search leaks private repos | Peer repo that was public when mirrored, now private on B | Mirror content stays searchable by anonymous visitors of A until GC evicts it (age based). RISK (stale data) | none |
+| FED-O-009 | AE | Search skips banned or deleted peers' mirrors | See E-009 | See E-009: not searched | `search_web.rs::a_mirror_is_searched_only_while_its_peer_links_and_lists_it` |
+| FED-O-010 | AE | Search leaks private repos | Peer repo that was public when mirrored, now private on B | Not searched once the peer's list no longer has it (after the list refreshes, see M-005) | `search_web.rs::a_mirror_is_searched_only_while_its_peer_links_and_lists_it` |
 | FED-O-011 | SEC | Search cross-peer info disclosure | Search term matching peers' metadata | Only metadata of non-banned peers' public repos | none |
 | FED-O-012 | AE | Local private and unlisted repos never searched | n/a | Excluded | `search_web.rs::a_private_repo_is_never_searched`, `an_unlisted_repo_is_never_searched` |
 | FED-O-013 | RES | Federation down | Stop federation | Index loads, federated section absent, no error | none |
 | FED-O-014 | SEC | Mirror GC vs lock | Evict a mirror while a browse holds it | GC must respect locks. UNVERIFIED | none |
-| FED-O-015 | AM | `peer_repos` cost per anonymous view | 100 peers | Fan-out of 100 outbound requests at expiry; plus `list_all_peers` S3 reads per call | none |
+| FED-O-015 | AE | `peer_repos` cost per anonymous view | 100 peers | Views do not each read the peers or dial them: one view per 10 s, lists kept 60 s, 8 dials at once; a peer never asked is waited for up to 3 s, then listed without repos, and a slow peer's last list (at most 5 minutes old) is shown while it is asked again | `peer_repos_cache.rs::repeated_views_do_not_read_the_peers_again`, `a_peer_that_hangs_holds_the_first_view_only_briefly`, `a_list_that_ran_out_is_served_while_a_slow_peer_is_asked_again` |
 
 ### P. Rate limiting, body limits, response caps
 
@@ -529,11 +531,11 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 |---|---|---|---|---|---|
 | FED-P-001 | AE | Window logic | max then block, independent keys, expiry frees | | `rate_limit.rs::allows_up_to_max_then_blocks_within_the_window`, `keys_are_independent`, `public_and_token_buckets_are_independent`, `a_zero_max_blocks_immediately`, `evicting_idle_keys_never_resets_a_key_still_at_its_ceiling`, `an_expired_window_frees_up_the_allowance_again` |
 | FED-P-002 | AE | 429 per caller only | One IP exceeds, another not | 429 only for the first; internal routes never limited | `web.rs::public_routes_429_past_the_configured_ceiling_but_only_for_that_caller`, `other_routes_are_never_rate_limited` |
-| FED-P-003 | AE | Peer override and the toggle | `rate_limit_peer_override_by_ip` | Applies by default, disabled falls back | `web_rate_limit_middleware.rs::peer_override_applies_by_default`, `peer_override_disabled_falls_back_to_the_instance_ceiling` |
+| FED-P-003 | AE | Per-peer override and the toggle | Set a limit for a peer on `/_peers`; call from the address its web or git URL resolves to; then `rate_limit_peer_override_by_ip = false` | The override applies (matched by resolved address, IPv6 by /64, reloaded at most every 30 s and at once after a `/_peers` change); a banned peer or an internal resolution carries none; disabled falls back to the instance limit | `web_rate_limit_middleware.rs::peer_override_applies_by_default`, `peer_override_disabled_falls_back_to_the_instance_ceiling`, `a_peer_linked_by_dns_name_gets_its_override_at_the_address_it_resolves_to`, `a_banned_peer_loses_its_override` |
 | FED-P-004 | AE | Garbage bearer cannot dodge the public ceiling | n/a | Held to public | `web_rate_limit_middleware.rs::a_bearer_that_resolves_to_no_token_is_still_held_to_the_public_ceiling` |
-| FED-P-005 | SEC | All callers share one bucket behind a reverse proxy | Put nginx in front of core; send from two clients | RISK: the key is the socket address core sees (`addr.ip()`), so behind a reverse proxy every remote caller is the proxy's IP: one noisy client exhausts the 60/min ceiling for everyone (including legitimate gossip and API users). Core's git rate limit has a "trusted forwarded header" option, federation's path does not use it | none |
-| FED-P-006 | SEC | IPv6 rotation | One host with a /64 | Each address is its own key (core's `/_api/v1` limiter keys on /64, federation on the full address): trivially bypassed. RISK | none |
-| FED-P-007 | SEC | Amplification before the limit | Anonymous flood with `rate_limit_peer_override_by_ip = true` | RISK: `check()` computes the override with `list_all_peers` (one S3 GET per peer) on EVERY public request before the counter is consulted, so each blocked request still costs N GETs. Hardening expectation: count first, or cache the peer list | none |
+| FED-P-005 | SEC | Callers behind a reverse proxy | Put nginx in front of core; send from two clients, with `trust_forwarded_for` off, then on | Off (default): all share the proxy's address and one public limit. On: each client is keyed by the entry the proxy appended. Never enable it without a proxy that sets the header | `webui_federation_proxy.rs::federation_is_told_the_client_core_s_own_limits_count` |
+| FED-P-006 | AE | IPv6 rotation | One host with a /64 | Core sends federation the /64 of an IPv6 client, so addresses in one /64 share a key | `webui_federation_proxy.rs::federation_is_told_the_client_core_s_own_limits_count` |
+| FED-P-007 | AE | A refused caller costs no peer reads | Anonymous flood with `rate_limit_peer_override_by_ip = true` | Overrides are cached 30 s, so requests do not list the peers; made-up bearer tokens stop being looked up once a client passes the public limit | `rate_limit_reads.rs::a_caller_past_the_ceiling_costs_no_peer_reads`, `made_up_bearer_tokens_stop_being_looked_up_past_the_ceiling` |
 | FED-P-008 | SEC | "unknown" key | Request without `x-forwarded-for` direct to federation | All share the key `unknown` | none |
 | FED-P-009 | AM | Counter memory | 1M distinct keys | Swept once per window; memory bounded to keys of the last two windows | `rate_limit.rs::evicting_idle_keys...` |
 | FED-P-010 | AM | Restart resets the counters | Restart federation | In-memory only: counters reset (documented tradeoff) | none |
@@ -542,7 +544,7 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-P-013 | AM | Endless chunked body without length | FP `endless-body` | Refused after 8 MiB, within the 10 s request timeout | none (`read_capped` handles it; test covers header only: UNVERIFIED which) |
 | FED-P-014 | AM | Slowloris from a peer | FP `slow-headers`, `slow-body` (1 byte/s) | Total request timeout 10 s (`reqwest::timeout`) ends it; 100 parallel slow peers do not exhaust the process (tasks, memory) | none |
 | FED-P-015 | SEC | Slowloris against federation's own listener | Open 10,000 idle connections to core's public port and to federation `listen` | Core behaviour: UNVERIFIED (axum default has no header read timeout); federation is reachable only by core/token holders | none |
-| FED-P-016 | SEC | Connection exhaustion by many linked peers | 500 linked peers each slow | `peer_repos` fan-out has no concurrency bound; gossip corroboration is bounded per tick by number of linked peers | none |
+| FED-P-016 | AE | Connection exhaustion by many linked peers | 500 linked peers each slow | The repo listing asks at most 8 peers at once within 30 s; corroboration makes at most 32 dials at once within 30 s | `peer_repos_cache.rs::a_cold_cache_dials_a_few_peers_at_a_time`, `gossip_corroboration_bounds.rs` |
 | FED-P-017 | AM | JSON bombs | Deeply nested JSON (10,000 levels), huge numbers, duplicate keys, 5 MB strings | `serde_json` recursion limit (128) returns an error; no panic | none |
 | FED-P-018 | AM | Unknown fields and wrong types | `RepoSummary` with `star_count: "x"` | The whole list fails to parse: one bad entry hides all of that peer's repos. Document | none |
 
@@ -553,7 +555,7 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-Q-001 | AE | In-flight finishes and exit 0 | SIGTERM with a request open | Request completes; exit 0 | `graceful_shutdown.rs::a_request_in_flight_finishes_and_the_process_exits_cleanly` |
 | FED-Q-002 | AE | Past the grace is cut | Request longer than the grace | Cut; exit | `graceful_shutdown.rs::a_request_past_the_grace_is_cut_and_the_process_exits` |
 | FED-Q-003 | AE | Second signal exits at once | | exit 1 | `graceful_shutdown.rs::a_second_signal_exits_at_once` |
-| FED-Q-004 | RES | Ticks stop | SIGTERM mid-gossip tick and mid sister reconcile | No new pass starts; a pass blocked on a slow peer must not hold the exit beyond the grace | none |
+| FED-Q-004 | RES | Ticks stop | SIGTERM mid-gossip tick and mid sister reconcile | A gossip tick (announces, corroboration, an auto-link not yet being written) is dropped at once; an auto-link being written finishes. No new sister reconcile pass starts, but one in flight is not interrupted: it runs until done or until the grace cuts it | `gossip_drain.rs::a_drain_drops_the_announces_in_flight`, `a_drain_drops_the_corroboration_in_flight`, `the_process_exits_at_once_in_the_middle_of_a_tick` (sister reconcile: none) |
 | FED-Q-005 | RES | Ordering: federation before core | Start federation first | Federation starts (core not needed at start); `/_internal/*` calls fail until core is up; no crash loop | none |
 | FED-Q-006 | RES | Ordering: core before federation | Start core only | Core serves; `module:federation` not ready until federation starts | `readiness.rs::a_configured_module_that_is_down_is_not_ready` |
 | FED-Q-007 | RES | Stop order | Stop core first then federation (docs say stop modules after core) | Federation drains cleanly; no write loss | none |
@@ -567,14 +569,14 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 |---|---|---|---|---|---|
 | FED-R-001 | SEC | No secret in argv | `ps -eo args` while running | `gitquarry-federation` and `gitquarry` carry no passphrase, token or secret in argv (flags carry only paths and binds; `--set KEY=VALUE` would: do NOT use it for secrets, and check the usage text says so) | none |
 | FED-R-002 | SEC | No secret in the environment of child processes | `git fetch` children and hooks | `HOOK_ENV` passes only listed vars; the `internal_token` never in a child environment | none |
-| FED-R-003 | SEC | Logs with `RUST_LOG=trace` | Run every case with trace logging and grep the logs for: `internal_token`, passphrase, `token_`, peer credential secrets, sister secrets, `Authorization` | None appear. `reqwest` at trace logs URLs; peer URLs can carry userinfo (`https://user:pass@host`) which `validate_url` allows: RISK secret in log and in the `/_peers` page (`web_base_url` escaped but shown) | none |
-| FED-R-004 | SEC | Error strings with URLs | Dial errors (`couldn't reach {url}`) | Contain the peer URL; with userinfo that is a leak into logs, banners (`e.to_string()` in the `/_peers` banner) and the `post_comment` error | none |
+| FED-R-003 | SEC | Logs with `RUST_LOG=trace` | Run every case with trace logging and grep the logs for: `internal_token`, passphrase, `token_`, peer credential secrets, sister secrets, `Authorization` | None appear. A peer URL with userinfo is refused at link time, so none can reach logs or `/_peers` from a new link (a record stored before that rule keeps its URL until re-added) | none |
+| FED-R-004 | SEC | Error strings with URLs | Dial errors (`couldn't reach {url}`) | Errors shown to users carry no URL, address, bucket path or git command; the detail goes to the log | `error_text.rs` |
 | FED-R-005 | SEC | `Debug` of secrets | `AcceptedTokens` has no `Debug`; `Secret` type | Not printable | `ipc.rs` unit only |
 | FED-R-006 | SEC | Secret at rest | Inspect the local bucket directory for plaintext (`grep -r token_ $LAB/A/bucket`) | Nothing readable: everything sealed (XChaCha20Poly1305); object names are not sealed (peer and token uids visible) | none |
 | FED-R-007 | SEC | Archived copies after delete | Revoke, unlink, delete user, then `gitquarry fsck --archived-credentials` | Zero left; `--apply` forgets | `fsck_archived_credentials.rs` family, `domain_token.rs`, `domain_peer_credential.rs` |
 | FED-R-008 | SEC | Config file modes | `config check` | Warns/fails group-writable secret files | `config_check.rs::a_group_writable_secret_file_fails` |
 | FED-R-009 | SEC | Crash dumps and panic messages | Induce a panic path (malformed input) | No secret in panic text; `Secret` does not derive Debug with the value. UNVERIFIED for `PeerCredential` (derives `Debug` with the secret inside: RISK if ever logged with `{:?}`) | none |
-| FED-R-010 | SEC | The secret reaches the browser only once | Token creation page | Shown once; response not cached (`Cache-Control: no-store` is not set by the handler: RISK, the one-time secret page may be stored by the browser cache/back button) | `web_tokens.rs::a_created_token_is_shown_once_and_resolves_to_its_owner` |
+| FED-R-010 | AE | The secret reaches the browser only once | Token creation page | Shown once; the token page is always sent with `Cache-Control: no-store` | `web_tokens.rs::token_pages_and_the_secret_they_show_are_never_cached` |
 | FED-R-011 | SEC | Referer leak | Remote browse page links to external sites (peer-controlled README) | `Referrer-Policy: no-referrer` or same-origin on core pages so `/_account/tokens?...` is not leaked. UNVERIFIED | none |
 | FED-R-012 | SEC | Authorization header to the peer after a downgrade | Redirect https to http on the same host | Never followed (no redirects) | `peer_transport.rs::a_redirect_to_http_is_not_followed_even_with_the_opt_in` |
 
@@ -593,7 +595,7 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-S-009 | MC | `gitquarry fsck --archived-credentials` | See R-007 | exit codes 0/1 | `fsck_archived_credentials.rs` |
 | FED-S-010 | MC | `gitquarry-federation --help`, `--version`, bad flag | Run | usage, version, exit 2 on error | none |
 | FED-S-011 | MC | `gq` has no federation command | `gq --help` | Confirm none; any federation automation must use the HTTP API or UI. Record as a gap | none |
-| FED-S-012 | MB | i18n and escaping | Switch locale on `/_peers`? Federation pages are English only (hard-coded strings) | UNVERIFIED expectation; flag as a gap if the project expects localised pages | none |
+| FED-S-012 | MB | i18n and escaping | Switch locale on `/_peers`? Federation pages are English only (hard-coded strings) | Federation's page bodies are English only; core's frame follows the locale. Flag as a gap if the project expects localised pages | none |
 | FED-S-013 | MB | Git over HTTP with a federation token | `git clone http://token:x@A/...` private repo in the token | Works for listed repos; read-only token cannot push; unknown token 401 | `git_http.rs::a_read_only_federation_token_can_fetch_but_not_push_and_an_unknown_one_is_unauthorized`, `a_write_federation_token_can_push` |
 | FED-S-014 | SEC | Token as git password for a repo not in the token | n/a | `ok:false` (token must list the exact uid) | `internal_out.rs` logic; AM at HTTP level |
 | FED-S-015 | SEC | Token over SSH | Use the token as ssh password | Not supported (SSH ignores it). Note the concept doc flags an ssh `upload-pack` inconsistency for guests; unrelated to tokens | none |
@@ -603,11 +605,11 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | ID | Type | Case | Expected |
 |---|---|---|---|
 | FED-T-001 | RES | Peer killed during add verification | Add fails, nothing stored |
-| FED-T-002 | RES | Peer killed mid-response of `/_api/repos` (FP `close-mid-body`) | Error, list cached empty 60 s (O-004) |
+| FED-T-002 | Peer killed mid-response of `/_api/repos` (FP `close-mid-body`) | Error; that peer listed without repos and retried after 5 s (O-004) | Error, list cached empty 60 s (O-004) |
 | FED-T-003 | RES | Peer killed during `git fetch` for browse | Error page; mirror stays consistent for the next fetch; lock released |
 | FED-T-004 | RES | Peer killed during fork | See N-008 |
 | FED-T-005 | RES | Partial JSON (truncated after valid prefix) | Parse error, not partial data accepted |
-| FED-T-006 | RES | S3/bucket error on federation reads (`chmod 000` the bucket dir) | `/_peers` shows empty (`unwrap_or_default`!): RISK shown as "no linked instances yet" while the bucket is failing; mutations fail with an error. Index federated section empty |
+| FED-T-006 | RES | S3/bucket error on federation reads (`chmod 000` the bucket dir) | `/_peers` and the internal peer routes answer 503, never "no linked instances"; `/_api/instance` and `/_api/banned-peers` answer 503; mutations fail with an error; the index has no federated section. `/_account/tokens` still renders empty lists (RISK, open) |
 | FED-T-007 | RES | S3 error on writes (read-only bucket) | Ban, token create, link fail with a visible error; no partial state (token create is a single batch) |
 | FED-T-008 | RES | CAS conflicts | Two actions on one peer: one fails with a clear message |
 | FED-T-009 | RES | Core restarts while federation runs | Federation keeps serving; core calls resume; no connection pool poison |
@@ -654,23 +656,23 @@ Legend: Y allowed, N refused (expected status), L limited to own data, T needs t
 | `/_peers` GET/POST | N login | N 403 | Y | N | N | Y (X-Gitquarry-User trusted) |
 | `/_account/tokens` | N login | L own | L own | N | N | Y (any uid) |
 | `POST /_remote_pulls/comment` | N login | Y (needs credential, peer full) | Y | N | N | Y |
-| `/_remote/{peer}/{repo}` (core) | Y (triggers a fetch, RISK M-002) | Y | Y | - | - | - |
+| `/_remote/{peer}/{repo}` (core) | L listed public repos already mirrored; otherwise login | Y listed public repos | Y | - | - | - |
 | `/_fork/{repo}` peer branch (core) | N login | Y own namespaces | Y | - | - | - |
 | `/_internal-out/*` (federation loopback) | unreachable via core's public router | same | same | - | - | Y |
 | `/_internal/*` (core loopback) | unreachable | unreachable | unreachable | - | - | Y |
 | git smart HTTP with token as password | - | - | - | T (scoped repo, read; write only if `write`) | - | - |
 
-Execute the matrix: for each cell marked N, send the request and assert the status, and that no state changed. For each cell marked Y that returns data, assert the data does not exceed the row's scope. Cells to inspect twice (RISK): `/_remote/*` anonymous trigger, `/_api/pulls` detail errors (L-009), existence oracle (J-004, L-007).
+Execute the matrix: for each cell marked N, send the request and assert the status, and that no state changed. For each cell marked Y that returns data, assert the data does not exceed the row's scope. Cells to inspect twice (RISK): `/_remote/*` anonymous (M-002), `/_api/pulls` detail errors (L-009), existence oracle (J-004, L-007).
 
 ### 3.2 SSRF and outbound control
 
-Covered by group C. Requirements to verify on every outbound path: (a) peer web calls in federation (`peer_request`): verify, repos, announce, gossip peers, comment, handshake, verify, ban event, bans; (b) core's `git fetch`/`ls-remote` (`peer_guard::check`); (c) core's PR tab HTTP calls. Each must: refuse non-https in strict mode, resolve once and pin, refuse every non-public class, refuse redirects, bound time (10 s federation; git: UNVERIFIED) and size (8 MiB federation; git: none visible). Unique vectors to try: decimal/octal/hex IPs, IPv4-mapped IPv6, `0.0.0.0`, `localhost.`, `[::]`, userinfo tricks, a public name that returns A and AAAA mix, CNAME to internal, `*.nip.io`/`localtest.me`-style names that resolve to loopback, ports 22/25/6379/9200 on a public host (no port allow-list exists: RISK, scanning of open ports on public hosts is possible via timing and error text), IPv6 zone ids, DNS with TTL 0 rebinding (C-012, C-013, C-014), HTTP 30x to each of the above (C-009), git `ext::` and `file://`.
+Covered by group C. Requirements to verify on every outbound path: (a) peer web calls in federation (`peer_request`): verify, repos, announce, gossip peers, comment, handshake, verify, ban event, bans; (b) core's `git fetch`/`ls-remote` (`peer_guard::check`); (c) core's PR tab HTTP calls. Each must: refuse non-https in strict mode, resolve once and pin, refuse every non-public class, refuse redirects, bound time (10 s federation; git: 10 minutes, and 60 s under 1000 B/s over http) and size (8 MiB federation; git: 1 GiB pack). Unique vectors to try: decimal/octal/hex IPs, IPv4-mapped IPv6, `0.0.0.0`, `localhost.`, `[::]`, userinfo tricks, a public name that returns A and AAAA mix, CNAME to internal, `*.nip.io`/`localtest.me`-style names that resolve to loopback, ports 22/25/6379/9200 on a public host (no port allow-list exists: RISK, scanning of open ports on public hosts is possible via timing and error text), IPv6 zone ids, DNS with TTL 0 rebinding (C-012, C-013, C-014), HTTP 30x to each of the above (C-009), git `ext::` and `file://`.
 
 ### 3.3 Token leakage
 
-- In responses: token secret only in the create response (R-010: no `no-store`).
+- In responses: token secret only in the create response, sent with `no-store` (R-010).
 - In logs and argv: R-001 to R-004.
-- In URLs: git clone with `token@host` puts the token in shell history and in the URL; peers' `web_base_url` with userinfo (R-003).
+- In URLs: git clone with `token@host` puts the token in shell history and in the URL; peer URLs with userinfo are refused (R-003).
 - In errors reflected to the browser: L-009, R-004.
 - To the wrong host: K-005, D-007, E-011.
 - Via referrer: R-011.
@@ -697,18 +699,18 @@ Payload set to use everywhere: `<script>alert(1)</script>`, `"><img src=x onerro
 | Resource | Bound today | Missing / RISK |
 |---|---|---|
 | Inbound body at core | 2 MiB | none |
-| Outbound response from a peer | 8 MiB, 10 s total | per-list count, field lengths |
-| Gossip table | 500 entries | entry size, name length; eviction by flooding (F-008) |
-| Announce fan-out inbound | 64 probes per request | no global concurrency; per-IP limit only (F-006) |
-| Gossip outbound answer verification | none | F-012 |
-| Startup seed bootstrap | none | F-013 |
-| `peer_repos` fan-out | 1 request per linked peer, cached 60 s | stampede, unbounded concurrency (O-003) |
-| Rate limit | per IP 60/min public, per token owner 120/min | proxy collapse (P-005), IPv6 (P-006), amplification (P-007) |
-| `git fetch` | none visible (size, time, refs) | M-007, M-008, N-009 |
-| Mirrors on disk | GC by age | anonymous creation of mirrors (M-002, M-003) |
-| Sister events | none | H-015, H-016 |
-| Token creation | none | per-user count, expiry (J-005) |
-| Per-request S3 reads | `list_all_peers` and `sister_by_secret` linear in peers | P-007, H-024 |
+| Outbound response from a peer | 8 MiB, 10 s total; repo descriptions and topics cut, impossible names dropped | repo count |
+| Gossip table | 500 entries, names 128 bytes, URLs 512; unvouched entries evicted first, 64 per linked peer | none |
+| Announce fan-out inbound | 64 dials per request, backoff for dead targets | no global concurrency across requests; per-IP limit only (F-006) |
+| Gossip outbound answer verification | 64 entries, 16 at once, 30 s | none |
+| Startup seed bootstrap | after the listener binds, in the background | none |
+| `peer_repos` fan-out | one view per 10 s, lists kept 60 s, 8 dials at once, 30 s | none |
+| Rate limit | per client address 60/min public (IPv6 by /64), per token owner 120/min | proxy collapse unless `trust_forwarded_for` (P-005) |
+| `git fetch` | 10 minutes, 1 GiB pack, 4 at once, once a minute per mirror | ref count, tree size (M-007) |
+| Mirrors on disk | listed public repos only, 256 per peer, GC by age | none |
+| Sister events | 500 standing bans per sister, 50 new per reconciliation, bounded text | none |
+| Token creation | lifetime at most 365 days | per-user count |
+| Per-request S3 reads | overrides cached 30 s, sister secret at most 3 reads | `/_peers` and `/_api/banned-peers` list all peers |
 
 ### 3.6 Downgrade attacks
 
@@ -717,7 +719,7 @@ Payload set to use everywhere: `<script>alert(1)</script>`, `"><img src=x onerro
 - Token downgrade: a `write` token never becomes broader than the owner's live permission (J-014); a `read-only` token cannot merge (L-005).
 - Access level downgrade by unban (resets to `browse_only`): E-003.
 - Version downgrade of the binaries: U-006.
-- ssh vs https for git URLs: `ssh://` peers are pinned only weakly (C-014).
+- ssh vs https for git URLs: core pins both; an `ssh://` peer's host key must already be trusted under its name (C-014).
 - Auto-link grants only `browse_only` (G-002, G-014).
 
 ### 3.7 Additional adversarial scenarios not tied to one function
@@ -727,8 +729,8 @@ Payload set to use everywhere: `<script>alert(1)</script>`, `"><img src=x onerro
 | FED-X-001 | SEC | Confused deputy: peer A makes B's core fetch from C's private network through A's candidate git URL | C-015, C-005: refused in strict mode |
 | FED-X-002 | SEC | Two instances announce each other's URLs with swapped names (trust-on-first-use poisoning) | F-007: second announce overwrites; mitigation needed |
 | FED-X-003 | SEC | Identity change of a linked peer (its host now serves another instance) | C-023: undetected |
-| FED-X-004 | SEC | Replay of a signed request | There are no signed requests between instances, only bearer secrets over TLS; replay of a captured sister bearer works until the sister link is removed (no nonce, no rotation, no expiry of sister secrets). RISK |
-| FED-X-005 | SEC | Clock skew between instances | Only token expiry and gossip age use clocks, each locally; no cross-instance timestamp is verified (`banned_at` is accepted from the sister verbatim and can be in the far future or garbage) |
+| FED-X-004 | SEC | Replay of a signed request | There are no signed requests between instances, only bearer secrets over TLS; a captured sister bearer works until either side ends the sister status (no nonce, rotation or expiry). RISK |
+| FED-X-005 | SEC | Clock skew between instances | Token expiry and gossip age use each instance's own clock. A sister's `banned_at` is only checked to look like a timestamp, so it can still be far in the future |
 | FED-X-006 | SEC | Federation disabled mid-flight (remove `[federation]`, restart core) | Tokens used as git passwords no longer resolve (fail closed), federation tokens stay in the bucket |
 | FED-X-007 | SEC | Cross-instance user confusion | Username `alice@A` and `alice@B` are different people; tokens and comments carry bare usernames. Check what the PR comment author shows on the remote side (L-011) |
 | FED-X-008 | SEC | Private repo leaks through error messages | Fork or browse of a private repo on the peer: error must not echo the peer's response beyond status |
@@ -746,8 +748,8 @@ Method: use `FP` modes (1.6), `kill -STOP/-CONT <pid>` to freeze a process, `kil
 | ID | Failure | Where injected | Expected |
 |---|---|---|---|
 | FED-RES-001 | Peer killed (SIGKILL) while A verifies it on `/_peers` add | A to B | add error naming the URL; no peer stored; the request returns within 10 s |
-| FED-RES-002 | Peer frozen (SIGSTOP) during `/_api/repos` fetch from the index | A to B | request ends at 10 s; the index loads within 10 s plus; cached empty 60 s (O-004) |
-| FED-RES-003 | Peer frozen during `git fetch` for browse | A core to B | RISK M-008: unbounded; verify by waiting 5 min and watching the lock |
+| FED-RES-002 | Peer frozen (SIGSTOP) during `/_api/repos` fetch from the index | A to B | request ends at 10 s; the index waits at most 3 s for a peer never asked before and otherwise shows the last list |
+| FED-RES-003 | Peer frozen during `git fetch` for browse | A core to B | bounded: under 1000 B/s for 60 s aborts an http(s) fetch, any git run is killed after 10 minutes; the per-repo lock is held until then |
 | FED-RES-004 | Peer closes the socket after sending half of a JSON body | FP `close-mid-body` | parse error, nothing stored, no partial entries |
 | FED-RES-005 | Peer returns 200 with HTML | FP `wrong-type` | parse error; for gossip silently dropped |
 | FED-RES-006 | Peer returns 3xx loop | FP redirect | error, no follow |
@@ -759,7 +761,7 @@ Method: use `FP` modes (1.6), `kill -STOP/-CONT <pid>` to freeze a process, `kil
 | FED-RES-012 | Rapid link/unlink/ban/unban storm (1000 ops) with the tick running | concurrent | no panics; final state equals the last op; no lost sealed-history cleanup |
 | FED-RES-013 | Sister push lost, then peer returns | block the sister port briefly | H-013 convergence |
 | FED-RES-014 | Memory under hostile gossip (F-004, F-008, F-012) | FP | RSS stays bounded; record growth |
-| FED-RES-015 | Thread/task leak under slow peers (P-014) | 500 parallel slowloris peers | `ss -tn | wc -l` returns to baseline within 15 s |
+| FED-RES-015 | Thread/task leak under slow peers (P-014) | 500 parallel slowloris peers | no more than 8 repo-list dials and 32 corroboration dials at once; `ss -tn | wc -l` returns to baseline | wc -l` returns to baseline within 15 s |
 | FED-RES-016 | Core slow (SIGSTOP) while federation answers a public request | core frozen | federation returns 502 within 15 s, not a hang |
 | FED-RES-017 | Both processes SIGKILLed during a fork | A | N-008: no half repo visible |
 | FED-RES-018 | Disk full on `mirrors_root` | tmpfs of 16 MiB | fetch error; no corrupted mirror reused later |
@@ -772,21 +774,21 @@ Use the Brave extension to drive these. For each page record: console errors, ne
 
 | # | Page and state | What to look at |
 |---|---|---|
-| 1 | `A /_peers` empty ("no linked instances yet") | Heading, empty row spans the table, add form labels (the `name`, `web base url`, `git base url` inputs are bare `<p>name <input>`; check an explicit `<label>` exists: probable gap), placeholder not used as the only label |
-| 2 | `/_peers` with 3 peers: manual, auto-linked, banned, stored-http | Row states: "full/browse+fork/browse-only" select, "banned: reason" text, "n/a (auto-linked)", "sisters", "requested, awaiting other side", refused-transport warning in bold; the `select` auto-submits on change (`onchange=this.form.submit()`): keyboard users change it with arrow keys and trigger a submit per keypress, JavaScript-dependent: check without JS and with keyboard |
-| 3 | `/_peers` ban form | Required reason input has `placeholder` only, no label; button text "ban" vs destructive confirmation (none: ban executes on click) RISK; narrow viewport table overflow (8 columns, inline forms) |
-| 4 | `/_peers` banners | Error banner is a plain `<p>` with no `role`; screen readers do not announce; contrast of the muted text in dark theme |
+| 1 | `A /_peers` empty ("no linked instances yet") | Heading, empty row spans the table, add form fields have labels, placeholder not used as the only label |
+| 2 | `/_peers` with 3 peers: manual, auto-linked, banned, stored-http | Row states: level select with its "set" button, rate limit field, "banned: reason" text, "n/a (auto-linked)", "sisters" with "end sister status", "requested, awaiting other side" with "withdraw", refused-transport warning in bold; all usable by keyboard and without JS |
+| 3 | `/_peers` ban form | Reason input is named by `aria-label` only; ban, delete and end-sister act on click with no confirmation (RISK); narrow viewport table scroll (9 columns, inline forms) |
+| 4 | `/_peers` banners | The message is a `<p class="flash flash-warn">` with no `role`; screen readers do not announce; contrast of the muted text in dark theme |
 | 5 | `/_peers` hostile peer name/URL/reason | Escaped, no script, layout not broken by 5 KB or RTL text; `<code>` URLs wrap |
-| 6 | `/_account/tokens` empty and populated | Token table, scope labels (`read-only`/`read+write`), expiry "never" for tokens created with an invalid expiry (J-005), create form labels, checkbox label, revoke buttons with accessible names (all say "revoke": ambiguous per row, add `aria-label` with the label) |
-| 7 | Token creation result | One-time secret in `<code>`, selectable, copy affordance absent, no `no-store` (go Back and see if the secret reappears from cache: R-010), referrer leak when clicking any link |
-| 8 | Link a peer credential form | `secret` input type is text (not `password`): the pasted secret is visible and shoulder-surfable and may be saved by browser autofill: RISK; label association |
+| 6 | `/_account/tokens` empty and populated | Token table, scope labels (`read-only`/`read+write`), expiry date, create form labels, checkbox label, revoke buttons with accessible names (all say "revoke": ambiguous per row, add `aria-label` with the label) |
+| 7 | Token creation result | One-time secret in `<code>`, selectable, copy affordance absent, `no-store` (go Back and check the secret does not reappear: R-010), referrer leak when clicking any link |
+| 8 | Link a peer credential form | `secret` input is `type=password` with `autocomplete=off`; label association |
 | 9 | `/` index with a federated section | Peer headings, repo rows, `remote` indication, links go to `/_remote/<peer>/<repo>`; hostile description from FP; empty peers; slow peer (page load time must not exceed ~10 s) |
 | 10 | `/_search?q=` with peer metadata hits | Hits labelled "remote, metadata only" vs "remote, content" (design says it should); escaping; links |
 | 11 | `/_remote/<peer>/<repo>` summary | Refs table, commit table, fork form (logged in only), `remote` badge, tabs `summary | log | tree | merges` as plain text separators (`|`): keyboard and screen reader read them as text; active tab only by CSS class (no `aria-current`) |
 | 12 | Tree, blob, log, blame views of a hostile repo | Names with markup, huge files, binary files, images, long lines horizontal scroll, README rendering with markup |
 | 13 | Merges tab without credential, with credential, peer down | Messages, no raw error text with internal URLs |
 | 14 | Fork flow | Fork button states, success redirect to the new repo, failure message for existing name, banned peer, browse-only peer; CSRF failure message |
-| 15 | Error pages | `/_remote/unknown/x` (404), banned peer (404), federation down (502 text), `[federation]` absent (503 text, plain text pages not in the site layout) |
+| 15 | Error pages | `/_remote/unknown/x` (404), banned peer (404), unlisted repo (404), federation down (502 text), `[federation]` absent (503 text, plain text pages not in the site layout) |
 | 16 | Account settings nav | Tokens entry present only with federation; active state; dark mode contrast |
 | 17 | Admin users page | "Make federation moderator" toggle, badge |
 | 18 | Theme and density | Light, dark, system; text and borders on `/_peers` tables, `muted` class contrast, button focus rings |
@@ -805,24 +807,24 @@ Paths are under `crates/`. `fed` = `gitquarry-federation/tests`.
 
 | Function | Existing automated tests (file::fn) | Gaps |
 |---|---|---|
-| Config validation | `fed/config.rs` (4 fns), `gitquarry-core/tests/config.rs::rejects_a_federation_section_with_a_blank_internal_token`, `::rejects_a_module_internal_bind_that_is_not_loopback`, `gitquarry-server/tests/config_check.rs` | blank token and previous in federation toml, `listen` non-loopback (RISK), `own_*` validation (RISK), auto-link minimums, secret sources, env precedence |
+| Config validation | `fed/config.rs`, `gitquarry-core/tests/config.rs::rejects_a_federation_section_with_a_blank_internal_token`, `::rejects_a_module_internal_bind_that_is_not_loopback`, `gitquarry-server/tests/config_check.rs` | blank token and previous in federation toml, secret sources, env precedence |
 | Loopback IPC | `gitquarry-wire/tests/ipc.rs` (3), `gitquarry-core/tests/readiness.rs` (module cases), `gitquarry-core/tests/internal_token_rotation.rs` (tracker only), `webui_federation_proxy.rs` (many) | 401/409 on every federation route (B-002, B-003), federation-pair rotation, `Set-Cookie` relay, origin and headers of proxied HTML |
-| Transport / SSRF | `fed/validate.rs` (8), `fed/peer_outbound.rs` (2 of 4), `fed/peer_transport.rs` (14), `gitquarry-core/tests/peer_guard.rs` (5), `webui_remote_pulls.rs` (2) | full address-class table over HTTP, numeric host forms, mixed A/AAAA, redirect codes 301/302/303/307/308 incl. body resend, rebinding, git URL host equals web URL host, dash-leading ssh host, userinfo in URLs |
-| Peer link | `fed/domain_peer.rs` (7), `fed/access_peers.rs` (2), `fed/web_peers.rs` (5) | add race, delete purges credentials and mirrors, delete of banned peer, name charset, authz at HTTP level for each action, CSRF on `/_peers` for every action beyond the existing one |
-| Moderation | `fed/domain_peer.rs` (ban/unban), `fed/domain_fork.rs` (3), `fed/web_api.rs` (6), `webui_federation_proxy.rs` (moderator) | ban effect on browse, search, index, credential lookup; PR tab level check; concurrency |
-| Gossip | `fed/gossip.rs` (6), `fed/gossip_integration.rs` (4), `fed/peer_transport.rs` (3 gossip) | announce body validation, 64 cap enforcement, outbound answer cap, startup stall, name squatting/hijack, table flooding, name validation at report time |
-| Auto-link | `fed/gossip.rs`, `fed/gossip_integration.rs` | minimum config bounds, git URL host binding, promotion race |
-| Sister | `fed/sister.rs` (12), `fed/web_sister.rs` (6), `webui_federation_proxy.rs` (2) | reconcile convergence, hostile sister (volume, reason size), local unban stickiness, replay, secret rotation |
-| Public API | `fed/web_api.rs`, `gitquarry-core/tests/internal_api.rs` | HTTP-level visibility matrix, caching headers, core-down status, pagination and size |
-| Tokens | `fed/access_tokens.rs`, `fed/domain_token.rs`, `fed/web_tokens.rs`, `gitquarry-core/tests/git_http.rs` (token cases), `auth_domain_user_delete.rs` (2) | invalid expiry, expiry boundary, `no-store`, scope on every route, revocation vs git, existence oracle |
-| Peer credentials | `fed/domain_peer_credential.rs`, `fed/access_peer_tokens.rs`, `fed/peer_transport.rs` | credential bound to URL, secret input type, behaviour on peer delete |
-| PR proxy | `fed/web_api_pulls.rs` (4), `fed/web_remote_pulls.rs` (3), `fed/peer_transport.rs` (1) | merge ceilings, existence oracle, error text leak, scope across repos, replay |
-| Remote browse | `webui_federation_proxy.rs` (peer segment) | any HTTP-level test of `/_remote` (banned, unknown, traversal in repo, anonymous trigger, hostile repo, slow peer) |
-| Fork | `fed/domain_fork.rs` (3), `gitquarry-core/tests/internal_api.rs::fork_from_remote_rejects_a_namespace_the_acting_user_doesnt_control` | happy path, race, mid-failure cleanup, size limit, group namespace |
-| Index, search, cache | `fed/peer_outbound.rs::peer_repos_are_fetched_once_for_repeated_views`, `gitquarry-webui/tests/search_web.rs` (peer cases) | stampede, banned/unlinked mirrors in search, hostile metadata rendering, failure cached as empty |
-| Rate limit, bodies | `fed/rate_limit.rs` (6), `fed/web.rs` (3), `fed/web_rate_limit_middleware.rs` (4), `webui_federation_proxy.rs` (2 body caps), `fed/peer_outbound.rs::an_oversized_peer_answer_is_refused` | reverse proxy bucket collapse, amplification, endless body, slow body timeout |
-| Shutdown | `fed/graceful_shutdown.rs` (3), `gitquarry-wire/tests/shutdown.rs` | ticks stop, slow peer during drain |
-| Secrets | `fsck_archived_credentials.rs`, `domain_token.rs`, `domain_peer_credential.rs`, `config_check.rs` | log scan with trace, argv scan, no-store, userinfo in peer URLs |
+| Transport / SSRF | `fed/validate.rs` (8), `fed/peer_outbound.rs` (2 of 4), `fed/peer_transport.rs` (14), `gitquarry-core/tests/peer_guard.rs` (5), `webui_remote_pulls.rs` (2) | full address-class table over HTTP, numeric host forms, mixed A/AAAA, redirect codes 301/302/303/307/308 incl. body resend, rebinding |
+| Peer link | `fed/peer_identity.rs`, `fed/peer_git_url.rs`, `fed/domain_peer.rs` (7), `fed/access_peers.rs` (2), `fed/web_peers.rs` (5) | add race, authz at HTTP level for each action, CSRF on `/_peers` for every action beyond the existing one |
+| Moderation | `fed/domain_peer.rs` (ban/unban), `fed/domain_fork.rs` (3), `fed/web_api.rs` (6), `webui_federation_proxy.rs` (moderator) | ban effect on browse and index, concurrency |
+| Gossip | `fed/gossip_bounds.rs`, `gossip_corroboration_bounds.rs`, `gossip_drain.rs`, `gossip_expiry.rs`, `gossip_ingest.rs`, `gossip_names.rs`, `gossip_sybil.rs`, `fed/gossip.rs` (6), `fed/gossip_integration.rs` (4), `fed/peer_transport.rs` (3 gossip) | announce body validation over HTTP, global probe concurrency across announces |
+| Auto-link | `fed/gossip.rs`, `fed/gossip_integration.rs` | promotion race |
+| Sister | `fed/sister_bans.rs`, `sister_end.rs`, `sister_index.rs`, `fed/sister.rs` (12), `fed/web_sister.rs` (6), `webui_federation_proxy.rs` (2) | reconcile convergence, hostile empty list, replay, secret rotation |
+| Public API | `fed/web_api.rs`, `gitquarry-core/tests/internal_api.rs` | HTTP-level visibility matrix, pagination and size |
+| Tokens | `fed/access_tokens.rs`, `fed/domain_token.rs`, `fed/web_tokens.rs`, `gitquarry-core/tests/git_http.rs` (token cases), `auth_domain_user_delete.rs` (2) | expiry boundary, scope on every route, revocation vs git |
+| Peer credentials | `fed/domain_peer_credential.rs`, `fed/access_peer_tokens.rs`, `fed/peer_transport.rs` | none known beyond K-007 |
+| PR proxy | `fed/web_api_pulls.rs` (4), `fed/web_remote_pulls.rs` (3), `fed/peer_transport.rs` (1) | merge ceilings, scope across repos, replay |
+| Remote browse | `gitquarry-webui/tests/webui_remote_repo.rs`, `gitquarry-core/tests/peer_fetch.rs`, `webui_federation_proxy.rs` (peer segment) | banned peer, traversal in repo, hostile repo content |
+| Fork | `fed/domain_fork.rs` (3), `gitquarry-core/tests/internal_api.rs::fork_from_remote_rejects_a_namespace_the_acting_user_doesnt_control` | happy path through core, race, mid-failure cleanup, quota, group namespace |
+| Index, search, cache | `fed/peer_repos_cache.rs`, `fed/peer_listing.rs`, `fed/peer_outbound.rs::peer_repos_are_fetched_once_for_repeated_views`, `gitquarry-webui/tests/search_web.rs` (peer cases) | hostile metadata rendering |
+| Rate limit, bodies | `fed/rate_limit.rs` (6), `fed/web.rs` (3), `fed/web_rate_limit_middleware.rs` (4), `webui_federation_proxy.rs` (2 body caps), `fed/peer_outbound.rs::an_oversized_peer_answer_is_refused` | endless body, slow body timeout, `unknown` key |
+| Shutdown | `fed/graceful_shutdown.rs` (3), `gitquarry-wire/tests/shutdown.rs` | sister reconcile pass in flight during drain |
+| Secrets | `fsck_archived_credentials.rs`, `domain_token.rs`, `domain_peer_credential.rs`, `config_check.rs` | log scan with trace, argv scan |
 | Web UI pages | `fed/web_peers.rs`, `fed/web_tokens.rs`, `webui_page_chrome.rs` (UNVERIFIED relevance) | accessibility (labels, roles), hostile data on every page |
 | CLI | `config_check.rs`, `fsck_archived_credentials.rs` | no federation CLI exists |
 
@@ -830,25 +832,25 @@ Paths are under `crates/`. `fed` = `gitquarry-federation/tests`.
 
 Tests live only in a crate's `tests/` and use the public API (real sockets and temp dirs, no mocks, no visibility widening).
 
-| # | Test to write | File (crate) | Covers |
-|---|---|---|---|
-| 1 | Hostile seed: answer with thousands of candidates must not stall bootstrap or the tick (cap and total budget) and startup must bind before seeding finishes | `crates/gitquarry-federation/tests/gossip_bounds.rs` | F-012, F-013 |
-| 2 | Deleting a peer purges its user credentials and its sister secret; re-adding the same name starts with none | `crates/gitquarry-federation/tests/domain_peer_credential.rs` (extend) or `peer_delete.rs` | D-007, D-008, K-005 |
-| 3 | A synced mirror of a banned or deleted peer never appears in `/_search` | `crates/gitquarry-webui/tests/search_web.rs` (extend) | E-009, O-009, O-010 |
-| 4 | Invalid or negative `expires_days` on token create is rejected, not "never"; plus an expiry cap | `crates/gitquarry-federation/tests/web_tokens.rs` (extend) | J-005 |
-| 5 | Anonymous `/_remote/<peer>/<repo>` trigger: bounded (rate limit or only peer-listed repos), no unbounded mirror dirs, fetch has a timeout | `crates/gitquarry-webui/tests/webui_remote_repo.rs` | M-002, M-003, M-008 |
-| 6 | PR-proxy handlers never return core's internal error text (`list`, `detail`, `create`, `comment`, `merge`) | `crates/gitquarry-federation/tests/web_api_pulls.rs` (extend) | L-009 |
-| 7 | Existence oracle: token holder gets the same answer for a missing repo and a repo outside the token | `crates/gitquarry-federation/tests/web_api_pulls.rs` (extend) | L-007, J-004 |
-| 8 | Gossip: announcing an existing name with other URLs must not displace a verified entry; name charset and length validated at report time; table flooding does not evict corroborated entries | `crates/gitquarry-federation/tests/gossip.rs` (extend) | F-004, F-007, F-008, F-009 |
-| 9 | Sister hardening: reason and `banned_by` length caps, per-sister stub cap, local unban survives reconcile (or documented), hostile empty list | `crates/gitquarry-federation/tests/sister.rs` (extend) and `web_sister.rs` | H-014..H-017 |
-| 10 | Rate limiter: key behind a reverse proxy, peer-override lookup not performed per blocked request, `unknown` key | `crates/gitquarry-federation/tests/web_rate_limit_middleware.rs` (extend) | P-005, P-007, P-008 |
-| 11 | Every federation route answers 401 without the token and 409 with a wrong wire version | `crates/gitquarry-federation/tests/web_auth.rs` | B-002, B-003 |
-| 12 | `/_api/repos` returns 502 (not `200 []`) when core is down; tokened answers carry `Cache-Control: private, no-store` | `crates/gitquarry-federation/tests/web_api.rs` (extend) | I-011, I-012 |
-| 13 | Banned peer: browse page 404 and no fetch, no credential lookup, no PR tab; `browse_only` peer cannot use the PR tab with a credential | `crates/gitquarry-webui/tests/webui_remote_repo.rs` and `crates/gitquarry-federation/tests/web_remote_pulls.rs` | E-005, E-007, E-010, E-011 |
-| 14 | Git URL host binding for added and gossiped peers (and dash-leading ssh host refused), plus URL userinfo refused | `crates/gitquarry-federation/tests/validate.rs` (extend) and `peer_outbound.rs` | C-015, C-016, C-018, R-003 |
-| 15 | Full outbound policy table: every address class and numeric host form refused before any dial; every redirect code not followed, incl. 307/308 with a body | `crates/gitquarry-federation/tests/peer_outbound.rs` (extend) | C-005, C-006, C-009 |
+| # | Test to write | File (crate) | Covers | Status |
+|---|---|---|---|---|
+| 1 | Hostile seed: answer with thousands of candidates must not stall bootstrap or the tick (cap and total budget) and startup must bind before seeding finishes | `crates/gitquarry-federation/tests/gossip_bounds.rs` | F-012, F-013 | done (`gossip_bounds.rs`) |
+| 2 | Deleting a peer purges its user credentials and its sister secret; re-adding the same name starts with none | `crates/gitquarry-federation/tests/domain_peer_credential.rs` (extend) or `peer_delete.rs` | D-007, D-008, K-005 | done (`peer_identity.rs`) |
+| 3 | A synced mirror of a banned or deleted peer never appears in `/_search` | `crates/gitquarry-webui/tests/search_web.rs` (extend) | E-009, O-009, O-010 | done (`search_web.rs`) |
+| 4 | Invalid or negative `expires_days` on token create is rejected, not "never"; plus an expiry cap | `crates/gitquarry-federation/tests/web_tokens.rs` (extend) | J-005 | done (`web_tokens.rs`) |
+| 5 | Anonymous `/_remote/<peer>/<repo>` trigger: bounded (rate limit or only peer-listed repos), no unbounded mirror dirs, fetch has a timeout | `crates/gitquarry-webui/tests/webui_remote_repo.rs` | M-002, M-003, M-008 | done (`webui_remote_repo.rs`, `gitquarry-core/tests/peer_fetch.rs`) |
+| 6 | PR-proxy handlers never return core's internal error text (`list`, `detail`, `create`, `comment`, `merge`) | `crates/gitquarry-federation/tests/web_api_pulls.rs` (extend) | L-009 | done (`web_api_pulls.rs`) |
+| 7 | Existence oracle: token holder gets the same answer for a missing repo and a repo outside the token | `crates/gitquarry-federation/tests/web_api_pulls.rs` (extend) | L-007, J-004 | done (`web_api_pulls.rs`, `web_tokens.rs`) |
+| 8 | Gossip: announcing an existing name with other URLs must not displace a verified entry; name charset and length validated at report time; table flooding does not evict corroborated entries | `crates/gitquarry-federation/tests/gossip.rs` (extend) | F-004, F-007, F-008, F-009 | done (`gossip.rs`) |
+| 9 | Sister hardening: reason and `banned_by` length caps, per-sister stub cap, local unban survives reconcile (or documented), hostile empty list | `crates/gitquarry-federation/tests/sister.rs` (extend) and `web_sister.rs` | H-014..H-017 | done (`sister_bans.rs`); hostile empty list still open |
+| 10 | Rate limiter: key behind a reverse proxy, peer-override lookup not performed per blocked request, `unknown` key | `crates/gitquarry-federation/tests/web_rate_limit_middleware.rs` (extend) | P-005, P-007, P-008 | lookups done (`rate_limit_reads.rs`); proxy key covered by `webui_federation_proxy.rs`; `unknown` key open |
+| 11 | Every federation route answers 401 without the token and 409 with a wrong wire version | `crates/gitquarry-federation/tests/web_auth.rs` | B-002, B-003 | open |
+| 12 | `/_api/repos` returns 502 (not `200 []`) when core is down; tokened answers carry `Cache-Control: private, no-store` | `crates/gitquarry-federation/tests/web_api.rs` (extend) | I-011, I-012 | done (`web_api.rs`) |
+| 13 | Banned peer: browse page 404 and no fetch, no credential lookup, no PR tab; `browse_only` peer cannot use the PR tab with a credential | `crates/gitquarry-webui/tests/webui_remote_repo.rs` and `crates/gitquarry-federation/tests/web_remote_pulls.rs` | E-005, E-007, E-010, E-011 | credential and PR tab done (`credential_lookup.rs`, `webui_remote_pulls.rs`); banned-peer browse page open |
+| 14 | Git URL host binding for added and gossiped peers (and dash-leading ssh host refused), plus URL userinfo refused | `crates/gitquarry-federation/tests/validate.rs` (extend) and `peer_outbound.rs` | C-015, C-016, C-018, R-003 | done (`peer_git_url.rs`, `validate.rs`) |
+| 15 | Full outbound policy table: every address class and numeric host form refused before any dial; every redirect code not followed, incl. 307/308 with a body | `crates/gitquarry-federation/tests/peer_outbound.rs` (extend) | C-005, C-006, C-009 | open |
 
-Honourable mentions (next batch): reconcile convergence after a lost push (H-013), fork happy path and failure cleanup (N-001, N-008), peer-repos cache stampede (O-003), `listen` non-loopback refusal (A-012), sealed-copy purge on peer delete, auto-link minimum bounds (G-015), downgrade drops a ban (U-006).
+Honourable mentions still open: reconcile convergence after a lost push (H-013), fork happy path and failure cleanup (N-001, N-008), downgrade drops a ban (U-006).
 
 ### 6.3 Count of cases by type
 
@@ -856,31 +858,33 @@ Counted from the `Type` column of groups A to U and section 3.7, plus the 18 `FE
 
 | Type | Cases |
 |---|---|
-| automated-existing (`AE`) | 90 |
-| automated-missing (`AM`) | 101 |
+| automated-existing (`AE`) | 145 |
+| automated-missing (`AM`) | 83 |
 | manual-browser (`MB`) | 16 (plus the 20-row browser checklist of section 5) |
 | manual-cli (`MC`) | 9 |
-| security (`SEC`) | 130 (12 of them `FED-X`) |
-| resilience (`RES`) | 43 (25 in groups B and T, 18 in section 4) |
+| security (`SEC`) | 94 (12 of them `FED-X`) |
+| resilience (`RES`) | 42 (24 in groups B, Q and T, 18 in section 4) |
 | Total | 389 |
 
-`RISK` appears on 75 lines (cases and ranking rows); the ranked list in section 8 deduplicates them into 22 weaknesses.
+`RISK` marks what still looks weak; section 8 ranks the original 22 weaknesses with their current status.
 
 ---
 
 ## 7. Runbook: bring up and tear down the 2-instance lab
 
-Outline of `$LAB/bin/lab.sh` (write it under the scratch dir, never in the repo). It starts only what it starts, records pids, and kills only those pids.
+Outline of `$LAB/bin/lab.sh` (write it under `$LAB`, run it from anywhere inside the worktree). It starts only what it starts, records pids, and kills only those pids.
 
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
-BIN_DIR="${GQ_BIN_DIR:-$HOME/.cache/gq-fedcat/debug}"   # built with CARGO_TARGET_DIR=$HOME/.cache/gq-fedcat
-LAB="${LAB:-$(mktemp -d /tmp/gq-fed-lab.XXXXXX)}"
+WT="$(git rev-parse --show-toplevel)"
+BIN_DIR="$WT/target/debug"
+LAB="$WT/target/lab/fed"
 PIDS="$LAB/pids"                                         # one "name pid" line per process we started
 
-[[ "$LAB" == /tmp/gq-fed-lab.* ]] || { echo "refusing: LAB must be /tmp/gq-fed-lab.*"; exit 2; }
+export TMPDIR="$WT/target/tmp" XDG_CACHE_HOME="$LAB/cache" XDG_DATA_HOME="$LAB/data"
+mkdir -p "$TMPDIR" "$LAB"
 unset GITQUARRY_CONFIG GITQUARRY_FEDERATION_CONFIG       # never inherit a real config
 
 write_conf() {   # $1 = letter, $2 = port prefix (1 or 2), $3 = passphrase
@@ -930,16 +934,16 @@ wait_http() {    # $1 = url, up to 60 s
 
 up() {
   : >"$PIDS"
-  write_conf A 1 passA-test-only
-  write_conf B 2 passB-test-only
-  for n in A B; do
+  write_conf a 1 passa-test-only
+  write_conf b 2 passb-test-only
+  for n in a b; do
     GITQUARRY_CONFIG="$LAB/$n/gitquarry.toml" "$BIN_DIR/gitquarry" config check || true
   done
-  # first run: complete the setup wizard per instance (URL with token is printed in $LAB/core-X.log), create admin, mod, alice, bob
-  start core-A GITQUARRY_CONFIG="$LAB/A/gitquarry.toml" nice -n 10 "$BIN_DIR/gitquarry" --web-bind 127.0.0.1:18081 --ssh-bind 127.0.0.1:18022
-  start core-B GITQUARRY_CONFIG="$LAB/B/gitquarry.toml" nice -n 10 "$BIN_DIR/gitquarry" --web-bind 127.0.0.1:28081 --ssh-bind 127.0.0.1:28022
-  start fed-A  GITQUARRY_FEDERATION_CONFIG="$LAB/A/gitquarry-federation.toml" nice -n 10 "$BIN_DIR/gitquarry-federation"
-  start fed-B  GITQUARRY_FEDERATION_CONFIG="$LAB/B/gitquarry-federation.toml" nice -n 10 "$BIN_DIR/gitquarry-federation"
+  # first run: complete the setup wizard per instance (URL with token is printed in $LAB/core-L.log), create admin, mod, alice, bob
+  start core-a GITQUARRY_CONFIG="$LAB/a/gitquarry.toml" nice -n 10 "$BIN_DIR/gitquarry" --web-bind 127.0.0.1:18081 --ssh-bind 127.0.0.1:18022 --mirrors-dir "$LAB/a/mirrors"
+  start core-b GITQUARRY_CONFIG="$LAB/b/gitquarry.toml" nice -n 10 "$BIN_DIR/gitquarry" --web-bind 127.0.0.1:28081 --ssh-bind 127.0.0.1:28022 --mirrors-dir "$LAB/b/mirrors"
+  start fed-a  GITQUARRY_FEDERATION_CONFIG="$LAB/a/gitquarry-federation.toml" nice -n 10 "$BIN_DIR/gitquarry-federation"
+  start fed-b  GITQUARRY_FEDERATION_CONFIG="$LAB/b/gitquarry-federation.toml" nice -n 10 "$BIN_DIR/gitquarry-federation"
   wait_http http://127.0.0.1:18081/_readyz
   wait_http http://127.0.0.1:28081/_readyz
   curl -fsS http://127.0.0.1:18081/_api/instance && echo   # proves the proxy chain core -> federation
@@ -953,7 +957,7 @@ smoke() {        # minimal checks; extend with the catalogue
 
 down() {         # stop only what up() started, by pid, federation before core is NOT required; core first per docs
   [[ -f "$PIDS" ]] || exit 0
-  for want in core-A core-B fed-A fed-B; do
+  for want in core-a core-b fed-a fed-b; do
     while read -r name pid; do
       [[ "$name" == "$want" ]] || continue
       kill -0 "$pid" 2>/dev/null && kill -TERM "$pid" || true
@@ -965,7 +969,7 @@ down() {         # stop only what up() started, by pid, federation before core i
     [[ $alive = 0 ]] && break; sleep 1
   done
   while read -r _ pid; do kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" || true; done <"$PIDS"
-  echo "stopped; scratch data left at $LAB (remove it yourself: rm -rf -- \"$LAB\")"
+  echo "stopped; scratch data left at $LAB"
 }
 
 case "${1:-}" in up) up;; smoke) smoke;; down) down;; *) echo "usage: $0 up|smoke|down"; exit 2;; esac
@@ -973,47 +977,47 @@ case "${1:-}" in up) up;; smoke) smoke;; down) down;; *) echo "usage: $0 up|smok
 
 Notes:
 
-- Teardown prints the scratch path and does not delete it: the owner removes it after looking. If an automatic delete is wanted, guard it with the same `/tmp/gq-fed-lab.*` prefix check and confirm first.
-- Add C as a third `write_conf C 3 passC-test-only` pair for gossip and sister cases; set `seed_peers` for B and C to A's web URL before starting.
+- Teardown prints the scratch path and does not delete it: the owner removes it after looking. It goes with the worktree.
+- Add `c` as a third `write_conf c 3 passc-test-only` pair for gossip and sister cases; set `seed_peers` for `b` and `c` to `a`'s web URL before starting. Gossip confirms a name against `instance_name`, and a sister handshake looks the caller up by it, so link each instance under exactly that name.
 - `FP` runs the same way (`start fp python3 -I "$LAB/bin/fakepeer.py" --port 19999 --mode ...`) and is stopped by pid by `down`.
-- Reset between cases: stop federation, delete only `$LAB/A/bucket/.conf/peers` style objects you created (inside `$LAB`), or recreate the lab. Never touch anything outside `$LAB`.
-- Log scan after a run: `grep -R -n -E 'tokA-internal|passA-test|token_[0-9a-f]{40}|gqpat_' "$LAB"/*.log` must print nothing (R-003).
-- Build check before the first run: `CARGO_TARGET_DIR=$HOME/.cache/gq-fedcat CARGO_BUILD_JOBS=3 CARGO_INCREMENTAL=0 nice -n 10 cargo build -p gitquarry-server -p gitquarry-federation` (binary names: UNVERIFIED that the server crate's binary is `gitquarry`, per `CLAUDE.md`).
+- Reset between cases: stop federation, delete only `$LAB/a/bucket/.conf/peers` style objects you created (inside `$LAB`), or recreate the lab. Never touch anything outside `$LAB`.
+- Log scan after a run: `grep -R -n -E 'toka-internal|passa-test|token_[0-9a-f]{40}|gqpat_' "$LAB"/*.log` must print nothing (R-003).
+- Build before the first run as in 1.3; the binaries are `target/debug/gitquarry` and `target/debug/gitquarry-federation`.
 
 ---
 
 ## 8. Ranked list of suspected weaknesses (found by reading the code)
 
-Severity is a first estimate to start the fixing from. Each item names the cases that prove or disprove it. All are unverified by execution.
+Severity is a first estimate to start the fixing from. Each item names the cases that prove or disprove it. The ranks are the original ones; the status column says what the code does at `c07c2b96`. Nothing here was verified by running the lab.
 
-| Rank | Weakness | Why (code) | Cases |
-|---|---|---|---|
-| 1 | Credentials and sister secrets are bound to a peer NAME, not to its URL or identity, and are not purged when a peer is deleted | `domain::peer::delete` removes only the peer object; `.conf/peer-tokens/<uid>/<name>.json` stays; a re-added or auto-linked peer with the same name receives users' secrets in `post_comment`; no identity (key, instance id) is pinned in `verify_instance` | D-007, D-008, K-005, C-023, H-022 |
-| 2 | Hostile or slow gossip seed can stall federation startup and the tick, and force unbounded outbound probing | `bootstrap_seeds` runs before `run_server` binds; `announce_once` verifies every returned candidate sequentially with no count cap (the inbound path caps at 64); 10 s per dial | F-012, F-013, F-006, F-016 |
-| 3 | Candidate `git_base_url` is never probed, and is used by core for `git fetch` and fork; auto-link or sister stubs accept it with scheme-only validation; ssh hosts are not pinned and a dash-leading host is not rejected by this code | `verify_instance` dials only the web URL; `validate_url` checks prefix and whitespace; `peer_guard` pins only non-ssh | C-014, C-015, C-016, G-009 |
-| 4 | Anonymous `/_remote/<peer>/<repo>` triggers outbound `git fetch` (no auth, no rate limit, no timeout or size cap visible) and creates mirror directories, holding a per-repo lock that search also takes | `handler_remote_repo` has no login gate; `open_remote_mirror_at` fetches on every call; `fetch_remote_url` passes only guard args | M-002, M-003, M-007, M-008, N-009 |
-| 5 | Data of banned, deleted or privatised peer repos stays searchable | `list_synced_peer_repos` walks `_remote/*` on disk without consulting peer status; mirrors only age out via GC | E-009, O-009, O-010, M-005 |
-| 6 | Token `expires_days` that does not parse silently creates a never-expiring token; no lifetime cap | `.parse::<u32>().ok()` then `.flatten()` in `create_token` | J-005 |
-| 7 | Compromised or malicious sister can ban every linked peer, create unbounded stub peers, push unbounded reason text, and its bans cannot be overridden locally (reconcile re-applies) | `apply_ban_event` validates name and git URL only; reason, `banned_by`, count unbounded; reconcile re-bans | H-014, H-015, H-016, H-017 |
-| 8 | Gossip table entries can be hijacked by name and flooded to evict corroborated candidates; names are not validated at report time and are unbounded in length | `GossipTable::report` overwrites URLs for an existing name; 500 cap evicts by `last_seen`; only emptiness checked | F-004, F-007, F-008, F-009, G-010 |
-| 9 | Error text from core leaks to anonymous or token callers in the PR API; repo existence oracles | `json_error(BAD_GATEWAY, &e.to_string())` in list, detail, create, comment, merge; `authorize` resolves the name before checking the token scope; `uid-for-name` ignores visibility and is used by token creation | L-009, L-007, J-004 |
-| 10 | Rate limiter: one shared bucket behind a reverse proxy, per-request O(peers) S3 reads before counting, IPv6 rotation, `unknown` key; `rate_limit_override` has no setter | `client_ip` takes the proxy-forwarded address from core's `addr.ip()` only; `peer_override_for_ip` runs `list_all_peers` first | P-005, P-006, P-007, P-008, D-018 |
-| 11 | A BrowseOnly peer's PR tab still sends the user's credential; credential lookup ignores `banned` and `access_level` | core `merges` branch checks neither; `handler_credential_lookup` checks transport only | E-010, E-011 |
-| 12 | Delete of a banned peer erases the ban (and the public ban list entry), then re-add is allowed | `domain::peer::delete` is unconditional | D-010 |
-| 13 | `/_api/repos` reports `200 []` when core is down; failures cached as empty for 60 s; list parse failure hides all of a peer's repos | `unwrap_or_default()` in `visible_repos` and `fetch_repos` callers; `PeerReposCache::put` stores failures | I-012, O-004, P-018 |
-| 14 | Federation `listen` and `own_*_base_url` unvalidated: the whole router is guarded only by one shared token over plain HTTP, and a non-loopback bind is accepted | `Config::load_from` validates only seeds; core has `require_loopback` for its side | A-012, A-016 |
-| 15 | No cache headers: tokened `/_api/repos` answers lack `Cache-Control: private, no-store`/`Vary`; the one-time token page lacks `no-store`; secrets input is a plain text field | `json_response` sets only content type; `render_page` is a bare fragment | I-010, I-011, R-010, section 5 row 8 |
-| 16 | Peer data volume and shape not bounded or validated (repo count, name charset, description length), fed into the index, search, fork description | `fetch_repos` caps bytes only | O-005, N-010 |
-| 17 | Downgrade drops fields written by a newer binary (bans disappear when an old binary rewrites a peer) | CAS put of the old struct without `banned` | U-006 |
-| 18 | No signing or nonce on instance-to-instance bearer secrets; sister secrets never expire or rotate; peer-to-peer has no version negotiation | design | X-004, U-004 |
-| 19 | Peer URLs may carry userinfo, which would then appear in logs, banners and the page | `validate_url` accepts `https://user:pass@host`; errors embed the URL | R-003, R-004, C-018 |
-| 20 | Fork leaves an empty repo if seeding fails; no size or quota limit on forks | `seed_from_remote` creates the destination before copying | N-008, N-009 |
-| 21 | Token `last_used_at` is a bucket write per authorised request | `touch_token_last_used` | J-018 |
-| 22 | Federation HTML pages and relayed headers: unclear wrapping by core's layout and security headers; any header federation sets passes through core | proxy strips only hop-by-hop headers | B-015, B-016 |
+| Rank | Weakness | Why (code) | Cases | Status |
+|---|---|---|---|---|
+| 1 | Credentials and sister secrets are bound to a peer NAME, not to its URL or identity, and are not purged when a peer is deleted | `domain::peer::delete` removes only the peer object; `.conf/peer-tokens/<uid>/<name>.json` stays; a re-added or auto-linked peer with the same name receives users' secrets in `post_comment`; no identity (key, instance id) is pinned in `verify_instance` | D-007, D-008, K-005, C-023, H-022 | Fixed (purge and link binding). Open: no identity is pinned (C-023) |
+| 2 | Hostile or slow gossip seed can stall federation startup and the tick, and force unbounded outbound probing | `bootstrap_seeds` runs before `run_server` binds; `announce_once` verifies every returned candidate sequentially with no count cap (the inbound path caps at 64); 10 s per dial | F-012, F-013, F-006, F-016 | Fixed. Open: no global cap on announce probes (F-006) |
+| 3 | Candidate `git_base_url` is never probed, and is used by core for `git fetch` and fork; auto-link or sister stubs accept it with scheme-only validation; ssh hosts are not pinned and a dash-leading host is not rejected by this code | `verify_instance` dials only the web URL; `validate_url` checks prefix and whitespace; `peer_guard` pins only non-ssh | C-014, C-015, C-016, G-009 | Fixed |
+| 4 | Anonymous `/_remote/<peer>/<repo>` triggers outbound `git fetch` (no auth, no rate limit, no timeout or size cap visible) and creates mirror directories, holding a per-repo lock that search also takes | `handler_remote_repo` has no login gate; `open_remote_mirror_at` fetches on every call; `fetch_remote_url` passes only guard args | M-002, M-003, M-007, M-008, N-009 | Fixed. Open: fork quota, ref and tree bounds |
+| 5 | Data of banned, deleted or privatised peer repos stays searchable | `list_synced_peer_repos` walks `_remote/*` on disk without consulting peer status; mirrors only age out via GC | E-009, O-009, O-010, M-005 | Fixed for search; files stay on disk until GC |
+| 6 | Token `expires_days` that does not parse silently creates a never-expiring token; no lifetime cap | `.parse::<u32>().ok()` then `.flatten()` in `create_token` | J-005 | Fixed |
+| 7 | Compromised or malicious sister can ban every linked peer, create unbounded stub peers, push unbounded reason text, and its bans cannot be overridden locally (reconcile re-applies) | `apply_ban_event` validates name and git URL only; reason, `banned_by`, count unbounded; reconcile re-bans | H-014, H-015, H-016, H-017 | Fixed (caps, sticky unban) |
+| 8 | Gossip table entries can be hijacked by name and flooded to evict corroborated candidates; names are not validated at report time and are unbounded in length | `GossipTable::report` overwrites URLs for an existing name; 500 cap evicts by `last_seen`; only emptiness checked | F-004, F-007, F-008, F-009, G-010 | Fixed |
+| 9 | Error text from core leaks to anonymous or token callers in the PR API; repo existence oracles | `json_error(BAD_GATEWAY, &e.to_string())` in list, detail, create, comment, merge; `authorize` resolves the name before checking the token scope; `uid-for-name` ignores visibility and is used by token creation | L-009, L-007, J-004 | Fixed |
+| 10 | Rate limiter: one shared bucket behind a reverse proxy, per-request O(peers) S3 reads before counting, IPv6 rotation, `unknown` key; `rate_limit_override` has no setter | `client_ip` takes the proxy-forwarded address from core's `addr.ip()` only; `peer_override_for_ip` runs `list_all_peers` first | P-005, P-006, P-007, P-008, D-018 | Fixed; behind a proxy it needs `trust_forwarded_for` |
+| 11 | A BrowseOnly peer's PR tab still sends the user's credential; credential lookup ignores `banned` and `access_level` | core `merges` branch checks neither; `handler_credential_lookup` checks transport only | E-010, E-011 | Fixed |
+| 12 | Delete of a banned peer erases the ban (and the public ban list entry), then re-add is allowed | `domain::peer::delete` is unconditional | D-010 | Fixed |
+| 13 | `/_api/repos` reports `200 []` when core is down; failures cached as empty for 60 s; list parse failure hides all of a peer's repos | `unwrap_or_default()` in `visible_repos` and `fetch_repos` callers; `PeerReposCache::put` stores failures | I-012, O-004, P-018 | Core-down and retry fixed. Open: one malformed entry still hides a peer's whole list (P-018) |
+| 14 | Federation `listen` and `own_*_base_url` unvalidated: the whole router is guarded only by one shared token over plain HTTP, and a non-loopback bind is accepted | `Config::load_from` validates only seeds; core has `require_loopback` for its side | A-012, A-016 | Fixed |
+| 15 | No cache headers: tokened `/_api/repos` answers lack `Cache-Control: private, no-store`/`Vary`; the one-time token page lacks `no-store`; secrets input is a plain text field | `json_response` sets only content type; `render_page` is a bare fragment | I-010, I-011, R-010, section 5 row 8 | Fixed |
+| 16 | Peer data volume and shape not bounded or validated (repo count, name charset, description length), fed into the index, search, fork description | `fetch_repos` caps bytes only | O-005, N-010 | Names, descriptions and topics bounded. Open: repo count |
+| 17 | Downgrade drops fields written by a newer binary (bans disappear when an old binary rewrites a peer) | CAS put of the old struct without `banned` | U-006 | Open |
+| 18 | No signing or nonce on instance-to-instance bearer secrets; sister secrets never expire or rotate; peer-to-peer has no version negotiation | design | X-004, U-004 | Open (sister status can now be ended) |
+| 19 | Peer URLs may carry userinfo, which would then appear in logs, banners and the page | `validate_url` accepts `https://user:pass@host`; errors embed the URL | R-003, R-004, C-018 | Fixed |
+| 20 | Fork leaves an empty repo if seeding fails; no size or quota limit on forks | `seed_from_remote` creates the destination before copying | N-008, N-009 | Open |
+| 21 | Token `last_used_at` is a bucket write per authorised request | `touch_token_last_used` | J-018 | Open |
+| 22 | Federation HTML pages and relayed headers: unclear wrapping by core's layout and security headers; any header federation sets passes through core | proxy strips only hop-by-hop headers | B-015, B-016 | Pages are now framed by core. Header relay unchanged (B-015) |
 
 ### How to start executing
 
 1. Build (see 1.3), bring the lab up (section 7), run `smoke`.
-2. Run the ranked weaknesses first, in order, each as: reproduce by hand with the listed cases, then write the automated test from 6.2, then fix, then rerun the case.
+2. Run the ranked weaknesses that are still open first, in order, each as: reproduce by hand with the listed cases, then write an automated test, then fix, then rerun the case. Then confirm the fixed ones by hand.
 3. Then run groups C, E, F, H, I, L and P in the strict pass where possible, then the remaining groups, then the browser checklist.
 4. Record each result next to its ID (pass, fail with evidence, `UNVERIFIED` resolved to a fact) so this file becomes the execution log.
