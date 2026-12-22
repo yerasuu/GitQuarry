@@ -16,6 +16,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, account, send, serve_core_tracker_api, spawn_tracker};
+use gitquarry_wire::tracker::{IssueFlagDto, IssueFlagRequest};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -535,4 +536,52 @@ async fn the_issue_schema_holds_the_fields_an_answer_sends() {
     assert_eq!(fields(&schemas["Issue"]), sent(&issue));
     let comments = json(&fx.get(&format!("/issues/{number}/comments"), &alice).await);
     assert_eq!(fields(&schemas["IssueComment"]), sent(&comments["items"][0]));
+}
+
+#[tokio::test]
+async fn locked_and_pinned_are_read_but_never_written_here() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let number = fx.file(&alice, "bug", "").await;
+    let path = format!("/issues/{number}");
+    let fresh = json(&fx.get(&path, &alice).await);
+    assert_eq!(fresh["locked"], false);
+    assert_eq!(fresh["pinned"], false);
+
+    let link = fx.ctx.tracker.as_ref().unwrap();
+    for flag in [IssueFlagDto::Locked, IssueFlagDto::Pinned] {
+        let req = IssueFlagRequest {
+            actor: "alice".to_string(),
+            is_moderator: true,
+            flag,
+            enabled: true,
+            expected_version: None,
+        };
+        assert!(
+            gitquarry_core::tracker_client::set_issue_flag(link, &fx.repo, number, &req)
+                .await
+                .unwrap()
+        );
+    }
+    let flagged = json(&fx.get(&path, &alice).await);
+    assert_eq!(flagged["locked"], true);
+    assert_eq!(flagged["pinned"], true);
+    let listed = json(&fx.get("/issues", &alice).await);
+    assert_eq!(listed["items"][0]["pinned"], true);
+
+    for field in ["locked", "pinned"] {
+        let page = fx.patch(&path, &alice, json!({ field: false }), None).await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{field}: {}", page.body);
+        assert_eq!(code(&page), "invalid_parameter");
+    }
+    let still = json(&fx.get(&path, &alice).await);
+    assert_eq!(still["locked"], true);
+    assert_eq!(still["pinned"], true);
+
+    // A developer's token still comments on a locked issue: every API
+    // write already needs developer.
+    let page = fx
+        .post(&format!("{path}/comments"), &alice, json!({ "body": "noted" }))
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
 }

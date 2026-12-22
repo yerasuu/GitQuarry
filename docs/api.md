@@ -172,6 +172,10 @@ owner's permission), so a reporter who files issues in the web UI can't
 through the API. Editing a comment is its author's alone, a developer's
 included (`forbidden` otherwise, as the tracker answers it); deleting one
 is its author's or any developer's, as the web UI lets moderators.
+An issue's `locked` and `pinned` are read-only here, set by a developer
+from the web UI: while `locked`, only developers may comment or edit a
+comment, which every API write already needs; `pinned` puts it first on
+the web UI's issue list while open, at most 3 per repo.
 
 `q` is the issue search syntax, at most 512 bytes and 16 terms:
 `is:open`/`is:closed`, `label:` (each one must match), `no:label`,

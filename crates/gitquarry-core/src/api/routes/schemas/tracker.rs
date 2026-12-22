@@ -32,6 +32,8 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
             },
             "description": "`null` while open and on an issue closed before reasons were recorded; `unknown` is a reason a newer tracker records.",
         })),
+        "locked": { "type": "boolean", "description": "Only developers of the repo may comment while set. Read-only: set from the web UI." },
+        "pinned": { "type": "boolean", "description": "Listed first on the repo's issue list while open; at most 3 per repo. Read-only: set from the web UI." },
     }));
     let choice = |what: &str| {
         json!({

@@ -98,6 +98,10 @@ pub(in crate::api) struct IssueBody {
     closed_by: Option<String>,
     closed_at: Option<String>,
     close_reason: Option<CloseReason>,
+    /// Read-only here: locking is the web UI's, for a developer of the repo.
+    locked: bool,
+    /// Read-only here, as [`Self::locked`].
+    pinned: bool,
 }
 
 impl From<IssueSummary> for IssueBody {
@@ -121,6 +125,8 @@ impl From<IssueSummary> for IssueBody {
             closed_by: issue.closed_by,
             closed_at: issue.closed_at,
             close_reason: issue.close_reason.map(CloseReason::from),
+            locked: issue.locked,
+            pinned: issue.pinned,
         }
     }
 }
