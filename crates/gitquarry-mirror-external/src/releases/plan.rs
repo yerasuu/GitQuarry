@@ -24,9 +24,12 @@ pub enum ReleaseSkip {
     /// deletion travels (§9.5), and keeps it when the mirror's deletions are
     /// off or the tag is outside its patterns.
     DeletedOn(ReleaseSide),
-    /// A deletion the mirror's `Confirm` mode would queue: the queue holds
-    /// refs only, so nothing is deleted.
+    /// A deletion the mirror's `Confirm` mode queued, waiting for a user to
+    /// approve it (`deletion::approve_release`).
     DeletionNeedsConfirm,
+    /// A deletion a user discarded from the queue (`deletion::cancel_release`);
+    /// it stays undone until the release changes, under `Auto` too.
+    DeletionCancelled,
     /// A deletion held back with every other one of the pass: over the
     /// mirror's cap, or most linked releases vanished from one listing.
     DeletionBlocked,

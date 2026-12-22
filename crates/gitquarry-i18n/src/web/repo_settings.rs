@@ -510,6 +510,10 @@ msg!(deletions_refused_sha_changed() {
     Locale::Es => "el ref cambió desde que se planeó el borrado; revísalo otra vez.",
     Locale::En => "the ref changed since the deletion was planned; review it again.",
 });
+msg!(deletions_refused_release_changed() {
+    Locale::Es => "la release cambió desde que se planeó el borrado; revísala otra vez.",
+    Locale::En => "the release changed since the deletion was planned; review it again.",
+});
 msg!(deletions_refused_cancelled() {
     Locale::Es => "ese borrado fue descartado.",
     Locale::En => "that deletion was discarded.",

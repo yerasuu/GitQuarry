@@ -2,6 +2,7 @@
 //! tag, apply, then write every tag's status in one mirror write.
 
 use super::assets::{self, AssetPass, AssetSkip, TagAssets};
+use super::confirm::{self, Reached};
 use super::delete::{self, Candidate, Doomed, Survivor, Verdict};
 use super::{ReleasePlan, ReleaseReport, ReleaseSide, ReleaseSkip, plan_release, resolve};
 use crate::access::{self, ExternalMirror, RefDeletionMode, ReleaseSyncState};
@@ -21,8 +22,8 @@ mod status;
 mod target;
 
 use state::{Local, Remote, mass_vanish, remote_maybe_draft, synced, tag_synced};
-use status::{CONFLICT_TEXT, skip_text};
-pub(super) use status::{rate_limited, redact};
+use status::CONFLICT_TEXT;
+pub(super) use status::{rate_limited, redact, skip_text};
 pub(super) use target::Target;
 
 pub(in crate::releases) fn now_unix() -> u64 {
@@ -65,8 +66,9 @@ pub(super) async fn run(
             .collect();
 
     // A forge deletion acts only on a fresh listing: after a 304 the forge's
-    // side is what the links remember, not what the forge holds now.
-    let may_delete_remote = mirror.deletions == RefDeletionMode::Auto
+    // side is what the links remember, not what the forge holds now. A
+    // `Confirm` one is queued against the id that listing holds.
+    let may_delete_remote = mirror.deletions != RefDeletionMode::Off
         && mirror.direction.allows_push()
         && links.values().any(|l| synced(l) && !locals.contains_key(&l.tag));
     let offered_etag = match may_delete_remote {
@@ -129,6 +131,7 @@ pub(super) async fn run(
     }
 
     let mut candidates = Vec::new();
+    let mut reached = Reached::default();
     let mut status = mirror.release_status.clone();
     status.retain(|tag, _| tags.contains(tag));
     let mut asset_status = mirror.release_asset_status.clone();
@@ -153,6 +156,7 @@ pub(super) async fn run(
             clean = false;
             continue;
         }
+        reached.judged.insert(tag.to_string());
         let local = locals.remove(tag);
         let remote = remotes.get(tag);
         let local_digest = local.as_ref().map(|l| local_fields(&l.meta).digest());
@@ -200,7 +204,7 @@ pub(super) async fn run(
                         clean = false;
                         continue;
                     }
-                    Verdict::Delete => {
+                    verdict @ (Verdict::Delete | Verdict::Queue) => {
                         clean = false;
                         let doomed = match (local, remote) {
                             (Some(local), None) => Doomed::Local { etag: local.etag },
@@ -213,11 +217,7 @@ pub(super) async fn run(
                                 continue;
                             }
                         };
-                        candidates.push(Candidate {
-                            tag: tag.to_string(),
-                            asset: None,
-                            doomed,
-                        });
+                        candidates.push(Candidate::new(tag, None, doomed, matches!(verdict, Verdict::Queue)));
                         continue;
                     }
                 }
@@ -269,6 +269,9 @@ pub(super) async fn run(
                 plan,
                 ReleasePlan::InSync | ReleasePlan::Link | ReleasePlan::Create(_) | ReleasePlan::Update(_)
             );
+        if both_sides {
+            reached.assets_unjudged.insert(tag.to_string());
+        }
         let asset_inputs = match both_sides {
             true if !caps.binary_assets => {
                 if let Some(local) = &local {
@@ -360,6 +363,7 @@ pub(super) async fn run(
                 prior: mirror.release_asset_status.get(tag),
             };
             let mut states = assets::sync_tag(&target, pass, tag_assets, trigger, &mut report, &mut candidates).await;
+            reached.assets_unjudged.remove(tag);
             let others: usize = asset_status
                 .iter()
                 .filter(|(other, _)| other.as_str() != tag)
@@ -379,11 +383,14 @@ pub(super) async fn run(
             }
         }
     }
-    if !asset_status.is_empty() || !report.assets_backing_off.is_empty() {
+    // A queued deletion has to be seen again from a fresh listing once it
+    // is approved, not from a 304 over the listing it was found in.
+    if !asset_status.is_empty() || !report.assets_backing_off.is_empty() || !candidates.is_empty() {
         clean = false;
     }
 
-    if report.postponed.is_none() && !candidates.is_empty() {
+    if report.postponed.is_none() {
+        reached.tags = tags;
         let repo = repo_name(resolved).await?;
         let run = delete::Run {
             ctx,
@@ -396,7 +403,9 @@ pub(super) async fn run(
             repo: &repo,
             vanished,
         };
-        delete::apply(run, candidates, &mut report, &mut status, &mut asset_status).await;
+        let candidates =
+            confirm::settle(&run, candidates, &reached, &mut report, &mut status, &mut asset_status).await?;
+        delete::apply(&run, candidates, &mut report, &mut status, &mut asset_status).await;
     }
 
     // An ETag names one state of the list. Once this pass wrote to the

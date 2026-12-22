@@ -23,7 +23,10 @@ pub enum AssetSkip {
     /// Linked and now missing on this side, and the mirror's deletions are
     /// off or the tag is outside its patterns.
     DeletedOn(ReleaseSide),
+    /// Queued under `Confirm`, waiting for a user to approve it.
     DeletionNeedsConfirm,
+    /// Discarded from the queue by a user.
+    DeletionCancelled,
     DeletionBlocked,
     /// The forge refuses to delete or replace it (an immutable release).
     Immutable,

@@ -91,7 +91,8 @@ pub(super) fn skip_text(skip: AssetSkip) -> &'static str {
         AssetSkip::Direction(ReleaseSide::Local) => "the mirror's direction does not pull",
         AssetSkip::DeletedOn(ReleaseSide::Remote) => "deleted on the forge; this mirror does not delete it here",
         AssetSkip::DeletedOn(ReleaseSide::Local) => "deleted here; this mirror does not delete it on the forge",
-        AssetSkip::DeletionNeedsConfirm => "deleted on one side; asset deletions are not queued for confirmation",
+        AssetSkip::DeletionNeedsConfirm => "deleted on one side; the deletion waits for approval in the mirror's queue",
+        AssetSkip::DeletionCancelled => "deleted on one side; a user discarded the deletion in the mirror's queue",
         AssetSkip::DeletionBlocked => delete::BLOCKED_TEXT,
         AssetSkip::Immutable => IMMUTABLE_TEXT,
         AssetSkip::Signature => {
@@ -487,7 +488,7 @@ pub(super) async fn sync_tag(
                         report.asset_conflicts.push((tag.to_string(), name.to_string()));
                         continue;
                     }
-                    AssetVerdict::Delete => {
+                    verdict @ (AssetVerdict::Delete | AssetVerdict::Queue) => {
                         let doomed = match (local, remote) {
                             (Some(l), None) => Doomed::LocalAsset {
                                 sha256: l.sha256.clone(),
@@ -498,11 +499,12 @@ pub(super) async fn sync_tag(
                                 continue;
                             }
                         };
-                        candidates.push(Candidate {
-                            tag: tag.to_string(),
-                            asset: Some(name.to_string()),
+                        candidates.push(Candidate::new(
+                            tag,
+                            Some(name),
                             doomed,
-                        });
+                            matches!(verdict, AssetVerdict::Queue),
+                        ));
                         continue;
                     }
                 }

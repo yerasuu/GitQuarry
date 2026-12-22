@@ -3,7 +3,8 @@
 //! ways between a repo and a mirror with `sync_releases` on, three-way
 //! against the mirror's [`crate::release_link`] records, and its assets
 //! per asset (`assets`, §9.3). A release deleted on one side is deleted on the other only
-//! under the mirror's `Auto` deletions, within its cap, audited, and into
+//! under the mirror's `Auto` deletions, or once approved in the deletion
+//! queue under `Confirm` (`confirm`), within its cap, audited, and into
 //! the release trash when the deletion is local (`delete`, §9.5). A release
 //! changed on both sides is a conflict unless the mirror's
 //! `on_diverge.releases` level settles it (`resolve`, §6.2).
@@ -14,6 +15,7 @@
 //! API is far too slow for the pre-serve bound.
 
 mod assets;
+mod confirm;
 mod delete;
 mod pass;
 mod plan;

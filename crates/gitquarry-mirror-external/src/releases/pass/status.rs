@@ -21,14 +21,17 @@ pub(in crate::releases) fn redact(mirror: &ExternalMirror, e: &anyhow::Error) ->
     ))
 }
 
-pub(super) fn skip_text(skip: ReleaseSkip) -> &'static str {
+pub(in crate::releases) fn skip_text(skip: ReleaseSkip) -> &'static str {
     match skip {
         ReleaseSkip::TagNotSynced => "tag not synced on both sides",
         ReleaseSkip::Direction(ReleaseSide::Remote) => "the mirror's direction does not push",
         ReleaseSkip::Direction(ReleaseSide::Local) => "the mirror's direction does not pull",
         ReleaseSkip::DeletedOn(ReleaseSide::Remote) => "deleted on the forge; this mirror does not delete it here",
         ReleaseSkip::DeletedOn(ReleaseSide::Local) => "deleted here; this mirror does not delete it on the forge",
-        ReleaseSkip::DeletionNeedsConfirm => "deleted on one side; release deletions are not queued for confirmation",
+        ReleaseSkip::DeletionNeedsConfirm => {
+            "deleted on one side; the deletion waits for approval in the mirror's queue"
+        }
+        ReleaseSkip::DeletionCancelled => "deleted on one side; a user discarded the deletion in the mirror's queue",
         ReleaseSkip::DeletionBlocked => delete::BLOCKED_TEXT,
         ReleaseSkip::HiddenDraft => {
             "missing from the forge's listing but last seen there as a draft (or not known not to be one); \

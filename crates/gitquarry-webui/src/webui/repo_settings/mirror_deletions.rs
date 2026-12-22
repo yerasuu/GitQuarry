@@ -103,6 +103,7 @@ fn decision_refused_text(refused: &DecisionRefused, locale: gitquarry_i18n::Loca
         DecisionRefused::NotFound => t::deletions_refused_not_found(locale),
         DecisionRefused::ShaChanged => t::deletions_refused_sha_changed(locale),
         DecisionRefused::Cancelled => t::deletions_refused_cancelled(locale),
+        DecisionRefused::ReleaseChanged => t::deletions_refused_release_changed(locale),
     }
 }
 

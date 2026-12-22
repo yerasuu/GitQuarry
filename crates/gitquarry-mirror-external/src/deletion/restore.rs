@@ -12,7 +12,7 @@
 //! can't write that side). Recording the restored sha with the other side
 //! still missing would make the next run plan the very deletion again.
 
-use super::pending::{self, PendingDeletion, PendingStatus};
+use super::pending::{self, PendingDeletion, PendingKind, PendingStatus};
 use super::plan::DeletionSide;
 use crate::access::{self, ExternalMirror};
 use anyhow::{Result, bail};
@@ -84,7 +84,9 @@ pub struct RestorePlan {
 /// Whether `record` can be restored now: applied, not restored, and within
 /// `mirror`'s retention.
 pub fn restorable(mirror: &ExternalMirror, record: &PendingDeletion) -> bool {
-    record.status == PendingStatus::Applied && !pending::expired(record, &pending::retention_cutoff(mirror))
+    record.kind == PendingKind::Ref
+        && record.status == PendingStatus::Applied
+        && !pending::expired(record, &pending::retention_cutoff(mirror))
 }
 
 /// What [`restore_deleted_ref`] would do, with every check it makes but

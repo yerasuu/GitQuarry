@@ -2,7 +2,9 @@
 //! is deleted on the other, under the mirror's `deletions` mode, direction,
 //! tag patterns and per-run cap, the same rules a deleted ref follows (§7).
 //!
-//! Only `Auto` deletes. A local deletion goes to the release trash
+//! `Auto` deletes; `Confirm` queues the deletion (`deletion::PendingRelease`)
+//! and deletes it once a user approved it, against the etag, sha256 or forge
+//! id it was judged on (`confirm`). A local deletion goes to the release trash
 //! (`Remote::trash_release_at`, §8.2) so it can be restored; a forge deletion
 //! is only issued for the release id the link recorded, found again in a
 //! fresh listing.
@@ -16,6 +18,7 @@ use super::assets::{self, AssetSkip};
 use super::pass::{Target, rate_limited, redact};
 use super::{ReleaseReport, ReleaseSide, ReleaseSkip};
 use crate::access::{ExternalMirror, RefDeletionMode, ReleaseSyncState};
+use crate::deletion::{DeletionSide, PendingRelease};
 use crate::engine::SyncTrigger;
 use crate::release_link::{self, ExternalReleaseLink};
 use anyhow::{Result, bail};
@@ -41,6 +44,8 @@ pub(super) const BLOCKED_TEXT: &str = "release deletions held back this run; see
 pub(super) enum Verdict {
     /// Deleted on the side that still has it.
     Delete,
+    /// The same deletion under `Confirm`: queued, and deleted once approved.
+    Queue,
     /// The surviving side is not the release the link recorded.
     Conflict,
     Leave(ReleaseSkip),
@@ -87,20 +92,23 @@ pub(super) fn judge(
     if survivor.maybe_hidden_draft {
         return Verdict::Leave(ReleaseSkip::HiddenDraft);
     }
-    if mirror.deletions == RefDeletionMode::Confirm {
-        return Verdict::Leave(ReleaseSkip::DeletionNeedsConfirm);
-    }
+    // Before the queue: an approved deletion the forge refused would
+    // otherwise be asked again every sweep.
     let immutable_before = matches!(prior, Some(ReleaseSyncState::Skipped(text)) if text == IMMUTABLE_TEXT);
     if target == ReleaseSide::Remote && immutable_before && !matches!(trigger, SyncTrigger::Manual) {
         return Verdict::Leave(ReleaseSkip::Immutable);
     }
-    Verdict::Delete
+    match mirror.deletions {
+        RefDeletionMode::Confirm => Verdict::Queue,
+        _ => Verdict::Delete,
+    }
 }
 
 /// What an asset deleted on one side gets: [`judge`]'s rules, except that
 /// a forge asset can't be a hidden draft.
 pub(super) enum AssetVerdict {
     Delete,
+    Queue,
     Conflict,
     Leave(AssetSkip),
 }
@@ -128,14 +136,14 @@ pub(super) fn judge_asset(
     if !allowed {
         return AssetVerdict::Leave(AssetSkip::Direction(target));
     }
-    if mirror.deletions == RefDeletionMode::Confirm {
-        return AssetVerdict::Leave(AssetSkip::DeletionNeedsConfirm);
-    }
     let immutable_before = matches!(prior, Some(ReleaseSyncState::Skipped(text)) if text == assets::IMMUTABLE_TEXT);
     if target == ReleaseSide::Remote && immutable_before && !matches!(trigger, SyncTrigger::Manual) {
         return AssetVerdict::Leave(AssetSkip::Immutable);
     }
-    AssetVerdict::Delete
+    match mirror.deletions {
+        RefDeletionMode::Confirm => AssetVerdict::Queue,
+        _ => AssetVerdict::Delete,
+    }
 }
 
 /// What a planned deletion removes.
@@ -158,6 +166,14 @@ impl Doomed {
             Doomed::Remote { .. } | Doomed::RemoteAsset { .. } => ReleaseSide::Remote,
         }
     }
+
+    fn precondition(&self) -> String {
+        match self {
+            Doomed::Local { etag } => etag.clone(),
+            Doomed::LocalAsset { sha256 } => sha256.clone(),
+            Doomed::Remote { id } | Doomed::RemoteAsset { id } => id.to_string(),
+        }
+    }
 }
 
 pub(super) struct Candidate {
@@ -165,6 +181,41 @@ pub(super) struct Candidate {
     /// The asset of the release of `tag` to delete; `None` for the release.
     pub(super) asset: Option<String>,
     pub(super) doomed: Doomed,
+    /// [`Doomed`]'s value a queue entry records it by
+    /// (`PendingDeletion::precondition`).
+    precondition: String,
+    /// Judged under `Confirm`: it goes to the queue, and is only applied once
+    /// an entry at the same precondition was approved.
+    pub(super) queued: bool,
+    /// The user who approved its queue entry; `None` for an `Auto` deletion,
+    /// which the mirror itself decides.
+    pub(super) decided_by: Option<String>,
+}
+
+impl Candidate {
+    pub(super) fn new(tag: &str, asset: Option<&str>, doomed: Doomed, queued: bool) -> Self {
+        Candidate {
+            tag: tag.to_string(),
+            asset: asset.map(str::to_string),
+            precondition: doomed.precondition(),
+            doomed,
+            queued,
+            decided_by: None,
+        }
+    }
+
+    /// The queue's key for it.
+    pub(super) fn pending(&self) -> PendingRelease<'_> {
+        PendingRelease {
+            side: match self.doomed.side() {
+                ReleaseSide::Local => DeletionSide::Local,
+                ReleaseSide::Remote => DeletionSide::Remote,
+            },
+            tag: &self.tag,
+            asset: self.asset.as_deref(),
+            precondition: &self.precondition,
+        }
+    }
 }
 
 /// The per-asset states of a pass, tag -> name -> state.
@@ -195,16 +246,83 @@ pub(super) struct Run<'a> {
     pub(super) vanished: Option<String>,
 }
 
-/// Applies `candidates` all or none, like the ref phase: more candidates
-/// than the cap the ref phase left, or a listing [`Run::vanished`] calls
-/// untrustworthy, hold every one back.
+/// Why `candidates` must all be held back, or `None`: more of them than the
+/// cap the ref phase left, or a listing [`Run::vanished`] calls
+/// untrustworthy. Holds for `Confirm` as for `Auto`, so a listing gone wrong
+/// can't flood the queue either.
 ///
 /// Unlike refs, an empty forge listing alone is no circuit breaker:
 /// deleting a repo's last release or two is ordinary. The cap alone isn't
 /// enough either, since it is per run and a listing that keeps hiding the
 /// same releases would empty this side a cap at a time.
+pub(super) fn breaker(run: &Run<'_>, candidates: &[Candidate]) -> Option<String> {
+    let cap = run.mirror.deletion_cap().saturating_sub(run.spent);
+    let over_cap = u32::try_from(candidates.len()).unwrap_or(u32::MAX) > cap;
+    match &run.vanished {
+        Some(reason) => Some(format!("{reason} Held back: {}", held_back(candidates))),
+        None if over_cap => Some(format!(
+            "release deletions blocked: {} release(s) to delete is over the {cap} left of this mirror's cap this \
+             run; nothing was deleted. Raise max_deletions_per_run or delete them by hand. Held back: {}",
+            candidates.len(),
+            held_back(candidates)
+        )),
+        None => None,
+    }
+}
+
+/// Marks every one of `candidates` held back for `message`, audited when
+/// the block starts or its candidates change rather than once per sweep.
+pub(super) async fn hold_back(
+    run: &Run<'_>,
+    candidates: Vec<Candidate>,
+    message: String,
+    report: &mut ReleaseReport,
+    status: &mut BTreeMap<String, ReleaseSyncState>,
+    asset_status: &mut AssetStatus,
+) {
+    let (ctx, mirror) = (run.ctx, run.mirror);
+    let blocked = ReleaseSyncState::Skipped(BLOCKED_TEXT.to_string());
+    let prior = |c: &Candidate| match &c.asset {
+        None => run.prior.get(&c.tag),
+        Some(name) => run.prior_assets.get(&c.tag).and_then(|assets| assets.get(name)),
+    };
+    if candidates.iter().any(|c| prior(c) != Some(&blocked)) {
+        gitquarry_core::storage::audit::record(
+            ctx.backend().as_ref(),
+            &ctx.cipher,
+            &format!("mirror:{}", mirror.id),
+            crate::deletion::AUDIT_DELETION_BLOCKED,
+            run.repo,
+            Some(format!("{}: {message}", mirror.id)),
+        )
+        .await;
+    }
+    warn!(repo = %run.resolved.uid, mirror = %mirror.id, %message, "release deletions blocked");
+    for candidate in candidates {
+        match candidate.asset {
+            None => {
+                status.insert(candidate.tag.clone(), blocked.clone());
+                report.skipped.push((candidate.tag, ReleaseSkip::DeletionBlocked));
+            }
+            Some(name) => {
+                asset_status
+                    .entry(candidate.tag.clone())
+                    .or_default()
+                    .insert(name.clone(), blocked.clone());
+                report
+                    .assets_skipped
+                    .push((candidate.tag, name, AssetSkip::DeletionBlocked));
+            }
+        }
+    }
+    report.deletions_blocked = Some(message);
+}
+
+/// Applies `candidates` all or none, like the ref phase: a [`breaker`]
+/// holds every one back. Each is deleted as the user who approved it, or as
+/// the mirror.
 pub(super) async fn apply(
-    run: Run<'_>,
+    run: &Run<'_>,
     candidates: Vec<Candidate>,
     report: &mut ReleaseReport,
     status: &mut BTreeMap<String, ReleaseSyncState>,
@@ -214,57 +332,9 @@ pub(super) async fn apply(
         return;
     }
     let (ctx, mirror) = (run.ctx, run.mirror);
-    let actor = format!("mirror:{}", mirror.id);
-    let cap = mirror.deletion_cap().saturating_sub(run.spent);
-    let over_cap = u32::try_from(candidates.len()).unwrap_or(u32::MAX) > cap;
-    let message = match run.vanished {
-        Some(reason) => Some(format!("{reason} Held back: {}", held_back(&candidates))),
-        None if over_cap => Some(format!(
-            "release deletions blocked: {} release(s) to delete is over the {cap} left of this mirror's cap this \
-             run; nothing was deleted. Raise max_deletions_per_run or delete them by hand. Held back: {}",
-            candidates.len(),
-            held_back(&candidates)
-        )),
-        None => None,
-    };
-    if let Some(message) = message {
-        // A block that holds every sweep is audited when it starts or its
-        // candidates change, not once per sweep.
-        let blocked = ReleaseSyncState::Skipped(BLOCKED_TEXT.to_string());
-        let prior = |c: &Candidate| match &c.asset {
-            None => run.prior.get(&c.tag),
-            Some(name) => run.prior_assets.get(&c.tag).and_then(|assets| assets.get(name)),
-        };
-        if candidates.iter().any(|c| prior(c) != Some(&blocked)) {
-            gitquarry_core::storage::audit::record(
-                ctx.backend().as_ref(),
-                &ctx.cipher,
-                &actor,
-                crate::deletion::AUDIT_DELETION_BLOCKED,
-                run.repo,
-                Some(format!("{}: {message}", mirror.id)),
-            )
-            .await;
-        }
-        warn!(repo = %run.resolved.uid, mirror = %mirror.id, %message, "release deletions blocked");
-        for candidate in candidates {
-            match candidate.asset {
-                None => {
-                    status.insert(candidate.tag.clone(), blocked.clone());
-                    report.skipped.push((candidate.tag, ReleaseSkip::DeletionBlocked));
-                }
-                Some(name) => {
-                    asset_status
-                        .entry(candidate.tag.clone())
-                        .or_default()
-                        .insert(name.clone(), blocked.clone());
-                    report
-                        .assets_skipped
-                        .push((candidate.tag, name, AssetSkip::DeletionBlocked));
-                }
-            }
-        }
-        report.deletions_blocked = Some(message);
+    let mirror_actor = format!("mirror:{}", mirror.id);
+    if let Some(message) = breaker(run, &candidates) {
+        hold_back(run, candidates, message, report, status, asset_status).await;
         return;
     }
 
@@ -277,6 +347,7 @@ pub(super) async fn apply(
             api: run.api,
             tag: &candidate.tag,
         };
+        let actor = candidate.decided_by.as_deref().unwrap_or(&mirror_actor);
         if let Some(name) = &candidate.asset {
             let side = candidate.doomed.side();
             let mut set = |state: Option<ReleaseSyncState>| {
@@ -289,9 +360,10 @@ pub(super) async fn apply(
                     asset_status.remove(&candidate.tag);
                 }
             };
-            match target.delete_asset(name, &candidate.doomed, &actor, run.repo).await {
+            match target.delete_asset(name, &candidate.doomed, actor, run.repo).await {
                 Ok(Applied::Deleted) => {
                     set(None);
+                    spend(run, &candidate).await;
                     report.assets_deleted.push((candidate.tag.clone(), name.clone(), side));
                 }
                 Ok(Applied::Immutable) => {
@@ -316,8 +388,9 @@ pub(super) async fn apply(
             }
             continue;
         }
-        match target.delete(&candidate.doomed, &actor, run.repo).await {
+        match target.delete(&candidate.doomed, actor, run.repo).await {
             Ok(Applied::Deleted) => {
+                spend(run, &candidate).await;
                 status.remove(&candidate.tag);
                 asset_status.remove(&candidate.tag);
                 report.deleted.push((candidate.tag, candidate.doomed.side()));
@@ -349,6 +422,19 @@ pub(super) async fn apply(
             deleted = report.deleted.len(),
             "releases deleted"
         );
+    }
+}
+
+/// Removes the queue entry of an approved deletion that landed. Logged, not
+/// returned: the deletion did land, and the next pass drops an entry whose
+/// release is gone from both sides.
+async fn spend(run: &Run<'_>, candidate: &Candidate) {
+    if candidate.decided_by.is_none() {
+        return;
+    }
+    let (ctx, uid, mirror) = (run.ctx, &run.resolved.uid, run.mirror);
+    if let Err(e) = crate::deletion::remove_release_entry(ctx, uid, &mirror.id, candidate.pending()).await {
+        warn!(repo = %uid, mirror = %mirror.id, tag = %candidate.tag, error = %format!("{e:#}"), "deleted, but couldn't clear its queue entry");
     }
 }
 

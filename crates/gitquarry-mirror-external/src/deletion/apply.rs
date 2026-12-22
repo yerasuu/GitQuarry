@@ -7,8 +7,8 @@
 //! on the forge, a manifest compare-and-swap here.
 
 use super::pending::{
-    AUDIT_DELETION_APPLIED, AUDIT_DELETION_BLOCKED, AUDIT_DELETION_PENDING, PendingStatus, discard_applied,
-    list_pending, record_applied, record_pending, remove_queued,
+    AUDIT_DELETION_APPLIED, AUDIT_DELETION_BLOCKED, AUDIT_DELETION_PENDING, PendingKind, PendingStatus,
+    discard_applied, list_pending, record_applied, record_pending, remove_queued,
 };
 use super::plan::{DeletionBlock, DeletionCandidate, DeletionDecision, DeletionSide, ProtectedRefs, plan_deletions};
 use crate::access::{self, ExternalMirror, RefStatusReason};
@@ -136,9 +136,12 @@ pub(crate) async fn run_deletions(
     };
     let mut approved = Vec::with_capacity(plan.candidates.len());
     for candidate in &plan.candidates {
-        let entry = queue
-            .iter()
-            .find(|e| !e.status.is_record() && e.side == candidate.side && e.ref_name == candidate.ref_name);
+        let entry = queue.iter().find(|e| {
+            e.kind == PendingKind::Ref
+                && !e.status.is_record()
+                && e.side == candidate.side
+                && e.ref_name == candidate.ref_name
+        });
         match (plan.decision, entry) {
             // A user's "don't" outlives a later switch to `Auto`; only a new
             // sha, which `record_pending` queues afresh, undoes it.

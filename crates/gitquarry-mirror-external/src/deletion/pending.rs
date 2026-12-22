@@ -5,7 +5,9 @@
 //! One object per `(side, ref)` under
 //! `repos/<uid>/mirrors/<id>/pending-deletions`, hand-built for the same
 //! reason as `access::mr_links_collection`: the path needs the repo's `Uid`
-//! and the mirror's id at runtime.
+//! and the mirror's id at runtime. The release phase queues its deletions in
+//! the same collection, as [`PendingKind::Release`] entries under names of
+//! their own (`super::release_queue`).
 
 use super::plan::{DeletionCandidate, DeletionClass, DeletionDecision, DeletionPlan, DeletionSide};
 use crate::access::{self, ExternalMirror};
@@ -71,6 +73,20 @@ impl PendingStatus {
     }
 }
 
+/// What a queued deletion removes.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PendingKind {
+    /// A branch or tag. The default because every entry written before
+    /// release deletions were queued is one, and carries no kind.
+    #[default]
+    Ref,
+    /// A release, or one of its assets when [`PendingDeletion::asset`] is
+    /// set. Never an [`PendingStatus::Applied`] record: a local one goes to
+    /// the release trash, which is what restores it.
+    Release,
+}
+
 /// One queued deletion.
 ///
 /// The record of who decided what and at which sha, which is also what a
@@ -102,6 +118,22 @@ pub struct PendingDeletion {
     pub restored_by: Option<String>,
     #[serde(default)]
     pub restored_at: Option<String>,
+    #[serde(default)]
+    pub kind: PendingKind,
+    /// The release's tag; only on a [`PendingKind::Release`] entry, whose
+    /// `ref_name` and `expected_sha` stay empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tag: String,
+    /// The asset's file name, when the entry deletes one asset rather than
+    /// the release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
+    /// What a [`PendingKind::Release`] deletion is applied against, as the
+    /// run judged it: the local release's etag, the local asset's sha256, or
+    /// the forge's id of the release or asset. An approval only counts for
+    /// this value; a release that moved on is queued afresh.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub precondition: String,
 }
 
 impl PendingDeletion {
@@ -117,6 +149,10 @@ impl PendingDeletion {
             decided_at: None,
             restored_by: None,
             restored_at: None,
+            kind: PendingKind::Ref,
+            tag: String::new(),
+            asset: None,
+            precondition: String::new(),
         }
     }
 }
@@ -141,6 +177,9 @@ pub enum DecisionRefused {
     ShaChanged,
     /// Approving an entry a user already cancelled.
     Cancelled,
+    /// The release or asset was queued again against another etag, sha256
+    /// or forge id since the user saw it.
+    ReleaseChanged,
 }
 
 impl std::fmt::Display for DecisionRefused {
@@ -149,6 +188,7 @@ impl std::fmt::Display for DecisionRefused {
             DecisionRefused::NotFound => "no such pending deletion",
             DecisionRefused::ShaChanged => "the ref changed since this deletion was planned; review it again",
             DecisionRefused::Cancelled => "this deletion was cancelled",
+            DecisionRefused::ReleaseChanged => "the release changed since this deletion was planned; review it again",
         })
     }
 }
@@ -177,10 +217,14 @@ fn entry_name(side: DeletionSide, ref_name: &str) -> String {
     let mut name = String::with_capacity(side.as_str().len() + 1 + ref_name.len() * 2);
     name.push_str(side.as_str());
     name.push('-');
-    for byte in ref_name.bytes() {
+    push_hex(&mut name, ref_name);
+    name
+}
+
+pub(super) fn push_hex(name: &mut String, text: &str) {
+    for byte in text.bytes() {
         let _ = write!(name, "{byte:02x}");
     }
-    name
 }
 
 fn unix_now() -> u64 {
@@ -194,8 +238,9 @@ pub(super) fn now() -> String {
     gitquarry_core::storage::audit::format_unix_secs(unix_now())
 }
 
-/// Prefix of every applied-deletion record's name. Queue entries start with
-/// a side (`local-`, `remote-`), so the two never share a name.
+/// Prefix of every applied-deletion record's name. Ref entries start with
+/// a side (`local-`, `remote-`) and release entries with `release-` or
+/// `asset-`, so none shares a name.
 const APPLIED_PREFIX: &str = "applied-";
 
 /// Every queued deletion of one mirror, whatever its status, in ref order.
@@ -224,8 +269,11 @@ pub(super) async fn list_named(
         }
     }
     entries.sort_by(|(_, a), (_, b)| {
-        a.ref_name
-            .cmp(&b.ref_name)
+        (a.kind == PendingKind::Release)
+            .cmp(&(b.kind == PendingKind::Release))
+            .then(a.ref_name.cmp(&b.ref_name))
+            .then(a.tag.cmp(&b.tag))
+            .then(a.asset.cmp(&b.asset))
             .then(a.side.as_str().cmp(b.side.as_str()))
             .then(a.created_at.cmp(&b.created_at))
     });
@@ -255,7 +303,8 @@ pub async fn restore_points(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -
     for mirror in access::list_external_mirrors(backend, cipher, uid).await? {
         let cutoff = retention_cutoff(&mirror);
         for (_name, record) in list_named(backend, cipher, uid, &mirror.id).await? {
-            if record.status == PendingStatus::Applied && !expired(&record, &cutoff) {
+            if record.kind == PendingKind::Ref && record.status == PendingStatus::Applied && !expired(&record, &cutoff)
+            {
                 points.push(RestorePoint {
                     mirror_id: mirror.id.clone(),
                     record,
@@ -266,8 +315,9 @@ pub async fn restore_points(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -
     Ok(points)
 }
 
-/// Brings the queue in line with `plan`, so that it holds exactly the
-/// plan's candidates, beside the records of applied deletions. Idempotent: the same plan twice writes nothing the
+/// Brings the ref entries of the queue in line with `plan`, so that they
+/// are exactly the plan's candidates, beside the records of applied
+/// deletions and the release entries, which the release phase keeps. Idempotent: the same plan twice writes nothing the
 /// second time.
 ///
 /// - A candidate already queued at the same sha keeps its entry and status,
@@ -307,7 +357,7 @@ pub async fn record_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str, plan: 
         let (Some(entry), Some(etag)) = (entry, etag) else {
             continue;
         };
-        if entry.status.is_record() {
+        if entry.status.is_record() || entry.kind != PendingKind::Ref {
             continue;
         }
         match wanted.get(&name) {
@@ -395,18 +445,67 @@ async fn decide(
     actor: &str,
     to: PendingStatus,
 ) -> Result<()> {
+    let detail = format!(
+        "mirror {mirror_id}: {} {} at {}",
+        entry.side.as_str(),
+        entry.ref_name,
+        entry.expected_sha
+    );
+    let decision = Decision {
+        name: entry_name(entry.side, entry.ref_name),
+        kind: PendingKind::Ref,
+        expected: entry.expected_sha,
+        detail,
+        actor,
+        to,
+    };
+    decide_entry(ctx, uid, repo, mirror_id, decision).await
+}
+
+/// One user decision on one queue entry, whatever its kind.
+pub(super) struct Decision<'a> {
+    /// The entry's object name.
+    pub(super) name: String,
+    pub(super) kind: PendingKind,
+    /// The `expected_sha` of a ref entry or the `precondition` of a release
+    /// one, as the user saw it: the entry must still hold it.
+    pub(super) expected: &'a str,
+    /// The audit entry's detail.
+    pub(super) detail: String,
+    pub(super) actor: &'a str,
+    pub(super) to: PendingStatus,
+}
+
+pub(super) async fn decide_entry(
+    ctx: &AppContext,
+    uid: &Uid,
+    repo: &str,
+    mirror_id: &str,
+    decision: Decision<'_>,
+) -> Result<()> {
+    let Decision {
+        name,
+        kind,
+        expected,
+        detail,
+        actor,
+        to,
+    } = decision;
     let backend = ctx.backend();
     let collection = pending_collection(uid, mirror_id);
-    let name = entry_name(entry.side, entry.ref_name);
     for attempt in 1..=DECIDE_MAX_RETRIES {
         let (stored, etag) = collection
             .get::<PendingDeletion>(backend.as_ref(), &ctx.cipher, &name)
             .await?;
-        let Some(mut stored) = stored else {
+        let Some(mut stored) = stored.filter(|s| !s.status.is_record() && s.kind == kind) else {
             return Err(DecisionRefused::NotFound.into());
         };
-        if stored.expected_sha != entry.expected_sha {
-            return Err(DecisionRefused::ShaChanged.into());
+        let (current, changed) = match kind {
+            PendingKind::Ref => (&stored.expected_sha, DecisionRefused::ShaChanged),
+            PendingKind::Release => (&stored.precondition, DecisionRefused::ReleaseChanged),
+        };
+        if current != expected {
+            return Err(changed.into());
         }
         if stored.status == to {
             return Ok(());
@@ -435,12 +534,7 @@ async fn decide(
                     actor,
                     action,
                     repo,
-                    Some(format!(
-                        "mirror {mirror_id}: {} {} at {}",
-                        entry.side.as_str(),
-                        entry.ref_name,
-                        entry.expected_sha
-                    )),
+                    Some(detail),
                 )
                 .await;
                 return Ok(());
@@ -452,8 +546,7 @@ async fn decide(
         }
     }
     bail!(
-        "too many CAS conflicts deciding the pending deletion of '{}' on mirror '{mirror_id}' (giving up after {DECIDE_MAX_RETRIES} attempts)",
-        entry.ref_name
+        "too many CAS conflicts deciding the pending deletion '{name}' on mirror '{mirror_id}' (giving up after {DECIDE_MAX_RETRIES} attempts)"
     )
 }
 
@@ -493,6 +586,10 @@ pub(crate) async fn record_applied(
         decided_by: Some(decided_by.to_string()),
         restored_by: None,
         restored_at: None,
+        kind: PendingKind::Ref,
+        tag: String::new(),
+        asset: None,
+        precondition: String::new(),
     };
     match pending_collection(uid, mirror_id)
         .put(ctx.backend().as_ref(), &ctx.cipher, &name, &record, None)
