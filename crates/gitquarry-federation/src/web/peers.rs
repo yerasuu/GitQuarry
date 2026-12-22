@@ -308,8 +308,13 @@ fn ban_control(csrf: &str, name: &str, peer: &Peer) -> String {
             escape_html(peer.ban_reason.as_deref().unwrap_or(""))
         )
     } else {
+        let note = if peer.sister_ban_overridden {
+            "<span class=\"muted\">unbanned here, so sisters' bans for it are ignored until it is linked anew</span><br>"
+        } else {
+            ""
+        };
         format!(
-            "<form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
+            "{note}<form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"action\" value=\"ban_peer\">\
              <input type=\"hidden\" name=\"name\" value=\"{name}\">\

@@ -254,3 +254,19 @@ async fn deleting_a_sister_lifts_its_bans_and_no_others() {
     assert!(is_banned(&state, "elsewhere").await);
     assert_eq!(listed(&state).await, ["acme", "elsewhere", "own"]);
 }
+
+#[tokio::test]
+async fn the_peers_page_says_that_sisters_bans_of_a_linked_peer_are_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    link(&state, "acme", "https://acme.example").await;
+    let note = "sisters' bans for it are ignored";
+    event(&state, "sis", "acme", BanAction::Ban).await;
+    assert!(!peers_page(&state).await.contains(note));
+
+    unban(&state, "acme").await;
+
+    let page = peers_page(&state).await;
+    assert!(page.contains(note), "{page}");
+    assert!(page.contains("set_access_level"), "{page}");
+}

@@ -215,6 +215,8 @@ serves for the running version.
   without deleting the peer: the secret goes and the bans it brought are
   lifted. A banned sister no longer has to be unbanned first, which resumed
   the ban sync until it was deleted.
+- `/_peers` says so on a linked peer whose sister ban was lifted here, since
+  sisters' bans for it are ignored from then on.
 - Deleting a sister while its ban list is being applied no longer leaves bans
   behind that nothing would lift.
 - Bans left here by a sister deleted under an earlier version are lifted at
