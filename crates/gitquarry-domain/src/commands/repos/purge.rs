@@ -61,30 +61,35 @@ pub(super) fn digest(rows: &[RepoRow]) -> String {
 /// Wipes each repo, one at a time, continuing past a failure, each only at
 /// the etag the reviewed plan read it at (`repo::purge_over`): a repo that
 /// changed since is left alone as a conflict, whatever it changed to.
-pub(super) async fn purge(ctx: &AppContext, rows: Vec<RepoRow>, actor: &str) -> Vec<PurgeResult> {
+///
+/// Every attempt is audited before anything is deleted and again with its
+/// outcome, both naming the plan digest: a wipe that fails half-way, or a
+/// process killed during one, still leaves a record that it began.
+pub(super) async fn purge(ctx: &AppContext, rows: Vec<RepoRow>, digest: &str, actor: &str) -> Vec<PurgeResult> {
     let mut results = Vec::with_capacity(rows.len());
     for row in rows {
         let resolved = ResolvedRepo {
             remote: ctx.remote_for_uid(&row.uid),
             uid: row.uid.clone(),
         };
+        let plan = format!("uid={} plan={digest}", row.uid);
+        audit(ctx, actor, "repo.purge.start", &row.full_name, plan.clone()).await;
         let outcome = match repo::purge_over(ctx, &resolved, &row.full_name, &row.config_etag).await {
-            Ok(Cas::Ok) => {
-                storage::audit::record(
-                    ctx.backend().as_ref(),
-                    &ctx.cipher,
-                    actor,
-                    "repo.purge",
-                    &row.full_name,
-                    None,
-                )
-                .await;
-                PurgeOutcome::Purged
-            }
+            Ok(Cas::Ok) => PurgeOutcome::Purged,
             Ok(Cas::Conflict) => PurgeOutcome::Conflict,
             Err(e) => PurgeOutcome::Failed(format!("{e:#}")),
         };
+        let (action, detail) = match &outcome {
+            PurgeOutcome::Purged => ("repo.purge", plan),
+            PurgeOutcome::Conflict => ("repo.purge.conflict", plan),
+            PurgeOutcome::Failed(e) => ("repo.purge.failed", format!("{plan} error={e}")),
+        };
+        audit(ctx, actor, action, &row.full_name, detail).await;
         results.push(PurgeResult { row, outcome });
     }
     results
+}
+
+async fn audit(ctx: &AppContext, actor: &str, action: &str, target: &str, detail: String) {
+    storage::audit::record(ctx.backend().as_ref(), &ctx.cipher, actor, action, target, Some(detail)).await;
 }

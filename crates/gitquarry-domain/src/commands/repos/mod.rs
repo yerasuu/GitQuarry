@@ -113,7 +113,7 @@ async fn purge_command(ctx: &AppContext, args: &Args) -> Result<()> {
              written. Plan again and review the new digest"
         );
     }
-    let results = purge::purge(ctx, rows, &operator::actor()).await;
+    let results = purge::purge(ctx, rows, &current, &operator::actor()).await;
     let state = |outcome: &PurgeOutcome| match outcome {
         PurgeOutcome::Purged => "purged",
         PurgeOutcome::Conflict => "conflict",

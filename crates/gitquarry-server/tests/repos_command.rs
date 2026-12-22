@@ -26,11 +26,15 @@ async fn instance(dir: &Path) -> AppContext {
 }
 
 fn config(dir: &Path) -> PathBuf {
+    config_on(dir, "redb")
+}
+
+fn config_on(dir: &Path, engine: &str) -> PathBuf {
     let config = dir.join("gitquarry.toml");
     gitquarry_test_support::private_file::write_private(
         &config,
         format!(
-            "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
+            "[buckets.main]\ndriver = \"local\"\nengine = {engine:?}\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
             dir.join("bucket").to_string_lossy()
         ),
     )
@@ -166,4 +170,101 @@ async fn purge_reaches_only_soft_deleted_repos_and_needs_its_acknowledgement() {
     ));
     assert_eq!(done["results"][0]["result"], "purged");
     assert_eq!(names(&json(&repos(&config, &["list"]))), ["alice/a", "alice/b"]);
+}
+
+/// The Files driver, because its delete reports a key whose lock it can't
+/// take as unconfirmed, which is how a wipe that only half lands looks.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_purge_is_audited_with_its_plan_and_error() {
+    use gitquarry_core::domain::repo;
+    use gitquarry_core::storage;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = config_on(dir.path(), "files");
+    let bucket = dir.path().join("bucket");
+    let backend = gitquarry_test_support::files_backend(&bucket);
+    let cipher = Arc::new(
+        bootstrap::get_or_create_cipher(backend.as_ref(), PASSPHRASE)
+            .await
+            .unwrap(),
+    );
+    let ctx = AppContext {
+        backend,
+        cipher,
+        ..ctx(dir.path())
+    };
+    let resolved = repo::create(&ctx, "bob/c", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let stuck = format!("repos/{}/objects/pack/stuck.pack", resolved.uid.as_str());
+    ctx.backend().put_cas(&stuck, b"pack".to_vec(), None).await.unwrap();
+    let lock = bucket.join(format!("{stuck}.s3dblock"));
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    soft_delete_past_grace(&ctx, &resolved).await;
+
+    let plan = json(&repos(&config, &["purge"]));
+    let digest = plan["plan_digest"].as_str().unwrap();
+    let failed = repos(
+        &config,
+        &["purge", "--apply", "--plan-digest", digest, "--i-understand-purge"],
+    );
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(!failed.status.success());
+    let report: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(report["results"][0]["result"], "failed");
+
+    let audit = storage::audit::list_recent_for(&ctx.backend, &ctx.cipher, "bob/c")
+        .await
+        .unwrap();
+    let entry = |action: &str| {
+        audit
+            .iter()
+            .find(|e| e.action == action)
+            .and_then(|e| e.detail.clone())
+            .unwrap_or_else(|| panic!("no {action} entry in {audit:?}"))
+    };
+    assert!(entry("repo.purge.start").contains(&format!("plan={digest}")));
+    let failure = entry("repo.purge.failed");
+    assert!(failure.contains(&format!("plan={digest}")), "{failure}");
+    assert!(failure.contains("error="), "{failure}");
+
+    // Still listed as deleted, so planning again finds and finishes it.
+    let plan = json(&repos(&config, &["purge"]));
+    assert_eq!(names(&plan), ["bob/c"]);
+    let digest = plan["plan_digest"].as_str().unwrap();
+    let done = json(&repos(
+        &config,
+        &["purge", "--apply", "--plan-digest", digest, "--i-understand-purge"],
+    ));
+    assert_eq!(done["results"][0]["result"], "purged");
+}
+
+/// `repo::delete` always stamps now; past the grace window is only
+/// reachable by writing the stamp back.
+async fn soft_delete_past_grace(ctx: &AppContext, resolved: &gitquarry_core::app::ResolvedRepo) {
+    use gitquarry_core::domain::repo;
+    use gitquarry_core::storage::{self, entities::RepoConfig};
+
+    repo::delete(ctx, resolved, "").await.unwrap();
+    let (current, etag) = resolved.remote.get_repo_config().await.unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let backdated = RepoConfig {
+        deleted_at: Some(now - repo::DELETE_GRACE_SECS - 100),
+        ..current
+    };
+    storage::settings::put_repo_config(
+        ctx.backend().as_ref(),
+        resolved.uid.as_str(),
+        &backdated,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 }
