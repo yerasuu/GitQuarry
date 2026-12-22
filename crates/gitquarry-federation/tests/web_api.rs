@@ -145,3 +145,15 @@ async fn instance_get_names_the_instance_by_its_announced_host() {
     let info = assert_name_hides(&body, &dir.path().to_string_lossy());
     assert_eq!(info.name, "git.example.org");
 }
+
+#[tokio::test]
+async fn the_repo_listing_says_so_when_core_is_down_instead_of_listing_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let app = router(Arc::clone(&state));
+    for uri in ["/_api/repos", "/_api/repos/acme/demo"] {
+        let page = send(&app, get(uri)).await;
+        assert_eq!(page.status, axum::http::StatusCode::BAD_GATEWAY, "{uri}: {}", page.body);
+        assert!(!page.body.contains("127.0.0.1"), "{}", page.body);
+    }
+}

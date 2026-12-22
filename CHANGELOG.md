@@ -91,7 +91,8 @@ serves for the running version.
   longer show the git command line or the peer's address; the detail goes to
   the log.
 - A banned federation peer can't be deleted: the ban goes with the record, so
-  unban first.
+  unban first. A peer's repo listing (`/_api/repos`) answers 502 while core is
+  unreachable, instead of an empty list that reads as "nothing public".
 - Asset download redirects are followed by hand: at most 3 hops, `https` on
   the default port to a DNS name whose resolved addresses are all public, the
   connection pinned to those addresses, no token on any hop, proxies ignored.

@@ -118,27 +118,40 @@ pub(crate) async fn handler_banned_peers_get(State(state): State_) -> Response {
 }
 
 pub(crate) async fn handler_repos_get(State(state): State_, headers: HeaderMap) -> Response {
-    let repos = visible_repos(&state, &headers).await;
-    json_response(StatusCode::OK, &repos)
+    match visible_repos(&state, &headers).await {
+        Ok(repos) => json_response(StatusCode::OK, &repos),
+        Err(e) => core_unavailable(&e),
+    }
 }
 
 pub(crate) async fn handler_repo_get(State(state): State_, Path(name): Path<String>, headers: HeaderMap) -> Response {
-    let repos = visible_repos(&state, &headers).await;
+    let repos = match visible_repos(&state, &headers).await {
+        Ok(repos) => repos,
+        Err(e) => return core_unavailable(&e),
+    };
     match repos.into_iter().find(|r| r.name == name) {
         Some(repo) => json_response(StatusCode::OK, &repo),
         None => json_error(StatusCode::NOT_FOUND, "no such repo, or no access"),
     }
 }
 
-async fn visible_repos(state: &FederationState, headers: &HeaderMap) -> Vec<RepoSummary> {
-    let mut repos = state.core.public_repos().await.unwrap_or_default();
+/// A peer reads an empty listing as "nothing public here" and may drop what
+/// it mirrored, so an unreachable core is an error the handlers turn into a
+/// 502, never `[]`.
+async fn visible_repos(state: &FederationState, headers: &HeaderMap) -> anyhow::Result<Vec<RepoSummary>> {
+    let mut repos = state.core.public_repos().await?;
     for extra in token_repos(state, headers).await {
         if !repos.iter().any(|r| r.name == extra.name) {
             repos.push(extra);
         }
     }
     repos.sort_by(|a, b| a.name.cmp(&b.name));
-    repos
+    Ok(repos)
+}
+
+fn core_unavailable(error: &anyhow::Error) -> Response {
+    tracing::error!(target: "gitquarry_federation::web::api", error = %format!("{error:#}"), "core listing failed");
+    json_error(StatusCode::BAD_GATEWAY, "repo listing unavailable, try again later")
 }
 
 /// The `private`/`limited` repos a `Bearer` token grants read access to —
