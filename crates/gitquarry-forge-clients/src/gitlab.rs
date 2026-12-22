@@ -4,13 +4,13 @@
 //! [`super::ForgeApi`] shape `github.rs` already validated against a real
 //! account.
 
-use super::{ForgeApi, MrPatch, NewRemoteMr, RemoteComment, RemoteMr, RemoteMrState};
+use super::http::ForgeHttp;
+use super::{ForgeApi, ForgeError, MrPatch, NewRemoteMr, Pacing, RemoteComment, RemoteMr, RemoteMrState};
 use anyhow::{Context, Result, bail};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
 use tracing::warn;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// One request's page size, and how many pages a list call will walk
 /// before giving up. Unpaginated single-page listings silently truncated
 /// every MR thread past the first page — a repo's comment history is
@@ -29,14 +29,18 @@ pub struct GitLabForge {
     /// percent-encoded (the API accepts either this or a numeric project
     /// id; a mirror only ever has the path, never the id).
     project_path: String,
-    token: String,
-    client: reqwest::Client,
+    http: ForgeHttp,
 }
 
 impl GitLabForge {
     /// `remote_url` is `https://<host>/<namespace...>/<project>[.git]` —
     /// already validated by `validate::validate_mirror_url` at save time.
     pub fn new(remote_url: &str, token: &str) -> Result<Self> {
+        Self::with_pacing(remote_url, token, Pacing::default())
+    }
+
+    /// [`Self::new`] with the caller's own rate-limit and write pacing.
+    pub fn with_pacing(remote_url: &str, token: &str, pacing: Pacing) -> Result<Self> {
         super::check_authority(remote_url)?;
         let (api_base, project_path) = parse_api_base_and_project(remote_url)?;
         // Same guard `github.rs`/`codeberg.rs` apply to their own
@@ -47,21 +51,11 @@ impl GitLabForge {
         for segment in project_path.split("%2F") {
             super::check_path_segment("project path segment", segment)?;
         }
-        let client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            // No redirect following. The instance's host allowlist is what
-            // decides where a mirror may make this server open connections;
-            // a 302 from an allowed host would otherwise pick a different
-            // destination — including one inside the network the server
-            // sits in — after that check already passed.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .context("building the GitLab HTTP client")?;
+        let http = ForgeHttp::new(token, pacing).context("building the GitLab HTTP client")?;
         Ok(GitLabForge {
             api_base,
             project_path,
-            token: token.to_string(),
-            client,
+            http,
         })
     }
 
@@ -72,8 +66,10 @@ impl GitLabForge {
         )
     }
 
-    fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
-        self.client.request(method, url).header("PRIVATE-TOKEN", &self.token)
+    fn request(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
+        self.http
+            .request(method, url)
+            .header("PRIVATE-TOKEN", self.http.token())
     }
 }
 
@@ -197,14 +193,17 @@ struct GlNewNote<'a> {
     body: &'a str,
 }
 
-async fn ok_json<T: for<'de> Deserialize<'de>>(forge: &GitLabForge, resp: reqwest::Response, url: &str) -> Result<T> {
-    let status = resp.status();
-    if !status.is_success() {
-        bail!("{}", super::error_body(resp, url, &forge.token).await);
-    }
+async fn json<T: for<'de> Deserialize<'de>>(resp: reqwest::Response, url: &str) -> Result<T> {
     resp.json()
         .await
         .with_context(|| format!("{url} returned malformed JSON"))
+}
+
+impl GitLabForge {
+    async fn get_json<T: for<'de> Deserialize<'de>>(&self, url: &str) -> Result<T> {
+        let resp = self.http.send(self.request(Method::GET, url)).await?;
+        json(resp, url).await
+    }
 }
 
 #[async_trait::async_trait]
@@ -220,12 +219,7 @@ impl ForgeApi for GitLabForge {
             let url = self.mrs_url(&format!(
                 "?state=all&order_by=updated_at&sort=desc&per_page={PER_PAGE}&page={page}"
             ));
-            let resp = self
-                .request(reqwest::Method::GET, &url)
-                .send()
-                .await
-                .with_context(|| format!("couldn't reach {url}"))?;
-            let mrs: Vec<GlMergeRequest> = ok_json(self, resp, &url).await?;
+            let mrs: Vec<GlMergeRequest> = self.get_json(&url).await?;
             let last_page = mrs.len() < PER_PAGE;
             let before = out.len();
             out.extend(
@@ -244,31 +238,23 @@ impl ForgeApi for GitLabForge {
 
     async fn get_merge_request(&self, number: u64) -> Result<Option<RemoteMr>> {
         let url = self.mrs_url(&format!("/{number}"));
-        let resp = self
-            .request(reqwest::Method::GET, &url)
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+        match self.get_json::<GlMergeRequest>(&url).await {
+            Ok(mr) => Ok(Some(mr.into())),
+            Err(e) if matches!(e.downcast_ref(), Some(ForgeError::Status { status: 404, .. })) => Ok(None),
+            Err(e) => Err(e),
         }
-        Ok(Some(ok_json::<GlMergeRequest>(self, resp, &url).await?.into()))
     }
 
     async fn create_merge_request(&self, new: NewRemoteMr) -> Result<RemoteMr> {
         let url = self.mrs_url("");
-        let resp = self
-            .request(reqwest::Method::POST, &url)
-            .json(&GlNewMr {
-                source_branch: &new.head,
-                target_branch: &new.base,
-                title: &new.title,
-                description: &new.body,
-            })
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        Ok(ok_json::<GlMergeRequest>(self, resp, &url).await?.into())
+        let req = self.request(Method::POST, &url).json(&GlNewMr {
+            source_branch: &new.head,
+            target_branch: &new.base,
+            title: &new.title,
+            description: &new.body,
+        });
+        let resp = self.http.send(req).await?;
+        Ok(json::<GlMergeRequest>(resp, &url).await?.into())
     }
 
     async fn update_merge_request(&self, number: u64, patch: MrPatch) -> Result<()> {
@@ -280,34 +266,18 @@ impl ForgeApi for GitLabForge {
             Some(RemoteMrState::Closed) => Some("close"),
             Some(RemoteMrState::Merged) | None => None,
         };
-        let resp = self
-            .request(reqwest::Method::PUT, &url)
-            .json(&GlPatchMr {
-                title: patch.title.as_deref(),
-                description: patch.body.as_deref(),
-                state_event,
-            })
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            bail!("{}", super::error_body(resp, &url, &self.token).await);
-        }
+        let req = self.request(Method::PUT, &url).json(&GlPatchMr {
+            title: patch.title.as_deref(),
+            description: patch.body.as_deref(),
+            state_event,
+        });
+        self.http.send(req).await?;
         Ok(())
     }
 
     async fn accept_merge_request(&self, number: u64) -> Result<RemoteMr> {
         let url = self.mrs_url(&format!("/{number}/merge"));
-        let resp = self
-            .request(reqwest::Method::PUT, &url)
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            bail!("{}", super::error_body(resp, &url, &self.token).await);
-        }
+        self.http.send(self.request(Method::PUT, &url)).await?;
         // Unlike GitHub's merge response (bare `{sha, merged, message}`),
         // GitLab's merge response is the full updated MR object — but
         // re-fetching anyway keeps this path identical to `github.rs` and
@@ -324,12 +294,7 @@ impl ForgeApi for GitLabForge {
                 "{}/projects/{}/merge_requests/{number}/notes?per_page={PER_PAGE}&page={page}",
                 self.api_base, self.project_path
             );
-            let resp = self
-                .request(reqwest::Method::GET, &url)
-                .send()
-                .await
-                .with_context(|| format!("couldn't reach {url}"))?;
-            let notes: Vec<GlNote> = ok_json(self, resp, &url).await?;
+            let notes: Vec<GlNote> = self.get_json(&url).await?;
             let last_page = notes.len() < PER_PAGE;
             // GitLab mixes real comments with system notes ("changed the
             // description", "marked as ready", ...) in the same list,
@@ -357,12 +322,10 @@ impl ForgeApi for GitLabForge {
             self.api_base, self.project_path
         );
         let resp = self
-            .request(reqwest::Method::POST, &url)
-            .json(&GlNewNote { body })
-            .send()
-            .await
-            .with_context(|| format!("couldn't reach {url}"))?;
-        let note: GlNote = ok_json(self, resp, &url).await?;
+            .http
+            .send(self.request(Method::POST, &url).json(&GlNewNote { body }))
+            .await?;
+        let note: GlNote = json(resp, &url).await?;
         Ok(RemoteComment {
             id: note.id,
             author: note.author.username,
