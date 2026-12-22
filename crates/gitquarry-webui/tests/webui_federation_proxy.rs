@@ -267,6 +267,7 @@ async fn an_unreachable_federation_is_a_bad_gateway() {
     let app = gitquarry_webui::webui::router(Arc::new(federated(dir.path(), "http://127.0.0.1:1".to_string())));
     let response = get(&app, "/_api/instance", None).await;
     assert_eq!(response.status, StatusCode::BAD_GATEWAY);
+    assert!(!response.body.contains("127.0.0.1"), "{}", response.body);
 }
 
 #[tokio::test]

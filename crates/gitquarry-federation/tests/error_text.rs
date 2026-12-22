@@ -1,0 +1,200 @@
+//! What a failed request says to whoever made it: never a bucket path, a
+//! loopback or peer URL, or a peer's own text (CWE-209).
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use gitquarry_federation::access;
+use gitquarry_federation::entities::{Peer, PeerAccessLevel};
+use gitquarry_federation::state::FederationState;
+use gitquarry_federation::web::router;
+use gitquarry_test_support::{Page, federation_state, send};
+use gitquarry_wire::Uid;
+use s3db::{Backend, Cas, DeleteOutcome};
+use std::path::Path;
+use std::sync::Arc;
+
+const BUCKET_PATH: &str = "/srv/internal/bucket";
+
+/// Fails everything the way a real driver does, naming where it looked.
+#[derive(Debug)]
+struct Down;
+
+#[async_trait::async_trait]
+impl Backend for Down {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        anyhow::bail!("reading {BUCKET_PATH}/{key}")
+    }
+    async fn put_cas(&self, key: &str, _body: Vec<u8>, _expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        anyhow::bail!("writing {BUCKET_PATH}/{key}")
+    }
+    async fn delete(&self, key: &str) -> anyhow::Result<DeleteOutcome> {
+        anyhow::bail!("deleting {BUCKET_PATH}/{key}")
+    }
+    async fn delete_many(&self, _keys: &[String]) -> anyhow::Result<DeleteOutcome> {
+        anyhow::bail!("deleting under {BUCKET_PATH}")
+    }
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        anyhow::bail!("listing {BUCKET_PATH}/{prefix}")
+    }
+    async fn put_stream(&self, key: &str, _source: &Path) -> anyhow::Result<()> {
+        anyhow::bail!("writing {BUCKET_PATH}/{key}")
+    }
+    async fn get_stream(&self, key: &str, _dest: &Path) -> anyhow::Result<()> {
+        anyhow::bail!("reading {BUCKET_PATH}/{key}")
+    }
+    async fn get_range(&self, key: &str, _offset: u64, _len: u64) -> anyhow::Result<Vec<u8>> {
+        anyhow::bail!("reading {BUCKET_PATH}/{key}")
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+async fn serve(app: axum::Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+async fn post(state: &Arc<FederationState>, path: &str, content_type: &str, body: impl Into<Body>) -> Page {
+    let req = Request::post(path)
+        .header("x-gitquarry-user", "alice")
+        .header("x-gitquarry-user-uid", "alice-uid")
+        .header("content-type", content_type)
+        .body(body.into())
+        .unwrap();
+    send(&router(Arc::clone(state)), req).await
+}
+
+/// `acme` at `url`, `Full`, with a credential of `alice-uid` for it.
+async fn link_acme(state: &FederationState, url: &str) {
+    let peer = Peer {
+        name: "acme".to_string(),
+        web_base_url: url.to_string(),
+        git_base_url: url.to_string(),
+        access_level: PeerAccessLevel::Full,
+        link_id: "link-1".to_string(),
+        ..Default::default()
+    };
+    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+        .await
+        .unwrap();
+    let uid = Uid::from("alice-uid".to_string());
+    access::set_peer_credential(state.backend.as_ref(), &state.cipher, &uid, &peer, "secret", "")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_storage_failure_never_shows_the_bucket_on_a_page() {
+    let core = serve(
+        axum::Router::new()
+            .route(
+                "/_internal/repos/uid-for-name",
+                axum::routing::get(|| async { axum::Json(serde_json::json!({ "uid": "repo-uid" })) }),
+            )
+            .route(
+                "/_internal/authorize",
+                axum::routing::post(|| async { axum::Json(serde_json::json!({ "ok": true })) }),
+            ),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(FederationState {
+        backend: Arc::new(Down),
+        ..Arc::unwrap_or_clone(federation_state(dir.path(), &format!("{core}/_internal")))
+    });
+    for (path, form) in [
+        ("/_account/tokens", "action=create&label=x&repos=alice%2Fdemo"),
+        ("/_account/tokens", "action=revoke&uid=some-uid"),
+        ("/_account/tokens", "action=link_peer&peer=acme&secret=s"),
+        ("/_account/tokens", "action=unlink_peer&peer=acme"),
+        ("/_peers", "action=delete_peer&name=acme"),
+        ("/_peers", "action=set_access_level&name=acme&access_level=full"),
+        ("/_peers", "action=ban_peer&name=acme&reason=spam"),
+        ("/_peers", "action=unban_peer&name=acme"),
+        ("/_peers", "action=set_rate_limit&name=acme&rate_limit=5"),
+    ] {
+        let page = post(&state, path, "application/x-www-form-urlencoded", form).await;
+        assert!(!page.body.contains(BUCKET_PATH), "{form}: {}", page.body);
+        assert!(
+            page.body.contains("try again later") || page.body.contains("still"),
+            "{form}: {}",
+            page.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_bad_form_still_says_what_is_wrong_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1/_internal");
+    for (path, form, told) in [
+        ("/_account/tokens", "action=create&label=x", "at least one repo"),
+        (
+            "/_account/tokens",
+            "action=link_peer&peer=nobody&secret=s",
+            "no such linked peer",
+        ),
+        (
+            "/_account/tokens",
+            "action=link_peer&peer=nobody",
+            "empty or too-long secret",
+        ),
+        (
+            "/_peers",
+            "action=add_peer&name=acme&web_base_url=nope",
+            "invalid instance URL",
+        ),
+        ("/_peers", "action=ban_peer&name=acme", "a ban needs a reason"),
+    ] {
+        let page = post(&state, path, "application/x-www-form-urlencoded", form).await;
+        assert!(page.body.contains(told), "{form}: {}", page.body);
+    }
+}
+
+#[tokio::test]
+async fn a_peer_that_refuses_a_comment_is_reported_without_its_text_or_address() {
+    let peer = serve(axum::Router::new().route(
+        "/_api/pulls/comment",
+        axum::routing::post(|| async { (StatusCode::FORBIDDEN, "<b>visit evil.example</b>") }),
+    ))
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1/_internal");
+    link_acme(&state, &peer).await;
+    let comment = serde_json::json!({ "peer": "acme", "repo": "acme/demo", "number": 1, "body": "hi" }).to_string();
+    let page = post(&state, "/_remote_pulls/comment", "application/json", comment).await;
+    assert_eq!(page.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(page.body, r#"{"error":"the peer refused the comment (403)"}"#);
+}
+
+#[tokio::test]
+async fn a_fork_that_fails_never_names_core_or_the_peer_url() {
+    let peer = serve(axum::Router::new().route(
+        "/_api/repos",
+        axum::routing::get(|| async { axum::Json(serde_json::json!([{ "name": "acme/demo", "description": null }])) }),
+    ))
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1/_internal");
+    link_acme(&state, &peer).await;
+    let fork = |source: &str| {
+        serde_json::json!({
+            "peer_name": "acme", "source_repo_name": source, "dest_full_name": "alice/demo",
+            "dest_owner_kind": "user", "dest_owner_uid": "alice-uid", "acting_username": "alice",
+        })
+        .to_string()
+    };
+    let core_down = post(&state, "/_internal-out/fork", "application/json", fork("acme/demo")).await;
+    assert!(core_down.body.contains(r#""ok":false"#), "{}", core_down.body);
+    assert!(!core_down.body.contains("127.0.0.1"), "{}", core_down.body);
+
+    let unlisted = post(&state, "/_internal-out/fork", "application/json", fork("acme/other")).await;
+    assert!(
+        unlisted.body.contains("lists no public repo acme/other"),
+        "{}",
+        unlisted.body
+    );
+}

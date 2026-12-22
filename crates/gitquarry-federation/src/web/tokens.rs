@@ -10,6 +10,7 @@
 
 use crate::entities::{AccessToken, Peer};
 use crate::state::State_;
+use crate::user_error::explain;
 use crate::web::session::{escape_html, forwarded_csrf, forwarded_user, forwarded_user_uid};
 use crate::{access, domain};
 use axum::extract::{Form, State};
@@ -110,7 +111,7 @@ pub(crate) async fn handler_tokens_post(
         "revoke" => match domain::token::revoke(state.backend.as_ref(), &state.cipher, &username, &form.uid).await {
             Ok(true) => "revoked.".to_string(),
             Ok(false) => "no such token.".to_string(),
-            Err(e) => format!("revoke failed: {e:#}"),
+            Err(e) => explain("revoking the token", &e),
         },
         "link_peer" => {
             match domain::peer_credential::set(
@@ -124,7 +125,7 @@ pub(crate) async fn handler_tokens_post(
             .await
             {
                 Ok(()) => "credential linked.".to_string(),
-                Err(e) => e.to_string(),
+                Err(e) => explain("linking the credential", &e),
             }
         }
         "unlink_peer" => {
@@ -132,7 +133,7 @@ pub(crate) async fn handler_tokens_post(
                 .await
             {
                 Ok(()) => "credential unlinked.".to_string(),
-                Err(e) => format!("unlink failed: {e:#}"),
+                Err(e) => explain("unlinking the credential", &e),
             }
         }
         other => format!("unknown action: {other}"),
@@ -221,7 +222,7 @@ async fn create_token(
     {
         Ok(Some((_token, secret))) => Ok(secret),
         Ok(None) => Err("token id collided, try again.".to_string()),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(explain("creating the token", &e)),
     }
 }
 

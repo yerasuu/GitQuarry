@@ -5,7 +5,8 @@
 use crate::access;
 use crate::access::PeerCredential;
 use crate::entities::Peer;
-use anyhow::{Result, bail};
+use crate::user_error::UserError;
+use anyhow::Result;
 use gitquarry_wire::Uid;
 use s3db::{Backend, Cipher};
 
@@ -20,9 +21,9 @@ pub async fn set(
     secret: &str,
     label: &str,
 ) -> Result<()> {
-    access::validate_peer_credential(secret, label)?;
+    access::validate_peer_credential(secret, label).map_err(UserError::from_check)?;
     let Some(peer) = access::get_peer(backend, cipher, peer_name).await? else {
-        bail!("no such linked peer: {peer_name}");
+        return Err(UserError::new(format!("no such linked peer: {peer_name}")).into());
     };
     access::set_peer_credential(backend, cipher, user_uid, &peer, secret, label).await
 }

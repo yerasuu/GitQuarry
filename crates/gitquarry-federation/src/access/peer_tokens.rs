@@ -22,6 +22,7 @@
 
 use crate::entities::Peer;
 use crate::time::now_secs;
+use crate::user_error::UserError;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::format_unix_secs;
@@ -199,10 +200,12 @@ pub async fn delete_peer_credential(
     collection
         .delete(backend, cipher, peer_name)
         .await
-        .context("couldn't delete the credential, it is still linked")?;
+        .context(UserError::new("couldn't delete the credential, it is still linked"))?;
     super::history::forget_deleted_history(backend, &collection)
         .await
-        .context("credential unlinked, but a sealed copy of its secret is still in the bucket")
+        .context(UserError::new(
+            "credential unlinked, but a sealed copy of its secret is still in the bucket",
+        ))
 }
 
 /// Deletes the credential every user, and the sister handshake under the

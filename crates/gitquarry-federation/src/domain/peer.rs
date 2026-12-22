@@ -7,10 +7,11 @@ use crate::entities::{Peer, PeerAccessLevel};
 use crate::instance_client::{check_git_base_url, verify_instance};
 use crate::sister::{self, BanAction, BanEventWire};
 use crate::time::now_secs;
+use crate::user_error::UserError;
 use crate::validate::{
     PeerTransport, require_same_host, validate_ban_reason, validate_git_base_url, validate_web_base_url,
 };
-use anyhow::{Result, bail};
+use anyhow::Result;
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cas, Cipher};
@@ -51,23 +52,28 @@ pub async fn add(
     auto_linked: bool,
     transport: PeerTransport,
 ) -> Result<Option<Cas>> {
-    access::validate_peer_name(name)?;
-    validate_web_base_url(web_base_url, transport)?;
-    validate_git_base_url(git_base_url, transport)?;
+    access::validate_peer_name(name).map_err(UserError::from_check)?;
+    validate_web_base_url(web_base_url, transport).map_err(UserError::from_check)?;
+    validate_git_base_url(git_base_url, transport).map_err(UserError::from_check)?;
     let (existing, etag) = Peer::get(backend, cipher, name).await?;
     if let Some(existing) = &existing
         && existing.banned
     {
-        bail!(
+        return Err(UserError::new(format!(
             "'{name}' was previously banned ({}) — unban it first",
             existing.ban_reason.as_deref().unwrap_or("no reason recorded")
-        );
+        ))
+        .into());
     }
     if auto_linked {
-        require_same_host(web_base_url, git_base_url)?;
+        require_same_host(web_base_url, git_base_url).map_err(UserError::from_check)?;
     }
-    check_git_base_url(git_base_url, transport).await?;
-    verify_instance(web_base_url, transport).await?;
+    check_git_base_url(git_base_url, transport)
+        .await
+        .map_err(UserError::from_check)?;
+    verify_instance(web_base_url, transport)
+        .await
+        .map_err(UserError::from_check)?;
     let stub = existing.filter(Peer::is_stub);
     let peer = Peer {
         name: name.to_string(),
@@ -144,12 +150,15 @@ pub async fn set_rate_limit_override(
 /// unlink can be retried. Even then a later link under the same name never
 /// receives it: credentials are bound to [`Peer::link_id`].
 pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<()> {
-    access::validate_peer_name(name)?;
+    access::validate_peer_name(name).map_err(UserError::from_check)?;
     if access::get_peer(backend, cipher, name)
         .await?
         .is_some_and(|peer| peer.banned)
     {
-        bail!("'{name}' is banned: unban it before deleting it, or the ban is lost");
+        return Err(UserError::new(format!(
+            "'{name}' is banned: unban it before deleting it, or the ban is lost"
+        ))
+        .into());
     }
     // The secret goes first, so the sister can't bring back a ban lifted next.
     access::purge_peer_credentials(backend, cipher, name).await?;
@@ -173,7 +182,7 @@ pub async fn ban(
     banned_by: &str,
     transport: PeerTransport,
 ) -> Result<bool> {
-    validate_ban_reason(reason)?;
+    validate_ban_reason(reason).map_err(UserError::from_check)?;
     let reason = reason.trim();
     let (peer, etag) = Peer::get(backend, cipher, name).await?;
     let Some(mut peer) = peer else {

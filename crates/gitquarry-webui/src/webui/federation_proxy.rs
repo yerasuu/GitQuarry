@@ -81,7 +81,12 @@ pub async fn send(
     }
     let resp = match req.send().await {
         Ok(resp) => resp,
-        Err(e) => return (StatusCode::BAD_GATEWAY, format!("couldn't reach federation: {e}")).into_response(),
+        Err(e) => {
+            // The error names federation's loopback address, and `/_api/*`
+            // answers anyone.
+            tracing::warn!(target: "webui::federation_proxy", error = %format!("{:#}", anyhow::Error::new(e)), "couldn't reach gitquarry-federation");
+            return (StatusCode::BAD_GATEWAY, "federation is unreachable, try again later").into_response();
+        }
     };
     let status = resp.status();
     let mut builder = Response::builder().status(status.as_u16());

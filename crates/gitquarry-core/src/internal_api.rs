@@ -489,6 +489,20 @@ fn fork_rejected(reason: impl Into<String>) -> Response {
     )
 }
 
+/// What the user who asked for the fork is told. A fetch failure carries
+/// git's command line and stderr, the peer's address and local paths, so
+/// only this server being busy is passed on as it is.
+fn fork_failure_reason(peer: &str, repo: &str, error: &anyhow::Error) -> String {
+    if let Some(busy) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::mirror::peer::PeerFetchBusy>())
+    {
+        return busy.to_string();
+    }
+    tracing::warn!(target: "gitquarry::internal_api", peer, repo, error = %format!("{error:#}"), "couldn't fork from a peer");
+    "couldn't copy the repo from the peer, try again later".to_string()
+}
+
 /// Whether `acting_username` controls the namespace `dest_owner_kind`
 /// `dest_owner_uid` names — their own user uid, or a group they hold at
 /// least [`Permission::Owner`] on (anywhere in its ancestor chain, same bar
@@ -562,6 +576,6 @@ pub async fn handler_fork_from_remote(State(ctx): State<Arc<AppContext>>, body: 
             },
         ),
         Ok(None) => fork_rejected(format!("{} already exists", req.dest_full_name)),
-        Err(e) => fork_rejected(e.to_string()),
+        Err(e) => fork_rejected(fork_failure_reason(&req.peer_label, &req.source_repo_name, &e)),
     }
 }

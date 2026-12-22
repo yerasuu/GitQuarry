@@ -237,3 +237,26 @@ async fn a_refused_merge_request_is_told_apart_from_a_failure() {
     let (status, _) = body_status(handler_mr_merge(State(ctx), merge).await).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// The reason is shown to the user who asked for the fork; git's own failure
+/// names its command line, the peer's address and this server's paths.
+#[tokio::test]
+async fn a_fork_whose_fetch_fails_says_so_without_git_s_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::lab_peers(dir.path()));
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await;
+    let body = serde_json::to_vec(&serde_json::json!({
+        "source_git_base_url": "http://127.0.0.1:1",
+        "source_repo_name": "acme/demo",
+        "dest_full_name": "alice/demo",
+        "dest_owner_kind": "user",
+        "dest_owner_uid": alice.uid,
+        "description": null,
+        "peer_label": "instance-b",
+        "acting_username": "alice",
+    }))
+    .unwrap();
+    let (_, json) = body_status(handler_fork_from_remote(State(ctx), Bytes::from(body)).await).await;
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["reason"], "couldn't copy the repo from the peer, try again later");
+}

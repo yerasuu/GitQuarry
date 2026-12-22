@@ -7,6 +7,7 @@
 
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::state::{FederationState, State_};
+use crate::user_error::explain;
 use crate::validate::{PeerTransport, require_secure_transport};
 use crate::web::session::{escape_html, forwarded_csrf, forwarded_user};
 use crate::{access, domain};
@@ -134,12 +135,12 @@ pub(crate) async fn handler_peers_post(
             {
                 Ok(Some(_)) => None,
                 Ok(None) => Some(format!("a peer named '{name}' already exists")),
-                Err(e) => Some(e.to_string()),
+                Err(e) => Some(explain("linking the peer", &e)),
             }
         }
         "delete_peer" => match domain::peer::delete(state.backend.as_ref(), &state.cipher, form.name.trim()).await {
             Ok(()) => None,
-            Err(e) => Some(format!("{e:#}")),
+            Err(e) => Some(explain("unlinking the peer", &e)),
         },
         "set_access_level" => match parse_access_level(form.access_level.trim()) {
             None => Some(format!("invalid access level: {}", form.access_level)),
@@ -148,7 +149,7 @@ pub(crate) async fn handler_peers_post(
                     .await
                 {
                     Ok(()) => None,
-                    Err(e) => Some(e.to_string()),
+                    Err(e) => Some(explain("changing the access level", &e)),
                 }
             }
         },
@@ -165,7 +166,7 @@ pub(crate) async fn handler_peers_post(
             {
                 Ok(true) => None,
                 Ok(false) => Some(format!("no such linked peer: {}", form.name.trim())),
-                Err(e) => Some(e.to_string()),
+                Err(e) => Some(explain("banning the peer", &e)),
             }
         }
         "unban_peer" => match domain::peer::unban(
@@ -178,7 +179,7 @@ pub(crate) async fn handler_peers_post(
         {
             Ok(true) => None,
             Ok(false) => Some(format!("'{}' isn't currently banned", form.name.trim())),
-            Err(e) => Some(e.to_string()),
+            Err(e) => Some(explain("unbanning the peer", &e)),
         },
         "set_rate_limit" => match parse_rate_limit(&form.rate_limit) {
             None => Some(format!("invalid rate limit: {}", form.rate_limit)),
@@ -192,7 +193,7 @@ pub(crate) async fn handler_peers_post(
                 .await
                 {
                     Ok(()) => None,
-                    Err(e) => Some(e.to_string()),
+                    Err(e) => Some(explain("setting the rate limit", &e)),
                 }
             }
         },
@@ -237,8 +238,9 @@ async fn request_sister(state: &FederationState, name: &str) -> Option<String> {
             if let Err(e) =
                 crate::sister::confirm_after_handshake(state.backend.as_ref(), &state.cipher, name, &secret).await
             {
-                return Some(format!(
-                    "handshake confirmed by '{name}' but failed to save locally: {e}"
+                return Some(explain(
+                    &format!("the handshake was confirmed by '{name}', but saving it here"),
+                    &e,
                 ));
             }
             None

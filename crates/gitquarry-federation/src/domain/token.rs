@@ -5,7 +5,8 @@
 use crate::access;
 use crate::entities::AccessToken;
 use crate::time::now_secs;
-use anyhow::{Context, Result, bail};
+use crate::user_error::UserError;
+use anyhow::{Context, Result};
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cas, Cipher, txn};
@@ -30,9 +31,9 @@ pub async fn create(
     write: bool,
     expires_in_days: Option<u32>,
 ) -> Result<Option<(AccessToken, String)>> {
-    access::validate_token_label(label)?;
+    access::validate_token_label(label).map_err(UserError::from_check)?;
     if repos.is_empty() {
-        bail!("a token needs at least one repo");
+        return Err(UserError::new("a token needs at least one repo").into());
     }
 
     let secret = access::generate_secret();
@@ -91,15 +92,17 @@ pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &s
     }
     AccessToken::delete(backend, cipher, uid)
         .await
-        .context("couldn't delete the token, it is still active")?;
+        .context(UserError::new("couldn't delete the token, it is still active"))?;
     token
         .release_token_hash(backend)
         .await
-        .context("token revoked, but releasing its hash index failed")?;
+        .context(UserError::new("token revoked, but releasing its hash index failed"))?;
     access::remove_owner_index(backend, cipher, owner, &token.uid).await;
     access::history::forget_deleted_history(backend, &AccessToken::COLLECTION)
         .await
-        .context("token revoked, but a sealed copy of its hash is still in the bucket")?;
+        .context(UserError::new(
+            "token revoked, but a sealed copy of its hash is still in the bucket",
+        ))?;
     Ok(true)
 }
 

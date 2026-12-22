@@ -14,6 +14,7 @@
 
 use crate::entities::PeerAccessLevel;
 use crate::state::State_;
+use crate::user_error::explain;
 use crate::web::session::forwarded_user_uid;
 use crate::{access, domain, instance_client};
 use axum::extract::{Json, State};
@@ -81,6 +82,6 @@ pub(crate) async fn handler_comment_post(
     .await
     {
         Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, &explain("commenting on the peer", &e)),
     }
 }

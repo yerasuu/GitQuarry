@@ -7,6 +7,7 @@
 
 use crate::gossip::{AnnounceResponse, GossipCandidateWire};
 use crate::sister::{BanEventWire, SisterBanEntry};
+use crate::user_error::UserError;
 use crate::validate::{PeerTransport, require_secure_transport};
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::address::classify;
@@ -28,6 +29,12 @@ pub const MAX_PEER_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 /// `ssh://` has no port in the `url` crate's table of defaults.
 const SSH_DEFAULT_PORT: u16 = 22;
 
+/// [`require_secure_transport`]'s refusal without the peer's address or the
+/// config key, neither of which is for whoever asked for the call.
+fn insecure_peer() -> UserError {
+    UserError::new("the peer uses http:// and insecure peers are not allowed")
+}
+
 /// `<web_base_url><path>` and a client that may only reach it — the one gate
 /// every call below passes through, refused before anything is sent.
 ///
@@ -44,7 +51,7 @@ const SSH_DEFAULT_PORT: u16 = 22;
 /// host and resends the body (the sister-handshake secret) on 307/308.
 /// No proxy either, for the same reason as the pinning.
 async fn peer_request(web_base_url: &str, path: &str, transport: PeerTransport) -> Result<(String, reqwest::Client)> {
-    require_secure_transport(web_base_url, transport)?;
+    require_secure_transport(web_base_url, transport).context(insecure_peer())?;
     let url = format!("{}{path}", web_base_url.trim_end_matches('/'));
     let builder =
         reqwest::Client::builder()
@@ -121,7 +128,7 @@ async fn public_addrs<'a>(url: &str, host: &'a str, port: u16) -> Result<(Option
 /// Under [`PeerTransport::SecureOnly`]: `http://`, a host that doesn't
 /// resolve in time, or any internal address.
 pub async fn check_git_base_url(git_base_url: &str, transport: PeerTransport) -> Result<()> {
-    require_secure_transport(git_base_url, transport)?;
+    require_secure_transport(git_base_url, transport).context(insecure_peer())?;
     if transport == PeerTransport::AllowInsecure {
         return Ok(());
     }
@@ -244,6 +251,11 @@ pub async fn fetch_gossip_peers(web_base_url: &str, transport: PeerTransport) ->
 /// as the bearer secret. Peer-to-peer, same as every other call in this
 /// module; the peer's own `/_api/pulls/comment` is what actually decides
 /// whether `credential_secret` grants write access to `repo_name`.
+///
+/// # Errors
+///
+/// A refusal is a [`UserError`] with the peer's status but not its body,
+/// which is another instance's text and goes nowhere near this one's users.
 pub async fn post_comment(
     web_base_url: &str,
     repo_name: &str,
@@ -261,8 +273,13 @@ pub async fn post_comment(
         .await
         .with_context(|| format!("couldn't reach {url}"))?;
     if !resp.status().is_success() {
-        let detail = String::from_utf8_lossy(&read_capped(resp, &url).await.unwrap_or_default()).into_owned();
-        bail!("{url} returned an error: {detail}");
+        let status = resp.status();
+        return Err(
+            anyhow::anyhow!("{url} returned {status}").context(UserError::new(format!(
+                "the peer refused the comment ({})",
+                status.as_u16()
+            ))),
+        );
     }
     Ok(())
 }

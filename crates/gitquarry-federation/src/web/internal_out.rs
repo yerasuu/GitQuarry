@@ -9,6 +9,7 @@ use crate::access;
 use crate::domain::fork::{self, DestOwnerKind, RequestFork};
 use crate::entities::PeerAccessLevel;
 use crate::state::{FederationState, State_};
+use crate::user_error::explain;
 use crate::validate::require_secure_transport;
 use crate::web::session::forwarded_user_uid;
 use axum::body::Bytes;
@@ -209,7 +210,7 @@ pub(crate) async fn handler_fork_post(State(state): State_, body: Bytes) -> Resp
         Ok(outcome) => json_response(StatusCode::OK, &outcome),
         Err(e) => json_response(
             StatusCode::OK,
-            &serde_json::json!({ "ok": false, "reason": e.to_string() }),
+            &serde_json::json!({ "ok": false, "reason": explain("the fork", &e) }),
         ),
     }
 }

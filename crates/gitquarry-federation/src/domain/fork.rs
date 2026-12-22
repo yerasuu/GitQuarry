@@ -11,8 +11,9 @@ use crate::access;
 use crate::core_client::{CoreClient, ForkFromRemote, ForkOutcome};
 use crate::entities::PeerAccessLevel;
 use crate::instance_client::fetch_repos;
+use crate::user_error::UserError;
 use crate::validate::PeerTransport;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use gitquarry_wire::Uid;
 use s3db::{Backend, Cipher};
 
@@ -52,6 +53,11 @@ pub struct RequestFork<'a> {
 /// of the peer itself rather than of a cached listing: its git service also
 /// serves unlisted repos to whoever knows the name, and the fork made here
 /// is public and listed, so forking one would publish it.
+///
+/// # Errors
+///
+/// Every refusal above is a [`UserError`]; a storage failure or an
+/// unreachable core isn't.
 pub async fn request_fork(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -60,26 +66,32 @@ pub async fn request_fork(
     req: RequestFork<'_>,
 ) -> Result<ForkOutcome> {
     let Some(peer) = access::get_peer(backend, cipher, req.peer_name).await? else {
-        bail!("no such linked peer: {}", req.peer_name);
+        return Err(UserError::new(format!("no such linked peer: {}", req.peer_name)).into());
     };
     if peer.banned {
-        bail!(
+        return Err(UserError::new(format!(
             "peer '{}' is banned: {}",
             req.peer_name,
             peer.ban_reason.as_deref().unwrap_or("no reason recorded")
-        );
+        ))
+        .into());
     }
     if peer.access_level < PeerAccessLevel::BrowseAndFork {
-        bail!(
+        return Err(UserError::new(format!(
             "peer '{}' isn't allowed to be forked from (access level too low)",
             req.peer_name
-        );
+        ))
+        .into());
     }
     let listed = fetch_repos(&peer.web_base_url, transport)
         .await
-        .with_context(|| format!("couldn't read the public repos of '{}'", req.peer_name))?;
+        .with_context(|| UserError::new(format!("couldn't read the public repos of '{}'", req.peer_name)))?;
     if !listed.iter().any(|repo| repo.name == req.source_repo_name) {
-        bail!("peer '{}' lists no public repo {}", req.peer_name, req.source_repo_name);
+        return Err(UserError::new(format!(
+            "peer '{}' lists no public repo {}",
+            req.peer_name, req.source_repo_name
+        ))
+        .into());
     }
     core.fork_from_remote(&ForkFromRemote {
         source_git_base_url: &peer.git_base_url,
