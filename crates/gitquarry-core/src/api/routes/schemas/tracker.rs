@@ -144,5 +144,55 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 }),
             ),
         ),
+        (
+            "Board",
+            enveloped(json!({
+                "columns": {
+                    "type": "array",
+                    "items": object(json!({
+                        "index": { "type": "integer", "minimum": 0, "description": "Its position, which `column` in a card's path takes." },
+                        "name": text(),
+                        "bound_state": { "type": ["string", "null"], "description": "The workflow state an issue takes on entering the column; may name one the repo has since deleted, which leaves the column unbound." },
+                        "wip_limit": { "type": ["integer", "null"], "minimum": 0 },
+                        "cards": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["id", "type"],
+                                "properties": {
+                                    "id": { "type": ["integer", "null"], "minimum": 0, "description": "`null` only on a card a dry run adds." },
+                                    "type": { "type": "string", "enum": ["issue", "merge_request", "note"] },
+                                    "number": { "type": "integer", "minimum": 1, "description": "The issue or merge request, for those types." },
+                                    "text": { "type": "string", "description": "The note's text, for `note`." },
+                                },
+                            },
+                        },
+                    })),
+                },
+            })),
+        ),
+        (
+            "BoardCardCreate",
+            json!({
+                "type": "object",
+                "required": ["type"],
+                "properties": {
+                    "type": { "type": "string", "enum": ["issue", "merge_request", "note"] },
+                    "number": { "type": "integer", "minimum": 1, "description": "Required for `issue` and `merge_request`." },
+                    "text": { "type": "string", "minLength": 1, "maxLength": 2048, "description": "Required for `note`." },
+                },
+                "additionalProperties": false,
+            }),
+        ),
+        (
+            "BoardCardMove",
+            input(
+                &["column"],
+                json!({
+                    "column": { "type": "integer", "minimum": 0, "description": "The destination column's `index`." },
+                    "position": { "type": ["integer", "null"], "minimum": 0, "description": "Index in the destination once the card has left its place; past the end or absent appends." },
+                }),
+            ),
+        ),
     ]
 }

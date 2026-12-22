@@ -14,6 +14,7 @@ use gitquarry_core::config::ApiSection;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::tracker_client;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, account, send, serve_core_tracker_api, spawn_tracker};
 use serde_json::{Value, json};
@@ -125,8 +126,27 @@ impl Fixture {
         self.call(Method::POST, path, Some(bearer), Some(body), None).await
     }
 
+    async fn delete(&self, path: &str, bearer: &str) -> Page {
+        self.call(Method::DELETE, path, Some(bearer), None, None).await
+    }
+
     async fn patch(&self, path: &str, bearer: &str, body: Value, if_match: Option<&str>) -> Page {
         self.call(Method::PATCH, path, Some(bearer), Some(body), if_match).await
+    }
+
+    /// Files an issue and answers its number.
+    async fn file(&self, bearer: &str, title: &str) -> u64 {
+        let page = self.post("/issues", bearer, json!({ "title": title })).await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+        json(&page)["number"].as_u64().unwrap()
+    }
+
+    /// Adds columns to the board, which the API doesn't manage.
+    async fn columns(&self, names: &[&str]) {
+        let link = self.ctx.tracker.as_ref().unwrap();
+        for name in names {
+            assert!(tracker_client::add_board_column(link, &self.repo, name).await.unwrap());
+        }
     }
 
     /// Opens a milestone and answers its number.
@@ -170,14 +190,14 @@ async fn trail(fx: &Fixture) -> Vec<(String, String, String)> {
 #[tokio::test]
 async fn gates_answer_in_order() {
     let fx = fixture(true).await;
-    for path in ["/milestones"] {
+    for path in ["/milestones", "/board"] {
         let page = fx.call(Method::GET, path, None, None, None).await;
         assert_eq!(page.status, StatusCode::UNAUTHORIZED, "{path}");
         assert_eq!(code(&page), "unauthenticated");
     }
 
     let repo_only = fx.token("alice", &[ApiScope::RepoAdmin]).await;
-    for path in ["/milestones"] {
+    for path in ["/milestones", "/board"] {
         assert_eq!(fx.get(path, &repo_only).await.status, StatusCode::FORBIDDEN, "{path}");
     }
 
@@ -188,9 +208,10 @@ async fn gates_answer_in_order() {
     let page = fx.post("/milestones", &bob, json!({ "title": "x" })).await;
     assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
     assert_eq!(fx.get("/milestones", &bob).await.status, StatusCode::OK);
+    assert_eq!(fx.get("/board", &bob).await.status, StatusCode::OK);
 
     let eve = fx.token("eve", &[ApiScope::TrackerWrite]).await;
-    for path in ["/milestones"] {
+    for path in ["/milestones", "/board"] {
         assert_eq!(fx.get(path, &eve).await.status, StatusCode::NOT_FOUND, "{path}");
     }
 
@@ -210,6 +231,7 @@ async fn without_a_tracker_a_readable_repo_is_unavailable_and_an_unreadable_one_
         fx.get("/milestones", &alice).await,
         fx.get("/milestones/1", &alice).await,
         fx.post("/milestones", &alice, json!({ "title": "x" })).await,
+        fx.get("/board", &alice).await,
     ] {
         assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE, "{}", page.body);
         assert_eq!(code(&page), "tracker_unavailable");
@@ -397,4 +419,246 @@ async fn the_milestone_schema_holds_the_fields_an_answer_sends() {
     };
     let milestone = json(&fx.get(&format!("/milestones/{number}"), &alice).await);
     assert_eq!(fields(&schemas["Milestone"]), names(&milestone));
+}
+
+/// The ids of the cards of column `index`, in order.
+fn cards(board: &Value, index: usize) -> Vec<u64> {
+    board["columns"][index]["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|card| card["id"].as_u64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_board_takes_cards_moves_them_and_lets_them_go() {
+    let fx = fixture(true).await;
+    let dave = fx.token("dave", &[ApiScope::TrackerWrite]).await;
+    let bob = fx.token("bob", &[ApiScope::TrackerRead]).await;
+
+    let page = fx.get("/board", &bob).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(json(&page)["columns"].as_array().unwrap().len(), 0);
+    fx.columns(&["Todo", "Doing"]).await;
+    let issue = fx.file(&dave, "bug").await;
+
+    for bad in [
+        json!({ "type": "issue", "number": issue, "actor": "alice" }),
+        json!({ "type": "issue" }),
+        json!({ "type": "issue", "number": 0 }),
+        json!({ "type": "note", "text": "  " }),
+        json!({ "type": "card" }),
+    ] {
+        let page = fx.post("/board/columns/0/cards", &dave, bad).await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    }
+    let page = fx
+        .post(
+            "/board/columns/0/cards",
+            &dave,
+            json!({ "type": "issue", "number": 999 }),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    for path in [
+        "/board/columns/9/cards",
+        "/board/columns/x/cards",
+        "/board/columns/01/cards",
+    ] {
+        let page = fx.post(path, &dave, json!({ "type": "note", "text": "n" })).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{path}: {}", page.body);
+    }
+
+    let dry = fx
+        .post(
+            "/board/columns/0/cards?dry_run=true",
+            &dave,
+            json!({ "type": "issue", "number": issue }),
+        )
+        .await;
+    assert_eq!(dry.status, StatusCode::OK, "{}", dry.body);
+    assert!(json(&dry)["columns"][0]["cards"][0]["id"].is_null());
+    assert!(
+        json(&fx.get("/board", &dave).await)["columns"][0]["cards"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let page = fx
+        .post(
+            "/board/columns/0/cards",
+            &dave,
+            json!({ "type": "issue", "number": issue }),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let location = format!("/_api/v1/repos/{}/board", fx.repo);
+    assert_eq!(page.headers[header::LOCATION], location.as_str());
+    let board = json(&page);
+    assert_eq!(board["columns"][0]["name"], "Todo");
+    assert_eq!(board["columns"][0]["cards"][0]["type"], "issue");
+    assert_eq!(board["columns"][0]["cards"][0]["number"], issue);
+    let issue_card = cards(&board, 0)[0];
+
+    let page = fx
+        .post(
+            "/board/columns/0/cards",
+            &dave,
+            json!({ "type": "issue", "number": issue }),
+        )
+        .await;
+    assert_eq!(
+        page.status,
+        StatusCode::BAD_REQUEST,
+        "an issue is on the board once: {}",
+        page.body
+    );
+
+    let page = fx
+        .post(
+            "/board/columns/0/cards",
+            &dave,
+            json!({ "type": "note", "text": " remember " }),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let board = json(&page);
+    assert_eq!(board["columns"][0]["cards"][1]["text"], "remember");
+    let note = cards(&board, 0)[1];
+
+    let move_path = |id: u64| format!("/board/cards/{id}/move");
+    let page = fx.post(&move_path(note), &dave, json!({ "column": 1 })).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(cards(&json(&page), 0), [issue_card]);
+    assert_eq!(cards(&json(&page), 1), [note]);
+    let page = fx
+        .post(&move_path(issue_card), &dave, json!({ "column": 1, "position": 0 }))
+        .await;
+    assert_eq!(cards(&json(&page), 1), [issue_card, note], "{}", page.body);
+    let dry = fx
+        .post(
+            &format!("{}?dry_run=true", move_path(note)),
+            &dave,
+            json!({ "column": 0 }),
+        )
+        .await;
+    assert_eq!(cards(&json(&dry), 0), [note], "{}", dry.body);
+    assert_eq!(cards(&json(&fx.get("/board", &dave).await), 1), [issue_card, note]);
+
+    for (path, body) in [
+        (move_path(note), json!({ "column": 9 })),
+        (move_path(999), json!({ "column": 0 })),
+    ] {
+        let page = fx.post(&path, &dave, body).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{path}: {}", page.body);
+    }
+    let page = fx
+        .post(&move_path(note), &dave, json!({ "column": 0, "actor": "alice" }))
+        .await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    let page = fx.post("/board/cards/x/move", &dave, json!({ "column": 0 })).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+
+    let page = fx.delete(&format!("/board/cards/{note}"), &dave).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(cards(&json(&page), 1), [issue_card]);
+    assert_eq!(
+        fx.delete(&format!("/board/cards/{note}"), &dave).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(fx.get(&format!("/issues/{issue}"), &dave).await.status, StatusCode::OK);
+
+    let read_only = fx
+        .post("/board/columns/0/cards", &bob, json!({ "type": "note", "text": "n" }))
+        .await;
+    assert_eq!(read_only.status, StatusCode::FORBIDDEN, "{}", read_only.body);
+
+    let log = trail(&fx).await;
+    for action in ["board.card.add", "board.card.move", "board.card.remove"] {
+        assert!(
+            log.contains(&("dave".into(), action.into(), "alice/proj/board".into())),
+            "{action}: {log:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_card_entering_a_bound_column_moves_the_issue_as_the_tokens_owner() {
+    let fx = fixture(true).await;
+    let dave = fx.token("dave", &[ApiScope::TrackerWrite]).await;
+    fx.columns(&["Todo", "Done"]).await;
+    let issue = fx.file(&dave, "bug").await;
+    let link = fx.ctx.tracker.as_ref().unwrap();
+    let state = "closed";
+    assert!(
+        tracker_client::set_board_column_settings(link, &fx.repo, 1, Some(state), None)
+            .await
+            .unwrap()
+    );
+    let page = fx
+        .post(
+            "/board/columns/0/cards",
+            &dave,
+            json!({ "type": "issue", "number": issue }),
+        )
+        .await;
+    let card = cards(&json(&page), 0)[0];
+    let page = fx
+        .post(&format!("/board/cards/{card}/move"), &dave, json!({ "column": 1 }))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(json(&page)["columns"][1]["bound_state"], state);
+    let issue = json(&fx.get(&format!("/issues/{issue}"), &dave).await);
+    assert_eq!(issue["state"], state);
+    assert_eq!(issue["status"], "closed");
+    assert_eq!(issue["closed_by"], "dave");
+    let log = trail(&fx).await;
+    assert!(
+        log.contains(&(
+            "dave".into(),
+            "issue.transition".into(),
+            format!("alice/proj#{}", issue["number"])
+        )),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_board_schema_holds_the_fields_an_answer_sends() {
+    let fx = fixture(true).await;
+    let dave = fx.token("dave", &[ApiScope::TrackerWrite]).await;
+    fx.columns(&["Todo"]).await;
+    fx.post("/board/columns/0/cards", &dave, json!({ "type": "note", "text": "n" }))
+        .await;
+    let app = axum::Router::new()
+        .merge(api::router(&fx.ctx))
+        .with_state(Arc::clone(&fx.ctx));
+    let request = Request::get("/_api/v1/openapi.json")
+        .header(header::HOST, "gq.example")
+        .header(header::AUTHORIZATION, &dave)
+        .body(Body::empty())
+        .unwrap();
+    let spec: Value = serde_json::from_str(&send(&app, request).await.body).unwrap();
+    let schemas = &spec["components"]["schemas"];
+    let keys = |object: &Value| -> Vec<String> {
+        let mut names: Vec<String> = object.as_object().unwrap().keys().cloned().collect();
+        names.sort();
+        names
+    };
+    let board = json(&fx.get("/board", &dave).await);
+    let envelope = keys(&schemas["Resource"]["properties"]);
+    let own = keys(&schemas["Board"]["allOf"][1]["properties"]);
+    let mut sent = keys(&board);
+    sent.retain(|name| !envelope.contains(name));
+    assert_eq!(own, sent);
+    let column = &schemas["Board"]["allOf"][1]["properties"]["columns"]["items"]["properties"];
+    assert_eq!(keys(column), keys(&board["columns"][0]));
+    let card = &column["cards"]["items"]["properties"];
+    assert!(
+        keys(&board["columns"][0]["cards"][0])
+            .iter()
+            .all(|name| card.get(name).is_some())
+    );
 }

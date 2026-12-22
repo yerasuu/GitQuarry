@@ -260,5 +260,59 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                 .needs(write),
             ],
         ),
+        Route::new(
+            "/repos/{uid}/board",
+            "board",
+            vec![
+                Op::get("get_board", tracker::view_board, Answer::json("Board"))
+                    .doc(
+                        "View the board",
+                        "The columns in order, each with its cards in order; a repo that never had a board has no \
+                     columns. The board is bounded (16 columns, 200 cards), so it is one answer, not pages.",
+                    )
+                    .needs(read),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/board/columns/{column}/cards",
+            "board.cards",
+            vec![
+                Op::post("add_board_card", tracker::add_card, Answer::json("Board").created())
+                    .doc(
+                        "Put a card on the board",
+                        "At the end of the column. An issue or merge request is on the board once; a note \
+                         as often as written. A column bound to a workflow state moves an issue's state, \
+                         recorded as the token's owner's. Answers the board.",
+                    )
+                    .needs(write)
+                    .body(Body::Json("BoardCardCreate")),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/board/cards/{card_id}/move",
+            "board.card.move",
+            vec![
+                Op::post("move_board_card", tracker::move_card, Answer::json("Board"))
+                    .doc(
+                        "Move a card",
+                        "To a column and position. Entering a column bound to a workflow state moves an \
+                         issue's state, recorded as the token's owner's. Answers the board.",
+                    )
+                    .needs(write)
+                    .body(Body::Json("BoardCardMove")),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/board/cards/{card_id}",
+            "board.card",
+            vec![
+                Op::delete("remove_board_card", tracker::remove_card, Answer::json("Board"))
+                    .doc(
+                        "Take a card off the board",
+                        "The issue or merge request it showed is left as it is. Answers the board.",
+                    )
+                    .needs(write),
+            ],
+        ),
     ]
 }

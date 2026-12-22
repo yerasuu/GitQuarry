@@ -19,9 +19,11 @@
 //! ever sends is [`Gate::actor`]: the token owner's username, never a
 //! value from the request.
 
+mod board;
 mod issues;
 mod milestones;
 
+pub(in crate::api) use board::{add_card, move_card, remove_card, view_board};
 pub(in crate::api) use issues::{
     add_comment, close, create, delete_comment, edit, edit_comment, list, list_comments, reopen, view,
 };

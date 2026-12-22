@@ -159,6 +159,10 @@ request field can name another one.
 | `GET`, `POST /_api/v1/repos/{uid}/milestones` | List milestones (`?status=open\|closed\|all`, `open` when absent); open one `{title, description, due_date, start_date}` |
 | `GET`, `PATCH /_api/v1/repos/{uid}/milestones/{number}` | One milestone; edit its title, description and dates |
 | `POST /_api/v1/repos/{uid}/milestones/{number}/{close,reopen}` | Close or reopen it |
+| `GET /_api/v1/repos/{uid}/board` | The columns (each with its `index`) and their cards, in order |
+| `POST /_api/v1/repos/{uid}/board/columns/{column}/cards` | Put a card at the end of a column: `{type: "issue"\|"merge_request", number}` or `{type: "note", text}` |
+| `POST /_api/v1/repos/{uid}/board/cards/{card_id}/move` | Move a card `{column, position}` |
+| `DELETE /_api/v1/repos/{uid}/board/cards/{card_id}` | Take a card off the board |
 
 Reading needs `tracker:read` and reporter on the repo; every write needs
 `tracker:write` and developer (the lower of the token's ceiling and its
@@ -224,6 +228,19 @@ milestone already in the status asked for is `invalid_parameter`. Writes are
 audited as `milestone.create`, `milestone.edit`, `milestone.close` and
 `milestone.reopen`. The tracker can't delete a milestone, so there is no
 `DELETE`.
+
+The board is one answer, not pages: at most 16 columns and 200 cards. A
+repo that never had a board has no columns, and the API doesn't manage
+columns (the web UI does), so `{column}` is a column's `index` from the
+read. Every card write answers the board as it is after it, since that is
+where the new card's `id` is; an issue or merge request may be on the
+board once, a note any number of times. The board has no `ETag`: the
+tracker writes it whole and refuses a write that lost a race as
+`edit_conflict`. A card put in or moved to a column bound to a workflow
+state moves its issue to that state as the token's owner, and that is
+audited too as `issue.transition`, besides `board.card.add`,
+`board.card.move` and `board.card.remove`. A `{column}` or `{card_id}` that
+names none is `not_found`.
 
 Without `[tracker]`, or when `gitquarry-tracker` doesn't answer, every
 tracker endpoint is `tracker_unavailable` (503), after the token and the
