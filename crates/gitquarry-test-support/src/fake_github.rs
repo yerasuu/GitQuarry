@@ -69,6 +69,9 @@ pub struct FakeGitHubInner {
     /// it points at answers `422` exactly as an immutable GitHub release
     /// does, so the sync has to surface the refusal.
     immutable: bool,
+    /// The release list leaves drafts out, as GitHub's does for a token
+    /// without push access to the repo.
+    hide_drafts: bool,
     /// Extra redirects the download host chains through before serving.
     download_hops: u32,
     /// `Location` the asset endpoint answers with instead of the download
@@ -240,6 +243,11 @@ impl FakeGitHub {
     /// Release-immutability mode on or off.
     pub fn immutable(&self, on: bool) {
         self.shared.inner.write().unwrap().immutable = on;
+    }
+
+    /// Drafts left out of the release list on or off.
+    pub fn hide_drafts(&self, on: bool) {
+        self.shared.inner.write().unwrap().hide_drafts = on;
     }
 
     /// The assets the fake currently holds (id ascending), outside HTTP.
@@ -755,7 +763,11 @@ fn api_v3(
         // it already has (the release sync's conditional GET).
         ("GET", []) => {
             let page = page_of(call.query);
-            let all = &gh.releases;
+            let all: Vec<_> = gh
+                .releases
+                .iter()
+                .filter(|r| !(gh.hide_drafts && r.body["draft"] == true))
+                .collect();
             let start = (page.saturating_sub(1)) * 30;
             let slice: Vec<_> = all.iter().skip(start).take(30).collect();
             // Over the content, not the count: an edit that keeps the
@@ -764,7 +776,7 @@ fn api_v3(
             let etag = {
                 use std::hash::{Hash, Hasher};
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                for r in all {
+                for r in &all {
                     r.body.to_string().hash(&mut hasher);
                 }
                 format!("W/\"releases-{}-{start}-{:016x}\"", all.len(), hasher.finish())
