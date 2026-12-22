@@ -430,7 +430,7 @@ fn render_mirror_form(
         patterns.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
     };
     // The last field: whether the class syncs at all yet, so a level for
-    // releases or assets is never shown as if it did something.
+    // assets is never shown as if it did something.
     let on_diverge_classes = [
         (
             "on_diverge_branches",
@@ -448,7 +448,7 @@ fn render_mirror_form(
             "on_diverge_releases",
             t::on_diverge_class_releases(locale),
             m.on_diverge.releases,
-            false,
+            true,
         ),
         (
             "on_diverge_assets",
@@ -457,7 +457,9 @@ fn render_mirror_form(
             false,
         ),
     ];
-    let resolves_on_its_own = m.on_diverge.branches != OnDiverge::Manual || m.on_diverge.tags != OnDiverge::Manual;
+    let resolves_on_its_own = [m.on_diverge.branches, m.on_diverge.tags, m.on_diverge.releases]
+        .iter()
+        .any(|level| *level != OnDiverge::Manual);
     html! {
         form method="post" action=(&action_url) {
             (PreEscaped(csrf))
@@ -558,6 +560,7 @@ fn render_mirror_form(
                     " "
                 }
                 p class="hint" { (t::mirror_on_diverge_hint(locale)) }
+                p class="hint" { (t::on_diverge_releases_hint(locale)) }
                 // Same shape as the automatic-deletion warning above.
                 p class=(if resolves_on_its_own { "flash flash-warn" } else { "hint" }) role=[resolves_on_its_own.then_some("alert")] {
                     (t::on_diverge_auto_warning(locale))

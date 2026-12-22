@@ -72,7 +72,9 @@ async fn the_add_form_starts_with_everything_off() {
         html.contains(r#"<p class="hint">Warning: with an automatic level"#),
         "{html}"
     );
-    assert_eq!(html.matches("no effect yet").count(), 2, "{html}");
+    assert_eq!(html.matches("no effect yet").count(), 1, "{html}");
+    assert!(html.contains("release assets don"), "{html}");
+    assert!(html.contains("For releases, the level decides"), "{html}");
 }
 
 #[tokio::test]
@@ -118,6 +120,36 @@ async fn an_add_stores_every_field_and_the_edit_form_shows_them_without_the_toke
     for body in [&added.body, &html] {
         assert!(!body.contains(SENTINEL), "{body}");
     }
+}
+
+#[tokio::test]
+async fn a_level_for_releases_alone_warns_that_the_sync_may_overwrite() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let form: Vec<(&str, &str)> = ADD
+        .iter()
+        .map(|&(field, value)| match field {
+            "on_diverge_branches" | "on_diverge_tags" => (field, "manual"),
+            "on_diverge_releases" => (field, "local_wins"),
+            _ => (field, value),
+        })
+        .collect();
+    let added = gq.save(&root, &form).await;
+    assert_eq!(added.status, StatusCode::OK, "{}", added.body);
+
+    let (mirror, _) = only_mirror(&gq).await;
+    assert_eq!(
+        mirror.on_diverge,
+        ConflictPolicy {
+            releases: OnDiverge::LocalWins,
+            ..Default::default()
+        }
+    );
+    let html = mirrors_page(&gq).await;
+    assert!(
+        html.contains(r#"<p class="flash flash-warn" role="alert">Warning: with an automatic level"#),
+        "{html}"
+    );
 }
 
 #[tokio::test]
