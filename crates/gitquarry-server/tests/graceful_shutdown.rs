@@ -600,6 +600,11 @@ async fn readyz_fails_while_both_ports_keep_serving_new_connections_through_the_
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path()).await;
     let mut server = Server::start(dir.path(), 30, 3).await;
+    // Listening comes a moment before the ssh side reports itself ready.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while http_get(server.web_port, "/_readyz").await.0 != 200 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(http_get(server.web_port, "/_readyz").await, (200, "ok".to_string()));
 
     server.signal();
