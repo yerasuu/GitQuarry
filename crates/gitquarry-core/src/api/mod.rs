@@ -32,6 +32,7 @@ mod routes;
 mod search;
 mod token_lifetime;
 mod tokens;
+mod tracker;
 mod whoami;
 pub mod write;
 

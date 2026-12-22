@@ -135,6 +135,29 @@ too, and its tag covers the source head, so a push since the read is 412.
 `If-Match` is optional: without it the write applies to the version the
 request read, and a change landing in between is `edit_conflict` (409).
 
+### The issue tracker
+
+On an instance with `[tracker]`, `/_api/v1/repos/{uid}/tracker` is the
+repo's issue tracker, answered through `gitquarry-tracker`. Its endpoints
+need `tracker:read` to read and `tracker:write` to change anything, and
+`repo:*` scopes don't reach them: the two cap a token independently, so a
+`tracker:write` token can file issues on a repo it can't push to. A
+token's ceiling on the repo and its owner's permission still apply, and a
+repo the owner can't read is the same `not_found` as anywhere else. Each
+write is recorded in the audit log and the token's own trail as the
+token's owner, who is also who the tracker records as its author: no
+request field can name another one.
+
+| Request | What it does |
+| --- | --- |
+| `GET /_api/v1/repos/{uid}/tracker` | Whether the tracker answers, and the token's `permission` and `can` (`read`, `write`) there (`tracker:read`) |
+
+Without `[tracker]`, or when `gitquarry-tracker` doesn't answer, every
+tracker endpoint is `tracker_unavailable` (503), after the token and the
+repo are checked. A refusal from the tracker keeps its meaning:
+`invalid_parameter`, `not_found`, `forbidden`, or `edit_conflict` when
+the issue changed since it was read.
+
 ### Searching across repos
 
 `GET /_api/v1/search?type=&q=` finds `q` in every repo the token names and

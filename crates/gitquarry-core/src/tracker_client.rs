@@ -128,6 +128,23 @@ async fn failure(resp: reqwest::Response) -> anyhow::Error {
     }
 }
 
+/// Whether tracker answers its health route to a call signed as every
+/// other one here, so a refused internal token or wire version shows too.
+pub async fn health(tracker: &TrackerLink) -> Result<()> {
+    let url = format!("{}/_internal/health", tracker.base_url.trim_end_matches('/'));
+    let resp = tracker
+        .http
+        .get(&url)
+        .signed(&tracker.internal_token)
+        .send()
+        .await
+        .with_context(|| format!("couldn't reach gitquarry-tracker at {url}"))?;
+    if !resp.status().is_success() {
+        return Err(failure(resp).await);
+    }
+    Ok(())
+}
+
 // ---- issues ----
 
 pub async fn list_issues(tracker: &TrackerLink, uid: &Uid, status: Option<&str>) -> Result<Vec<IssueSummary>> {

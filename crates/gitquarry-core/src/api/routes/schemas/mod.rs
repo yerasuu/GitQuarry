@@ -10,6 +10,7 @@ mod releases;
 mod repos;
 mod search;
 mod tokens;
+mod tracker;
 
 use crate::api::cursor::{DEFAULT_LIMIT, MAX_LIMIT};
 use crate::api::error::ErrorCode;
@@ -99,6 +100,7 @@ pub(super) fn all() -> Map<String, Value> {
         .chain(code::code())
         .chain(merges::merges())
         .chain(releases::releases())
+        .chain(tracker::tracker())
         .chain(search::search())
         .chain(tokens::tokens())
         .chain(account::account())

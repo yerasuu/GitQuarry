@@ -109,7 +109,7 @@ fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
     let (scope, permission) = match op.access {
         Access::Token => (Value::Null, Value::Null),
         Access::Scope(scope) => (wire(scope), Value::Null),
-        Access::Repo(scope, permission) => (wire(scope), wire(permission)),
+        Access::Repo(scope, permission) | Access::Tracker(scope, permission) => (wire(scope), wire(permission)),
     };
     let needs = match (&scope, &permission) {
         (Value::String(scope), Value::String(permission)) => format!(
@@ -265,6 +265,9 @@ fn responses(op: &Op) -> Value {
     }
     if op.if_match {
         codes.push(ErrorCode::PreconditionFailed);
+    }
+    if matches!(op.access, Access::Tracker(..)) {
+        codes.push(ErrorCode::TrackerUnavailable);
     }
     let statuses: BTreeSet<u16> = codes.iter().map(|code| code.status().as_u16()).collect();
     for status in statuses {

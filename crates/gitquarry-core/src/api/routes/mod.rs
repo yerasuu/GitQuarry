@@ -100,6 +100,9 @@ enum Access {
     /// `scope` on the token, and `permission` on the repo in the path: the
     /// lower of the token's ceiling there and its owner's own permission.
     Repo(ApiScope, Permission),
+    /// [`Self::Repo`] with a `tracker:*` scope, answered through
+    /// `gitquarry-tracker`, so it may also be `tracker_unavailable`.
+    Tracker(ApiScope, Permission),
 }
 
 /// The JSON Schema type of a query parameter, with its constraints.

@@ -1,0 +1,170 @@
+//! `/_api/v1/repos/{uid}/tracker…`: the issue tracker's half of the API
+//! (tracker plan #531, section G), answered by core over `gitquarry-tracker`'s
+//! loopback API through [`crate::tracker_client`].
+//!
+//! Every endpoint here opens a [`Gate`] first. It checks the token's
+//! `tracker:*` scope, then the repo under [`Area::Tracker`], whose ceiling
+//! is independent of `repo:*`, so a `tracker:write` token files issues on a
+//! repo it can't push to; then that `[tracker]` is configured at all. A
+//! repo the token can't read is `not_found` before the tracker is asked
+//! anything, as everywhere else in the API. A token confined to paths in
+//! the repo is not refused: issues aren't tree paths.
+//!
+//! What tracker answers is mapped by [`tracker_error`]: its refusals keep
+//! their meaning (`invalid_parameter`, `not_found`, `forbidden`,
+//! `edit_conflict`), and everything else about the call, tracker's own
+//! failures included, is `tracker_unavailable`.
+//!
+//! Tracker records whatever `actor` a write names, so the only actor core
+//! ever sends is [`Gate::actor`]: the token owner's username, never a
+//! value from the request.
+
+use super::audit;
+use super::auth::{ApiPrincipal, Area};
+use super::error::{ApiError, ErrorCode};
+use super::repos::{RepoUid, Target, repo};
+use super::resource::{self, Operation};
+use crate::app::{AppContext, TrackerLink};
+use crate::auth::entities::Permission;
+use crate::storage::uid::Uid;
+use crate::tracker_client::{self, TrackerRefusal};
+use axum::Json;
+use axum::extract::State;
+use gitquarry_wire::tracker::TrackerErrorCode;
+use reqwest::StatusCode;
+use serde::Serialize;
+use std::sync::Arc;
+
+const LOG_TARGET: &str = "gitquarry_core::api::tracker";
+
+fn unavailable() -> ApiError {
+    ApiError::new(ErrorCode::TrackerUnavailable, "this instance has no issue tracker")
+}
+
+/// What `e`, from a [`tracker_client`] call made for this request, answers.
+/// Only a refusal tracker wrote for the requester keeps its message; the
+/// rest is logged here, since it can name tracker's address or core's own.
+fn tracker_error(e: &anyhow::Error) -> ApiError {
+    let Some(refusal) = e.downcast_ref::<TrackerRefusal>() else {
+        tracing::error!(target: LOG_TARGET, error = %format!("{e:#}"), "call to gitquarry-tracker failed");
+        return ApiError::new(ErrorCode::TrackerUnavailable, "the issue tracker didn't answer");
+    };
+    let code = match (refusal.status, refusal.code) {
+        (StatusCode::CONFLICT, Some(TrackerErrorCode::EditConflict)) => ErrorCode::EditConflict,
+        (StatusCode::BAD_REQUEST, _) => ErrorCode::InvalidParameter,
+        (StatusCode::NOT_FOUND, _) => ErrorCode::NotFound,
+        (StatusCode::FORBIDDEN, _) => ErrorCode::Forbidden,
+        // A 401 or an uncoded 409 is tracker's token layer refusing core's
+        // own internal token or wire version: a deploy fault, not the
+        // caller's, and its message is for the operator.
+        _ => {
+            tracing::error!(
+                target: LOG_TARGET,
+                status = %refusal.status,
+                code = ?refusal.code,
+                error = %refusal.message,
+                "gitquarry-tracker refused core's call"
+            );
+            return ApiError::new(
+                ErrorCode::TrackerUnavailable,
+                "the issue tracker refused this server's call",
+            );
+        }
+    };
+    ApiError::new(code, refusal.message.clone())
+}
+
+/// A repo whose tracker the request may use, and how to reach it.
+struct Gate<'a> {
+    link: &'a TrackerLink,
+    target: Target,
+    /// The lower of the owner's permission and the token's tracker ceiling.
+    permission: Permission,
+}
+
+impl<'a> Gate<'a> {
+    /// Checks, in order, that the token holds a `tracker:*` scope reaching
+    /// `op`, that it may do `op` on the repo in the tracker area, and that
+    /// the instance has a tracker, so a caller learns of a missing tracker
+    /// only about a repo it could use one on.
+    ///
+    /// # Errors
+    ///
+    /// `forbidden` for a token whose scopes or ceiling fall short,
+    /// `not_found` for a repo it can't read, `tracker_unavailable` without
+    /// `[tracker]`, `internal` on storage failures.
+    async fn open(
+        ctx: &'a AppContext,
+        principal: &ApiPrincipal,
+        uid: RepoUid,
+        op: Operation,
+    ) -> Result<Gate<'a>, ApiError> {
+        if principal.scope_ceiling(Area::Tracker) < Some(op.needs()) {
+            let scope = match op {
+                Operation::Read => "tracker:read",
+                Operation::Write | Operation::Admin => "tracker:write",
+            };
+            let hint = format!("use a token with `{scope}`; `repo:*` scopes don't reach the tracker");
+            return Err(ApiError::new(ErrorCode::Forbidden, format!("this needs the `{scope}` scope")).with_hint(hint));
+        }
+        let (target, permission) = repo(ctx, principal, Area::Tracker, uid, op).await?;
+        let link = ctx.tracker.as_ref().ok_or_else(unavailable)?;
+        Ok(Gate {
+            link,
+            target,
+            permission,
+        })
+    }
+
+    /// The `actor` of every loopback write this request makes.
+    #[expect(
+        dead_code,
+        reason = "the issue writes of tracker plan G2 (kb #547) are its first callers"
+    )]
+    fn actor<'p>(&self, principal: &'p ApiPrincipal) -> &'p str {
+        &principal.user().username
+    }
+
+    /// Records a tracker write this request made, as the token owner's,
+    /// with `target` such as `#12` after the repo's name.
+    #[expect(
+        dead_code,
+        reason = "the issue writes of tracker plan G2 (kb #547) are its first callers"
+    )]
+    async fn record(
+        &self,
+        ctx: &AppContext,
+        principal: &ApiPrincipal,
+        action: &str,
+        target: &str,
+        detail: Option<String>,
+    ) {
+        let target = format!("{}{target}", self.target.full_name);
+        audit::record(ctx, principal, action, &self.target.resolved.uid, &target, detail).await;
+    }
+}
+
+/// The answer of `GET /repos/{uid}/tracker`.
+#[derive(Debug, Serialize)]
+pub(in crate::api) struct TrackerBody {
+    repo_uid: Uid,
+    permission: Permission,
+    can: Vec<Operation>,
+}
+
+/// `GET /_api/v1/repos/{uid}/tracker`: that the repo's tracker answers,
+/// and what this token may do there.
+pub(in crate::api) async fn status(
+    State(ctx): State<Arc<AppContext>>,
+    principal: ApiPrincipal,
+    uid: RepoUid,
+) -> Result<Json<TrackerBody>, ApiError> {
+    let gate = Gate::open(&ctx, &principal, uid, Operation::Read).await?;
+    tracker_client::health(gate.link).await.map_err(|e| tracker_error(&e))?;
+    let Gate { target, permission, .. } = gate;
+    Ok(Json(TrackerBody {
+        repo_uid: target.resolved.uid,
+        permission,
+        can: resource::can(Some(permission)),
+    }))
+}
