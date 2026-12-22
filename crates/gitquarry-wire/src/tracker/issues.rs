@@ -313,6 +313,10 @@ pub struct DeleteIssueCommentRequest {
     pub is_moderator: bool,
 }
 
+/// The most issues of one repo tracker lets be pinned at once, open or
+/// closed, so the issue list never has more to show first.
+pub const MAX_PINNED_ISSUES: usize = 3;
+
 /// Which flag [`IssueFlagRequest`] sets or clears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -16,7 +16,7 @@ use s3db::Cas;
 /// The most issues of one repo that can be pinned at once, open or closed.
 /// Closed ones count so the list can never have more to show than this,
 /// whatever gets reopened.
-pub const MAX_PINNED: usize = 3;
+pub const MAX_PINNED: usize = gitquarry_wire::tracker::MAX_PINNED_ISSUES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueFlag {

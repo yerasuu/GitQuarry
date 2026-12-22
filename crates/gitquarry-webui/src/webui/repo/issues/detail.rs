@@ -70,6 +70,44 @@ pub(super) fn render_issue_actions(
     }
 }
 
+/// Lock and pin toggles, each a form naming the state it asks for, for
+/// `Developer`+ on the repo: tracker refuses anyone else.
+fn render_moderation(issue: &IssueSummary, repo_name: &str, csrf_html: &str, locale: Locale) -> Markup {
+    let toggle = |id: &str, action: &str, enabled: bool, label: String| {
+        html! {
+            form method="post" action=(action) class="inline-form" id=(id) {
+                (PreEscaped(csrf_html))
+                input type="hidden" name="repo" value=(repo_name);
+                input type="hidden" name="number" value=(issue.number);
+                input type="hidden" name="enabled" value=(if enabled { "1" } else { "0" });
+                @if let Some(version) = &issue.version {
+                    input type="hidden" name="version" value=(version);
+                }
+                button type="submit" { (label) }
+            }
+        }
+    };
+    let (lock_label, pin_label) = (
+        if issue.locked {
+            t::unlock_button(locale)
+        } else {
+            t::lock_button(locale)
+        },
+        if issue.pinned {
+            t::unpin_button(locale)
+        } else {
+            t::pin_button(locale)
+        },
+    );
+    html! {
+        div id="issue-moderation" {
+            (toggle("issue-lock-form", "/_issues/lock", !issue.locked, lock_label))
+            " "
+            (toggle("issue-pin-form", "/_issues/pin", !issue.pinned, pin_label))
+        }
+    }
+}
+
 /// `#N title (status)` links, comma-separated.
 fn issue_ref_links<'a>(refs: impl IntoIterator<Item = &'a IssueRefDto>, repo_name: &str, locale: Locale) -> Markup {
     html! {
@@ -249,6 +287,8 @@ pub async fn render_issue_detail(
         .filter(|m| m.status == MilestoneStatus::Open || issue.milestone == Some(m.number))
         .collect();
     let csrf_html = csrf_field(headers);
+    // Tracker refuses the rest; this only keeps the page from offering it.
+    let can_comment = !issue.locked || can_moderate_comments;
     let choices = FieldChoices::new(&config);
     let tasks = TaskBoxes {
         repo: repo_name,
@@ -270,7 +310,11 @@ pub async fn render_issue_detail(
         div class="issue-layout" {
         div class="issue-main" {
         (render_ancestors(&issue, &relations, repo_name, locale))
-        h3 { "#" (issue.number) " " (issue.title) }
+        h3 {
+            "#" (issue.number) " " (issue.title)
+            @if issue.locked { " " span class="badge warn" id="issue-locked-badge" { (t::locked_badge(locale)) } }
+            @if issue.pinned { " " span class="badge accent" id="issue-pinned-badge" { (t::pinned_badge(locale)) } }
+        }
         (render_relations(&issue, &relations, repo_name, locale))
         p class="muted" { (t::opened_by_prefix(locale)) (issue.author) (t::opened_by_middle(locale)) (issue.created_at) }
         @if issue.status == IssueStatus::Closed {
@@ -291,6 +335,9 @@ pub async fn render_issue_detail(
             p class="muted" id="issue-task-progress" { (t::task_progress(locale, tasks_done, tasks_total)) }
         }
         (render_issue_actions(&issue, &config, can_manage, repo_name, &csrf_html, locale))
+        @if can_moderate_comments {
+            (render_moderation(&issue, repo_name, &csrf_html, locale))
+        }
 
         @if can_manage {
             h4 { (t::edit_heading(locale)) }
@@ -346,7 +393,7 @@ pub async fn render_issue_detail(
                 p class="muted" { strong { (comment.author) } " — " (comment.created_at) }
                 p { (PreEscaped(&comment_htmls[i])) }
                 @let is_comment_author = viewer.as_deref() == Some(comment.author.as_str());
-                @if is_comment_author {
+                @if is_comment_author && can_comment {
                     details {
                         summary { (t::edit_comment_button(locale)) }
                         form method="post" action="/_issues/comment/edit" {
@@ -375,7 +422,9 @@ pub async fn render_issue_detail(
             }
           }
         }
-        @if logged_in {
+        @if !can_comment {
+            p class="alert alert-warn" id="issue-locked-notice" { (t::locked_comment_notice(locale)) }
+        } @else if logged_in {
             form method="post" action="/_issues/comment" {
                 (PreEscaped(&csrf_html))
                 input type="hidden" name="repo" value=(repo_name);

@@ -10,7 +10,7 @@ use gitquarry_core::auth::access;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{
-    AssigneeFilter, IssueQuery, IssueStatus, IssueSummary, MAX_QUERY_BYTES, MAX_QUERY_TERMS,
+    AssigneeFilter, IssueQuery, IssueStatus, IssueSummary, MAX_PINNED_ISSUES, MAX_QUERY_BYTES, MAX_QUERY_TERMS,
     MilestoneFilter as QueryMilestone, MilestoneStatus, MilestoneSummaryDto, QueryError, QueryErrorKind, QuerySort,
     StateFilter,
 };
@@ -396,6 +396,14 @@ pub async fn render_issues_list(
     let mut issues = tracker_client::list_issues(tracker, &target.uid, None).await?;
     let milestones = tracker_client::list_milestones(tracker, &target.uid).await?;
     let (config, _etag) = target.remote.get_repo_config().await?;
+    // From the whole listing, ahead of every filter: pins are the repo's
+    // own picks, shown whatever the reader narrowed the list to.
+    let pinned: Vec<(u64, String)> = issues
+        .iter()
+        .filter(|issue| issue.pinned && issue.status == IssueStatus::Open)
+        .take(MAX_PINNED_ISSUES)
+        .map(|issue| (issue.number, issue.title.clone()))
+        .collect();
     if query.q_error.is_some() {
         issues.clear();
     }
@@ -555,6 +563,18 @@ pub async fn render_issues_list(
             }
         }
         (super::saved_filters::panel(repo_name, &query.q, logged_in && query.q_error.is_none(), &saved, &csrf_html, locale))
+        @if !pinned.is_empty() && page == 1 {
+            section id="issue-pinned" {
+                h4 { (t::pinned_heading(locale)) }
+                ul {
+                    @for (number, title) in &pinned {
+                        li id=(format!("issue-pinned-{number}")) {
+                            a href=(repo_link(repo_name, "issue", "").number(*number).to_string()) { "#" (number) " " (title) }
+                        }
+                    }
+                }
+            }
+        }
         p class="muted" id="issue-count" { (t::issue_count(locale, total)) }
         @if can_bulk_manage {
             form method="post" action="/_issues/bulk" {

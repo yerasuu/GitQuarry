@@ -49,6 +49,21 @@ msg!(opened_by_middle() { Locale::Es => " el ", Locale::En => " on " });
 msg!(closed_by_prefix() { Locale::Es => "cerrado por ", Locale::En => "closed by " });
 msg!(close_button() { Locale::Es => "cerrar", Locale::En => "close" });
 msg!(reopen_button() { Locale::Es => "reabrir", Locale::En => "reopen" });
+msg!(lock_button() { Locale::Es => "bloquear la conversacion", Locale::En => "lock the conversation" });
+msg!(unlock_button() { Locale::Es => "desbloquear la conversacion", Locale::En => "unlock the conversation" });
+msg!(pin_button() { Locale::Es => "fijar", Locale::En => "pin" });
+msg!(unpin_button() { Locale::Es => "desfijar", Locale::En => "unpin" });
+msg!(locked_badge() { Locale::Es => "bloqueado", Locale::En => "locked" });
+msg!(pinned_badge() { Locale::Es => "fijado", Locale::En => "pinned" });
+msg!(locked_comment_notice() {
+    Locale::Es => "Esta conversacion esta bloqueada: solo los developers del repo pueden comentar.",
+    Locale::En => "This conversation is locked: only the repo's developers can comment.",
+});
+msg!(pinned_heading() { Locale::Es => "Fijados", Locale::En => "Pinned" });
+msg!(pin_limit_reached(max: usize) {
+    Locale::Es => "ya hay {max} issues fijados en este repo; desfija uno antes",
+    Locale::En => "this repo already has {max} pinned issues; unpin one first",
+});
 msg!(state_label() { Locale::Es => "estado", Locale::En => "state" });
 msg!(move_to_state_button() { Locale::Es => "mover", Locale::En => "move" });
 

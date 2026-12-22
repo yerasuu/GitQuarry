@@ -106,7 +106,9 @@ async fn an_issue_save_after_someone_elses_goes_back_with_a_notice_and_keeps_the
     let (app, session) = developer_session(&f).await;
     let query = format!("view=issue&number={}", created.number);
     let rendered = page_versions(&app, &session, &query).await;
-    assert_eq!(rendered.len(), 1, "{rendered:?}");
+    // The lock and pin forms carry the issue's version too.
+    assert_eq!(rendered.len(), 3, "{rendered:?}");
+    assert!(rendered.iter().all(|v| *v == rendered[0]), "{rendered:?}");
 
     someone_else_retitles(&f, created.number, "Theirs").await;
     let number = created.number.to_string();
@@ -166,7 +168,7 @@ async fn a_comment_save_after_another_edit_of_it_goes_back_with_a_notice() {
     let (app, session) = developer_session(&f).await;
     let query = format!("view=issue&number={}", created.number);
     let rendered = page_versions(&app, &session, &query).await;
-    assert_eq!(rendered.len(), 2, "issue and comment forms: {rendered:?}");
+    assert_eq!(rendered.len(), 4, "lock, pin, issue and comment forms: {rendered:?}");
 
     let (comment_id, _) = issue::list_comments(&f.tracker, &f.target, created.number)
         .await
@@ -195,7 +197,7 @@ async fn a_comment_save_after_another_edit_of_it_goes_back_with_a_notice() {
         ("number", number.as_str()),
         ("comment_id", comment_id.as_str()),
         ("body", "mine"),
-        ("version", rendered[1].as_str()),
+        ("version", rendered[3].as_str()),
     ];
     let page = session.post(&app, "/_issues/comment/edit", &fields).await;
     let notice = gitquarry_i18n::shared::tracker::edit_conflict(Locale::En);
