@@ -142,7 +142,10 @@ A key that is not in this table or among the storage driver's stops startup.
 
 There is no key for how often peers' repo lists are refreshed: federation fetches
 a peer's `/_api/repos` on demand and caches the answer for 60 s per peer (a
-failure for 5 s, doubling up to 60 s while the peer stays down).
+failure for 5 s, doubling up to 60 s while the peer stays down). An expired
+answer up to 5 minutes old is still served while the new one is fetched in the
+background; only a peer with nothing to show is waited for, at most 3 s. At most
+8 peers are asked at once, for at most 30 s per round.
 
 `gitquarry config check` validates core's `[federation]` section and reads the
 module's own config when it finds it.

@@ -227,6 +227,11 @@ serves for the running version.
   again for 10 s without reading the peers from the bucket. A change on
   `/_peers` or a sister's pushed ban shows at the next view; a ban learned
   at reconciliation within 10 s.
+- A slow or hung peer no longer holds up the index and `/_search` each time
+  its repo list expires: the last list (at most 5 minutes old) is shown while
+  the new one is fetched. A peer never asked before is waited for up to 3 s,
+  then listed without repos until it answers. At most 8 peers are asked at
+  once, for at most 30 s; the rest wait for a later view.
 - Stopping federation no longer waits for gossip seeds it is still
   contacting at startup: the drain drops that round at once.
 - Federation's public rate limit (`/_api/*`, `/_federation/*`) counts each

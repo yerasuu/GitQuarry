@@ -18,6 +18,7 @@ pub mod domain;
 pub mod entities;
 pub mod gossip;
 pub mod instance_client;
+pub mod peer_repos;
 pub mod rate_limit;
 pub mod sister;
 pub mod state;

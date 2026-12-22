@@ -31,6 +31,8 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 async-trait = { workspace = true }
 gitquarry-test-support = { workspace = true }
 tempfile = { workspace = true }
+# Moves the clock past the peer repo cache's minutes.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"
