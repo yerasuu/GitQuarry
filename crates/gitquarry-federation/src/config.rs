@@ -4,7 +4,8 @@
 //! `gitquarry-core`'s config module (this crate never depends on that
 //! crate at all — see the workspace split doc).
 //!
-//! `bucket`/`passphrase` (this instance's own storage), `listen`
+//! `bucket`/`passphrase` (this instance's own storage), `instance_name`
+//! (what it is called elsewhere), `listen`
 //! (federation's loopback bind), `core_internal_url`/`internal_token`
 //! (reaching core's `/_internal/*`), plus (section 5, gossip discovery)
 //! `seed_peers`/`gossip_interval_secs`/`auto_link_min_sources`/
@@ -19,6 +20,7 @@
 //! `allow_insecure_peers` is the one opt-in for `http://` peers
 //! ([`crate::validate::PeerTransport`]).
 
+use crate::access::validate_new_peer_name;
 use crate::validate::{PeerTransport, require_public_host, validate_git_base_url, validate_web_base_url};
 use anyhow::{Context, Result, bail};
 use gitquarry_config::{ConfigFile, Secret};
@@ -74,6 +76,11 @@ pub struct Config {
     #[serde(flatten)]
     pub backend: BackendConfig,
     pub passphrase: Secret,
+    /// What this instance calls itself to others, in gossip and in a sister
+    /// handshake: the name they link it under, so it keeps to the rule for a
+    /// peer name. Mandatory because there is nothing fit to stand in for it:
+    /// the bucket is this server's own business.
+    pub instance_name: String,
     pub listen: String,
     /// Lets `listen` and `core_internal_url` be non-loopback addresses. Off by
     /// default: both carry plain HTTP behind one shared token, so putting
@@ -200,6 +207,8 @@ impl Config {
             );
         }
         config.reject_unknown_keys(path)?;
+        validate_new_peer_name(&config.instance_name)
+            .with_context(|| format!("invalid `instance_name` in {}", path.display()))?;
         config.require_loopback_listen(path)?;
         config
             .check_core_internal_url()

@@ -151,6 +151,9 @@ with `https://` or set the key. `shutdown_grace_secs` (default 120, 1 to 3600)
 is how long a SIGTERM lets in-flight requests finish.
 
 The other keys of `gitquarry-federation.toml`: `passphrase` (the bucket's),
+`instance_name` (required: what this instance calls itself in gossip and in a
+sister handshake, so the name others must link it under; same rule as a peer
+name, ASCII letters, digits, spaces and `.`, `_`, `-`, `:`),
 `listen` (an ip:port on loopback), `core_internal_url` (core's `internal_bind`
 address with the `/_internal` path, for example
 `http://127.0.0.1:8090/_internal`; also on loopback), `allow_non_loopback`

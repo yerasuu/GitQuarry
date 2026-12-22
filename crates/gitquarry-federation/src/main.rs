@@ -82,7 +82,7 @@ async fn run() -> Result<()> {
                 );
             }
             Some(GossipCandidateWire {
-                name: gitquarry_federation::state::bucket_label(&config.backend).to_string(),
+                name: config.instance_name.clone(),
                 web_base_url: web.clone(),
                 git_base_url: git.clone(),
             })
@@ -106,7 +106,6 @@ async fn run() -> Result<()> {
             config.core_internal_url.clone(),
             config.internal_token.expose().to_owned(),
         )?,
-        backend_config: config.backend.clone(),
         gossip: Arc::new(GossipTable::default()),
         self_announce,
         rate_limiter: Arc::new(PeerRateLimiter::default()),

@@ -115,6 +115,7 @@ allow_insecure_peers = true                   # lab only; false in the strict pa
 driver = "local"
 bucket = "/tmp/gq-fed-lab.XXXX/N/bucket"      # the SAME path core uses
 passphrase = "passN-test-only"                # must equal core's
+instance_name = "N"                           # the name the other instances link this one under
 listen = "127.0.0.1:N8181"
 core_internal_url = "http://127.0.0.1:N8091/_internal"
 internal_token = "tokN-internal-test"
@@ -901,6 +902,7 @@ EOF
 driver = "local"
 bucket = "$LAB/$n/bucket"
 passphrase = "$3"
+instance_name = "$n"
 listen = "127.0.0.1:${p}8181"
 core_internal_url = "http://127.0.0.1:${p}8091/_internal"
 internal_token = "tok${n}-internal-test"

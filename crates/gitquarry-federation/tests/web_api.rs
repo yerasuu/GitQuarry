@@ -7,7 +7,6 @@ use gitquarry_federation::state::FederationState;
 use gitquarry_federation::web::router;
 use gitquarry_test_support::{Page, federation_state, send};
 use gitquarry_wire::InstanceInfo;
-use s3db::{BackendConfig, S3Params};
 use std::sync::Arc;
 
 fn get(uri: &str) -> Request<Body> {
@@ -105,27 +104,6 @@ async fn instance_get_does_not_expose_a_local_bucket_path() {
     let body = send(&router(Arc::clone(&state)), get("/_api/instance")).await.body;
     let info = assert_name_hides(&body, &path);
     assert_eq!(info.name, "gitquarry");
-}
-
-#[tokio::test]
-async fn instance_get_does_not_expose_an_s3_bucket_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let base = federation_state(dir.path(), "http://127.0.0.1:1");
-    let state = Arc::new(FederationState {
-        backend_config: BackendConfig::S3(S3Params {
-            bucket: "internal-bucket-name".to_string(),
-            region: None,
-            endpoint_url: None,
-            access_key_id: "AKIA".to_string(),
-            secret_access_key: "s3cret".to_string().into(),
-            path_style: true,
-            allow_insecure_http: false,
-        }),
-        ..(*base).clone()
-    });
-
-    let body = send(&router(state), get("/_api/instance")).await.body;
-    assert_name_hides(&body, "internal-bucket-name");
 }
 
 #[tokio::test]

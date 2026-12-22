@@ -275,6 +275,7 @@ contra `s3db::BackendConfig`, sin dependencia del modulo de config de
 ```toml
 bucket = "s3"
 passphrase = "..."                 # debe coincidir con la de core — mismo cipher, mismo namespace .conf/
+instance_name = "mi-instancia"     # nombre con el que otras instancias deben linkear a esta
 listen = "127.0.0.1:8181"          # puerto loopback de federacion, core proxea aca
 core_internal_url = "http://127.0.0.1:8090/_internal"   # lleva el segmento /_internal
 internal_token = "..."             # secreto compartido, manual, debe igualar el valor de core

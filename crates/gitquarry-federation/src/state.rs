@@ -9,7 +9,7 @@ use crate::validate::PeerTransport;
 use anyhow::{Result, bail};
 use axum::body::Bytes;
 use gitquarry_wire::RepoSummary;
-use s3db::{Backend, BackendConfig, Cipher};
+use s3db::{Backend, Cipher};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,8 +21,6 @@ pub struct FederationState {
     pub backend: Arc<dyn Backend>,
     pub cipher: Arc<Cipher>,
     pub core: CoreClient,
-    /// The storage config, kept for [`bucket_label`]. Never served on an anonymous route.
-    pub backend_config: BackendConfig,
     /// Gossip candidates (section 5) — separate from the `Peer` collection
     /// in `backend`/`cipher`'s storage: this is in-memory-only, unverified
     /// until independently checked, never itself browsable/forkable.
@@ -196,17 +194,3 @@ impl PeerReposCache {
 }
 
 pub type State_ = axum::extract::State<Arc<FederationState>>;
-
-/// The physical storage identifier (`LocalParams`/`S3Params`/etc.'s own
-/// `bucket` field) — every driver's config shares that field name
-/// specifically so a caller doesn't need a driver-specific match beyond
-/// picking the field. Used as the gossip self-announce name, which peers
-/// match against; it must never reach an anonymous response (a local
-/// bucket's value is the server's absolute path).
-pub fn bucket_label(cfg: &BackendConfig) -> &str {
-    match cfg {
-        BackendConfig::S3(p) => &p.bucket,
-        BackendConfig::R2(p) => &p.bucket,
-        BackendConfig::Local(p) => &p.bucket,
-    }
-}

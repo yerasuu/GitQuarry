@@ -33,6 +33,11 @@ serves for the running version.
   `https://` (`ssh://` for git) or names an internal address without
   `allow_insecure_peers`, `auto_link_min_sources = 0`, and any key it doesn't
   know.
+- `gitquarry-federation.toml` needs a new key, `instance_name`: what this
+  instance calls itself in gossip and in a sister handshake, instead of its
+  bucket's name or path. Set it to the name other instances linked this one
+  under (until now the bucket's), or have them link it again under the new
+  one; confirmed sisters are not affected.
 
 ### Added
 

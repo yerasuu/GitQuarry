@@ -34,6 +34,12 @@ secret_access_key = "gitquarry-test-only"
 path_style = true
 passphrase = "local-test-passphrase-not-secret"
 
+## Required: what this instance calls itself to others, in gossip and in a
+## sister handshake. Other instances must link it under this name to become
+## its sisters. ASCII letters, digits, spaces and . _ - :, starting with a
+## letter or a digit.
+instance_name = "gitquarry-test"
+
 ## Federation's own loopback bind -- core's [federation].federation_url
 ## points here. Must be an ip:port in the loopback range (127.0.0.1 or
 ## [::1]); anything else stops startup unless allow_non_loopback = true

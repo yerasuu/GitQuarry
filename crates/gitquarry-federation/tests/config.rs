@@ -9,6 +9,7 @@ fn rejects_a_config_missing_the_passphrase() {
             core_internal_url = "http://127.0.0.1:8090/_internal"
             internal_token = "shh"
             passphrase = ""
+            instance_name = "acme"
         "#;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry-federation.toml");
@@ -24,6 +25,7 @@ const MINIMAL: &str = r#"
         core_internal_url = "http://127.0.0.1:8090/_internal"
         internal_token = "shh"
         passphrase = "pass"
+        instance_name = "acme"
     "#;
 
 fn load(extra: &str) -> anyhow::Result<Config> {
@@ -201,4 +203,21 @@ fn the_shipped_example_loads() {
     let path = dir.path().join("gitquarry-federation.toml");
     gitquarry_test_support::private_file::write_private(&path, std::fs::read(example).unwrap()).unwrap();
     Config::load_from(&path).unwrap();
+}
+
+#[test]
+fn the_instance_name_is_mandatory_and_a_valid_peer_name() {
+    assert_eq!(load("").unwrap().instance_name, "acme");
+    let without: String = MINIMAL
+        .lines()
+        .filter(|line| !line.contains("instance_name"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gitquarry-federation.toml");
+    gitquarry_test_support::private_file::write_private(&path, without).unwrap();
+    refusal(Config::load_from(&path), "instance_name");
+    for name in ["", "/srv/git/bucket", "..", "-rf", "<b>", "\u{430}cme"] {
+        refusal(load_with("instance_name", name, ""), "invalid `instance_name`");
+    }
 }

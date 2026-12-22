@@ -110,7 +110,7 @@ fn a_seed_that_never_answers_does_not_hold_the_listener_back() {
     let dir = tempfile::tempdir().unwrap();
     let seed = spawn_tarpit();
     let extra = format!(
-        "allow_insecure_peers = true\nown_web_base_url = \"http://127.0.0.1:1\"\n\
+        "instance_name = \"acme\"\nallow_insecure_peers = true\nown_web_base_url = \"http://127.0.0.1:1\"\n\
          own_git_base_url = \"http://127.0.0.1:1\"\nseed_peers = [\"{seed}\"]\nshutdown_grace_secs = 1"
     );
 
@@ -141,7 +141,7 @@ fn a_drain_does_not_wait_for_a_seed_that_never_answers() {
     let dir = tempfile::tempdir().unwrap();
     let seed = spawn_tarpit();
     let extra = format!(
-        "allow_insecure_peers = true\nown_web_base_url = \"http://127.0.0.1:1\"\n\
+        "instance_name = \"acme\"\nallow_insecure_peers = true\nown_web_base_url = \"http://127.0.0.1:1\"\n\
          own_git_base_url = \"http://127.0.0.1:1\"\nseed_peers = [\"{seed}\"]\nshutdown_grace_secs = 30"
     );
     let mut module = ModuleProcess::start(

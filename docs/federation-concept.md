@@ -119,6 +119,7 @@ core's bucket (`driver`, `bucket`, ...). Secret values accept `env:NAME`,
 | Key | Default | Meaning |
 |---|---|---|
 | `passphrase` | required | Must match the bucket's. Empty refused. |
+| `instance_name` | required | What this instance calls itself in gossip and in a sister handshake: the name others must link it under. Same rule as a new peer name (section 6). |
 | `listen` | required | `ip:port` federation binds, on loopback. |
 | `core_internal_url` | required | Core's `/_internal` URL (see above), on loopback. Any other path stops startup. |
 | `allow_non_loopback` | `false` | Lets `listen` and `core_internal_url` leave loopback; logged as a warning at startup. |
@@ -285,7 +286,7 @@ Two instances can converge on one ban list:
    re-checks the secret by calling back `POST /_federation/sister/verify` and
    answers `{ok}` only if it already requested too. Until both sides did,
    `sister_requested` waits; the second request confirms both sides. The
-   `instance_name` sent is this instance's own gossip name (section 11), which
+   `instance_name` sent is this instance's own, from its config (section 3), which
    the other side must have linked it under.
 3. Once confirmed: every local ban or unban is pushed to each sister
    (`POST /_federation/sister/ban-event`, `Authorization: Bearer <secret>`), and
@@ -490,12 +491,9 @@ Weaknesses seen while verifying this document against the code (not fixed here):
 
 - With `allow_non_loopback` the whole federation router is guarded only by the
   shared token over plain HTTP.
-- The gossip and sister-handshake instance name is the **bucket label** (the
-  storage bucket's name or local path), not a configured name, and a sister
-  handshake finds the requester by that name among the receiver's linked peers.
-  For gossip de-duplication and sisterhood to work, instances must link each
-  other under the name the other announces. An instance announces that label to
-  every instance it gossips with.
+- A sister handshake finds the requester by its `instance_name` among the
+  receiver's linked peers, so for gossip de-duplication and sisterhood to work
+  instances must link each other under the name the other announces.
 - `docs/federation-test-catalog.md` section 8 is the original list of suspected
   weaknesses; several (credential binding, URL rules, gossip and sister bounds,
   token lifetimes, error hiding, anonymous `/_remote`, rate-limit attribution)

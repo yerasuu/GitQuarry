@@ -14,7 +14,7 @@ fn start(dir: &std::path::Path, grace: u64) -> ModuleProcess {
         CONFIG_ENV,
         dir,
         "http://127.0.0.1:1/_internal",
-        &format!("shutdown_grace_secs = {grace}"),
+        &format!("instance_name = \"drained\"\nshutdown_grace_secs = {grace}"),
     )
 }
 
