@@ -43,4 +43,13 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .composer-tab[aria-selected="true"] { color: var(--fg); border-color: var(--border); background: var(--surface); }
 .composer-toolbar { display: flex; gap: 4px; margin-bottom: 4px; }
 .composer-tool { min-width: 2em; cursor: pointer; }
+.composer { position: relative; }
+.composer-suggest { position: absolute; left: 0; z-index: 20; min-width: 16em; max-width: 100%; max-height: 14em; overflow-y: auto;
+                    margin: 0; padding: 2px 0; list-style: none; border: 1px solid var(--border-strong);
+                    border-radius: var(--radius-sm); background: var(--surface); }
+.composer-suggest[hidden] { display: none; }
+.composer-suggest-item { display: flex; gap: 8px; padding: 2px 8px; cursor: pointer; }
+.composer-suggest-item[aria-selected="true"] { background: var(--surface-3); }
+.composer-suggest-key { font-weight: 600; }
+.composer-suggest-hint { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-preview { min-height: 6em; padding: 4px 8px; border: 1px solid var(--border); background: var(--surface); }

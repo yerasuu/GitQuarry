@@ -7,6 +7,8 @@
 // `data-label-*`; the CSRF token is the one the surrounding form already has.
 // The preview is the server's own sanitized rendering (`POST
 // /_markdown/preview`), so it is inserted as HTML; nothing is rendered here.
+// `#` and `@` completion reads `data-issues-suggest-url` and
+// `data-users-suggest-url`; suggestions are only ever set as text content.
 (function () {
   "use strict";
 
@@ -51,6 +53,136 @@
     area.setSelectionRange(selStart, selEnd);
   }
 
+  const SUGGEST_DELAY_MS = 150;
+  // A trigger counts only at the start of a word, so `a@b.c` and `x#1` in the
+  // middle of a token are left alone.
+  const TRIGGER = /(^|\s)([#@])([^\s#@]{0,64})$/;
+
+  function suggestions(area, id, label) {
+    const list = el("ul", { class: "composer-suggest", role: "listbox", id: id + "-suggest",
+      "aria-label": label("suggestions") });
+    list.hidden = true;
+    area.setAttribute("aria-autocomplete", "list");
+    area.setAttribute("aria-controls", list.id);
+    area.setAttribute("aria-expanded", "false");
+    area.after(list);
+
+    let items = [];
+    let active = -1;
+    let trigger = null;
+    let timer = null;
+    let request = null;
+
+    function close() {
+      if (timer) clearTimeout(timer);
+      if (request) request.abort();
+      items = [];
+      active = -1;
+      trigger = null;
+      list.hidden = true;
+      list.textContent = "";
+      area.setAttribute("aria-expanded", "false");
+      area.removeAttribute("aria-activedescendant");
+    }
+
+    function highlight(index) {
+      active = index;
+      Array.prototype.forEach.call(list.children, function (node, i) {
+        node.setAttribute("aria-selected", String(i === index));
+      });
+      if (index >= 0) area.setAttribute("aria-activedescendant", list.children[index].id);
+      else area.removeAttribute("aria-activedescendant");
+    }
+
+    function choose(index) {
+      const item = items[index];
+      if (!item || !trigger) return;
+      const insert = trigger.mark + item.value + " ";
+      area.setRangeText(insert, trigger.start, area.selectionStart, "end");
+      close();
+      area.focus();
+    }
+
+    function render(found) {
+      list.textContent = "";
+      items = found;
+      found.forEach(function (item, i) {
+        const option = el("li", { class: "composer-suggest-item", role: "option", id: id + "-suggest-" + i,
+          "aria-selected": "false" });
+        option.append(el("span", { class: "composer-suggest-key" }, trigger.mark + item.value));
+        if (item.hint) option.append(el("span", { class: "composer-suggest-hint" }, item.hint));
+        // mousedown, not click: click would arrive after the textarea blurred.
+        option.addEventListener("mousedown", function (event) {
+          event.preventDefault();
+          choose(i);
+        });
+        list.append(option);
+      });
+      list.hidden = found.length === 0;
+      area.setAttribute("aria-expanded", String(found.length > 0));
+      highlight(found.length > 0 ? 0 : -1);
+    }
+
+    function fetchSuggestions(current) {
+      const url = current.mark === "#" ? area.dataset.issuesSuggestUrl : area.dataset.usersSuggestUrl;
+      if (!url) return;
+      if (request) request.abort();
+      request = new AbortController();
+      const query = new URLSearchParams({ repo: area.dataset.repo || "", q: current.query });
+      fetch(url + "?" + query.toString(), {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+        signal: request.signal,
+      })
+        .then(function (response) {
+          if (!response.ok) throw new Error(String(response.status));
+          return response.json();
+        })
+        .then(function (rows) {
+          if (trigger !== current) return;
+          render(rows.map(function (row) {
+            return current.mark === "#"
+              ? { value: String(row.number), hint: row.title }
+              : { value: row.username };
+          }));
+        })
+        .catch(function (error) {
+          if (error.name !== "AbortError") close();
+        });
+    }
+
+    area.addEventListener("input", function () {
+      const caret = area.selectionStart;
+      const match = TRIGGER.exec(area.value.slice(0, caret));
+      if (!match || caret !== area.selectionEnd) {
+        close();
+        return;
+      }
+      const current = { mark: match[2], query: match[3], start: caret - match[3].length - 1 };
+      trigger = current;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(function () { fetchSuggestions(current); }, SUGGEST_DELAY_MS);
+    });
+
+    area.addEventListener("keydown", function (event) {
+      if (list.hidden || items.length === 0) return;
+      if (event.key === "ArrowDown") {
+        highlight((active + 1) % items.length);
+      } else if (event.key === "ArrowUp") {
+        highlight((active - 1 + items.length) % items.length);
+      } else if (event.key === "Enter" || event.key === "Tab") {
+        choose(active);
+      } else if (event.key === "Escape") {
+        close();
+      } else {
+        return;
+      }
+      event.preventDefault();
+    });
+
+    area.addEventListener("blur", close);
+  }
+
   function enhance(area) {
     const id = area.id;
     const form = area.form;
@@ -83,6 +215,7 @@
 
     area.parentNode.insertBefore(root, area);
     root.append(tabs, toolbar, area, pane);
+    suggestions(area, id, label);
 
     let pending = null;
 

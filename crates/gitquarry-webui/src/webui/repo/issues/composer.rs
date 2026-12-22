@@ -15,7 +15,8 @@ pub(crate) const MAX_PREVIEW_BYTES: usize = 64 * 1024;
 pub(crate) fn composer_textarea(id: &str, repo_name: &str, content: &str, locale: Locale) -> Markup {
     html! {
         textarea name="body" id=(id) rows="4" cols="60" data-composer="" data-repo=(repo_name)
-            data-preview-url="/_markdown/preview"
+            data-preview-url="/_markdown/preview" data-issues-suggest-url="/_issues/suggest"
+            data-users-suggest-url="/_users/suggest" data-label-suggestions=(t::composer_suggestions(locale))
             data-label-write=(t::composer_write(locale)) data-label-preview=(t::composer_preview(locale))
             data-label-bold=(t::composer_bold(locale)) data-label-italic=(t::composer_italic(locale))
             data-label-code=(t::composer_code(locale)) data-label-link=(t::composer_link(locale))
