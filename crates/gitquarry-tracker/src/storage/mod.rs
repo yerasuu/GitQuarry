@@ -4,6 +4,7 @@
 //! needs a compile-time-literal collection name).
 
 pub mod board;
+pub mod issue_events;
 pub mod issue_index;
 pub mod issues;
 pub mod milestones;

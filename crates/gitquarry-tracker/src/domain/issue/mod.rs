@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 
 mod change;
 mod comments;
+pub mod events;
 mod index;
 mod mentions;
 mod relations;

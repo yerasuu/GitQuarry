@@ -53,8 +53,31 @@ pub async fn list_thread<T: serde::de::DeserializeOwned + Default>(
     cipher: &Arc<Cipher>,
 ) -> Result<Vec<(String, T, Option<String>)>> {
     let names = collection.list_names(backend.as_ref()).await?;
-    let collection = &collection;
-    Ok(stream::iter(names)
+    Ok(read_names(&collection, names, backend, cipher).await)
+}
+
+/// The newest `max` objects of a thread, still oldest first, and whether
+/// older ones were left out. Only the kept objects are fetched, so a thread
+/// that grows without bound costs one listing plus at most `max` gets.
+pub async fn list_thread_tail<T: serde::de::DeserializeOwned + Default>(
+    collection: Collection,
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    max: usize,
+) -> Result<(Vec<(String, T, Option<String>)>, bool)> {
+    let mut names = collection.list_names(backend.as_ref()).await?;
+    let truncated = names.len() > max;
+    names.drain(..names.len().saturating_sub(max));
+    Ok((read_names(&collection, names, backend, cipher).await, truncated))
+}
+
+async fn read_names<T: serde::de::DeserializeOwned + Default>(
+    collection: &Collection,
+    names: Vec<String>,
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+) -> Vec<(String, T, Option<String>)> {
+    stream::iter(names)
         .map(|name| async move {
             let result = collection.get::<T>(backend.as_ref(), cipher, &name).await;
             (name, result)
@@ -67,5 +90,5 @@ pub async fn list_thread<T: serde::de::DeserializeOwned + Default>(
             }
         })
         .collect()
-        .await)
+        .await
 }
