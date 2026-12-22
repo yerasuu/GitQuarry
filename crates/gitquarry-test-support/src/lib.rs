@@ -8,6 +8,7 @@ pub mod authenticator;
 pub mod fake_gitea;
 pub mod fake_github;
 pub mod fake_gitlab;
+mod fake_proxy;
 mod git;
 mod logs;
 pub mod module_process;
@@ -15,6 +16,7 @@ pub mod private_file;
 mod tracker;
 mod web;
 
+pub use fake_proxy::FakeProxy;
 pub use git::{Work, git};
 pub use logs::warnings;
 pub use tracker::{

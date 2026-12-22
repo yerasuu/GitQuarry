@@ -79,6 +79,8 @@ pub const LOOPBACK_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// The HTTP client for a core<->module loopback leg, with
 /// [`LOOPBACK_CONNECT_TIMEOUT`] and [`LOOPBACK_REQUEST_TIMEOUT`] applied:
 /// a request that exceeds either fails with `reqwest::Error::is_timeout`.
+/// It ignores the environment's proxy settings: a proxy would read
+/// `internal_token` in clear, and couldn't reach this host's loopback anyway.
 ///
 /// # Errors
 ///
@@ -87,6 +89,7 @@ pub fn loopback_client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(LOOPBACK_CONNECT_TIMEOUT)
         .timeout(LOOPBACK_REQUEST_TIMEOUT)
+        .no_proxy()
         .build()
 }
 
@@ -96,7 +99,8 @@ pub fn loopback_client() -> reqwest::Result<reqwest::Client> {
 /// reqwest's `read_timeout` can't stand in for an inactivity timeout: until
 /// the response headers arrive it is one fixed deadline from the start of
 /// the request, so it would cut a slow upload too. The caller must bound
-/// inactivity itself.
+/// inactivity itself. Ignores the environment's proxy settings, like
+/// [`loopback_client`].
 ///
 /// # Errors
 ///
@@ -104,6 +108,7 @@ pub fn loopback_client() -> reqwest::Result<reqwest::Client> {
 pub fn streaming_loopback_client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(LOOPBACK_CONNECT_TIMEOUT)
+        .no_proxy()
         .build()
 }
 

@@ -41,9 +41,21 @@ impl ModuleProcess {
     /// dies right away — its port may have been stolen between the pick and
     /// the child's bind.
     pub fn start(exe: &str, config_env: &str, dir: &Path, core_url: &str, extra: &str) -> Self {
+        Self::start_with_env(exe, config_env, dir, core_url, extra, &[])
+    }
+
+    /// [`Self::start`] with `env` added to the child's environment.
+    pub fn start_with_env(
+        exe: &str,
+        config_env: &str,
+        dir: &Path,
+        core_url: &str,
+        extra: &str,
+        env: &[(&str, String)],
+    ) -> Self {
         let mut last_log = String::new();
         for attempt in 0..START_RETRIES {
-            match Self::start_once(exe, config_env, dir, core_url, extra) {
+            match Self::start_once(exe, config_env, dir, core_url, extra, env) {
                 Ok(module) => return module,
                 Err(log) => {
                     last_log = log;
@@ -54,7 +66,14 @@ impl ModuleProcess {
         panic!("the module never came up on any of {START_RETRIES} ports:\n{last_log}");
     }
 
-    fn start_once(exe: &str, config_env: &str, dir: &Path, core_url: &str, extra: &str) -> Result<Self, String> {
+    fn start_once(
+        exe: &str,
+        config_env: &str,
+        dir: &Path,
+        core_url: &str,
+        extra: &str,
+        env: &[(&str, String)],
+    ) -> Result<Self, String> {
         let port = free_port();
         let bucket = dir.join("bucket");
         std::fs::create_dir_all(&bucket).expect("creating the bucket dir");
@@ -73,6 +92,7 @@ impl ModuleProcess {
             .env(config_env, &config)
             .env("NO_COLOR", "1")
             .env("RUST_LOG", "info")
+            .envs(env.iter().map(|(name, value)| (name, value)))
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&log).expect("creating the log"))
             .spawn()
