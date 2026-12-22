@@ -35,6 +35,11 @@ impl Default for PeerFetchLimits {
     }
 }
 
+/// A peer that stops sending is dropped after a minute rather than at the end
+/// of the whole timeout: until then it holds one of the few fetch slots
+/// (`mirror::peer`) and the mirror's lock.
+const STALL_ARGS: [&str; 4] = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60"];
+
 /// Mirrors a linked peer's entire ref set into `bare_repo` via a real `git
 /// fetch` against its own URL — federation layer 2's remote-content sync
 /// (`docs/federation-concept.md`). `--prune --prune-tags` makes local refs
@@ -44,8 +49,7 @@ impl Default for PeerFetchLimits {
 /// manifest-diff loop.
 ///
 /// The URL is peer-controlled, so it goes after `--end-of-options` like
-/// every other untrusted arg this module passes to git, and every run against
-/// it carries [`CheckedPeerUrl::git_args`].
+/// every other untrusted arg this module passes to git.
 ///
 /// # Errors
 ///
@@ -55,28 +59,19 @@ pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl, limits: &
     // An earlier fetch whose request went away was killed with nobody left
     // to do this. The caller holds the mirror, so none of them is in use.
     remove_partial_packs(bare_repo).await;
-    let args: Vec<&OsStr> = peer
-        .git_args()
-        .chain([
-            // Always one pack, never loose objects, so the size limit on a
-            // single file bounds the whole fetch.
-            OsStr::new("-c"),
-            OsStr::new("fetch.unpackLimit=1"),
-            // A peer that stops sending is dropped after a minute rather
-            // than at the end of the whole timeout.
-            OsStr::new("-c"),
-            OsStr::new("http.lowSpeedLimit=1000"),
-            OsStr::new("-c"),
-            OsStr::new("http.lowSpeedTime=60"),
-            OsStr::new("fetch"),
-            OsStr::new("--prune"),
-            OsStr::new("--prune-tags"),
-            OsStr::new("--end-of-options"),
-            OsStr::new(peer.url()),
-            OsStr::new("+refs/*:refs/*"),
-        ])
-        .collect();
-    if let Err(e) = run_peer(Some(bare_repo), &args, limits).await {
+    let args = [
+        // Always one pack, never loose objects, so the size limit on a
+        // single file bounds the whole fetch.
+        OsStr::new("-c"),
+        OsStr::new("fetch.unpackLimit=1"),
+        OsStr::new("fetch"),
+        OsStr::new("--prune"),
+        OsStr::new("--prune-tags"),
+        OsStr::new("--end-of-options"),
+        OsStr::new(peer.url()),
+        OsStr::new("+refs/*:refs/*"),
+    ];
+    if let Err(e) = run_peer(Some(bare_repo), peer, &args, limits).await {
         if remove_partial_packs(bare_repo).await >= limits.max_pack_bytes {
             bail!(
                 "fetching {} was stopped: the peer sent more than {} bytes",
@@ -101,17 +96,14 @@ pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl, limits: &
 /// an error over this alone: a peer not advertising a symref is a shrug, not
 /// a failed sync.
 async fn remote_head_symref(peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> Result<Option<String>> {
-    let args: Vec<&OsStr> = peer
-        .git_args()
-        .chain([
-            OsStr::new("ls-remote"),
-            OsStr::new("--symref"),
-            OsStr::new("--end-of-options"),
-            OsStr::new(peer.url()),
-            OsStr::new("HEAD"),
-        ])
-        .collect();
-    let out = run_peer(None, &args, limits).await?;
+    let args = [
+        OsStr::new("ls-remote"),
+        OsStr::new("--symref"),
+        OsStr::new("--end-of-options"),
+        OsStr::new(peer.url()),
+        OsStr::new("HEAD"),
+    ];
+    let out = run_peer(None, peer, &args, limits).await?;
     Ok(String::from_utf8_lossy(&out).lines().find_map(|line| {
         line.strip_prefix("ref: ")
             .and_then(|rest| rest.split('\t').next())
@@ -119,7 +111,8 @@ async fn remote_head_symref(peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> 
     }))
 }
 
-/// `git <args>` killed once it runs past `limits.timeout` or writes a file
+/// `git <args>` against `peer`, whose URL `args` names, under
+/// [`CheckedPeerUrl::git_args`] and [`STALL_ARGS`], and killed once it runs past `limits.timeout` or writes a file
 /// larger than `limits.max_pack_bytes`. The size limit is the process's
 /// `RLIMIT_FSIZE`, set by `sh`'s `ulimit` right before it `exec`s git (this
 /// crate forbids the `unsafe` a `pre_exec` would need): git and every helper
@@ -127,7 +120,12 @@ async fn remote_head_symref(peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> 
 /// the limit holds however fast the peer sends. The arguments reach git as
 /// `"$@"`, never through the shell's parser. Dropping the future kills git
 /// and its helpers too.
-pub(super) async fn run_peer(git_dir: Option<&Path>, args: &[&OsStr], limits: &PeerFetchLimits) -> Result<Vec<u8>> {
+pub(super) async fn run_peer(
+    git_dir: Option<&Path>,
+    peer: &CheckedPeerUrl,
+    args: &[&OsStr],
+    limits: &PeerFetchLimits,
+) -> Result<Vec<u8>> {
     // POSIX `ulimit -f` counts 512-byte blocks.
     let blocks = limits.max_pack_bytes.div_ceil(512).max(1).to_string();
     let mut cmd = Command::from(gitquarry_config::child_command("sh"));
@@ -140,6 +138,8 @@ pub(super) async fn run_peer(git_dir: Option<&Path>, args: &[&OsStr], limits: &P
         OsStr::new("sh"),
         OsStr::new(&blocks),
     ])
+    .args(peer.git_args())
+    .args(STALL_ARGS)
     .args(args)
     .stdin(Stdio::null())
     .stdout(Stdio::piped())

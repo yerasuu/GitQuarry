@@ -861,7 +861,10 @@ impl AppContext {
         }
         let url = format!("{}/{repo_name}", git_base_url.trim_end_matches('/'));
         let peer = crate::peer_guard::check(&url, self.peer_transport()).await?;
-        let sync = crate::mirror::FromRemoteUrl { peer: &peer };
+        let sync = crate::mirror::FromRemoteUrl {
+            peer: &peer,
+            label: peer_label,
+        };
         match self.open_mirror_common(&rel, sync, Access::Query).await {
             Ok((path, guard)) => Ok(PeerMirror { path, _guard: guard }),
             Err(e) => {

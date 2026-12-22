@@ -351,6 +351,10 @@ serves for the running version.
   into the fetch time limit, stops every git process of that fetch. The
   helper that talks to the peer used to stay behind, connected, for as long
   as the peer liked.
+- One slow peer no longer blocks the pages and forks of every other peer's
+  repos: a peer holds at most 2 of the 4 fetches from peers that run at once,
+  and listing its refs, not just fetching them, gives up on a connection that
+  has been stalled for a minute.
 
 ## [0.7.0] — 2026-12-19
 

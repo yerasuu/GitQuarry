@@ -423,6 +423,9 @@ impl SyncStrategy for FromBucket<'_> {
 /// against a linked peer's own URL.
 pub(crate) struct FromRemoteUrl<'a> {
     pub peer: &'a crate::peer_guard::CheckedPeerUrl,
+    /// The name the peer is linked under, which its share of the fetch slots
+    /// is counted against.
+    pub label: &'a str,
 }
 
 impl SyncStrategy for FromRemoteUrl<'_> {
@@ -430,13 +433,13 @@ impl SyncStrategy for FromRemoteUrl<'_> {
         if peer::fetched_recently(bare_repo).await {
             return Ok(());
         }
-        let _slot = peer::fetch_slot().await?;
+        let _slot = peer::fetch_slot(self.label).await?;
         peer::mark_fetch_attempt(bare_repo).await?;
         sync_bare_repo_from_remote_url(bare_repo, self.peer).await
     }
 
     async fn object_format(&self) -> Result<git::ObjectFormat> {
-        let _slot = peer::fetch_slot().await?;
+        let _slot = peer::fetch_slot(self.label).await?;
         git::remote_object_format(self.peer).await
     }
 }

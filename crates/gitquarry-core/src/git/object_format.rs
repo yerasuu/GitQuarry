@@ -78,11 +78,8 @@ pub async fn object_format(git_dir: &Path) -> Result<ObjectFormat> {
 /// SHA-1, the format every repository this server creates starts in.
 pub async fn remote_object_format(peer: &CheckedPeerUrl) -> Result<ObjectFormat> {
     let url = peer.url();
-    let args: Vec<&OsStr> = peer
-        .git_args()
-        .chain([OsStr::new("ls-remote"), OsStr::new("--end-of-options"), OsStr::new(url)])
-        .collect();
-    let out = super::peer_fetch::run_peer(None, &args, &super::PeerFetchLimits::default()).await?;
+    let args = [OsStr::new("ls-remote"), OsStr::new("--end-of-options"), OsStr::new(url)];
+    let out = super::peer_fetch::run_peer(None, peer, &args, &super::PeerFetchLimits::default()).await?;
     let out = String::from_utf8_lossy(&out);
     let Some(oid) = out.lines().find_map(|line| line.split_whitespace().next()) else {
         return Ok(ObjectFormat::Sha1);

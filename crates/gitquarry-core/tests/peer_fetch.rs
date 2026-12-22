@@ -157,6 +157,63 @@ async fn an_abandoned_view_of_a_silent_peer_leaves_no_git_process_running() {
     assert_eq!(left, Vec::<String>::new());
 }
 
+/// `git ls-remote` runs before the first fetch of a repo and had no bound
+/// but the 600s timeout. Read off git's own command line, because waiting for
+/// the bound itself takes a minute.
+#[tokio::test]
+async fn listing_a_peers_refs_gives_up_on_a_stalled_connection() {
+    let addr = silent_peer().await.to_string();
+    let url = format!("http://{addr}/acme/demo");
+    let peer = check(&url, PeerTransport::AllowInsecure).await.unwrap();
+    let listing = tokio::spawn(async move { gitquarry_core::git::remote_object_format(&peer).await.is_ok() });
+
+    let listed = |lines: &[String]| lines.iter().any(|line| line.contains("ls-remote"));
+    let lines = wait_for_processes(&addr, listed).await;
+    listing.abort();
+
+    let line = lines
+        .iter()
+        .find(|line| line.contains("ls-remote"))
+        .expect("no ls-remote ran");
+    assert!(line.contains("http.lowSpeedLimit=1000"), "{line}");
+    assert!(line.contains("http.lowSpeedTime=60"), "{line}");
+}
+
+/// More views of a silent peer than there are fetch slots in the whole
+/// process must still leave room for the other peers.
+#[tokio::test]
+async fn a_silent_peer_does_not_take_the_fetch_slots_of_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = git_peer(&dir.path().join("peer"), 1024).await;
+    let good = good.strip_suffix("/acme/demo").unwrap();
+    let addr = silent_peer().await.to_string();
+    let ctx = Arc::new(gitquarry_test_support::lab_peers(&dir.path().join("here")));
+    let views: Vec<_> = (0..6)
+        .map(|n| {
+            let (ctx, base) = (Arc::clone(&ctx), format!("http://{addr}"));
+            tokio::spawn(async move {
+                let name = format!("acme/r{n}");
+                ctx.open_remote_mirror_at("silent", &base, &name).await.is_ok()
+            })
+        })
+        .collect();
+    let dialing = |lines: &[String]| lines.iter().any(|line| line.contains("remote-http"));
+    assert!(dialing(&wait_for_processes(&addr, dialing).await));
+    // Long enough for every view to have asked for its slot.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let fetched = tokio::time::timeout(
+        Duration::from_secs(15),
+        ctx.open_remote_mirror_at("good", good, "acme/demo"),
+    )
+    .await;
+    for view in &views {
+        view.abort();
+    }
+
+    assert!(fetched.expect("the fetch waited for the silent peer").is_ok());
+}
+
 #[tokio::test]
 async fn a_peer_that_never_answers_is_given_up_on_at_the_timeout() {
     let addr = silent_peer().await;
