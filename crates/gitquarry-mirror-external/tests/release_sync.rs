@@ -90,7 +90,7 @@ impl World {
     }
 
     async fn pass(&self, trigger: SyncTrigger) -> releases::ReleaseReport {
-        releases::sync_releases_once(&self.ctx, &self.repo, &self.mirror, trigger)
+        releases::sync_releases_once(&self.ctx, &self.repo, &self.mirror, trigger, 0)
             .await
             .unwrap()
     }
@@ -362,7 +362,7 @@ async fn releases_never_sync_before_serving() {
         .unwrap();
     assert!(w.fake.releases().is_empty());
     assert!(
-        releases::sync_releases_once(&w.ctx, &w.repo, &w.mirror, SyncTrigger::PreServe)
+        releases::sync_releases_once(&w.ctx, &w.repo, &w.mirror, SyncTrigger::PreServe, 0)
             .await
             .is_err()
     );
@@ -398,7 +398,7 @@ async fn an_other_provider_reports_unsupported_and_still_syncs_refs() {
         "{:?}",
         stored.last_error
     );
-    let report = releases::sync_releases_once(&w.ctx, &w.repo, &mirror, SyncTrigger::Sweep)
+    let report = releases::sync_releases_once(&w.ctx, &w.repo, &mirror, SyncTrigger::Sweep, 0)
         .await
         .unwrap();
     assert!(report.unsupported.is_some());

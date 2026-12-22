@@ -1,0 +1,290 @@
+//! Release deletions (§9.5): a release linked and then deleted on one side
+//! is deleted on the other, under the mirror's `deletions` mode, direction,
+//! tag patterns and per-run cap, the same rules a deleted ref follows (§7).
+//!
+//! Only `Auto` deletes. A local deletion goes to the release trash
+//! (`Remote::trash_release`, §8.2) so it can be restored; a forge deletion
+//! is only issued for the release id the link recorded, found again in a
+//! fresh listing.
+
+use super::pass::{Target, rate_limited, redact};
+use super::{ReleaseReport, ReleaseSide, ReleaseSkip};
+use crate::access::{ExternalMirror, RefDeletionMode, ReleaseSyncState};
+use crate::engine::SyncTrigger;
+use crate::release_link::{self, ExternalReleaseLink};
+use anyhow::{Result, bail};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::remote::TrashCause;
+use gitquarry_forge_clients::{DeleteOutcome, ReleaseApi};
+use std::collections::BTreeMap;
+use std::fmt::Write;
+use tracing::{info, warn};
+
+/// Audit action for a release a mirror run deleted, on either side, with
+/// actor `mirror:<id>` (§7.9).
+pub const AUDIT_RELEASE_DELETED: &str = "mirror.release.delete";
+
+pub(super) const DELETE_CONFLICT_TEXT: &str = "deleted on one side and changed on the other since the last sync";
+pub(super) const IMMUTABLE_TEXT: &str = "the forge refuses to delete this release (immutable)";
+pub(super) const BLOCKED_TEXT: &str = "release deletions held back this run; see the mirror's error";
+
+/// What a release deleted on one side gets.
+pub(super) enum Verdict {
+    /// Deleted on the side that still has it.
+    Delete,
+    /// The surviving side is not the release the link recorded.
+    Conflict,
+    Leave(ReleaseSkip),
+}
+
+/// The surviving side as the pass saw it.
+pub(super) struct Survivor<'a> {
+    pub(super) digest: &'a str,
+    /// For a release that survives on the forge: whether the listing holds it
+    /// under the id the link recorded. `None` when it survives here.
+    pub(super) same_remote_id: Option<bool>,
+}
+
+/// Decides a release missing on `deleted_on` with a synced `link`.
+///
+/// A deletion only travels when the surviving side is exactly what the link
+/// recorded: an edit there since the last sync, or a forge release recreated
+/// under another id, is a conflict and nothing is deleted.
+pub(super) fn judge(
+    mirror: &ExternalMirror,
+    tag: &str,
+    deleted_on: ReleaseSide,
+    survivor: &Survivor<'_>,
+    link: &ExternalReleaseLink,
+    prior: Option<&ReleaseSyncState>,
+    trigger: SyncTrigger,
+) -> Verdict {
+    if mirror.deletions == RefDeletionMode::Off || !crate::deletion::in_scope(mirror, &format!("refs/tags/{tag}")) {
+        return Verdict::Leave(ReleaseSkip::DeletedOn(deleted_on));
+    }
+    let (target, recorded, allowed) = match deleted_on {
+        ReleaseSide::Local => (ReleaseSide::Remote, &link.remote_digest, mirror.direction.allows_push()),
+        ReleaseSide::Remote => (ReleaseSide::Local, &link.local_digest, mirror.direction.allows_pull()),
+    };
+    if survivor.digest != recorded || survivor.same_remote_id == Some(false) {
+        return Verdict::Conflict;
+    }
+    if !allowed {
+        return Verdict::Leave(ReleaseSkip::Direction(target));
+    }
+    if mirror.deletions == RefDeletionMode::Confirm {
+        return Verdict::Leave(ReleaseSkip::DeletionNeedsConfirm);
+    }
+    let immutable_before = matches!(prior, Some(ReleaseSyncState::Skipped(text)) if text == IMMUTABLE_TEXT);
+    if target == ReleaseSide::Remote && immutable_before && !matches!(trigger, SyncTrigger::Manual) {
+        return Verdict::Leave(ReleaseSkip::Immutable);
+    }
+    Verdict::Delete
+}
+
+/// What a planned deletion removes.
+pub(super) enum Doomed {
+    /// The local release, as long as it is still at the etag its digest was
+    /// taken from.
+    Local { etag: String },
+    /// The forge release with this id.
+    Remote { id: u64 },
+}
+
+impl Doomed {
+    fn side(&self) -> ReleaseSide {
+        match self {
+            Doomed::Local { .. } => ReleaseSide::Local,
+            Doomed::Remote { .. } => ReleaseSide::Remote,
+        }
+    }
+}
+
+pub(super) struct Candidate {
+    pub(super) tag: String,
+    pub(super) doomed: Doomed,
+}
+
+enum Applied {
+    Deleted,
+    Immutable,
+}
+
+/// The pass-wide inputs of [`apply`].
+pub(super) struct Run<'a> {
+    pub(super) ctx: &'a AppContext,
+    pub(super) resolved: &'a ResolvedRepo,
+    pub(super) mirror: &'a ExternalMirror,
+    pub(super) api: &'a dyn ReleaseApi,
+    /// Deletions the ref phase of the same run already applied; `u32::MAX`
+    /// when unknown, which leaves none for releases.
+    pub(super) spent: u32,
+    /// The release statuses the mirror held before this pass.
+    pub(super) prior: &'a BTreeMap<String, ReleaseSyncState>,
+    /// The repo's name, the target its audit entries are recorded under.
+    pub(super) repo: &'a str,
+}
+
+/// Applies `candidates` all or none, like the ref phase: more candidates
+/// than the cap the ref phase left hold every one back.
+///
+/// Unlike refs, an empty forge listing is no circuit breaker: deleting a
+/// repo's last release is ordinary, and a token that could not see the
+/// repo already failed the ref phase and its listing.
+pub(super) async fn apply(
+    run: Run<'_>,
+    candidates: Vec<Candidate>,
+    report: &mut ReleaseReport,
+    status: &mut BTreeMap<String, ReleaseSyncState>,
+) {
+    if candidates.is_empty() {
+        return;
+    }
+    let (ctx, mirror) = (run.ctx, run.mirror);
+    let actor = format!("mirror:{}", mirror.id);
+    let cap = mirror.deletion_cap().saturating_sub(run.spent);
+    if u32::try_from(candidates.len()).unwrap_or(u32::MAX) > cap {
+        let message = blocked_message(cap, &candidates);
+        // A block that holds every sweep is audited when it starts or its
+        // candidates change, not once per sweep.
+        let blocked = ReleaseSyncState::Skipped(BLOCKED_TEXT.to_string());
+        if candidates.iter().any(|c| run.prior.get(&c.tag) != Some(&blocked)) {
+            gitquarry_core::storage::audit::record(
+                ctx.backend().as_ref(),
+                &ctx.cipher,
+                &actor,
+                crate::deletion::AUDIT_DELETION_BLOCKED,
+                run.repo,
+                Some(format!("{}: {message}", mirror.id)),
+            )
+            .await;
+        }
+        warn!(repo = %run.resolved.uid, mirror = %mirror.id, %message, "release deletions blocked");
+        for candidate in candidates {
+            status.insert(candidate.tag.clone(), blocked.clone());
+            report.skipped.push((candidate.tag, ReleaseSkip::DeletionBlocked));
+        }
+        report.deletions_blocked = Some(message);
+        return;
+    }
+
+    let now = super::pass::now_unix();
+    for candidate in candidates {
+        let target = Target {
+            ctx,
+            resolved: run.resolved,
+            mirror,
+            api: run.api,
+            tag: &candidate.tag,
+        };
+        match target.delete(&candidate.doomed, &actor, run.repo).await {
+            Ok(Applied::Deleted) => {
+                status.remove(&candidate.tag);
+                report.deleted.push((candidate.tag, candidate.doomed.side()));
+            }
+            Ok(Applied::Immutable) => {
+                status.insert(
+                    candidate.tag.clone(),
+                    ReleaseSyncState::Skipped(IMMUTABLE_TEXT.to_string()),
+                );
+                report.skipped.push((candidate.tag, ReleaseSkip::Immutable));
+            }
+            Err(e) => {
+                if let Some(postponed) = rate_limited(&e) {
+                    report.postponed = Some(postponed);
+                    break;
+                }
+                let error = redact(mirror, &e);
+                warn!(repo = %target.resolved.uid, mirror = %mirror.id, tag = %candidate.tag, %error, "release deletion failed");
+                target.record_failure(&error, now).await;
+                status.insert(candidate.tag.clone(), ReleaseSyncState::Error(error.clone()));
+                report.errors.push((candidate.tag, error));
+            }
+        }
+    }
+    if !report.deleted.is_empty() {
+        info!(
+            repo = %run.resolved.uid,
+            mirror = %mirror.id,
+            deleted = report.deleted.len(),
+            "releases deleted"
+        );
+    }
+}
+
+fn blocked_message(cap: u32, candidates: &[Candidate]) -> String {
+    let mut list = String::new();
+    for (i, c) in candidates.iter().enumerate() {
+        let separator = if i == 0 { "" } else { ", " };
+        let side = match c.doomed.side() {
+            ReleaseSide::Local => "local",
+            ReleaseSide::Remote => "remote",
+        };
+        let _ = write!(list, "{separator}{side} {}", c.tag);
+    }
+    format!(
+        "release deletions blocked: {} release(s) to delete is over the {cap} left of this mirror's cap this run; \
+         nothing was deleted. Raise max_deletions_per_run or delete them by hand. Held back: {list}",
+        candidates.len()
+    )
+}
+
+impl Target<'_> {
+    async fn delete(&self, doomed: &Doomed, actor: &str, repo: &str) -> Result<Applied> {
+        let tag = self.tag;
+        let detail = match doomed {
+            Doomed::Local { etag } => {
+                // `trash_release` takes the release as it finds it; reading
+                // it again here keeps a local edit since the plan from being
+                // trashed in place of the release the link recorded.
+                let (_meta, current) = self.resolved.remote.get_release(tag).await?;
+                if current.as_deref() != Some(etag.as_str()) {
+                    bail!("the release {tag} changed here during the sync; retried on the next pass");
+                }
+                let reason = format!("deleted on the forge of mirror {}", self.mirror.id);
+                let id = self
+                    .resolved
+                    .remote
+                    .trash_release(
+                        tag,
+                        TrashCause {
+                            deleted_by: actor,
+                            reason: &reason,
+                            origin: actor,
+                        },
+                    )
+                    .await?;
+                format!("{}: release {tag} on local, to the trash as {id}", self.mirror.id)
+            }
+            Doomed::Remote { id } => match self.api.delete_release(*id).await? {
+                DeleteOutcome::Deleted => format!("{}: release {tag} on remote, forge id {id}", self.mirror.id),
+                DeleteOutcome::Gone => {
+                    format!(
+                        "{}: release {tag} on remote, forge id {id}, already gone",
+                        self.mirror.id
+                    )
+                }
+                DeleteOutcome::Immutable => return Ok(Applied::Immutable),
+            },
+        };
+        gitquarry_core::storage::audit::record(
+            self.ctx.backend().as_ref(),
+            &self.ctx.cipher,
+            actor,
+            AUDIT_RELEASE_DELETED,
+            repo,
+            Some(detail),
+        )
+        .await;
+        // Gone from both sides now: the link describes nothing any more.
+        release_link::delete_release_link(
+            self.ctx.backend().as_ref(),
+            &self.ctx.cipher,
+            &self.resolved.uid,
+            &self.mirror.id,
+            tag,
+        )
+        .await?;
+        Ok(Applied::Deleted)
+    }
+}

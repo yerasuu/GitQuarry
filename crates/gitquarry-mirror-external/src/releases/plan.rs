@@ -19,9 +19,20 @@ pub enum ReleaseSkip {
     TagNotSynced,
     /// The mirror's direction may not write the side that would change.
     Direction(ReleaseSide),
-    /// Linked and now missing on this side: deleted there. Deletions are
-    /// not propagated by the metadata sync.
+    /// Linked and now missing on this side: deleted there. [`plan_release`]
+    /// returns it for every such release; the pass then decides whether the
+    /// deletion travels (§9.5), and keeps it when the mirror's deletions are
+    /// off or the tag is outside its patterns.
     DeletedOn(ReleaseSide),
+    /// A deletion the mirror's `Confirm` mode would queue: the queue holds
+    /// refs only, so nothing is deleted.
+    DeletionNeedsConfirm,
+    /// A deletion held back with every other one of the pass: over the
+    /// mirror's cap, or the forge listed no release at all.
+    DeletionBlocked,
+    /// The forge refuses to delete it (an immutable release on GitHub). A
+    /// sweep doesn't ask again; a manual sync does.
+    Immutable,
 }
 
 /// What one tag's release needs.

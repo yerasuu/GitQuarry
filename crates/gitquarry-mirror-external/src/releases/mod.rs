@@ -2,17 +2,20 @@
 //! #510): release metadata (title, notes, draft, prerelease) synced both
 //! ways between a repo and a mirror with `sync_releases` on, three-way
 //! against the mirror's [`crate::release_link`] records. Assets are not
-//! synced here, and a release deleted on one side is reported, never
-//! deleted on the other.
+//! synced here. A release deleted on one side is deleted on the other only
+//! under the mirror's `Auto` deletions, within its cap, audited, and into
+//! the release trash when the deletion is local (`delete`, §9.5).
 //!
 //! Runs after the ref phase so a release is only ever created for a tag
 //! already in sync on both sides, and only under a trigger that
 //! [`crate::engine::SyncTrigger::may_change_history_or_delete`]: the release
 //! API is far too slow for the pre-serve bound.
 
+mod delete;
 mod pass;
 mod plan;
 
+pub use delete::AUDIT_RELEASE_DELETED;
 pub use plan::{ReleasePlan, ReleaseSide, ReleaseSkip, plan_release};
 
 use crate::access::{self, ExternalMirror, ExternalMirrorProvider};
@@ -28,6 +31,11 @@ pub struct ReleaseReport {
     pub created: Vec<(String, ReleaseSide)>,
     /// `(tag, side written)` for each release whose fields were copied over.
     pub updated: Vec<(String, ReleaseSide)>,
+    /// `(tag, side deleted on)` for each release deleted because the other
+    /// side deleted it. A local one went to the release trash.
+    pub deleted: Vec<(String, ReleaseSide)>,
+    /// Why every release deletion of this pass was held back, naming them.
+    pub deletions_blocked: Option<String>,
     /// Releases changed on both sides, left alone.
     pub conflicts: Vec<String>,
     /// Releases left alone for a reason that is not a failure.
@@ -61,6 +69,9 @@ impl ReleaseReport {
         if let Some(postponed) = &self.postponed {
             return Some(postponed.clone());
         }
+        if let Some(blocked) = &self.deletions_blocked {
+            return Some(blocked.clone());
+        }
         if !self.conflicts.is_empty() {
             return Some(format!(
                 "release(s) changed on both sides since the last sync: {}",
@@ -81,6 +92,11 @@ impl ReleaseReport {
 /// link and retried with a growing back-off by later sweeps; a
 /// [`SyncTrigger::Manual`] run retries it at once.
 ///
+/// Release deletions share the mirror's per-run deletion cap with the ref
+/// phase: `deletions_spent` is how many deletions that phase applied in the
+/// same run, `u32::MAX` when it is unknown (the ref phase failed), which
+/// leaves none for releases.
+///
 /// # Errors
 ///
 /// `trigger` is [`SyncTrigger::PreServe`]; the host allowlist no longer
@@ -92,6 +108,7 @@ pub async fn sync_releases_once(
     resolved: &ResolvedRepo,
     mirror: &ExternalMirror,
     trigger: SyncTrigger,
+    deletions_spent: u32,
 ) -> Result<ReleaseReport> {
     if !trigger.may_change_history_or_delete() {
         bail!("releases are never synced before serving a request");
@@ -125,5 +142,5 @@ pub async fn sync_releases_once(
             });
         }
     };
-    pass::run(ctx, resolved, &mirror, api.as_ref(), trigger).await
+    pass::run(ctx, resolved, &mirror, api.as_ref(), trigger, deletions_spent).await
 }

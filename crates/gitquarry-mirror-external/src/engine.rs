@@ -165,15 +165,15 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
     let mut mirrors = crate::domain::list(ctx, &resolved.uid).await?;
     sort_by_sync_priority(&mut mirrors);
     for mirror in mirrors.into_iter().filter(|m| m.enabled) {
-        let mut failure = match sync_mirror_once(ctx, resolved, &mirror, trigger).await {
+        let (mut failure, deletions_spent) = match sync_mirror_once(ctx, resolved, &mirror, trigger).await {
             // A per-ref failure never makes this an `Err` — see
             // [`SyncReport`] — so the report is where "the sweep ran but
             // nothing moved" has to be read off.
-            Ok(report) => report.failure_summary(),
+            Ok(report) => (report.failure_summary(), report.deletions_spent()),
             Err(e) => {
                 let error = redacted(&e, &mirror);
                 warn!("mirror '{}' ({}) sync failed: {error}", mirror.label, mirror.id);
-                Some(error)
+                (Some(error), u32::MAX)
             }
         };
         // Track B, opt-in: MR discovery assumes Track A's own ref sync
@@ -193,7 +193,7 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
             failure.get_or_insert(error);
         }
         if mirror.sync_releases && trigger.may_change_history_or_delete() {
-            match crate::releases::sync_releases_once(ctx, resolved, &mirror, trigger).await {
+            match crate::releases::sync_releases_once(ctx, resolved, &mirror, trigger, deletions_spent).await {
                 Ok(report) => {
                     if let Some(error) = report.failure_summary() {
                         failure.get_or_insert(error);
@@ -273,7 +273,14 @@ pub async fn sync_one_mirror_now(
             crate::mr_sync::sync_merge_requests_once(ctx, resolved, mirror).await?;
         }
         if mirror.sync_releases {
-            let report = crate::releases::sync_releases_once(ctx, resolved, mirror, SyncTrigger::Manual).await?;
+            let report = crate::releases::sync_releases_once(
+                ctx,
+                resolved,
+                mirror,
+                SyncTrigger::Manual,
+                report.deletions_spent(),
+            )
+            .await?;
             if let Some(failure) = report.failure_summary() {
                 bail!("{failure}");
             }
@@ -345,6 +352,12 @@ pub struct SyncReport {
 }
 
 impl SyncReport {
+    /// How much of the mirror's per-run deletion cap this run's ref phase
+    /// used, for the release phase that shares it.
+    pub fn deletions_spent(&self) -> u32 {
+        u32::try_from(self.deletions_applied.len()).unwrap_or(u32::MAX)
+    }
+
     /// One line naming what didn't sync, or `None` if everything the sweep
     /// planned actually landed. A diverged ref counts: the caller asked for
     /// a sync and that ref didn't get one, whatever the reason. So do
