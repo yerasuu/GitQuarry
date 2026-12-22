@@ -74,6 +74,9 @@ pub async fn search_all(ctx: &Arc<AppContext>, repo_names: &[String], query: &st
     (all, truncated)
 }
 
+/// At most one hit more than a page shows, which is what tells
+/// [`search_all`] there was more when a single repo matched.
+///
 /// `(sha, subject)` pairs — the only two fields [`CommitHit`] actually
 /// needs, so the stored-index and live-fallback paths can share one return
 /// shape without dragging in the live path's full `git::browse::CommitInfo`.
@@ -85,7 +88,7 @@ async fn search_one(ctx: &AppContext, repo: &str, query: &str) -> Option<Vec<(St
     {
         let hits = index
             .into_matching_commits(query)
-            .take(super::MAX_RESULTS)
+            .take(super::MAX_RESULTS + 1)
             .map(|c| (c.sha, c.subject))
             .collect();
         return Some(hits);
@@ -94,7 +97,7 @@ async fn search_one(ctx: &AppContext, repo: &str, query: &str) -> Option<Vec<(St
     // peer mirror) — live git subprocess, same as before this index
     // existed.
     let (git_dir, rev) = super::mirror_and_head(ctx, repo).await?;
-    let commits = gitquarry_core::git::browse::search_log(&git_dir, &rev, query, super::MAX_RESULTS, None)
+    let commits = gitquarry_core::git::browse::search_log(&git_dir, &rev, query, super::MAX_RESULTS + 1, None)
         .await
         .ok()?;
     Some(commits.into_iter().map(|c| (c.sha, c.subject)).collect())

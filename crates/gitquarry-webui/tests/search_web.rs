@@ -135,6 +135,34 @@ async fn more_than_a_hundred_hits_are_cut_with_a_notice() {
     assert_eq!(html.matches(r#".txt</a>"#).count(), 100, "{html}");
 }
 
+/// One repo alone over the cap has to be noticed too, whether its hits come
+/// from the stored index or from live `git log`.
+#[tokio::test]
+async fn one_repo_with_more_than_a_hundred_commit_matches_gets_the_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    let indexed = repo(&ctx, "acme/indexed", Visibility::Public, None).await;
+    let commits = (0..101)
+        .map(|i| IndexedCommit {
+            sha: format!("{i:040x}"),
+            subject: format!("stored change {i}"),
+        })
+        .collect();
+    plant_index(&ctx, &indexed, Vec::new(), commits).await;
+    let live = repo(&ctx, "acme/live", Visibility::Public, None).await;
+    let work = Work::new().await;
+    for i in 0..101 {
+        work.commit(&[], &format!("live change {i}")).await;
+    }
+    work.push(&live, "refs/heads/main").await;
+
+    for query in ["stored", "live"] {
+        let html = search(&ctx, &format!("?q={query}+change")).await;
+        assert_eq!(html.matches(&format!(">{query} change ")).count(), 100, "{query}");
+        assert!(html.contains("showing the first 100 matches"), "{query}: {html}");
+    }
+}
+
 /// Search reaches exactly what the index shows: a private repo is still
 /// reachable by URL for someone with a grant, but never listed here.
 #[tokio::test]
