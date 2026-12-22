@@ -87,7 +87,7 @@ and is not written.
 | `manual` | left alone, marked as a conflict |
 | `local_wins` (needs a direction that pushes) | the forge's release takes this repo's title, notes and flags |
 | `remote_wins` (needs a direction that pulls) | this repo's release takes the forge's |
-| `newest_wins` (needs `bidirectional`) | the more recently created (forge: published) release wins, but only when the dates are more than 10 minutes apart, readable and not in the future, and neither side is a copy a mirror made. Otherwise it stays a conflict |
+| `newest_wins` (needs `bidirectional`) | the side edited last wins when both sides record when they were last edited; otherwise the more recently created (forge: published) release wins, and then only if neither side is a copy a mirror made. Either way the two dates must be more than 10 minutes apart, readable and not in the future. Otherwise it stays a conflict |
 
 - Before a release is overwritten, the losing version is stored in its link
   (the last 3 are kept) and the overwrite is audited as `mirror.release.force`
@@ -99,6 +99,31 @@ and is not written.
   was read.
 - The `assets` level is stored but does nothing yet: an asset conflict always
   stays manual.
+
+### What `newest_wins` can decide, per provider
+
+This repo records when a release's title, notes or flags last changed
+(`updated_at` in the release's metadata): on creation, on a web or API edit
+that changes something, and when a mirror copies the forge's version in.
+Uploading or deleting an asset does not change it. A release last written
+before this was recorded has no edit time until its next edit.
+
+| Provider | Edit time on the forge | What `newest_wins` compares |
+|---|---|---|
+| GitHub | `updated_at` on the release object: a nullable date-time, not among the required fields ([REST docs](https://docs.github.com/en/rest/releases/releases?apiVersion=2022-11-28), schema `release` in [rest-api-description](https://github.com/github/rest-api-description/blob/main/descriptions/api.github.com/api.github.com.json)) | both edit times when both are present; else the creation dates |
+| Gitea / Forgejo | none: Gitea's `Release` struct has `created_at` and `published_at` only ([modules/structs/release.go](https://github.com/go-gitea/gitea/blob/main/modules/structs/release.go)); Forgejo, a fork, not checked separately | the creation dates: here `created_at`, there `published_at` (`created_at` for a draft) |
+| GitLab | none: a release has `created_at` and `released_at`; the `updated_at` in its responses belongs to nested milestones ([Releases API](https://docs.gitlab.com/api/releases/)) | the creation dates: here `created_at`, there `released_at` |
+
+- With creation dates, a release one side created as a mirror's copy never
+  wins or loses: its date is when the copy was made. So on Gitea, Forgejo and
+  GitLab `newest_wins` only decides for a release created separately on each
+  side; one that was synced and then edited on both stays a conflict.
+- With edit times it decides for a synced release too: both sides changed
+  since the last sync, so each edit time is of a change the other side has
+  not seen.
+- GitHub does not document what moves a release's `updated_at`. If uploading
+  an asset moves it, a forge release whose assets changed after its last edit
+  looks edited later than it was. Not verified against github.com.
 
 ## Deletions
 
@@ -249,6 +274,9 @@ address. See [configuration.md](configuration.md#external-mirror-settings)
   the new mirror fields (release status, conflict levels, release links) and
   drops them the next time it rewrites a mirror. Re-enable after the
   upgrade and the next sync rebuilds the links, with the effect above.
+- A release's `updated_at` is ignored by a version without it, and dropped
+  when that version rewrites the release; `newest_wins` then falls back to
+  creation dates for it until its next edit.
 
 ## Not verified against real forges
 
@@ -260,7 +288,8 @@ GitHub, GitLab, Gitea, Forgejo, Codeberg or a GitHub Enterprise Server:
 - GitHub behaviours the design relies on: `make_latest: "legacy"`, no
   `target_commitish`, drafts hidden from a token without push access, an asset
   left half-created after a 502, the asset `digest` field, the 2 GiB and
-  1000-asset limits, immutable releases answering 422;
+  1000-asset limits, immutable releases answering 422, and what moves a
+  release's `updated_at`;
 - whether Gitea and Forgejo report an asset checksum (if not, the sha256 is
   computed on download), and GitLab's permission level for creating a release
   and that deleting a release keeps its tag;

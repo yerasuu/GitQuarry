@@ -37,14 +37,20 @@ pub const RELEASE_DATE_TOLERANCE: Duration = Duration::from_secs(10 * 60);
 /// write the losing side, or [`OnDiverge::NewestWins`] without a date it
 /// trusts on each side.
 ///
-/// [`OnDiverge::NewestWins`] compares `ReleaseMeta::created_at` here against
-/// the forge's `published_at` (`created_at` for a draft), to the second. It
-/// decides nothing when the two are [`RELEASE_DATE_TOLERANCE`] or less apart,
-/// when either is unreadable or more than [`MAX_FUTURE_SKEW`] ahead of `now`,
-/// or when either side is a copy a mirror made: its date is when the copy
-/// was made, not when the release was. A copy here is one whose
-/// `created_by` is a mirror; on the forge, one this mirror pushed
-/// ([`ExternalReleaseLink::remote_is_copy`]).
+/// [`OnDiverge::NewestWins`] compares the last edit on each side when both
+/// record one: `ReleaseMeta::updated_at` here against the forge's
+/// `updated_at` (only GitHub has it). Both sides changed since the link was
+/// written, so each edit time is that of a change the other side has not
+/// seen, whoever made the release. Otherwise it falls back to creation
+/// dates: `ReleaseMeta::created_at` against the forge's `published_at`
+/// (`created_at` for a draft), which says nothing when either side is a copy
+/// a mirror made, as its date is when the copy was made, not when the
+/// release was. A copy here is one whose `created_by` is a mirror; on the
+/// forge, one this mirror pushed ([`ExternalReleaseLink::remote_is_copy`]).
+///
+/// Either pair is compared to the second, and decides nothing when the two
+/// are [`RELEASE_DATE_TOLERANCE`] or less apart, or when either is unreadable
+/// or more than [`MAX_FUTURE_SKEW`] ahead of `now`.
 pub(super) fn written_side(
     mirror: &ExternalMirror,
     local: &ReleaseMeta,
@@ -58,18 +64,31 @@ pub(super) fn written_side(
         OnDiverge::RemoteWins => ReleaseSide::Local,
         OnDiverge::NewestWins => {
             let latest = now.saturating_add(MAX_FUTURE_SKEW.as_secs());
-            let trusted =
-                |stamp: &str| stamp::to_unix(stamp).filter(|d| *d > 0 && u64::try_from(*d).is_ok_and(|d| d <= latest));
-            let local_date = match local.created_by.starts_with("mirror:") {
-                true => None,
-                false => trusted(&local.created_at),
+            let trusted = |secs: u64| (secs > 0 && secs <= latest).then_some(secs);
+            let parsed = |stamp: &str| {
+                stamp::to_unix(stamp)
+                    .and_then(|d| u64::try_from(d).ok())
+                    .and_then(trusted)
             };
-            let pushed_here = link.is_some_and(|l| l.remote_is_copy && l.remote_id == remote.id.to_string());
-            let remote_date = match pushed_here {
-                true => None,
-                false => trusted(remote.published_at.as_deref().unwrap_or(&remote.created_at)),
+            let edited = (
+                local.updated_at.and_then(trusted),
+                remote.updated_at.as_deref().and_then(parsed),
+            );
+            let (l, r) = match edited {
+                (Some(l), Some(r)) => (l, r),
+                _ => {
+                    let local_date = match local.created_by.starts_with("mirror:") {
+                        true => None,
+                        false => parsed(&local.created_at),
+                    };
+                    let pushed_here = link.is_some_and(|l| l.remote_is_copy && l.remote_id == remote.id.to_string());
+                    let remote_date = match pushed_here {
+                        true => None,
+                        false => parsed(remote.published_at.as_deref().unwrap_or(&remote.created_at)),
+                    };
+                    (local_date?, remote_date?)
+                }
             };
-            let (l, r) = (local_date?, remote_date?);
             if l.abs_diff(r) <= RELEASE_DATE_TOLERANCE.as_secs() {
                 return None;
             }

@@ -509,17 +509,25 @@ differs from the link, so nothing conflicts):
 
 - `LocalWins` writes the forge, `RemoteWins` this repo; each only when the
   direction writes that side.
-- `NewestWins` compares `ReleaseMeta::created_at` here against the forge's
-  `published_at` (`created_at` for a draft), parsed by
-  `forge_clients::stamp::to_unix`. Nothing is decided when the two are
-  `RELEASE_DATE_TOLERANCE` (10 min) or less apart (two clocks), when either
-  is unreadable or more than `conflict::MAX_FUTURE_SKEW` ahead of this
-  server's clock, or when either side is a copy a mirror made: a local
-  release whose `created_by` is `mirror:<id>`, or a forge release this
-  mirror pushed (`ExternalReleaseLink::remote_is_copy`, set by the create
-  and cleared when the forge id changes). A copy's date is when it was
-  copied, so it would otherwise always win. In practice it decides only for
-  releases created separately on each side.
+- `NewestWins` compares edit times when both sides have one:
+  `ReleaseMeta::updated_at` (unix seconds, set by `ReleaseMeta::mark_edited`
+  on create, on an edit that changes a field, and on a mirror's pull) against
+  `RemoteRelease::updated_at`, which only the GitHub client fills (its
+  release object's nullable `updated_at`; Gitea and GitLab releases have no
+  such field). Otherwise it compares `ReleaseMeta::created_at` here against
+  the forge's `published_at` (`created_at` for a draft), and then nothing is
+  decided when either side is a copy a mirror made: a local release whose
+  `created_by` is `mirror:<id>`, or a forge release this mirror pushed
+  (`ExternalReleaseLink::remote_is_copy`, set by the create and cleared when
+  the forge id changes). A copy's date is when it was copied, so it would
+  otherwise always win; without edit times it decides only for releases
+  created separately on each side. Either pair is parsed by
+  `forge_clients::stamp::to_unix` where it is a string, and nothing is
+  decided when the two are `RELEASE_DATE_TOLERANCE` (10 min) or less apart
+  (two clocks), or when either is unreadable or more than
+  `conflict::MAX_FUTURE_SKEW` ahead of this server's clock. `updated_at` is
+  not in `ReleaseFields::digest`, so links recorded before it existed stay
+  in sync.
 - The forge side is read again by id (`ReleaseApi::get_release`) right
   before the `PATCH`, which takes no precondition on GitHub; a digest other
   than the listed one fails the tag for this pass ("edited on the forge

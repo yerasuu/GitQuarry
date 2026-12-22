@@ -147,9 +147,12 @@ impl World {
         .unwrap();
     }
 
-    async fn date_local(&self, created_at: &str) {
+    /// Sets this repo's last edit time of `v1` to `offset_secs` from now, or
+    /// removes it as on a release written before it was recorded.
+    async fn date_local_edit(&self, offset_secs: Option<i64>) {
         let (mut meta, etag) = self.repo.remote.get_release("v1").await.unwrap();
-        meta.created_at = created_at.to_string();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        meta.updated_at = offset_secs.map(|o| now.saturating_add_signed(o));
         let written = self.repo.remote.put_release(&meta, etag.as_deref()).await.unwrap();
         assert_eq!(written, Cas::Ok);
     }
@@ -300,10 +303,10 @@ async fn a_forge_edit_after_the_listing_stops_local_wins_before_anything_is_writ
 }
 
 #[tokio::test]
-async fn newest_wins_needs_dates_further_apart_than_the_tolerance() {
+async fn newest_wins_needs_edit_times_further_apart_than_the_tolerance() {
     let w = world(OnDiverge::NewestWins).await;
     w.sweep().await;
-    // Created on each side on its own: no link, both dates are creations.
+    // Created on each side on its own: no link, both just edited.
     w.local_release("Local").await;
     w.forge().create_release("v1", &fields("Forge")).await.unwrap();
 
@@ -311,7 +314,7 @@ async fn newest_wins_needs_dates_further_apart_than_the_tolerance() {
     assert_eq!(report.conflicts, vec!["v1".to_string()], "{report:?}");
 
     w.fake
-        .set_release_field(w.forge_id(), "published_at", json!(stamp(-3600)));
+        .set_release_field(w.forge_id(), "updated_at", json!(stamp(-3600)));
     let report = w.pass().await;
     assert_eq!(report.resolved, vec![("v1".to_string(), ReleaseSide::Remote)]);
     assert_eq!(w.forge_title(), "Local");
@@ -319,32 +322,86 @@ async fn newest_wins_needs_dates_further_apart_than_the_tolerance() {
 }
 
 #[tokio::test]
-async fn newest_wins_never_trusts_a_date_in_the_future() {
+async fn newest_wins_never_trusts_an_edit_time_in_the_future() {
     let w = world(OnDiverge::NewestWins).await;
     w.sweep().await;
     w.local_release("Local").await;
-    w.date_local(&stamp(-2 * 3600)).await;
+    w.date_local_edit(Some(-2 * 3600)).await;
     w.forge().create_release("v1", &fields("Forge")).await.unwrap();
 
     w.fake
-        .set_release_field(w.forge_id(), "published_at", json!(stamp(24 * 3600)));
+        .set_release_field(w.forge_id(), "updated_at", json!(stamp(24 * 3600)));
     let report = w.pass().await;
     assert_eq!(report.conflicts, vec!["v1".to_string()], "{report:?}");
     assert_eq!(w.local_title().await, "Local");
 
     w.fake
-        .set_release_field(w.forge_id(), "published_at", json!(stamp(-3600)));
+        .set_release_field(w.forge_id(), "updated_at", json!(stamp(-3600)));
     let report = w.pass().await;
     assert_eq!(report.resolved, vec![("v1".to_string(), ReleaseSide::Local)]);
     assert_eq!(w.local_title().await, "Forge");
 }
 
 #[tokio::test]
-async fn newest_wins_decides_nothing_on_a_release_this_mirror_copied() {
+async fn newest_wins_takes_the_later_local_edit_of_a_release_this_mirror_copied() {
     let w = world(OnDiverge::NewestWins).await;
     w.changed_on_both_sides().await;
     assert!(w.link().await.remote_is_copy);
+    w.fake
+        .set_release_field(w.forge_id(), "updated_at", json!(stamp(-3600)));
+
+    let report = w.pass().await;
+
+    assert_eq!(report.resolved, vec![("v1".to_string(), ReleaseSide::Remote)]);
+    assert_eq!(w.forge_title(), "Local edit");
+    assert_eq!(w.local_title().await, "Local edit");
+}
+
+#[tokio::test]
+async fn newest_wins_takes_the_later_forge_edit_of_a_release_this_mirror_copied() {
+    let w = world(OnDiverge::NewestWins).await;
+    w.changed_on_both_sides().await;
+    w.date_local_edit(Some(-3600)).await;
+
+    let report = w.pass().await;
+
+    assert_eq!(report.resolved, vec![("v1".to_string(), ReleaseSide::Local)]);
+    assert_eq!(w.local_title().await, "Forge edit");
+    assert_eq!(w.link().await.overwritten[0].title, "Local edit");
+}
+
+#[tokio::test]
+async fn newest_wins_falls_back_to_creation_dates_without_both_edit_times() {
+    let w = world(OnDiverge::NewestWins).await;
+    w.sweep().await;
+    w.local_release("Local").await;
+    w.forge().create_release("v1", &fields("Forge")).await.unwrap();
+
+    // A forge edit time alone decides nothing: both were created now.
+    w.date_local_edit(None).await;
+    w.fake
+        .set_release_field(w.forge_id(), "updated_at", json!(stamp(-3600)));
+    let report = w.pass().await;
+    assert_eq!(report.conflicts, vec!["v1".to_string()], "{report:?}");
+
+    // GitHub may answer `null`; the creation dates still decide.
+    w.date_local_edit(Some(0)).await;
+    w.fake
+        .set_release_field(w.forge_id(), "updated_at", serde_json::Value::Null);
+    w.fake
+        .set_release_field(w.forge_id(), "published_at", json!(stamp(-3600)));
+    let report = w.pass().await;
+    assert_eq!(report.resolved, vec![("v1".to_string(), ReleaseSide::Remote)]);
+    assert_eq!(w.forge_title(), "Local");
+}
+
+#[tokio::test]
+async fn newest_wins_without_both_edit_times_decides_nothing_on_a_release_this_mirror_copied() {
+    let w = world(OnDiverge::NewestWins).await;
+    w.changed_on_both_sides().await;
     // The copy's date is the push's; an hour apart it would otherwise lose.
+    w.fake
+        .set_release_field(w.forge_id(), "updated_at", serde_json::Value::Null);
     w.fake
         .set_release_field(w.forge_id(), "published_at", json!(stamp(-3600)));
 
@@ -353,4 +410,23 @@ async fn newest_wins_decides_nothing_on_a_release_this_mirror_copied() {
     assert_eq!(report.conflicts, vec!["v1".to_string()], "{report:?}");
     assert_eq!(w.forge_title(), "Forge edit");
     assert_eq!(w.local_title().await, "Local edit");
+}
+
+#[tokio::test]
+async fn the_edit_time_is_not_part_of_what_a_linked_release_digests() {
+    let w = world(OnDiverge::Manual).await;
+    w.local_release("One").await;
+    w.sweep().await;
+    let link = w.link().await;
+
+    // As a release stored before the field existed, then with another time.
+    for offset in [None, Some(-3600)] {
+        w.date_local_edit(offset).await;
+        let report = w.pass().await;
+        assert!(
+            report.updated.is_empty() && report.conflicts.is_empty() && report.resolved.is_empty(),
+            "{report:?}"
+        );
+        assert_eq!(w.link().await.local_digest, link.local_digest);
+    }
 }

@@ -158,10 +158,12 @@ pub enum OnDiverge {
     /// - branches: the committer date of each side's tip commit;
     /// - tags: the tagger date of an annotated tag, or the committer date
     ///   of the commit a lightweight tag points at;
-    /// - releases: `ReleaseMeta::created_at` here against the forge's
-    ///   publication date (its creation date for a draft), only when the two
-    ///   are more than `releases::RELEASE_DATE_TOLERANCE` apart and neither
-    ///   side is a copy a mirror made;
+    /// - releases: the last edit on each side when both record one
+    ///   (`ReleaseMeta::updated_at` here, the forge's `updated_at`, which only
+    ///   GitHub has); otherwise `ReleaseMeta::created_at` against the forge's
+    ///   publication date (its creation date for a draft), and then only when
+    ///   neither side is a copy a mirror made. Either pair must be more than
+    ///   `releases::RELEASE_DATE_TOLERANCE` apart;
     /// - release assets: `AssetMeta::uploaded_at` here against the forge's
     ///   upload date.
     ///
