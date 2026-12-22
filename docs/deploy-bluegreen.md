@@ -58,7 +58,8 @@ the `--` keeps ssh from reading `--tag` as its own option).
 With `--from-ssh`, `SSH_ORIGINAL_COMMAND` may hold only `[A-Za-z0-9._= -]`,
 is split on spaces with globbing off, and goes through the same grammar
 minus `--config` and `--from-ssh`. `restrict` turns off forwarding and the
-pty. Install the scripts from the *running* release's checkout, owned by
+pty. The runner around that key (users, unit, secrets, rotation) is in
+[deploy-runner.md](deploy-runner.md). Install the scripts from the *running* release's checkout, owned by
 root: the signers list and the scripts must never come from the release
 being installed.
 

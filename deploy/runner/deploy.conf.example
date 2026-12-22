@@ -1,0 +1,20 @@
+# /etc/gitquarry/deploy.conf, gitquarry-deploy:gitquarry-deploy 0600.
+# KEY=value, the value literal to the end of the line. Every key:
+# docs/deploy-bluegreen.md, Configuration.
+STATE_DIR=/var/lib/gitquarry-deploy
+RUNTIME=/opt/gitquarry/scripts/deploy/runtime-compose.sh
+FETCH=/opt/gitquarry-local/fetch-release.sh
+RELEASE_REPO=/var/lib/gitquarry-deploy/release.git
+SIGNERS=/opt/gitquarry/deploy/release-signers
+RUNTIME_COMPOSE_FILE=/opt/gitquarry/deploy/docker-compose.bluegreen.yml
+RUNTIME_TRAEFIK_FILE=/etc/traefik/dynamic/gitquarry-active.yml
+RUNTIME_HOST=git.example.com
+
+# The canary account can push to SMOKE_REPO and nothing else. SMOKE_SSH_KEY is
+# a path; its file is 0600 too. Uncomment one of the HTTP credentials.
+SMOKE_REPO=deploy/canary
+SMOKE_HOST_KEY_FILE=/etc/gitquarry/canary_host_key.pub
+SMOKE_SSH_KEY=/etc/gitquarry/canary_key
+#SMOKE_HTTP_TOKEN=
+#SMOKE_HTTP_USER=canary
+#SMOKE_HTTP_PASSWORD=

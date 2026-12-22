@@ -167,6 +167,7 @@ Core, tracker and artifacts must run the same release.
 | [docs/release-compat.md](docs/release-compat.md) | Rolling updates: expand and contract |
 | [docs/release-signing.md](docs/release-signing.md) | Release signing and provenance |
 | [docs/deploy-bluegreen.md](docs/deploy-bluegreen.md) | Blue/green deploy |
+| [docs/deploy-runner.md](docs/deploy-runner.md) | The runner that starts a deploy: users, restricted key, secrets, rotation |
 | [docs/self-update-concept.md](docs/self-update-concept.md) | Self-update without downtime |
 | [docs/deploy-raspberry-pi.md](docs/deploy-raspberry-pi.md) | Running the Docker Hub image on a Raspberry Pi |
 | [docs/tracker-concept.md](docs/tracker-concept.md), [docs/tracker-binary-split-concept.md](docs/tracker-binary-split-concept.md) | Tracker design |

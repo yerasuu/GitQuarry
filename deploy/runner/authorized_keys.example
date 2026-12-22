@@ -1,0 +1,4 @@
+# /etc/ssh/authorized_keys.d/gitquarry-deploy, root:root 0644 (the deploy user
+# must not be able to edit it). Replace the key with the runner's .pub.
+# The runner shares the host, so `from=` accepts loopback only.
+from="127.0.0.1,::1",restrict,command="/opt/gitquarry/scripts/deploy/deploy.sh --config /etc/gitquarry/deploy.conf --from-ssh" ssh-ed25519 REPLACE_WITH_THE_RUNNERS_PUBLIC_KEY deploy-runner

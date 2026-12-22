@@ -1,0 +1,38 @@
+# One deploy per start, the instance name being the release:
+#   systemctl start gitquarry-deploy@v0.8.0.service
+# A unit of the host, outside the compose project: the deploy stops and
+# starts that project's containers and must outlive them. Setup and rotation:
+# docs/deploy-runner.md.
+
+[Unit]
+Description=Deploy GitQuarry %i
+Documentation=file:/opt/gitquarry/docs/deploy-runner.md
+After=network.target sshd.service
+
+[Service]
+Type=oneshot
+User=gitquarry-runner
+Group=gitquarry-runner
+# The source stays root:root 0600; only this unit sees the copy, in a
+# directory that goes away with it. For a key encrypted at rest use
+# LoadCredentialEncrypted= with the output of `systemd-creds encrypt`.
+LoadCredential=deploy_key:/etc/gitquarry-runner/deploy_key
+ExecStart=/opt/gitquarry/deploy/runner/run-deploy.sh %i
+
+# It opens one ssh connection to this host and writes nothing.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+# The Docker socket belongs to the deploy user alone.
+InaccessiblePaths=-/run/docker.sock -/run/podman

@@ -1,0 +1,10 @@
+# /etc/ssh/sshd_config.d/50-gitquarry-deploy.conf
+# Second lock on the deploy user: a key added without `command=` still gets
+# no shell. Check it with `sshd -t`, then reload sshd.
+Match User gitquarry-deploy
+    AuthorizedKeysFile /etc/ssh/authorized_keys.d/gitquarry-deploy
+    AuthenticationMethods publickey
+    ForceCommand /opt/gitquarry/scripts/deploy/deploy.sh --config /etc/gitquarry/deploy.conf --from-ssh
+    DisableForwarding yes
+    PermitTTY no
+    PermitUserRC no

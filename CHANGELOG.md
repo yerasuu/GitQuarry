@@ -69,6 +69,9 @@ serves for the running version.
   release, digest, result, who approved it) and rollback (`server.rollback`).
   `deploy.sh` takes `--approved-by NAME` and writes them with the new
   `gitquarry record-deploy`.
+- Example setup for the runner that starts a deploy, in `deploy/runner/`:
+  systemd unit, restricted ssh key, sshd and `deploy.conf` examples. Users,
+  secrets and rotation: [docs/deploy-runner.md](docs/deploy-runner.md).
 
 - Release sync for external mirrors, with `sync_releases` on: title, notes,
   draft and prerelease flags and assets, both ways, in the periodic sweep and
