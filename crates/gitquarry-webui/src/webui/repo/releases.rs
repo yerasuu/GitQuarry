@@ -366,16 +366,16 @@ async fn require_write_target(
     let Some(resolved) = ctx.resolve_repo(&name).await? else {
         return Err(not_found());
     };
+    // Before the permission: a soft-deleted repo keeps its grants for a
+    // restore, and a refused write must not confirm that a private one exists.
+    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    if !super::can_view_repo(ctx, headers, &name, &config).await? {
+        return Err(not_found());
+    }
     let perm =
         gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, &name)
             .await?;
     if perm < Some(Permission::Developer) {
-        // 404 for a repo the caller can't even see, so a refused write
-        // doesn't confirm that a private repo exists.
-        let (config, _etag) = resolved.remote.get_repo_config().await?;
-        if !super::can_view_repo(ctx, headers, &name, &config).await? {
-            return Err(not_found());
-        }
         return Err(AppError::forbidden(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::write_permission_required(locale)

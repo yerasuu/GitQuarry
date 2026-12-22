@@ -1,13 +1,15 @@
 //! A soft-deleted repo on the web: gone for everyone, its owner included, as
 //! it is over git and the API, except for the admin who may still restore it.
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::access;
+use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::{merge_request, repo};
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Session, Work, ctx};
+use gitquarry_test_support::{Page, Session, Work, ctx};
 use std::sync::Arc;
 
 struct Instance {
@@ -60,6 +62,38 @@ impl Instance {
 
     async fn delete(&self) {
         repo::delete(&self.ctx, &self.repo, "alice/proj").await.unwrap();
+    }
+
+    /// Logs in a new user `name` holding `permission` on the repo.
+    async fn member(&self, name: &str, permission: Permission) -> Session {
+        gitquarry_test_support::user(&self.ctx, name, false).await;
+        repo::set_permission(&self.ctx, &self.repo.uid, name, Some(permission), Locale::En)
+            .await
+            .unwrap();
+        Session::login(&self.app, name).await
+    }
+
+    async fn upload_asset(&self, session: &Session, tag: &str) -> Page {
+        let boundary = "gq-test-boundary";
+        let field = |name: &str, value: &str| {
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+        };
+        let body = [
+            field("csrf", &session.csrf),
+            field("tag", tag),
+            field("file\"; filename=\"a.bin", "bytes"),
+            format!("--{boundary}--\r\n"),
+        ]
+        .concat();
+        let request = Request::post("/_releases/asset_upload/alice/proj")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .header(header::COOKIE, &session.cookie)
+            .body(Body::from(body))
+            .unwrap();
+        gitquarry_test_support::send(&self.app, request).await
     }
 }
 
@@ -168,4 +202,119 @@ async fn a_fork_stops_naming_its_deleted_source() {
     let page = Session::get_as(&gq.app, "/root/copy", None).await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(!page.body.contains("alice/proj"), "{}", page.body);
+}
+
+/// Every form a `Developer` may submit on a live repo. `v1` has a release
+/// with the asset `a.bin`, `v2` is a bare tag.
+#[tokio::test]
+async fn a_developer_cannot_write_to_a_deleted_repo() {
+    let gq = Instance::new().await;
+    let bob = gq.member("bob", Permission::Developer).await;
+    let uid = gq.repo.uid.to_string();
+    let setup: &[(&str, &[(&str, &str)])] = &[
+        ("/_tags/create", &[("tag", "v1"), ("source", "main")]),
+        ("/_tags/create", &[("tag", "v2"), ("source", "main")]),
+        ("/_releases/create", &[("tag", "v1"), ("title", "First")]),
+    ];
+    for (route, fields) in setup {
+        let page = bob.post(&gq.app, &format!("{route}/alice/proj"), fields).await;
+        assert!(!page.status.is_client_error(), "POST {route}: {}", page.body);
+    }
+    let asset = gq.upload_asset(&bob, "v1").await;
+    assert_eq!(asset.status, StatusCode::SEE_OTHER, "{}", asset.body);
+    let (before, _etag) = gq.repo.remote.get_manifest().await.unwrap();
+    assert!(before.refs.contains_key("refs/tags/v2"));
+
+    gq.delete().await;
+    let repo_uid = ("repo_uid", uid.as_str());
+    let number = ("number", "1");
+    let writes: &[(&str, &[(&str, &str)])] = &[
+        ("/_tags/create", &[("tag", "v3"), ("source", "main")]),
+        ("/_tags/delete", &[("tag", "v2")]),
+        ("/_branches/delete", &[("branch", "feature")]),
+        ("/_releases/create", &[("tag", "v2"), ("title", "Second")]),
+        ("/_releases/generate_notes", &[("tag", "v2")]),
+        ("/_releases/edit", &[("tag", "v1"), ("title", "Renamed")]),
+        ("/_releases/asset_delete", &[("tag", "v1"), ("filename", "a.bin")]),
+        ("/_releases/delete", &[("tag", "v1")]),
+        (
+            "/_merges/create",
+            &[
+                repo_uid,
+                ("source_branch", "feature"),
+                ("target_branch", "main"),
+                ("title", "Again"),
+            ],
+        ),
+        ("/_merges/comment", &[repo_uid, number, ("body", "hi")]),
+        ("/_merges/edit_metadata", &[repo_uid, number, ("title", "Renamed")]),
+        ("/_merges/close", &[repo_uid, number]),
+        ("/_merges/merge", &[repo_uid, number]),
+    ];
+    for (route, fields) in writes {
+        let page = bob.post(&gq.app, &format!("{route}/alice/proj"), fields).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "POST {route}: {}", page.body);
+    }
+    let asset = gq.upload_asset(&bob, "v1").await;
+    assert_eq!(asset.status, StatusCode::NOT_FOUND, "{}", asset.body);
+
+    let (after, _etag) = gq.repo.remote.get_manifest().await.unwrap();
+    assert_eq!(after.refs, before.refs);
+    repo::restore(&gq.ctx, &gq.repo).await.unwrap();
+    let release = bob.get(&gq.app, "/alice/proj?view=release&tag=v1").await;
+    assert_eq!(release.status, StatusCode::OK, "{}", release.body);
+    assert!(
+        release.body.contains("First") && release.body.contains("a.bin"),
+        "{}",
+        release.body
+    );
+    let tag = bob.post(&gq.app, "/_tags/delete/alice/proj", &[("tag", "v2")]).await;
+    assert!(!tag.status.is_client_error(), "{}", tag.body);
+    let (restored, _etag) = gq.repo.remote.get_manifest().await.unwrap();
+    assert!(!restored.refs.contains_key("refs/tags/v2"));
+}
+
+#[tokio::test]
+async fn an_owner_can_only_restore_a_deleted_repo_from_its_settings() {
+    let gq = Instance::new().await;
+    let carol = gq.member("carol", Permission::Owner).await;
+    gq.delete().await;
+
+    let saves: &[&[(&str, &str)]] = &[
+        &[("conf_action", "set_topics"), ("topics", "changed")],
+        &[("visibility", "private"), ("description", "changed")],
+        &[("conf_action", "set_perm"), ("username", "root"), ("perm", "reporter")],
+        &[("conf_action", "delete_repo"), ("confirm_name", "alice/proj")],
+    ];
+    for fields in saves {
+        let page = carol.post(&gq.app, "/alice/proj", fields).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{fields:?}: {}", page.body);
+    }
+    let (config, _etag) = gq.repo.remote.get_repo_config().await.unwrap();
+    assert!(config.topics.is_empty());
+    assert_eq!(config.description.as_deref(), Some("a described repo"));
+    let webhooks = carol.get(&gq.app, "/alice/proj?view=settings_webhooks").await;
+    assert_eq!(webhooks.status, StatusCode::NOT_FOUND, "{}", webhooks.body);
+
+    let restored = carol
+        .post(&gq.app, "/alice/proj", &[("conf_action", "restore_repo")])
+        .await;
+    assert_eq!(restored.status, StatusCode::SEE_OTHER, "{}", restored.body);
+    for path in ["/alice/proj", "/alice/proj?view=settings_webhooks"] {
+        let page = carol.get(&gq.app, path).await;
+        assert_eq!(page.status, StatusCode::OK, "GET {path}: {}", page.body);
+    }
+}
+
+#[tokio::test]
+async fn an_admin_restores_a_deleted_repo() {
+    let gq = Instance::new().await;
+    gq.delete().await;
+    let root = Session::login(&gq.app, "root").await;
+    let restored = root
+        .post(&gq.app, "/alice/proj", &[("conf_action", "restore_repo")])
+        .await;
+    assert_eq!(restored.status, StatusCode::SEE_OTHER, "{}", restored.body);
+    let page = Session::get_as(&gq.app, "/alice/proj", None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
 }

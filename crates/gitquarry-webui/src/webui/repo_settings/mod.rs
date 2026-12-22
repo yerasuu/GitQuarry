@@ -185,6 +185,14 @@ pub(crate) async fn require_repo_authority(
     ))
 }
 
+/// Whether `config`'s repo is soft-deleted and so out of reach for `me`, who
+/// already passed [`require_repo_authority`]: the grants outlive the deletion
+/// for a restore, but only an admin works on the repo before it. `None` is
+/// the bootstrap-grant holder, who acts as one.
+pub(crate) fn hidden_by_deletion(config: &RepoConfig, me: Option<&User>) -> bool {
+    config.deleted_at.is_some() && me.is_some_and(|user| !user.is_admin)
+}
+
 pub(crate) async fn handler_repo_conf_post(
     State(ctx): State_,
     Path(raw_repo): Path<String>,
@@ -201,12 +209,19 @@ pub(crate) async fn handler_repo_conf_post(
     if let Some(resp) = require_repo_authority(&ctx, &headers, &name, Some(&form)).await? {
         return Ok(resp);
     }
-    let Some(resolved) = ctx.resolve_repo(&name).await? else {
-        return Err(AppError::not_found(anyhow::anyhow!(
+    let not_found = || {
+        AppError::not_found(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
-        )));
+        ))
     };
+    let Some(resolved) = ctx.resolve_repo(&name).await? else {
+        return Err(not_found());
+    };
+    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    if form.action != "restore_repo" && hidden_by_deletion(&config, me.as_ref()) {
+        return Err(not_found());
+    }
     let users = access::list_all_users(&ctx.backend(), &ctx.cipher).await?;
     let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
     let move_targets = MoveTargets::for_actor(&ctx, me.as_ref(), &name, &users, &group_names).await?;

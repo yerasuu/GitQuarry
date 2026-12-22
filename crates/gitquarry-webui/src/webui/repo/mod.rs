@@ -820,6 +820,13 @@ pub(crate) async fn handler_repo(
             }
             return Ok(resp);
         }
+        let me = login::current_user(&ctx, &headers).await;
+        if repo_settings::hidden_by_deletion(&config, me.as_ref()) {
+            return Err(AppError::not_found(anyhow::anyhow!(
+                "{}",
+                gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
+            )));
+        }
         let topnav = login::topnav(&ctx, &headers).await;
         let density = effective_density(&ctx, &headers).await;
         let actions = render_repo_action_buttons(&ctx, &name, &resolved.uid, &headers).await;
@@ -865,7 +872,6 @@ pub(crate) async fn handler_repo(
             },
             None => None,
         };
-        let me = login::current_user(&ctx, &headers).await;
         let move_targets =
             repo_settings::MoveTargets::for_actor(&ctx, me.as_ref(), &name, &users, &group_names).await?;
         let body = repo_settings::render_settings_section(
