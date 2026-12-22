@@ -19,7 +19,10 @@ mod pass;
 mod plan;
 mod resolve;
 
-pub use assets::{AssetSkip, MAX_ASSET_BYTES_PER_PASS, MAX_ASSET_TRANSFERS_PER_PASS, MAX_ASSETS_PER_RELEASE};
+pub use assets::{
+    AssetSkip, MAX_ASSET_BYTES_PER_PASS, MAX_ASSET_STATUS_PER_RELEASE, MAX_ASSET_STATUS_TOTAL,
+    MAX_ASSET_TRANSFERS_PER_PASS, MAX_ASSETS_PER_RELEASE, OMITTED_KEY,
+};
 pub use delete::{AUDIT_RELEASE_ASSET_DELETED, AUDIT_RELEASE_DELETED};
 pub use plan::{ReleasePlan, ReleaseSide, ReleaseSkip, plan_release};
 pub use resolve::{AUDIT_RELEASE_FORCE, RELEASE_DATE_TOLERANCE};

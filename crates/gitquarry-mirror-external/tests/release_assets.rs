@@ -605,3 +605,25 @@ async fn a_local_signature_is_pushed_as_asc_and_never_pulled_back() {
         "the pushed signature came back as an asset"
     );
 }
+
+#[tokio::test]
+async fn a_forge_listing_far_over_the_cap_leaves_the_mirror_object_bounded() {
+    let w = world(RefDeletionMode::Off).await;
+    w.sweep().await;
+    let id = w.forge_release().await;
+    let total = releases::MAX_ASSETS_PER_RELEASE + 50;
+    for n in 0..total {
+        w.upload_forge_asset(id, &format!("a{n:04}.txt"), b"x").await;
+    }
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(
+        report.assets_written.len() as u32,
+        releases::MAX_ASSET_TRANSFERS_PER_PASS
+    );
+
+    let status = w.stored().await.release_asset_status;
+    let assets = status.get("v1").expect("the release keeps a status map");
+    assert!(assets.len() <= releases::MAX_ASSET_STATUS_PER_RELEASE + 1);
+    assert!(assets.contains_key(releases::OMITTED_KEY));
+    assert_eq!(w.asset_state("a1049.txt").await, None);
+}

@@ -48,6 +48,19 @@ pub const MAX_ASSET_BYTES_PER_PASS: u64 = 2 * gitquarry_forge_clients::MAX_ASSET
 /// GitHub's limit of assets on one release.
 pub const MAX_ASSETS_PER_RELEASE: usize = 1000;
 
+/// Per-asset status entries one release keeps in the mirror object; the rest
+/// are counted under [`OMITTED_KEY`]. The object is sealed, decrypted and
+/// rewritten on every update, and a hostile forge can list far more assets
+/// than any page shows.
+pub const MAX_ASSET_STATUS_PER_RELEASE: usize = 100;
+
+/// The same bound over every release of one mirror.
+pub const MAX_ASSET_STATUS_TOTAL: usize = 5000;
+
+/// Key of the summary entry. Empty is no valid asset name, so it never
+/// collides with a real one.
+pub const OMITTED_KEY: &str = "";
+
 /// The state GitHub gives an asset whose bytes all arrived; anything else
 /// (`starter`) is what a failed upload left behind.
 const UPLOADED: &str = "uploaded";
@@ -317,12 +330,30 @@ pub(super) async fn sync_tag(
     let now = super::pass::now_unix();
     let mut status = BTreeMap::new();
 
-    let uploaded: BTreeMap<&str, &RemoteAsset> = listed
+    let mut uploaded: BTreeMap<&str, &RemoteAsset> = listed
         .iter()
         .filter(|a| a.state == UPLOADED)
         .map(|a| (a.name.as_str(), a))
         .collect();
     let local_by_name: BTreeMap<&str, &LocalAsset> = local.iter().map(|a| (a.name.as_str(), a)).collect();
+
+    // Assets this side already tracks stay in view even past the cap, or
+    // their absence would read as a deletion on the forge.
+    let mut unknown_kept = 0usize;
+    let mut beyond_cap = 0usize;
+    uploaded.retain(|name, _| {
+        if local_by_name.contains_key(name) || entries.contains_key(*name) {
+            return true;
+        }
+        unknown_kept += 1;
+        let keep = unknown_kept <= MAX_ASSETS_PER_RELEASE;
+        beyond_cap += usize::from(!keep);
+        keep
+    });
+    if beyond_cap > 0 {
+        warn!(repo = %target.resolved.uid, mirror = %target.mirror.id, tag, beyond_cap, "forge listed more assets than a release may hold; the rest are ignored");
+    }
+    let mut counted = beyond_cap;
 
     // A name only the forge has is network input headed for the mirror
     // record's status map: one no file could have is dropped, not stored.
@@ -343,7 +374,13 @@ pub(super) async fn sync_tag(
     for name in names {
         let entry = entries.get(name);
         let mut skip = |status: &mut BTreeMap<String, ReleaseSyncState>, skip: AssetSkip| {
-            status.insert(name.to_string(), ReleaseSyncState::Skipped(skip_text(skip).to_string()));
+            // These two repeat for every asset of a big release and say nothing
+            // per asset that the report doesn't.
+            if matches!(skip, AssetSkip::Deferred | AssetSkip::Direction(_)) {
+                counted += 1;
+            } else {
+                status.insert(name.to_string(), ReleaseSyncState::Skipped(skip_text(skip).to_string()));
+            }
             report.assets_skipped.push((tag.to_string(), name.to_string(), skip));
         };
         if excluded.contains(name) {
@@ -494,6 +531,46 @@ pub(super) async fn sync_tag(
                 report.errors.push((tag.to_string(), format!("asset {name}: {error}")));
             }
         }
+    }
+    cap_status(status, counted)
+}
+
+/// Keeps at most [`MAX_ASSET_STATUS_PER_RELEASE`] entries, errors and the
+/// states the deletion logic reads back first, and records how many assets
+/// went uncounted under [`OMITTED_KEY`].
+fn cap_status(
+    mut status: BTreeMap<String, ReleaseSyncState>,
+    mut omitted: usize,
+) -> BTreeMap<String, ReleaseSyncState> {
+    if status.len() > MAX_ASSET_STATUS_PER_RELEASE {
+        let sticky = |state: &ReleaseSyncState| match state {
+            ReleaseSyncState::Skipped(text) => text == IMMUTABLE_TEXT || text == delete::BLOCKED_TEXT,
+            ReleaseSyncState::Error(_) => true,
+            ReleaseSyncState::InSync => false,
+        };
+        let mut keep: Vec<String> = status
+            .iter()
+            .filter(|(_, state)| sticky(state))
+            .map(|(name, _)| name.clone())
+            .collect();
+        keep.extend(
+            status
+                .iter()
+                .filter(|(_, state)| !sticky(state))
+                .map(|(name, _)| name.clone()),
+        );
+        keep.truncate(MAX_ASSET_STATUS_PER_RELEASE);
+        let before = status.len();
+        status.retain(|name, _| keep.contains(name));
+        omitted += before - status.len();
+    }
+    if omitted > 0 {
+        status.insert(
+            OMITTED_KEY.to_string(),
+            ReleaseSyncState::Skipped(format!(
+                "{omitted} more assets are waiting, held back by the direction, or not shown"
+            )),
+        );
     }
     status
 }

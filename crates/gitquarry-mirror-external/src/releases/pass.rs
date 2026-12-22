@@ -484,7 +484,16 @@ pub(super) async fn run(
                 entries: link.map_or(&no_entries, |l| &l.assets),
                 prior: mirror.release_asset_status.get(tag),
             };
-            let states = assets::sync_tag(&target, pass, tag_assets, trigger, &mut report, &mut candidates).await;
+            let mut states = assets::sync_tag(&target, pass, tag_assets, trigger, &mut report, &mut candidates).await;
+            let others: usize = asset_status
+                .iter()
+                .filter(|(other, _)| other.as_str() != tag)
+                .map(|(_, s)| s.len())
+                .sum();
+            let room = assets::MAX_ASSET_STATUS_TOTAL.saturating_sub(others);
+            if states.len() > room {
+                states = states.into_iter().take(room).collect();
+            }
             match states.is_empty() {
                 true => asset_status.remove(tag),
                 false => asset_status.insert(tag.to_string(), states),
