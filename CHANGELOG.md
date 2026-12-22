@@ -82,6 +82,16 @@ serves for the running version.
   sister secret. A credential is only sent to the peer link it was pasted
   for: a peer deleted and linked again under the same name, or whose address
   changed, needs its credentials pasted again.
+- A peer URL with credentials in it, or whose host or ssh user isn't a plain
+  name (one starting with `-` would reach ssh as an option), is refused, both
+  when it is linked and when core fetches from it. A peer's git URL must
+  resolve to public addresses when it is linked (unless
+  `allow_insecure_peers` is set), and a peer linked by gossip must have its
+  git URL on the host of its web URL.
+- Core fetches from an `ssh://` peer at the address it checked, keeping the
+  host name for the host key (`HostKeyAlias`), in batch mode. For those
+  fetches it sets its own `core.sshCommand`, overriding one in the server
+  user's git config.
 
 ## [0.7.0] — 2026-12-19
 

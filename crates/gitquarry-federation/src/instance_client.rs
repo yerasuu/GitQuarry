@@ -25,6 +25,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// broken or trying to exhaust this process's memory.
 pub const MAX_PEER_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
+/// `ssh://` has no port in the `url` crate's table of defaults.
+const SSH_DEFAULT_PORT: u16 = 22;
+
 /// `<web_base_url><path>` and a client that may only reach it — the one gate
 /// every call below passes through, refused before anything is sent.
 ///
@@ -61,32 +64,7 @@ async fn peer_request(web_base_url: &str, path: &str, transport: PeerTransport) 
             let host = parsed
                 .host_str()
                 .with_context(|| format!("peer URL {url} has no host"))?;
-            let literal = host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<IpAddr>()
-                .ok();
-            let (domain, ips) = match literal {
-                Some(ip) => (None, vec![ip]),
-                None => {
-                    let ips: Vec<IpAddr> = tokio::time::timeout(REQUEST_TIMEOUT, tokio::net::lookup_host((host, port)))
-                        .await
-                        .with_context(|| format!("resolving {host} timed out"))?
-                        .with_context(|| format!("couldn't resolve {host}"))?
-                        .map(|addr| addr.ip())
-                        .collect();
-                    (Some(host), ips)
-                }
-            };
-            if ips.is_empty() {
-                bail!("{url} resolves to no address");
-            }
-            if let Some((ip, class)) = ips.iter().find_map(|ip| classify(*ip).map(|class| (ip, class))) {
-                bail!(
-                    "refusing to call {url}: it resolves to {ip}, a {class} address (set allow_insecure_peers = true \
-                     in gitquarry-federation.toml for a lab whose peers are internal)"
-                );
-            }
+            let (domain, ips) = public_addrs(&url, host, port).await?;
             match domain {
                 Some(domain) => {
                     let addrs: Vec<SocketAddr> = ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect();
@@ -98,6 +76,66 @@ async fn peer_request(web_base_url: &str, path: &str, transport: PeerTransport) 
     };
     let client = builder.build().context("building the federation HTTP client")?;
     Ok((url, client))
+}
+
+/// What `host` resolves to (the address itself for a literal, with no
+/// name to pin), refused unless every address is public.
+async fn public_addrs<'a>(url: &str, host: &'a str, port: u16) -> Result<(Option<&'a str>, Vec<IpAddr>)> {
+    let literal = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<IpAddr>()
+        .ok();
+    let (domain, ips) = match literal {
+        Some(ip) => (None, vec![ip]),
+        None => {
+            let ips: Vec<IpAddr> = tokio::time::timeout(REQUEST_TIMEOUT, tokio::net::lookup_host((host, port)))
+                .await
+                .with_context(|| format!("resolving {host} timed out"))?
+                .with_context(|| format!("couldn't resolve {host}"))?
+                .map(|addr| addr.ip())
+                .collect();
+            (Some(host), ips)
+        }
+    };
+    if ips.is_empty() {
+        bail!("{url} resolves to no address");
+    }
+    if let Some((ip, class)) = ips.iter().find_map(|ip| classify(*ip).map(|class| (ip, class))) {
+        bail!(
+            "refusing to call {url}: it resolves to {ip}, a {class} address (set allow_insecure_peers = true \
+             in gitquarry-federation.toml for a lab whose peers are internal)"
+        );
+    }
+    Ok((domain, ips))
+}
+
+/// A peer's `git_base_url` held to the address rule [`peer_request`] holds
+/// its web URL to, before the peer is stored: core runs `git fetch` against
+/// it. Nothing is sent to it, and the answer says nothing about what the
+/// name resolves to later, so core's `peer_guard` checks again, and pins,
+/// on every fetch.
+///
+/// # Errors
+///
+/// Under [`PeerTransport::SecureOnly`]: `http://`, a host that doesn't
+/// resolve in time, or any internal address.
+pub async fn check_git_base_url(git_base_url: &str, transport: PeerTransport) -> Result<()> {
+    require_secure_transport(git_base_url, transport)?;
+    if transport == PeerTransport::AllowInsecure {
+        return Ok(());
+    }
+    let parsed = reqwest::Url::parse(git_base_url.trim()).with_context(|| format!("invalid git URL {git_base_url}"))?;
+    let host = parsed
+        .host_str()
+        .with_context(|| format!("git URL {git_base_url} has no host"))?;
+    public_addrs(
+        git_base_url,
+        host,
+        parsed.port_or_known_default().unwrap_or(SSH_DEFAULT_PORT),
+    )
+    .await?;
+    Ok(())
 }
 
 /// The body, refused once it passes [`MAX_PEER_RESPONSE_BYTES`] instead of

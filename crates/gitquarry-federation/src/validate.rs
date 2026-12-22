@@ -82,5 +82,54 @@ fn validate_url(url: &str, schemes: &[&str]) -> Result<()> {
     if url.contains(|c: char| c.is_control() || c.is_whitespace()) {
         bail!("invalid instance URL (disallowed characters): {url}");
     }
+    require_plain_address(url)
+}
+
+/// A peer URL names a host and, for ssh, the account to log in as; nothing
+/// else. A password in it would go to whoever it names and show up wherever
+/// the URL is shown, so the refusal doesn't repeat the URL. The host and the
+/// ssh user end up on ssh's command line in core, so both are held to
+/// DNS-name characters and may not start with `-`, which ssh reads as an
+/// option (git itself refuses that only since 2.17). Core's `peer_guard`
+/// applies the same rule to whatever reaches it.
+fn require_plain_address(url: &str) -> Result<()> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| anyhow::anyhow!("invalid instance URL ({e})"))?;
+    if parsed.password().is_some() || (!parsed.username().is_empty() && parsed.scheme() != "ssh") {
+        bail!("invalid instance URL (credentials in it): a peer URL names a host only");
+    }
+    let plain = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('-')
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    };
+    let host = parsed.host_str().unwrap_or_default();
+    let host_ok = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(v6) => v6.parse::<std::net::Ipv6Addr>().is_ok(),
+        None => plain(host),
+    };
+    let user = parsed.username();
+    if !host_ok || !(user.is_empty() || plain(user)) {
+        bail!("invalid instance URL (its host or user is not a plain name): {url}");
+    }
     Ok(())
+}
+
+/// Whether `git_base_url` is on the host `web_base_url` is on — what a peer
+/// that only gossip vouches for must keep to, since nothing else ties the
+/// git service it names to the instance that answered at the web URL.
+///
+/// # Errors
+///
+/// Either URL unparsable, or the hosts differ (ports may).
+pub fn require_same_host(web_base_url: &str, git_base_url: &str) -> Result<()> {
+    let host = |url: &str| {
+        reqwest::Url::parse(url.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+    };
+    match (host(web_base_url), host(git_base_url)) {
+        (Some(web), Some(git)) if web == git => Ok(()),
+        _ => bail!("git URL {git_base_url} is not on the host of web URL {web_base_url}"),
+    }
 }

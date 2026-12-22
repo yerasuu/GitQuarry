@@ -4,10 +4,10 @@
 
 use crate::access;
 use crate::entities::{Peer, PeerAccessLevel};
-use crate::instance_client::verify_instance;
+use crate::instance_client::{check_git_base_url, verify_instance};
 use crate::sister::{self, BanAction, BanEventWire};
 use crate::time::now_secs;
-use crate::validate::{PeerTransport, validate_git_base_url, validate_web_base_url};
+use crate::validate::{PeerTransport, require_same_host, validate_git_base_url, validate_web_base_url};
 use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::format_unix_secs;
@@ -31,8 +31,11 @@ use s3db::{Backend, Cas, Cipher};
 /// the caller gets a specific, actionable message instead of a generic
 /// conflict.
 ///
-/// `transport` decides whether `http://` URLs are accepted; a gossip
-/// auto-link and a manual add are held to the same rule.
+/// `transport` decides whether `http://` URLs, and internal addresses for
+/// the git URL, are accepted; a gossip auto-link and a manual add are held
+/// to the same rule. An auto-link's git URL must also be on its web URL's
+/// host: an admin may link a peer whose git service lives elsewhere, gossip
+/// can't vouch for that.
 #[allow(clippy::too_many_arguments)]
 pub async fn add(
     backend: &dyn Backend,
@@ -55,6 +58,10 @@ pub async fn add(
             existing.ban_reason.as_deref().unwrap_or("no reason recorded")
         );
     }
+    if auto_linked {
+        require_same_host(web_base_url, git_base_url)?;
+    }
+    check_git_base_url(git_base_url, transport).await?;
     verify_instance(web_base_url, transport).await?;
     let peer = Peer {
         name: name.to_string(),

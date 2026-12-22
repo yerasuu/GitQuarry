@@ -116,3 +116,68 @@ async fn a_remote_mirror_fetch_does_not_follow_a_peer_redirect() {
     );
     assert_eq!(hits.load(Ordering::SeqCst), 0, "git followed the redirect");
 }
+
+/// git refuses a dash-leading ssh host since 2.17; this doesn't rely on the
+/// git on the server being that recent (FED-C-016). A host or user with
+/// shell syntax in it is refused too: it ends up in an ssh command line.
+#[tokio::test]
+async fn an_ssh_host_or_user_that_reads_as_an_option_is_refused_even_in_a_lab() {
+    for url in [
+        "ssh://-oProxyCommand=touch$IFS/acme/demo",
+        "ssh://-oProxyCommand=x@1.1.1.1/acme/demo",
+        "ssh://git@one;id.example/acme/demo",
+    ] {
+        assert!(
+            check(url, PeerTransport::AllowInsecure).await.is_err(),
+            "{url} was accepted"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = gitquarry_test_support::lab_peers(dir.path());
+        let base = url.trim_end_matches("/acme/demo");
+        assert!(
+            ctx.open_remote_mirror_at("instance-b", base, "acme/demo")
+                .await
+                .is_err()
+        );
+        assert!(!ctx.mirrors_root.join("_remote/instance-b/acme/demo").exists());
+    }
+}
+
+/// A password in a peer URL would go to whoever the URL names, and the URL
+/// shows up in errors and logs.
+#[tokio::test]
+async fn a_peer_url_with_credentials_is_refused() {
+    for url in [
+        "https://user:hunter2@1.1.1.1/acme/demo",
+        "https://hunter2@1.1.1.1/acme/demo",
+        "ssh://git:hunter2@1.1.1.1/acme/demo",
+    ] {
+        let err = check(url, PeerTransport::AllowInsecure).await.unwrap_err();
+        assert!(!format!("{err:#}").contains("hunter2"), "{err:#}");
+    }
+}
+
+/// ssh resolves the host itself, so an `ssh://` peer is reached at the
+/// address that was checked, with the name kept for its host key. Needs DNS.
+#[tokio::test]
+#[ignore = "resolves a public name"]
+async fn an_ssh_peer_is_pinned_to_the_checked_address() {
+    let checked = check("ssh://git@github.com/acme/demo", PeerTransport::SecureOnly)
+        .await
+        .unwrap();
+    let host = reqwest::Url::parse(checked.url())
+        .unwrap()
+        .host_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok(),
+        "{}",
+        checked.url()
+    );
+    let args: Vec<String> = checked.git_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    assert!(args.iter().any(|a| a.contains("HostKeyAlias=github.com")), "{args:?}");
+}

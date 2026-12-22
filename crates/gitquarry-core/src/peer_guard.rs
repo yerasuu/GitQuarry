@@ -47,7 +47,8 @@ pub struct CheckedPeerUrl {
 /// # Errors
 ///
 /// An unparsable URL, a scheme other than `https://`/`ssh://` (or `http://`
-/// under [`PeerTransport::AllowInsecure`]), a host that doesn't resolve in
+/// under [`PeerTransport::AllowInsecure`]), credentials in the URL, a host
+/// or ssh user that isn't a plain name, a host that doesn't resolve in
 /// time, or, under [`PeerTransport::SecureOnly`], any internal address.
 pub async fn check(url: &str, transport: PeerTransport) -> Result<CheckedPeerUrl> {
     let parsed = reqwest::Url::parse(url).with_context(|| format!("invalid peer URL {url}"))?;
@@ -60,6 +61,7 @@ pub async fn check(url: &str, transport: PeerTransport) -> Result<CheckedPeerUrl
         ),
         (other, _) => bail!("peer URL {url} uses {other}://, not https:// or ssh://"),
     }
+    require_plain_address(&parsed)?;
     // Only the URL's own scheme: a peer URL is never a reason for git to run
     // another transport (`ext::`, `file://`) through a helper or submodule.
     let mut git_args: Vec<OsString> = [
@@ -114,30 +116,93 @@ pub async fn check(url: &str, transport: PeerTransport) -> Result<CheckedPeerUrl
             pin: None,
         });
     }
+    if scheme == "ssh" {
+        let host = host.to_string();
+        return pin_ssh(parsed, host, port, addrs, git_args);
+    }
     // curl takes these instead of resolving the name again, so a DNS answer
     // that changes between this check and git's connection (rebinding) is
     // never used. git before 2.37 ignores the key and resolves on its own.
-    // An `ssh://` URL can't be pinned this way: ssh resolves the name itself,
-    // so for it the window between this lookup and ssh's stays open.
-    if scheme != "ssh" {
-        let mut list = String::new();
-        for addr in &addrs {
-            if !list.is_empty() {
-                list.push(',');
-            }
-            match addr.ip() {
-                IpAddr::V4(v4) => list.push_str(&v4.to_string()),
-                IpAddr::V6(v6) => list.push_str(&format!("[{v6}]")),
-            }
+    let mut list = String::new();
+    for addr in &addrs {
+        if !list.is_empty() {
+            list.push(',');
         }
-        git_args.push(OsString::from("-c"));
-        git_args.push(OsString::from(format!("http.curloptResolve={host}:{port}:{list}")));
+        match addr.ip() {
+            IpAddr::V4(v4) => list.push_str(&v4.to_string()),
+            IpAddr::V6(v6) => list.push_str(&format!("[{v6}]")),
+        }
     }
+    git_args.push(OsString::from("-c"));
+    git_args.push(OsString::from(format!("http.curloptResolve={host}:{port}:{list}")));
     Ok(CheckedPeerUrl {
         url: url.to_string(),
         git_args,
         pin: Some((host.to_string(), addrs)),
     })
+}
+
+/// ssh resolves the name itself and has no option to take an address from
+/// git, so the URL is rewritten to the first checked address instead, and
+/// `HostKeyAlias` keeps the host key looked up and recorded under the name,
+/// in the `[host]:port` form ssh itself uses off port 22 (the alias replaces
+/// that whole key, port included). This replaces any `core.sshCommand` of
+/// the server's own git config for peer fetches; `BatchMode` makes a host
+/// key or password prompt fail instead of waiting for an answer nobody can
+/// give. `host` passed [`require_plain_address`], so it can't break out of
+/// the quotes.
+fn pin_ssh(
+    mut parsed: reqwest::Url,
+    host: String,
+    port: u16,
+    addrs: Vec<SocketAddr>,
+    mut git_args: Vec<OsString>,
+) -> Result<CheckedPeerUrl> {
+    if parsed.set_ip_host(addrs[0].ip()).is_err() {
+        bail!("couldn't pin peer URL {parsed} to its address");
+    }
+    let alias = if port == SSH_DEFAULT_PORT {
+        host.clone()
+    } else {
+        format!("[{host}]:{port}")
+    };
+    git_args.push(OsString::from("-c"));
+    git_args.push(OsString::from(format!(
+        "core.sshCommand=ssh -o BatchMode=yes -o 'HostKeyAlias={alias}'"
+    )));
+    Ok(CheckedPeerUrl {
+        url: parsed.to_string(),
+        git_args,
+        pin: Some((host, addrs)),
+    })
+}
+
+/// A peer URL names a host and, for ssh, the account to log in as; nothing
+/// else. A password in it would go to whoever it names and show up in every
+/// error and log line that prints the URL. The host and the ssh user end up
+/// on ssh's command line, and the host in [`pin_ssh`]'s shell string, so
+/// both are held to DNS-name characters and may not start with `-`, which
+/// ssh reads as an option (git itself refuses that only since 2.17).
+fn require_plain_address(parsed: &reqwest::Url) -> Result<()> {
+    if parsed.password().is_some() || (!parsed.username().is_empty() && parsed.scheme() != "ssh") {
+        bail!("refusing a peer URL with credentials in it: a peer URL names a host only");
+    }
+    let plain = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('-')
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    };
+    let host = parsed.host_str().unwrap_or_default();
+    let host_ok = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(v6) => v6.parse::<std::net::Ipv6Addr>().is_ok(),
+        None => plain(host),
+    };
+    let user = parsed.username();
+    if !host_ok || !(user.is_empty() || plain(user)) {
+        bail!("refusing peer URL {parsed}: its host or user is not a plain name");
+    }
+    Ok(())
 }
 
 impl CheckedPeerUrl {

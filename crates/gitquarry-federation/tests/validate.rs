@@ -71,3 +71,33 @@ fn rejects_the_dropped_git_daemon_scheme() {
 fn rejects_a_non_http_web_base_url() {
     assert!(validate_web_base_url("ssh://acme.example:2222", SecureOnly).is_err());
 }
+
+/// git refuses a dash-leading ssh host since 2.17, but a URL is stored long
+/// before any git sees it, and an older git would run it as an option
+/// (FED-C-016).
+#[test]
+fn rejects_an_ssh_host_or_user_that_reads_as_an_option() {
+    for url in [
+        "ssh://-oProxyCommand=touch$IFS/tmp/pwn/x",
+        "ssh://-oProxyCommand=touch$IFS/tmp/pwn/x:22/acme",
+        "ssh://-oProxyCommand=x@acme.example/acme",
+        "ssh://git@acme.example;id/acme",
+        "ssh://git@acme$(id).example/acme",
+    ] {
+        assert!(validate_git_base_url(url, AllowInsecure).is_err(), "{url} was accepted");
+    }
+    assert!(validate_git_base_url("ssh://git@acme.example:2222", SecureOnly).is_ok());
+    assert!(validate_git_base_url("ssh://[2001:db8::1]:2222", SecureOnly).is_ok());
+}
+
+/// Credentials in a peer URL would be sent to whoever the URL names and
+/// shown wherever the URL is (FED-C-018, FED-R-003).
+#[test]
+fn rejects_credentials_in_a_peer_url_without_echoing_them() {
+    for url in ["https://user:hunter2@acme.example", "https://hunter2@acme.example"] {
+        let err = validate_web_base_url(url, SecureOnly).unwrap_err();
+        assert!(!err.to_string().contains("hunter2"), "{err}");
+        assert!(validate_git_base_url(url, SecureOnly).is_err(), "{url}");
+    }
+    assert!(validate_git_base_url("ssh://git:hunter2@acme.example", SecureOnly).is_err());
+}
