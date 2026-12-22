@@ -242,3 +242,25 @@ async fn waits_of_one_request_share_a_single_budget() {
     assert_eq!(*hits.lock().unwrap(), 2);
     assert!(started.elapsed() < Duration::from_secs(4));
 }
+
+#[tokio::test]
+async fn a_merge_put_is_not_repeated_after_a_server_error() {
+    let hits = Arc::new(Mutex::new(0u32));
+    let app = {
+        let hits = hits.clone();
+        axum::Router::new().fallback(move || async move {
+            *hits.lock().unwrap() += 1;
+            StatusCode::BAD_GATEWAY
+        })
+    };
+    let url = serve(app).await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+
+    let err = forge.accept_merge_request(7).await.unwrap_err();
+
+    assert!(matches!(
+        err.downcast_ref::<ForgeError>(),
+        Some(ForgeError::Status { status: 502, .. })
+    ));
+    assert_eq!(*hits.lock().unwrap(), 1);
+}

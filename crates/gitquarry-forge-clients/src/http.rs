@@ -192,14 +192,16 @@ impl ForgeHttp {
     /// Sends `req`, retrying rate limits and transient failures within the
     /// [`Pacing`] bounds. `Ok` only for a 2xx or a 304.
     ///
-    /// A POST is never retried after it may have reached the forge (a
-    /// timeout, a 5xx): creating a PR or a comment twice is worse than
-    /// failing this tick. Rate-limit answers are retried for every method,
+    /// A POST or a merge PUT is never retried after it may have reached the
+    /// forge (a timeout, a 5xx): creating a PR or a comment twice, or
+    /// merging on a request whose answer was lost, is worse than failing
+    /// this tick. Rate-limit answers are retried for every method,
     /// since the forge refused them before acting.
     pub(crate) async fn send(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response, ForgeError> {
         let mut next = req.build().map_err(|e| ForgeError::Transport(e.to_string()))?;
         let method = next.method().clone();
         let url = next.url().to_string();
+        let repeatable = is_repeatable(&method, next.url().path());
         let max_attempts = self.pacing.max_attempts.max(1);
         let mut attempt = 0u32;
         let mut waited = Duration::ZERO;
@@ -208,8 +210,8 @@ impl ForgeHttp {
             let replay = next.try_clone();
             let outcome = self.execute_paced(next, &method).await;
             let step = match outcome {
-                Ok(resp) => self.classify(resp, &method, &url, attempt).await,
-                Err(e) => self.classify_transport(&e, &method, attempt),
+                Ok(resp) => self.classify(resp, repeatable, &url, attempt).await,
+                Err(e) => self.classify_transport(&e, repeatable, attempt),
             };
             match step {
                 Step::Done(result) => return result,
@@ -273,7 +275,7 @@ impl ForgeHttp {
         result
     }
 
-    async fn classify(&self, resp: reqwest::Response, method: &Method, url: &str, attempt: u32) -> Step {
+    async fn classify(&self, resp: reqwest::Response, repeatable: bool, url: &str, attempt: u32) -> Step {
         let status = resp.status();
         if status.is_success() || status == StatusCode::NOT_MODIFIED {
             return Step::Done(Ok(resp));
@@ -298,17 +300,17 @@ impl ForgeHttp {
             status: status.as_u16(),
             body: crate::redact(&format!("{url} returned {status}: {body}"), &self.token),
         };
-        if status.is_server_error() && *method != Method::POST {
+        if status.is_server_error() && repeatable {
             return self.backoff(err, attempt);
         }
         Step::Done(Err(err))
     }
 
-    fn classify_transport(&self, e: &reqwest::Error, method: &Method, attempt: u32) -> Step {
+    fn classify_transport(&self, e: &reqwest::Error, repeatable: bool, attempt: u32) -> Step {
         let err = ForgeError::Transport(crate::redact(&e.to_string(), &self.token));
         // A connect failure means nothing was sent, so even a POST is safe
         // to repeat; any later failure may have landed.
-        if *method != Method::POST || e.is_connect() {
+        if repeatable || e.is_connect() {
             return self.backoff(err, attempt);
         }
         Step::Done(Err(err))
@@ -320,6 +322,17 @@ impl ForgeHttp {
             return Step::Done(Err(err));
         }
         Step::Retry { wait, err }
+    }
+}
+
+/// Whether a request that may have reached the forge can be sent again.
+/// A POST creates something, and a merge (GitHub and GitLab take it as a
+/// PUT) can't be undone, so a 5xx that hid a success must not repeat it.
+fn is_repeatable(method: &Method, path: &str) -> bool {
+    match *method {
+        Method::POST => false,
+        Method::PUT => !path.ends_with("/merge"),
+        _ => true,
     }
 }
 
