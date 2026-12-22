@@ -10,7 +10,9 @@
 //! - raw: `/_packages/<namespace>/raw/<name>/<version>/<filename>` (`GET`,
 //!   `HEAD`, `PUT`).
 //! - npm: `/_packages/<namespace>/npm/<name>` (packument `GET`, publish
-//!   `PUT`) and `/_packages/<namespace>/npm/<name>/-/<filename>` (tarball).
+//!   `PUT`) and `/_packages/<namespace>/npm/<name>/-/<filename>` (tarball);
+//!   `npm unpublish` sends `PUT` and `DELETE` to either with `/-rev/<rev>`
+//!   after it.
 //!   The registry an npm client is configured with is
 //!   `<public url>/_packages/<namespace>/npm/`.
 //!
@@ -29,17 +31,17 @@
 //! as a bearer, resolved, rate limited and counted against failed
 //! credentials exactly as `/_api/v1` does
 //! ([`gitquarry_core::api::auth::ApiPrincipal`]). Downloading needs
-//! `packages:read` and publishing `packages:write`; without them the answer
-//! is a 403. The permission that applies is the lower of the token's and
-//! the owner's (kb #197, #233): the token's is checked here, the owner's
-//! by artifacts, which asks core about the namespace. Basic credentials are
-//! not taken: a password sent on every package request would sit in
-//! `.npmrc` files, which is what tokens are for.
+//! `packages:read`, publishing and unpublishing `packages:write`; without
+//! them the answer is a 403. The permission that applies is the lower of the
+//! token's and the owner's (kb #197, #233): the token's is checked here, the
+//! owner's by artifacts, which asks core about the namespace. Basic
+//! credentials are not taken: a password sent on every package request would
+//! sit in `.npmrc` files, which is what tokens are for.
 //!
 //! Without `Authorization` the browser session counts, with the user's own
-//! permission. Publishing with a cookie can't be driven cross-site: it is a
-//! `PUT`, which a browser only sends cross-origin after a CORS preflight
-//! this server never answers, and the cookie is `SameSite=Lax`.
+//! permission. Publishing or deleting with a cookie can't be driven
+//! cross-site: it is a `PUT` or a `DELETE`, which a browser only sends
+//! cross-origin after a CORS preflight this server never answers, and the cookie is `SameSite=Lax`.
 //!
 //! Anonymous requests get a 401, downloads of public packages included,
 //! until packages have a visibility of their own.
@@ -56,7 +58,6 @@
 //! `/_api/v1`'s are, so a client parses one shape whichever side refused.
 
 use crate::auth::web::login;
-use crate::validate::validate_package_namespace;
 use crate::webui::State_;
 use crate::webui::loopback_url::{self, LoopbackUrlError};
 use axum::body::Body;
@@ -71,8 +72,10 @@ use gitquarry_core::app::{AppContext, ArtifactsLink};
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::auth::username_lookups::Lookup;
 use gitquarry_core::storage::entities::OwnerRef;
+use gitquarry_core::validate::validate_package_namespace;
 use gitquarry_wire::artifacts::{
-    CALLER_HEADER, NAMESPACE_HEADER, NPM_REGISTRY_URL_HEADER, NamespaceOwner, OWNER_HEADER,
+    CALLER_HEADER, NAMESPACE_HEADER, NO_SUCH_PACKAGE, NO_SUCH_PACKAGE_HINT, NPM_REGISTRY_URL_HEADER, NamespaceOwner,
+    OWNER_HEADER,
 };
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -100,7 +103,9 @@ const NAMESPACE_ENCODE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// What downloading and publishing need, the same tiers artifacts asks core
-/// for (`gitquarry_artifacts::web::caller`).
+/// for (`gitquarry_artifacts::web::caller`). Deleting asks the token for no
+/// more than publishing, since no `packages:*` scope is above
+/// `packages:write`; that the owner is a maintainer is artifacts' check.
 const READ: Permission = Permission::Reporter;
 const PUBLISH: Permission = Permission::Developer;
 
@@ -168,6 +173,8 @@ struct PackageUrl<'a> {
     /// Artifacts' `/_packages/<format>/<rest>`, with the query.
     upstream: Url,
     is_npm: bool,
+    /// An `npm unpublish` request, `…/-rev/<rev>`.
+    deletes: bool,
 }
 
 /// A 404 for an unknown format or an empty `<rest>`, a 400 for a `<rest>`
@@ -197,10 +204,13 @@ fn package_url<'a>(base_url: &str, uri: &'a axum::http::Uri) -> Result<PackageUr
                 .with_hint("an operator should check the [artifacts] section of gitquarry.toml")
         }
     })?;
+    // Off the rebuilt path, where `%2Drev` is already `-rev`.
+    let deletes = is_npm && upstream.path().contains("/-rev/");
     Ok(PackageUrl {
         namespace_segment,
         upstream,
         is_npm,
+        deletes,
     })
 }
 
@@ -363,9 +373,13 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
     let (mut parts, body) = req.into_parts();
     let needed = match parts.method {
         Method::GET | Method::HEAD => READ,
-        Method::PUT => PUBLISH,
+        Method::PUT | Method::DELETE => PUBLISH,
         _ => {
-            return ApiError::new(ErrorCode::MethodNotAllowed, "package routes take GET, HEAD and PUT").into_response();
+            return ApiError::new(
+                ErrorCode::MethodNotAllowed,
+                "package routes take GET, HEAD, PUT and DELETE",
+            )
+            .into_response();
         }
     };
     let uri = parts.uri.clone();
@@ -373,6 +387,11 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
         Ok(url) => url,
         Err(e) => return e.into_response(),
     };
+    if parts.method == Method::DELETE && !url.deletes {
+        return ApiError::new(ErrorCode::MethodNotAllowed, "this package route takes no DELETE")
+            .with_hint("delete with `npm unpublish` or `DELETE /_api/v1/packages/{namespace}/{format}/{package}`")
+            .into_response();
+    }
     let Ok(namespace) = percent_decode_str(url.namespace_segment).decode_utf8() else {
         return ApiError::new(ErrorCode::InvalidParameter, "the namespace is not valid UTF-8").into_response();
     };
@@ -417,6 +436,12 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
         Ok(Lookup::Found(OwnerRef::Group(uid))) => NamespaceOwner::Group(uid),
         Ok(Lookup::Refused { retry_after }) => {
             return gitquarry_core::api::limits::too_many_unknown_names(retry_after);
+        }
+        // As artifacts answers for a namespace the caller can't read.
+        Ok(Lookup::Unknown) if url.deletes => {
+            return ApiError::new(ErrorCode::NotFound, NO_SUCH_PACKAGE)
+                .with_hint(NO_SUCH_PACKAGE_HINT)
+                .into_response();
         }
         Ok(Lookup::Unknown) => return ApiError::new(ErrorCode::NotFound, "no such namespace").into_response(),
         Err(e) => return ApiError::internal(&e).into_response(),

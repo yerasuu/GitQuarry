@@ -349,6 +349,9 @@ async fn a_token_without_the_packages_scope_it_needs_is_403() {
         ("GET", "/_packages/alice/npm/left-pad", &repo_only),
         ("PUT", "/_packages/alice/raw/tool/1.0.0/tool.bin", &repo_only),
         ("PUT", "/_packages/alice/npm/left-pad", &read_only),
+        ("PUT", "/_packages/alice/npm/left-pad/-rev/1-ab", &read_only),
+        ("DELETE", "/_packages/alice/npm/left-pad/-rev/1-ab", &read_only),
+        ("DELETE", "/_packages/nobody/npm/left-pad/-rev/1-ab", &read_only),
     ];
     for (method, path, secret) in cases {
         let request = Request::builder()
@@ -384,6 +387,59 @@ async fn an_unknown_namespace_is_404_and_a_bad_route_too() {
         assert_eq!(code(&page), "not_found", "{path}");
         assert_nothing_forwarded(&mut rx, path);
     }
+}
+
+#[tokio::test]
+async fn npm_unpublish_passes_through_and_no_other_delete_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+    let secret = token(&ctx, &[ApiScope::PackagesWrite]).await;
+    let call = async |method: &str, path: &str| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "packages.example")
+            .header(header::AUTHORIZATION, bearer(&secret))
+            .body(Body::from("{}"))
+            .unwrap();
+        send(&app, request).await
+    };
+
+    for (method, path, upstream) in [
+        ("PUT", "alice/npm/@alice%2fpad/-rev/1-ab", "npm/@alice%2Fpad/-rev/1-ab"),
+        ("DELETE", "alice/npm/pad/-rev/1-ab", "npm/pad/-rev/1-ab"),
+        (
+            "DELETE",
+            "alice/npm/pad/-/pad-1.0.0.tgz/-rev/1-ab",
+            "npm/pad/-/pad-1.0.0.tgz/-rev/1-ab",
+        ),
+    ] {
+        let page = call(method, &format!("/_packages/{path}")).await;
+        assert_eq!(page.body, "from artifacts", "{method} {path}");
+        let got = received(&mut rx);
+        assert_eq!(
+            (got.method.as_str(), got.uri.clone()),
+            (method, format!("/_packages/{upstream}"))
+        );
+        assert_eq!(got.only("x-gitquarry-caller"), Some("alice"));
+    }
+
+    for path in [
+        "alice/npm/pad",
+        "alice/raw/tool/1.0.0/tool.bin",
+        "alice/raw/tool/-rev/1",
+    ] {
+        let page = call("DELETE", &format!("/_packages/{path}")).await;
+        assert_eq!(page.status, StatusCode::METHOD_NOT_ALLOWED, "{path}: {}", page.body);
+        assert_nothing_forwarded(&mut rx, path);
+    }
+
+    let page = call("DELETE", "/_packages/nobody/npm/pad/-rev/1-ab").await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND);
+    let body: serde_json::Value = serde_json::from_str(&page.body).unwrap();
+    assert_eq!(body["message"], gitquarry_wire::artifacts::NO_SUCH_PACKAGE);
+    assert_eq!(body["hint"], gitquarry_wire::artifacts::NO_SUCH_PACKAGE_HINT);
+    assert_nothing_forwarded(&mut rx, "an unknown namespace");
 }
 
 /// The `url` parser under `reqwest` reads `\` as `/` in an http(s) path and
