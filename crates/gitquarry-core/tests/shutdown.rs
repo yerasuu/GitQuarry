@@ -114,15 +114,15 @@ async fn a_drain_waits_for_the_post_action_tasks_that_use_it() {
     let ctx = gitquarry_test_support::ctx(dir.path());
     let (gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
 
-    // One sibling shaped like the migrated tasks, so the count is stable,
-    // plus `note_mirror_use` itself.
+    // Opening a mirror as a query is the public path that records its use in
+    // the bucket, detached.
+    let repo = ctx.create_repo("alice/repo").await.unwrap().unwrap();
+    drop(ctx.open_mirror(&repo).await.unwrap());
     ctx.shutdown.spawn(async move {
         let _ = gate_rx.await;
     });
-    ctx.note_mirror_use("uids/anything");
     ctx.shutdown.begin_drain();
 
-    assert_eq!(ctx.shutdown.in_flight().tasks, 2);
     let idle = ctx.shutdown.wait_idle();
     tokio::pin!(idle);
     assert!(
@@ -132,4 +132,10 @@ async fn a_drain_waits_for_the_post_action_tasks_that_use_it() {
     );
     gate_tx.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), idle).await.unwrap();
+
+    let recent =
+        gitquarry_core::mirror::recent::recent_uids(ctx.backend.as_ref(), &ctx.cipher, Duration::from_secs(60))
+            .await
+            .unwrap();
+    assert_eq!(recent, std::slice::from_ref(&repo.uid));
 }
