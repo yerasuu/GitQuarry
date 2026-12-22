@@ -182,9 +182,15 @@ async fn no_listing_names_a_deleted_repo() {
         assert_eq!(page.status, StatusCode::OK, "GET {path}");
         assert!(!page.body.contains("alice/proj"), "GET {path}: {}", page.body);
     }
-    let own = alice.get(&gq.app, "/_repos").await;
-    assert_eq!(own.status, StatusCode::OK);
-    assert!(!own.body.contains("alice/proj"), "{}", own.body);
+    for path in ["/_repos", "/_account/favorites"] {
+        let own = alice.get(&gq.app, path).await;
+        assert_eq!(own.status, StatusCode::OK, "GET {path}");
+        assert!(!own.body.contains("alice/proj"), "GET {path}: {}", own.body);
+    }
+
+    repo::restore(&gq.ctx, &gq.repo).await.unwrap();
+    let favorites = alice.get(&gq.app, "/_account/favorites").await;
+    assert!(favorites.body.contains("alice/proj"), "{}", favorites.body);
 }
 
 #[tokio::test]

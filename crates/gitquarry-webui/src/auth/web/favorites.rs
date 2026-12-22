@@ -87,7 +87,8 @@ pub(crate) async fn handler_favorites_get(
 /// that fails to fetch or no longer exists (deleted since being starred —
 /// there's no name left to show at all now that `User::starred` is
 /// uid-keyed, unlike when it stored a name that could still be displayed
-/// even if the repo behind it was gone). Shared by [`own_starred_with_counts`]
+/// even if the repo behind it was gone). A soft-deleted one is dropped too;
+/// its star stays on the user, so a restore brings it back. Shared by [`own_starred_with_counts`]
 /// and [`visible_starred`] (which additionally drops anything that fails
 /// `can_list_repo`).
 async fn fetch_repo_configs(
@@ -102,7 +103,9 @@ async fn fetch_repo_configs(
     }
     let mut out = Vec::new();
     while let Some(result) = set.join_next().await {
-        if let Ok(Ok((config, Some(_etag)))) = result {
+        if let Ok(Ok((config, Some(_etag)))) = result
+            && config.deleted_at.is_none()
+        {
             out.push(config);
         }
     }
