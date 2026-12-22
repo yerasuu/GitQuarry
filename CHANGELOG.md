@@ -103,6 +103,7 @@ serves for the running version.
 
 ### Fixed
 
+- A repository listing that filled in a missing slug no longer shows the update time from before the write.
 - `POST /_api/pulls` with a branch that doesn't exist answers 422 with the
   reason instead of 200 with an empty merge request, and a comment or merge on
   a merge request that doesn't exist answers 404 instead of 502. Any other
