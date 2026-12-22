@@ -108,6 +108,8 @@ serves for the running version.
   reason instead of 200 with an empty merge request, and a comment or merge on
   a merge request that doesn't exist answers 404 instead of 502. Any other
   error from core is a 502, never a success.
+- Downloading a package file whose content is gone from the bucket answers a
+  404 that says so and how to get it back, instead of a 500.
 
 ### Security
 

@@ -12,7 +12,7 @@
 //! the cipher can seal other bytes under that key. So every path that hands
 //! out or reuses a blob re-hashes the plaintext against its key.
 
-use crate::error::Refused;
+use crate::error::{MissingBlob, Refused};
 use crate::validate::validate_sha256;
 use anyhow::{Context, Result, bail};
 use s3db::{Backend, Cipher};
@@ -167,10 +167,17 @@ async fn fetch_verified(
     plaintext: &Path,
 ) -> Result<()> {
     let sealed = tempfile::NamedTempFile::new().context("creating scratch tempfile")?;
-    backend
-        .get_stream(key, sealed.path())
-        .await
-        .context("downloading blob")?;
+    if let Err(e) = backend.get_stream(key, sealed.path()).await {
+        // `get_stream` fails the same way for a missing key and for a storage
+        // fault, and only the first is worth telling the client apart.
+        if matches!(key_exists(backend, key).await, Ok(false)) {
+            return Err(MissingBlob {
+                sha256: sha256_hex.to_string(),
+            }
+            .into());
+        }
+        return Err(e.context("downloading blob"));
+    }
     cipher
         .open_stream(key, sealed.path(), plaintext)
         .await
@@ -236,7 +243,8 @@ pub async fn upload_blob(backend: &dyn Backend, cipher: &Cipher, source: &Hashed
 ///
 /// # Errors
 ///
-/// `sha256_hex` is malformed; the blob is missing; it fails to decrypt
+/// [`MissingBlob`] when no object is stored under the blob's key;
+/// `sha256_hex` is malformed; the blob fails to decrypt
 /// (corrupted, or sealed under another key) or its content does not hash to
 /// `sha256_hex`; or I/O fails.
 pub async fn download_blob(backend: &dyn Backend, cipher: &Cipher, sha256_hex: &str, dest: &Path) -> Result<()> {

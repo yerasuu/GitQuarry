@@ -2,8 +2,9 @@
 //! namespace a request addresses, taking an upload body to disk, and
 //! answering a download.
 
-use super::error::ApiError;
+use super::error::{ApiError, ErrorCode};
 use super::idle_body::idle_limited;
+use crate::error::MissingBlob;
 use crate::state::ArtifactsState;
 use crate::storage::blob;
 use crate::storage::package::{self, PackageFile, PackageMeta};
@@ -75,7 +76,8 @@ pub(crate) fn head_response(file: &PackageFile) -> Result<Response, ApiError> {
 }
 
 /// Fetches and verifies `file`'s blob before the first byte is sent, so a
-/// blob that fails its integrity check is a 500, never a truncated download.
+/// blob that fails its integrity check is a 500, never a truncated download,
+/// and one the bucket lost is a 404 that says how to get it back.
 /// The fetch and the whole transfer hold one of `max_concurrent_downloads`
 /// slots, so a full server answers 503 `busy` before it touches the disk. A
 /// client that takes no chunk for `download_idle_timeout_secs` is cut off
@@ -84,7 +86,21 @@ pub(crate) async fn download_response(state: &ArtifactsState, file: &PackageFile
     let slot = state.download_slot()?;
     let staging = tempfile::tempdir().context("creating the download staging directory")?;
     let path = staging.path().join("blob");
-    blob::download_blob(state.backend.as_ref(), &state.cipher, &file.sha256, &path).await?;
+    blob::download_blob(state.backend.as_ref(), &state.cipher, &file.sha256, &path)
+        .await
+        .map_err(|err| match err.downcast_ref::<MissingBlob>() {
+            Some(missing) => {
+                tracing::error!(target: "gitquarry_artifacts::web", error = %missing, "a published file has lost its content");
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    "this version is published, but the content of this file is missing from the server's storage",
+                )
+                .with_hint(
+                    "ask an operator to restore it from a backup, or publish the same file again under a new version",
+                )
+            }
+            None => ApiError::from(err),
+        })?;
     let opened = tokio::fs::File::open(&path)
         .await
         .context("opening the downloaded blob")?;

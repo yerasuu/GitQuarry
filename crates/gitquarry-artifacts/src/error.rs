@@ -97,3 +97,21 @@ impl fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+/// A version names a blob the bucket doesn't hold, which no publish leaves
+/// behind: the blob was removed, or the version was restored from a backup
+/// without it. Not a [`Refused`], since the client did nothing wrong, but not
+/// an internal error to it either: publishing the same bytes again or
+/// restoring the blob fixes it.
+#[derive(Debug)]
+pub struct MissingBlob {
+    pub sha256: String,
+}
+
+impl fmt::Display for MissingBlob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "blob {} is not in the bucket", self.sha256)
+    }
+}
+
+impl std::error::Error for MissingBlob {}
