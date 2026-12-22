@@ -3,23 +3,23 @@ use crate::crypto::Cipher;
 use anyhow::{Context, Result};
 use futures::stream::{self, TryStreamExt};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use tracing::warn;
 
 mod release_trash;
+mod repo_store;
 
 pub(crate) use release_trash::release_bytes;
 pub use release_trash::{TrashCause, TrashEntry, TrashId, TrashKind, TrashRefusal, TrashStatus, TrashedRelease};
+use repo_store::PACK_PREFIX;
+pub(crate) use repo_store::RepoStore;
+pub use repo_store::{MANIFEST_SUFFIX, Manifest};
 
-/// Name of the object that acts as a repo's source of truth: refs + HEAD.
-/// Always updated via compare-and-swap on its etag.
-pub const MANIFEST_SUFFIX: &str = "refs.json";
 /// Where `RepoConfig` sits under a repo prefix; the entity's own suffix
 /// without its leading `/`.
 const REPO_CONFIG_SUFFIX: &str = ".conf/config.json";
-const PACK_PREFIX: &str = "objects/pack";
 const LFS_PREFIX: &str = "lfs";
 const RELEASES_PREFIX: &str = "releases";
 /// A release is `releases/<tag>/meta.json` plus `releases/<tag>/assets/<object>`.
@@ -157,14 +157,6 @@ impl ReleaseMeta {
 /// shouldn't open that many simultaneous connections to the backend.
 const COPY_CONCURRENCY: usize = 8;
 
-#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
-pub struct Manifest {
-    #[serde(default)]
-    pub refs: BTreeMap<String, String>,
-    #[serde(default)]
-    pub head: Option<String>,
-}
-
 #[derive(Debug, Clone)]
 pub struct Remote {
     backend: Arc<dyn Backend>,
@@ -191,33 +183,30 @@ impl Remote {
         }
     }
 
+    /// This repo's packs and manifest; see `RepoStore` for the invariants
+    /// every write to them keeps.
+    pub(crate) fn store(&self) -> RepoStore<'_> {
+        RepoStore::new(self)
+    }
+
     /// Current manifest and its etag. The etag is `None` if the repo
     /// doesn't exist in the bucket yet.
     pub async fn get_manifest(&self) -> Result<(Manifest, Option<String>)> {
-        get_json(self.backend.as_ref(), &self.key(MANIFEST_SUFFIX), &self.cipher).await
+        self.store().get_manifest().await
     }
 
     /// The manifest's etag alone, without decrypting or decoding the
     /// manifest itself — for callers that only compare the etag (the
-    /// mirror's sync-marker fast path). Costs one raw `get` instead of
-    /// `get_manifest`'s decrypt + decode, which the s3db cache still
-    /// dedupes to a memory hit.
+    /// mirror's sync-marker fast path).
     pub async fn get_manifest_etag(&self) -> Result<Option<String>> {
-        let (_, etag) = self.backend.get(&self.key(MANIFEST_SUFFIX)).await?;
-        Ok(etag)
+        self.store().get_manifest_etag().await
     }
 
     /// Compare-and-swap of the manifest. `expected_etag = None` means "must
-    /// not exist yet".
+    /// not exist yet". A pack the new manifest needs must already be
+    /// uploaded.
     pub async fn put_manifest(&self, manifest: &Manifest, expected_etag: Option<&str>) -> Result<Cas> {
-        put_json(
-            self.backend.as_ref(),
-            &self.key(MANIFEST_SUFFIX),
-            manifest,
-            expected_etag,
-            &self.cipher,
-        )
-        .await
+        self.store().put_manifest(manifest, expected_etag).await
     }
 
     /// Current repo settings (description/owner/visibility/archived) and
@@ -239,14 +228,9 @@ impl Remote {
         super::settings::get_repo_config(self.backend.as_ref(), repo, &self.cipher).await
     }
 
-    /// true if the repo already exists in the bucket (has a manifest). Only
-    /// checks the etag `get` already returns (`None` = missing), rather than
-    /// a separate HEAD-style primitive: not worth its own `Backend` method
-    /// for the one caller that needs "exists, don't care about the body",
-    /// and `refs.json` is small (a list of refs, not a pack).
+    /// true if the repo already exists in the bucket (has a manifest).
     pub async fn exists(&self) -> Result<bool> {
-        let (_bytes, etag) = self.backend.get(&self.key(MANIFEST_SUFFIX)).await?;
-        Ok(etag.is_some())
+        self.store().exists().await
     }
 
     /// Copies every object under this repo's prefix to `dest`'s prefix,
@@ -429,16 +413,7 @@ impl Remote {
 
     /// Base names (`pack-<sha>`) of the packs stored on the remote.
     pub async fn list_pack_names(&self) -> Result<Vec<String>> {
-        let prefix = self.key(&format!("{PACK_PREFIX}/"));
-        let names: BTreeSet<String> = list_all_keys(self.backend.as_ref(), &prefix)
-            .await?
-            .into_iter()
-            .filter_map(|key| {
-                let file_name = key.rsplit('/').next()?;
-                file_name.strip_suffix(".pack").map(str::to_string)
-            })
-            .collect();
-        Ok(names.into_iter().collect())
+        self.store().list_pack_names().await
     }
 
     /// Uploads `.pack` then `.idx`. That order matters: git only considers a

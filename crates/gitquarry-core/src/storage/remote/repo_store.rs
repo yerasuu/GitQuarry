@@ -1,0 +1,97 @@
+//! A repo's git data in the bucket: the pack set under `objects/pack/` and the manifest `refs.json`.
+//!
+//! Every read and write of either goes through [`RepoStore`]; [`Remote`]'s methods of the same names
+//! are its public face. Invariants other code relies on (decision #588):
+//!
+//! - **Pack before manifest.** A pack is fully uploaded (`.pack`, then `.idx`) before any manifest CAS
+//!   that names its objects is attempted. The mirror sync's etag marker (`mirror::sync_bare_repo_from_s3`)
+//!   depends on it: an unchanged manifest etag means the mirror already holds every pack the refs need.
+//! - **The manifest is the only mutable root**, written only by compare-and-swap on its etag. A conflict is
+//!   handed back to the caller and never retried here: each writer has its own merge rule (the push hook
+//!   merges disjoint refs, others re-read and re-check).
+//! - **The live pack set is a LIST** of `objects/pack/`: there is no catalog yet, so a pack becomes live as
+//!   soon as its `.pack` lands. Packs are immutable and named by their content hash.
+//! - **Deletion.** A pack is deleted only once every object it holds is in another listed pack (the repack
+//!   confirms its new packs in a fresh listing first). There is no retired prefix yet: the grace period
+//!   before a physical delete is the catalog's job (#588, phase 3) and belongs in this module.
+//! - **AAD is the object's own key.** Moving a pack to another key is a decrypt and re-seal, never a byte
+//!   copy, so a retirement by key prefix would cost a full rewrite.
+
+use super::{Remote, list_all_keys};
+use crate::storage::{Cas, get_json, put_json};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Name of the object that acts as a repo's source of truth: refs + HEAD.
+/// Always updated via compare-and-swap on its etag.
+pub const MANIFEST_SUFFIX: &str = "refs.json";
+pub(super) const PACK_PREFIX: &str = "objects/pack";
+
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
+pub struct Manifest {
+    #[serde(default)]
+    pub refs: BTreeMap<String, String>,
+    #[serde(default)]
+    pub head: Option<String>,
+}
+
+/// The packs and manifest of the repo under one [`Remote`]'s prefix.
+pub(crate) struct RepoStore<'a> {
+    remote: &'a Remote,
+}
+
+impl<'a> RepoStore<'a> {
+    pub(super) fn new(remote: &'a Remote) -> Self {
+        RepoStore { remote }
+    }
+
+    /// Current manifest and its etag. The etag is `None` if the repo
+    /// doesn't exist in the bucket yet.
+    pub(crate) async fn get_manifest(&self) -> Result<(Manifest, Option<String>)> {
+        let remote = self.remote;
+        get_json(remote.backend.as_ref(), &remote.key(MANIFEST_SUFFIX), &remote.cipher).await
+    }
+
+    /// The manifest's etag alone, without decrypting or decoding it: one raw
+    /// `get`, which the s3db cache usually answers from memory.
+    pub(crate) async fn get_manifest_etag(&self) -> Result<Option<String>> {
+        let (_, etag) = self.remote.backend.get(&self.remote.key(MANIFEST_SUFFIX)).await?;
+        Ok(etag)
+    }
+
+    /// Compare-and-swap of the manifest. `expected_etag = None` means "must
+    /// not exist yet".
+    pub(crate) async fn put_manifest(&self, manifest: &Manifest, expected_etag: Option<&str>) -> Result<Cas> {
+        let remote = self.remote;
+        put_json(
+            remote.backend.as_ref(),
+            &remote.key(MANIFEST_SUFFIX),
+            manifest,
+            expected_etag,
+            &remote.cipher,
+        )
+        .await
+    }
+
+    /// `true` if the repo has a manifest. Reads the etag `get` already
+    /// returns rather than a HEAD-style primitive the `Backend` lacks;
+    /// `refs.json` is small.
+    pub(crate) async fn exists(&self) -> Result<bool> {
+        Ok(self.get_manifest_etag().await?.is_some())
+    }
+
+    /// Base names (`pack-<sha>`) of the packs stored on the remote, sorted.
+    pub(crate) async fn list_pack_names(&self) -> Result<Vec<String>> {
+        let prefix = self.remote.key(&format!("{PACK_PREFIX}/"));
+        let names: BTreeSet<String> = list_all_keys(self.remote.backend.as_ref(), &prefix)
+            .await?
+            .into_iter()
+            .filter_map(|key| {
+                let file_name = key.rsplit('/').next()?;
+                file_name.strip_suffix(".pack").map(str::to_string)
+            })
+            .collect();
+        Ok(names.into_iter().collect())
+    }
+}
