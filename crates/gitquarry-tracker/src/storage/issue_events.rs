@@ -69,6 +69,25 @@ pub enum IssueEventKind {
         from: String,
         to: String,
     },
+    /// `None` on either side is "no parent".
+    ParentChanged {
+        from: Option<u64>,
+        to: Option<u64>,
+    },
+    /// This issue now blocks `issue`.
+    BlocksAdded {
+        issue: u64,
+    },
+    BlocksRemoved {
+        issue: u64,
+    },
+    /// This issue is now blocked by `issue`.
+    BlockedByAdded {
+        issue: u64,
+    },
+    BlockedByRemoved {
+        issue: u64,
+    },
     /// Never written; what any unrecognised `type` reads as.
     #[default]
     #[serde(other)]

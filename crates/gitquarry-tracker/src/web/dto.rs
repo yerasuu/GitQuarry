@@ -85,6 +85,11 @@ pub(super) fn issue_event_dto(id: String, event: IssueEvent) -> IssueEventDto {
         IssueEventKind::ClosedByMergeRequest { number } => IssueEventKindDto::ClosedByMergeRequest { number },
         IssueEventKind::Reopened { state } => IssueEventKindDto::Reopened { state },
         IssueEventKind::StateChanged { from, to } => IssueEventKindDto::StateChanged { from, to },
+        IssueEventKind::ParentChanged { from, to } => IssueEventKindDto::ParentChanged { from, to },
+        IssueEventKind::BlocksAdded { issue } => IssueEventKindDto::BlocksAdded { issue },
+        IssueEventKind::BlocksRemoved { issue } => IssueEventKindDto::BlocksRemoved { issue },
+        IssueEventKind::BlockedByAdded { issue } => IssueEventKindDto::BlockedByAdded { issue },
+        IssueEventKind::BlockedByRemoved { issue } => IssueEventKindDto::BlockedByRemoved { issue },
         IssueEventKind::Unknown => IssueEventKindDto::Unknown,
     };
     IssueEventDto {

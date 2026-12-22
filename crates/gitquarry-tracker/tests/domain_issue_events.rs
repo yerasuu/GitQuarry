@@ -126,6 +126,58 @@ async fn edit_and_change_record_what_they_changed_and_a_no_op_records_nothing() 
 }
 
 #[tokio::test]
+async fn a_relations_edit_records_each_link_it_changed_on_the_edited_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let mut numbers = Vec::new();
+    for title in ["epic", "edited", "blocked", "blocker"] {
+        numbers.push(issue::create(&state, &target, title, "", "alice").await.unwrap().number);
+    }
+    let [epic, edited, blocked, blocker] = numbers[..] else {
+        unreachable!()
+    };
+    let linked = issue::RelationsEdit {
+        parent: Some(epic),
+        blocks: &[blocked],
+        blocked_by: &[blocker],
+        estimate: None,
+    };
+    issue::edit_relations(&state, &target, edited, linked, Locale::En)
+        .await
+        .unwrap();
+    let unlinked = issue::RelationsEdit {
+        parent: None,
+        blocks: &[],
+        blocked_by: &[blocker],
+        estimate: None,
+    };
+    issue::edit_relations(&state, &target, edited, unlinked, Locale::En)
+        .await
+        .unwrap();
+
+    let (listed, _) = events::list(&state, &target, edited).await.unwrap();
+    assert_eq!(
+        kinds(listed),
+        [
+            IssueEventKind::ParentChanged {
+                from: None,
+                to: Some(epic)
+            },
+            IssueEventKind::BlocksAdded { issue: blocked },
+            IssueEventKind::BlockedByAdded { issue: blocker },
+            IssueEventKind::ParentChanged {
+                from: Some(epic),
+                to: None
+            },
+            IssueEventKind::BlocksRemoved { issue: blocked },
+        ]
+    );
+    let (mirrored, _) = events::list(&state, &target, blocked).await.unwrap();
+    assert!(mirrored.is_empty());
+}
+
+#[tokio::test]
 async fn a_refused_edit_records_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;

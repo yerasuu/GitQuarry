@@ -290,6 +290,10 @@ async fn around_by_index(
 /// Reads only the issues the edit names, their parent chain and the issue
 /// index (`super::index`); when the index can't answer, every issue of the
 /// repo once instead, which costs what the issue list does.
+///
+/// What changed is recorded on this issue's event thread only; the mirror
+/// side of a dependency is the same fact seen from the other issue, and its
+/// page reads both sides.
 pub async fn edit_relations(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -341,6 +345,7 @@ pub async fn edit_relations(
     let blocks_pairs = pairs(Mirror::BlockedBy, &issue.blocks, edit.blocks);
     let blocked_by_pairs = pairs(Mirror::Blocks, &issue.blocked_by, edit.blocked_by);
 
+    let before = issue.clone();
     issue.parent = edit.parent;
     issue.blocks = edit.blocks.to_vec();
     issue.blocked_by = edit.blocked_by.to_vec();
@@ -371,5 +376,8 @@ pub async fn edit_relations(
         }
     }
     super::index::finish(state, target, marker, &changed).await;
+    if matches!(written, Ok(Cas::Ok)) {
+        super::events::record(state, target, number, None, super::events::diff(&before, &issue)).await;
+    }
     written
 }

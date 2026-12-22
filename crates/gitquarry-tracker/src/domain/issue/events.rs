@@ -8,10 +8,11 @@ use anyhow::Result;
 use gitquarry_wire::time::now_stamp;
 
 /// The events that turn `before` into `after`, for the fields an edit can
-/// change: title, labels, assignees, milestone, priority, kind and estimate.
-/// Labels and assignees give one event per name added or removed, in the
-/// order `after` (added) or `before` (removed) holds them; reordering alone
-/// gives none. The body, state and relations are not compared.
+/// change: title, labels, assignees, milestone, priority, kind, estimate,
+/// parent and dependencies. Labels, assignees and each dependency list give
+/// one event per entry added or removed, in the order `after` (added) or
+/// `before` (removed) holds them; reordering alone gives none. The body and
+/// the state are not compared: a state move records its own event.
 pub fn diff(before: &IssueMeta, after: &IssueMeta) -> Vec<IssueEventKind> {
     let mut events = Vec::new();
     if before.title != after.title {
@@ -55,6 +56,24 @@ pub fn diff(before: &IssueMeta, after: &IssueMeta) -> Vec<IssueEventKind> {
             from: before.estimate,
             to: after.estimate,
         });
+    }
+    if before.parent != after.parent {
+        events.push(IssueEventKind::ParentChanged {
+            from: before.parent,
+            to: after.parent,
+        });
+    }
+    for &issue in after.blocks.iter().filter(|n| !before.blocks.contains(n)) {
+        events.push(IssueEventKind::BlocksAdded { issue });
+    }
+    for &issue in before.blocks.iter().filter(|n| !after.blocks.contains(n)) {
+        events.push(IssueEventKind::BlocksRemoved { issue });
+    }
+    for &issue in after.blocked_by.iter().filter(|n| !before.blocked_by.contains(n)) {
+        events.push(IssueEventKind::BlockedByAdded { issue });
+    }
+    for &issue in before.blocked_by.iter().filter(|n| !after.blocked_by.contains(n)) {
+        events.push(IssueEventKind::BlockedByRemoved { issue });
     }
     events
 }
