@@ -1,12 +1,16 @@
 //! A repo's git data in the bucket: the pack set under `objects/pack/` and the manifest `refs.json`.
 //!
 //! Every read and write of either goes through [`RepoStore`]; [`Remote`]'s methods of the same names
-//! are its public face. Invariants other code relies on (decision #588):
+//! are its public face. The exceptions work on whole prefixes, not on packs or the manifest as such:
+//! [`Remote::copy_all_to`], [`Remote::delete_all`], and the key classifiers of backup, fsck and
+//! `maintenance::repack::pack_stats`, which must follow any layout change made here.
+//! Invariants other code relies on (decision #588):
 //!
 //! - **Pack before manifest.** A pack is fully uploaded (`.pack`, then `.idx`) before any manifest CAS
 //!   that names its objects is attempted. The mirror sync's etag marker (`mirror::sync_bare_repo_from_s3`)
 //!   depends on it: an unchanged manifest etag means the mirror already holds every pack the refs need.
-//! - **The manifest is the only mutable root**, written only by compare-and-swap on its etag. A conflict is
+//! - **The manifest is the only mutable object of a repo's git data**, written only by compare-and-swap
+//!   on its etag. A conflict is
 //!   handed back to the caller and never retried here: each writer has its own merge rule (the push hook
 //!   merges disjoint refs, others re-read and re-check).
 //! - **The live pack set is a LIST** of `objects/pack/`: there is no catalog yet, so a pack becomes live as
