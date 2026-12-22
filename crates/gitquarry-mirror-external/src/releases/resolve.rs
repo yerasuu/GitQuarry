@@ -135,6 +135,7 @@ impl Target<'_> {
                 meta.notes.clone_from(&fields.notes);
                 meta.is_draft = fields.draft;
                 meta.is_prerelease = fields.prerelease;
+                meta.mark_edited();
                 if self.resolved.remote.put_release(&meta, Some(etag)).await? == Cas::Conflict {
                     bail!("the release {tag} was edited here during the sync; retried on the next pass");
                 }

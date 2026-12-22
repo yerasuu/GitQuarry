@@ -147,6 +147,7 @@ impl Target<'_> {
                 meta.notes.clone_from(&fields.notes);
                 meta.is_draft = fields.draft;
                 meta.is_prerelease = fields.prerelease;
+                meta.mark_edited();
                 // Against the etag the digest was taken from, not a fresh
                 // read: a local edit since then must fail here rather than
                 // be overwritten by the forge's older copy.
