@@ -69,8 +69,9 @@ const VERIFY_CONCURRENCY: usize = 16;
 /// Dials that every inbound announce being answered may hold at once, all of
 /// them together. They are anonymous and the rate limit counts per address, so
 /// callers from many addresses could otherwise make this instance dial without
-/// bound. Room for a few full lists of candidates that all hang.
-const ANNOUNCED_CONCURRENCY: usize = 128;
+/// bound. Twice a full list, so that [`AnnouncedDials::take`] lets a caller
+/// that is alone have all of its own checked.
+const ANNOUNCED_CONCURRENCY: usize = 2 * MAX_RELAYED_CANDIDATES;
 
 /// Dials the auto-link tick's corroboration makes at once, every linked
 /// peer's list fetch and candidate checks together: each linked peer hands
@@ -147,15 +148,49 @@ pub struct GossipTable {
     /// in it is neither dialed nor kept, whatever name it is announced under.
     banned: RwLock<HashSet<String>>,
     unreachable: Backoff,
-    announced: AnnouncedDials,
+    announced: Arc<AnnouncedDials>,
 }
 
-/// One permit per dial an inbound announce causes, see [`ANNOUNCED_CONCURRENCY`].
-struct AnnouncedDials(Semaphore);
+/// How many of the [`ANNOUNCED_CONCURRENCY`] dials each caller holds, by the
+/// key the rate limit has for it. One that holds none has no entry.
+#[derive(Default)]
+struct AnnouncedDials(Mutex<HashMap<String, usize>>);
 
-impl Default for AnnouncedDials {
-    fn default() -> Self {
-        Self(Semaphore::new(ANNOUNCED_CONCURRENCY))
+impl AnnouncedDials {
+    /// One dial more for `caller`, if it holds fewer than are left free. With
+    /// first come, first served, a single address announcing instances that
+    /// hang holds them all, and nobody else's announce is ever checked. This
+    /// way it gets half, however often it announces, and what each caller may
+    /// hold shrinks as more of them take part.
+    fn take(self: &Arc<Self>, caller: &str) -> Option<AnnouncedDial> {
+        let mut held = self.0.lock().expect("announced dials lock poisoned");
+        let free = ANNOUNCED_CONCURRENCY.saturating_sub(held.values().sum());
+        if held.get(caller).copied().unwrap_or(0) >= free {
+            return None;
+        }
+        *held.entry(caller.to_string()).or_default() += 1;
+        Some(AnnouncedDial {
+            dials: Arc::clone(self),
+            caller: caller.to_string(),
+        })
+    }
+}
+
+/// The right to one dial an inbound announce causes, until dropped.
+struct AnnouncedDial {
+    dials: Arc<AnnouncedDials>,
+    caller: String,
+}
+
+impl Drop for AnnouncedDial {
+    fn drop(&mut self) {
+        let mut held = self.dials.0.lock().expect("announced dials lock poisoned");
+        if let Some(count) = held.get_mut(&self.caller) {
+            *count -= 1;
+            if *count == 0 {
+                held.remove(&self.caller);
+            }
+        }
     }
 }
 
@@ -538,25 +573,25 @@ fn eviction_victim(map: &HashMap<String, Candidate>) -> Option<String> {
 
 /// Where the candidates of one [`Checks`] are listed.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ListedIn {
-    /// Another instance's announce to this one. Its dials count towards
-    /// [`ANNOUNCED_CONCURRENCY`], and a candidate past that is skipped, not
-    /// queued: whoever announced it does so again on its next tick, and a
-    /// queue would grow with the flood that filled them.
-    Announce,
+pub(crate) enum ListedIn<'a> {
+    /// `caller`'s announce to this one. Its dials count towards
+    /// [`ANNOUNCED_CONCURRENCY`], and a candidate past `caller`'s share of
+    /// that is skipped, not queued: whoever announced it does so again on its
+    /// next tick, and a queue would grow with the flood that filled them.
+    Announce { caller: &'a str },
     /// The answer to an announce this instance made.
     Answer,
     /// What the linked peers list, which the auto-link tick fetches.
     LinkedPeers,
 }
 
-impl ListedIn {
+impl ListedIn<'_> {
     /// Dials at once from one [`Checks`].
     const fn concurrency(self) -> usize {
         match self {
             // The whole list: the caller gives up on its announce after 10 s,
             // the time one candidate that hangs takes.
-            Self::Announce => MAX_RELAYED_CANDIDATES,
+            Self::Announce { .. } => MAX_RELAYED_CANDIDATES,
             Self::Answer => VERIFY_CONCURRENCY,
             Self::LinkedPeers => CORROBORATE_CONCURRENCY,
         }
@@ -566,7 +601,6 @@ impl ListedIn {
 /// Candidates checked together, each dialed once however many lists it is on.
 struct Checks {
     gossip: Arc<GossipTable>,
-    listed_in: ListedIn,
     transport: PeerTransport,
     /// One per dial in flight.
     permits: Semaphore,
@@ -576,14 +610,26 @@ struct Checks {
 }
 
 impl Checks {
-    fn new(gossip: Arc<GossipTable>, listed_in: ListedIn, transport: PeerTransport) -> Self {
+    fn new(gossip: Arc<GossipTable>, listed_in: ListedIn<'_>, transport: PeerTransport) -> Self {
         Self {
             gossip,
-            listed_in,
             transport,
             permits: Semaphore::new(listed_in.concurrency()),
             confirmed: Mutex::default(),
         }
+    }
+
+    /// Whether `candidate` may be dialed at all. Both its URLs are validated as
+    /// an admin-supplied peer's are, plus the same-host rule an auto-link
+    /// applies: a gossiped candidate is another instance's claim.
+    fn may_dial(&self, candidate: &GossipCandidateWire) -> bool {
+        let GossipCandidateWire {
+            name,
+            web_base_url,
+            git_base_url,
+        } = candidate;
+        validate_gossip_candidate(name, web_base_url, git_base_url, self.transport).is_ok()
+            && !self.gossip.is_banned(web_base_url)
     }
 
     /// Asks the instance at `candidate`'s own URL whether it goes by that name
@@ -592,21 +638,17 @@ impl Checks {
     /// doesn't confirm it (unreachable, not a real gitquarry instance, known
     /// by another name, or too old to be asked) is silently dropped, never
     /// stored as a hint to try again later (the announcer, or another peer,
-    /// will just re-offer it on a future tick if it's real). Both URLs are validated first, as an admin-supplied
-    /// peer's are, plus the same-host rule an auto-link applies — a gossiped
-    /// candidate is another instance's claim and must clear that bar before this
-    /// instance ever dials it.
+    /// will just re-offer it on a future tick if it's real). Nothing is dialed
+    /// that fails [`Self::may_dial`].
     async fn verify_and_report(&self, candidate: &GossipCandidateWire, reporter: Option<&str>) {
+        if !self.may_dial(candidate) {
+            return;
+        }
         let GossipCandidateWire {
             name,
             web_base_url,
             git_base_url,
         } = candidate;
-        if validate_gossip_candidate(name, web_base_url, git_base_url, self.transport).is_err()
-            || self.gossip.is_banned(web_base_url)
-        {
-            return;
-        }
         let confirmed = Arc::clone(
             self.confirmed
                 .lock()
@@ -618,16 +660,6 @@ impl Checks {
             .get_or_init(|| async {
                 let Ok(_permit) = self.permits.acquire().await else {
                     return false;
-                };
-                let _shared = match self.listed_in {
-                    ListedIn::Answer | ListedIn::LinkedPeers => None,
-                    ListedIn::Announce => {
-                        let Ok(shared) = self.gossip.announced.0.try_acquire() else {
-                            tracing::debug!(target: "gitquarry_federation::gossip", name, "skipped an announced candidate: too many are being checked");
-                            return false;
-                        };
-                        Some(shared)
-                    }
                 };
                 self.gossip.confirms(name, web_base_url, self.transport).await
             })
@@ -653,14 +685,34 @@ fn bounded(mut candidates: Vec<GossipCandidateWire>) -> Vec<GossipCandidateWire>
 pub(crate) async fn ingest(
     gossip: &Arc<GossipTable>,
     candidates: Vec<GossipCandidateWire>,
-    listed_in: ListedIn,
+    listed_in: ListedIn<'_>,
     transport: PeerTransport,
 ) {
     let checks = Arc::new(Checks::new(Arc::clone(gossip), listed_in, transport));
     let mut set = tokio::task::JoinSet::new();
     for candidate in bounded(candidates) {
+        // Before a dial is taken for it, so that a list from an instance with
+        // other rules doesn't spend its share on what is dropped anyway.
+        if !checks.may_dial(&candidate) {
+            continue;
+        }
+        // Here and not in the task, which may run in any order: the announcer
+        // comes first in its own list, and is what a small share should go to.
+        let dial = match listed_in {
+            ListedIn::Answer | ListedIn::LinkedPeers => None,
+            ListedIn::Announce { caller } => {
+                let Some(dial) = gossip.announced.take(caller) else {
+                    tracing::debug!(target: "gitquarry_federation::gossip", name = %candidate.name, "skipped an announced candidate: too many are being checked");
+                    continue;
+                };
+                Some(dial)
+            }
+        };
         let checks = Arc::clone(&checks);
-        set.spawn(async move { checks.verify_and_report(&candidate, None).await });
+        set.spawn(async move {
+            let _dial = dial;
+            checks.verify_and_report(&candidate, None).await;
+        });
     }
     while set.join_next().await.is_some() {}
 }

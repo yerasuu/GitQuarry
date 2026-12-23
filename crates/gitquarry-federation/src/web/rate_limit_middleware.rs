@@ -8,7 +8,7 @@
 use crate::access;
 use crate::state::FederationState;
 use axum::extract::Request;
-use axum::http::{Method, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use std::future::Future;
@@ -22,8 +22,9 @@ fn bearer_token(req: &Request) -> Option<String> {
     Some(value.strip_prefix("Bearer ")?.trim().to_string())
 }
 
-fn client_ip(req: &Request) -> String {
-    req.headers()
+/// The key core's proxy has for the client: its address, or an IPv6 one's /64.
+pub(super) fn client_ip(headers: &HeaderMap) -> String {
+    headers
         .get(CLIENT_IP_HEADER)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("unknown")
@@ -126,7 +127,7 @@ type BoxResponseFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
 pub(super) fn layer(state: Arc<FederationState>) -> impl Fn(Request, Next) -> BoxResponseFuture + Clone {
     move |mut req: Request, next: Next| {
         let state = Arc::clone(&state);
-        let ip = client_ip(&req);
+        let ip = client_ip(req.headers());
         let mut bearer = bearer_token(&req);
         if bearer.is_some() && ignores_token(&state, &ip) {
             bearer = None;

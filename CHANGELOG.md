@@ -670,7 +670,10 @@ serves for the running version.
   for a client whose own limit on `/_peers` is above the public one.
 - Anonymous gossip announces can make an instance check at most 128 candidates
   at once, however many addresses they come from; the ones past that are skipped
-  until they are announced again. The rate limit only counted per address.
+  until they are announced again. The rate limit only counted per address. Each
+  address gets fewer of those checks than are left free, 64 when it is alone, so
+  one that announces instances that hang can't keep everybody else's announces
+  from being checked.
 - `/_api/repos` with a token counts against `rate_limit_token_max` as 1 plus 1 per
   repo the token names, instead of as one request, since core is asked about each.
   `/_api/repos/{name}` no longer asks about the token's other repos, and counts as 3.

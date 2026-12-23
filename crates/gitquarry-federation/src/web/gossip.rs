@@ -13,9 +13,10 @@
 use crate::gossip::{AnnounceRequest, AnnounceResponse, ListedIn, ingest};
 use crate::state::{FederationState, State_};
 use crate::validate::instance_key;
+use crate::web::rate_limit_middleware::client_ip;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +30,7 @@ fn unavailable(error: &anyhow::Error) -> Response {
     (StatusCode::SERVICE_UNAVAILABLE, "linked peers unavailable").into_response()
 }
 
-pub(crate) async fn handler_announce(State(state): State_, body: Bytes) -> Response {
+pub(crate) async fn handler_announce(State(state): State_, headers: HeaderMap, body: Bytes) -> Response {
     let Ok(mut req) = serde_json::from_slice::<AnnounceRequest>(&body) else {
         return (StatusCode::BAD_REQUEST, "invalid JSON body").into_response();
     };
@@ -48,7 +49,9 @@ pub(crate) async fn handler_announce(State(state): State_, body: Bytes) -> Respo
     // only comes from lists this instance fetches itself
     // (`gossip::run_auto_link_tick`).
     req.known_peers.insert(0, req.instance);
-    ingest(&state.gossip, req.known_peers, ListedIn::Announce, state.peer_transport).await;
+    let caller = client_ip(&headers);
+    let listed_in = ListedIn::Announce { caller: &caller };
+    ingest(&state.gossip, req.known_peers, listed_in, state.peer_transport).await;
 
     json_response(
         StatusCode::OK,

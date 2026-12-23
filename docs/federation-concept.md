@@ -397,8 +397,10 @@ mirror sweep.
   answers `confirmed: true` only when that is its `instance_name` and its
   `own_web_base_url` (host and port). The same check applies to
   every candidate learned any other way.
-  All announces together hold at most 128 of those checks at once; a candidate past
-  that is skipped, not queued.
+  All announces together hold at most 128 of those checks at once, and a caller
+  (by the address the rate limit counts) takes one only while it holds fewer than
+  are left free: 64 when it is alone, less as others take part. A candidate past
+  that is skipped, not queued; the announcer comes before the peers it relays.
   Relayed entries carry no reporter, so an anonymous caller cannot forge
   corroboration.
 - Outbound: at start (in the background) federation announces to each
