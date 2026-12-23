@@ -205,7 +205,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     if !report.manifest.complete {
         // Restoring a partial snapshot is allowed — it's still the best copy
         // available — but it must never look like a full one.
-        warn!("warning: snapshot {id} is INCOMPLETE (some objects failed to capture)");
+        warn!("warning: snapshot {id} is INCOMPLETE (some objects failed to capture, or were deleted since)");
     }
     if !apply {
         info!(

@@ -129,7 +129,8 @@ pub struct SnapshotManifest {
     pub classes: Vec<String>,
     pub objects: u64,
     pub bytes: u64,
-    /// `false` if any object failed to capture. A partial snapshot is still
+    /// `false` if any object failed to capture, or once [`delete`] has started
+    /// on it. A partial snapshot is still
     /// restorable — it just isn't everything, and a restore says so instead
     /// of implying completeness.
     pub complete: bool,
@@ -540,6 +541,8 @@ pub async fn list(backend: &Arc<dyn Backend>, cipher: &Cipher) -> Result<Vec<Sna
 /// What a [`restore`] did, or (with `dry_run`) would do.
 #[derive(Debug, Default)]
 pub struct RestoreReport {
+    /// As stored, but never `complete` when fewer objects are left than it
+    /// counts.
     pub manifest: SnapshotManifest,
     /// Keys written back (or that would be, under `dry_run`).
     pub restored: u64,
@@ -614,11 +617,13 @@ pub async fn restore(
         seen: HashSet::new(),
     };
     let deleted_index = settings::deleted_index_prefix();
+    let mut present = 0;
     let mut keys = KeyPages::new(Arc::clone(snapshot), &prefix);
     while let Some((snapshot_key, size)) = keys.next().await? {
         let Some(live_key) = snapshot_key.strip_prefix(&prefix) else {
             continue;
         };
+        present += 1;
         // Follows from each repo's config, settled below against the live one.
         if live_key.starts_with(&deleted_index) {
             continue;
@@ -697,6 +702,9 @@ pub async fn restore(
         }
     }
     blobs.settle(&mut report.blobs, &mut report.failures).await;
+    if present < report.manifest.objects {
+        report.manifest.complete = false;
+    }
     Ok(report)
 }
 
@@ -774,8 +782,32 @@ pub(crate) async fn restore_one(
 /// Deletes snapshot `id` outright — its manifest and every key under it.
 /// Irreversible: only the retention sweep and an explicit operator command
 /// call this.
-pub async fn delete(backend: &Arc<dyn Backend>, id: &str) -> Result<usize> {
+///
+/// Its manifest is marked incomplete first and deleted last, so a delete that
+/// stops half-way leaves a snapshot that says so and that the next sweep finds.
+///
+/// # Errors
+///
+/// The manifest can't be read or marked, or the bucket didn't confirm every
+/// delete; the manifest is still there then.
+pub async fn delete(backend: &Arc<dyn Backend>, cipher: &Cipher, id: &str) -> Result<usize> {
     let prefix = format!("{}/", snapshot_prefix(id)?);
+    let manifest_key = manifest_key(id)?;
+    let (manifest, etag) = get_json::<SnapshotManifest>(backend.as_ref(), &manifest_key, cipher)
+        .await
+        .context("reading the snapshot manifest")?;
+    if let Some(etag) = etag
+        && manifest.complete
+    {
+        let doomed = SnapshotManifest {
+            complete: false,
+            ..manifest
+        };
+        // A conflict is another sweep deleting the same snapshot.
+        put_json(backend.as_ref(), &manifest_key, &doomed, Some(&etag), cipher)
+            .await
+            .context("marking the snapshot incomplete before deleting it")?;
+    }
     // Deleted a page at a time rather than by collecting every key first:
     // the same bounded-memory reason the capture pass pages, and
     // `delete_many` already chunks to each driver's own batch limit.
@@ -794,13 +826,20 @@ pub async fn delete(backend: &Arc<dyn Backend>, id: &str) -> Result<usize> {
             None => {}
         }
         deleted += batch.len();
-        backend
+        let outcome = backend
             .delete_many(&std::mem::take(&mut batch))
             .await
             .context("deleting the snapshot")?;
+        if outcome.confirmed < outcome.attempted {
+            bail!(
+                "{} of {} objects of snapshot {id} weren't deleted",
+                outcome.attempted - outcome.confirmed,
+                outcome.attempted
+            );
+        }
     }
     backend
-        .delete_many(&[manifest_key(id)?])
+        .delete_many(&[manifest_key])
         .await
         .context("deleting the snapshot manifest")?;
     Ok(deleted + 1)

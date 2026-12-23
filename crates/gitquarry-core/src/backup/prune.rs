@@ -230,7 +230,7 @@ pub async fn prune_snapshots(dest: &Arc<dyn Backend>, dest_cipher: &Cipher, keep
         if Some(position) == newest_complete {
             continue;
         }
-        snapshot::delete(dest, &manifest.id)
+        snapshot::delete(dest, dest_cipher, &manifest.id)
             .await
             .with_context(|| format!("deleting snapshot {}", manifest.id))?;
         deleted += 1;

@@ -258,7 +258,7 @@ async fn deleting_a_snapshot_removes_its_objects_and_manifest() {
     assert_eq!(snapshot::list(&src, &c).await.unwrap().len(), 1);
 
     // Two objects plus the manifest.
-    assert_eq!(snapshot::delete(&src, "snap1").await.unwrap(), 3);
+    assert_eq!(snapshot::delete(&src, &c, "snap1").await.unwrap(), 3);
     assert!(snapshot::list(&src, &c).await.unwrap().is_empty());
     // The live data is untouched.
     assert_eq!(read_sealed(&src, &c, ".conf/users/alice.json").await.unwrap(), b"alice");
@@ -637,4 +637,28 @@ async fn a_pack_that_fails_its_restore_withholds_that_repos_catalog_and_refs() {
         read_sealed(&restored, &c, "repos/r2/refs.json").await.unwrap(),
         b"{\"r2\":true}"
     );
+}
+
+#[tokio::test]
+async fn restoring_a_snapshot_that_lost_objects_says_it_is_incomplete() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = backend(dir.path());
+    let c = cipher();
+    put_sealed(&src, &c, ".conf/users/alice.json", b"alice").await;
+    put_sealed(&src, &c, ".conf/groups/team.json", b"team").await;
+    let mut run = fresh_run();
+    snapshot::capture(&src, &c, &src, &c, "snap1", &DEFAULT_CLASSES, 2, &mut run)
+        .await
+        .unwrap();
+    let whole = snapshot::restore(&src, &c, src.as_ref(), &c, "snap1", true)
+        .await
+        .unwrap();
+    assert!(whole.manifest.complete);
+
+    src.delete(".conf/backups/snap1/.conf/groups/team.json").await.unwrap();
+
+    let short = snapshot::restore(&src, &c, src.as_ref(), &c, "snap1", true)
+        .await
+        .unwrap();
+    assert!(!short.manifest.complete);
 }

@@ -5,6 +5,7 @@ use gitquarry_core::backup::report::{BackupRun, Trigger};
 use gitquarry_core::backup::snapshot::{self, Blobs, DEFAULT_CLASSES};
 use gitquarry_core::crypto::{Cipher, CompressionStrategy};
 use gitquarry_core::storage::Backend;
+use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{backend, cipher};
 use std::sync::Arc;
 
@@ -401,4 +402,31 @@ async fn pruning_keeps_the_newest_complete_snapshot_behind_incomplete_ones() {
         .map(|manifest| manifest.id)
         .collect();
     assert_eq!(kept, ["snap4", "snap2"]);
+}
+
+#[tokio::test]
+async fn a_snapshot_only_partly_deleted_is_listed_as_incomplete() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = backend(dir.path());
+    let c = cipher();
+    put_sealed(&live, &c, ".conf/groups/team.json", b"team").await;
+    put_sealed(&live, &c, ".conf/users/alice.json", b"alice").await;
+    for id in ["snap1", "snap2"] {
+        let mut run = BackupRun::starting("self", Trigger::Cli);
+        snapshot::capture(&live, &c, &live, &c, id, &DEFAULT_CLASSES, 2, &mut run)
+            .await
+            .unwrap();
+    }
+
+    let refusing = Undeletable::over(Arc::clone(&live), ".conf/backups/snap1/.conf/users/");
+    prune::prune_snapshots(&refusing, &c, 1)
+        .await
+        .expect_err("a delete the bucket refused is not a pruned snapshot");
+
+    let half = snapshot::list(&live, &c).await.unwrap().pop().unwrap();
+    assert_eq!(half.id, "snap1");
+    assert!(!half.complete);
+
+    assert_eq!(prune::prune_snapshots(&live, &c, 1).await.unwrap(), 1);
+    assert_eq!(snapshot::list(&live, &c).await.unwrap().len(), 1);
 }
