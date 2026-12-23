@@ -9,21 +9,34 @@ use crate::access::ExternalMirror;
 use crate::ref_state::RefChanges;
 use anyhow::{Context, Result};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use tracing::info;
 
+/// What [`take_back_unsaved_refs`] did for the mirror being synced.
+#[derive(Default)]
+pub(crate) struct Unsaved {
+    /// The mirror with its `last_synced` corrected, when anything was unsaved.
+    pub(crate) corrected: Option<ExternalMirror>,
+    /// Unsaved refs still in the served mirror. The bucket doesn't have them,
+    /// so this run must neither push nor record them: the next manifest change
+    /// drops them from the served mirror, and a `last_synced` written now
+    /// would then read as a deletion here.
+    pub(crate) left: BTreeSet<String>,
+}
+
 /// Puts such refs back at what the manifest holds, so this run compares and
 /// pulls them like any other, with the repo's policy applied. Only the ones
-/// `mirror` can pull again; the rest are left as they are, since the served
-/// mirror may be the one place that has their commits.
+/// `mirror` can pull again; the rest stay as they are ([`Unsaved::left`]),
+/// since the served mirror may be the one place that has their commits.
 ///
-/// Returns `mirror` with its `last_synced` corrected when it named one of those
-/// shas. That is stored first, for every mirror of the repo: a ref missing here
-/// with a `last_synced` reads as deleted here, and a run that stopped halfway
-/// would have the next one delete it on the forge.
+/// The `last_synced` of every mirror of the repo is corrected first, for every
+/// unsaved ref and whatever `mirror` tracks: any manifest write drops the ref
+/// from the served mirror, and one missing here with a `last_synced` reads as
+/// deleted here, which the next run of its own mirror would do on the forge.
 ///
-/// The caller holds the repo's exclusive lock on `bare_repo`.
+/// The caller holds the repo's exclusive lock on `bare_repo`, and already
+/// brought the remote's objects there.
 ///
 /// # Errors
 ///
@@ -35,38 +48,24 @@ pub(crate) async fn take_back_unsaved_refs(
     mirror: &ExternalMirror,
     bare_repo: &Path,
     remote_refs: &HashMap<String, String>,
-) -> Result<Option<ExternalMirror>> {
-    if !mirror.direction.allows_pull() {
-        return Ok(None);
-    }
+) -> Result<Unsaved> {
     // In this order: a manifest another host replaces in between makes the
     // served mirror out of date, not ahead.
-    let (manifest, _etag) = resolved.remote.get_manifest().await?;
+    let (synced_to, _etag) = resolved.remote.get_manifest().await?;
     if !gitquarry_core::mirror::is_synced(&resolved.remote, bare_repo).await? {
-        return Ok(None);
+        return Ok(Unsaved::default());
     }
     let mut unsaved = crate::git_remote::list_refs_with_sha(bare_repo).await?;
-    unsaved.retain(|name, sha| {
-        manifest.refs.get(name) != Some(sha)
-            && remote_refs.contains_key(name)
-            && crate::deletion::in_scope(mirror, name)
-    });
+    unsaved.retain(|name, sha| synced_to.refs.get(name) != Some(sha));
     if unsaved.is_empty() {
-        return Ok(None);
+        return Ok(Unsaved::default());
     }
-    info!(repo = %resolved.uid, mirror = %mirror.id, refs = unsaved.len(), "refs pulled earlier were never stored, pulling them again");
+    let saved = synced_to.refs;
 
-    let wrongly_synced = |last_synced: &BTreeMap<String, String>| -> Vec<String> {
-        unsaved
-            .iter()
-            .filter(|(name, sha)| last_synced.get(*name) == Some(sha))
-            .map(|(name, _)| name.clone())
-            .collect()
-    };
     for other in crate::domain::list(ctx, &resolved.uid).await? {
         let mut changes = RefChanges::default();
-        for name in wrongly_synced(&other.last_synced) {
-            changes.last_synced(&name, manifest.refs.get(&name).map(String::as_str));
+        for (name, sha) in corrections(&other.last_synced, &unsaved, &saved) {
+            changes.last_synced(name, sha);
         }
         changes
             .write(ctx, &resolved.uid, &other.id)
@@ -74,21 +73,77 @@ pub(crate) async fn take_back_unsaved_refs(
             .with_context(|| format!("correcting what mirror {} last synced", other.id))?;
     }
     let mut corrected = mirror.clone();
-    for name in wrongly_synced(&mirror.last_synced) {
-        match manifest.refs.get(&name) {
-            Some(sha) => corrected.last_synced.insert(name, sha.clone()),
-            None => corrected.last_synced.remove(&name),
+    for (name, sha) in corrections(&mirror.last_synced, &unsaved, &saved) {
+        match sha {
+            Some(sha) => corrected.last_synced.insert(name.to_string(), sha.to_string()),
+            None => corrected.last_synced.remove(name),
         };
     }
 
+    let pullable = pulled_again(mirror, bare_repo, &unsaved, &saved, remote_refs).await?;
+    let left: BTreeSet<String> = unsaved.into_keys().filter(|name| !pullable.contains(name)).collect();
+    info!(repo = %resolved.uid, mirror = %mirror.id, pulled_again = pullable.len(), left = left.len(), "refs pulled earlier were never stored");
+
     // Deletions first: a ref in the manifest may need the path of one that
     // isn't (`a` and `a/b`).
-    let (moved, created): (Vec<_>, Vec<_>) = unsaved.keys().partition(|name| manifest.refs.contains_key(*name));
+    let (moved, created): (Vec<_>, Vec<_>) = pullable.iter().partition(|name| saved.contains_key(*name));
     for name in created {
         gitquarry_core::git::delete_ref(bare_repo, name).await?;
     }
     for name in moved {
-        gitquarry_core::git::update_ref(bare_repo, name, &manifest.refs[name]).await?;
+        gitquarry_core::git::update_ref(bare_repo, name, &saved[name]).await?;
     }
-    Ok(Some(corrected))
+    Ok(Unsaved {
+        corrected: Some(corrected),
+        left,
+    })
+}
+
+/// What `last_synced` must say of each unsaved ref it is wrong about, `None`
+/// for nothing. Any sha is wrong for a ref the bucket doesn't have; for one it
+/// has, only the unsaved sha is, an older one being a sha both sides did hold.
+fn corrections<'a>(
+    last_synced: &'a BTreeMap<String, String>,
+    unsaved: &'a HashMap<String, String>,
+    saved: &'a BTreeMap<String, String>,
+) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
+    unsaved.iter().filter_map(|(name, sha)| {
+        let synced = last_synced.get(name)?;
+        let saved = saved.get(name).map(String::as_str);
+        (saved.is_none() || synced == sha).then_some((name.as_str(), saved))
+    })
+}
+
+/// The unsaved refs `mirror` can take back.
+async fn pulled_again(
+    mirror: &ExternalMirror,
+    bare_repo: &Path,
+    unsaved: &HashMap<String, String>,
+    saved: &BTreeMap<String, String>,
+    remote_refs: &HashMap<String, String>,
+) -> Result<BTreeSet<String>> {
+    let mut pullable = BTreeSet::new();
+    if !mirror.direction.allows_pull() {
+        return Ok(pullable);
+    }
+    let candidates: Vec<(&String, &String, &String)> = unsaved
+        .iter()
+        .filter(|(name, _)| crate::deletion::in_scope(mirror, name))
+        .filter_map(|(name, sha)| Some((name, sha, remote_refs.get(name)?)))
+        .collect();
+    // Collected: the lazy iterator, held across the await, leaves the sync's
+    // future without the `Send` its callers' handlers need.
+    let needed: Vec<&str> = candidates
+        .iter()
+        .flat_map(|(name, _, remote)| std::iter::once(*remote).chain(saved.get(*name)))
+        .map(String::as_str)
+        .collect();
+    let missing = gitquarry_core::git::missing_objects(bare_repo, needed).await?;
+    for (name, _, remote) in candidates {
+        if missing.contains(remote) || saved.get(name).is_some_and(|sha| missing.contains(sha)) {
+            continue;
+        }
+        pullable.insert(name.clone());
+    }
+    Ok(pullable)
 }

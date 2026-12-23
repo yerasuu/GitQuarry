@@ -708,8 +708,8 @@ pub async fn sync_mirror_once(
     let local_mirror = ctx.open_mirror(resolved).await?;
     let bare_repo = &local_mirror.path;
     let fetch_error = prefetch.adopt_into(bare_repo).await;
-    let corrected = take_back_unsaved_refs(ctx, resolved, mirror, bare_repo, &remote_refs).await?;
-    let mirror = corrected.as_ref().unwrap_or(mirror);
+    let unsaved = take_back_unsaved_refs(ctx, resolved, mirror, bare_repo, &remote_refs).await?;
+    let mirror = unsaved.corrected.as_ref().unwrap_or(mirror);
     let mut local_refs = crate::git_remote::list_refs_with_sha(bare_repo).await?;
     // This repo has these refs, but not where the plan looks for them: one that
     // is missing there would be taken for deleted here, and deleted on the
@@ -875,6 +875,17 @@ pub async fn sync_mirror_once(
                 .unwrap_or("the remote's objects for this ref weren't fetched")
                 .to_string();
             record_error(&mut changes, &ref_name, error, &mut report);
+            continue;
+        }
+
+        if unsaved.left.contains(&ref_name) {
+            // Only a pull could settle it, and it would drop the commits only
+            // the served mirror has.
+            if mirror.direction.allows_pull() && remote_sha.is_some_and(|sha| local_sha != Some(sha)) {
+                let reason = tag.then_some(RefStatusReason::TagMoved);
+                changes.status(&ref_name, RefSyncStatus::Diverged, reason);
+                report.diverged.push(ref_name);
+            }
             continue;
         }
 

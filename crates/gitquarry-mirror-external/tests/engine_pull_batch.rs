@@ -797,3 +797,62 @@ async fn sync_now_runs_with_the_mirror_as_stored_not_as_the_page_read_it() {
 
     assert_eq!(w.forge_holds(LOST).await, Some(w.base.clone()));
 }
+
+#[tokio::test]
+async fn an_unsaved_ref_only_a_later_mirror_tracks_survives_an_earlier_mirrors_write() {
+    for direction in [access::SyncDirection::PullOnly, access::SyncDirection::Bidirectional] {
+        let w = World::new().await;
+        let pulled = w.forge_gets(&[LOST], "pulled\n").await;
+        w.pulled_but_never_stored(LOST, &pulled).await;
+        let (second_id, second) = w.second_mirror(&[("refs/heads/main", &w.base), (LOST, &pulled)]).await;
+        git(&w.target, &["update-ref", "-d", LOST]).await;
+        w.store_local(|m| {
+            m.direction = direction;
+            m.last_synced.remove(LOST);
+        })
+        .await;
+        let new = w.forge_gets(&["refs/heads/new"], "new\n").await;
+
+        w.sweep().await;
+
+        assert_eq!(w.holds("refs/heads/new").await, Some(new));
+        assert_eq!(ref_of(&second, LOST).await, Some(pulled.clone()), "{direction:?}");
+        assert_eq!(w.holds(LOST).await, Some(pulled.clone()), "{direction:?}");
+        let (second, _) = domain::get(&w.ctx, &w.repo.uid, &second_id).await.unwrap().unwrap();
+        assert_eq!(second.last_synced.get(LOST), Some(&pulled), "{direction:?}");
+        // Pushing what the bucket doesn't have would leave the first forge
+        // with a ref that reads as deleted here once it is dropped.
+        assert_eq!(w.forge_holds(LOST).await, None, "{direction:?}");
+        assert_eq!(w.stored().await.last_synced.get(LOST), None, "{direction:?}");
+        w.assert_bucket_is_whole().await;
+    }
+}
+
+#[tokio::test]
+async fn a_push_only_mirror_never_records_an_unsaved_ref() {
+    let w = World::new().await;
+    let pulled = w.forge_gets(&[LOST], "pulled\n").await;
+    w.pulled_but_never_stored(LOST, &pulled).await;
+    w.configure(|m| m.direction = access::SyncDirection::PushOnly).await;
+
+    w.sync().await;
+
+    assert_eq!(w.stored().await.last_synced.get(LOST), None);
+}
+
+#[tokio::test]
+async fn an_unsaved_ref_last_synced_at_an_older_sha_is_stored_too() {
+    let w = World::new().await;
+    let pulled = w.forge_gets(&[LOST], "pulled\n").await;
+    w.pulled_but_never_stored(LOST, &pulled).await;
+    w.configure(|m| {
+        m.last_synced.insert(LOST.to_string(), w.base.clone());
+    })
+    .await;
+
+    let report = w.sync().await;
+
+    assert!(report.deleted.is_empty(), "{report:?}");
+    assert_eq!(w.holds(LOST).await, Some(pulled));
+    w.assert_bucket_is_whole().await;
+}
