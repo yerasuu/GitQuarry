@@ -237,11 +237,11 @@ pub async fn create(
 /// name claim. No git data moves, nothing gets re-encrypted — unlike
 /// [`fork`]'s `copy_contents_to` (a genuine duplication), a rename has no reason
 /// to touch a single pack. `None` if `new_full_name` is already claimed by
-/// a live repo; `Err` if a concurrent edit to this repo's own config lost
-/// the race (the name claim is rolled back in that case, so nothing is left
-/// stranded pointing at a repo still called `current_full_name` everywhere
-/// else), the repo is soft-deleted or claimed by a purge, or it doesn't fit
-/// in the new owner's storage quota (in `locale`, see [`MoveOverQuota`]).
+/// a live repo; `Err` if this call lost the race to a concurrent edit of the
+/// repo's own config (the name claim is rolled back in that case, unless the
+/// edit was a move to that same name), the repo is soft-deleted or claimed by
+/// a purge, or it doesn't fit in the new owner's storage quota (in `locale`,
+/// see [`MoveOverQuota`]).
 pub async fn rename(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -378,6 +378,36 @@ pub(crate) async fn hold_copy_room<'a>(
     owner_quota::hold_room(ctx, owner, incoming).await
 }
 
+/// Undoes a move whose new name, `taken`, went to another repo between its
+/// claim and the config write: `restore` puts back the identity the config had
+/// before. Does nothing if the config has moved on from `taken` since.
+///
+/// # Errors
+///
+/// The config couldn't be read or written, or kept changing: the repo still
+/// calls itself `taken`, but its old name must still lead to it.
+async fn move_back(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    taken: &str,
+    restore: impl Fn(&mut RepoConfig),
+) -> Result<()> {
+    const MAX_ATTEMPTS: u32 = 5;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let (mut config, etag) = storage::settings::get_repo_config(backend, uid.as_str(), cipher).await?;
+        if config.full_name != taken {
+            return Ok(());
+        }
+        restore(&mut config);
+        match storage::settings::put_repo_config(backend, uid.as_str(), &config, etag.as_deref(), cipher).await? {
+            Cas::Ok => return Ok(()),
+            Cas::Conflict => storage::cas_retry_backoff(attempt).await,
+        }
+    }
+    bail!("{taken} belongs to another repo, and the config of {uid} kept changing while giving it up")
+}
+
 /// `expected_etag: None` takes whatever config is current at the read.
 async fn relocate(
     ctx: &AppContext,
@@ -435,28 +465,42 @@ async fn relocate(
         display_name: new_display_name,
         ..current_config
     };
-    match storage::settings::put_repo_config(
-        ctx.backend().as_ref(),
+    let backend = ctx.backend();
+    let stored = storage::settings::put_repo_config(
+        backend.as_ref(),
         resolved.uid.as_str(),
         &new_config,
         etag.as_deref(),
         &ctx.cipher,
     )
-    .await?
-    {
-        Cas::Ok => {}
-        Cas::Conflict => {
-            storage::settings::release_repo_name(ctx.backend().as_ref(), new_full_name).await;
-            return Ok(Some(Cas::Conflict));
-        }
+    .await;
+    if !matches!(stored, Ok(Cas::Ok)) {
+        // A failed write may still have landed, and a conflict may be the same
+        // move submitted twice: only the config tells whose the name is.
+        storage::settings::release_unused_repo_name(backend.as_ref(), &ctx.cipher, new_full_name, &resolved.uid).await;
+        return stored.map(Some);
     }
-    storage::settings::release_repo_name(ctx.backend().as_ref(), current_full_name).await;
+    let confirmed =
+        storage::settings::confirm_repo_name(backend.as_ref(), &ctx.cipher, new_full_name, &resolved.uid).await;
+    if matches!(confirmed, Ok(false)) {
+        move_back(backend.as_ref(), &ctx.cipher, &resolved.uid, new_full_name, |config| {
+            config.full_name.clone_from(&current_config.full_name);
+            config.owner.clone_from(&current_config.owner);
+            config.display_name.clone_from(&current_config.display_name);
+        })
+        .await?;
+        return Ok(None);
+    }
     if let Some(old_owner) = &current_config.owner {
         storage::settings::remove_owner_index(ctx.backend().as_ref(), &ctx.cipher, old_owner, &resolved.uid).await;
     }
     if let Some(owner) = &new_config.owner {
         storage::settings::add_owner_index(ctx.backend().as_ref(), &ctx.cipher, owner, &resolved.uid).await;
     }
+    // Before the old name goes: with the new one unconfirmed, it may be the
+    // only name that still leads to the repo.
+    confirmed.context("repo moved, but its new name couldn't be confirmed; its old name is kept, move it again")?;
+    storage::settings::release_unused_repo_name(backend.as_ref(), &ctx.cipher, current_full_name, &resolved.uid).await;
     Ok(Some(Cas::Ok))
 }
 
@@ -1426,11 +1470,42 @@ pub async fn backfill_slug(
         .await
     {
         Ok((Cas::Ok, stored)) => {
-            storage::settings::release_repo_name(backend.as_ref(), &config.full_name).await;
-            stored
+            match storage::settings::confirm_repo_name(backend.as_ref(), &cipher, &new_full_name, uid).await {
+                Ok(true) => {
+                    storage::settings::release_unused_repo_name(backend.as_ref(), &cipher, &config.full_name, uid)
+                        .await;
+                    stored
+                }
+                Ok(false) => {
+                    let undone = move_back(backend.as_ref(), &cipher, uid, &new_full_name, |current| {
+                        current.full_name.clone_from(&config.full_name);
+                        current.display_name.clone_from(&config.display_name);
+                    })
+                    .await;
+                    if let Err(error) = undone {
+                        tracing::warn!(
+                            uid = uid.as_str(),
+                            error = format!("{error:#}"),
+                            "couldn't undo a slug backfill"
+                        );
+                    }
+                    config
+                }
+                // The old name stays claimed: it may be the only one left.
+                Err(error) => {
+                    tracing::warn!(
+                        uid = uid.as_str(),
+                        error = format!("{error:#}"),
+                        "couldn't confirm a backfilled slug"
+                    );
+                    stored
+                }
+            }
         }
+        // Two listings loading at once both backfill, so the one that loses
+        // must not release the slug the other just stored.
         _ => {
-            storage::settings::release_repo_name(backend.as_ref(), &new_full_name).await;
+            storage::settings::release_unused_repo_name(backend.as_ref(), &cipher, &new_full_name, uid).await;
             config
         }
     }

@@ -334,6 +334,7 @@ serves for the running version.
   the user count and the releases and merges under "recent activity" may lag
   by up to 10 seconds. What each visitor may see is still checked each time.
 - Deleting a user twice at once, or changing two passwords at once, no longer miscounts the users with a password, which could lock every admin out and reopen the first-start setup. An instance where that already happened lets its admins in again.
+- A rename or move submitted twice, or two visits at once to a listing that fixes a repo's old name, no longer leaves the repo without a name that leads to it. A stale second submit no longer frees the old name once another repo has taken it.
 
 ### Security
 

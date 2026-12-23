@@ -1,0 +1,358 @@
+//! Moves of one repo that overlap, fail halfway or arrive twice: some name
+//! must always lead to the repo, and never at another repo's expense.
+
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::domain::repo;
+use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
+use gitquarry_core::storage::{Backend, Cas, settings};
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::ctx;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use tokio::sync::{Barrier, Notify};
+
+const OLD: &str = "alice/old";
+const NEW: &str = "alice/new";
+
+/// What happens around the repo config's reads and writes.
+#[derive(Debug)]
+enum Twist {
+    /// The first two reads only return once both have happened.
+    ReadTogether { reads: AtomicUsize, both: Barrier },
+    /// Writes fail without landing.
+    Refuse,
+    /// Writes land, and then report a failure.
+    LandThenFail,
+    /// The first write waits: `reached` is notified, then `resume` lets it go on.
+    PauseWrite {
+        reached: Arc<Notify>,
+        resume: Arc<Notify>,
+        done: AtomicBool,
+    },
+}
+
+#[derive(Debug)]
+struct Twisted {
+    inner: Arc<dyn Backend>,
+    twist: Twist,
+}
+
+fn is_repo_config(key: &str) -> bool {
+    key.starts_with("repos/") && key.ends_with("/.conf/config.json")
+}
+
+#[async_trait::async_trait]
+impl Backend for Twisted {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        let read = self.inner.get(key).await;
+        if let Twist::ReadTogether { reads, both } = &self.twist
+            && is_repo_config(key)
+            && reads.fetch_add(1, Ordering::SeqCst) < 2
+        {
+            both.wait().await;
+        }
+        read
+    }
+
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        if is_repo_config(key) {
+            match &self.twist {
+                Twist::ReadTogether { .. } => {}
+                Twist::Refuse => anyhow::bail!("write of {key} refused"),
+                Twist::LandThenFail => {
+                    self.inner.put_cas(key, body, expected_etag).await?;
+                    anyhow::bail!("no answer to the write of {key}");
+                }
+                Twist::PauseWrite { reached, resume, done } => {
+                    if !done.swap(true, Ordering::SeqCst) {
+                        reached.notify_one();
+                        resume.notified().await;
+                    }
+                }
+            }
+        }
+        self.inner.put_cas(key, body, expected_etag).await
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete(key).await
+    }
+
+    async fn delete_cas(&self, key: &str, expected_etag: &str) -> anyhow::Result<Cas> {
+        self.inner.delete_cas(key, expected_etag).await
+    }
+
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete_many(keys).await
+    }
+
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.inner.list_prefix(prefix).await
+    }
+
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.get_range(key, offset, len).await
+    }
+
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        self.inner.put_stream(key, source).await
+    }
+
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.inner.get_stream(key, dest).await
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+fn alice() -> OwnerRef {
+    OwnerRef::User("alice-uid".to_string().into())
+}
+
+struct Lab {
+    dir: tempfile::TempDir,
+    healthy: AppContext,
+    repo: ResolvedRepo,
+}
+
+/// A move held right before its config write, its new name already claimed.
+struct Held {
+    ctx: AppContext,
+    reached: Arc<Notify>,
+    resume: Arc<Notify>,
+}
+
+impl Lab {
+    /// A bucket with one repo, called `name`.
+    async fn new(name: &str) -> Lab {
+        let dir = tempfile::tempdir().unwrap();
+        let healthy = ctx(&dir.path().join("healthy"));
+        let repo = create(&healthy, name).await;
+        Lab { dir, healthy, repo }
+    }
+
+    /// Another instance over the same bucket, with `twist` on it.
+    fn twisted(&self, twist: Twist) -> AppContext {
+        AppContext {
+            backend: Arc::new(Twisted {
+                inner: Arc::clone(&self.healthy.backend),
+                twist,
+            }),
+            ..ctx(&self.dir.path().join("other"))
+        }
+    }
+
+    fn held(&self) -> Held {
+        let (reached, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let ctx = self.twisted(Twist::PauseWrite {
+            reached: Arc::clone(&reached),
+            resume: Arc::clone(&resume),
+            done: AtomicBool::new(false),
+        });
+        Held { ctx, reached, resume }
+    }
+
+    /// Submits "rename [`OLD`] to [`NEW`]" through `ctx`.
+    async fn rename(&self, ctx: &AppContext) -> anyhow::Result<Option<String>> {
+        let resolved = ResolvedRepo {
+            uid: self.repo.uid.clone(),
+            remote: ctx.remote_for_uid(&self.repo.uid),
+        };
+        repo::rename(ctx, &resolved, OLD, NEW, alice(), None, Locale::En).await
+    }
+
+    async fn backfill(&self, ctx: &AppContext, config: RepoConfig, etag: Option<String>) -> RepoConfig {
+        repo::backfill_slug(
+            Arc::clone(&ctx.backend),
+            Arc::clone(&ctx.cipher),
+            &self.repo.uid,
+            config,
+            etag,
+        )
+        .await
+    }
+
+    /// A write to the config that has nothing to do with its name.
+    async fn edit_description(&self) {
+        let (mut config, etag) = self.repo.remote.get_repo_config().await.unwrap();
+        config.description = Some("edited".to_string());
+        let edited = settings::put_repo_config(
+            self.healthy.backend.as_ref(),
+            self.repo.uid.as_str(),
+            &config,
+            etag.as_deref(),
+            &self.healthy.cipher,
+        )
+        .await
+        .unwrap();
+        assert_eq!(edited, Cas::Ok);
+    }
+
+    /// The uid `name` leads to.
+    async fn named(&self, name: &str) -> Option<String> {
+        settings::resolve_repo_name(self.healthy.backend.as_ref(), &self.healthy.cipher, name)
+            .await
+            .unwrap()
+            .map(|uid| uid.to_string())
+    }
+
+    /// The repo calls itself `name`, which leads to it.
+    async fn assert_called(&self, name: &str) {
+        let (config, _) = self.repo.remote.get_repo_config().await.unwrap();
+        assert_eq!(config.full_name, name);
+        assert_eq!(self.named(name).await, Some(self.repo.uid.to_string()), "{name}");
+    }
+}
+
+async fn create(ctx: &AppContext, name: &str) -> ResolvedRepo {
+    repo::create(ctx, name, None, Some(alice()), None, Visibility::Public)
+        .await
+        .unwrap()
+        .expect("the name is free")
+}
+
+#[tokio::test]
+async fn a_rename_submitted_twice_at_once_keeps_the_new_name() {
+    let lab = Lab::new(OLD).await;
+    let ctx = lab.twisted(Twist::ReadTogether {
+        reads: AtomicUsize::new(0),
+        both: Barrier::new(2),
+    });
+    // Within one process the second submit is turned away before the claim.
+    let another = AppContext {
+        backend: Arc::clone(&ctx.backend),
+        ..gitquarry_test_support::ctx(&lab.dir.path().join("another"))
+    };
+
+    let (first, second) = tokio::join!(lab.rename(&ctx), lab.rename(&another));
+
+    assert_eq!(
+        [&first, &second].iter().filter(|r| r.is_ok()).count(),
+        1,
+        "{first:?} {second:?}"
+    );
+    lab.assert_called(NEW).await;
+    assert_eq!(lab.named(OLD).await, None);
+}
+
+/// The first submit loses to an unrelated edit and gives the name up while the
+/// second one, decided after that edit, is about to store it.
+#[tokio::test]
+async fn a_rename_survives_the_release_of_one_that_lost_before_it() {
+    let lab = Lab::new(OLD).await;
+    let (loser, winner) = (lab.held(), lab.held());
+
+    let (lost, won, ()) = tokio::join!(
+        lab.rename(&loser.ctx),
+        async {
+            loser.reached.notified().await;
+            lab.edit_description().await;
+            lab.rename(&winner.ctx).await
+        },
+        async {
+            winner.reached.notified().await;
+            loser.resume.notify_one();
+            while lab.named(NEW).await.is_some() {
+                tokio::task::yield_now().await;
+            }
+            winner.resume.notify_one();
+        }
+    );
+
+    assert!(lost.is_err(), "{lost:?}");
+    assert_eq!(won.unwrap().as_deref(), Some(NEW));
+    lab.assert_called(NEW).await;
+    assert_eq!(lab.named(OLD).await, None);
+}
+
+/// The name went to another repo between the claim and the config write: the
+/// move is refused, and each repo stays under a name of its own.
+#[tokio::test]
+async fn a_rename_whose_name_is_taken_meanwhile_is_undone() {
+    let lab = Lab::new(OLD).await;
+    let held = lab.held();
+
+    let (renamed, other) = tokio::join!(lab.rename(&held.ctx), async {
+        held.reached.notified().await;
+        settings::release_repo_name(lab.healthy.backend.as_ref(), NEW).await;
+        let other = create(&lab.healthy, NEW).await;
+        held.resume.notify_one();
+        other
+    });
+
+    assert_eq!(renamed.unwrap(), None);
+    lab.assert_called(OLD).await;
+    assert_eq!(lab.named(NEW).await, Some(other.uid.to_string()));
+}
+
+#[tokio::test]
+async fn a_rename_that_fails_to_write_frees_the_new_name() {
+    let lab = Lab::new(OLD).await;
+
+    lab.rename(&lab.twisted(Twist::Refuse)).await.unwrap_err();
+
+    lab.assert_called(OLD).await;
+    assert_eq!(lab.named(NEW).await, None);
+}
+
+#[tokio::test]
+async fn a_rename_that_lands_without_an_answer_keeps_the_new_name() {
+    let lab = Lab::new(OLD).await;
+
+    lab.rename(&lab.twisted(Twist::LandThenFail)).await.unwrap_err();
+    lab.assert_called(NEW).await;
+
+    // Submitting it again finishes the move.
+    lab.rename(&lab.healthy).await.unwrap().unwrap();
+    lab.assert_called(NEW).await;
+    assert_eq!(lab.named(OLD).await, None);
+}
+
+#[tokio::test]
+async fn a_late_second_submit_leaves_the_old_names_new_repo_alone() {
+    let lab = Lab::new(OLD).await;
+    lab.rename(&lab.healthy).await.unwrap().unwrap();
+    let successor = create(&lab.healthy, OLD).await;
+
+    lab.rename(&lab.healthy).await.unwrap().unwrap();
+
+    lab.assert_called(NEW).await;
+    assert_eq!(lab.named(OLD).await, Some(successor.uid.to_string()));
+}
+
+/// Two listings that read the config before either backfilled it.
+#[tokio::test]
+async fn a_slug_backfilled_twice_from_one_read_keeps_its_name() {
+    let lab = Lab::new("alice/legacy name").await;
+    let (config, etag) = lab.repo.remote.get_repo_config().await.unwrap();
+
+    lab.backfill(&lab.healthy, config.clone(), etag.clone()).await;
+    lab.backfill(&lab.healthy, config, etag).await;
+
+    lab.assert_called("alice/legacy-name").await;
+    assert_eq!(lab.named("alice/legacy name").await, None);
+}
+
+#[tokio::test]
+async fn a_backfill_that_lands_without_an_answer_keeps_the_slug() {
+    let lab = Lab::new("alice/legacy name").await;
+    let (config, etag) = lab.repo.remote.get_repo_config().await.unwrap();
+
+    lab.backfill(&lab.twisted(Twist::LandThenFail), config, etag).await;
+
+    lab.assert_called("alice/legacy-name").await;
+}
+
+#[tokio::test]
+async fn a_backfill_that_fails_to_write_frees_the_slug() {
+    let lab = Lab::new("alice/legacy name").await;
+    let (config, etag) = lab.repo.remote.get_repo_config().await.unwrap();
+
+    lab.backfill(&lab.twisted(Twist::Refuse), config, etag).await;
+
+    lab.assert_called("alice/legacy name").await;
+    assert_eq!(lab.named("alice/legacy-name").await, None);
+}

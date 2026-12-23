@@ -193,13 +193,52 @@ pub(crate) async fn release_repo_name_of(
     Ok(())
 }
 
+/// [`release_repo_name_of`] unless `uid`'s own config carries `full_name`, for
+/// a move that lost its race or is done with its old name. Two moves of one
+/// repo share the claim on a name they both want, so the uid in it can't say
+/// that the other one is using it.
+///
+/// Best-effort: a name whose use can't be ruled out stays claimed, because a
+/// spare claim still leads to this repo while a missing one hides it.
+pub(crate) async fn release_unused_repo_name(backend: &dyn Backend, cipher: &Cipher, full_name: &str, uid: &Uid) {
+    let released: Result<()> = async {
+        // The claim before the config: a move that stores this name after the
+        // config is read rewrites the claim (`confirm_repo_name`), and then
+        // this etag no longer deletes it.
+        let (pointer, etag) = REPO_NAME_INDEX
+            .resolve::<RepoUidPointer>(backend, cipher, full_name)
+            .await?;
+        let (Some(pointer), Some(etag)) = (pointer, etag) else {
+            return Ok(());
+        };
+        if pointer.uid != *uid {
+            return Ok(());
+        }
+        let (config, _) = get_repo_config(backend, uid.as_str(), cipher).await?;
+        if config.full_name != full_name {
+            backend.delete_cas(&REPO_NAME_INDEX.key(full_name)?, &etag).await?;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = released {
+        tracing::warn!(
+            full_name,
+            uid = uid.as_str(),
+            error = format!("{error:#}"),
+            "couldn't release a repo name"
+        );
+    }
+}
+
 /// Settles `uid`'s claim on `full_name` once its repo exists: `false` if
 /// another create took the name over while it didn't
 /// ([`claim_repo_name_self_healing`] with a `still_live` that said no).
 ///
 /// Rewrites the claim rather than only reading it: a create that found this
 /// repo missing just before it existed is about to write over the etag it
-/// read, and only a new etag stops it.
+/// read, and only a new etag stops it. A move confirms its new name for the
+/// same reason, against [`release_unused_repo_name`].
 ///
 /// # Errors
 ///
