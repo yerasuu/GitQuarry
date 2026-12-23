@@ -1,0 +1,305 @@
+//! A forced sync that overwrites the forge against a repack of the same repo
+//! by another process: the overwritten commit must stay restorable. The race
+//! is run on demand by a backend, while the force uploads that commit's
+//! pack, not by timing.
+
+use gitquarry_core::app::{AppContext, Locks, ResolvedRepo};
+use gitquarry_core::git as core_git;
+use gitquarry_core::maintenance::repack::{KeptObject, RepackOutcome, repack_repo};
+use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_mirror_external::access::ExternalMirror;
+use gitquarry_mirror_external::divergence::{DiffLimits, Pins, Side};
+use gitquarry_mirror_external::domain;
+use gitquarry_mirror_external::force::{
+    ForceConfirmation, ForceDirection, ForceRequest, ForceRestoreRequest, apply_force, restore_overwritten,
+    restore_points,
+};
+use gitquarry_test_support::{Work, ctx, git};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::Notify;
+
+const MAIN: &str = "refs/heads/main";
+const TOPIC: &str = "refs/heads/topic";
+
+/// Where the first pack upload waits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pause {
+    BeforeThePack,
+    AfterTheIndex,
+}
+
+/// The real backend, except that its first pack upload waits at `pause`:
+/// `reached` is notified, then `resume` lets it go on.
+#[derive(Debug)]
+struct Paused {
+    inner: Arc<dyn Backend>,
+    pause: Pause,
+    done: AtomicBool,
+    reached: Notify,
+    resume: Notify,
+}
+
+impl Paused {
+    async fn wait(&self) {
+        if !self.done.swap(true, Ordering::SeqCst) {
+            self.reached.notify_one();
+            self.resume.notified().await;
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Backend for Paused {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.inner.get(key).await
+    }
+
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        self.inner.put_cas(key, body, expected_etag).await
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete(key).await
+    }
+
+    async fn delete_cas(&self, key: &str, expected_etag: &str) -> anyhow::Result<Cas> {
+        self.inner.delete_cas(key, expected_etag).await
+    }
+
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete_many(keys).await
+    }
+
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.inner.list_prefix(prefix).await
+    }
+
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.get_range(key, offset, len).await
+    }
+
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        if self.pause == Pause::BeforeThePack && key.ends_with(".pack") {
+            self.wait().await;
+        }
+        self.inner.put_stream(key, source).await?;
+        if self.pause == Pause::AfterTheIndex && key.ends_with(".idx") {
+            self.wait().await;
+        }
+        Ok(())
+    }
+
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.inner.get_stream(key, dest).await
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// A repo whose `main` is `base` plus a local commit and whose `topic` is
+/// `base` plus the forge's first commit, and a forge whose `main` is one
+/// commit past that: `remote`, which only the forge has.
+struct Fixture {
+    root: tempfile::TempDir,
+    ctx: AppContext,
+    repo: ResolvedRepo,
+    mirror: ExternalMirror,
+    target: PathBuf,
+    local: String,
+    remote: String,
+}
+
+impl Fixture {
+    async fn new() -> Fixture {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = ctx(&root.path().join("instance"));
+        let repo = gitquarry_test_support::repo(&ctx, "alice/forced").await;
+        let work = Work::new().await;
+        work.commit(&[("f.txt", "base\n")], "base").await;
+        let target = root.path().join("target.git");
+        let source = work.path().to_string_lossy().to_string();
+        git(root.path(), &["clone", "-q", "--bare", &source, "target.git"]).await;
+
+        git(work.path(), &["checkout", "-q", "-b", "topic"]).await;
+        work.commit(&[("r.txt", "1\n")], "remote 1").await;
+        git(work.path(), &["checkout", "-q", "main"]).await;
+        let local = work.commit(&[("f.txt", "local\n")], "local").await;
+        work.push(&repo, MAIN).await;
+
+        git(work.path(), &["checkout", "-q", "--detach", "topic"]).await;
+        let remote = work.commit(&[("r.txt", "2\n")], "remote 2").await;
+        let to = target.to_string_lossy().to_string();
+        git(work.path(), &["push", "-q", "-f", &to, "HEAD:refs/heads/main"]).await;
+
+        // A repack leaves a repo of one pack alone.
+        let packs = tempfile::tempdir().unwrap();
+        let spare = Work::new().await;
+        spare.commit(&[("spare.txt", "1\n")], "spare").await;
+        let pack = core_git::pack_all_objects(&spare.git_dir(), packs.path())
+            .await
+            .unwrap()
+            .unwrap();
+        repo.remote
+            .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
+            .await
+            .unwrap();
+
+        let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
+            .await
+            .unwrap();
+        settings.mirror_extra_hosts.push("example.invalid".to_string());
+        gitquarry_core::storage::settings::put_settings(
+            ctx.backend().as_ref(),
+            &settings,
+            etag.as_deref(),
+            &ctx.cipher,
+        )
+        .await
+        .unwrap();
+        let mirror = ExternalMirror {
+            remote_url: "https://example.invalid/acme/target.git".to_string(),
+            token: gitquarry_mirror_external::publish::MirrorToken::new("test-token-834".to_string()),
+            enabled: true,
+            label: "target".to_string(),
+            ..Default::default()
+        };
+        let stored = domain::create(&ctx, &repo.uid, mirror).await.unwrap();
+        // The form only takes http(s) URLs; every call below gets the mirror
+        // as stored but pointed at the local bare repo.
+        let mirror = ExternalMirror {
+            remote_url: to,
+            ..stored
+        };
+        Fixture {
+            root,
+            ctx,
+            repo,
+            mirror,
+            target,
+            local,
+            remote,
+        }
+    }
+
+    /// Overwrites the forge's `main` from another process over the same
+    /// bucket, and runs `meanwhile` while its pack upload waits at `pause`.
+    async fn force(&self, pause: Pause, meanwhile: impl Future<Output = ()>) {
+        let paused = Arc::new(Paused {
+            inner: Arc::clone(&self.ctx.backend),
+            pause,
+            done: AtomicBool::new(false),
+            reached: Notify::new(),
+            resume: Notify::new(),
+        });
+        let forcing = AppContext {
+            backend: Arc::clone(&paused) as Arc<dyn Backend>,
+            ..ctx(&self.root.path().join("forcing"))
+        };
+        let resolved = ResolvedRepo {
+            uid: self.repo.uid.clone(),
+            remote: forcing.remote_for_uid(&self.repo.uid),
+        };
+        let name = MAIN.parse().unwrap();
+        let request = ForceRequest {
+            ref_name: &name,
+            direction: ForceDirection::LocalWins,
+            pins: Some(Pins {
+                local: &self.local,
+                remote: &self.remote,
+            }),
+            limits: DiffLimits::default(),
+        };
+        let confirmation = ForceConfirmation {
+            typed_ref_name: MAIN,
+            confirm_head: true,
+        };
+        let (forced, ()) = tokio::join!(
+            apply_force(&forcing, &resolved, &self.mirror, &request, confirmation, "alice"),
+            async {
+                paused.reached.notified().await;
+                meanwhile.await;
+                paused.resume.notify_one();
+            }
+        );
+        forced.unwrap();
+        assert_eq!(self.remote_main().await, self.local);
+    }
+
+    async fn remote_main(&self) -> String {
+        git(&self.target, &["rev-parse", MAIN]).await
+    }
+
+    /// Repacks as `gitquarry repack` does beside a running server: under
+    /// locks of its own, keeping what the records of forces name.
+    async fn repack(&self) {
+        let outcome = repack_repo(
+            &self.ctx.backend,
+            &self.ctx.cipher,
+            &self.repo.uid,
+            core_git::DEFAULT_MAX_PACK_SIZE_BYTES,
+            &Locks::default(),
+            async |backend, cipher, uid| {
+                let points = restore_points(backend, cipher, uid).await?;
+                Ok(points
+                    .into_iter()
+                    .map(|point| KeptObject {
+                        sha: point.record.overwritten_sha,
+                        reason: "forced".to_string(),
+                    })
+                    .collect())
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, RepackOutcome::Repacked { .. }), "{outcome:?}");
+    }
+
+    async fn delete_topic(&self) {
+        let (mut manifest, etag) = self.repo.remote.get_manifest().await.unwrap();
+        manifest.refs.remove(TOPIC).expect("topic is there");
+        let deleted = self.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        assert_eq!(deleted, Cas::Ok);
+    }
+
+    /// Restores the overwritten commit from what the bucket holds: this
+    /// instance has no mirror of the repo yet.
+    async fn assert_restorable(&self) {
+        let request = ForceRestoreRequest {
+            side: Side::Remote,
+            ref_name: MAIN,
+            overwritten_sha: &self.remote,
+        };
+        restore_overwritten(&self.ctx, &self.repo, &self.mirror, request, "alice")
+            .await
+            .unwrap();
+        assert_eq!(self.remote_main().await, self.remote);
+    }
+}
+
+#[tokio::test]
+async fn a_repack_that_lists_the_overwritten_history_keeps_it() {
+    let f = Fixture::new().await;
+
+    f.force(Pause::AfterTheIndex, f.repack()).await;
+
+    f.assert_restorable().await;
+}
+
+/// The pack leaves out the forge's first commit because `topic` reaches it,
+/// and `topic` and its objects are gone before that pack is in the bucket.
+#[tokio::test]
+async fn a_repack_that_drops_what_the_overwritten_history_builds_on_loses_nothing() {
+    let f = Fixture::new().await;
+
+    f.force(Pause::BeforeThePack, async {
+        f.delete_topic().await;
+        f.repack().await;
+    })
+    .await;
+
+    f.assert_restorable().await;
+}

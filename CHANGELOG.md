@@ -364,6 +364,7 @@ serves for the running version.
 - A rename or move submitted twice, or two visits at once to a listing that fixes a repo's old name, no longer leaves the repo without a name that leads to it. A stale second submit no longer frees the old name once another repo has taken it.
 - Purging a deleted repo no longer takes the name away from a repo created with it while the purge was finishing, which left the new repo without a name that led to it.
 - Restoring a branch or tag a mirror deleted is refused when another one leaves no room for its name (`v2` next to `v2/rc1`). Before, both were stored and the repo's local mirror could no longer be brought up to date.
+- A forced sync that overwrites the forge's branch or tag keeps the overwritten commits restorable even if `gitquarry repack` runs at the same time; the repack could delete them.
 
 ### Security
 

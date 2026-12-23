@@ -29,8 +29,8 @@
 //! [`ExternalMirror::applied_retention`]; [`restore_overwritten`] puts that
 //! sha back while the record is restorable. The objects stay in the repo's
 //! packs in the bucket: the local side's already are, and for the remote side
-//! the force first uploads a pack of what only the remote had. `gitquarry
-//! repack` keeps both through [`restore_points`].
+//! the force uploads a pack of what only the remote had, after the record and
+//! before the push. `gitquarry repack` keeps both through [`restore_points`].
 
 pub(crate) mod command;
 mod record;
@@ -47,7 +47,7 @@ use crate::access::{ExternalMirror, OnDiverge};
 use crate::divergence::{
     CommitPage, DiffLimits, Divergence, DivergenceRefused, MirrorRefName, Offsets, Pins, Side, Workspace,
 };
-use crate::pulled_refs::{Persisted, PulledRef, persist_pulled_refs};
+use crate::pulled_refs::{MANIFEST_CAS_MAX_RETRIES, Persisted, PulledRef, persist_pulled_refs};
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use std::fmt;
@@ -438,9 +438,13 @@ async fn prepare(
     Ok(Prepared { workspace, is_head })
 }
 
-/// [`ForceDirection::LocalWins`]: what only the remote has goes to the
-/// bucket first, so the overwritten sha stays restorable, then the push
+/// [`ForceDirection::LocalWins`]: the record, then what only the remote has
+/// goes to the bucket, so the overwritten sha stays restorable, then the push
 /// under a lease on the remote pin.
+///
+/// In that order because a repack deletes every pack it listed once it has
+/// read the records: one that lists the overwritten history's pack must find
+/// its record.
 async fn force_remote(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -449,10 +453,13 @@ async fn force_remote(
     wanted: &ForcedOverwrite,
 ) -> Result<ForcedOverwrite> {
     let ref_name = &wanted.ref_name;
+    let (name, record) = record::record_forced(ctx, &resolved.uid, &mirror.id, wanted).await?;
     // A pack nothing references if the push then fails: it costs storage
     // until the next `gitquarry repack`, which drops it, and nothing else.
-    keep_remote_objects(ctx, resolved, workspace, &wanted.overwritten_sha).await?;
-    let (name, record) = record::record_forced(ctx, &resolved.uid, &mirror.id, wanted).await?;
+    if let Err(e) = keep_remote_objects(ctx, resolved, workspace, &wanted.overwritten_sha).await {
+        discard_record(ctx, resolved, mirror, &name).await;
+        return Err(e);
+    }
     let pushed = crate::git_remote::push_atomic_with_leases(
         workspace.git_dir(),
         &mirror.remote_url,
@@ -482,27 +489,52 @@ async fn force_remote(
 /// Uploads a pack of what `sha` reaches that no ref of the manifest does, so
 /// the bucket holds the remote's overwritten history. Counted against the
 /// owner's quota like any pack.
+///
+/// The pack leaves out what the refs reach, and there is no manifest write to
+/// conflict if one of them goes meanwhile and a repack drops its objects. So
+/// the refs are read again after the upload: if they are the same, everything
+/// the pack left out is still in the bucket, and any repack that starts later
+/// finds the pack and the record.
+///
+/// # Errors
+///
+/// A bucket or git failure, or refs that changed during every attempt.
 async fn keep_remote_objects(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     workspace: &Workspace,
     sha: &str,
 ) -> Result<()> {
-    let (manifest, _etag) = resolved.remote.get_manifest().await?;
-    let tips: Vec<String> = manifest.refs.into_values().collect();
-    let scratch = gitquarry_core::git::scratch_dir(workspace.git_dir())?;
-    let Some(pack) =
-        gitquarry_core::git::pack_objects_for_push(workspace.git_dir(), sha, &tips, scratch.path()).await?
-    else {
-        return Ok(());
-    };
-    let bytes = tokio::fs::metadata(&pack.pack_path).await.map_or(0, |m| m.len());
-    resolved
-        .remote
-        .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
-        .await?;
-    gitquarry_core::storage::settings::bump_pack_bytes(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, bytes).await;
-    Ok(())
+    let git_dir = workspace.git_dir();
+    let mut manifest = resolved.remote.get_manifest_uncached().await?;
+    for attempt in 1..=MANIFEST_CAS_MAX_RETRIES {
+        let mut tips: Vec<String> = manifest.refs.values().cloned().collect();
+        // git refuses to exclude a tip pushed since the workspace was opened.
+        let absent = gitquarry_core::git::missing_objects(git_dir, tips.iter().map(String::as_str)).await?;
+        tips.retain(|tip| !absent.contains(tip));
+        let scratch = gitquarry_core::git::scratch_dir(git_dir)?;
+        if let Some(pack) = gitquarry_core::git::pack_objects_for_push(git_dir, sha, &tips, scratch.path()).await? {
+            let bytes = tokio::fs::metadata(&pack.pack_path).await.map_or(0, |m| m.len());
+            resolved
+                .remote
+                .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
+                .await?;
+            gitquarry_core::storage::settings::bump_pack_bytes(
+                ctx.backend().as_ref(),
+                &ctx.cipher,
+                &resolved.uid,
+                bytes,
+            )
+            .await;
+        }
+        let now = resolved.remote.get_manifest_uncached().await?;
+        if now.refs == manifest.refs {
+            return Ok(());
+        }
+        manifest = now;
+        gitquarry_core::storage::cas_retry_backoff(attempt).await;
+    }
+    bail!("this repo's refs kept changing while the overwritten history was being stored; nothing was forced")
 }
 
 /// [`ForceDirection::RemoteWins`]: the remote's objects are packed from the
