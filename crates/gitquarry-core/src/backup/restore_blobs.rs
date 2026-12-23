@@ -131,7 +131,7 @@ impl BlobRestore<'_> {
             .get_stream(key, &sealed)
             .await
             .context("reading the replica's blob")?;
-        self.verify(key, sha256, &sealed).await?;
+        verify(self.live_cipher, key, sha256, &sealed).await?;
         let bytes = tokio::fs::metadata(&sealed)
             .await
             .context("measuring the replica's blob")?
@@ -163,34 +163,6 @@ impl BlobRestore<'_> {
             .context("writing the live blob")?;
         Ok(Outcome::Copied(bytes))
     }
-
-    /// The seal only proves that a holder of the data key wrote these bytes
-    /// for this key; the hash is what proves they are the published file, the
-    /// check `gitquarry-artifacts` makes on every download.
-    async fn verify(&self, key: &str, sha256: &str, sealed: &Path) -> Result<()> {
-        let plain = scratch_file()?;
-        self.live_cipher
-            .open_stream(key, sealed, &plain)
-            .await
-            .context("the replica's blob doesn't decrypt")?;
-        let mut file = tokio::fs::File::open(&plain)
-            .await
-            .context("reopening the decrypted blob")?;
-        let mut hasher = Sha256::new();
-        let mut buf = vec![0u8; CHUNK_LEN];
-        loop {
-            let n = file.read(&mut buf).await.context("hashing the decrypted blob")?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-        }
-        let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        if actual != sha256 {
-            bail!("the replica's blob is not what its name says: its content hashes to {actual}");
-        }
-        Ok(())
-    }
 }
 
 enum Outcome {
@@ -200,10 +172,38 @@ enum Outcome {
     Missing,
 }
 
+/// The seal only proves that a holder of the data key wrote these bytes for
+/// this key; the hash is what proves they are the content the key names, the
+/// check `gitquarry-artifacts` makes on every download.
+pub(crate) async fn verify(cipher: &Cipher, key: &str, sha256: &str, sealed: &Path) -> Result<()> {
+    let plain = scratch_file()?;
+    cipher
+        .open_stream(key, sealed, &plain)
+        .await
+        .context("the blob doesn't decrypt")?;
+    let mut file = tokio::fs::File::open(&plain)
+        .await
+        .context("reopening the decrypted blob")?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; CHUNK_LEN];
+    loop {
+        let n = file.read(&mut buf).await.context("hashing the decrypted blob")?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if actual != sha256 {
+        bail!("the blob is not what its name says: its content hashes to {actual}");
+    }
+    Ok(())
+}
+
 /// Whether an object sits at exactly `key`, by listing: a `get` would
 /// download the whole blob. The listing also matches longer keys, but `key`
 /// sorts first among those it prefixes.
-async fn stored(backend: &dyn Backend, key: &str) -> Result<bool> {
+pub(crate) async fn stored(backend: &dyn Backend, key: &str) -> Result<bool> {
     let page = backend
         .list_page(key, None, 1)
         .await

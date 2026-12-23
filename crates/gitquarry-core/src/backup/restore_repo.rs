@@ -37,12 +37,13 @@
 use crate::backup::inventory::{self, Class};
 use crate::backup::pager::KeyPages;
 use crate::backup::replica::DEFAULT_CONCURRENCY;
-use crate::backup::snapshot;
+use crate::backup::{restore_blobs, snapshot};
 use crate::crypto::Cipher;
 use crate::storage::entities::RepoConfig;
 use crate::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX, PackCatalog};
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, INDEX_PREFIX, REPOS_PREFIX, get_json, settings};
+use crate::validate::validate_lfs_oid;
 use anyhow::{Context, Result, bail};
 use futures::future;
 use futures::stream::{self, Stream, StreamExt, TryStreamExt};
@@ -72,6 +73,8 @@ pub struct RepoRestoreReport {
     /// copied from the replica. `refs.json` is not counted here.
     pub replica_objects: u64,
     pub replica_bytes: u64,
+    /// LFS objects left as they are: the live bucket already holds them intact.
+    pub lfs_kept: u64,
     pub entity_objects: u64,
     /// `false` when the replica holds no `refs.json` for the repo (it was
     /// never pushed to), or when it was withheld because of `failures`.
@@ -116,7 +119,8 @@ impl RepoKeys {
 /// repo's config, else the replica's own copy.
 ///
 /// The caller must have validated `uid` (`validate::validate_repo_uid`).
-/// Overwrites the repo's live objects; with `dry_run` it only reads.
+/// Overwrites the repo's live objects, except an LFS object that is live and
+/// intact; with `dry_run` it only reads.
 ///
 /// # Errors
 ///
@@ -172,6 +176,7 @@ pub async fn restore_repo(
         entities_from,
         replica_objects: 0,
         replica_bytes: 0,
+        lfs_kept: 0,
         entity_objects: 0,
         refs_restored: false,
         undeleted: config.deleted_at.is_some(),
@@ -191,18 +196,24 @@ pub async fn restore_repo(
     let mut copies = std::pin::pin!(
         blobs
             .map_ok(|(key, size)| async move {
-                let dest = (!dry_run).then_some(live.as_ref());
-                let outcome = copy_raw(backup.as_ref(), dest, cipher, &key, size).await;
+                let outcome = match lfs_oid(&key) {
+                    Some(oid) => restore_lfs(backup.as_ref(), live.as_ref(), dry_run, cipher, &key, oid).await,
+                    None => {
+                        let dest = (!dry_run).then_some(live.as_ref());
+                        copy_raw(backup.as_ref(), dest, cipher, &key, size).await.map(Some)
+                    }
+                };
                 Ok::<_, anyhow::Error>((key, outcome))
             })
             .try_buffer_unordered(DEFAULT_CONCURRENCY)
     );
     while let Some((key, outcome)) = copies.try_next().await? {
         match outcome {
-            Ok(bytes) => {
+            Ok(Some(bytes)) => {
                 report.replica_objects += 1;
                 report.replica_bytes += bytes;
             }
+            Ok(None) => report.lfs_kept += 1,
             Err(e) => report.failures.push(format!("{key}: {e:#}")),
         }
     }
@@ -266,6 +277,57 @@ pub async fn restore_repo(
         report.refs_restored = true;
     }
     Ok(report)
+}
+
+/// The oid of an LFS object's key, `repos/<uid>/lfs/<oid>`.
+fn lfs_oid(key: &str) -> Option<&str> {
+    let (_uid, tail) = key.strip_prefix("repos/")?.split_once('/')?;
+    tail.strip_prefix("lfs/").filter(|oid| validate_lfs_oid(oid).is_ok())
+}
+
+/// Restores one LFS object unless the live one already hashes to `oid`: a
+/// replica object can open under its key and still hold something else, and it
+/// must not take the place of good content. Returns the bytes written, `None`
+/// when the live object stays.
+///
+/// # Errors
+///
+/// The live object can't be read, or the replica's one doesn't decrypt or
+/// doesn't hash to `oid`. Nothing is written then.
+async fn restore_lfs(
+    backup: &dyn Backend,
+    live: &dyn Backend,
+    dry_run: bool,
+    cipher: &Cipher,
+    key: &str,
+    oid: &str,
+) -> Result<Option<u64>> {
+    if restore_blobs::stored(live, key).await? {
+        let current = scratch_file()?;
+        live.get_stream(key, &current)
+            .await
+            .context("reading the live object")?;
+        match restore_blobs::verify(cipher, key, oid, &current).await {
+            Ok(()) => return Ok(None),
+            Err(e) => {
+                tracing::warn!(target: "gitquarry_core::backup", key, error = %e, "the live LFS object is damaged");
+            }
+        }
+    }
+    let sealed = scratch_file()?;
+    backup
+        .get_stream(key, &sealed)
+        .await
+        .context("reading the backup object")?;
+    restore_blobs::verify(cipher, key, oid, &sealed).await?;
+    let bytes = tokio::fs::metadata(&sealed)
+        .await
+        .context("measuring the backup object")?
+        .len();
+    if !dry_run {
+        live.put_stream(key, &sealed).await.context("writing the live object")?;
+    }
+    Ok(Some(bytes))
 }
 
 /// The replica's `packs.json`, sealed as it stands, or `None` when the repo

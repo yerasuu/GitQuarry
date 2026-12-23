@@ -162,6 +162,9 @@ serves for the running version.
   deleted no longer ends up with a release that lists an asset it lacks. A
   repack or a deletion that falls between two pages of the bucket listing, which
   the run could not see, is caught too.
+- `gitquarry restore --repo` leaves a live LFS object that is intact as it is
+  instead of overwriting it, and refuses one of the replica whose content does
+  not match its oid.
 - A fork from a peer never ends as an empty public repo. A fetch that was cut
   or failed no longer counts as fetched, for a fork or for browsing the peer's
   repo; an empty repo can't be forked; and a fork that fails removes what it

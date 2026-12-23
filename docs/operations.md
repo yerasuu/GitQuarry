@@ -131,7 +131,8 @@ live bucket. Set "snapshots to keep" before turning it on: unset keeps every
 snapshot. `restore <snapshot-id>` writes back whatever the snapshot holds
 (`restore --list` shows its classes) and keeps a repo's live `refs.json` if
 one of its packs fails; `restore --repo` takes git, LFS and releases from the
-replica even when the snapshot has them.
+replica even when the snapshot has them. An LFS object that is live and intact
+stays as it is.
 
 A default snapshot holds package records but not the files they name, so
 `restore <snapshot-id>` copies from the replica at the same destination each

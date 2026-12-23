@@ -311,6 +311,12 @@ async fn run_repo(
     if !report.refs_restored && report.failures.is_empty() {
         warn!("the replica holds no refs.json for repo {uid}: it comes back with no branches or tags");
     }
+    if report.lfs_kept > 0 {
+        info!(
+            "{} LFS object(s) are already live and intact, so they stay as they are",
+            report.lfs_kept
+        );
+    }
     if report.undeleted {
         info!("the backed-up config marks repo {uid} as deleted; the restore clears that so it serves again");
     }

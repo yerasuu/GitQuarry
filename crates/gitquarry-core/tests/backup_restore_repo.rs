@@ -5,12 +5,14 @@ use gitquarry_core::backup::dest::Source;
 use gitquarry_core::backup::report::{Outcome, Trigger};
 use gitquarry_core::backup::restore_repo::{EntitySource, restore_repo};
 use gitquarry_core::backup::schedule;
+use gitquarry_core::crypto::Cipher;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::remote::{PACK_CATALOG_FORMAT, PackCatalog, UnsupportedPackCatalog};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{self, Backend, Cas, list_all_keys, put_json};
 use gitquarry_test_support::{Work, backend, git};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 async fn read(b: &Arc<dyn Backend>, key: &str) -> Option<Vec<u8>> {
@@ -305,4 +307,71 @@ async fn a_catalog_of_an_unknown_format_is_refused_before_writing() {
         .expect_err("a catalog this binary can't read is not restored");
     assert!(err.downcast_ref::<UnsupportedPackCatalog>().is_some(), "{err:#}");
     assert!(list_all_keys(live.as_ref(), &prefix).await.unwrap().is_empty());
+}
+
+/// An LFS object at its own key, sealed the way an upload seals it.
+async fn put_lfs(b: &Arc<dyn Backend>, cipher: &Cipher, uid: &Uid, oid: &str, content: &[u8]) -> String {
+    let key = format!("repos/{uid}/lfs/{oid}");
+    let dir = tempfile::tempdir().unwrap();
+    let (plain, sealed) = (dir.path().join("plain"), dir.path().join("sealed"));
+    std::fs::write(&plain, content).unwrap();
+    cipher.seal_stream(&key, &plain, &sealed).await.unwrap();
+    b.put_stream(&key, &sealed).await.unwrap();
+    key
+}
+
+fn oid_of(content: &[u8]) -> String {
+    Sha256::digest(content).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[tokio::test]
+async fn an_intact_live_lfs_object_is_never_overwritten() {
+    let Purged {
+        ctx, live, backup, uid, ..
+    } = &purged_repo_with("hello\n").await;
+    let oid = oid_of(b"the real content");
+    put_lfs(backup, &ctx.cipher, uid, &oid, b"sealed, but not what the oid says").await;
+    let key = put_lfs(live, &ctx.cipher, uid, &oid, b"the real content").await;
+    let before = read(live, &key).await;
+
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, false).await.unwrap();
+
+    assert!(report.failures.is_empty() && report.refs_restored, "{report:?}");
+    assert!(read(live, &key).await == before, "the live object was rewritten");
+}
+
+#[tokio::test]
+async fn a_replica_lfs_object_that_is_not_its_oid_is_not_restored() {
+    let Purged {
+        ctx, live, backup, uid, ..
+    } = &purged_repo_with("hello\n").await;
+    let key = put_lfs(
+        backup,
+        &ctx.cipher,
+        uid,
+        &oid_of(b"the real content"),
+        b"something else",
+    )
+    .await;
+
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, false).await.unwrap();
+
+    assert!(report.failures[0].starts_with(&format!("{key}: ")), "{report:?}");
+    assert!(!report.refs_restored, "{report:?}");
+    assert!(read(live, &key).await.is_none());
+}
+
+#[tokio::test]
+async fn a_damaged_live_lfs_object_is_replaced_by_the_replicas() {
+    let Purged {
+        ctx, live, backup, uid, ..
+    } = &purged_repo_with("hello\n").await;
+    let oid = oid_of(b"the real content");
+    let key = put_lfs(backup, &ctx.cipher, uid, &oid, b"the real content").await;
+    put_lfs(live, &ctx.cipher, uid, &oid, b"damaged").await;
+
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, false).await.unwrap();
+
+    assert!(report.failures.is_empty(), "{report:?}");
+    assert!(read(live, &key).await == read(backup, &key).await);
 }
