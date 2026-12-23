@@ -528,6 +528,7 @@ async fn handler_board_js(headers: axum::http::HeaderMap) -> Response {
 const BOARD_JS: &str = include_str!("style/board.js");
 
 /// The `<script src>` for [`handler_board_js`] — see [`versioned_asset_url`].
+#[cfg(feature = "tracker")]
 pub(crate) fn board_js_url() -> &'static str {
     static URL: std::sync::LazyLock<String> =
         std::sync::LazyLock::new(|| versioned_asset_url("/_assets/board.js", BOARD_JS));

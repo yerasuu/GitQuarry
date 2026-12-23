@@ -52,20 +52,22 @@ pub(crate) enum MentionKind {
 /// fenced block or a backtick span is code and must survive verbatim, and
 /// one inside an existing link would nest an `<a>` in an `<a>`.
 pub(crate) fn render_with_mentions(markdown: &str, mentions: &HashMap<(MentionKind, u64), String>) -> String {
-    render_inner(markdown, mentions, None)
+    to_html(events(markdown, mentions))
 }
 
 /// [`render_with_mentions`] with each task-list marker drawn as an issue's
 /// task box: a toggle form for an editor, a disabled checkbox otherwise.
+#[cfg(feature = "tracker")]
 pub(crate) fn render_with_tasks(
     markdown: &str,
     mentions: &HashMap<(MentionKind, u64), String>,
     tasks: &TaskBoxes<'_>,
 ) -> String {
-    render_inner(markdown, mentions, Some(tasks))
+    to_html(draw_task_boxes(events(markdown, mentions), tasks))
 }
 
 /// What a task box needs to post its own toggle back to `/_issues/task`.
+#[cfg(feature = "tracker")]
 pub(crate) struct TaskBoxes<'a> {
     pub repo: &'a str,
     pub number: u64,
@@ -84,23 +86,18 @@ fn options() -> Options {
         | Options::ENABLE_GFM
 }
 
-fn render_inner(
-    markdown: &str,
-    mentions: &HashMap<(MentionKind, u64), String>,
-    tasks: Option<&TaskBoxes<'_>>,
-) -> String {
+fn events<'a>(markdown: &'a str, mentions: &HashMap<(MentionKind, u64), String>) -> Vec<Event<'a>> {
     let parser = Parser::new_ext(markdown, options());
-    let events = highlight_code_blocks(parser);
-    let events = link_mentions(events, mentions);
-    let events = match tasks {
-        Some(tasks) => draw_task_boxes(events, tasks),
-        None => events,
-    };
+    link_mentions(highlight_code_blocks(parser), mentions)
+}
+
+fn to_html(events: Vec<Event<'_>>) -> String {
     let mut out = String::new();
     html::push_html(&mut out, events.into_iter());
     out
 }
 
+#[cfg(feature = "tracker")]
 /// Done and total task-list items in `markdown`, counted by the same parser
 /// pass [`toggle_task`] indexes with, so `n/m` and the boxes agree.
 pub(crate) fn task_counts(markdown: &str) -> (usize, usize) {
@@ -115,6 +112,7 @@ pub(crate) fn task_counts(markdown: &str) -> (usize, usize) {
     (done, total)
 }
 
+#[cfg(feature = "tracker")]
 /// `markdown` with its `index`th task marker flipped, `None` if it has no
 /// such task. Markers are the parser's own, so a `- [ ]` inside a fence or a
 /// backtick span is never counted, and only the one byte between the
@@ -137,6 +135,7 @@ pub(crate) fn toggle_task(markdown: &str, index: usize) -> Option<String> {
     Some(flipped)
 }
 
+#[cfg(feature = "tracker")]
 fn draw_task_boxes<'a>(events: Vec<Event<'a>>, tasks: &TaskBoxes<'_>) -> Vec<Event<'a>> {
     let mut index = 0usize;
     events
@@ -152,6 +151,7 @@ fn draw_task_boxes<'a>(events: Vec<Event<'a>>, tasks: &TaskBoxes<'_>) -> Vec<Eve
         .collect()
 }
 
+#[cfg(feature = "tracker")]
 fn task_box(index: usize, checked: bool, tasks: &TaskBoxes<'_>) -> String {
     let id = format!("issue-task-{index}");
     if !tasks.editable {
