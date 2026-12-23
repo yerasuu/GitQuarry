@@ -24,11 +24,15 @@ fn empty_bucket(dir: &Path) -> (PathBuf, PathBuf) {
 }
 
 fn record(config: &Path, args: &[&str]) -> Output {
+    record_as(config, "deploy-runner", args)
+}
+
+fn record_as(config: &Path, actor: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_gitquarry"))
         .arg("record-deploy")
         .args(args)
         .env("GITQUARRY_CONFIG", config)
-        .env("GITQUARRY_ACTOR", "deploy-runner")
+        .env("GITQUARRY_ACTOR", actor)
         .env("NO_COLOR", "1")
         .output()
         .unwrap()
@@ -87,6 +91,24 @@ async fn a_deploy_and_its_rollback_enter_the_audit_trail() {
             ("deploy-runner", "server.deploy", "v1.1.0", detail.as_str()),
         ]
     );
+}
+
+#[tokio::test]
+async fn the_actor_enters_the_trail_as_one_short_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, bucket) = empty_bucket(dir.path());
+    let args: Vec<&str> = "--action deploy --result ok --tag v1.1.0 --previous v1.0.0"
+        .split(' ')
+        .collect();
+    let long = "ñ".repeat(500);
+    for actor in [" ana\nroot\u{1b}[2J ", &long, " \n"] {
+        let out = record_as(&config, actor, &args);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    let mut actors: Vec<_> = entries(&bucket).await.into_iter().map(|e| e.actor).collect();
+    actors.sort();
+    assert_eq!(actors, ["ana?root?[2J", "operator", &"ñ".repeat(128)]);
 }
 
 /// A miswired deploy script must not be able to put a credential in the

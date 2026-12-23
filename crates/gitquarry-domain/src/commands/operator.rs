@@ -6,11 +6,22 @@
 //! a deploy wrapper or script can set it to the user driving it), else
 //! `operator`, the generic name for someone at the shell.
 
+/// As many characters as core allows bytes in a username, so any account's name
+/// fits whole.
+const MAX_ACTOR_CHARS: usize = 128;
+
 /// The audit-trail actor for an operator command: `GITQUARRY_ACTOR` if set,
-/// else `"operator"`.
+/// else `"operator"`. Whatever a script put in the variable comes out as one
+/// short line: control characters become `?` and the rest is cut. Not refused,
+/// since the command may have done its work by now and would lose the entry.
 pub fn actor() -> String {
-    std::env::var("GITQUARRY_ACTOR")
-        .ok()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| "operator".to_string())
+    let name = std::env::var("GITQUARRY_ACTOR").unwrap_or_default();
+    let name = name.trim();
+    if name.is_empty() {
+        return "operator".to_string();
+    }
+    name.chars()
+        .take(MAX_ACTOR_CHARS)
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
 }
