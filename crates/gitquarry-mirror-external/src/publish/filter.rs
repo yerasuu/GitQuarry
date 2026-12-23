@@ -13,6 +13,7 @@
 
 use crate::validate::validate_publish_patterns;
 use anyhow::{Context, Result};
+use gitquarry_core::git::codeowners::match_segments;
 use serde::{Deserialize, Serialize};
 
 /// The path of the in-repo half of the filter, relative to the tree root.
@@ -271,11 +272,10 @@ impl Pattern {
             let base = path.rsplit('/').next().unwrap_or(path);
             return glob_segment(self.segments[0].as_bytes(), base.as_bytes());
         }
-        let path_segs: Vec<&str> = path.split('/').collect();
-        if match_segments(&self.segments, &path_segs) {
+        if match_path(&self.segments, path) {
             return true;
         }
-        is_dir && self.contents_of_dir && match_segments(&self.segments[..self.segments.len() - 1], &path_segs)
+        is_dir && self.contents_of_dir && match_path(&self.segments[..self.segments.len() - 1], path)
     }
 
     /// Whether some path strictly under the directory `dir` could match —
@@ -298,16 +298,10 @@ impl Pattern {
 }
 
 /// `**` as a whole segment spans zero or more path segments.
-fn match_segments(pattern: &[String], path: &[&str]) -> bool {
-    match pattern.first().map(String::as_str) {
-        None => path.is_empty(),
-        Some("**") => match_segments(&pattern[1..], path) || (!path.is_empty() && match_segments(pattern, &path[1..])),
-        Some(seg) => {
-            !path.is_empty()
-                && glob_segment(seg.as_bytes(), path[0].as_bytes())
-                && match_segments(&pattern[1..], &path[1..])
-        }
-    }
+fn match_path(pattern: &[String], path: &str) -> bool {
+    match_segments(pattern.iter().map(String::as_str), path.split('/'), |glob, name| {
+        glob_segment(glob.as_bytes(), name.as_bytes())
+    })
 }
 
 /// `*`, `?`, `[...]` (with `!`/`^` negation and ranges) and `\` escapes,

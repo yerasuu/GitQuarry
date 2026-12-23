@@ -145,3 +145,63 @@ fn allowlist_keeps_a_new_top_level_dir_private() {
     assert!(excluded(&filter, "docs/notes.txt", EntryKind::File).is_some());
     assert!(excluded(&filter, "README.md", EntryKind::File).is_some());
 }
+
+#[test]
+fn double_stars_exclude_exactly_the_paths_they_name() {
+    let table: &[(&str, &[&str], &[&str])] = &[
+        ("**/key", &["key", "a/key", "a/b/key"], &["key/a", "akey"]),
+        (
+            "a/**/b/**/c",
+            &["a/b/c", "a/x/b/y/z/c", "a/b/b/c/c"],
+            &["a/c", "a/c/b", "a/b/c/d"],
+        ),
+        (
+            "**/a/?/c",
+            &["a/b/c", "a/a/b/c", "a/b/a/b/c"],
+            &["a/c", "a/b/b/c", "a/bb/c"],
+        ),
+        ("**/**/a", &["a", "x/y/a"], &["x", "a/x"]),
+        ("a/**", &["a", "a/b", "a/b/c"], &["b/a"]),
+        (
+            "**/[ab]/**/*.pem",
+            &["a/k.pem", "x/b/y/k.pem"],
+            &["k.pem", "c/k.pem", "a/k.pem/x"],
+        ),
+    ];
+    for (pattern, matching, others) in table {
+        let filter = Filter::new(&exclude_mode(&[pattern]), None);
+        for path in *matching {
+            assert!(
+                excluded(&filter, path, EntryKind::File).is_some(),
+                "{pattern} on {path}"
+            );
+        }
+        for path in *others {
+            assert!(
+                excluded(&filter, path, EntryKind::File).is_none(),
+                "{pattern} on {path}"
+            );
+        }
+    }
+}
+
+/// Matched on its own thread so that a filter that takes for ever fails the
+/// test instead of hanging the run.
+#[test]
+fn an_in_repo_pattern_with_many_double_stars_is_matched_quickly() {
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let toml = format!("exclude = [\"{}b\"]\n", "**/a/".repeat(20));
+        let file = RepoFilterFile::parse(toml.as_bytes()).unwrap();
+        let filter = Filter::new(&exclude_mode(&[]), Some(&file));
+        let path = vec!["a"; 60].join("/");
+        let _ = done.send((
+            excluded(&filter, &path, EntryKind::File).is_some(),
+            excluded(&filter, &format!("{path}/b"), EntryKind::File).is_some(),
+        ));
+    });
+    let verdicts = wait
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("still matching after ten seconds");
+    assert_eq!(verdicts, (false, true));
+}
