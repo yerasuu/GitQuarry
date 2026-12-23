@@ -6,7 +6,6 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::time::Instant;
 
 /// How long a peer gets to list its refs and prepare its pack. Nothing of
@@ -75,36 +74,14 @@ async fn incoming_pack_size(bare_repo: &Path) -> Option<u64> {
     None
 }
 
-/// Reads a git run's stderr to its end, and sets `resolving` when git starts
-/// to resolve deltas. git prefixes a peer's own messages with `remote: `, but
+/// Sets `resolving` if `line`, of a git run's stderr, says that git starts to
+/// resolve deltas. git prefixes a peer's own messages with `remote: `, but
 /// an ssh peer can write a line of its choice: that only gets it the rest of
 /// the run's timeout.
-///
-/// # Errors
-///
-/// Reading the pipe.
-pub(super) async fn read_stderr(
-    mut stderr: impl AsyncRead + Unpin,
-    resolving: &AtomicBool,
-) -> std::io::Result<Vec<u8>> {
-    let mut all = Vec::new();
-    let mut line_start = 0;
-    let mut scanned = 0;
-    while stderr.read_buf(&mut all).await? > 0 {
-        for (end, _) in all
-            .iter()
-            .enumerate()
-            .skip(scanned)
-            .filter(|(_, byte)| matches!(byte, b'\r' | b'\n'))
-        {
-            if all[line_start..end].starts_with(RESOLVING) {
-                resolving.store(true, Ordering::Relaxed);
-            }
-            line_start = end + 1;
-        }
-        scanned = all.len();
+pub(super) fn note_progress(line: &[u8], resolving: &AtomicBool) {
+    if line.starts_with(RESOLVING) {
+        resolving.store(true, Ordering::Relaxed);
     }
-    Ok(all)
 }
 
 /// `stderr` without the progress git and the peer reported, which would bury

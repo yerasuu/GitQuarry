@@ -4,6 +4,7 @@
 //! outbound git traffic and of the disk it fills.
 
 use crate::git;
+use crate::git::remote_output::RemoteFlood;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::Path;
@@ -37,7 +38,9 @@ pub const PEER_REFETCH_INTERVAL: Duration = Duration::from_secs(60);
 /// getting another for as long as it held that one. Otherwise a peer that
 /// stalls takes the slot back at once, one repo after another; this way it
 /// has one at most half the time. Under every limit that ends a stalled run,
-/// and over what a repo the peer doesn't have takes to be refused.
+/// and over what a repo the peer doesn't have takes to be refused. A peer that
+/// floods git fails sooner than this, and waits this long all the same: each
+/// try costs a gigabyte of memory.
 const SLOW_FAILURE: Duration = Duration::from_secs(30);
 
 /// Mirrors kept for one peer. The browse view only fetches repos the peer
@@ -65,14 +68,14 @@ static RESTING_PEERS: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(
 const FETCHED_MARKER: &str = "gitquarry-peer-fetched";
 
 /// Every fetch slot, or every one open to this peer, stayed taken for the
-/// whole wait, or the peer lost its turn by stalling ([`SLOW_FAILURE`]): no
+/// whole wait, or the peer lost its turn by stalling or flooding ([`SLOW_FAILURE`]): no
 /// fetch was tried, so the caller can answer "try again later".
 #[derive(Debug)]
 pub struct PeerFetchBusy;
 
 impl std::fmt::Display for PeerFetchBusy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("too many fetches from peers are running, or this peer is too slow, try again later")
+        f.write_str("too many fetches from peers are running, or this peer's last one went wrong, try again later")
     }
 }
 
@@ -92,11 +95,17 @@ pub(super) struct FetchSlot<'a> {
 }
 
 impl FetchSlot<'_> {
-    /// Runs `fetch`, and makes the peer wait if it fails slowly.
+    /// Runs `fetch`, and makes the peer wait if it fails slowly or by flooding
+    /// git ([`RemoteFlood`]).
     pub(super) async fn run<T>(&self, fetch: impl Future<Output = Result<T>>) -> Result<T> {
         let started = Instant::now();
         let fetched = fetch.await;
-        let held = started.elapsed();
+        let mut held = started.elapsed();
+        if let Err(e) = &fetched
+            && e.chain().any(|cause| cause.is::<RemoteFlood>())
+        {
+            held = held.max(SLOW_FAILURE);
+        }
         if fetched.is_err() && held >= SLOW_FAILURE {
             let mut resting = RESTING_PEERS.lock().unwrap_or_else(PoisonError::into_inner);
             resting.retain(|_, until| *until > Instant::now());
@@ -131,7 +140,7 @@ fn peer_slot(label: &str) -> Arc<Semaphore> {
 /// # Errors
 ///
 /// [`PeerFetchBusy`] when no slot frees up within the wait, or the peer has to
-/// wait after a slow failure.
+/// wait after a slow failure or a flood.
 pub(super) async fn fetch_slot(label: &str) -> Result<FetchSlot<'_>> {
     refuse_resting(label)?;
     // The peer's share first: queueing for it must not hold a shared slot.

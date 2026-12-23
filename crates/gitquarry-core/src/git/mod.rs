@@ -28,6 +28,7 @@ mod lfs_pointers;
 mod object_format;
 mod peer_fetch;
 mod peer_watch;
+pub mod remote_output;
 pub mod signing;
 pub mod ssh;
 pub(crate) mod stale_locks;

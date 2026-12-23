@@ -1,8 +1,9 @@
 //! git runs against a linked peer's URL (federation layer 2). The peer
 //! decides how long it takes to answer and how much it sends, so every run
-//! here is bounded in time and in the size of the pack it writes.
+//! here is bounded in time, in memory and in the size of the pack it writes.
 
-use super::peer_watch::{read_stderr, stalled, without_progress};
+use super::peer_watch::{note_progress, stalled, without_progress};
+use super::remote_output::{RemoteFlood, read_stderr, read_stdout};
 use super::{describe, list_refs, set_head};
 use crate::peer_guard::CheckedPeerUrl;
 use anyhow::{Context, Result, anyhow, bail};
@@ -13,7 +14,6 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 /// What one fetch from a peer may cost this server.
@@ -27,6 +27,10 @@ pub struct PeerFetchLimits {
     /// Largest file the fetch may write, which with `fetch.unpackLimit=1` is
     /// the one pack it receives.
     pub max_pack_bytes: u64,
+    /// Memory each git process of a run may allocate; the packs it maps don't
+    /// count. git holds a peer's whole list of refs before it does anything
+    /// with it, and nothing else limits how long that list is.
+    pub max_memory_bytes: u64,
 }
 
 impl Default for PeerFetchLimits {
@@ -34,6 +38,8 @@ impl Default for PeerFetchLimits {
         Self {
             timeout: Duration::from_secs(600),
             max_pack_bytes: 1024 * 1024 * 1024,
+            // Over two million refs.
+            max_memory_bytes: 1024 * 1024 * 1024,
         }
     }
 }
@@ -57,7 +63,8 @@ const STALL_ARGS: [&str; 4] = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowS
 ///
 /// # Errors
 ///
-/// git failing, or a run going past `limits` or its peer stalling: then git is killed and the
+/// git failing, or a run going past `limits`, its peer stalling or sending more
+/// than any repository needs ([`RemoteFlood`]): then git is killed and the
 /// partial pack it left is removed, so a refused fetch changes nothing.
 pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> Result<()> {
     // An earlier fetch whose request went away was killed with nobody left
@@ -120,12 +127,15 @@ async fn remote_head_symref(peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> 
 
 /// `git <args>` against `peer`, whose URL `args` names, under
 /// [`CheckedPeerUrl::git_args`] and [`STALL_ARGS`], and killed once the peer
-/// has [`stalled`], it runs past `limits.timeout` or it writes a file larger
-/// than `limits.max_pack_bytes`. The size limit is the process's
-/// `RLIMIT_FSIZE`, set by `sh`'s `ulimit` right before it `exec`s git (this
-/// crate forbids the `unsafe` a `pre_exec` would need): git and every helper
-/// it starts inherit it, and the kernel stops the write that crosses it, so
-/// the limit holds however fast the peer sends. The arguments reach git as
+/// has [`stalled`], it runs past `limits.timeout`, it writes a file larger
+/// than `limits.max_pack_bytes`, it allocates more than
+/// `limits.max_memory_bytes` or it prints more than
+/// [`super::remote_output`] reads. The size and memory limits are the
+/// process's `RLIMIT_FSIZE` and `RLIMIT_DATA`, set by `sh`'s `ulimit` right
+/// before it `exec`s git (this crate forbids the `unsafe` a `pre_exec` would
+/// need): git and every helper it starts inherit them, and the kernel stops
+/// the write or allocation that crosses them, so they hold however fast the
+/// peer sends. The arguments reach git as
 /// `"$@"`, never through the shell's parser. Dropping the future kills git
 /// and its helpers too.
 pub(super) async fn run_peer(
@@ -136,6 +146,7 @@ pub(super) async fn run_peer(
 ) -> Result<Vec<u8>> {
     // POSIX `ulimit -f` counts 512-byte blocks.
     let blocks = limits.max_pack_bytes.div_ceil(512).max(1).to_string();
+    let memory_kib = limits.max_memory_bytes.div_ceil(1024).to_string();
     let mut cmd = Command::from(gitquarry_config::child_command("sh"));
     match git_dir {
         Some(dir) => cmd.env("GIT_DIR", dir),
@@ -147,9 +158,10 @@ pub(super) async fn run_peer(
     isolate(&mut cmd);
     cmd.args([
         OsStr::new("-c"),
-        OsStr::new("ulimit -f \"$1\" || exit 125; shift; exec git \"$@\""),
+        OsStr::new("ulimit -f \"$1\" && ulimit -d \"$2\" || exit 125; shift 2; exec git \"$@\""),
         OsStr::new("sh"),
         OsStr::new(&blocks),
+        OsStr::new(&memory_kib),
     ])
     .args(peer.git_args())
     .args(STALL_ARGS)
@@ -168,15 +180,17 @@ pub(super) async fn run_peer(
     // Declared after `child` so it drops first: git is not reaped yet then,
     // so its pid can't have become another process's group.
     let mut group = KillGroup::led_by(child.id());
-    let mut stdout = child.stdout.take().context("git's stdout is not piped")?;
+    let stdout = child.stdout.take().context("git's stdout is not piped")?;
     let stderr = child.stderr.take().context("git's stderr is not piped")?;
     let resolving = AtomicBool::new(false);
     let output = async {
-        let mut out = Vec::new();
-        let (_, err) = tokio::try_join!(stdout.read_to_end(&mut out), read_stderr(stderr, &resolving))?;
+        let (out, err) = tokio::try_join!(
+            read_stdout(stdout),
+            read_stderr(stderr, |line| note_progress(line, &resolving))
+        )?;
         // Only now: a git reaped while a helper still holds the pipes would
         // leave `group` naming a pid that is free to be used again.
-        Ok::<_, std::io::Error>((child.wait().await?, out, err))
+        anyhow::Ok((child.wait().await?, out, err))
     };
     let (status, out, err) = tokio::select! {
         output = tokio::time::timeout(limits.timeout, output) => output
@@ -193,7 +207,11 @@ pub(super) async fn run_peer(
     // The pipes reached their end, so no helper is left holding them.
     group.disarm();
     if !status.success() {
-        bail!("git {} failed: {}", describe(args), without_progress(&err));
+        let message = without_progress(&err);
+        if let Some(flood) = RemoteFlood::from_failed_run(&message, limits.max_memory_bytes) {
+            return Err(flood).with_context(|| format!("git {} was stopped", describe(args)));
+        }
+        bail!("git {} failed: {message}", describe(args));
     }
     Ok(out)
 }

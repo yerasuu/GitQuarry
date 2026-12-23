@@ -2,10 +2,11 @@
 //! FED-M-008): bounded in time and in the size of the pack it writes, and
 //! leaving nothing half-written behind, against real sockets.
 
+use gitquarry_core::git::remote_output::RemoteFlood;
 use gitquarry_core::git::{PeerFetchLimits, fetch_remote_url};
 use gitquarry_core::peer_guard::{PeerTransport, check};
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
-use gitquarry_test_support::{Work, ctx, git};
+use gitquarry_test_support::{FLOOD_ERROR, Flood, Work, ctx, flooding_remote, git};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -612,4 +613,86 @@ async fn a_peer_that_stalled_is_left_alone_for_as_long_as_it_held_its_slot() {
     let lines = wait_for_processes(&addr, dialing).await;
     third.abort();
     assert!(dialing(&lines), "the peer was never dialed again");
+}
+
+/// Fetches from a peer that sends `flood`, with too little time for a flood
+/// that nothing else stops.
+async fn fetch_flood(flood: Flood, max_memory_bytes: u64) -> anyhow::Error {
+    let url = format!("{}/acme/demo", flooding_remote(flood).await);
+    let dir = tempfile::tempdir().unwrap();
+    let mirror = bare(dir.path()).await;
+    let peer = check(&url, PeerTransport::AllowInsecure).await.unwrap();
+    let limits = PeerFetchLimits {
+        timeout: Duration::from_secs(60),
+        max_memory_bytes,
+        ..PeerFetchLimits::default()
+    };
+    let err = fetch_remote_url(&mirror, &peer, &limits).await.unwrap_err();
+    assert_eq!(git(&mirror, &["for-each-ref"]).await, "");
+    assert_eq!(leftovers(&mirror), Vec::<String>::new());
+    err
+}
+
+fn is_flood(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| cause.is::<RemoteFlood>())
+}
+
+/// git itself holds both of these in memory, where no limit on what it
+/// prints would see them.
+#[tokio::test]
+async fn a_peer_that_never_ends_its_refs_or_a_message_is_stopped_by_the_memory_limit() {
+    for flood in [Flood::EndlessRefs, Flood::EndlessLine] {
+        let err = fetch_flood(flood, 256 * 1024 * 1024).await;
+        assert!(is_flood(&err), "{flood:?}: {err:#}");
+        assert!(format!("{err:#}").contains("268435456"), "{flood:?}: {err:#}");
+    }
+}
+
+#[tokio::test]
+async fn a_peer_that_never_ends_its_messages_is_stopped() {
+    let err = fetch_flood(Flood::EndlessMessages, PeerFetchLimits::default().max_memory_bytes).await;
+    assert!(is_flood(&err), "{err:#}");
+}
+
+#[tokio::test]
+async fn the_error_after_many_messages_is_kept_and_most_messages_are_not() {
+    let err = fetch_flood(
+        Flood::MessagesThenError(20_000),
+        PeerFetchLimits::default().max_memory_bytes,
+    )
+    .await;
+    let text = format!("{err:#}");
+    assert!(text.contains(FLOOD_ERROR), "{text}");
+    assert!(text.len() < 70 * 1024, "{}", text.len());
+    assert!(!is_flood(&err));
+}
+
+/// A flood ends too soon to count as a slow failure, and could otherwise be
+/// started again at once through another repo.
+#[tokio::test]
+async fn a_peer_that_floods_its_refs_is_left_alone_for_a_while() {
+    use gitquarry_core::mirror::peer::PeerFetchBusy;
+
+    let _turn = HANGING_PEERS.lock().await;
+    let base = flooding_remote(Flood::Refs(1_200_000)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::lab_peers(dir.path());
+
+    let err = ctx.open_remote_mirror_at("flooder", &base, "acme/one").await.map(drop);
+    let err = err.unwrap_err();
+    assert!(is_flood(&err), "{err:#}");
+
+    let err = ctx.open_remote_mirror_at("flooder", &base, "acme/two").await.map(drop);
+    let err = err.unwrap_err();
+    assert!(err.chain().any(|cause| cause.is::<PeerFetchBusy>()), "{err:#}");
+}
+
+#[tokio::test]
+async fn a_peer_with_many_refs_is_still_read() {
+    let url = format!("{}/acme/demo", flooding_remote(Flood::Refs(500_000)).await);
+    let peer = check(&url, PeerTransport::AllowInsecure).await.unwrap();
+
+    let format = gitquarry_core::git::remote_object_format(&peer).await.unwrap();
+
+    assert_eq!(format, gitquarry_core::git::ObjectFormat::Sha1);
 }

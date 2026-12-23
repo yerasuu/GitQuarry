@@ -205,7 +205,10 @@ There is no `/_profile/<user>/tokens` and no `/_peers/{name}/ban`: tokens live a
   run is killed after 10 minutes or once the pack it writes passes 1 GiB, and
   earlier if the peer stalls: no pack within 3 minutes, or one that grows by
   less than 600 KiB in a minute (10 KiB/s); a fetch that fails after 30 s or
-  more keeps the peer from being fetched for as long as it ran (503); a peer
+  more keeps the peer from being fetched for as long as it ran (503); each git
+  process gets 1 GiB of memory (over two million refs), and a run that needs
+  more, lists over 64 MiB of refs before a first fetch or prints over 256 MiB
+  of messages is killed and keeps the peer waiting 30 s; a peer
   gets at most 256 mirrors; a failed first fetch leaves no mirror behind. The
   mirror lives under the mirrors dir at `_remote/<peer>/<repo>` and ages out
   through the normal mirror sweep.
