@@ -8,96 +8,10 @@ use gitquarry_federation::entities::{Peer, PeerAccessLevel};
 use gitquarry_federation::sister::{self, BanAction, BanEventWire};
 use gitquarry_federation::user_error::UserError;
 use gitquarry_federation::validate::PeerTransport::AllowInsecure;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{backend, cipher};
-use s3db::{Backend, Cas, Cipher};
-use std::path::Path;
+use s3db::{Backend, Cipher};
 use std::sync::Arc;
-
-#[derive(Clone, Copy, PartialEq)]
-enum Before {
-    Put,
-    Delete,
-}
-
-type Action = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
-
-/// The bucket it wraps, where `action` happens right before the first `call`
-/// on `key`: another request landing between a read and the write based on it.
-struct Interrupted {
-    inner: Arc<dyn Backend>,
-    call: Before,
-    key: &'static str,
-    action: tokio::sync::Mutex<Option<Action>>,
-}
-
-impl Interrupted {
-    fn new(
-        inner: Arc<dyn Backend>,
-        call: Before,
-        key: &'static str,
-        action: impl Future<Output = ()> + Send + 'static,
-    ) -> Self {
-        Self {
-            inner,
-            call,
-            key,
-            action: tokio::sync::Mutex::new(Some(Box::pin(action))),
-        }
-    }
-
-    /// Whether the action has run.
-    async fn happened(&self) -> bool {
-        self.action.lock().await.is_none()
-    }
-
-    async fn reached(&self, call: Before, key: &str) {
-        if call == self.call && key == self.key {
-            let action = self.action.lock().await.take();
-            if let Some(action) = action {
-                action.await;
-            }
-        }
-    }
-}
-
-impl std::fmt::Debug for Interrupted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Interrupted").field("key", &self.key).finish()
-    }
-}
-
-#[async_trait::async_trait]
-impl Backend for Interrupted {
-    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
-        self.inner.get(key).await
-    }
-    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
-        self.reached(Before::Put, key).await;
-        self.inner.put_cas(key, body, expected_etag).await
-    }
-    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
-        self.reached(Before::Delete, key).await;
-        self.inner.delete(key).await
-    }
-    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
-        self.inner.delete_many(keys).await
-    }
-    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
-        self.inner.list_prefix(prefix).await
-    }
-    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
-        self.inner.put_stream(key, source).await
-    }
-    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
-        self.inner.get_stream(key, dest).await
-    }
-    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
-        self.inner.get_range(key, offset, len).await
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
 
 /// `acme` linked in a bucket where its rate limit changes right before the
 /// next write to it.

@@ -11,6 +11,7 @@ pub mod fake_gitlab;
 mod fake_proxy;
 mod git;
 mod git_flood;
+pub mod interrupted;
 pub mod leaving_client;
 mod logs;
 pub mod module_process;
