@@ -78,6 +78,18 @@ async fn run(git_dir: Option<&Path>, args: &[&OsStr]) -> Result<Vec<u8>> {
 /// read: a command that starts printing before it has read all its input
 /// would otherwise fill the stdout pipe while we are still blocked on stdin.
 async fn run_with_stdin(git_dir: &Path, args: &[&OsStr], input: &[u8]) -> Result<Vec<u8>> {
+    feed(git_dir, args, input, None).await
+}
+
+/// [`run_with_stdin`] for a git that may hold lock files in `git_dir` for long.
+/// It outlives a dropped future, and [`stale_locks::clear`] waits for it then.
+async fn run_writer(git_dir: &Path, args: &[&OsStr], input: &[u8]) -> Result<Vec<u8>> {
+    let writing = stale_locks::writing(git_dir).await;
+    feed(git_dir, args, input, Some(writing)).await
+}
+
+/// Keeps `held` until git is gone, also if the future is dropped before.
+async fn feed(git_dir: &Path, args: &[&OsStr], input: &[u8], held: Option<stale_locks::Writing>) -> Result<Vec<u8>> {
     let mut child = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .args(args)
@@ -93,7 +105,18 @@ async fn run_with_stdin(git_dir: &Path, args: &[&OsStr], input: &[u8]) -> Result
         drop(stdin);
         written
     };
-    let (written, out) = tokio::join!(feed, child.wait_with_output());
+    let ended = child.wait_with_output();
+    let (written, out) = if let Some(held) = held {
+        let ended = tokio::spawn(async move {
+            let out = ended.await;
+            drop(held);
+            out
+        });
+        let (written, out) = tokio::join!(feed, ended);
+        (written, out.unwrap_or_else(|e| Err(std::io::Error::other(e))))
+    } else {
+        tokio::join!(feed, ended)
+    };
     let out = out.with_context(|| format!("waiting for git {}", describe(args)))?;
     if !out.status.success() {
         bail!(

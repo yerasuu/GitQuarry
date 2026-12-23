@@ -998,6 +998,12 @@ async fn a_made_up_branch_name_in_a_mirror_goes_with_the_next_fetch() {
 /// `git update-ref` run by this process on `mirror`, stopped before it has read
 /// all of its input.
 async fn freeze_ref_writer(mirror: &Path) -> Frozen {
+    freeze_ref_writer_when(mirror, |_| true).await
+}
+
+/// The same git, stopped as soon as `ready` accepts `mirror`.
+async fn freeze_ref_writer_when(mirror: &Path, ready: fn(&Path) -> bool) -> Frozen {
+    let mirror = mirror.to_path_buf();
     let git_dir = format!("GIT_DIR={}", mirror.display());
     tokio::task::spawn_blocking(move || {
         let started = Instant::now();
@@ -1010,7 +1016,9 @@ async fn freeze_ref_writer(mirror: &Path) -> Frozen {
                 .unwrap()
                 .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("children")).ok())
                 .collect();
-            if let Some(pid) = children.split_whitespace().find(|pid| writes_refs(pid)) {
+            if ready(&mirror)
+                && let Some(pid) = children.split_whitespace().find(|pid| writes_refs(pid))
+            {
                 let pid = Pid::from_raw(pid.parse().unwrap()).unwrap();
                 kill_process(pid, Signal::STOP).unwrap();
                 return Frozen(pid);
@@ -1054,5 +1062,53 @@ async fn an_abandoned_fetch_leaves_no_mirror_with_part_of_the_refs() {
     assert!(kept.is_none(), "an unfinished mirror was served");
 
     let mirror = ctx.open_remote_mirror_at("peer", &base, "acme/demo").await.unwrap();
+    assert_eq!(git(&mirror.path, &["for-each-ref"]).await.lines().count(), count);
+}
+
+/// Lock files of the branches in `mirror`.
+fn branch_locks(mirror: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(mirror.join("refs/heads"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|extension| extension == "lock"))
+        .collect()
+}
+
+/// Whoever opened the mirror went away while git was writing its refs, which
+/// for many of them takes longer than a lock file needs to look abandoned.
+#[tokio::test]
+async fn the_locks_of_a_git_that_outlived_its_visitor_are_not_removed() {
+    let _turn = HANGING_PEERS.lock().await;
+    let count = 40_000;
+    let base = many_refs_remote(ManyRefs::new(count, "refs/heads/b")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::lab_peers(dir.path()));
+    let path = ctx.mirrors_root.join("_remote/outlived/acme/demo");
+    let open = || {
+        let (ctx, base) = (Arc::clone(&ctx), base.clone());
+        tokio::spawn(async move { ctx.open_remote_mirror_at("outlived", &base, "acme/demo").await })
+    };
+    let view = open();
+    let writer = freeze_ref_writer_when(&path, |mirror| !branch_locks(mirror).is_empty()).await;
+    let locks = branch_locks(&path);
+    assert!(!locks.is_empty(), "the refs were written too fast to tell");
+    view.abort();
+    assert!(view.await.unwrap_err().is_cancelled());
+    for lock in &locks {
+        std::fs::File::open(lock)
+            .and_then(|lock| lock.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)))
+            .unwrap();
+    }
+
+    let next = open();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let kept = locks.iter().filter(|lock| lock.exists()).count();
+    let waited = !next.is_finished();
+    drop(writer);
+
+    assert_eq!(kept, locks.len(), "locks were taken from a git still at work");
+    assert!(waited, "the mirror was opened while a git was writing in it");
+    let mirror = next.await.unwrap().unwrap();
     assert_eq!(git(&mirror.path, &["for-each-ref"]).await.lines().count(), count);
 }

@@ -342,6 +342,7 @@ serves for the running version.
 - An external mirror reports a ref that git refuses to write here as an error, instead of deleting it on the forge or overwriting it here.
 - A peer's branch whose name isn't UTF-8 no longer stops its mirror from being refreshed, nor shows up under a made-up name: it is left out, with a warning in the log.
 - A peer that stalls is also left alone when the visitor who opened its repo leaves before the fetch fails, if it had held it for 30 seconds or more.
+- A mirror opened while a git that outlived its request still writes its refs waits for it, instead of removing its lock files after 10 seconds.
 - A sync cut short while it writes refs no longer leaves a mirror with part of them, and a peer's mirror is not shown until a fetch completes.
 - A forge that floods an external mirror's sync with refs or messages can no longer use up the server's memory: the sync fails and says why.
 - The front page no longer lists the users and the audit log on every visit:

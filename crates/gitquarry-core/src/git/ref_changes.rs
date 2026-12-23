@@ -1,7 +1,7 @@
 //! Writes the refs a sync brought into a mirror: many at once, from a source
 //! that may name refs git doesn't let anybody write.
 
-use super::{list_refs, run_with_stdin};
+use super::{list_refs, run_with_stdin, run_writer};
 use anyhow::{Result, bail};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -97,7 +97,7 @@ async fn write_refs(git_dir: &Path, updates: &[&(String, String)], deletes: &[&s
     // Without `start` and this, git commits whatever it got when its input
     // ends, and a dropped future ends it anywhere.
     script.push_str("commit\n");
-    run_with_stdin(
+    run_writer(
         git_dir,
         &[OsStr::new("update-ref"), OsStr::new("--stdin")],
         script.as_bytes(),

@@ -2,22 +2,54 @@
 //! whole server going down). Git never removes another process's lock, so one
 //! of these fails every later write of the same ref or file.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
+use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 use tokio::time::Instant;
 
 /// How long a lock file goes unwritten before it counts as abandoned. A git
 /// outlives the request that started it when the client leaves, so a younger
-/// one may still have its owner, which holds it for well under this.
+/// one may still have its owner, which holds it for well under this unless it
+/// is one that [`writing`] announced.
 const ABANDONED_AFTER: Duration = Duration::from_secs(10);
 
+/// By mirror, held for reading by each git that [`writing`] announced.
+static WRITERS: LazyLock<Mutex<HashMap<PathBuf, Arc<RwLock<()>>>>> = LazyLock::new(Mutex::default);
+
+/// A git of this process that is writing in a mirror, until dropped.
+pub(super) struct Writing {
+    _writer: OwnedRwLockReadGuard<()>,
+}
+
+/// Announces a git that may hold its lock files longer than the age that
+/// tells an abandoned one: writing or packing the refs of a mirror with
+/// hundreds of thousands takes minutes, without another write to the lock. The
+/// caller keeps the result until that git is gone, not until it stops waiting
+/// for it.
+pub(super) async fn writing(git_dir: &Path) -> Writing {
+    Writing {
+        _writer: writers_of(git_dir).read_owned().await,
+    }
+}
+
+fn writers_of(git_dir: &Path) -> Arc<RwLock<()>> {
+    let mut writers = WRITERS.lock().unwrap_or_else(PoisonError::into_inner);
+    // Whoever holds or waits for one has its `Arc` too.
+    writers.retain(|_, writing| Arc::strong_count(writing) > 1);
+    Arc::clone(writers.entry(git_dir.to_path_buf()).or_default())
+}
+
 /// Removes the abandoned lock files of `git_dir` and its refs, waiting for the
-/// ones that may still have an owner. Best-effort: one that can't be removed
+/// ones that may still have an owner, and first for every git that [`writing`]
+/// announced there, however long it takes. Best-effort: one that can't be removed
 /// is logged, and git reports it when it gets in the way.
 ///
 /// The caller must hold the mirror's exclusive lock.
 pub(crate) async fn clear(git_dir: &Path) {
+    drop(writers_of(git_dir).write_owned().await);
     let mut locks = Vec::new();
     let mut dirs = vec![git_dir.join("refs")];
     collect(git_dir, &mut locks, None).await;

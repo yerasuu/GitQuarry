@@ -4,7 +4,7 @@
 
 use super::peer_watch::{note_progress, stalled, without_progress};
 use super::remote_output::{MAX_STDOUT, RemoteFlood, read_stderr, read_stdout_up_to};
-use super::{apply_ref_changes, describe, list_refs, run, set_head};
+use super::{apply_ref_changes, describe, list_refs, run_writer, set_head};
 use crate::peer_guard::CheckedPeerUrl;
 use anyhow::{Context, Result, anyhow, bail};
 use rustix::io::Errno;
@@ -208,7 +208,7 @@ async fn apply_updates(bare_repo: &Path, printed: &[u8], limits: &PeerFetchLimit
     apply_ref_changes(bare_repo, &updates, &deletes).await?;
     // Otherwise every ref stays a file, in every mirror. Without looking at
     // `updates`, because an earlier fetch may have been dropped before this.
-    run(Some(bare_repo), &[OsStr::new("pack-refs"), OsStr::new("--all")]).await?;
+    run_writer(bare_repo, &[OsStr::new("pack-refs"), OsStr::new("--all")], b"").await?;
     Ok(())
 }
 
