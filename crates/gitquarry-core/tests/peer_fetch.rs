@@ -797,9 +797,10 @@ async fn a_peer_that_floods_its_refs_is_left_alone_for_a_while() {
     assert!(err.chain().any(|cause| cause.is::<PeerFetchBusy>()), "{err:#}");
 }
 
+/// `flooding_remote` adds one ref to those asked for.
 #[tokio::test]
-async fn a_peer_with_many_refs_is_still_read() {
-    let url = format!("{}/acme/demo", flooding_remote(Flood::Refs(500_000)).await);
+async fn a_peer_with_as_many_refs_as_a_mirror_may_hold_is_still_read() {
+    let url = format!("{}/acme/demo", flooding_remote(Flood::Refs(99_999)).await);
     let peer = check(&url, PeerTransport::AllowInsecure).await.unwrap();
 
     let format = gitquarry_core::git::remote_object_format(&peer).await.unwrap();
@@ -917,11 +918,12 @@ async fn a_branch_that_became_a_folder_of_branches_is_followed() {
     }
 }
 
-/// Kept, the mirror would be served as if it still followed the peer.
+/// Kept, the mirror would be served as if it still followed the peer. The
+/// limit is spelled out, as it decides for how long a peer can hold its slot.
 #[tokio::test]
 async fn a_mirror_whose_peer_goes_over_the_ref_limit_is_removed() {
     let _turn = HANGING_PEERS.lock().await;
-    let max = usize::try_from(PeerFetchLimits::default().max_refs).unwrap();
+    let max = 100_000;
     let refs = ManyRefs::new(2, "refs/heads/b");
     let base = many_refs_remote(Arc::clone(&refs)).await;
     let dir = tempfile::tempdir().unwrap();

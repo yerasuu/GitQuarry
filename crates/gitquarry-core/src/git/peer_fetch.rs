@@ -67,9 +67,10 @@ impl Default for PeerFetchLimits {
             max_pack_bytes: 1024 * 1024 * 1024,
             // Over two million refs.
             max_memory_bytes: 1024 * 1024 * 1024,
-            // Far more than ordinary repos have, though writing this many for
-            // the first time takes minutes.
-            max_refs: 512 * 1024,
+            // Far more than ordinary repos have. The first fetch holds its slot
+            // while git writes a file for each, which takes minutes for
+            // several times as many.
+            max_refs: 100_000,
         }
     }
 }

@@ -211,7 +211,7 @@ There is no `/_profile/<user>/tokens` and no `/_peers/{name}/ban`: tokens live a
   process gets 1 GiB of memory (over two million refs), and a run that needs
   more, lists over 64 MiB of refs before a first fetch or prints over 256 MiB
   of messages is killed and keeps the peer waiting 30 s; so does a repo with
-  more than 524,288 refs (one for every four parts of a name), counted before a
+  more than 100,000 refs (one for every four parts of a name), counted before a
   first fetch and before any fetch writes its refs, and any of these removes the
   repo's mirror; refs are packed into one file after each fetch; a peer
   gets at most 256 mirrors; a failed first fetch leaves no mirror behind. The
