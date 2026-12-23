@@ -82,7 +82,20 @@ async fn github_mirror(ctx: &AppContext, repo: &ResolvedRepo, target: &Path) -> 
     .await
     .unwrap();
     mirror.remote_url = target.to_string_lossy().to_string();
+    store_as_is(ctx, repo, &mirror).await;
     mirror
+}
+
+/// Writes the mirror's record as given, past the validation that only lets a
+/// real forge's URL in.
+async fn store_as_is(ctx: &AppContext, repo: &ResolvedRepo, mirror: &access::ExternalMirror) {
+    let mirrors = s3db::Collection::new_owned(format!("repos/{}/mirrors", repo.uid));
+    let (_, etag) = domain::get(ctx, &repo.uid, &mirror.id).await.unwrap().unwrap();
+    let cas = mirrors
+        .put(ctx.backend().as_ref(), &ctx.cipher, &mirror.id, mirror, Some(&etag))
+        .await
+        .unwrap();
+    assert_eq!(cas, gitquarry_core::storage::Cas::Ok);
 }
 
 fn refs_of(target: &Path) -> String {

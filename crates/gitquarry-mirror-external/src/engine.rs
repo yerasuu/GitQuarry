@@ -161,7 +161,20 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
     }
     let mut mirrors = crate::domain::list(ctx, &resolved.uid).await?;
     sort_by_sync_priority(&mut mirrors);
-    for mirror in mirrors.into_iter().filter(|m| m.enabled) {
+    for listed in mirrors {
+        // Read again now that the ones before it are done: syncing one mirror
+        // can correct what every other last synced, and running from the copy
+        // listed above would take a ref the other took back for one deleted
+        // here.
+        let mirror = match crate::domain::get(ctx, &resolved.uid, &listed.id).await {
+            Ok(Some((mirror, _etag))) if mirror.enabled => mirror,
+            Ok(_) => continue,
+            Err(e) => {
+                let error = redacted(&e, &listed);
+                warn!(repo = %resolved.uid, mirror = %listed.id, %error, "couldn't read the mirror, not synced");
+                continue;
+            }
+        };
         let (mut failure, deletions_spent) = match sync_mirror_once(ctx, resolved, &mirror, trigger).await {
             // A per-ref failure never makes this an `Err` — see
             // [`SyncReport`] — so the report is where "the sweep ran but
@@ -247,6 +260,13 @@ fn redacted(e: &anyhow::Error, mirror: &access::ExternalMirror) -> String {
 /// mirror failed, and only logs to stderr where a web click can never see
 /// it), this syncs exactly the one mirror a user clicked and surfaces
 /// whatever `Err` it hits straight back to them instead of swallowing it.
+///
+/// Only `mirror`'s id is used: the mirror synced is the stored one as it is
+/// once every sync before this one is done, which may have changed it.
+///
+/// # Errors
+///
+/// The mirror is gone, or its sync failed as a whole or for some ref.
 pub async fn sync_one_mirror_now(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -256,6 +276,10 @@ pub async fn sync_one_mirror_now(
     // [`sweep_lock_key`]): a click landing while one of those runs must
     // queue behind it, not sync the same mirror alongside it.
     let _sweep_guard = ctx.locks.lock(&sweep_lock_key(&resolved.uid)).await;
+    let Some((mirror, _etag)) = crate::domain::get(ctx, &resolved.uid, &mirror.id).await? else {
+        bail!("no such external mirror: {}", mirror.id);
+    };
+    let mirror = &mirror;
     let outcome = async {
         // A ref that failed to push is exactly what this click needs to
         // hear about, and `sync_mirror_once` deliberately doesn't `Err` on
@@ -651,8 +675,9 @@ async fn apply_pulls(
 /// or tag whose class level isn't `Manual` is forced after the ref loop,
 /// through `crate::force`'s checks, record, lease and audit (see
 /// `crate::conflict`), with the repo's own lock released first. The caller
-/// holds the repo's sweep lock, as [`sync_repo_mirrors`] and
-/// [`sync_one_mirror_now`] do.
+/// holds the repo's sweep lock and read `mirror` under it, as
+/// [`sync_repo_mirrors`] and [`sync_one_mirror_now`] do: another mirror's sync
+/// may correct this one's `last_synced`.
 pub async fn sync_mirror_once(
     ctx: &AppContext,
     resolved: &ResolvedRepo,

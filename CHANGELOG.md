@@ -267,6 +267,8 @@ serves for the running version.
 - Branches and tags an earlier version pulled without storing them, shown as
   in sync since, are pulled again and stored by the next sweep. With deletions
   on, they aren't taken for refs deleted here.
+- "Sync now" and the sweep use each mirror's settings and state as stored when
+  its turn comes, not as read before waiting for another sync.
 - `gitquarry healthcheck` ignores the proxy settings Docker can put in a container's environment, which made a healthy server look down.
 - A branch, tag or commit that doesn't exist answers 404 in every view and download, and a submodule opened as a file or folder says what it is, instead of a 500.
 - The file list shows the last commit of files and folders whose name has quotes, tabs or non-ASCII letters; it was blank.

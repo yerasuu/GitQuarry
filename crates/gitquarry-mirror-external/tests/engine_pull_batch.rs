@@ -4,7 +4,9 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::remote::{MANIFEST_SUFFIX, Manifest};
 use gitquarry_core::storage::{Backend, Cas};
-use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once};
+use gitquarry_mirror_external::engine::{
+    SyncReport, SyncTrigger, sync_mirror_once, sync_one_mirror_now, sync_repo_mirrors,
+};
 use gitquarry_mirror_external::{access, domain};
 use gitquarry_test_support::{Work, ctx, git};
 use std::path::{Path, PathBuf};
@@ -258,11 +260,66 @@ impl World {
         .unwrap();
     }
 
-    async fn forge_holds(&self, name: &str) -> Option<String> {
-        gitquarry_mirror_external::git_remote::list_refs_with_sha(&self.target)
+    /// Writes a mirror's record as given, past the validation that only lets
+    /// a real forge's URL in, so that a whole sweep can reach a local target.
+    async fn store(&self, id: &str, record: &impl serde::Serialize) {
+        let mirrors = s3db::Collection::new_owned(format!("repos/{}/mirrors", self.repo.uid));
+        let backend = self.ctx.backend();
+        let (_, etag) = mirrors
+            .get::<access::ExternalMirror>(backend.as_ref(), &self.ctx.cipher, id)
             .await
-            .unwrap()
-            .remove(name)
+            .unwrap();
+        let cas = mirrors
+            .put(backend.as_ref(), &self.ctx.cipher, id, record, etag.as_deref())
+            .await
+            .unwrap();
+        assert_eq!(cas, Cas::Ok);
+    }
+
+    /// Changes the first mirror's record and points it at the local forge.
+    async fn store_local(&self, change: impl FnOnce(&mut access::ExternalMirror)) {
+        let mut mirror = self.stored().await;
+        mirror.remote_url = self.target.to_string_lossy().to_string();
+        change(&mut mirror);
+        self.store(&self.mirror_id, &mirror).await;
+    }
+
+    /// A second mirror, synced after the first, of a forge of its own that
+    /// holds what the first one's does, `last_synced` as given. Deletes on
+    /// that forge what is deleted here.
+    async fn second_mirror(&self, last_synced: &[(&str, &str)]) -> (String, PathBuf) {
+        let target = self.root.path().join("second.git");
+        git(
+            self.root.path(),
+            &["clone", "-q", "--mirror", &self.target.to_string_lossy(), "second.git"],
+        )
+        .await;
+        let mut mirror = access::ExternalMirror {
+            label: "second".to_string(),
+            direction: access::SyncDirection::Bidirectional,
+            deletions: access::RefDeletionMode::Auto,
+            sync_priority: access::SyncPriority(1),
+            ..self.stored().await
+        };
+        mirror.remote_url = "https://example.invalid/acme/second.git".to_string();
+        let mut mirror = domain::create(&self.ctx, &self.repo.uid, mirror).await.unwrap();
+        mirror.remote_url = target.to_string_lossy().to_string();
+        mirror.last_synced = last_synced
+            .iter()
+            .map(|(name, sha)| (name.to_string(), sha.to_string()))
+            .collect();
+        self.store(&mirror.id, &mirror).await;
+        (mirror.id, target)
+    }
+
+    async fn sweep(&self) {
+        sync_repo_mirrors(&self.ctx, &self.repo, SyncTrigger::Sweep)
+            .await
+            .unwrap();
+    }
+
+    async fn forge_holds(&self, name: &str) -> Option<String> {
+        ref_of(&self.target, name).await
     }
 
     /// Makes another host push `name` at `sha`, objects and all, right before
@@ -313,6 +370,13 @@ impl World {
             self.manifest().await.refs
         );
     }
+}
+
+async fn ref_of(git_dir: &Path, name: &str) -> Option<String> {
+    gitquarry_mirror_external::git_remote::list_refs_with_sha(git_dir)
+        .await
+        .unwrap()
+        .remove(name)
 }
 
 /// Another process over `base`'s bucket: its own locks, the same redb handle,
@@ -694,4 +758,42 @@ async fn a_tag_move_recorded_in_sync_but_never_stored_is_not_undone_on_the_forge
     assert_eq!(w.forge_holds("refs/tags/v1").await, Some(moved.clone()));
     assert_eq!(w.holds("refs/tags/v1").await, Some(moved));
     w.assert_bucket_is_whole().await;
+}
+
+const LOST: &str = "refs/heads/lost";
+
+#[tokio::test]
+async fn a_failed_pull_of_an_unsaved_ref_never_has_the_next_mirror_delete_it() {
+    let w = World::new().await;
+    let pulled = w.forge_gets(&[LOST], "pulled\n").await;
+    w.pulled_but_never_stored(LOST, &pulled).await;
+    w.store_local(|_| {}).await;
+    let (_, second) = w.second_mirror(&[("refs/heads/main", &w.base), (LOST, &pulled)]).await;
+    // Only the first mirror's write: the second one starts from a served
+    // mirror the first one already took the ref out of.
+    *w.watched.trap.lock().unwrap() = Some(Trap::Fails);
+
+    w.sweep().await;
+
+    assert_eq!(ref_of(&second, LOST).await, Some(pulled.clone()));
+    assert_eq!(w.holds(LOST).await, Some(pulled));
+    w.assert_bucket_is_whole().await;
+}
+
+#[tokio::test]
+async fn sync_now_runs_with_the_mirror_as_stored_not_as_the_page_read_it() {
+    let w = World::new().await;
+    git(&w.target, &["update-ref", LOST, &w.base]).await;
+    w.store_local(|m| {
+        m.direction = access::SyncDirection::Bidirectional;
+        m.deletions = access::RefDeletionMode::Auto;
+        m.last_synced.insert(LOST.to_string(), w.base.clone());
+    })
+    .await;
+    let as_read = w.stored().await;
+    w.store_local(|m| m.deletions = access::RefDeletionMode::Off).await;
+
+    sync_one_mirror_now(&w.ctx, &w.repo, &as_read).await.unwrap();
+
+    assert_eq!(w.forge_holds(LOST).await, Some(w.base.clone()));
 }

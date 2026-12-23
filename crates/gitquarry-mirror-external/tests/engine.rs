@@ -1,4 +1,4 @@
-use gitquarry_core::app::AppContext;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_mirror_external::engine::*;
 use gitquarry_mirror_external::{access, domain};
 use gitquarry_test_support::{Work, ctx, git};
@@ -613,6 +613,18 @@ async fn sync_mirror_once_marks_a_genuine_divergence_without_forcing_either_side
     );
 }
 
+/// Writes the mirror's record as given, past the validation that only lets a
+/// real forge's URL in.
+async fn store_as_is(ctx: &AppContext, repo: &ResolvedRepo, mirror: &access::ExternalMirror) {
+    let mirrors = s3db::Collection::new_owned(format!("repos/{}/mirrors", repo.uid));
+    let (_, etag) = domain::get(ctx, &repo.uid, &mirror.id).await.unwrap().unwrap();
+    let cas = mirrors
+        .put(ctx.backend().as_ref(), &ctx.cipher, &mirror.id, mirror, Some(&etag))
+        .await
+        .unwrap();
+    assert_eq!(cas, gitquarry_core::storage::Cas::Ok);
+}
+
 /// The bug the "sync now" button used to have: it called
 /// `sync_repo_mirrors`, whose entire job is the periodic tick's "never
 /// abort, log-and-continue" resilience — it always returns `Ok(())`
@@ -643,10 +655,8 @@ async fn sync_one_mirror_now_surfaces_a_real_failure_instead_of_swallowing_it() 
     )
     .await
     .unwrap();
-    // Overridden to a path that genuinely doesn't exist, same
-    // in-memory-only override trick the push/pull tests above use —
-    // proves this fails for real instead of the assertion just
-    // reflecting a bad test setup.
+    // Overridden to a path that genuinely doesn't exist: proves this fails
+    // for real instead of the assertion just reflecting a bad test setup.
     let mut broken = mirror.clone();
     broken.remote_url = root
         .path()
@@ -654,6 +664,8 @@ async fn sync_one_mirror_now_surfaces_a_real_failure_instead_of_swallowing_it() 
         .join("target.git")
         .to_string_lossy()
         .to_string();
+
+    store_as_is(&ctx, &source, &broken).await;
 
     assert!(sync_one_mirror_now(&ctx, &source, &broken).await.is_err());
 }
@@ -707,6 +719,8 @@ async fn a_refusal_quoting_the_token_comes_back_and_is_stored_without_it() {
     .await
     .unwrap();
     mirror.remote_url = target_path.to_string_lossy().to_string();
+
+    store_as_is(&ctx, &source, &mirror).await;
 
     let error = sync_one_mirror_now(&ctx, &source, &mirror).await.unwrap_err();
     let error = format!("{error:#}");
