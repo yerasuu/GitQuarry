@@ -27,8 +27,10 @@ pub(crate) struct Unsaved {
 
 /// Puts such refs back at what the manifest holds, so this run compares and
 /// pulls them like any other, with the repo's policy applied. Only the ones
-/// `mirror` can pull again; the rest stay as they are ([`Unsaved::left`]),
-/// since the served mirror may be the one place that has their commits.
+/// `mirror` pulls again without losing a commit: its remote is at the same sha
+/// or, for a branch, ahead of it. The rest stay as they are
+/// ([`Unsaved::left`]), since the served mirror may be the one place that has
+/// their commits.
 ///
 /// The `last_synced` of every mirror of the repo is corrected first, for every
 /// unsaved ref and whatever `mirror` tracks: any manifest write drops the ref
@@ -114,7 +116,9 @@ fn corrections<'a>(
     })
 }
 
-/// The unsaved refs `mirror` can take back.
+/// The unsaved refs `mirror` can take back. A tag only at the very object its
+/// remote has: ancestry doesn't order tags (`engine::plan_ref_sync`), and a
+/// tag object left behind is lost even when its commit isn't.
 async fn pulled_again(
     mirror: &ExternalMirror,
     bare_repo: &Path,
@@ -139,11 +143,15 @@ async fn pulled_again(
         .map(String::as_str)
         .collect();
     let missing = gitquarry_core::git::missing_objects(bare_repo, needed).await?;
-    for (name, _, remote) in candidates {
+    for (name, sha, remote) in candidates {
         if missing.contains(remote) || saved.get(name).is_some_and(|sha| missing.contains(sha)) {
             continue;
         }
-        pullable.insert(name.clone());
+        if sha == remote
+            || (name.starts_with("refs/heads/") && gitquarry_core::git::is_ancestor(bare_repo, sha, remote).await?)
+        {
+            pullable.insert(name.clone());
+        }
     }
     Ok(pullable)
 }

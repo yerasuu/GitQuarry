@@ -856,3 +856,31 @@ async fn an_unsaved_ref_last_synced_at_an_older_sha_is_stored_too() {
     assert_eq!(w.holds(LOST).await, Some(pulled));
     w.assert_bucket_is_whole().await;
 }
+
+#[tokio::test]
+async fn unsaved_commits_the_forge_force_pushed_away_are_reported_not_discarded() {
+    let w = World::new().await;
+    let unsaved = w.forge_gets(&[LOST], "pulled\n").await;
+    w.pulled_but_never_stored(LOST, &unsaved).await;
+    let rewritten = w.commit("rewritten\n").await;
+    git(
+        w.work.path(),
+        &[
+            "push",
+            "-qf",
+            &w.target.to_string_lossy(),
+            &format!("{rewritten}:{LOST}"),
+        ],
+    )
+    .await;
+
+    let report = w.sync().await;
+
+    assert_eq!(report.diverged, [LOST]);
+    assert_eq!(w.holds(LOST).await, None);
+    let stored = w.stored().await;
+    assert_eq!(stored.ref_status.get(LOST), Some(&access::RefSyncStatus::Diverged));
+    assert_eq!(stored.last_synced.get(LOST), None);
+    let served = w.ctx.open_mirror(&w.repo).await.unwrap();
+    assert_eq!(ref_of(&served.path, LOST).await, Some(unsaved));
+}

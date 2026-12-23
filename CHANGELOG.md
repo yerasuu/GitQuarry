@@ -266,7 +266,8 @@ serves for the running version.
   refs that fit are pulled and only the new ones that don't show an error.
 - Branches and tags an earlier version pulled without storing them, shown as
   in sync since, are pulled again and stored by the next sweep. With deletions
-  on, they aren't taken for refs deleted here, by any mirror of the repo.
+  on, they aren't taken for refs deleted here, by any mirror of the repo. One
+  the forge has since rewritten shows as diverged instead.
 - "Sync now" and the sweep use each mirror's settings and state as stored when
   its turn comes, not as read before waiting for another sync.
 - `gitquarry healthcheck` ignores the proxy settings Docker can put in a container's environment, which made a healthy server look down.
