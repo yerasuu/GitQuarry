@@ -107,3 +107,28 @@ async fn apply_deletes_only_folder_placeholders_and_never_unexpected_data() {
     let kept: Vec<String> = KNOWN.iter().chain(&UNEXPECTED).map(|k| k.to_string()).collect();
     assert_eq!(present(&bucket).await, kept);
 }
+
+/// Such a repo is served to nobody, so this is where an operator learns why
+/// it vanished.
+#[tokio::test]
+async fn a_repo_without_its_config_is_reported_and_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let kept = ["repos/a/refs.json", "repos/a/packs.json"];
+    {
+        let b = backend(&bucket);
+        for key in kept {
+            b.put_cas(key, b"data".to_vec(), None).await.unwrap();
+        }
+    }
+    let config = write_config(dir.path(), &bucket);
+
+    for args in [&[][..], &["--apply"]] {
+        let out = fsck(&config, args);
+        assert!(!out.contains("fsck clean"), "{out}");
+        assert!(out.contains("without a config.json"), "{out}");
+        assert!(out.contains("repos/a"), "{out}");
+    }
+    assert_eq!(present(&bucket).await, kept);
+}

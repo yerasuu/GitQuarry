@@ -14,6 +14,10 @@
 //!   reported only, never deleted automatically. Deleting real bucket data
 //!   without asking isn't this command's call to make.
 //!
+//! It also reports a repo with no `.conf/config.json`. The server treats one
+//! as if it didn't exist, because its visibility, protections and deletion
+//! went with that object, so nothing else tells an operator why it vanished.
+//!
 //! `--archived-credentials` runs a different check instead, see
 //! [`archived_credentials`].
 
@@ -21,10 +25,12 @@ mod archived_credentials;
 mod git;
 
 use anyhow::{Context, Result, bail};
-use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX};
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{config, storage};
 use tracing::{info, warn};
+
+const REPO_CONFIG_SUFFIX: &str = ".conf/config.json";
 
 const USAGE: &str = "\
 usage:
@@ -37,7 +43,11 @@ write: empty-folder placeholders (key ending in '/', the same issue that
 broke the first migrate-repos-prefix run) are listed and, with --apply,
 deleted -- they're 0 bytes, gitquarry never writes one. Anything else
 unexpected is only reported, never auto-deleted: it could be real data
-even if unusual, this tool doesn't get to decide to delete it.
+even if unusual, this tool doesn't get to decide to delete it. A repo
+without its .conf/config.json is reported too, never repaired: the server
+answers that it doesn't exist until that object is put back. 'gitquarry
+restore --repo UID' does it from a backup, and puts the repo's refs back to
+that backup too.
 
 With --archived-credentials it scans nothing of the above and instead counts,
 per collection, the sealed copies the storage archived of deleted users,
@@ -142,9 +152,17 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let repos = storage::remote::list_repo_paths(backend.as_ref()).await?;
     let mut markers = Vec::new();
     let mut unexpected = Vec::new();
+    let mut without_config: Vec<&Uid> = Vec::new();
     for repo in &repos {
         let prefix = format!("{}/{repo}/", storage::REPOS_PREFIX);
-        for (key, finding) in scan_repo(backend.as_ref(), &prefix).await? {
+        let keys = storage::list_all_keys(backend.as_ref(), &prefix).await?;
+        if !keys
+            .iter()
+            .any(|key| key.strip_prefix(&prefix) == Some(REPO_CONFIG_SUFFIX))
+        {
+            without_config.push(repo);
+        }
+        for (key, finding) in scan_repo(keys, &prefix) {
             match finding {
                 Finding::EmptyFolderMarker => markers.push(key),
                 Finding::Unexpected => unexpected.push(key),
@@ -152,11 +170,17 @@ pub async fn run(rest: &[String]) -> Result<()> {
         }
     }
 
-    if markers.is_empty() && unexpected.is_empty() {
+    if markers.is_empty() && unexpected.is_empty() && without_config.is_empty() {
         info!("gitquarry: fsck clean -- {} repo(s) checked, nothing odd.", repos.len());
         return Ok(());
     }
 
+    if !without_config.is_empty() {
+        warn!("repos without a config.json (served to nobody, see 'gitquarry fsck --help'):");
+        for repo in &without_config {
+            warn!("  - {}/{repo}", storage::REPOS_PREFIX);
+        }
+    }
     if !markers.is_empty() {
         info!("empty-folder placeholders (0 bytes, key ending in '/'):");
         for key in &markers {
@@ -175,7 +199,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         return Ok(());
     }
     if markers.is_empty() {
-        info!("nothing --apply can delete (only unexpected objects, untouched).");
+        info!("nothing --apply can delete (what was found is left untouched).");
         return Ok(());
     }
 
@@ -184,18 +208,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Lists everything under `prefix` (one repo's own `repos/<repo>/`) and
-/// classifies whatever isn't one of the shapes gitquarry itself writes.
-async fn scan_repo(backend: &dyn Backend, prefix: &str) -> Result<Vec<(String, Finding)>> {
-    Ok(storage::list_all_keys(backend, prefix)
-        .await?
-        .into_iter()
-        .filter_map(|key| {
-            let suffix = key.strip_prefix(prefix)?;
-            let finding = classify(suffix)?;
-            Some((key.clone(), finding))
-        })
-        .collect())
+/// Classifies whichever of `keys`, all under `prefix` (one repo's own
+/// `repos/<repo>/`), isn't one of the shapes gitquarry itself writes.
+fn scan_repo(keys: Vec<String>, prefix: &str) -> impl Iterator<Item = (String, Finding)> {
+    keys.into_iter().filter_map(move |key| {
+        let finding = classify(key.strip_prefix(prefix)?)?;
+        Some((key, finding))
+    })
 }
 
 /// `None` for anything gitquarry itself would have written for a repo —
@@ -206,7 +225,7 @@ fn classify(suffix: &str) -> Option<Finding> {
     if suffix.is_empty() || suffix.ends_with('/') {
         return Some(Finding::EmptyFolderMarker);
     }
-    let is_config = suffix == MANIFEST_SUFFIX || suffix == PACK_CATALOG_SUFFIX || suffix == ".conf/config.json";
+    let is_config = suffix == MANIFEST_SUFFIX || suffix == PACK_CATALOG_SUFFIX || suffix == REPO_CONFIG_SUFFIX;
     let is_pack = suffix.starts_with("objects/pack/pack-") && (suffix.ends_with(".pack") || suffix.ends_with(".idx"));
     if is_config || is_pack {
         None
