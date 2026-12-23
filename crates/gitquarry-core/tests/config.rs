@@ -795,3 +795,24 @@ fn a_quiet_load_does_not_repeat_the_cleartext_url_warning() {
     });
     assert_eq!(logs, "");
 }
+
+/// The pre-receive hook loads the config once per push.
+#[test]
+fn a_quiet_load_does_not_repeat_the_non_loopback_bind_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gitquarry.toml");
+    let toml = format!(
+        r#"{MIRRORS_BASE}
+        [tracker]
+        internal_bind = "0.0.0.0:8091"
+        internal_token = "t"
+        tracker_url = "http://127.0.0.1:9092"
+        allow_non_loopback = true
+        "#
+    );
+    gitquarry_test_support::private_file::write_private(&path, toml).unwrap();
+    let logs = warnings(|| {
+        Config::load_from_quiet(&path).unwrap();
+    });
+    assert_eq!(logs, "");
+}

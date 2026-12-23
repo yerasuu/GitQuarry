@@ -174,19 +174,11 @@ fn require_loopback(section: &str, bind: &str, allow_non_loopback: bool, path: &
             path.display()
         )
     })?;
-    if !addr.ip().is_loopback() {
-        if !allow_non_loopback {
-            bail!(
-                "[{section}] `internal_bind` = {bind} in {} is not a loopback address (use 127.0.0.1 or [::1], \
-                 or set `allow_non_loopback = true` to expose it on purpose)",
-                path.display()
-            );
-        }
-        tracing::warn!(
-            section,
-            %bind,
-            "internal_bind is not loopback: it speaks plain HTTP and requests carry the internal secret, \
-             so only expose it on a private network or behind TLS"
+    if !addr.ip().is_loopback() && !allow_non_loopback {
+        bail!(
+            "[{section}] `internal_bind` = {bind} in {} is not a loopback address (use 127.0.0.1 or [::1], \
+             or set `allow_non_loopback = true` to expose it on purpose)",
+            path.display()
         );
     }
     Ok(())
@@ -498,11 +490,26 @@ pub struct Config {
 impl Config {
     pub fn load_from(path: &Path) -> Result<Self> {
         let config = Self::from_raw(CONFIG_FILE.load(path, READ_HINT)?, path)?;
-        config.warn_cleartext_module_urls();
+        config.warn_exposed_module_links();
         Ok(config)
     }
 
-    fn warn_cleartext_module_urls(&self) {
+    fn warn_exposed_module_links(&self) {
+        // Only the tracker may be bound off loopback (`allow_non_loopback`);
+        // `from_raw` has refused any other such bind.
+        if let Some(tracker) = &self.tracker
+            && tracker
+                .internal_bind
+                .parse::<std::net::SocketAddr>()
+                .is_ok_and(|addr| !addr.ip().is_loopback())
+        {
+            tracing::warn!(
+                section = "tracker",
+                bind = %tracker.internal_bind,
+                "internal_bind is not loopback: it speaks plain HTTP and requests carry the internal secret, \
+                 so only expose it on a private network or behind TLS"
+            );
+        }
         let urls = [
             (
                 "[federation] federation_url",
@@ -523,9 +530,9 @@ impl Config {
 
     /// [`Config::load_from`] without the warnings about a config or `file:`
     /// secret group or others can read (see
-    /// [`gitquarry_config::load_toml_quiet`]) or a module URL that sends the
-    /// internal secret in clear; refusals and validation are the
-    /// same. Meant for the pre-receive hook, which would otherwise log them
+    /// [`gitquarry_config::load_toml_quiet`]), or about a module URL or a
+    /// non-loopback `internal_bind` that sends the internal secret in clear;
+    /// refusals and validation are the same. Meant for the pre-receive hook, which would otherwise log them
     /// once per push.
     ///
     /// # Errors
