@@ -26,6 +26,7 @@ serves for the running version.
   open a merge request or comment through `/_api/pulls*`: it gets a 403.
   Create a read+write token for that, and link it again on the instances
   that use it as a peer credential.
+- A federation token needs the new "merge" permission to merge through `/_api/pulls/merge`; "read+write" no longer does. Existing read+write tokens keep everything else but get a 403 on merge: where merging is wanted, create a new token with "merge" on `/_account/tokens` and revoke the old one. Nothing changes between instances, which never merge on each other. An earlier version ignores the permission and lets every read+write token merge again, so revoke the ones that must not before downgrading.
 - `gitquarry-federation` refuses to start on a `gitquarry-federation.toml` it
   used to accept: `listen` or `core_internal_url` off loopback (set
   `allow_non_loopback = true` to keep it), a `core_internal_url` without the
