@@ -16,6 +16,7 @@ use gitquarry_test_support::leaving_client::{HeldWrite, Post};
 use gitquarry_test_support::{Work, ctx, send, user};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 const BODY: &str = r#"{"name":"copy"}"#;
 
@@ -71,6 +72,14 @@ async fn leave(path: impl FnOnce(&Uid) -> String, suffix: &'static str) {
         "left without a manifest: {:?}",
         ctx.backend.list_prefix(&format!("repos/{}/", made.uid)).await.unwrap()
     );
+    let short = Duration::from_secs(5);
+    let one = tokio::time::timeout(short, ctx.copy_slots.take("alice")).await;
+    let two = tokio::time::timeout(short, ctx.copy_slots.take("alice")).await;
+    assert!(
+        matches!((&one, &two), (Ok(Ok(_)), Ok(Ok(_)))),
+        "the copy kept its slot after its client left"
+    );
+    drop((one, two));
     let retry = Request::post(&path)
         .header(header::AUTHORIZATION, &bearer)
         .header(idempotency::HEADER, "once")

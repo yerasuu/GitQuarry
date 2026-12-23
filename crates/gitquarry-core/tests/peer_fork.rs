@@ -9,6 +9,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::domain::user::set_storage_quota;
+use gitquarry_core::copy_slots::TooManyCopies;
 use gitquarry_core::domain::remote_fork::{SeedFromRemote, seed_from_remote};
 use gitquarry_core::internal_api::handler_fork_from_remote;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
@@ -128,6 +129,7 @@ impl Peer {
             dest_owner: OwnerRef::User("alice-uid".to_string().into()),
             description: None,
             peer_label: PEER,
+            acting_username: "alice",
         };
         seed_from_remote(ctx, seed, Locale::En).await
     }
@@ -321,6 +323,9 @@ async fn a_fork_finishes_after_whoever_asked_for_it_left() {
     .await
     .expect("the fork died with the request");
     assert_eq!(manifest.refs.get("refs/heads/main"), Some(&sha));
+    // The manifest is there a moment before the fork ends.
+    let slots = (ctx.copy_slots.take("alice").await, ctx.copy_slots.take("alice").await);
+    assert!(slots.0.is_ok() && slots.1.is_ok(), "the fork kept its slot");
 }
 
 /// Asked for again while the peer is still sending, a fork is refused at once
@@ -385,6 +390,33 @@ async fn an_owner_with_no_quota_left_is_refused_before_the_peer_is_asked() {
 
     assert_eq!(refused["ok"], false, "{refused}");
     assert!(refused["reason"].as_str().unwrap().contains("quota"), "{refused}");
+}
+
+/// The peer here can't be reached, so only a wait before the fetch can answer
+/// with the limit. A failed fetch gives its slot back.
+#[tokio::test]
+async fn a_fork_without_a_copy_slot_is_refused_before_the_peer_is_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(lab_peers(dir.path()));
+    let alice = account(&ctx, "alice", None).await;
+    let down = "http://127.0.0.1:1";
+    let slots = (
+        ctx.copy_slots.take("alice").await.unwrap(),
+        ctx.copy_slots.take("alice").await.unwrap(),
+    );
+
+    tokio::time::pause();
+    let refused = ask_core(&ctx, down, &alice.uid).await;
+    tokio::time::resume();
+    assert_eq!(refused["ok"], false, "{refused}");
+    let expected = TooManyCopies.to_string();
+    assert_eq!(refused["reason"], expected.as_str(), "{refused}");
+
+    drop(slots);
+    let failed = ask_core(&ctx, down, &alice.uid).await;
+    assert_ne!(failed["reason"], expected.as_str(), "{failed}");
+    let slots = (ctx.copy_slots.take("alice").await, ctx.copy_slots.take("alice").await);
+    assert!(slots.0.is_ok() && slots.1.is_ok(), "a failed fork kept its slot");
 }
 
 /// The real backend, except that no repo's config can be written.

@@ -1,9 +1,10 @@
 //! `POST /_fork/<repo>`, driven through `webui::router`: how a bad
 //! destination namespace is told apart from a storage failure while
-//! resolving it.
+//! resolving it, and what a fork refused for the copy limit answers.
 
 use axum::http::StatusCode;
 use gitquarry_core::app::AppContext;
+use gitquarry_core::copy_slots::TooManyCopies;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_test_support::Session;
@@ -70,6 +71,7 @@ struct Instance {
     _dir: tempfile::TempDir,
     armed: Arc<AtomicBool>,
     app: axum::Router,
+    ctx: Arc<AppContext>,
 }
 
 impl Instance {
@@ -90,8 +92,13 @@ impl Instance {
             .await
             .unwrap()
             .unwrap();
-        let app = gitquarry_webui::webui::router(ctx);
-        Self { _dir: dir, armed, app }
+        let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+        Self {
+            _dir: dir,
+            armed,
+            app,
+            ctx,
+        }
     }
 
     async fn fork_into(&self, namespace: &str, group_reads_fail: bool) -> gitquarry_test_support::Page {
@@ -120,4 +127,30 @@ async fn storage_failure_resolving_the_namespace_is_a_server_error() {
     let gq = Instance::new().await;
     let page = gq.fork_into("nowhere", true).await;
     assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
+}
+
+/// The form comes back with what was typed, so the fork can be sent again.
+#[tokio::test]
+async fn a_fork_over_the_copy_limit_is_a_form_error() {
+    let gq = Instance::new().await;
+    let alice = Session::login(&gq.app, "alice").await;
+    let _slots = (
+        gq.ctx.copy_slots.take("alice").await.unwrap(),
+        gq.ctx.copy_slots.take("alice").await.unwrap(),
+    );
+    let fields = [("namespace", "alice"), ("name", "web2")];
+
+    tokio::time::pause();
+    let page = alice.post(&gq.app, "/_fork/alice/web", &fields).await;
+    tokio::time::resume();
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let told = [gitquarry_i18n::Locale::En, gitquarry_i18n::Locale::Es]
+        .iter()
+        .any(|locale| {
+            page.body
+                .contains(&maud::html! { (TooManyCopies.message(*locale)) }.into_string())
+        });
+    assert!(told && page.body.contains("web2"), "{}", page.body);
+    assert!(gq.ctx.resolve_repo("alice/web2").await.unwrap().is_none());
 }

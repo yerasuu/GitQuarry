@@ -151,6 +151,7 @@ async fn a_fork_of_an_unlisted_repo_is_unlisted_and_unindexed() {
         "alice/hidden",
         None,
         OwnerRef::User(alice.uid),
+        "alice",
         gitquarry_i18n::Locale::En,
     )
     .await

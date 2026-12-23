@@ -33,8 +33,9 @@ pub enum ErrorCode {
     IdempotencyKeyReused,
     /// An `Idempotency-Key` whose first request is still running.
     IdempotencyKeyInUse,
-    /// Over a rate limit: the token's own, or its client address's for
-    /// failed credentials. `Retry-After` says when to try again.
+    /// Over a rate limit: the token's own, its client address's for failed
+    /// credentials, or a fork's turn that never came
+    /// ([`crate::copy_slots`]). `Retry-After` says when to try again.
     RateLimited,
     /// The answer is over the instance's `[api] max_response_bytes`; a
     /// smaller `limit` or a narrower path asks for less.
@@ -186,7 +187,9 @@ impl ErrorCode {
             ErrorCode::RequestTooLarge => "The request body is over what the write accepts.",
             ErrorCode::IdempotencyKeyReused => "The `Idempotency-Key` was already used for a different request.",
             ErrorCode::IdempotencyKeyInUse => "The first request with this `Idempotency-Key` is still running.",
-            ErrorCode::RateLimited => "Over the token's rate limit, or the client address's for failed credentials.",
+            ErrorCode::RateLimited => {
+                "Over the token's rate limit, the client address's for failed credentials, or the limit of copies at once."
+            }
             ErrorCode::ResponseTooLarge => "The answer is over the instance's `[api] max_response_bytes`.",
             ErrorCode::AlreadyExists => "A repo, release, branch, user or group with that name already exists.",
             ErrorCode::EditConflict => "The thing changed between the read and the write; nothing was written.",

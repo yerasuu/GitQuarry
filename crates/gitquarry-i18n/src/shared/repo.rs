@@ -240,6 +240,15 @@ msg!(
 );
 
 msg!(
+    /// `copy_slots::TooManyCopies`: a fork or a repo from a template waited
+    /// for its turn and didn't get one.
+    too_many_copies() {
+        Locale::Es => "hay demasiadas copias de repos en curso, tuyas o de otros: prueba de nuevo cuando termine alguna",
+        Locale::En => "too many repo copies are running, yours or other people's: try again when one ends",
+    }
+);
+
+msg!(
     /// `webui::repo_settings::move_repo`: `domain::repo::can_move_out_of`
     /// refused the repo's own namespace, which the actor already sees in
     /// the repo's name. Checked before the destination, so it says nothing

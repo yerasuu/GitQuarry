@@ -8,6 +8,7 @@ use gitquarry_core::storage::{audit, settings};
 use gitquarry_test_support::leaving_client::{HeldWrite, Post};
 use gitquarry_test_support::{Session, Work, ctx, user};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Admin `alice` posts `fields` to `path` and leaves while a key ending in
 /// `suffix` is written; `alice/copy` must be there all the same, with the
@@ -63,6 +64,14 @@ async fn leave(path: &str, fields: &[(&str, &str)], suffix: &'static str, copied
         "left without a manifest: {:?}",
         backend.list_prefix(&format!("repos/{}/", made.uid)).await.unwrap()
     );
+    let short = Duration::from_secs(5);
+    let one = tokio::time::timeout(short, ctx.copy_slots.take("alice")).await;
+    let two = tokio::time::timeout(short, ctx.copy_slots.take("alice")).await;
+    assert!(
+        matches!((&one, &two), (Ok(Ok(_)), Ok(Ok(_)))),
+        "the copy kept its slot after its client left"
+    );
+    drop((one, two));
     let (manifest, _) = made.remote.get_manifest().await.unwrap();
     assert_eq!(manifest.refs.get("refs/heads/main"), copied.then_some(&sha));
     let audited = audit::list_recent_for(&backend, &ctx.cipher, "alice/copy")

@@ -362,6 +362,9 @@ serves for the running version.
   being created is refused as a name already taken. Before, the second request
   took the name over and the first copy was thrown away once finished, so each
   retry of a slow fork started another whole copy.
+- At most 2 copies of repos (forks, repos from a template, forks from a peer)
+  run at once per user, and 4 on the whole server. One more waits up to 30
+  seconds for its turn and is then refused; before, there was no limit.
 - A fork from a peer that doesn't fit in what is left of its owner's storage
   quota is refused, and the reason says so. Its size was counted but never
   checked, so forking went past any quota.

@@ -81,6 +81,8 @@ gitquarry-tracker = { path = "../gitquarry-tracker" }
 # `/_packages/*` proxy; both are already in the tree via tower-http.
 flate2 = "1.1.10"
 brotli = "9.0.0"
+# tests/webui_fork_namespace.rs waits out the copy queue on the paused clock.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"

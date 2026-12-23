@@ -20,6 +20,7 @@ use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::auth::access;
+use gitquarry_core::copy_slots::TooManyCopies;
 use gitquarry_core::domain;
 use gitquarry_core::storage::entities::Visibility;
 use maud::{Markup, PreEscaped, html};
@@ -132,7 +133,8 @@ pub(crate) async fn handler_new_post(
                 let created = match source {
                     None => domain::repo::create(&ctx, &name, display_name, Some(owner), description, visibility).await,
                     Some(source) => {
-                        domain::repo::create_from_template(&ctx, &source, &name, display_name, owner, locale).await
+                        domain::repo::create_from_template(&ctx, &source, &name, display_name, owner, &username, locale)
+                            .await
                     }
                 }?;
                 if created.is_some() {
@@ -153,7 +155,9 @@ pub(crate) async fn handler_new_post(
     let refusal = match created {
         Ok(Some(_)) => return Ok(Redirect::to(&location).into_response()),
         Ok(None) => "a repo with that name already exists.".to_string(),
-        Err(e) if from_template => e.to_string(),
+        Err(e) if from_template => e
+            .downcast_ref::<TooManyCopies>()
+            .map_or_else(|| e.to_string(), |refused| refused.message(locale)),
         Err(e) => return Err(e.into()),
     };
     let group_names = access::list_group_names(ctx.backend().as_ref()).await?;

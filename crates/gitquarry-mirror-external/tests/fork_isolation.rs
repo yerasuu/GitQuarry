@@ -37,6 +37,7 @@ async fn a_fork_doesnt_inherit_the_sources_mirror_credential() {
         "bob/mirrored",
         None,
         OwnerRef::User(Uid::from("u-bob".to_string())),
+        "bob",
         gitquarry_i18n::Locale::DEFAULT,
     )
     .await
@@ -82,6 +83,7 @@ async fn a_fork_doesnt_inherit_the_sources_publish_mirror() {
         "bob/private",
         None,
         OwnerRef::User(Uid::from("u-bob".to_string())),
+        "bob",
         gitquarry_i18n::Locale::DEFAULT,
     )
     .await

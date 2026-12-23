@@ -24,6 +24,8 @@ pub struct SeedFromRemote<'a> {
     pub dest_owner: OwnerRef,
     pub description: Option<String>,
     pub peer_label: &'a str,
+    /// Whose [`crate::copy_slots`] the fork counts against.
+    pub acting_username: &'a str,
 }
 
 /// The source has no refs, so there is nothing to copy: a fork of it would be
@@ -83,7 +85,8 @@ async fn check_fits(ctx: &AppContext, owner: &OwnerRef, pack_bytes: u64) -> Resu
 ///
 /// # Errors
 ///
-/// [`EmptySource`], [`ForkOverQuota`], a failed fetch
+/// [`EmptySource`], [`ForkOverQuota`],
+/// [`crate::copy_slots::TooManyCopies`], a failed fetch
 /// ([`AppContext::open_remote_mirror_at`]), or a failed write; what was
 /// written of the new repo is removed then, and its name is free again.
 pub async fn seed_from_remote(
@@ -98,6 +101,7 @@ pub async fn seed_from_remote(
         dest_owner,
         description,
         peer_label,
+        acting_username,
     } = seed;
     // From before the fetch: a second try would otherwise fetch and pack the
     // same repo again beside the first.
@@ -109,6 +113,7 @@ pub async fn seed_from_remote(
     if let Some((used, limit)) = access::check_quota(ctx.backend().as_ref(), &ctx.cipher, Some(&dest_owner)).await? {
         return Err(ForkOverQuota { used, limit }.into());
     }
+    let _slot = ctx.copy_slots.take(acting_username).await?;
     let mirror = ctx
         .open_remote_mirror_at(peer_label, source_git_base_url, source_repo_name)
         .await?;

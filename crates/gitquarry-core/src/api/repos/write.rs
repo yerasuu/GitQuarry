@@ -2,11 +2,13 @@ use super::{RepoBody, RepoUid, Target, default_branch, path, repo, repo_resource
 use crate::api::audit;
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::error::{ApiError, ErrorCode};
+use crate::api::limits;
 use crate::api::resource::{IfMatch, Operation, Resource};
 use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access::{self, CreatedRepo};
 use crate::auth::entities::Permission;
+use crate::copy_slots::TooManyCopies;
 use crate::domain;
 use crate::storage::Cas;
 use crate::storage::entities::{RepoConfig, Visibility};
@@ -261,10 +263,25 @@ async fn run_fork(
                 let body = repo_resource(ctx, headers, None, &dest, &config, branch, None);
                 return Ok(Json(body).into_response());
             }
-            let resolved = domain::repo::fork(ctx, &source_resolved, &dest, Some(display_name), owner, Locale::DEFAULT)
-                .await
-                .map_err(|e| ApiError::internal(&e))?
-                .ok_or_else(|| already_exists(&dest))?;
+            let forked = domain::repo::fork(
+                ctx,
+                &source_resolved,
+                &dest,
+                Some(display_name),
+                owner,
+                &user.username,
+                Locale::DEFAULT,
+            )
+            .await;
+            let resolved = match forked {
+                Ok(forked) => forked.ok_or_else(|| already_exists(&dest))?,
+                Err(e) => {
+                    return match e.downcast_ref::<TooManyCopies>() {
+                        Some(refused) => Ok(limits::too_many_copies(refused)),
+                        None => Err(ApiError::internal(&e)),
+                    };
+                }
+            };
             record_provenance(ctx, principal, &resolved.uid).await;
             audit::record(
                 ctx,

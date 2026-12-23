@@ -140,7 +140,7 @@ async fn a_fork_is_stamped_as_new_not_copied_from_its_source() {
 
     let before = now_secs();
     let owner = OwnerRef::User(Uid::from("bob-uid".to_string()));
-    let fork = repo::fork(&ctx, &source, "bob/lib", None, owner, Locale::En)
+    let fork = repo::fork(&ctx, &source, "bob/lib", None, owner, "bob", Locale::En)
         .await
         .unwrap()
         .unwrap();

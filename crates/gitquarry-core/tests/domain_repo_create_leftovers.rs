@@ -2,6 +2,7 @@
 //! of its repo behind and never answers with one its name doesn't lead to.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::copy_slots::{CopySlot, TooManyCopies};
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::{Backend, Cas, settings};
@@ -163,8 +164,8 @@ impl Lab {
         };
         match how {
             How::Create => repo::create(ctx, NAME, None, Some(alice()), None, Visibility::Private).await,
-            How::Fork => repo::fork(ctx, &source, NAME, None, alice(), Locale::En).await,
-            How::Template => repo::create_from_template(ctx, &source, NAME, None, alice(), Locale::En).await,
+            How::Fork => repo::fork(ctx, &source, NAME, None, alice(), "alice", Locale::En).await,
+            How::Template => repo::create_from_template(ctx, &source, NAME, None, alice(), "alice", Locale::En).await,
         }
     }
 
@@ -337,6 +338,58 @@ async fn a_takeover_decided_before_the_repo_existed_does_not_land_after_it() {
         .await;
         assert!(second.unwrap().is_none(), "{how:?}");
         lab.assert_only(&first.unwrap().unwrap()).await;
+    }
+}
+
+/// The slots `alice` has, taken at once or the test fails.
+async fn both_slots(ctx: &AppContext) -> [CopySlot<'_>; 2] {
+    let short = Duration::from_secs(5);
+    let one = tokio::time::timeout(short, ctx.copy_slots.take("alice")).await;
+    let two = tokio::time::timeout(short, ctx.copy_slots.take("alice")).await;
+    [one, two].map(|slot| slot.expect("a copy that ended kept its slot").unwrap())
+}
+
+#[tokio::test]
+async fn a_copy_without_a_slot_is_refused_and_leaves_nothing_behind() {
+    let lab = Lab::new().await;
+    let ctx = &lab.healthy;
+    let slots = both_slots(ctx).await;
+    for how in [How::Fork, How::Template] {
+        tokio::time::pause();
+        let refused = lab.make(ctx, how).await;
+        tokio::time::resume();
+        let Err(err) = refused else {
+            panic!("{how:?} ran beyond the limit");
+        };
+        assert!(err.is::<TooManyCopies>(), "{how:?}: {err:#}");
+        assert_eq!(lab.others().await, Vec::<String>::new(), "{how:?}");
+        assert!(ctx.resolve_repo(NAME).await.unwrap().is_none(), "{how:?}");
+    }
+    drop(slots);
+    let made = lab.make(ctx, How::Fork).await.unwrap().unwrap();
+    lab.assert_only(&made).await;
+}
+
+#[tokio::test]
+async fn an_empty_repo_is_created_whatever_copies_are_running() {
+    let lab = Lab::new().await;
+    let _slots = both_slots(&lab.healthy).await;
+    let made = lab.make(&lab.healthy, How::Create).await.unwrap().unwrap();
+    lab.assert_only(&made).await;
+}
+
+#[tokio::test]
+async fn a_copy_gives_its_slot_back_however_it_ends() {
+    for how in [How::Fork, How::Template] {
+        let lab = Lab::new().await;
+        let broken = lab.faulty("broken", |key, _| key.ends_with(".idx"), Fault::Refuse);
+        assert!(lab.make(&broken, how).await.is_err(), "{how:?}");
+        drop(both_slots(&broken).await);
+
+        assert!(lab.make(&lab.healthy, how).await.unwrap().is_some(), "{how:?}");
+        drop(both_slots(&lab.healthy).await);
+        assert!(lab.make(&lab.healthy, how).await.unwrap().is_none(), "{how:?}");
+        drop(both_slots(&lab.healthy).await);
     }
 }
 

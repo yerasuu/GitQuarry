@@ -20,6 +20,7 @@ async fn rejects_a_source_repo_that_is_not_marked_as_a_template() {
         "team/copy",
         None,
         OwnerRef::User(Uid::from("team".to_string())),
+        "team",
         gitquarry_i18n::Locale::Es,
     )
     .await;
@@ -69,6 +70,7 @@ async fn copies_config_and_content_from_a_template_source() {
         "alice/copy",
         None,
         dest_owner.clone(),
+        "alice",
         gitquarry_i18n::Locale::Es,
     )
     .await
@@ -114,6 +116,7 @@ async fn returns_none_when_the_destination_name_is_already_taken() {
         "team/copy",
         None,
         OwnerRef::User(Uid::from("team".to_string())),
+        "team",
         gitquarry_i18n::Locale::Es,
     )
     .await

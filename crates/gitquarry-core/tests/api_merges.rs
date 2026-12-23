@@ -1022,6 +1022,7 @@ async fn a_token_confined_on_the_source_fork_cannot_open_a_merge_request_from_it
         "bob/proj",
         None,
         gitquarry_core::storage::entities::OwnerRef::User(bob.clone()),
+        "bob",
         Locale::En,
     )
     .await
@@ -1075,10 +1076,18 @@ async fn a_source_fork_is_named_only_to_a_token_that_may_see_it() {
         .unwrap();
     let (bob, carol) = (bob.unwrap().uid, carol.unwrap().uid);
     let owner = gitquarry_core::storage::entities::OwnerRef::User(bob.clone());
-    let fork = repo::fork(&fx.ctx, &fx.resolved, "bob/proj", None, owner.clone(), Locale::En)
-        .await
-        .unwrap()
-        .unwrap();
+    let fork = repo::fork(
+        &fx.ctx,
+        &fx.resolved,
+        "bob/proj",
+        None,
+        owner.clone(),
+        "bob",
+        Locale::En,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let set_visibility = async |visibility| {
         let patch = repo::ConfPatch {
             description: None,
@@ -1133,7 +1142,7 @@ async fn open_from_fork(fx: &Fixture) -> (ResolvedRepo, MergeRequestMeta) {
         .await
         .unwrap();
     let owner = gitquarry_core::storage::entities::OwnerRef::User(bob.unwrap().uid);
-    let fork = gitquarry_core::domain::repo::fork(&fx.ctx, &fx.resolved, "bob/proj", None, owner, Locale::En)
+    let fork = gitquarry_core::domain::repo::fork(&fx.ctx, &fx.resolved, "bob/proj", None, owner, "bob", Locale::En)
         .await
         .unwrap()
         .unwrap();

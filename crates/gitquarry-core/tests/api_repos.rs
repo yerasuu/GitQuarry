@@ -933,3 +933,31 @@ async fn whoami_says_nothing_of_a_deleted_repo_until_it_is_restored() {
     assert_eq!(restored["permission"], "reporter");
     assert_eq!(restored["tracker_permission"], "reporter");
 }
+
+#[tokio::test]
+async fn a_fork_over_the_copy_limit_is_rate_limited_and_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = account(&env.ctx, "alice", None).await;
+    let proj = env.repo("alice/proj", Visibility::Private).await;
+    let bearer = env
+        .token(&alice.uid, WRITE, BTreeMap::from([(proj.clone(), Permission::Owner)]))
+        .await;
+    let body = Some(r#"{"name":"copy"}"#);
+    let slots = (
+        env.ctx.copy_slots.take("alice").await.unwrap(),
+        env.ctx.copy_slots.take("alice").await.unwrap(),
+    );
+
+    tokio::time::pause();
+    let refused = env.call(Method::POST, &fork_uri(&proj), &bearer, body, Some("k")).await;
+    tokio::time::resume();
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS, "{}", refused.body);
+    assert_eq!(code(&refused), "rate_limited");
+    assert_eq!(refused.headers[header::RETRY_AFTER], "30");
+    assert!(!env.exists("alice/copy").await);
+
+    drop(slots);
+    let made = env.call(Method::POST, &fork_uri(&proj), &bearer, body, Some("k")).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+}

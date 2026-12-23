@@ -240,6 +240,7 @@ async fn a_deleted_fork_cannot_be_proposed_from() {
         "bob/proj",
         None,
         OwnerRef::User(bob.uid),
+        "bob",
         Locale::En,
     )
     .await

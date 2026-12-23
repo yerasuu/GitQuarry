@@ -135,7 +135,7 @@ async fn a_settings_save_fails_instead_of_storing_a_default_config() {
         .await
         .unwrap();
     let alice = OwnerRef::User(alice.unwrap().uid);
-    let fork = repo::fork(&ctx, &resolved, "alice/copy", None, alice, Locale::En).await;
+    let fork = repo::fork(&ctx, &resolved, "alice/copy", None, alice, "alice", Locale::En).await;
     assert!(fork.is_err());
     assert!(!has_config(&ctx, &resolved).await);
 }

@@ -27,6 +27,7 @@ use crate::webui::federation_client;
 use axum::extract::{Form, Path, State};
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Redirect, Response};
+use gitquarry_core::copy_slots::TooManyCopies;
 use gitquarry_core::domain;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::validate;
@@ -251,6 +252,7 @@ pub(crate) async fn handler_fork_post(
                     &dest,
                     Some(dest_display_name),
                     dest_owner,
+                    &username,
                     locale,
                 )
                 .await?;
@@ -268,7 +270,17 @@ pub(crate) async fn handler_fork_post(
                 anyhow::Ok(forked)
             }
         })
-        .await??;
+        .await?;
+    let forked = match forked {
+        Ok(forked) => forked,
+        Err(e) => {
+            let Some(refused) = e.downcast_ref::<TooManyCopies>() else {
+                return Err(e.into());
+            };
+            let msg = refused.message(locale);
+            return fork_error_page(&ctx, &headers, &me, &source, namespace, &form.name, &msg).await;
+        }
+    };
     if forked.is_none() {
         let msg = gitquarry_i18n::shared::repo::repo_already_exists_at(locale, &dest);
         return fork_error_page(&ctx, &headers, &me, &source, namespace, &form.name, &msg).await;

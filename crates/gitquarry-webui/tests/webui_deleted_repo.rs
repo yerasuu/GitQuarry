@@ -197,7 +197,7 @@ async fn no_listing_names_a_deleted_repo() {
 async fn a_fork_stops_naming_its_deleted_source() {
     let gq = Instance::new().await;
     let root = owner(&gq.ctx, "root").await;
-    repo::fork(&gq.ctx, &gq.repo, "root/copy", None, root, Locale::En)
+    repo::fork(&gq.ctx, &gq.repo, "root/copy", None, root, "root", Locale::En)
         .await
         .unwrap()
         .unwrap();

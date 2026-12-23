@@ -23,6 +23,7 @@ use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::domain::pat::MAX_LIFETIME_DAYS;
 use crate::auth::entities::Permission;
+use crate::copy_slots::TooManyCopies;
 use crate::domain::merge_request;
 use crate::domain::remote_fork::{EmptySource, ForkOverQuota, SeedFromRemote, seed_from_remote};
 use crate::storage;
@@ -539,13 +540,16 @@ fn fork_rejected(reason: impl Into<String>) -> Response {
 
 /// What the user who asked for the fork is told. A fetch failure carries
 /// git's command line and stderr, the peer's address and local paths, so
-/// only this server being busy, the repo being empty and the owner's quota
-/// are passed on as they are.
+/// only this server being busy (with fetches or with copies), the repo being
+/// empty and the owner's quota are passed on as they are.
 fn fork_failure_reason(peer: &str, repo: &str, error: &anyhow::Error) -> String {
     if let Some(busy) = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<crate::mirror::peer::PeerFetchBusy>())
     {
+        return busy.to_string();
+    }
+    if let Some(busy) = error.downcast_ref::<TooManyCopies>() {
         return busy.to_string();
     }
     if let Some(empty) = error.downcast_ref::<EmptySource>() {
@@ -635,6 +639,7 @@ async fn fork_from_remote(ctx: &AppContext, req: ForkFromRemoteRequest) -> Respo
         dest_owner,
         description: req.description,
         peer_label: &req.peer_label,
+        acting_username: &req.acting_username,
     };
     match seed_from_remote(ctx, seed, Locale::DEFAULT).await {
         Ok(Some(resolved)) => json_response(

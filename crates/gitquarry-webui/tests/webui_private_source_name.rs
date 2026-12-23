@@ -47,7 +47,7 @@ impl Instance {
         work.commit(&[("new.txt", "new\n")], "second").await;
         work.push(&source, "refs/heads/main").await;
         let bob = owner(&ctx, "bob").await;
-        let fork = repo::fork(&ctx, &source, "bob/fork", None, bob, Locale::En)
+        let fork = repo::fork(&ctx, &source, "bob/fork", None, bob, "bob", Locale::En)
             .await
             .unwrap()
             .unwrap();

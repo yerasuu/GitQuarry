@@ -35,6 +35,7 @@
 use super::error::{ApiError, ErrorCode};
 use crate::app::AppContext;
 use crate::config::ApiSection;
+use crate::copy_slots::{COPY_QUEUE_WAIT, TooManyCopies};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
@@ -380,6 +381,19 @@ pub fn too_many_unknown_names(retry_after: u64) -> Response {
     let refusal = ApiError::new(ErrorCode::RateLimited, "too many names that match no account")
         .with_hint("wait the seconds `Retry-After` gives, then retry with a name you know exists");
     ([(header::RETRY_AFTER, HeaderValue::from(retry_after))], refusal).into_response()
+}
+
+/// The `429` for a fork that got no slot
+/// ([`TooManyCopies`](crate::copy_slots::TooManyCopies)). A copy ends when it
+/// ends, so `Retry-After` is only how long the next try may wait in turn.
+pub(crate) fn too_many_copies(refused: &TooManyCopies) -> Response {
+    let refusal = ApiError::new(ErrorCode::RateLimited, refused.to_string())
+        .with_hint("wait the seconds `Retry-After` gives, then retry; copies already running go on");
+    (
+        [(header::RETRY_AFTER, HeaderValue::from(COPY_QUEUE_WAIT.as_secs()))],
+        refusal,
+    )
+        .into_response()
 }
 
 /// A response extension for a body [`middleware`] leaves uncapped: a

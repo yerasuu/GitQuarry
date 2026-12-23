@@ -722,24 +722,29 @@ async fn manifest_to_copy(source: &ResolvedRepo, locale: gitquarry_i18n::Locale)
 /// federation layer 2's cross-instance equivalent is
 /// [`crate::domain::remote_fork::seed_from_remote`], kept in its own
 /// module rather than here since it seeds from a peer-synced mirror instead
-/// of this bucket's own `Remote::copy_contents_to`.
+/// of this bucket's own `Remote::copy_contents_to`. The copy takes one of
+/// `acting_username`'s [`crate::copy_slots`], waiting for it if it must.
 ///
 /// # Errors
 ///
-/// The source can't be read or a write failed; nothing of the fork is left
-/// then, and its name is free.
+/// [`crate::copy_slots::TooManyCopies`], or the source can't be read or a write
+/// failed; nothing of the fork is left then, and its name is free.
 pub async fn fork(
     ctx: &AppContext,
     source: &ResolvedRepo,
     dest_full_name: &str,
     dest_display_name: Option<String>,
     dest_owner: OwnerRef,
+    acting_username: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Option<ResolvedRepo>> {
-    let (source_config, _etag) = source.remote.get_repo_config().await?;
     let Some(_held) = ctx.names_in_creation.hold(dest_full_name) else {
         return Ok(None);
     };
+    // Before the source is read: what a wait for the slot leaves stale could be
+    // its visibility.
+    let _slot = ctx.copy_slots.take(acting_username).await?;
+    let (source_config, _etag) = source.remote.get_repo_config().await?;
     let manifest = manifest_to_copy(source, locale).await?;
     let Some(dest) = ctx.create_repo(dest_full_name).await? else {
         return Ok(None);
@@ -832,22 +837,25 @@ async fn bump_fork_count(ctx: &AppContext, source_uid: &Uid) {
 /// — creating from an arbitrary repo nobody opted into offering as a
 /// starting point isn't what this is for (use [`fork`] instead). `None` if
 /// `dest_full_name` is already claimed by a live repo, or another create took
-/// it over during the copy. A failure leaves nothing behind, as in [`fork`].
+/// it over during the copy. Takes a copy slot, and leaves nothing behind when
+/// it fails, as [`fork`] does.
 pub async fn create_from_template(
     ctx: &AppContext,
     source: &ResolvedRepo,
     dest_full_name: &str,
     dest_display_name: Option<String>,
     dest_owner: OwnerRef,
+    acting_username: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Option<ResolvedRepo>> {
+    let Some(_held) = ctx.names_in_creation.hold(dest_full_name) else {
+        return Ok(None);
+    };
+    let _slot = ctx.copy_slots.take(acting_username).await?;
     let (source_config, _etag) = source.remote.get_repo_config().await?;
     if !source_config.is_template {
         bail!("{}", gitquarry_i18n::shared::repo::repo_not_a_template(locale));
     }
-    let Some(_held) = ctx.names_in_creation.hold(dest_full_name) else {
-        return Ok(None);
-    };
     let manifest = manifest_to_copy(source, locale).await?;
     let Some(dest) = ctx.create_repo(dest_full_name).await? else {
         return Ok(None);

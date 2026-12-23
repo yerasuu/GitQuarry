@@ -521,7 +521,7 @@ when `gitquarry-artifacts` does.
 | `merge_blocked` | 409 | A gate refuses the merge for now. |
 | `merge_conflict` | 409 | The merge would conflict; nothing written. |
 | `token_scope_full` | 409 | Adding the repos passes the most repos one token may name. |
-| `rate_limited` | 429 | Over the rate limit; `Retry-After` says when to retry. |
+| `rate_limited` | 429 | Over the rate limit, or a fork over the limit of copies at once; `Retry-After` says when to retry. |
 | `internal` | 500 | Server-side failure; details only in the server log. |
 | `artifacts_unreachable` | 502 | `/_packages/*` or `/_api/v1/packages` couldn't reach `gitquarry-artifacts`, or it failed. |
 | `artifacts_unavailable` | 503 | `/_packages/*` or `/_api/v1/packages` on an instance without `[artifacts]`. |
@@ -538,7 +538,7 @@ token's budget, as draft-ietf-httpapi-ratelimit-headers names the fields:
 | `RateLimit-Remaining` | Requests left in this window. |
 | `RateLimit-Reset` | Seconds until the window ends and the quota is whole again. |
 | `RateLimit-Policy` | `<limit>;w=60`, the limit and its window in seconds. |
-| `Retry-After` | On a `429` only: seconds to wait, equal to `RateLimit-Reset` unless the refusal is for unknown account names (below). |
+| `Retry-After` | On a `429` only: seconds to wait, equal to `RateLimit-Reset` unless the refusal is for unknown account names or a fork (below). |
 | `Idempotent-Replayed` | `true` only on a write answered from the stored record of its `Idempotency-Key`; a fresh answer doesn't carry it. |
 
 A response without a valid token (no credential, a refused one, an unknown
@@ -554,6 +554,11 @@ shared by its tokens and its web session: past 10 such names in a minute,
 add a group member refuse alike. Names that exist never count, and an instance
 admin (over the API, with `admin:read`) is not limited in the user lookup or
 the forms.
+
+A user may have 2 copies of repos running at once (forks, repos from a template
+and forks from a peer, started from anywhere) and the server 4. A fork past
+either waits up to 30 seconds for its turn, then answers `rate_limited` with
+nothing copied.
 
 Lists answer `{items, next_cursor}` and take `limit` (default 50, at most
 `[api] max_page_size`, itself at most 100; `limit` over the maximum is
