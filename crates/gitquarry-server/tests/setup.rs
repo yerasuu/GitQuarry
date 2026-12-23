@@ -138,6 +138,10 @@ fn with_admin<'a>(driver_fields: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str
     fields
 }
 
+/// Nothing listens there: a round trip with the stored credentials fails there
+/// instead of reaching AWS, which is where a blank endpoint points.
+const CLOSED_ENDPOINT: &str = "https://127.0.0.1:1";
+
 fn s3_prefill() -> Prefill {
     Prefill {
         name: "main".to_string(),
@@ -145,7 +149,7 @@ fn s3_prefill() -> Prefill {
             backend: BackendConfig::S3(S3Params {
                 bucket: "my-bucket".to_string(),
                 region: Some("us-east-1".to_string()),
-                endpoint_url: None,
+                endpoint_url: Some(CLOSED_ENDPOINT.to_string()),
                 access_key_id: "AKIA".to_string(),
                 secret_access_key: "s3cret".to_string().into(),
                 path_style: true,
@@ -276,9 +280,9 @@ async fn a_blank_secret_is_reused_only_for_the_same_destination() {
     assert!(html.contains("s3: secret access key is empty"), "{html}");
 
     // Same destination: the blanks pass validation and the stored values are
-    // used for the real round trip (which then fails here, having no network
-    // S3 to reach — but never on a missing secret or passphrase).
-    let mut same = with_admin(&s3(""));
+    // used for the real round trip (which then fails on the closed endpoint,
+    // but never on a missing secret or passphrase).
+    let mut same = with_admin(&s3(CLOSED_ENDPOINT));
     same.retain(|(k, _)| *k != "passphrase");
     let (status, html) = wizard.post(&same).await;
     assert_eq!(status, 400);
