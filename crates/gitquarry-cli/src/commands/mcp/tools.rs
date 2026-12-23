@@ -28,6 +28,11 @@ pub enum Tool {
     Search,
     ListCommits,
     GetDiff,
+    ListMergeRequests,
+    GetMergeRequest,
+    ListIssues,
+    GetIssue,
+    ListIssueComments,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -117,7 +122,27 @@ struct SearchCodeArgs {
 #[schemars(inline)]
 enum SearchKind {
     Repos,
+    Merges,
     Commits,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(inline)]
+enum Status {
+    Open,
+    Closed,
+    All,
+}
+
+impl Status {
+    fn as_str(self) -> &'static str {
+        match self {
+            Status::Open => "open",
+            Status::Closed => "closed",
+            Status::All => "all",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -125,9 +150,12 @@ enum SearchKind {
 struct SearchArgs {
     /// The text to find: a fixed string ignoring case, not a pattern
     query: String,
-    /// `repos` matches name, description and topics; `commits` matches subjects
+    /// `repos` matches name, description and topics; `merges` finds merge
+    /// requests by title, description or number; `commits` matches subjects
     #[serde(rename = "type")]
     kind: SearchKind,
+    /// Only for `merges`: `closed` finds closed and merged ones (default open)
+    status: Option<Status>,
     /// Only this repo, as namespace/name
     repo: Option<String>,
     /// Only repos directly under this user or group
@@ -176,10 +204,108 @@ struct GetDiffArgs {
     lines: Option<u32>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListMergeRequestsArgs {
+    /// The repo, as namespace/name
+    repo: String,
+    /// `closed` lists closed and merged ones (default open)
+    status: Option<Status>,
+    /// Only those whose title or description contains this text, ignoring case
+    query: Option<String>,
+    /// Items per page (default 20)
+    #[schemars(range(min = 1, max = 100))]
+    limit: Option<u32>,
+    /// `next_cursor` of the previous page
+    cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GetMergeRequestArgs {
+    /// The repo, as namespace/name
+    repo: String,
+    /// The merge request's number
+    #[schemars(range(min = 1))]
+    number: u64,
+    /// First line of the description to answer, from 1 (default 1)
+    #[schemars(range(min = 1))]
+    start: Option<u64>,
+    /// Lines of the description to answer (default 400)
+    #[schemars(range(min = 1, max = 2000))]
+    lines: Option<u32>,
+    /// First comment to answer, from 1, the oldest (default 1)
+    #[schemars(range(min = 1))]
+    comments_start: Option<u64>,
+    /// First review to answer, from 1, the oldest (default 1)
+    #[schemars(range(min = 1))]
+    reviews_start: Option<u64>,
+    /// Comments to answer, and as many reviews (default 20)
+    #[schemars(range(min = 1, max = 100))]
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListIssuesArgs {
+    /// The repo, as namespace/name
+    repo: String,
+    /// Which to list (default open); an `is:` in `query` takes its place
+    status: Option<Status>,
+    /// Words to find in the title or body, and filters: `is:open`, `label:bug`,
+    /// `no:label`, `assignee:NAME`, `author:NAME`, `milestone:NUMBER`,
+    /// `sort:created-desc`, `sort:created-asc`, `sort:updated-desc`. Quote a
+    /// value with spaces: `label:"good first"`
+    query: Option<String>,
+    /// Items per page (default 20)
+    #[schemars(range(min = 1, max = 100))]
+    limit: Option<u32>,
+    /// `next_cursor` of the previous page
+    cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GetIssueArgs {
+    /// The repo, as namespace/name
+    repo: String,
+    /// The issue's number
+    #[schemars(range(min = 1))]
+    number: u64,
+    /// First line of the body to answer, from 1 (default 1)
+    #[schemars(range(min = 1))]
+    start: Option<u64>,
+    /// Lines of the body to answer (default 400)
+    #[schemars(range(min = 1, max = 2000))]
+    lines: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListIssueCommentsArgs {
+    /// The repo, as namespace/name
+    repo: String,
+    /// The issue's number
+    #[schemars(range(min = 1))]
+    number: u64,
+    /// Items per page (default 20)
+    #[schemars(range(min = 1, max = 100))]
+    limit: Option<u32>,
+    /// `next_cursor` of the previous page
+    cursor: Option<String>,
+}
+
+/// What a token's scopes let it read.
+#[derive(Debug, Clone, Copy)]
+pub struct Reads {
+    pub repos: bool,
+    pub tracker: bool,
+}
+
 impl Tool {
     /// In the order `tools/list` answers, which must stay the same between
     /// calls: clients cache the list and models are prompted with it.
-    pub const ALL: [Tool; 9] = [
+    pub const ALL: [Tool; 14] = [
         Tool::Whoami,
         Tool::ListRepos,
         Tool::GetRepo,
@@ -189,6 +315,11 @@ impl Tool {
         Tool::Search,
         Tool::ListCommits,
         Tool::GetDiff,
+        Tool::ListMergeRequests,
+        Tool::GetMergeRequest,
+        Tool::ListIssues,
+        Tool::GetIssue,
+        Tool::ListIssueComments,
     ];
 
     pub fn name(self) -> &'static str {
@@ -202,12 +333,31 @@ impl Tool {
             Tool::Search => "search",
             Tool::ListCommits => "list_commits",
             Tool::GetDiff => "get_diff",
+            Tool::ListMergeRequests => "list_merge_requests",
+            Tool::GetMergeRequest => "get_merge_request",
+            Tool::ListIssues => "list_issues",
+            Tool::GetIssue => "get_issue",
+            Tool::ListIssueComments => "list_issue_comments",
         }
     }
 
-    /// Whether the tool is any use only to a token with a `repo:*` scope.
-    pub fn needs_repo_scope(self) -> bool {
-        !matches!(self, Tool::Whoami)
+    /// Whether a token that reads `reads` can use the tool. The API keeps the
+    /// two areas apart: `repo:*` doesn't reach issues, nor `tracker:*` code.
+    pub fn is_usable(self, reads: Reads) -> bool {
+        match self {
+            Tool::Whoami => true,
+            Tool::ListIssues | Tool::GetIssue | Tool::ListIssueComments => reads.tracker,
+            Tool::ListRepos
+            | Tool::GetRepo
+            | Tool::GetTree
+            | Tool::GetBlob
+            | Tool::SearchCode
+            | Tool::Search
+            | Tool::ListCommits
+            | Tool::GetDiff
+            | Tool::ListMergeRequests
+            | Tool::GetMergeRequest => reads.repos,
+        }
     }
 
     pub fn definition(self) -> model::Tool {
@@ -232,7 +382,7 @@ impl Tool {
             )
             .with_input_schema::<SearchCodeArgs>(),
             Tool::Search => tool(
-                "Find repos, or commits by subject, across the repos this token can read. A page can be short, even empty, and still have a `next_cursor`. For file contents use search_code.",
+                "Find repos, merge requests, or commits by subject, across the repos this token can read. A page can be short, even empty, and still have a `next_cursor`. For file contents use search_code.",
             )
             .with_input_schema::<SearchArgs>(),
             Tool::ListCommits => tool("List a repo's commits, newest first.").with_input_schema::<ListCommitsArgs>(),
@@ -240,6 +390,26 @@ impl Tool {
                 "Show what changed between two revisions of a repo: the files, and a unified patch. A long patch comes back `truncated` with the `next_start` to go on from.",
             )
             .with_input_schema::<GetDiffArgs>(),
+            Tool::ListMergeRequests => tool(
+                "List a repo's merge requests, newest first. A long description is cut: get_merge_request reads it whole.",
+            )
+            .with_input_schema::<ListMergeRequestsArgs>(),
+            Tool::GetMergeRequest => tool(
+                "Show one merge request: description, branches, `head_sha`, conflicts, reviews and comments. Its patch is not here: when the source is a branch of the same repo, get_diff from the target branch to `head_sha` compares both as they are now. `note` says how to go on when something is left out.",
+            )
+            .with_input_schema::<GetMergeRequestArgs>(),
+            Tool::ListIssues => tool(
+                "List a repo's issues, newest first. A long body is cut: get_issue reads it whole.",
+            )
+            .with_input_schema::<ListIssuesArgs>(),
+            Tool::GetIssue => tool(
+                "Show one issue: body, status, labels, assignees, milestone and relations. A long body comes back `truncated` with the `next_start` to go on from. Its comments are in list_issue_comments.",
+            )
+            .with_input_schema::<GetIssueArgs>(),
+            Tool::ListIssueComments => tool(
+                "List an issue's comments, oldest first. `truncated` means some were cut to fit: a smaller `limit` shows more of each.",
+            )
+            .with_input_schema::<ListIssueCommentsArgs>(),
         };
         tool.with_annotations(ToolAnnotations::new().read_only(true).open_world(true))
     }
@@ -301,6 +471,7 @@ impl Tool {
                 };
                 let kind = match args.kind {
                     SearchKind::Repos => "repos",
+                    SearchKind::Merges => "merges",
                     SearchKind::Commits => "commits",
                 };
                 let mut url = client.url(&["search"])?;
@@ -309,6 +480,7 @@ impl Tool {
                     &[
                         ("type", Some(kind)),
                         ("q", Some(&args.query)),
+                        ("status", args.status.map(Status::as_str)),
                         ("repo", repo.as_deref()),
                         ("namespace", args.namespace.as_deref()),
                     ],
@@ -329,6 +501,48 @@ impl Tool {
                 page(client, url, args.limit, args.cursor).await
             }
             Tool::GetDiff => diff(client, parse(args)?).await,
+            Tool::ListMergeRequests => {
+                let args: ListMergeRequestsArgs = parse(args)?;
+                let mut url = repo_url(client, &args.repo, &["merges"]).await?;
+                append_query(
+                    &mut url,
+                    &[
+                        ("status", args.status.map(Status::as_str)),
+                        ("q", args.query.as_deref()),
+                    ],
+                );
+                page(client, url, args.limit, args.cursor).await
+            }
+            Tool::GetMergeRequest => merge_request(client, parse(args)?).await,
+            Tool::ListIssues => {
+                let args: ListIssuesArgs = parse(args)?;
+                let mut url = issues_url(client, &args.repo, &[]).await?;
+                append_query(
+                    &mut url,
+                    &[
+                        ("status", args.status.map(Status::as_str)),
+                        ("q", args.query.as_deref()),
+                    ],
+                );
+                page(client, url, args.limit, args.cursor).await
+            }
+            Tool::GetIssue => {
+                let args: GetIssueArgs = parse(args)?;
+                let (start, lines) = lines_from(args.start, args.lines)?;
+                let url = issues_url(client, &args.repo, &[&args.number.to_string()]).await?;
+                let mut body = client.get(url).await?;
+                if !cut::issue(&mut body, start, lines) {
+                    return Err(Error::usage("`start` is past the end of the body"));
+                }
+                Ok(body)
+            }
+            Tool::ListIssueComments => {
+                let args: ListIssueCommentsArgs = parse(args)?;
+                let url = issues_url(client, &args.repo, &[&args.number.to_string(), "comments"]).await?;
+                let mut body = whole_page(client, url, args.limit, args.cursor).await?;
+                cut::comments(&mut body);
+                Ok(body)
+            }
         }
     }
 }
@@ -358,14 +572,7 @@ async fn blob(client: &Client, args: GetBlobArgs) -> Result<Value> {
 }
 
 async fn diff(client: &Client, args: GetDiffArgs) -> Result<Value> {
-    let start = args.start.unwrap_or(1);
-    let lines = args.lines.unwrap_or(cut::DEFAULT_LINES);
-    if start == 0 {
-        return Err(Error::usage("`start` counts from 1"));
-    }
-    if !(1..=cut::MAX_LINES).contains(&lines) {
-        return Err(Error::usage(format!("`lines` must be from 1 to {}", cut::MAX_LINES)));
-    }
+    let (start, lines) = lines_from(args.start, args.lines)?;
     let mut url = repo_url(client, &args.repo, &["diff"]).await?;
     append_query(
         &mut url,
@@ -382,26 +589,70 @@ async fn diff(client: &Client, args: GetDiffArgs) -> Result<Value> {
     Ok(body)
 }
 
+async fn merge_request(client: &Client, args: GetMergeRequestArgs) -> Result<Value> {
+    let (start, lines) = lines_from(args.start, args.lines)?;
+    let part = cut::MergeRequestPart {
+        start,
+        lines,
+        comments_start: from_one("comments_start", args.comments_start)?,
+        reviews_start: from_one("reviews_start", args.reviews_start)?,
+        limit: item_limit(args.limit)?,
+    };
+    let url = repo_url(client, &args.repo, &["merges", &args.number.to_string()]).await?;
+    let mut body = client.get(url).await?;
+    if !cut::merge_request(&mut body, &part) {
+        return Err(Error::usage("`start` is past the end of the description"));
+    }
+    Ok(body)
+}
+
+fn from_one(name: &str, start: Option<u64>) -> Result<u64> {
+    match start.unwrap_or(1) {
+        0 => Err(Error::usage(format!("`{name}` counts from 1"))),
+        start => Ok(start),
+    }
+}
+
+/// The `start` and `lines` of a text to answer.
+fn lines_from(start: Option<u64>, lines: Option<u32>) -> Result<(u64, u32)> {
+    let start = from_one("start", start)?;
+    let lines = lines.unwrap_or(cut::DEFAULT_LINES);
+    if !(1..=cut::MAX_LINES).contains(&lines) {
+        return Err(Error::usage(format!("`lines` must be from 1 to {}", cut::MAX_LINES)));
+    }
+    Ok((start, lines))
+}
+
+fn item_limit(limit: Option<u32>) -> Result<u32> {
+    let limit = limit.unwrap_or(DEFAULT_ITEMS);
+    if !(1..=MAX_ITEMS).contains(&limit) {
+        return Err(Error::usage(format!("`limit` must be from 1 to {MAX_ITEMS}")));
+    }
+    Ok(limit)
+}
+
 fn parse<T: DeserializeOwned>(args: JsonObject) -> Result<T> {
     serde_json::from_value(Value::Object(args)).map_err(|e| Error::usage(format!("invalid arguments: {e}")))
 }
 
 /// One page of the listing at `url`, its long strings cut.
-async fn page(client: &Client, mut url: Url, limit: Option<u32>, cursor: Option<String>) -> Result<Value> {
-    let limit = limit.unwrap_or(DEFAULT_ITEMS);
-    if !(1..=MAX_ITEMS).contains(&limit) {
-        return Err(Error::usage(format!("`limit` must be from 1 to {MAX_ITEMS}")));
-    }
-    append_query(
-        &mut url,
-        &[("limit", Some(&limit.to_string())), ("cursor", cursor.as_deref())],
-    );
-    let mut body = client.get(url).await?;
+async fn page(client: &Client, url: Url, limit: Option<u32>, cursor: Option<String>) -> Result<Value> {
+    let mut body = whole_page(client, url, limit, cursor).await?;
     // Only the items: a cut cursor would not open.
     if let Some(items) = body.get_mut("items") {
         cut::fields(items);
     }
     Ok(body)
+}
+
+/// One page of the listing at `url` as the API answers it, nothing cut.
+async fn whole_page(client: &Client, mut url: Url, limit: Option<u32>, cursor: Option<String>) -> Result<Value> {
+    let limit = item_limit(limit)?;
+    append_query(
+        &mut url,
+        &[("limit", Some(&limit.to_string())), ("cursor", cursor.as_deref())],
+    );
+    client.get(url).await
 }
 
 fn repo_name(raw: &str) -> Result<RepoName> {
@@ -423,4 +674,39 @@ async fn repo_url(client: &Client, repo: &str, segments: &[&str]) -> Result<Url>
     let mut path = vec!["repos", uid.as_str()];
     path.extend_from_slice(segments);
     client.url(&path)
+}
+
+/// `<repo>/issues/<segments>`. `GET /repos` lists nothing to a token without
+/// a `repo:*` scope, so the repo is then looked for among those `whoami`
+/// says the token names.
+async fn issues_url(client: &Client, repo: &str, segments: &[&str]) -> Result<Url> {
+    let name = repo_name(repo)?;
+    let uid = match repo_uid(client, &name).await {
+        Err(e) if e.is_not_found() => named_uid(client, &name).await?.ok_or(e)?,
+        found => found?,
+    };
+    let mut path = vec!["repos", uid.as_str(), "issues"];
+    path.extend_from_slice(segments);
+    client.url(&path)
+}
+
+async fn named_uid(client: &Client, repo: &RepoName) -> Result<Option<String>> {
+    let full_name = repo.to_string();
+    let mut cursor = None;
+    loop {
+        let mut body = whole_page(client, client.url(&["whoami"])?, Some(MAX_ITEMS), cursor).await?;
+        let named = &mut body["scopes"];
+        let items = named["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if let Some(uid) = items
+            .iter()
+            .find(|item| item["repo"] == full_name)
+            .and_then(|item| item["repo_uid"].as_str())
+        {
+            return Ok(Some(uid.to_string()));
+        }
+        cursor = match named["next_cursor"].take() {
+            Value::String(next) => Some(next),
+            _ => return Ok(None),
+        };
+    }
 }
