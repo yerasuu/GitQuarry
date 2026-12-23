@@ -130,7 +130,8 @@ serves for the running version.
 
 ### Fixed
 
-- A repository listing that filled in a missing slug no longer shows the update time from before the write.
+- A repository listing that filled in a missing slug no longer shows the update
+  time from before the write.
 - An assignee, reviewer or required reviewer who no longer holds a grant on
   the repo no longer makes saving the merge request, issue or repo setting
   fail: stored names are kept, and only newly added ones need a grant.
@@ -238,7 +239,28 @@ serves for the running version.
   every view, and ignores a root `ISSUE_TEMPLATE.md` over 64 KiB, as it did
   those in `.gitquarry/ISSUE_TEMPLATE/`.
 - The `#` and `@` completion (`/_issues/suggest`, `/_users/suggest`) answers
-  429 past 120 lookups a minute per account.
+  429 past 120 lookups a minute per account. `@` offers only people with a
+  grant on the repo, and lists the members of its groups only to their own
+  members and to admins.
+- Below Developer on a repo, an issue's dependencies can only be edited when
+  every other issue whose "blocks" or "blocked by" list would change was
+  opened by the same user and isn't locked; otherwise the whole edit is
+  refused with a 403. Before, anyone who could file an issue could rewrite
+  those lists on anyone else's. The request core sends the tracker gained
+  `is_moderator` (absent means no), so upgrade core and `gitquarry-tracker`
+  together.
+- Issue assignees, merge request assignees and reviewers, and a repo's
+  required reviewers must now hold a grant on the repo: an explicit
+  permission, one through its groups, or ownership of its namespace.
+  `default_permission` and being a global admin don't count. An unknown
+  account and one without a grant get the same answer ("can't be assigned on
+  this repo" or "can't be requested as a reviewer on this repo"), so these
+  fields no longer reveal which accounts exist. Saving a list that still names
+  someone without a grant is refused until they are granted one or removed.
+- A web page no longer shows the tracker's error text when
+  `gitquarry-tracker` refuses the server's own call (a wrong internal token or
+  mismatched versions). It shows a generic error and the detail goes to the
+  log.
 - A deleted repository is no longer readable while it waits to be purged. Its pages, raw files and merge requests answered anyone who could read it before, on the web and through the federation API (`/_api/pulls`, `/_api/repos`). It now answers as a repository that doesn't exist, except to an admin on the web, and no list shows it. Nor can it be changed: whoever had write permission could still create or delete its tags, branches and releases, upload assets and save its settings from the web. Only restoring it is left to its owner.
 - A fork's page and a merge request from a fork no longer name the other repository to someone who can't see it listed. In `/_api/v1`, a merge request's `source_repo` is `null` when the fork is deleted or the token can't see it; `source_repo_uid` is unchanged.
 - `GET /_api/v1/whoami` no longer gives the name of a deleted repository the token names, or the permissions on it: they are `null` until it is restored.
