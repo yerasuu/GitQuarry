@@ -928,6 +928,36 @@ async fn refs_git_refuses_do_not_keep_the_others_from_being_written() {
     }
 }
 
+/// The branches that can be read are followed in the next fetches too, which
+/// used to delete and create a made-up name in one go.
+#[tokio::test]
+async fn branches_whose_names_are_not_utf8_do_not_keep_the_others_from_being_written() {
+    let mirror = CappedMirror::new("refs/heads/b").await;
+    mirror.refs.not_utf8.store(true, Ordering::SeqCst);
+    for count in [3, 6, 2] {
+        mirror.fetch(count).await.unwrap();
+
+        let expected: Vec<_> = (0..count).map(|n| format!("refs/heads/b{n:07}")).collect();
+        let held = git(&mirror.path, &["for-each-ref", "--format=%(refname)"]).await;
+        assert_eq!(held.lines().collect::<Vec<_>>(), expected);
+    }
+}
+
+/// An earlier version wrote such a branch under a name the peer never had.
+#[tokio::test]
+async fn a_made_up_branch_name_in_a_mirror_goes_with_the_next_fetch() {
+    let mirror = CappedMirror::new("refs/heads/b").await;
+    mirror.fetch(1).await.unwrap();
+    let made_up = "refs/heads/caf\u{fffd}";
+    git(&mirror.path, &["update-ref", made_up, "refs/heads/b0000000"]).await;
+    mirror.refs.not_utf8.store(true, Ordering::SeqCst);
+
+    mirror.fetch(1).await.unwrap();
+
+    let held = git(&mirror.path, &["for-each-ref", "--format=%(refname)"]).await;
+    assert_eq!(held.trim(), "refs/heads/b0000000");
+}
+
 /// `git update-ref` run by this process on `mirror`, stopped before it has read
 /// all of its input.
 async fn freeze_ref_writer(mirror: &Path) -> Frozen {

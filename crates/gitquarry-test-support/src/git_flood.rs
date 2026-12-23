@@ -46,7 +46,13 @@ pub struct ManyRefs {
     pub prefix: String,
     /// Whether it also lists [`refused_refs`]. Read at every request.
     pub refused: AtomicBool,
+    /// Whether it also lists [`NOT_UTF8`]. Read at every request.
+    pub not_utf8: AtomicBool,
 }
+
+/// Branches in Latin-1, which git takes as it does any other name. Decoded with
+/// U+FFFD for what can't be read, both are called the same.
+const NOT_UTF8: [&[u8]; 2] = [b"refs/heads/caf\xe9", b"refs/heads/caf\xe8"];
 
 impl ManyRefs {
     pub fn new(count: usize, prefix: &str) -> Arc<Self> {
@@ -54,6 +60,7 @@ impl ManyRefs {
             count: count.into(),
             prefix: prefix.to_string(),
             refused: false.into(),
+            not_utf8: false.into(),
         })
     }
 }
@@ -91,6 +98,13 @@ pub async fn many_refs_remote(refs: Arc<ManyRefs>) -> String {
                         .into_iter()
                         .filter(|_| refs.refused.load(Ordering::SeqCst)),
                 )
+                .map(|(name, oid)| (name.into_bytes(), oid))
+                .chain(
+                    NOT_UTF8
+                        .iter()
+                        .filter(|_| refs.not_utf8.load(Ordering::SeqCst))
+                        .map(|name| (name.to_vec(), oid.clone())),
+                )
                 .collect();
             let pack = Arc::clone(&pack);
             tokio::spawn(async move { answer_many_refs(socket, &listed, &pack).await.ok() });
@@ -99,7 +113,7 @@ pub async fn many_refs_remote(refs: Arc<ManyRefs>) -> String {
     format!("http://{addr}")
 }
 
-async fn answer_many_refs(mut socket: TcpStream, refs: &[(String, String)], pack: &[u8]) -> std::io::Result<()> {
+async fn answer_many_refs(mut socket: TcpStream, refs: &[(Vec<u8>, String)], pack: &[u8]) -> std::io::Result<()> {
     let mut answer = Vec::new();
     if start_answer(&mut socket).await? {
         for part in pack.chunks(60_000) {
@@ -108,7 +122,9 @@ async fn answer_many_refs(mut socket: TcpStream, refs: &[(String, String)], pack
     } else {
         for (n, (name, oid)) in refs.iter().enumerate() {
             let capabilities = if n == 0 { "\0side-band-64k ofs-delta" } else { "" };
-            answer.extend(packet(format!("{oid} {name}{capabilities}\n").as_bytes()));
+            answer.extend(packet(
+                &[oid.as_bytes(), b" ", name, capabilities.as_bytes(), b"\n"].concat(),
+            ));
         }
     }
     answer.extend(b"0000");

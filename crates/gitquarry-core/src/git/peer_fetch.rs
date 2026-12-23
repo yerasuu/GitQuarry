@@ -94,7 +94,8 @@ const MAX_UPDATES: usize = 2 * MAX_STDOUT;
 /// manifest-diff loop.
 ///
 /// A ref the peer has and git refuses to write is left out, with a warning,
-/// and doesn't fail the fetch: see [`apply_ref_changes`].
+/// and doesn't fail the fetch: see [`apply_ref_changes`]. So is one whose name
+/// isn't UTF-8, which nothing here could ask for by its name.
 ///
 /// The URL is peer-controlled, so it goes after `--end-of-options` like
 /// every other untrusted arg this module passes to git.
@@ -144,7 +145,7 @@ pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl, limits: &
             return Err(e);
         }
     };
-    apply_updates(bare_repo, &String::from_utf8_lossy(&updates), limits).await?;
+    apply_updates(bare_repo, &updates, limits).await?;
 
     if let Some(target) = remote_head_symref(peer, limits).await?
         && list_refs(bare_repo).await?.iter().any(|r| r == &target)
@@ -157,16 +158,32 @@ pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl, limits: &
 /// Makes the changes `git fetch --porcelain` printed (`<flag> <old id> <new
 /// id> <ref>`, with an id of zeros for no ref), if the mirror stays within
 /// `limits.max_refs` with them.
-async fn apply_updates(bare_repo: &Path, printed: &str, limits: &PeerFetchLimits) -> Result<()> {
+async fn apply_updates(bare_repo: &Path, printed: &[u8], limits: &PeerFetchLimits) -> Result<()> {
     let is_none = |oid: &str| oid.bytes().all(|b| b == b'0');
+    let unreadable = |line: &[u8]| {
+        let line = String::from_utf8_lossy(line);
+        anyhow!("git fetch printed an update that can't be read: {line:?}")
+    };
     let mut updates = Vec::new();
     let mut deletes = Vec::new();
     let mut added = 0;
-    for line in printed.lines() {
+    let mut not_utf8 = 0;
+    for line in printed.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
         // The flag of a fast-forward is a space.
-        let mut fields = line.get(2..).unwrap_or_default().splitn(3, ' ');
+        let mut fields = line.get(2..).unwrap_or_default().splitn(3, |b| *b == b' ');
         let (Some(old), Some(new), Some(name)) = (fields.next(), fields.next(), fields.next()) else {
-            bail!("git fetch printed an update that can't be read: {line:?}");
+            return Err(unreadable(line));
+        };
+        // Written with U+FFFD in place of what can't be read, it would be a
+        // branch the peer doesn't have: the next fetch deletes and creates that
+        // one name, which git refuses along with every other change, as it does
+        // for two names that differ in those bytes only.
+        let Ok(name) = str::from_utf8(name) else {
+            not_utf8 += 1;
+            continue;
+        };
+        let (Ok(old), Ok(new)) = (str::from_utf8(old), str::from_utf8(new)) else {
+            return Err(unreadable(line));
         };
         if is_none(new) {
             deletes.push(name.to_owned());
@@ -176,6 +193,13 @@ async fn apply_updates(bare_repo: &Path, printed: &str, limits: &PeerFetchLimits
             added += weigh_refs(std::iter::once(name));
         }
         updates.push((name.to_owned(), new.to_owned()));
+    }
+    if not_utf8 > 0 {
+        tracing::warn!(
+            mirror = %bare_repo.display(),
+            count = not_utf8,
+            "refs of a peer whose names aren't UTF-8 were left out of a fetch"
+        );
     }
     let held = weigh_refs(list_refs(bare_repo).await?.iter());
     let deleted = weigh_refs(deletes.iter());
