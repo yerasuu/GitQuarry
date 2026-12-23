@@ -558,6 +558,38 @@ async fn a_version_delete_leaves_a_namespace_that_took_the_name_meanwhile_alone(
     assert_eq!(bucket.keys("artifacts/pkg/npm/pkg/versions/").await.len(), 1);
 }
 
+/// The delete comes while the publish, its version already stored, waits for
+/// its blob to have no mark.
+#[tokio::test]
+async fn a_publish_whose_version_is_deleted_before_it_ends_does_not_succeed() {
+    for whole_package in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let bucket = Bucket::new(dir.path());
+        let alice = user('a');
+
+        let (other, owner) = (bucket.clone(), alice.clone());
+        let racing = interleaved(&bucket, Op::Get, "quota/reclaiming/", async move {
+            if whole_package {
+                other.delete_package(&owner, "pkg").await.unwrap();
+            } else {
+                other.delete_version(&owner, "pkg", "1.0.0").await.unwrap();
+            }
+        });
+        let refused = racing.publish(&alice, "pkg", "1.0.0", b"bytes").await;
+        assert_eq!(
+            refusal(&refused),
+            Some(&Refused::PackageBeingDeleted),
+            "{whole_package}"
+        );
+        assert_eq!(
+            bucket.keys("artifacts/pkg/npm/pkg/versions/").await,
+            Vec::<String>::new()
+        );
+        assert!(!bucket.has_blob(b"bytes").await, "{whole_package}");
+        assert_eq!(bucket.used(&alice).await, 0, "{whole_package}");
+    }
+}
+
 /// Publishes and deletes of the same bytes, by two owners and through two
 /// `Removals`: whatever is left must be whole and paid for exactly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

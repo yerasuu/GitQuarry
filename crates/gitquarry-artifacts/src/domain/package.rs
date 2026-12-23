@@ -4,6 +4,7 @@
 //! Phase 1).
 
 use crate::config::Limits;
+use crate::domain::removal::Target;
 use crate::error::Refused;
 use crate::storage::blob::{self, HashedSource};
 use crate::storage::package::{self, PackageFile, PackageMeta, PackageVersionMeta};
@@ -225,9 +226,18 @@ pub async fn publish_version(
             Cas::Ok => stored_record = true,
             Cas::Conflict => return Err(Refused::VersionExists.into()),
         }
-        let settled = settle(backend, cipher, removals, format, name, new.owner, &blobs).await;
+        let target = Target {
+            owner: new.owner,
+            format,
+            name,
+        };
+        let settled = settle(backend, cipher, removals, &target, new.version, &blobs).await;
         if settled.is_err() {
             stored_record = !withdraw(backend, cipher, format, name, &version_meta).await;
+            // `settle` may have put blobs back after the delete that removed
+            // the version had reclaimed them.
+            let blobs = version_meta.files.iter().map(|file| file.sha256.clone()).collect();
+            reclaim::reclaim(backend, cipher, removals, new.owner, &blobs).await;
         }
         settled
     }
@@ -267,21 +277,20 @@ pub async fn publish_version(
 ///
 /// # Errors
 ///
-/// [`Refused::PackageBeingDeleted`] if the package is being deleted or is
-/// gone; a blob still being reclaimed after a long wait; or a storage
+/// [`Refused::PackageBeingDeleted`] if the package is being deleted, or it or
+/// the version is gone; a blob still being reclaimed after a long wait; or a storage
 /// failure. The version must then be withdrawn.
 async fn settle(
     backend: &dyn Backend,
     cipher: &Cipher,
     removals: &Removals,
-    format: &str,
-    name: &str,
-    owner: &NamespaceOwner,
+    target: &Target<'_>,
+    version: &str,
     blobs: &[(&HashedSource<'_>, bool)],
 ) -> Result<()> {
+    let owner = target.owner;
     removals.claim(backend, cipher).await?;
-    let (meta, _) = package::get_package(backend, cipher, format, name).await?;
-    if meta.is_none_or(|meta| meta.deleting || meta.owner.as_ref() != Some(owner)) {
+    if !takes_versions(backend, cipher, target).await? {
         return Err(Refused::PackageBeingDeleted.into());
     }
     for (source, _) in blobs {
@@ -297,7 +306,19 @@ async fn settle(
             }
         }
     }
+    // The wait for a mark is a wait for a delete, which may have been of this
+    // version or of the whole package.
+    let (stored, _) = package::get_package_version(backend, cipher, target.format, target.name, version).await?;
+    if stored.is_none() || !takes_versions(backend, cipher, target).await? {
+        return Err(Refused::PackageBeingDeleted.into());
+    }
     Ok(())
+}
+
+/// Whether the package is there, `target`'s, and no delete of it has started.
+async fn takes_versions(backend: &dyn Backend, cipher: &Cipher, target: &Target<'_>) -> Result<bool> {
+    let (meta, _) = package::get_package(backend, cipher, target.format, target.name).await?;
+    Ok(meta.is_some_and(|meta| !meta.deleting && meta.owner.as_ref() == Some(target.owner)))
 }
 
 /// Takes back the version record this publish stored. `false` if this call

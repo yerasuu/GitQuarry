@@ -204,6 +204,9 @@ serves for the running version.
   one that ends last answers 404.
 - Deleting a package with an invalid name, version or body no longer tells an
   existing namespace you can't read (400) from one that doesn't exist (404).
+- Publishing a version that is deleted before the publish ends answers 409
+  `package_deleting` instead of 201, and its files are no longer left stored and
+  charged.
 - `gitquarry restore <snapshot-id>` copies from the replica the package files
   that the restored packages need and the live bucket lacks, after verifying
   them, and lists the ones the backup doesn't hold. It used to bring back
