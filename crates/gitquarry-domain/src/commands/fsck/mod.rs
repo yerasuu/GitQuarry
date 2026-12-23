@@ -21,9 +21,12 @@
 //! `--archived-credentials` runs a different check instead, see
 //! [`archived_credentials`]. `--unfinished-repos` is another one, see
 //! [`unfinished_repos`].
+//!
+//! `--inherited-data` only reports, see [`inherited_data`].
 
 mod archived_credentials;
 mod git;
+mod inherited_data;
 mod unfinished_repos;
 
 use anyhow::{Context, Result, bail};
@@ -39,6 +42,7 @@ usage:
   gitquarry fsck [--bucket NAME] [--apply]
   gitquarry fsck --archived-credentials [--bucket NAME] [--apply]
   gitquarry fsck --unfinished-repos [--bucket NAME] [--apply]
+  gitquarry fsck --inherited-data [--bucket NAME]
   gitquarry fsck --git [--repo NAME] [--tmp-dir PATH] [--timeout SECS] [--bucket NAME]
 
 Scans every repo under repos/ looking for objects that gitquarry doesn't
@@ -70,6 +74,13 @@ nothing changed since. Without --apply nothing is written, and it says how long
 each one has left. A repo that lost its refs.json is listed too, never deleted.
 --apply is refused on a backup's replica.
 
+With --inherited-data it lists the forks and repos made from a template that
+hold draft releases, release trash or issues, comments, board and milestones
+of the repo they were copied from: copies took them until that was fixed.
+Each finding says how sure it is ('certain', 'likely' or 'possible') and why.
+Report only, nothing is written or deleted, keys and counts but never
+contents. Exit 0 with or without findings, 1 if something couldn't be read.
+
 With --git it checks that every object each repo's refs reach is in the
 bucket's packs ('git fsck --connectivity-only' on a temporary local copy),
 for --repo NAME or, without it, every repo. Report only, nothing is written
@@ -94,6 +105,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let mut apply = false;
     let mut archived_credentials = false;
     let mut unfinished = false;
+    let mut inherited = false;
     let mut git_check = false;
     let mut repo_arg: Option<String> = None;
     let mut tmp_dir: Option<std::path::PathBuf> = None;
@@ -105,6 +117,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             "--apply" => apply = true,
             "--archived-credentials" => archived_credentials = true,
             "--unfinished-repos" => unfinished = true,
+            "--inherited-data" => inherited = true,
             "--git" => git_check = true,
             "--repo" => repo_arg = Some(it.next().cloned().context("--repo needs a value")?),
             "--tmp-dir" => tmp_dir = Some(it.next().context("--tmp-dir needs a value")?.into()),
@@ -139,6 +152,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
     if unfinished && (git_check || archived_credentials) {
         bail!("--unfinished-repos doesn't combine with --git or --archived-credentials\n\n{USAGE}");
     }
+    if inherited && (apply || archived_credentials || git_check || unfinished) {
+        bail!("--inherited-data only reports, on its own: it doesn't combine with --apply or another check\n\n{USAGE}");
+    }
 
     let config_path = config::Config::resolve_path()?;
     let conf =
@@ -169,6 +185,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
             gitquarry_core::crypto::bootstrap::open_cipher(backend.as_ref(), bucket_cfg.passphrase.expose()).await?;
         gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
         return unfinished_repos::run(&backend, &cipher, apply).await;
+    }
+    if inherited {
+        // Never creates one: a report leaves the bucket as it was.
+        let cipher =
+            gitquarry_core::crypto::bootstrap::open_cipher(backend.as_ref(), bucket_cfg.passphrase.expose()).await?;
+        gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
+        return inherited_data::run(&backend, &std::sync::Arc::new(cipher)).await;
     }
     if archived_credentials {
         return archived_credentials::run(backend.as_ref(), apply).await;

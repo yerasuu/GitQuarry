@@ -109,6 +109,7 @@ serves for the running version.
 - `gitquarry fsck --unfinished-repos [--apply]` lists what a fork left in the
   bucket when the server was killed half-way. It is deleted only by a run with
   `--apply` at least 24 hours after another one that found it exactly the same.
+- `gitquarry fsck --inherited-data` lists the forks and repos made from a template that still hold drafts, release trash, issues, board or milestones of the repo they were copied from, and how sure each finding is. It deletes nothing.
 - `gitquarry repos list --usage` and `gitquarry repos reconcile-usage`.
 - `gitquarry recreate-repo-config UID [--name NAMESPACE/NAME] [--apply]`: gives a repository whose `config.json` is missing a new one, private and with no owner, without touching its refs. For a repository with no backup to restore it from, or whose refs must not go back to the backup's. It lists the accounts that still reach the repository through a grant of their own.
 - `/_peers` sets a linked peer's own public rate limit (requests per window

@@ -100,6 +100,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry fsck --git [--repo NAME] [--tmp-dir PATH] [--timeout SECS]` | Check that every object a repo's refs reach is in the bucket's packs (`git fsck --connectivity-only` on a temporary copy rebuilt from the bucket), for one repo or all, and that git can write every ref (a branch that is not a commit is in no clone). Report only; exit 1 if a repo fails or can't be rebuilt. Each repo is downloaded whole under `--tmp-dir` (default the system temp dir, often a tmpfs; there is no free-space pre-check, so size it for the largest repo) and git is killed after `--timeout` seconds (default 900). Only meaningful on a quiet repo: a push or repack during the check can report a healthy repo as broken |
 | `gitquarry fsck --archived-credentials [--apply]` | Count, per collection, the sealed copies the storage archived of deleted users, personal and federation access tokens, peer credentials, external or publish mirrors and webhooks (counts only, never contents). `--apply` forgets them and counts again; exit 0 none left, 1 a copy is left or the bucket failed. Without `--apply` nothing changes |
 | `gitquarry fsck --unfinished-repos [--apply]` | List what forks and other repo creations left under `repos/<uid>/` when the server was killed half-way (objects with neither `refs.json` nor `config.json`). Deleting takes two runs with `--apply`: the first notes what is there (`.conf/unfinished-creations/`), and one at least 24 hours later deletes it if nothing changed since; any change starts the wait again, so a copy under way in another instance is left alone. A repo that lost its `refs.json` is listed and never deleted. `--apply` is refused on a backup's replica (`.conf/replica.json`). Without `--apply` nothing is written. Exit 1 if one couldn't be noted or deleted |
+| `gitquarry fsck --inherited-data` | List the forks and template copies that hold draft releases, release trash or issues, board and milestones of the repo they were copied from, and how sure each finding is, see [Data a copy inherited](#data-a-copy-inherited). Report only; exit 0 with or without findings, 1 if something couldn't be read |
 | `gitquarry repack <repo> [--max-pack-size BYTES] [--apply]` | Consolidate a repo's accumulated packs into as few as fit under the cap (1 GiB by default); keeps the objects of refs an external mirror deleted that can still be restored. Safe beside a running server of this version or later: a push or merge in progress notices and uploads again. Stop a server up to 0.7.0 first, it can lose that push |
 | `gitquarry repos list\|archive\|unarchive\|delete\|restore\|move NAMESPACE\|visibility VALUE\|purge\|reconcile-usage [SELECTORS] [--apply --plan-digest HEX] [--json]` | Bulk repo management, see [Bulk repo management](#bulk-repo-management) |
 | `gitquarry mirror deletions --repo OWNER/NAME [--mirror ID]` | List each external mirror's queued deletions and the records of those it applied (`restorable`, `restored`, `expired`) |
@@ -217,6 +218,39 @@ CARGO_TARGET_DIR=~/.cache/gq-bench GQ_BENCH_COMMITS=10100 GQ_BENCH_RUNS=3 script
   `GQ_BENCH_S3_BUCKET`, `GQ_BENCH_S3_ACCESS_KEY`, `GQ_BENCH_S3_SECRET_KEY`) and
   runs `scripts/bench-delay-proxy.py` in front of it. Point it only at a local
   emulator, never at a real bucket or real credentials.
+
+## Data a copy inherited
+
+Until this was fixed, a fork or a repo made from a template took all of its
+source's draft releases, release trash (with the files) and tracker data:
+issues, comments (deleted ones included), board and milestones. Copies made
+since don't, and the ones made before keep theirs. `gitquarry fsck
+--inherited-data` lists them. It never writes or deletes, and prints keys (a
+release's has its tag) and counts, not titles or text. It reads every issue,
+milestone and release of the bucket, so it takes a while on a large one.
+
+Nothing in the bucket marks an entry as copied, so each finding says how sure
+it is:
+
+| Level | Meaning |
+|---|---|
+| `certain` | The same entry (same key and creation date, and author where it has one) is in the repo this one was forked from or in an older one. For a draft, also that it was one when it was copied |
+| `likely` | The entry is older than the repo, but no repo it could come from has it now (the source was purged, or the entry deleted there). Also a board with the same cards as the source's |
+| `possible` | It may be the repo's own: a release a mirror's sync wrote, a published release that was made a draft after the copy, a draft that was published in the copy, a board beside other inherited data, or two repos with the same entry and no date to tell which is the copy |
+
+A repo's date and source come from its `config.json` (`created_at`,
+`forked_from`). Repos from before 0.7.0 have no `created_at` there; the audit
+trail's `repo.fork` and `repo.create` entries are used for those, followed back
+through the renames. What it can't find:
+
+- in a repo with no date in either place, entries that no other repo holds;
+- a board on its own in a copy whose source isn't recorded (one made from a
+  template), since a board has no date;
+- files left under `releases/<tag>/assets/` that no trash record lists;
+- entries with no creation date.
+
+A clock that was wrong when the repo or the entry was made can make an entry
+look older than its repo. Look at each finding before deleting anything.
 
 ## Bulk repo management
 

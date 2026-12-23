@@ -102,7 +102,7 @@ async fn deleting_takes_two_applies_a_day_apart() {
 fn it_does_not_combine_with_the_other_checks() {
     let dir = tempfile::tempdir().unwrap();
     let (_bucket, config) = setup(dir.path());
-    for other in ["--git", "--archived-credentials"] {
+    for other in ["--git", "--archived-credentials", "--inherited-data"] {
         let (ok, out) = fsck(&config, &[other]);
         assert!(!ok && out.contains("doesn't combine"), "{other}: {out}");
     }

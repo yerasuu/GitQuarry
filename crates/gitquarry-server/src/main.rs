@@ -26,7 +26,8 @@
 //!   new 0600 file and prints how to roll it out — see [`gitquarry::rotate`].
 //! - `fsck`: human-run, checks for stray objects, with `--archived-credentials`
 //!   for archived copies of deleted credentials, or with `--unfinished-repos` for
-//!   what killed forks left — see [`gitquarry_domain::commands::fsck`].
+//!   what killed forks left; `--inherited-data` reports what copies took from
+//!   their source — see [`gitquarry_domain::commands::fsck`].
 //! - `repack`: human-run, consolidates a repo's packs, keeping the objects of
 //!   refs an external mirror deleted that can still be restored — see
 //!   [`gitquarry_domain::commands::repack`].

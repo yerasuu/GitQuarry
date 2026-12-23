@@ -65,6 +65,9 @@ tracker = ["gitquarry-webui/tracker", "gitquarry-core/tracker"]
 
 [dev-dependencies]
 gitquarry-test-support = { workspace = true }
+# Seeds tracker data through its own storage code (tests/fsck_inherited_data.rs);
+# never a production dependency (see [features] above).
+gitquarry-tracker = { path = "../gitquarry-tracker" }
 reqwest = { workspace = true, features = ["form"] }
 # A local TLS server that records the key-exchange group clients negotiate.
 rustls = { workspace = true }

@@ -1879,6 +1879,7 @@ dependencies = [
  "gitquarry-i18n",
  "gitquarry-mirror-external",
  "gitquarry-test-support",
+ "gitquarry-tracker",
  "gitquarry-webui",
  "gitquarry-wire",
  "rand 0.10.3",
@@ -2033,6 +2034,7 @@ name = "gitquarry-domain"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "futures",
  "gitquarry-core",
  "gitquarry-test-support",
  "s3db",
