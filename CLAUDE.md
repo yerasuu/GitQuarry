@@ -110,6 +110,18 @@ One binary, `gitquarry` (`crates/gitquarry-server`), over `gitquarry-core` (ssh,
 - No theoretically perfect mocks. Use fixtures, temp files, real
   data when feasible.
   
+## Validation flow
+
+Development doesn't wait for the heavy tests.
+
+1. On the branch: `cargo fmt`, check, clippy and the test files the change touches. Merge into `develop` with that.
+2. The board task stays open, tagged `rtx`, with a comment naming the commit.
+3. `scripts/rtx.sh test` runs the full gate on `develop` on the `rtx` machine and tags the commit `rtx-ok/<sha>` or
+   `rtx-fail/<sha>` (local tags, never pushed). `scripts/rtx.sh pending` lists what is still unvalidated.
+4. Green: close the `rtx` tasks whose commits it covers. Red: each failure gets its own task and a fix on a new
+   branch, forward on `develop`, never rewriting it; validate again.
+5. `master` and release tags only from a commit tagged `rtx-ok/`. Stress runs: `scripts/rtx.sh stress`.
+
 ## Commits
 
 - One logical change each. Message is one line, imperative, no body.
@@ -192,6 +204,7 @@ no existing tag fits, and record it here.
 - Area, one or two per entry: `storage`, `crypto`, `ssh`, `http`, `webui`,
   `auth`, `federation`, `backup`, `mirror`, `security`, `release`, `ops`,
   `modules` (the parked `feature/*` modules), `brain` (the board itself).
+- `rtx`: merged, waiting for the full validation on the `rtx` machine (Validation flow).
 - Type, on every task: the Conventional Commits type its commits carry
   (or will) — `feat`, `fix`, `perf`, `refactor`, `style`, `docs`, `test`,
   `build`, `ci`, `chore`. A task whose work lands as two types takes both
