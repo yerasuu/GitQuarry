@@ -54,7 +54,8 @@ pub struct BucketConfig {
     /// [`crate::storage::build_backend`] wraps this bucket's driver in.
     /// Missing entirely from `gitquarry.toml` (or any field within it) falls
     /// back to `s3db`'s own defaults — a 10k-entry/30s-TTL cache and
-    /// 64/32/16 concurrent get/put/list.
+    /// 64/32/16 concurrent get/put/list. `cache.ttl` doesn't lengthen the
+    /// two seconds authentication and permission reads are cached for.
     #[serde(default)]
     pub resilience: ResilienceConfig,
 }

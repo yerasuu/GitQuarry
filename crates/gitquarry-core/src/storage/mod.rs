@@ -1,4 +1,5 @@
 pub mod audit;
+mod auth_cache;
 pub mod commit_sig;
 pub mod entities;
 pub mod history;
@@ -13,6 +14,7 @@ pub mod token_audit;
 pub mod uid;
 
 use crate::config::BucketConfig;
+use std::sync::Arc;
 
 /// Every repo lives under this top-level S3 prefix — `repos/<owner>/<name>`,
 /// not `<owner>/<name>` at the bucket root — so a repo's namespace (a
@@ -45,6 +47,9 @@ pub use s3db::{Backend, Cas, get_json, list_all_keys, put_json};
 /// request, not rebuilt per request) rather than handing back the bare
 /// driver: this is the only place that stack gets attached, so a caller
 /// can't accidentally bypass it by calling `s3db::build_backend` directly.
+/// Reads of authentication and permission objects are cached for about two
+/// seconds whatever `resilience.cache.ttl` says (less if it is lower), see
+/// [`auth_cache`].
 /// Metrics are a [`s3db::NoopMetrics`] sink for now — nothing in gitquarry
 /// reads `MeteredBackend`'s counters yet.
 ///
@@ -76,11 +81,31 @@ pub fn build_server_backend(cfg: &BucketConfig) -> anyhow::Result<s3db::Resilien
 
 fn build_with(cfg: &BucketConfig, resilience: s3db::ResilienceConfig) -> anyhow::Result<s3db::ResilientBackend> {
     let raw = s3db::build_backend(&cfg.backend)?;
-    Ok(s3db::build_resilient_backend(
-        raw,
-        resilience,
-        std::sync::Arc::new(s3db::NoopMetrics),
-    ))
+    // `s3db::build_resilient_backend`'s layers in its order, put together here
+    // because it takes one cache with one TTL and `auth_cache` needs two.
+    let is_local = raw.as_any().is::<s3db::LocalBackend>();
+    let throttled = Arc::new(s3db::ThrottledBackend::new(raw, &resilience));
+    let retried = Arc::new(s3db::RetryBackend::new(
+        throttled,
+        resilience.max_retries,
+        resilience.base_backoff,
+    ));
+    let cached = auth_cache::cached(retried, resilience.cache);
+    // A local driver never leaves a write's outcome unknown, so it needs no spool.
+    let spool = (!is_local).then(|| {
+        Arc::new(s3db::SpooledBackend::new(
+            Arc::clone(&cached),
+            resilience.local_dir.join("spool"),
+        ))
+    });
+    let spooled = match &spool {
+        Some(spool) => Arc::clone(spool) as Arc<dyn Backend>,
+        None => cached,
+    };
+    Ok(s3db::ResilientBackend {
+        backend: Arc::new(s3db::MeteredBackend::new(spooled, Arc::new(s3db::NoopMetrics))),
+        spool,
+    })
 }
 
 /// Delay before a CAS-conflict retry, exponential (capped) with a little

@@ -127,6 +127,12 @@ second server on the same directory refuses to start. Git hooks and the
 one-shot commands (`fsck`, `migrate`, `backup`...) always cache in memory and
 never touch it.
 
+`resilience.cache.ttl` (milliseconds, 30 s by default) is how long the server
+may miss a change another process made in the bucket. Users, groups, tokens,
+passkeys, SSH keys, grants and repo configs are the exception: they are cached
+for two seconds at most, always in memory, so an access revoked from the
+command line or another instance stops working within that time.
+
 To run federation alongside, add a `[federation]` section with
 `internal_bind`, `internal_token` and `federation_url` (see
 `deploy/gitquarry.minio-test.toml.example`); without it, the federation routes
