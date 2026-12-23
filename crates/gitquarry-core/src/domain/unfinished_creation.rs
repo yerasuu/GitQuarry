@@ -15,7 +15,7 @@
 use crate::backup::pager::KeyPages;
 use crate::backup::replica_mark;
 use crate::crypto::Cipher;
-use crate::domain::repo::NOT_INHERITED_BY_A_COPY;
+use crate::domain::repo::INHERITED_BY_A_COPY;
 use crate::storage::remote::MANIFEST_SUFFIX;
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, REPOS_PREFIX};
@@ -32,6 +32,17 @@ use tracing::warn;
 pub const MIN_QUIET_SECS: u64 = 24 * 60 * 60;
 
 const CONFIG_SUFFIX: &str = ".conf/config.json";
+
+/// What a copy holds besides [`INHERITED_BY_A_COPY`]: its releases, and what
+/// copies took from their source up to 0.7, which a fork killed back then left.
+const ALSO_IN_A_COPY: [&str; 6] = [
+    "releases/",
+    "release-trash/",
+    "issues/",
+    "issue-index/",
+    "board/",
+    "milestones/",
+];
 
 /// What a prefix held when a sweep noted it, and since when.
 #[derive(Debug, Default, Serialize, Deserialize, Entity)]
@@ -177,12 +188,16 @@ impl Prefix {
 
 /// Whether nothing but a repo that exists, or existed, has an object at `tail`.
 /// A `refs.json` or a config further down is the layout with names in the key,
-/// or a publish mirror's.
+/// or a publish mirror's. A store no copy is known to write counts as a repo's,
+/// so one added later is kept until someone lists it.
 fn is_only_in_a_repo(tail: &str) -> bool {
     tail == CONFIG_SUFFIX
         || tail.ends_with(&format!("/{CONFIG_SUFFIX}"))
         || tail.ends_with(&format!("/{MANIFEST_SUFFIX}"))
-        || NOT_INHERITED_BY_A_COPY.iter().any(|sub| tail.starts_with(sub))
+        || !INHERITED_BY_A_COPY
+            .iter()
+            .chain(&ALSO_IN_A_COPY)
+            .any(|sub| tail.starts_with(sub))
 }
 
 /// The uid whose prefix `key` is under, `None` when it isn't of the shape

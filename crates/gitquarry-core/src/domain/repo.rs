@@ -25,7 +25,7 @@ use crate::auth::entities::{Permission, User};
 use crate::crypto::Cipher;
 use crate::owner_quota::{self, HeldRoom, OverQuota};
 use crate::storage::entities::{Label, OwnerRef, RepoConfig, Visibility};
-use crate::storage::remote::{Manifest, Remote};
+use crate::storage::remote::{Manifest, PACK_CATALOG_SUFFIX, Remote};
 use crate::storage::uid::Uid;
 use crate::storage::{self, Backend, Cas};
 use crate::validate;
@@ -728,41 +728,33 @@ async fn purge_at(
     Ok(Cas::Ok)
 }
 
-/// Collections a repo duplication (`fork`/`create_from_template`, both
-/// built on `Remote::copy_contents_to`) must leave out of the destination.
+/// What a repo duplication ([`fork`]/[`create_from_template`], both built on
+/// `Remote::copy_contents_to`) takes from its source: the git data, the LFS
+/// objects its pointers name, the search index derived from it, and the
+/// releases with their trash.
 ///
-/// `mirrors/` is the security-relevant one: an `ExternalMirror` holds a
-/// *usable* forge credential (reversible by necessity — the sync loop
-/// re-authenticates with it on every tick), so inheriting it would hand
-/// whoever forked a public repo both the ability to push that repo's refs
-/// to the original owner's GitHub and — by repointing `remote_url` at a
-/// host they control, which needs no token to do since a blank token field
-/// means "keep the stored one" — the credential itself.
+/// A list of what is taken, not of what is left out, because what is left out
+/// belongs to the source and its people, and a store added later must not
+/// reach whoever may fork until someone decides that it should:
 ///
-/// `merges/`, `lfs-locks/` and `lfs-lock-paths/` aren't credentials, just wrong: a fork
-/// starting life with the upstream's merge requests, review threads and
-/// held LFS locks isn't what a fork is, and no forge behaves that way.
-///
-/// `publish/` is a publish mirror's rewritten repo and mapping: it belongs
-/// to a mirror of the source, and the copy has none. `publish-mirrors/` is
-/// the other credential holder (a forge token), and `publish-log/` its run
-/// record; neither is under `publish/`, so each needs its own entry.
-///
-/// `webhooks/` holds each webhook's signing secret, and a copy would also
-/// keep telling the source's receivers about another repo's pushes. Its
-/// `webhook-deliveries/` and `webhook-queue/` go with it: the copy has no
-/// webhook to send them to.
-pub(super) const NOT_INHERITED_BY_A_COPY: [&str; 10] = [
-    "mirrors/",
-    "merges/",
-    "lfs-locks/",
-    "lfs-lock-paths/",
-    "publish/",
-    "publish-mirrors/",
-    "publish-log/",
-    "webhooks/",
-    "webhook-deliveries/",
-    "webhook-queue/",
+/// - `mirrors/`, `publish-mirrors/` and `webhooks/` hold *usable* secrets (a
+///   forge credential, a signing key). A copy would let its owner push to the
+///   source owner's forge, or repoint `remote_url` at a host of their own and
+///   be sent the credential, since a blank token field keeps the stored one.
+/// - `issues/`, `issue-index/`, `board/`, `milestones/` (the tracker's) and
+///   `merges/` are the source's conversations. s3db also keeps an archived
+///   copy of every deleted comment under them, which the source's own pages no
+///   longer show.
+/// - `lfs-locks/`, `lfs-lock-paths/`, `publish/`, `publish-log/`,
+///   `webhook-deliveries/` and `webhook-queue/` are state of something the copy
+///   doesn't have.
+pub(super) const INHERITED_BY_A_COPY: [&str; 6] = [
+    "objects/pack/",
+    PACK_CATALOG_SUFFIX,
+    "lfs/",
+    "search-index/",
+    "releases/",
+    "release-trash/",
 ];
 
 /// The rest of [`fork`]/[`create_from_template`] once `new_config` is decided:
@@ -775,7 +767,9 @@ async fn store_copy(
     new_config: &RepoConfig,
     locale: gitquarry_i18n::Locale,
 ) -> Result<bool> {
-    let copy = source.remote.copy_contents_to(&dest.remote, &NOT_INHERITED_BY_A_COPY);
+    let copy = source.remote.copy_contents_to(&dest.remote, |suffix| {
+        INHERITED_BY_A_COPY.iter().any(|prefix| suffix.starts_with(prefix))
+    });
     new_repo::store(ctx, dest, new_config, source_manifest, locale, copy).await
 }
 

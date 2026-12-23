@@ -287,17 +287,17 @@ impl Remote {
     /// was modified/moved from a different key" is that mismatch, not a
     /// corrupt bucket. Doesn't touch the source.
     ///
-    /// `refs.json` and `config.json` are left to the caller: they are what
-    /// makes `dest` a repo and whose it is, and the source's own would make it
-    /// a live second copy of the source until they were rewritten. So is
-    /// everything under the sub-prefixes in `skip` (`"mirrors/"`), which never
-    /// reaches `dest`. A caller that will store the source's manifest must
+    /// Only the objects whose suffix `inherited` accepts reach `dest`. Even if
+    /// it accepts them, `refs.json` and `config.json` are left to the caller:
+    /// they are what makes `dest` a repo and whose it is, and the source's own
+    /// would make it a live second copy of the source until they were
+    /// rewritten. A caller that will store the source's manifest must
     /// have read it before this call, or a push in between leaves it naming a
     /// pack that wasn't copied.
     ///
     /// Writes `packs.json` last (decision #588), so `dest` never holds a
     /// catalog without the packs it had when the copy started.
-    pub async fn copy_contents_to(&self, dest: &Remote, skip: &[&str]) -> Result<()> {
+    pub async fn copy_contents_to(&self, dest: &Remote, inherited: impl Fn(&str) -> bool) -> Result<()> {
         let src_prefix = self.key("");
         let keys = list_all_keys(self.backend.as_ref(), &src_prefix).await?;
         let mut stages = [Vec::new(), Vec::new()];
@@ -315,9 +315,7 @@ impl Remote {
                 // carried over.
                 continue;
             }
-            if matches!(suffix, MANIFEST_SUFFIX | REPO_CONFIG_SUFFIX)
-                || skip.iter().any(|prefix| suffix.starts_with(prefix))
-            {
+            if matches!(suffix, MANIFEST_SUFFIX | REPO_CONFIG_SUFFIX) || !inherited(suffix) {
                 continue;
             }
             let stage = usize::from(suffix == PACK_CATALOG_SUFFIX);

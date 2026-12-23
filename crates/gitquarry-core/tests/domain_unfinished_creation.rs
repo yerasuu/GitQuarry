@@ -178,6 +178,7 @@ async fn a_repo_that_lost_its_refs_is_listed_and_never_deleted() {
         "merges/1.json",
         "webhooks/w1.json",
         "publish/m1/3/refs.json",
+        "a-store-added-later/1.json",
     ] {
         let lab = Lab::new().await;
         lab.put(tail).await;
@@ -187,6 +188,25 @@ async fn a_repo_that_lost_its_refs_is_listed_and_never_deleted() {
         }
         assert_eq!(lab.left().await, left, "{tail}");
     }
+}
+
+/// Up to 0.7 a fork also took these from its source.
+#[tokio::test]
+async fn a_fork_killed_by_an_older_version_is_deleted_too() {
+    let lab = Lab::new().await;
+    for tail in [
+        "releases/v1/meta.json",
+        "release-trash/v1.json",
+        "issues/1.json",
+        "issue-index/1.json",
+        "board/columns.json",
+        "milestones/1.json",
+    ] {
+        lab.put(tail).await;
+    }
+    lab.state(Action::Apply, T0).await;
+    assert_eq!(lab.state(Action::Apply, LATER).await, State::Removed);
+    assert_eq!(lab.left().await, Vec::<String>::new());
 }
 
 /// Before `repos/<uid>/`, the owner's name was where the uid is now.

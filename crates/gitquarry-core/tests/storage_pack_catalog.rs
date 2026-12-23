@@ -124,7 +124,7 @@ async fn copy_contents_to_reseals_the_catalog_under_the_new_prefix() {
     src.put_manifest(&Manifest::default(), None).await.unwrap();
     put_sealed(&backend, &catalog_key(PREFIX), &catalog()).await;
 
-    src.copy_contents_to(&dest, &[]).await.unwrap();
+    src.copy_contents_to(&dest, |_| true).await.unwrap();
 
     assert_eq!(dest.get_pack_catalog().await.unwrap().unwrap().0, catalog());
 }
@@ -144,7 +144,7 @@ async fn copy_contents_to_writes_no_catalog_when_a_pack_fails() {
         Cas::Ok
     ));
 
-    assert!(src.copy_contents_to(&dest, &[]).await.is_err());
+    assert!(src.copy_contents_to(&dest, |_| true).await.is_err());
 
     assert!(dest.get_pack_catalog().await.unwrap().is_none());
     assert_eq!(dest.get_manifest().await.unwrap().1, None);

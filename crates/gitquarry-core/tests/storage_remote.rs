@@ -276,7 +276,7 @@ async fn copy_contents_to_reencrypts_a_pack_into_a_new_prefix() {
     tokio::fs::write(&idx_path, b"idx").await.unwrap();
     src_remote.upload_pack("pack-xyz", &pack_path, &idx_path).await.unwrap();
 
-    src_remote.copy_contents_to(&dest_remote, &[]).await.unwrap();
+    src_remote.copy_contents_to(&dest_remote, |_| true).await.unwrap();
 
     let dest_dir = tempfile::tempdir().unwrap();
     dest_remote.download_pack("pack-xyz", dest_dir.path()).await.unwrap();
@@ -313,7 +313,10 @@ async fn copy_contents_to_reencrypts_both_formats_and_leaves_the_identity_behind
     tokio::fs::write(&idx_path, b"pretend idx bytes").await.unwrap();
     src_remote.upload_pack("pack-abc", &pack_path, &idx_path).await.unwrap();
 
-    src_remote.copy_contents_to(&dest_remote, &["mirrors/"]).await.unwrap();
+    src_remote
+        .copy_contents_to(&dest_remote, |suffix| !suffix.starts_with("mirrors/"))
+        .await
+        .unwrap();
 
     let mut copied: Vec<String> = backend
         .list_prefix("repos/bob/proj/")

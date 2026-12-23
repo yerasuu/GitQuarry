@@ -1,0 +1,153 @@
+#![cfg(feature = "tracker")]
+//! A fork and a repo made from a template start with an empty tracker: the
+//! source's issues, comments, board and milestones, and what the bucket keeps
+//! of the deleted ones, belong to the source. A move takes them all along.
+//! Seeded through a real tracker, so a key it starts writing elsewhere shows.
+
+use gitquarry_core::app::ResolvedRepo;
+use gitquarry_core::domain::repo;
+use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
+use gitquarry_core::storage::settings::put_repo_config;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::{TrackerFixture, tracker_fixture};
+use gitquarry_tracker::domain::{board, issue, milestone};
+use gitquarry_tracker::state::TrackerTarget;
+use gitquarry_tracker::storage::board::CardRef;
+use gitquarry_tracker::storage::issue_index;
+use std::collections::BTreeSet;
+
+const TRACKER_DIRS: [&str; 4] = ["board", "issue-index", "issues", "milestones"];
+
+async fn fixture_with_tracker_data() -> TrackerFixture {
+    let f = tracker_fixture(&[("README.md", "hi\n")]).await;
+    let (config, etag) = f.repo.remote.get_repo_config().await.unwrap();
+    let config = RepoConfig {
+        is_template: true,
+        ..config
+    };
+    let backend = f.ctx.backend();
+    let stored = put_repo_config(
+        backend.as_ref(),
+        f.repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &f.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    assert_eq!(stored, Cas::Ok);
+
+    let filed = issue::create(&f.tracker, &f.target, "Leaked key", "rotate it", "alice")
+        .await
+        .unwrap();
+    issue::add_comment(&f.tracker, &f.target, filed.number, "alice", "the key is k", Locale::En)
+        .await
+        .unwrap();
+    let comments = issue::list_comments(&f.tracker, &f.target, filed.number).await.unwrap();
+    issue::delete_comment(
+        &f.tracker,
+        &f.target,
+        filed.number,
+        &comments[0].0,
+        "alice",
+        false,
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    // The issue's own links may leave nothing in the index; this marker is there
+    // once a view has rebuilt it.
+    issue_index::set_built(f.tracker.backend.as_ref(), &f.tracker.cipher, &f.target.uid, true)
+        .await
+        .unwrap();
+    milestone::create(&f.tracker, &f.target, "v1.0", "", "", "")
+        .await
+        .unwrap();
+    board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
+    board::add_card(
+        &f.tracker,
+        &f.target,
+        0,
+        CardRef::Note("call the client".to_string()),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        tracker_dirs(&f, &f.repo).await,
+        BTreeSet::from(TRACKER_DIRS.map(str::to_string))
+    );
+    f
+}
+
+/// Which of the tracker's directories, or a sibling of one, `repo` has.
+async fn tracker_dirs(f: &TrackerFixture, repo: &ResolvedRepo) -> BTreeSet<String> {
+    let prefix = format!("repos/{}/", repo.uid);
+    f.ctx
+        .backend
+        .list_prefix(&prefix)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|(key, _)| Some(key.strip_prefix(&prefix)?.split_once('/')?.0.to_string()))
+        .filter(|dir| TRACKER_DIRS.iter().any(|known| dir.starts_with(known)))
+        .collect()
+}
+
+async fn assert_empty_tracker(f: &TrackerFixture, copy: &ResolvedRepo) {
+    assert_eq!(tracker_dirs(f, copy).await, BTreeSet::new());
+    let target = TrackerTarget { uid: copy.uid.clone() };
+    assert!(issue::list(&f.tracker, &target, None).await.unwrap().is_empty());
+    assert!(milestone::list(&f.tracker, &target).await.unwrap().is_empty());
+    assert!(board::get(&f.tracker, &target).await.unwrap().0.columns.is_empty());
+    // Not only empty: usable, and numbered from the start.
+    let first = issue::create(&f.tracker, &target, "First", "", "bob").await.unwrap();
+    assert_eq!(first.number, 1);
+}
+
+#[tokio::test]
+async fn a_fork_starts_with_an_empty_tracker() {
+    let f = fixture_with_tracker_data().await;
+    let owner = OwnerRef::User(gitquarry_test_support::account(&f.ctx, "bob", None).await.uid);
+    let fork = repo::fork(&f.ctx, &f.repo, "bob/proj", None, owner, "bob", Locale::En)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_empty_tracker(&f, &fork).await;
+    assert_eq!(issue::list(&f.tracker, &f.target, None).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_repo_from_a_template_starts_with_an_empty_tracker() {
+    let f = fixture_with_tracker_data().await;
+    let owner = OwnerRef::User(gitquarry_test_support::account(&f.ctx, "bob", None).await.uid);
+    let made = repo::create_from_template(&f.ctx, &f.repo, "bob/made", None, owner, "bob", Locale::En)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_empty_tracker(&f, &made).await;
+}
+
+#[tokio::test]
+async fn a_move_to_another_owner_keeps_the_tracker_data() {
+    let f = fixture_with_tracker_data().await;
+    let owner = OwnerRef::User(gitquarry_test_support::account(&f.ctx, "bob", None).await.uid);
+    let prefix = format!("repos/{}/", f.repo.uid);
+    let keys = async || -> Vec<String> {
+        let listed = f.ctx.backend.list_prefix(&prefix).await.unwrap();
+        let mut keys: Vec<String> = listed.into_iter().map(|(key, _)| key).collect();
+        keys.sort();
+        keys
+    };
+    let before = keys().await;
+    let moved = repo::rename(&f.ctx, &f.repo, "team/proj", "bob/proj", owner, None, Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(moved.as_deref(), Some("bob/proj"));
+    let resolved = f.ctx.resolve_repo("bob/proj").await.unwrap().unwrap();
+    assert_eq!(resolved.uid, f.repo.uid);
+    assert_eq!(keys().await, before);
+    assert_eq!(issue::list(&f.tracker, &f.target, None).await.unwrap().len(), 1);
+}

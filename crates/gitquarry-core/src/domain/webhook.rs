@@ -3,8 +3,8 @@
 //! the actor may manage the repo's settings, checks CSRF and writes the
 //! audit entry. One collection per repo, `repos/<uid>/webhooks`, keyed by
 //! [`WebhookId`]; it travels with the repo's uid, so a rename or a move
-//! needs nothing, a purge's `delete_all` takes it, and a fork strips it
-//! (`repo::NOT_INHERITED_BY_A_COPY`).
+//! needs nothing, a purge's `delete_all` takes it, and a fork never
+//! gets it (`repo::INHERITED_BY_A_COPY`).
 //!
 //! Each record holds its secret, so it is written with plain `put` and every
 //! delete and rotation ends by forgetting what s3db archived (see
