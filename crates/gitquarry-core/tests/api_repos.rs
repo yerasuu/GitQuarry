@@ -961,3 +961,40 @@ async fn a_fork_over_the_copy_limit_is_rate_limited_and_can_be_retried() {
     let made = env.call(Method::POST, &fork_uri(&proj), &bearer, body, Some("k")).await;
     assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
 }
+
+#[tokio::test]
+async fn a_fork_over_the_owners_quota_is_forbidden_in_a_dry_run_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = account(&env.ctx, "alice", None).await;
+    let proj = env.repo("alice/proj", Visibility::Private).await;
+    let resolved = env.ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
+    let (config, etag) = resolved.remote.get_repo_config().await.unwrap();
+    gitquarry_core::storage::settings::put_repo_config(
+        env.ctx.backend().as_ref(),
+        proj.as_str(),
+        &RepoConfig {
+            pack_bytes: 500,
+            ..config
+        },
+        etag.as_deref(),
+        &env.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    domain::user::set_storage_quota(&env.ctx, "alice", Some(499), Locale::En)
+        .await
+        .unwrap();
+    let bearer = env
+        .token(&alice.uid, WRITE, BTreeMap::from([(proj.clone(), Permission::Owner)]))
+        .await;
+    let body = Some(r#"{"name":"copy"}"#);
+
+    for uri in [format!("{}?dry_run=true", fork_uri(&proj)), fork_uri(&proj)] {
+        let refused = env.call(Method::POST, &uri, &bearer, body, None).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{uri}: {}", refused.body);
+        assert_eq!(code(&refused), "forbidden", "{uri}");
+        assert!(refused.body.contains("quota"), "{uri}: {}", refused.body);
+    }
+    assert!(!env.exists("alice/copy").await);
+}

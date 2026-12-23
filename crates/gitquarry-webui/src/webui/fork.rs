@@ -29,6 +29,7 @@ use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use gitquarry_core::copy_slots::TooManyCopies;
 use gitquarry_core::domain;
+use gitquarry_core::owner_quota::OverQuota;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::validate;
 use maud::html;
@@ -106,6 +107,15 @@ async fn fork_error_page(
         locale,
     ))
     .into_response())
+}
+
+/// What to tell whoever asked for a copy that was refused before it started,
+/// `None` for a failure.
+pub(super) fn copy_refusal(e: &anyhow::Error, locale: gitquarry_i18n::Locale) -> Option<String> {
+    if let Some(busy) = e.downcast_ref::<TooManyCopies>() {
+        return Some(busy.message(locale));
+    }
+    e.downcast_ref::<OverQuota>().map(|full| full.message(locale))
 }
 
 /// `GET` on this POST-only mutation target: what a browser asks for when it
@@ -274,10 +284,9 @@ pub(crate) async fn handler_fork_post(
     let forked = match forked {
         Ok(forked) => forked,
         Err(e) => {
-            let Some(refused) = e.downcast_ref::<TooManyCopies>() else {
+            let Some(msg) = copy_refusal(&e, locale) else {
                 return Err(e.into());
             };
-            let msg = refused.message(locale);
             return fork_error_page(&ctx, &headers, &me, &source, namespace, &form.name, &msg).await;
         }
     };

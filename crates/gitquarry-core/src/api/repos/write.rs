@@ -10,6 +10,7 @@ use crate::auth::access::{self, CreatedRepo};
 use crate::auth::entities::Permission;
 use crate::copy_slots::TooManyCopies;
 use crate::domain;
+use crate::owner_quota::OverQuota;
 use crate::storage::Cas;
 use crate::storage::entities::{RepoConfig, Visibility};
 use crate::storage::uid::Uid;
@@ -34,6 +35,14 @@ fn already_exists(full_name: &str) -> ApiError {
         format!("a repo named `{full_name}` already exists"),
     )
     .with_hint("pick another `name`")
+}
+
+fn copy_error(e: &anyhow::Error) -> ApiError {
+    match e.downcast_ref::<OverQuota>() {
+        Some(refused) => ApiError::new(ErrorCode::Forbidden, refused.to_string())
+            .with_hint("free space in that namespace, fork into another one, or ask an admin for a larger quota"),
+        None => ApiError::internal(e),
+    }
 }
 
 /// Refuses a token confined to paths in `uid` an operation over the whole
@@ -253,6 +262,9 @@ async fn run_fork(
                 if taken(ctx, &dest).await? {
                     return Err(already_exists(&dest));
                 }
+                domain::repo::check_copy_quota(ctx, &source_resolved, &source_config, &owner)
+                    .await
+                    .map_err(|e| copy_error(&e))?;
                 let config = RepoConfig {
                     display_name: Some(display_name),
                     description: source_config.description,
@@ -278,7 +290,7 @@ async fn run_fork(
                 Err(e) => {
                     return match e.downcast_ref::<TooManyCopies>() {
                         Some(refused) => Ok(limits::too_many_copies(refused)),
-                        None => Err(ApiError::internal(&e)),
+                        None => Err(copy_error(&e)),
                     };
                 }
             };

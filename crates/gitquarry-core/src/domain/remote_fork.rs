@@ -13,6 +13,7 @@
 
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
+use crate::owner_quota::{self, OverQuota};
 use crate::storage::entities::{OwnerRef, PeerOrigin, RepoConfig, Visibility};
 use crate::storage::remote::Manifest;
 use anyhow::{Context, Result};
@@ -41,39 +42,6 @@ impl std::fmt::Display for EmptySource {
 
 impl std::error::Error for EmptySource {}
 
-/// The copy doesn't fit in what is left of its owner's storage quota.
-#[derive(Debug)]
-pub struct ForkOverQuota {
-    pub used: u64,
-    pub limit: u64,
-}
-
-impl std::fmt::Display for ForkOverQuota {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "the fork doesn't fit in its owner's storage quota ({} of {} bytes used)",
-            self.used, self.limit
-        )
-    }
-}
-
-impl std::error::Error for ForkOverQuota {}
-
-/// The pack is weighed against the room left, not only the push gate's
-/// "already over", as its size is known before anything is stored.
-async fn check_fits(ctx: &AppContext, owner: &OwnerRef, pack_bytes: u64) -> Result<()> {
-    let backend = ctx.backend();
-    let Some(limit) = access::quota_limit(backend.as_ref(), &ctx.cipher, owner).await? else {
-        return Ok(());
-    };
-    let used = crate::storage::settings::sum_owner_repo_bytes(backend.as_ref(), &ctx.cipher, owner).await?;
-    if used.saturating_add(pack_bytes) > limit {
-        return Err(ForkOverQuota { used, limit }.into());
-    }
-    Ok(())
-}
-
 /// `None` if `dest_full_name` is already claimed by a live repo or one being
 /// created, or another create took it over before this one finished.
 /// `description` is whatever the caller already had cached — best-effort,
@@ -85,7 +53,7 @@ async fn check_fits(ctx: &AppContext, owner: &OwnerRef, pack_bytes: u64) -> Resu
 ///
 /// # Errors
 ///
-/// [`EmptySource`], [`ForkOverQuota`],
+/// [`EmptySource`], [`OverQuota`],
 /// [`crate::copy_slots::TooManyCopies`], a failed fetch
 /// ([`AppContext::open_remote_mirror_at`]), or a failed write; what was
 /// written of the new repo is removed then, and its name is free again.
@@ -111,7 +79,12 @@ pub async fn seed_from_remote(
     // An owner with no room at all is refused before the peer is asked for
     // anything: the fetch alone may cost a gigabyte here.
     if let Some((used, limit)) = access::check_quota(ctx.backend().as_ref(), &ctx.cipher, Some(&dest_owner)).await? {
-        return Err(ForkOverQuota { used, limit }.into());
+        return Err(OverQuota {
+            incoming: 0,
+            used,
+            limit,
+        }
+        .into());
     }
     let _slot = ctx.copy_slots.take(acting_username).await?;
     let mirror = ctx
@@ -133,7 +106,7 @@ pub async fn seed_from_remote(
         .await?
         .with_context(|| format!("{source_repo_name} of {peer_label} has refs but no objects"))?;
     let pack_bytes = tokio::fs::metadata(&pack.pack_path).await?.len();
-    check_fits(ctx, &dest_owner, pack_bytes).await?;
+    owner_quota::check_room(ctx, &dest_owner, std::future::ready(Ok(pack_bytes))).await?;
 
     // Claimed only now because another create of the same name may take it
     // over until the manifest is written (`AppContext::create_repo`), and

@@ -25,7 +25,8 @@ use crate::auth::domain::pat::MAX_LIFETIME_DAYS;
 use crate::auth::entities::Permission;
 use crate::copy_slots::TooManyCopies;
 use crate::domain::merge_request;
-use crate::domain::remote_fork::{EmptySource, ForkOverQuota, SeedFromRemote, seed_from_remote};
+use crate::domain::remote_fork::{EmptySource, SeedFromRemote, seed_from_remote};
+use crate::owner_quota::OverQuota;
 use crate::storage;
 use crate::storage::entities::{OwnerRef, Visibility};
 use crate::storage::uid::Uid;
@@ -555,7 +556,7 @@ fn fork_failure_reason(peer: &str, repo: &str, error: &anyhow::Error) -> String 
     if let Some(empty) = error.downcast_ref::<EmptySource>() {
         return empty.to_string();
     }
-    if let Some(over_quota) = error.downcast_ref::<ForkOverQuota>() {
+    if let Some(over_quota) = error.downcast_ref::<OverQuota>() {
         return over_quota.to_string();
     }
     tracing::warn!(target: "gitquarry::internal_api", peer, repo, error = %format!("{error:#}"), "couldn't fork from a peer");

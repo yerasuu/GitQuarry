@@ -154,3 +154,29 @@ async fn a_fork_over_the_copy_limit_is_a_form_error() {
     assert!(told && page.body.contains("web2"), "{}", page.body);
     assert!(gq.ctx.resolve_repo("alice/web2").await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn a_fork_over_the_quota_is_a_form_error() {
+    let gq = Instance::new().await;
+    let source = gq.ctx.resolve_repo("alice/web").await.unwrap().unwrap();
+    let (mut config, etag) = source.remote.get_repo_config().await.unwrap();
+    config.pack_bytes = 500;
+    gitquarry_core::storage::settings::put_repo_config(
+        gq.ctx.backend().as_ref(),
+        source.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &gq.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    gitquarry_core::auth::domain::user::set_storage_quota(&gq.ctx, "alice", Some(499), gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+
+    let page = gq.fork_into("alice", false).await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("499") && page.body.contains("web2"), "{}", page.body);
+    assert!(gq.ctx.resolve_repo("alice/web2").await.unwrap().is_none());
+}

@@ -23,6 +23,7 @@ use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::entities::{Permission, User};
 use crate::crypto::Cipher;
+use crate::owner_quota::{self, OverQuota};
 use crate::storage::entities::{Label, OwnerRef, RepoConfig, Visibility};
 use crate::storage::remote::{Manifest, Remote};
 use crate::storage::uid::Uid;
@@ -344,15 +345,35 @@ async fn check_move_quota(
         return Ok(());
     }
     let backend = ctx.backend();
-    let Some(limit) = access::quota_limit(backend.as_ref(), &ctx.cipher, new_owner).await? else {
-        return Ok(());
-    };
-    let repo_bytes = storage::settings::repo_bytes(backend.as_ref(), &ctx.cipher, &resolved.uid, config).await?;
-    let used = storage::settings::sum_owner_repo_bytes(backend.as_ref(), &ctx.cipher, new_owner).await?;
-    if used.saturating_add(repo_bytes) > limit {
-        return Err(MoveOverQuota { repo_bytes }.into());
-    }
-    Ok(())
+    let incoming = storage::settings::repo_bytes(backend.as_ref(), &ctx.cipher, &resolved.uid, config);
+    owner_quota::check_room(ctx, new_owner, incoming)
+        .await
+        .map_err(|e| match e.downcast_ref::<OverQuota>() {
+            // Whoever moves the repo may not be let see the owner's usage.
+            Some(refused) => MoveOverQuota {
+                repo_bytes: refused.incoming,
+            }
+            .into(),
+            None => e,
+        })
+}
+
+/// Refuses a copy of `source`, whose config is `config`, that `owner` has no
+/// room for. The copy is counted as its source is: git, LFS and release
+/// assets, trashed ones too, which it gets all of.
+///
+/// # Errors
+///
+/// [`OverQuota`], or a read failed.
+pub(crate) async fn check_copy_quota(
+    ctx: &AppContext,
+    source: &ResolvedRepo,
+    config: &RepoConfig,
+    owner: &OwnerRef,
+) -> Result<()> {
+    let backend = ctx.backend();
+    let incoming = storage::settings::repo_bytes(backend.as_ref(), &ctx.cipher, &source.uid, config);
+    owner_quota::check_room(ctx, owner, incoming).await
 }
 
 /// `expected_etag: None` takes whatever config is current at the read.
@@ -727,8 +748,9 @@ async fn manifest_to_copy(source: &ResolvedRepo, locale: gitquarry_i18n::Locale)
 ///
 /// # Errors
 ///
-/// [`crate::copy_slots::TooManyCopies`], or the source can't be read or a write
-/// failed; nothing of the fork is left then, and its name is free.
+/// [`crate::copy_slots::TooManyCopies`], [`OverQuota`], or the source can't be
+/// read or a write failed; nothing of the fork is left then, and its name is
+/// free.
 pub async fn fork(
     ctx: &AppContext,
     source: &ResolvedRepo,
@@ -745,6 +767,7 @@ pub async fn fork(
     // its visibility.
     let _slot = ctx.copy_slots.take(acting_username).await?;
     let (source_config, _etag) = source.remote.get_repo_config().await?;
+    check_copy_quota(ctx, source, &source_config, &dest_owner).await?;
     let manifest = manifest_to_copy(source, locale).await?;
     let Some(dest) = ctx.create_repo(dest_full_name).await? else {
         return Ok(None);
@@ -837,8 +860,8 @@ async fn bump_fork_count(ctx: &AppContext, source_uid: &Uid) {
 /// — creating from an arbitrary repo nobody opted into offering as a
 /// starting point isn't what this is for (use [`fork`] instead). `None` if
 /// `dest_full_name` is already claimed by a live repo, or another create took
-/// it over during the copy. Takes a copy slot, and leaves nothing behind when
-/// it fails, as [`fork`] does.
+/// it over during the copy. Takes a copy slot, is weighed against `dest_owner`'s
+/// quota, and leaves nothing behind when it fails, as [`fork`] does.
 pub async fn create_from_template(
     ctx: &AppContext,
     source: &ResolvedRepo,
@@ -856,6 +879,7 @@ pub async fn create_from_template(
     if !source_config.is_template {
         bail!("{}", gitquarry_i18n::shared::repo::repo_not_a_template(locale));
     }
+    check_copy_quota(ctx, source, &source_config, &dest_owner).await?;
     let manifest = manifest_to_copy(source, locale).await?;
     let Some(dest) = ctx.create_repo(dest_full_name).await? else {
         return Ok(None);

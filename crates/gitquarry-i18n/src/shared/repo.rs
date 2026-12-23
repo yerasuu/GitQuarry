@@ -240,6 +240,15 @@ msg!(
 );
 
 msg!(
+    /// `owner_quota::OverQuota` for a fork or a repo from a template, shown to
+    /// someone who controls the destination namespace.
+    copy_over_quota(used: u64, limit: u64) {
+        Locale::Es => "la copia no cabe en la cuota de almacenamiento del namespace de destino ({used} de {limit} bytes usados)",
+        Locale::En => "the copy doesn't fit in the destination namespace's storage quota ({used} of {limit} bytes used)",
+    }
+);
+
+msg!(
     /// `copy_slots::TooManyCopies`: a fork or a repo from a template waited
     /// for its turn and didn't get one.
     too_many_copies() {
