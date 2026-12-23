@@ -156,11 +156,8 @@ async fn repo_uid_if_local(ctx: &AppContext, repo: &str) -> Option<gitquarry_cor
 /// `docs/federation-concept.md` capa 3 calls out.
 async fn mirror_and_head(ctx: &AppContext, repo: &str) -> Option<(std::path::PathBuf, String)> {
     if repo.starts_with("_remote/") {
-        let _guard = ctx.locks.lock(repo).await;
-        let path = ctx.mirrors_root.join(repo);
-        if !tokio::fs::try_exists(path.join("HEAD")).await.unwrap_or(false) {
-            return None;
-        }
+        let (peer, name) = repo.strip_prefix("_remote/")?.split_once('/')?;
+        let path = ctx.open_existing_remote_mirror(peer, name).await.ok()??.path;
         let head = gitquarry_core::git::browse::resolve_head(&path).await.ok()??;
         return Some((path, head));
     }

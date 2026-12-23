@@ -19,6 +19,10 @@ const MAX_PATH: usize = 4096 - 8;
 /// [`crate::mirror::sync_bare_repo_from_s3`] runs on every `info/refs` and
 /// `upload-pack`. Both are expected to hold real changes only.
 ///
+/// Every change is made or none is, also if the future is dropped, except
+/// that a ref in the way of a new one may be gone already. git may still be
+/// at work after a drop.
+///
 /// A ref git would refuse is left as it was, with a warning, and the others
 /// are written: whoever a mirror follows could otherwise keep all of it from
 /// being synced with a single one.
@@ -65,13 +69,16 @@ async fn write_refs(git_dir: &Path, updates: &[&(String, String)], deletes: &[&s
     if updates.is_empty() && deletes.is_empty() {
         return Ok(());
     }
-    let mut script = String::new();
+    let mut script = String::from("start\n");
     for (name, oid) in updates {
         script.push_str(&format!("update {name} {oid}\n"));
     }
     for name in deletes {
         script.push_str(&format!("delete {name}\n"));
     }
+    // Without `start` and this, git commits whatever it got when its input
+    // ends, and a dropped future ends it anywhere.
+    script.push_str("commit\n");
     run_with_stdin(
         git_dir,
         &[OsStr::new("update-ref"), OsStr::new("--stdin")],

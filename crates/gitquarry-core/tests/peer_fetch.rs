@@ -923,3 +923,64 @@ async fn refs_git_refuses_do_not_keep_the_others_from_being_written() {
         assert_eq!(held.lines().collect::<Vec<_>>(), expected);
     }
 }
+
+/// `git update-ref` run by this process on `mirror`, stopped before it has read
+/// all of its input.
+async fn freeze_ref_writer(mirror: &Path) -> Frozen {
+    let git_dir = format!("GIT_DIR={}", mirror.display());
+    tokio::task::spawn_blocking(move || {
+        let started = Instant::now();
+        let writes_refs = |pid: &str| {
+            let read = |file: &str| std::fs::read_to_string(format!("/proc/{pid}/{file}")).unwrap_or_default();
+            read("cmdline").contains("update-ref") && read("environ").split('\0').any(|var| var == git_dir)
+        };
+        loop {
+            let children: String = std::fs::read_dir("/proc/self/task")
+                .unwrap()
+                .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("children")).ok())
+                .collect();
+            if let Some(pid) = children.split_whitespace().find(|pid| writes_refs(pid)) {
+                let pid = Pid::from_raw(pid.parse().unwrap()).unwrap();
+                kill_process(pid, Signal::STOP).unwrap();
+                return Frozen(pid);
+            }
+            assert!(started.elapsed() < Duration::from_secs(60), "no ref was ever written");
+        }
+    })
+    .await
+    .unwrap()
+}
+
+/// Whoever opened the mirror went away while git was being told what to write.
+/// Every line it is told is 128 bytes long, so that what fits in the pipe ends
+/// with a whole one, and git can't tell that more was to come.
+#[tokio::test]
+async fn an_abandoned_fetch_leaves_no_mirror_with_part_of_the_refs() {
+    let count = 40_000;
+    let refs = ManyRefs::new(count, &format!("refs/heads/{}", "b".repeat(61)));
+    let base = many_refs_remote(refs).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::lab_peers(dir.path()));
+    let path = ctx.mirrors_root.join("_remote/peer/acme/demo");
+    let view = tokio::spawn({
+        let (ctx, base) = (Arc::clone(&ctx), base.clone());
+        async move { ctx.open_remote_mirror_at("peer", &base, "acme/demo").await.is_ok() }
+    });
+    let writer = freeze_ref_writer(&path).await;
+    view.abort();
+    assert!(view.await.unwrap_err().is_cancelled());
+    let git_dir = PathBuf::from(format!("/proc/{}", writer.0.as_raw_nonzero()));
+    drop(writer);
+    let started = Instant::now();
+    while std::fs::read(git_dir.join("cmdline")).is_ok_and(|line| !line.is_empty()) {
+        assert!(started.elapsed() < Duration::from_secs(60), "git never ended");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(git(&path, &["for-each-ref"]).await, "", "part of the refs was written");
+    let kept = ctx.open_existing_remote_mirror("peer", "acme/demo").await.unwrap();
+    assert!(kept.is_none(), "an unfinished mirror was served");
+
+    let mirror = ctx.open_remote_mirror_at("peer", &base, "acme/demo").await.unwrap();
+    assert_eq!(git(&mirror.path, &["for-each-ref"]).await.lines().count(), count);
+}
