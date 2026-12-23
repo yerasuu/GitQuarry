@@ -10,9 +10,10 @@ use crate::sister::{BanEventWire, SisterBanEntry};
 use crate::user_error::UserError;
 use crate::validate::{PeerTransport, clamp_peer_text, is_repo_name, require_secure_transport};
 use anyhow::{Context, Result, bail};
-use gitquarry_wire::address::classify;
+use gitquarry_wire::address::{classify, shown_url};
 use gitquarry_wire::{InstanceInfo, RepoSummary};
 use serde::de::DeserializeOwned;
+use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -35,6 +36,25 @@ fn insecure_peer() -> UserError {
     UserError::new("the peer uses http:// and insecure peers are not allowed")
 }
 
+/// The URL of one peer call: dereferenced to dial it, displayed without its
+/// credentials. A peer linked before they were refused still has them in its
+/// URL, and every error below names the URL and ends up in the log.
+struct PeerUrl(String);
+
+impl std::ops::Deref for PeerUrl {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PeerUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&shown_url(&self.0))
+    }
+}
+
 /// `<web_base_url><path>` and a client that may only reach it — the one gate
 /// every call below passes through, refused before anything is sent.
 ///
@@ -50,15 +70,18 @@ fn insecure_peer() -> UserError {
 /// and reqwest keeps `Authorization` across a scheme downgrade on the same
 /// host and resends the body (the sister-handshake secret) on 307/308.
 /// No proxy either, for the same reason as the pinning.
-async fn peer_request(web_base_url: &str, path: &str, transport: PeerTransport) -> Result<(String, reqwest::Client)> {
+async fn peer_request(web_base_url: &str, path: &str, transport: PeerTransport) -> Result<(PeerUrl, reqwest::Client)> {
     require_secure_transport(web_base_url, transport).context(insecure_peer())?;
-    let url = format!("{}{path}", web_base_url.trim_end_matches('/'));
+    let url = PeerUrl(format!("{}{path}", web_base_url.trim_end_matches('/')));
     let builder =
         reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                let refused = format!("refusing to follow a peer redirect to {}", attempt.url());
+                let refused = format!(
+                    "refusing to follow a peer redirect to {}",
+                    shown_url(attempt.url().as_str())
+                );
                 attempt.error(refused)
             }));
     let builder = match transport {
@@ -71,7 +94,7 @@ async fn peer_request(web_base_url: &str, path: &str, transport: PeerTransport) 
             let host = parsed
                 .host_str()
                 .with_context(|| format!("peer URL {url} has no host"))?;
-            let (domain, ips) = public_addrs(&url, host, port).await?;
+            let (domain, ips) = public_addrs(&url.to_string(), host, port).await?;
             match domain {
                 Some(domain) => {
                     let addrs: Vec<SocketAddr> = ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect();
@@ -86,8 +109,9 @@ async fn peer_request(web_base_url: &str, path: &str, transport: PeerTransport) 
 }
 
 /// What `host` resolves to (the address itself for a literal, with no
-/// name to pin), refused unless every address is public.
-async fn public_addrs<'a>(url: &str, host: &'a str, port: u16) -> Result<(Option<&'a str>, Vec<IpAddr>)> {
+/// name to pin), refused unless every address is public. `shown` names the
+/// URL in the refusal.
+async fn public_addrs<'a>(shown: &str, host: &'a str, port: u16) -> Result<(Option<&'a str>, Vec<IpAddr>)> {
     let literal = host
         .trim_start_matches('[')
         .trim_end_matches(']')
@@ -106,11 +130,11 @@ async fn public_addrs<'a>(url: &str, host: &'a str, port: u16) -> Result<(Option
         }
     };
     if ips.is_empty() {
-        bail!("{url} resolves to no address");
+        bail!("{shown} resolves to no address");
     }
     if let Some((ip, class)) = ips.iter().find_map(|ip| classify(*ip).map(|class| (ip, class))) {
         bail!(
-            "refusing to call {url}: it resolves to {ip}, a {class} address (set allow_insecure_peers = true \
+            "refusing to call {shown}: it resolves to {ip}, a {class} address (set allow_insecure_peers = true \
              in gitquarry-federation.toml for a lab whose peers are internal)"
         );
     }
@@ -132,22 +156,18 @@ pub async fn check_git_base_url(git_base_url: &str, transport: PeerTransport) ->
     if transport == PeerTransport::AllowInsecure {
         return Ok(());
     }
-    let parsed = reqwest::Url::parse(git_base_url.trim()).with_context(|| format!("invalid git URL {git_base_url}"))?;
+    let shown = shown_url(git_base_url);
+    let parsed = reqwest::Url::parse(git_base_url.trim()).with_context(|| format!("invalid git URL {shown}"))?;
     let host = parsed
         .host_str()
-        .with_context(|| format!("git URL {git_base_url} has no host"))?;
-    public_addrs(
-        git_base_url,
-        host,
-        parsed.port_or_known_default().unwrap_or(SSH_DEFAULT_PORT),
-    )
-    .await?;
+        .with_context(|| format!("git URL {shown} has no host"))?;
+    public_addrs(&shown, host, parsed.port_or_known_default().unwrap_or(SSH_DEFAULT_PORT)).await?;
     Ok(())
 }
 
 /// The body, refused once it passes [`MAX_PEER_RESPONSE_BYTES`] instead of
 /// buffered whole.
-async fn read_capped(mut resp: reqwest::Response, url: &str) -> Result<Vec<u8>> {
+async fn read_capped(mut resp: reqwest::Response, url: &PeerUrl) -> Result<Vec<u8>> {
     if resp
         .content_length()
         .is_some_and(|len| len > MAX_PEER_RESPONSE_BYTES as u64)
@@ -168,7 +188,7 @@ async fn read_capped(mut resp: reqwest::Response, url: &str) -> Result<Vec<u8>> 
     Ok(body)
 }
 
-async fn read_json<T: DeserializeOwned>(resp: reqwest::Response, url: &str) -> Result<T> {
+async fn read_json<T: DeserializeOwned>(resp: reqwest::Response, url: &PeerUrl) -> Result<T> {
     let body = read_capped(resp, url).await?;
     serde_json::from_slice(&body).with_context(|| format!("{url} returned malformed JSON"))
 }
@@ -180,7 +200,7 @@ async fn read_json<T: DeserializeOwned>(resp: reqwest::Response, url: &str) -> R
 pub async fn verify_instance(web_base_url: &str, transport: PeerTransport) -> Result<InstanceInfo> {
     let (url, client) = peer_request(web_base_url, "/_api/instance", transport).await?;
     let resp = client
-        .get(&url)
+        .get(&*url)
         .send()
         .await
         .with_context(|| format!("couldn't reach {url}"))?;
@@ -202,7 +222,7 @@ const MAX_TOPIC_CHARS: usize = 50;
 pub async fn fetch_repos(web_base_url: &str, transport: PeerTransport) -> Result<Vec<RepoSummary>> {
     let (url, client) = peer_request(web_base_url, "/_api/repos", transport).await?;
     let resp = client
-        .get(&url)
+        .get(&*url)
         .send()
         .await
         .with_context(|| format!("couldn't reach {url}"))?;
@@ -242,7 +262,7 @@ pub async fn announce(
 ) -> Result<AnnounceResponse> {
     let (url, client) = peer_request(web_base_url, "/_federation/gossip/announce", transport).await?;
     let resp = client
-        .post(&url)
+        .post(&*url)
         .json(&serde_json::json!({ "instance": self_info, "known_peers": known_peers }))
         .send()
         .await
@@ -260,7 +280,7 @@ pub async fn announce(
 pub async fn fetch_gossip_peers(web_base_url: &str, transport: PeerTransport) -> Result<AnnounceResponse> {
     let (url, client) = peer_request(web_base_url, "/_federation/gossip/peers", transport).await?;
     let resp = client
-        .get(&url)
+        .get(&*url)
         .send()
         .await
         .with_context(|| format!("couldn't reach {url}"))?;
@@ -313,7 +333,7 @@ pub async fn post_comment(
 ) -> Result<()> {
     let (url, client) = peer_request(web_base_url, "/_api/pulls/comment", transport).await?;
     let resp = client
-        .post(&url)
+        .post(&*url)
         .bearer_auth(credential_secret)
         .json(&serde_json::json!({ "repo": repo_name, "number": number, "body": body }))
         .send()
@@ -343,7 +363,7 @@ pub async fn sister_handshake(
 ) -> Result<bool> {
     let (url, client) = peer_request(web_base_url, "/_federation/sister/handshake", transport).await?;
     let resp = client
-        .post(&url)
+        .post(&*url)
         .json(&serde_json::json!({ "instance_name": my_name, "secret": secret }))
         .send()
         .await
@@ -372,7 +392,7 @@ pub async fn verify_sister_secret(
 ) -> Result<bool> {
     let (url, client) = peer_request(web_base_url, "/_federation/sister/verify", transport).await?;
     let resp = client
-        .post(&url)
+        .post(&*url)
         .json(&serde_json::json!({ "instance_name": my_name, "secret": secret }))
         .send()
         .await
@@ -399,7 +419,7 @@ pub async fn send_sister_ban_event(
 ) -> Result<()> {
     let (url, client) = peer_request(web_base_url, "/_federation/sister/ban-event", transport).await?;
     let resp = client
-        .post(&url)
+        .post(&*url)
         .bearer_auth(secret)
         .json(event)
         .send()
@@ -421,7 +441,7 @@ pub async fn fetch_sister_bans(
 ) -> Result<Vec<SisterBanEntry>> {
     let (url, client) = peer_request(web_base_url, "/_federation/sister/bans", transport).await?;
     let resp = client
-        .get(&url)
+        .get(&*url)
         .bearer_auth(secret)
         .send()
         .await

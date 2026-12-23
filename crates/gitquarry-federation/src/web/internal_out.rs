@@ -18,6 +18,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_wire::Uid;
+use gitquarry_wire::address::shown_url;
 use serde::{Deserialize, Serialize};
 
 fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
@@ -87,8 +88,8 @@ pub(crate) async fn handler_peers_list(State(state): State_) -> Response {
         .filter(|p| !p.banned)
         .map(|p| PeerInfo {
             name: p.name,
-            web_base_url: p.web_base_url,
-            git_base_url: p.git_base_url,
+            web_base_url: shown_url(&p.web_base_url),
+            git_base_url: shown_url(&p.git_base_url),
             linked_at: p.linked_at,
         })
         .collect();
@@ -221,8 +222,12 @@ pub(crate) async fn handler_credential_lookup(
     if peer.access_level != PeerAccessLevel::Full {
         return (StatusCode::FORBIDDEN, "peer isn't linked at full access level").into_response();
     }
-    if let Err(e) = require_secure_transport(&peer.web_base_url, state.peer_transport) {
-        return (StatusCode::FORBIDDEN, e.to_string()).into_response();
+    if require_secure_transport(&peer.web_base_url, state.peer_transport).is_err() {
+        return (
+            StatusCode::FORBIDDEN,
+            "the peer uses http:// and insecure peers are not allowed",
+        )
+            .into_response();
     }
     match access::get_peer_credential(state.backend.as_ref(), &state.cipher, &user_uid, &peer).await {
         Ok(Some(credential)) => json_response(

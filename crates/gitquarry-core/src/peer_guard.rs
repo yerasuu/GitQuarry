@@ -7,7 +7,7 @@
 //! address list ([`gitquarry_wire::address::classify`]), same lab opt-in.
 
 use anyhow::{Context, Result, bail};
-use gitquarry_wire::address::classify;
+use gitquarry_wire::address::{classify, shown_url};
 use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -59,15 +59,16 @@ pub struct CheckedPeerUrl {
 /// or ssh user that isn't a plain name, a host that doesn't resolve in
 /// time, or, under [`PeerTransport::SecureOnly`], any internal address.
 pub async fn check(url: &str, transport: PeerTransport) -> Result<CheckedPeerUrl> {
-    let parsed = reqwest::Url::parse(url).with_context(|| format!("invalid peer URL {url}"))?;
+    let shown = shown_url(url);
+    let parsed = reqwest::Url::parse(url).with_context(|| format!("invalid peer URL {shown}"))?;
     let scheme = parsed.scheme();
     match (scheme, transport) {
         ("https" | "ssh", _) | ("http", PeerTransport::AllowInsecure) => {}
         ("http", PeerTransport::SecureOnly) => bail!(
-            "peer uses http:// and insecure peers are not allowed: {url} (set allow_insecure_peers = true under \
+            "peer uses http:// and insecure peers are not allowed: {shown} (set allow_insecure_peers = true under \
              [federation] in gitquarry.toml for a lab)"
         ),
-        (other, _) => bail!("peer URL {url} uses {other}://, not https:// or ssh://"),
+        (other, _) => bail!("peer URL {shown} uses {other}://, not https:// or ssh://"),
     }
     require_plain_address(&parsed)?;
     // Only the URL's own scheme: a peer URL is never a reason for git to run
@@ -94,7 +95,7 @@ pub async fn check(url: &str, transport: PeerTransport) -> Result<CheckedPeerUrl
 
     let host = parsed
         .host_str()
-        .with_context(|| format!("peer URL {url} has no host"))?;
+        .with_context(|| format!("peer URL {shown} has no host"))?;
     let port = parsed.port_or_known_default().unwrap_or(SSH_DEFAULT_PORT);
     let literal = host
         .trim_start_matches('[')
@@ -110,14 +111,14 @@ pub async fn check(url: &str, transport: PeerTransport) -> Result<CheckedPeerUrl
             .collect(),
     };
     if addrs.is_empty() {
-        bail!("{url} resolves to no address");
+        bail!("{shown} resolves to no address");
     }
     if let Some((ip, class)) = addrs
         .iter()
         .find_map(|addr| classify(addr.ip()).map(|class| (addr.ip(), class)))
     {
         bail!(
-            "refusing to reach peer {url}: it resolves to {ip}, a {class} address (set allow_insecure_peers = true \
+            "refusing to reach peer {shown}: it resolves to {ip}, a {class} address (set allow_insecure_peers = true \
              under [federation] in gitquarry.toml for a lab whose peers are internal)"
         );
     }

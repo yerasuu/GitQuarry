@@ -18,6 +18,7 @@ use anyhow::Context;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use gitquarry_wire::address::shown_url;
 use gitquarry_wire::{InstanceInfo, RepoSummary};
 use serde::Serialize;
 
@@ -121,7 +122,7 @@ pub(crate) async fn handler_banned_peers_get(State(state): State_) -> Response {
         .filter(|p| p.banned)
         .map(|p| BannedPeer {
             peer_name: p.name,
-            git_base_url: p.git_base_url,
+            git_base_url: shown_url(&p.git_base_url),
             ban_reason: p.ban_reason.unwrap_or_default(),
             banned_at: p.banned_at,
             banned_by: p.banned_by,

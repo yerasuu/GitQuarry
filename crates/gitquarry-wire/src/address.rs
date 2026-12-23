@@ -109,6 +109,35 @@ const V6_RANGES: [(Ipv6Addr, u8, AddressClass); 9] = [
     ),
 ];
 
+/// `url` as an error, a log line or a page may name it: without the
+/// credentials it may carry. An ssh account stays, since it is part of the
+/// address. What doesn't parse as a URL with a host is left out whole, because
+/// nothing then says which part of it is the secret; an empty one stays empty.
+pub fn shown_url(url: &str) -> String {
+    let url = url.trim();
+    if url.is_empty() {
+        return String::new();
+    }
+    let Ok(mut parsed) = reqwest::Url::parse(url) else {
+        return NOT_SHOWN.to_string();
+    };
+    if !parsed.has_host() {
+        return NOT_SHOWN.to_string();
+    }
+    let account_only = parsed.password().is_none() && parsed.scheme() == "ssh";
+    if account_only || (parsed.username().is_empty() && parsed.password().is_none()) {
+        return url.to_string();
+    }
+    let kept = if parsed.scheme() == "ssh" {
+        parsed.set_password(None)
+    } else {
+        parsed.set_password(None).and_then(|()| parsed.set_username(""))
+    };
+    kept.map_or_else(|()| NOT_SHOWN.to_string(), |()| parsed.to_string())
+}
+
+const NOT_SHOWN: &str = "(not shown: not a URL with a host)";
+
 /// The class that forbids `ip` by default, `None` for a public address.
 pub fn classify(ip: IpAddr) -> Option<AddressClass> {
     match ip {

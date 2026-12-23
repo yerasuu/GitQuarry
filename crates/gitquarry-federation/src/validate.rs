@@ -4,6 +4,7 @@
 //! against core, by design — see the workspace split doc).
 
 use anyhow::{Result, bail};
+use gitquarry_wire::address::shown_url;
 
 const MAX_INSTANCE_URL_LEN: usize = 512;
 
@@ -123,8 +124,9 @@ pub fn require_secure_transport(url: &str, transport: PeerTransport) -> Result<(
         return Ok(());
     }
     bail!(
-        "peer uses http:// and insecure peers are not allowed: {url} (re-add it with https://, or set \
-         allow_insecure_peers = true in gitquarry-federation.toml for a lab)"
+        "peer uses http:// and insecure peers are not allowed: {} (re-add it with https://, or set \
+         allow_insecure_peers = true in gitquarry-federation.toml for a lab)",
+        shown_url(url)
     )
 }
 
@@ -169,12 +171,18 @@ fn validate_url(url: &str, schemes: &[&str]) -> Result<()> {
     let rest = schemes
         .iter()
         .find_map(|scheme| url.strip_prefix(scheme))
-        .ok_or_else(|| anyhow::anyhow!("invalid instance URL (expected {}): {url}", schemes.join(" or ")))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "invalid instance URL (expected {}): {}",
+                schemes.join(" or "),
+                shown_url(url)
+            )
+        })?;
     if rest.is_empty() || rest.starts_with('/') {
-        bail!("invalid instance URL (missing host): {url}");
+        bail!("invalid instance URL (missing host): {}", shown_url(url));
     }
     if url.contains(|c: char| c.is_control() || c.is_whitespace()) {
-        bail!("invalid instance URL (disallowed characters): {url}");
+        bail!("invalid instance URL (disallowed characters): {}", shown_url(url));
     }
     require_plain_address(url)
 }

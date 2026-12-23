@@ -14,6 +14,7 @@ use crate::{access, domain};
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
+use gitquarry_wire::address::shown_url;
 use serde::Deserialize;
 
 fn parse_access_level(s: &str) -> Option<PeerAccessLevel> {
@@ -411,8 +412,8 @@ fn render_page(peers: &[Peer], csrf: &str, message: Option<String>, transport: P
         rows.push_str(&format!(
             "<tr><td>{name}{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             transport_status(peer, transport),
-            escape_html(&peer.web_base_url),
-            escape_html(&peer.git_base_url),
+            escape_html(&shown_url(&peer.web_base_url)),
+            escape_html(&shown_url(&peer.git_base_url)),
             escape_html(&peer.linked_at),
             access_level_select(&csrf, &name, peer.access_level),
             rate_limit_control(&csrf, &name, peer.rate_limit_override),

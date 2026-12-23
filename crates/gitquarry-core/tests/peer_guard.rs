@@ -157,6 +157,20 @@ async fn a_peer_url_with_credentials_is_refused() {
     }
 }
 
+/// Refused for something else before its credentials are looked at.
+#[tokio::test]
+async fn a_peer_url_refused_for_another_reason_does_not_show_its_credentials() {
+    for url in [
+        "http://user:hunter2@1.1.1.1/acme/demo",
+        "ftp://user:hunter2@1.1.1.1/acme/demo",
+        "https://user:hunter2@1.1.1.1:99999/acme/demo",
+        "user:hunter2@1.1.1.1/acme/demo",
+    ] {
+        let err = check(url, PeerTransport::SecureOnly).await.unwrap_err();
+        assert!(!format!("{err:#}").contains("hunter2"), "{url}: {err:#}");
+    }
+}
+
 /// ssh resolves the host itself, so an `ssh://` peer is reached at the
 /// address that was checked, with the name kept for its host key. Needs DNS.
 #[tokio::test]

@@ -13,6 +13,7 @@ use crate::validate::{
 };
 use anyhow::{Context, Result};
 use gitquarry_wire::Uid;
+use gitquarry_wire::address::shown_url;
 use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cas, Cipher};
 
@@ -284,7 +285,7 @@ pub async fn ban(
         cipher,
         &BanEventWire {
             peer_name: peer.name.clone(),
-            git_base_url: peer.git_base_url.clone(),
+            git_base_url: shown_url(&peer.git_base_url),
             action: BanAction::Ban,
             reason: peer.ban_reason.clone(),
             banned_by: peer.banned_by.clone(),
@@ -323,7 +324,7 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport
     peer.banned_by = String::new();
     peer.access_level = PeerAccessLevel::BrowseOnly;
     peer.sister_ban_overridden |= lifted_from.is_some();
-    let git_base_url = peer.git_base_url.clone();
+    let git_base_url = shown_url(&peer.git_base_url);
     let peer_name = peer.name.clone();
     if peer.is_stub() && !peer.sister_ban_overridden {
         Peer::delete(backend, cipher, name).await?;

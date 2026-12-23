@@ -16,7 +16,9 @@
 use crate::backoff::{Backoff, dial_key};
 use crate::entities::Peer;
 use crate::state::FederationState;
-use crate::validate::{PeerTransport, instance_key, validate_gossip_candidate};
+use crate::validate::{
+    PeerTransport, instance_key, validate_git_base_url, validate_gossip_candidate, validate_web_base_url,
+};
 use gitquarry_wire::shutdown::ModuleShutdown;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -222,9 +224,11 @@ impl GossipTable {
     /// Holds every entry named like a peer stored here to that peer: its own
     /// URLs replace whatever gossip reported under the name, and the entry of
     /// a banned peer, or of a name known here only from a sister's ban (no web
-    /// URL), goes, as does any other entry at a banned peer's address, which is
-    /// refused from then on. Whatever this instance linked or banned under a name
-    /// is what it relays for that name, whoever announced it first.
+    /// URL), goes, as does one whose stored URLs fail today's rules: an old
+    /// link may hold credentials in them, and what is here is relayed. So does
+    /// any other entry at a banned peer's address, which is refused from then
+    /// on. Whatever this instance linked or banned under a name is what it
+    /// relays for that name, whoever announced it first.
     pub fn align_with_peers(&self, peers: &[Peer]) {
         let banned = banned_instances(peers);
         self.banned
@@ -233,7 +237,9 @@ impl GossipTable {
             .clone_from(&banned);
         let mut map = self.inner.write().expect("gossip table lock poisoned");
         for peer in peers {
-            if peer.banned || peer.web_base_url.is_empty() {
+            let relayable = validate_web_base_url(&peer.web_base_url, PeerTransport::AllowInsecure)
+                .and_then(|()| validate_git_base_url(&peer.git_base_url, PeerTransport::AllowInsecure));
+            if peer.banned || relayable.is_err() {
                 map.remove(&peer.name);
                 continue;
             }

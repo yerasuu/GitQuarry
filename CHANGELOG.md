@@ -305,6 +305,9 @@ serves for the running version.
   its loopback address, and `/_account/tokens` and `/_peers` don't show
   bucket paths. A failed sister handshake doesn't either, and answers 502
   instead of 400 when it isn't the caller's fault. The detail goes to the log.
+- Credentials in a peer's URL (`https://user:password@…`), refused for a new
+  peer but kept by one linked before that, no longer reach the log, the error of
+  a refused URL, `/_peers`, `/_api/banned-peers`, a sister's ban list or gossip.
 - A new peer name is limited to ASCII letters, digits, spaces and `.`, `_`,
   `-`, `:`, starting with a letter or a digit, so it can't imitate another
   peer or break a link; peers already linked under other names keep working.
