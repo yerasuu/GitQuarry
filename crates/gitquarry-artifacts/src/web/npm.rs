@@ -409,5 +409,5 @@ pub(crate) async fn handler_tarball_head(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let file = find_tarball(&state, &headers, &name, &filename).await?;
-    files::head_response(&file)
+    files::head_response(&state, &file).await
 }

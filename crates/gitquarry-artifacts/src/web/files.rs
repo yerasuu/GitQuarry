@@ -78,9 +78,24 @@ fn headers_for(file: &PackageFile, status: StatusCode, body: Body) -> anyhow::Re
         .context("building the download response")
 }
 
-/// The headers a GET of `file` would send, without fetching its blob.
-pub(crate) fn head_response(file: &PackageFile) -> Result<Response, ApiError> {
+/// The headers a GET of `file` would send, without fetching its blob: it
+/// checks that the blob is stored, not that its content verifies.
+pub(crate) async fn head_response(state: &ArtifactsState, file: &PackageFile) -> Result<Response, ApiError> {
+    if !blob::blob_exists(state.backend.as_ref(), &file.sha256).await? {
+        return Err(content_lost(&MissingBlob {
+            sha256: file.sha256.clone(),
+        }));
+    }
     Ok(headers_for(file, StatusCode::OK, Body::empty())?)
+}
+
+fn content_lost(missing: &MissingBlob) -> ApiError {
+    tracing::error!(target: "gitquarry_artifacts::web", error = %missing, "a published file has lost its content");
+    ApiError::new(
+        ErrorCode::NotFound,
+        "this version is published, but the content of this file is missing from the server's storage",
+    )
+    .with_hint("ask an operator to restore it from a backup, or publish the same file again under a new version")
 }
 
 /// Fetches and verifies `file`'s blob before the first byte is sent, so a
@@ -97,16 +112,7 @@ pub(crate) async fn download_response(state: &ArtifactsState, file: &PackageFile
     blob::download_blob(state.backend.as_ref(), &state.cipher, &file.sha256, &path)
         .await
         .map_err(|err| match err.downcast_ref::<MissingBlob>() {
-            Some(missing) => {
-                tracing::error!(target: "gitquarry_artifacts::web", error = %missing, "a published file has lost its content");
-                ApiError::new(
-                    ErrorCode::NotFound,
-                    "this version is published, but the content of this file is missing from the server's storage",
-                )
-                .with_hint(
-                    "ask an operator to restore it from a backup, or publish the same file again under a new version",
-                )
-            }
+            Some(missing) => content_lost(missing),
             None => ApiError::from(err),
         })?;
     let opened = tokio::fs::File::open(&path)

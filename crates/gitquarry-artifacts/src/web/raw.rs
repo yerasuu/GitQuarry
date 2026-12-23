@@ -138,5 +138,5 @@ pub(crate) async fn handler_head(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let file = find_file(&state, &headers, &name, &version, &filename).await?;
-    files::head_response(&file)
+    files::head_response(&state, &file).await
 }

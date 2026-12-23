@@ -148,7 +148,8 @@ serves for the running version.
   a merge request that doesn't exist answers 404 instead of 502. Any other
   error from core is a 502, never a success.
 - Downloading a package file whose content is gone from the bucket answers a
-  404 that says so and how to get it back, instead of a 500.
+  404 that says so and how to get it back, instead of a 500, and a `HEAD` for
+  it answers 404 too, instead of 200.
 - `gitquarry restore <snapshot-id>` copies from the replica the package files
   that the restored packages need and the live bucket lacks, after verifying
   them, and lists the ones the backup doesn't hold. It used to bring back

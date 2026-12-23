@@ -414,11 +414,19 @@ async fn a_file_whose_blob_is_gone_is_a_404_that_says_so_until_it_is_published_a
     assert!(json["message"].as_str().unwrap().contains("missing from"), "{json}");
     assert!(json["hint"].as_str().unwrap().contains("backup"), "{json}");
     assert!(!json.to_string().contains("artifacts/blobs"), "{json}");
+    let head = get_as(&env, Method::HEAD, TOOL, Some("alice"), &alice_ns()).await;
+    assert_eq!(
+        head.status,
+        StatusCode::NOT_FOUND,
+        "a HEAD must answer what a GET would"
+    );
 
     let again = "/_packages/raw/tool/1.0.1/tool.tgz";
     put_raw(&env, again, "alice", &alice_ns(), b"tool bytes").await;
-    let answer = get_as(&env, Method::GET, TOOL, Some("alice"), &alice_ns()).await;
-    assert_eq!(answer.status, StatusCode::OK);
+    for method in [Method::GET, Method::HEAD] {
+        let answer = get_as(&env, method, TOOL, Some("alice"), &alice_ns()).await;
+        assert_eq!(answer.status, StatusCode::OK);
+    }
 }
 
 #[tokio::test]
