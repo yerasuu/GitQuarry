@@ -2,11 +2,13 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Group, Permission, Team, User};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::migrations;
-use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_test_support::{backend, cipher};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 async fn store_user(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, username: &str) -> User {
     let user = User {
@@ -346,4 +348,103 @@ async fn an_unindexed_grant_is_indexed_and_a_second_run_changes_nothing() {
         .await
         .unwrap();
     assert_eq!(rerun.changed, 0);
+}
+
+/// The bucket, where the first write under `prefix` loses its CAS to another
+/// writer.
+#[derive(Debug)]
+struct LosesOnce {
+    inner: Arc<dyn Backend>,
+    prefix: String,
+    armed: AtomicBool,
+}
+
+impl LosesOnce {
+    fn over(inner: &Arc<dyn Backend>, prefix: &str) -> Arc<dyn Backend> {
+        Arc::new(LosesOnce {
+            inner: Arc::clone(inner),
+            prefix: prefix.to_string(),
+            armed: AtomicBool::new(true),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl Backend for LosesOnce {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.inner.get(key).await
+    }
+
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        if key.starts_with(&self.prefix) && self.armed.swap(false, Ordering::SeqCst) {
+            return Ok(Cas::Conflict);
+        }
+        self.inner.put_cas(key, body, expected_etag).await
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete(key).await
+    }
+
+    async fn delete_cas(&self, key: &str, expected_etag: &str) -> anyhow::Result<Cas> {
+        self.inner.delete_cas(key, expected_etag).await
+    }
+
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete_many(keys).await
+    }
+
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.inner.list_prefix(prefix).await
+    }
+
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.get_range(key, offset, len).await
+    }
+
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        self.inner.put_stream(key, source).await
+    }
+
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.inner.get_stream(key, dest).await
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+#[tokio::test]
+async fn a_scoped_grant_that_loses_its_write_is_made_by_the_next_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let cipher = cipher();
+    let alice = store_user(&backend, &cipher, "alice").await;
+    let web = Uid::new();
+    store_legacy_group(
+        &backend,
+        &cipher,
+        "acme",
+        &[],
+        vec![Team {
+            name: "frontend".to_string(),
+            members: BTreeSet::from([alice.uid.clone()]),
+            permission: Permission::Maintainer,
+            repos: Some(BTreeSet::from([web.clone()])),
+        }],
+    )
+    .await;
+
+    let busy = LosesOnce::over(&backend, ".conf/users/alice");
+    let interrupted = migrations::run_pending(&busy, &cipher, migrations::Step::Rolling)
+        .await
+        .unwrap();
+    assert_eq!(interrupted.last().unwrap().1.incomplete, 1);
+    migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+        .await
+        .unwrap();
+
+    let (stored, _etag) = access::get_user(backend.as_ref(), &cipher, "alice").await.unwrap();
+    assert_eq!(stored.unwrap().repos.get(&web), Some(&Permission::Maintainer));
 }

@@ -52,13 +52,17 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
                 }
             }
         }
+        let mut ungranted = 0usize;
         for (user_uid, repo_uid, perm) in scoped_team_grants(group) {
             grants += 1;
             if mode == Mode::Apply && !grant_repo_permission(backend, cipher, &user_uid, &repo_uid, perm).await? {
-                incomplete += 1;
+                ungranted += 1;
             }
         }
-        if !has_legacy {
+        incomplete += ungranted;
+        // Folding clears `legacy_teams`, the only record of a grant that still
+        // has to be made: the next pass would find nothing left to do.
+        if !has_legacy || ungranted > 0 {
             continue;
         }
         if mode == Mode::Apply && !fold_members(backend, cipher, group).await? {
