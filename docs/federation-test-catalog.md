@@ -83,8 +83,8 @@ Three instances, each = core + federation + its own local bucket:
 | core ssh (`--ssh-bind`) | 127.0.0.1:18022 | 127.0.0.1:28022 | 127.0.0.1:38022 |
 | core `[federation].internal_bind` | 127.0.0.1:18091 | 127.0.0.1:28091 | 127.0.0.1:38091 |
 | federation `listen` | 127.0.0.1:18181 | 127.0.0.1:28181 | 127.0.0.1:38181 |
-| `internal_token` | `tokA-internal-test` | `tokB-internal-test` | `tokC-internal-test` |
-| bucket passphrase | `passA-test-only` | `passB-test-only` | `passC-test-only` |
+| `internal_token` | `toka-internal-test` | `tokb-internal-test` | `tokc-internal-test` |
+| bucket passphrase | `passa-test-only` | `passb-test-only` | `passc-test-only` |
 
 Different passphrases and tokens per instance are deliberate: instances share nothing. Two-instance cases use A and B. Gossip, auto-link (needs 3 linked sources, so a fourth and fifth lab node or the scripted fake peers `FP`, see 1.6), and sister cases use all three.
 
@@ -572,7 +572,7 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-R-003 | SEC | Logs with `RUST_LOG=trace` | Run every case with trace logging and grep the logs for: `internal_token`, passphrase, `token_`, peer credential secrets, sister secrets, `Authorization` | None appear. A peer URL with userinfo is refused at link time, so none can reach logs or `/_peers` from a new link (a record stored before that rule keeps its URL until re-added) | none |
 | FED-R-004 | SEC | Error strings with URLs | Dial errors (`couldn't reach {url}`) | Errors shown to users carry no URL, address, bucket path or git command; the detail goes to the log | `error_text.rs` |
 | FED-R-005 | SEC | `Debug` of secrets | `AcceptedTokens` has no `Debug`; `Secret` type | Not printable | `ipc.rs` unit only |
-| FED-R-006 | SEC | Secret at rest | Inspect the local bucket directory for plaintext (`grep -r token_ $LAB/A/bucket`) | Nothing readable: everything sealed (XChaCha20Poly1305); object names are not sealed (peer and token uids visible) | none |
+| FED-R-006 | SEC | Secret at rest | Inspect the local bucket directory for plaintext (`grep -r token_ $LAB/a/bucket`) | Nothing readable: everything sealed (XChaCha20Poly1305); object names are not sealed (peer and token uids visible) | none |
 | FED-R-007 | SEC | Archived copies after delete | Revoke, unlink, delete user, then `gitquarry fsck --archived-credentials` | Zero left; `--apply` forgets | `fsck_archived_credentials.rs` family, `domain_token.rs`, `domain_peer_credential.rs` |
 | FED-R-008 | SEC | Config file modes | `config check` | Warns/fails group-writable secret files | `config_check.rs::a_group_writable_secret_file_fails` |
 | FED-R-009 | SEC | Crash dumps and panic messages | Induce a panic path (malformed input) | No secret in panic text; `Secret` does not derive Debug with the value. UNVERIFIED for `PeerCredential` (derives `Debug` with the secret inside: RISK if ever logged with `{:?}`) | none |
@@ -753,7 +753,7 @@ Method: use `FP` modes (1.6), `kill -STOP/-CONT <pid>` to freeze a process, `kil
 | FED-RES-004 | Peer closes the socket after sending half of a JSON body | FP `close-mid-body` | parse error, nothing stored, no partial entries |
 | FED-RES-005 | Peer returns 200 with HTML | FP `wrong-type` | parse error; for gossip silently dropped |
 | FED-RES-006 | Peer returns 3xx loop | FP redirect | error, no follow |
-| FED-RES-007 | S3 read errors on federation | `chmod 000 $LAB/A/bucket` while running | page and API behaviour per T-006 |
+| FED-RES-007 | S3 read errors on federation | `chmod 000 $LAB/a/bucket` while running | page and API behaviour per T-006 |
 | FED-RES-008 | S3 write errors during token create/ban/link | read-only bucket | error banners; no partial entities (token create is one batch; ban is one CAS put; sister events best effort) |
 | FED-RES-009 | S3 error while auto-linking | same | logged, tick continues |
 | FED-RES-010 | Restart ordering matrix | all 6 orders of (core, federation, peer) | converge without manual action; readiness correct |
@@ -981,7 +981,7 @@ Notes:
 - Add `c` as a third `write_conf c 3 passc-test-only` pair for gossip and sister cases; set `seed_peers` for `b` and `c` to `a`'s web URL before starting. Gossip confirms a name against `instance_name`, and a sister handshake looks the caller up by it, so link each instance under exactly that name.
 - `FP` runs the same way (`start fp python3 -I "$LAB/bin/fakepeer.py" --port 19999 --mode ...`) and is stopped by pid by `down`.
 - Reset between cases: stop federation, delete only `$LAB/a/bucket/.conf/peers` style objects you created (inside `$LAB`), or recreate the lab. Never touch anything outside `$LAB`.
-- Log scan after a run: `grep -R -n -E 'toka-internal|passa-test|token_[0-9a-f]{40}|gqpat_' "$LAB"/*.log` must print nothing (R-003).
+- Log scan after a run: `grep -R -n -E 'tok[abc]-internal|pass[abc]-test|token_[0-9a-f]{40}|gqpat_' "$LAB"/*.log` must print nothing (R-003).
 - Build before the first run as in 1.3; the binaries are `target/debug/gitquarry` and `target/debug/gitquarry-federation`.
 
 ---
