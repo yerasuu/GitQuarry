@@ -95,3 +95,29 @@ async fn a_redirect_to_another_origin_is_not_followed_with_the_token() {
     let run = server.gq_with(&["auth", "status", "--json"], &env, None).await;
     assert_ne!(run.code, 0, "{}", run.stdout);
 }
+
+/// The parser quotes the line it stops at, which here is a token's.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_hosts_file_is_reported_without_its_tokens() {
+    let server = Server::start().await;
+    server
+        .gq_with(
+            &["auth", "login", "--with-token"],
+            &[("GQ_HOST", &server.url)],
+            Some(server.token.as_bytes()),
+        )
+        .await
+        .ok();
+    let file = server.config_dir().join("hosts.toml");
+    for (token, line) in [("\"hunter2-marker", "line 2"), ("8675309", "line 2")] {
+        // Overwritten in place, so it keeps the private mode `gq` gave it.
+        std::fs::write(&file, format!("[hosts.\"https://git.example\"]\ntoken = {token}\n")).unwrap();
+
+        let run = server.gq_with(&["auth", "status", "--json"], &[], None).await;
+        run.exits(1);
+        assert_eq!(run.json()["error"]["code"], "config");
+        assert!(!run.stderr.contains(token.trim_matches('"')), "{}", run.stderr);
+        assert!(run.stderr.contains(line), "{}", run.stderr);
+    }
+}

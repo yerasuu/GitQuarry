@@ -144,7 +144,14 @@ fn read_file(path: &Path) -> Result<HostsFile> {
     };
     check_private(path)?;
     toml::from_str(&raw).map_err(|e| {
-        Error::config(format!("{} is not a valid gq hosts file: {e}", path.display()))
+        // Only where, never `e` itself: it quotes the line, or the value of
+        // the wrong type, and that may be a token.
+        let at = e
+            .span()
+            .and_then(|span| raw.get(..span.start))
+            .map(|before| format!(" (line {})", before.matches('\n').count() + 1))
+            .unwrap_or_default();
+        Error::config(format!("{} is not a valid gq hosts file{at}", path.display()))
             .with_hint("fix it, or delete it and log in again")
     })
 }

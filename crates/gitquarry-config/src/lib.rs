@@ -137,7 +137,8 @@ fn absolutize(path: PathBuf) -> PathBuf {
 /// `invalid config in <path>` when it isn't valid TOML for `T` or a secret
 /// source can't be resolved (including a `file:` source group or others can
 /// write), with the parser's message (or the source and its key) as the
-/// cause; an error naming `path` and its mode when it holds a literal secret
+/// cause, never the line or the value it stopped at, which may be a secret;
+/// an error naming `path` and its mode when it holds a literal secret
 /// and group or others can write it.
 pub fn load_toml<T: DeserializeOwned>(path: &Path, read_hint: &str) -> Result<T> {
     load(path, read_hint, Readable::Warn, None)
@@ -181,7 +182,7 @@ fn load<T: DeserializeOwned>(path: &Path, read_hint: &str, readable: Readable, o
     let mut text = String::new();
     file.read_to_string(&mut text).with_context(unreadable)?;
     let invalid = || format!("invalid config in {}", path.display());
-    let mut table: toml::Table = text.parse().with_context(invalid)?;
+    let mut table = parse_table(&text).with_context(invalid)?;
     if let Some(env_var) = overrides {
         overrides::apply(&mut table, env_var).with_context(invalid)?;
     }
@@ -189,7 +190,10 @@ fn load<T: DeserializeOwned>(path: &Path, read_hint: &str, readable: Readable, o
         secret::resolve_backend_secrets(&mut table, "")
             .map_err(|e| anyhow!(e))
             .with_context(invalid)?;
-        table.try_into().with_context(invalid)
+        table
+            .try_into()
+            .map_err(|e: toml::de::Error| anyhow!(without_value(&e.to_string())))
+            .with_context(invalid)
     });
     let config = config?;
     if literal_seen && let Some(mode) = mode {
@@ -209,4 +213,34 @@ fn load<T: DeserializeOwned>(path: &Path, read_hint: &str, readable: Readable, o
         }
     }
     Ok(config)
+}
+
+/// `text` as TOML, before any schema or secret source.
+///
+/// # Errors
+///
+/// `not valid TOML at line N: <reason>`. The parser's own error quotes the
+/// whole line, which in these files may hold a secret.
+pub fn parse_table(text: &str) -> Result<toml::Table> {
+    text.parse().map_err(|e: toml::de::Error| {
+        let at = e
+            .span()
+            .and_then(|span| text.get(..span.start))
+            .map(|before| format!(" at line {}", before.matches('\n').count() + 1))
+            .unwrap_or_default();
+        anyhow!("not valid TOML{at}: {}", e.message())
+    })
+}
+
+/// serde's "invalid type" and "invalid value" errors without the value they
+/// quote, which may be a secret: unquoted, or under the wrong key.
+fn without_value(error: &str) -> String {
+    for what in ["invalid type: ", "invalid value: "] {
+        // The last one, since the value may contain the same words.
+        if let Some((found, expected)) = error.strip_prefix(what).and_then(|e| e.rsplit_once(", expected ")) {
+            let kind = found.split(['"', '`']).next().unwrap_or_default().trim_end();
+            return format!("{what}{kind}, expected {expected}");
+        }
+    }
+    error.to_owned()
 }

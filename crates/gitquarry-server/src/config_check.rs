@@ -249,8 +249,7 @@ async fn check(explicit: Option<PathBuf>, report: &mut Report) {
 }
 
 /// The file as plain TOML, read apart from the loader so the source kinds
-/// can be reported. A parse error is reported by line only: the parser's
-/// own message quotes the offending line, which may hold a literal secret.
+/// can be reported.
 fn read_raw(path: &Path, report: &mut Report) -> Option<toml::Table> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -263,16 +262,10 @@ fn read_raw(path: &Path, report: &mut Report) -> Option<toml::Table> {
             return None;
         }
     };
-    match text.parse::<toml::Table>() {
+    match gitquarry_config::parse_table(&text) {
         Ok(table) => Some(table),
         Err(e) => {
-            let line = e.span().map(|span| text[..span.start].lines().count().max(1));
-            let at = line.map(|line| format!(" at line {line}")).unwrap_or_default();
-            report.line(
-                Status::Fail,
-                "load",
-                format_args!("{} is not valid TOML{at}: {}", path.display(), e.message()),
-            );
+            report.line(Status::Fail, "load", format_args!("{} is {e}", path.display()));
             None
         }
     }

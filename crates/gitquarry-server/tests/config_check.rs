@@ -482,3 +482,40 @@ fn the_federation_module_config_is_held_to_its_own_startup_rules() {
         );
     }
 }
+
+/// Each module's own file goes through the loader its binary starts with, so
+/// what isn't echoed here isn't in that binary's log either.
+#[test]
+fn a_broken_config_never_echoes_its_secrets() {
+    const NUMERIC: &str = "8675309";
+    let s = Setup::new();
+    s.initialise(&s.config(PASSPHRASE, ""));
+    let good = s.config(PASSPHRASE, "");
+    for module in ["federation", "tracker", "artifacts"] {
+        let file = s.path(&format!("gitquarry-{module}.toml"));
+        for bad in [
+            format!("internal_token = \"{MODULE_TOKEN}\n"),
+            format!("internal_token = {NUMERIC}\n"),
+        ] {
+            write_private(&file, &bad).unwrap();
+            let out = s.check(&good, |_| {});
+            assert_clean(&out);
+            let all = text(&out);
+            assert!(!all.contains(NUMERIC), "{all}");
+            assert!(all.contains(&format!("warn {module}-config: ")), "{all}");
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    let core = s.path("gitquarry.toml");
+    for bad in [
+        format!("[buckets]\npassphrase = \"{PASSPHRASE}\"\n"),
+        format!("[buckets.main]\ndriver = \"local\"\nbucket = \"b\"\npassphrase = {NUMERIC}\n"),
+    ] {
+        write_private(&core, bad).unwrap();
+        let out = s.check(&core, |_| {});
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+        assert_clean(&out);
+        assert!(!text(&out).contains(NUMERIC), "{}", text(&out));
+    }
+}

@@ -60,3 +60,59 @@ fn an_unreadable_file_names_the_permission_fix_instead_of_the_hint() {
     assert!(message.contains("no read permission"), "{message}");
     assert!(!message.contains("see app.toml.example"), "{message}");
 }
+
+const SECRET: &str = "hunter2-marker";
+
+#[derive(Debug, Deserialize)]
+struct WithSecrets {
+    #[serde(rename = "passphrase")]
+    _passphrase: gitquarry_config::Secret,
+    #[serde(default, rename = "buckets")]
+    _buckets: std::collections::BTreeMap<String, Sample>,
+}
+
+fn load_error(text: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.toml");
+    std::fs::write(&path, text).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let err = load_toml::<WithSecrets>(&path, "unused").unwrap_err();
+    format!("{err:#}\n{err:?}")
+}
+
+/// The parser quotes the line it stops at, and these files hold secrets.
+#[test]
+fn a_syntax_error_names_the_line_without_quoting_it() {
+    for (text, line) in [
+        (format!("# one\npassphrase = \"{SECRET}\n"), "line 2"),
+        (format!("passphrase = {SECRET}\n"), "line 1"),
+        (format!("passphrase = \"{SECRET}\" x\n"), "line 1"),
+        (
+            format!("passphrase = \"{SECRET}\"\n\npassphrase = \"{SECRET}\"\n"),
+            "line 3",
+        ),
+    ] {
+        let err = load_error(&text);
+        assert!(!err.contains(SECRET), "{err}");
+        assert!(err.contains(line), "{line}: {err}");
+    }
+}
+
+/// serde quotes the value of the wrong type: an unquoted numeric secret, or
+/// one written a level above where it belongs.
+#[test]
+fn a_value_of_the_wrong_type_names_its_key_and_not_the_value() {
+    let err = load_error("passphrase = 8675309\n");
+    assert!(!err.contains("8675309"), "{err}");
+    assert!(err.contains("invalid type: integer, expected a string"), "{err}");
+    assert!(err.contains("in `passphrase`"), "{err}");
+
+    let err = load_error(&format!(
+        "passphrase = \"x\"\n[buckets]\npassphrase = \"{SECRET}, expected \\\"\"\n"
+    ));
+    assert!(!err.contains(SECRET), "{err}");
+    assert!(err.contains("invalid type: string, expected struct Sample"), "{err}");
+    assert!(err.contains("in `buckets.passphrase`"), "{err}");
+}

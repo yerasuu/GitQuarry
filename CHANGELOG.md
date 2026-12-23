@@ -548,6 +548,10 @@ serves for the running version.
 - `/_api/repos` with a token counts against `rate_limit_token_max` as 1 plus 1 per
   repo the token names, instead of as one request, since core is asked about each.
   `/_api/repos/{name}` no longer asks about the token's other repos, and counts as 3.
+- An error in a config file (`gitquarry.toml`, a module's own, `gq`'s
+  `hosts.toml`) names the line or the key but no longer quotes the line or the
+  value, which could put a passphrase or token in the output of
+  `gitquarry config check` or in the startup log.
 - An account that names 10 accounts that don't exist within a minute (granting
   a repo permission, adding a group member, `GET /_api/v1/users?username=`,
   `/_packages/<namespace>/…`) is then refused with the same answer for every
