@@ -234,6 +234,15 @@ async fn remove_abandoned_packs(bare_repo: &Path) {
     }
 }
 
+/// Removes the mirror a peer flooded, whose lock the caller holds. Served as it
+/// was, it would pass for the peer's repo when it no longer follows it, and
+/// each further try could leave another pack that nothing uses in it.
+pub(super) async fn discard_flooded(bare_repo: &Path) {
+    if let Err(e) = tokio::fs::remove_dir_all(bare_repo).await {
+        tracing::warn!(path = %bare_repo.display(), error = %e, "couldn't remove the mirror of a peer that flooded git");
+    }
+}
+
 /// Bare repos under `peer_root` (`_remote/<peer>`), found by their `HEAD`.
 pub async fn count_mirrors(peer_root: &Path) -> usize {
     let mut count = 0;

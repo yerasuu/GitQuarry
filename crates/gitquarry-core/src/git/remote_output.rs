@@ -6,10 +6,10 @@ use anyhow::{Context, Result};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// A million refs with names of ordinary length.
-const MAX_STDOUT: usize = 64 * 1024 * 1024;
+pub(super) const MAX_STDOUT: usize = 64 * 1024 * 1024;
 
 /// How much stderr is read before the run counts as a flood. A first fetch
-/// prints a line for every ref, so an honest one can get to tens of MiB.
+/// from a forge prints a line for every ref, so an honest one can get to tens of MiB.
 const MAX_STDERR: u64 = 256 * 1024 * 1024;
 
 /// How much of that is kept. git says why it failed last.
@@ -24,6 +24,10 @@ const LINE_START: usize = 32;
 pub struct RemoteFlood(String);
 
 impl RemoteFlood {
+    pub(super) fn too_many_refs(max: u64) -> Self {
+        Self(format!("the remote has more than {max} refs"))
+    }
+
     /// `stderr` is that of a failed run whose memory was limited to
     /// `max_memory_bytes`: `Some` if that is what ended it. git keeps every
     /// ref it is told about, and any message without a line end, in memory
@@ -51,14 +55,19 @@ impl std::error::Error for RemoteFlood {}
 ///
 /// [`RemoteFlood`] over 64 MiB, with git still running: the caller kills it.
 pub async fn read_stdout(stdout: impl AsyncRead + Unpin) -> Result<Vec<u8>> {
+    read_stdout_up_to(stdout, MAX_STDOUT).await
+}
+
+/// [`read_stdout`] with another limit than its 64 MiB.
+pub(super) async fn read_stdout_up_to(stdout: impl AsyncRead + Unpin, max: usize) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     stdout
-        .take(MAX_STDOUT as u64 + 1)
+        .take(max as u64 + 1)
         .read_to_end(&mut out)
         .await
         .context("reading git's output")?;
-    if out.len() > MAX_STDOUT {
-        return Err(RemoteFlood(format!("git listed more than {MAX_STDOUT} bytes of the remote's refs")).into());
+    if out.len() > max {
+        return Err(RemoteFlood(format!("git listed more than {max} bytes of the remote's refs")).into());
     }
     Ok(out)
 }

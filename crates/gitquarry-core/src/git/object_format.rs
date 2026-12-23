@@ -11,6 +11,8 @@
 //! mirror happened to be created. See
 //! [git: hash-function-transition](https://git-scm.com/docs/hash-function-transition).
 
+use super::peer_fetch::{run_peer, weigh_refs};
+use super::remote_output::MAX_STDOUT;
 use super::run_text;
 use crate::peer_guard::CheckedPeerUrl;
 use anyhow::{Result, bail};
@@ -76,11 +78,25 @@ pub async fn object_format(git_dir: &Path) -> Result<ObjectFormat> {
 /// The format of the repository at `url`, read off the length of the ids
 /// it advertises. A repository with no refs advertises none and reads as
 /// SHA-1, the format every repository this server creates starts in.
+///
+/// # Errors
+///
+/// git failing, or [`super::remote_output::RemoteFlood`] for a repository with
+/// more refs than [`super::fetch_remote_url`] accepts: it is what a first
+/// fetch starts with, and refusing here saves the pack.
 pub async fn remote_object_format(peer: &CheckedPeerUrl) -> Result<ObjectFormat> {
     let url = peer.url();
     let args = [OsStr::new("ls-remote"), OsStr::new("--end-of-options"), OsStr::new(url)];
-    let out = super::peer_fetch::run_peer(None, peer, &args, &super::PeerFetchLimits::default()).await?;
+    let limits = super::PeerFetchLimits::default();
+    let out = run_peer(None, peer, &args, &limits, MAX_STDOUT).await?;
     let out = String::from_utf8_lossy(&out);
+    // A tag's `^{}` line is not a ref of its own.
+    let names = out
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(_, name)| name)
+        .filter(|name| !name.ends_with("^{}"));
+    limits.check_refs(weigh_refs(names))?;
     let Some(oid) = out.lines().find_map(|line| line.split_whitespace().next()) else {
         return Ok(ObjectFormat::Sha1);
     };

@@ -21,6 +21,7 @@ pub(crate) use hook::{PushTarget, RefUpdate, Refusal, receive};
 
 use crate::app::{AppContext, Mirror, ResolvedRepo};
 use crate::git;
+use crate::git::remote_output::RemoteFlood;
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::process::Stdio;
@@ -438,11 +439,17 @@ impl SyncStrategy for FromRemoteUrl<'_> {
             return Ok(());
         }
         let slot = peer::fetch_slot(self.label).await?;
-        peer::track_fetch(
+        let fetched = peer::track_fetch(
             bare_repo,
             slot.run(sync_bare_repo_from_remote_url(bare_repo, self.peer)),
         )
-        .await
+        .await;
+        if let Err(e) = &fetched
+            && e.chain().any(|cause| cause.is::<RemoteFlood>())
+        {
+            peer::discard_flooded(bare_repo).await;
+        }
+        fetched
     }
 
     async fn object_format(&self) -> Result<git::ObjectFormat> {

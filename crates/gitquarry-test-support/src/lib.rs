@@ -20,7 +20,7 @@ mod web;
 
 pub use fake_proxy::FakeProxy;
 pub use git::{Work, git};
-pub use git_flood::{FLOOD_ERROR, Flood, flooding_remote};
+pub use git_flood::{FLOOD_ERROR, Flood, ManyRefs, flooding_remote, many_refs_remote};
 pub use logs::warnings;
 pub use tracker::{
     CoreApiPort, TrackerFixture, serve_core_tracker_api, spawn_counted_tracker, spawn_tracker, tracker_fixture,

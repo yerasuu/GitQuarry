@@ -6,10 +6,11 @@ use gitquarry_core::git::remote_output::RemoteFlood;
 use gitquarry_core::git::{PeerFetchLimits, fetch_remote_url};
 use gitquarry_core::peer_guard::{PeerTransport, check};
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
-use gitquarry_test_support::{FLOOD_ERROR, Flood, Work, ctx, flooding_remote, git};
+use gitquarry_test_support::{FLOOD_ERROR, Flood, ManyRefs, Work, ctx, flooding_remote, git, many_refs_remote};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -275,7 +276,7 @@ async fn missing_peer() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = Arc::clone(&hits);
     let app = axum::Router::new().fallback(move || {
-        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        counter.fetch_add(1, Ordering::SeqCst);
         async { axum::http::StatusCode::NOT_FOUND }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -297,7 +298,7 @@ async fn a_name_the_peer_does_not_have_leaves_no_mirror_behind() {
             "{name}"
         );
     }
-    assert!(hits.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    assert!(hits.load(Ordering::SeqCst) > 0);
 }
 
 #[tokio::test]
@@ -318,7 +319,7 @@ async fn a_peer_with_as_many_mirrors_as_allowed_gets_no_new_one() {
         .unwrap_err();
 
     assert!(err.to_string().contains(&max.to_string()), "{err:#}");
-    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
     assert!(!ctx.mirrors_root.join("_remote/instance-b/acme/one-more").exists());
 }
 
@@ -695,4 +696,150 @@ async fn a_peer_with_many_refs_is_still_read() {
     let format = gitquarry_core::git::remote_object_format(&peer).await.unwrap();
 
     assert_eq!(format, gitquarry_core::git::ObjectFormat::Sha1);
+}
+
+/// A mirror of a peer whose refs are `prefix` and a number, and may be at most
+/// 1000.
+struct CappedMirror {
+    refs: Arc<ManyRefs>,
+    url: String,
+    path: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl CappedMirror {
+    async fn new(prefix: &str) -> Self {
+        let refs = Arc::new(ManyRefs {
+            count: 0.into(),
+            prefix: prefix.to_string(),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        CappedMirror {
+            url: format!("{}/acme/demo", many_refs_remote(Arc::clone(&refs)).await),
+            refs,
+            path: bare(dir.path()).await,
+            _dir: dir,
+        }
+    }
+
+    /// Fetches once the peer has `count` refs.
+    async fn fetch(&self, count: usize) -> anyhow::Result<()> {
+        self.refs.count.store(count, Ordering::SeqCst);
+        let peer = check(&self.url, PeerTransport::AllowInsecure).await.unwrap();
+        let limits = PeerFetchLimits {
+            max_refs: 1000,
+            ..PeerFetchLimits::default()
+        };
+        fetch_remote_url(&self.path, &peer, &limits).await
+    }
+
+    async fn held(&self) -> usize {
+        git(&self.path, &["for-each-ref"]).await.lines().count()
+    }
+}
+
+/// Files and directories in `refs/heads`, where git keeps refs it hasn't packed.
+fn unpacked(mirror: &Path) -> usize {
+    std::fs::read_dir(mirror.join("refs/heads")).map_or(0, Iterator::count)
+}
+
+#[tokio::test]
+async fn a_peer_with_more_refs_than_a_mirror_may_hold_is_refused() {
+    let mirror = CappedMirror::new("refs/heads/b").await;
+
+    let err = mirror.fetch(1001).await.unwrap_err();
+    assert!(is_flood(&err), "{err:#}");
+    assert!(format!("{err:#}").contains("1000 refs"), "{err:#}");
+    assert_eq!(mirror.held().await, 0);
+
+    mirror.fetch(1000).await.unwrap();
+    assert_eq!(mirror.held().await, 1000);
+    assert_eq!(unpacked(&mirror.path), 0, "a file for each ref was left");
+}
+
+/// Each of these fetches brings fewer new refs than the limit.
+#[tokio::test]
+async fn refs_added_one_fetch_after_another_count_together() {
+    let mirror = CappedMirror::new("refs/heads/b").await;
+    mirror.fetch(700).await.unwrap();
+
+    let err = mirror.fetch(1400).await.unwrap_err();
+    assert!(is_flood(&err), "{err:#}");
+    assert_eq!(mirror.held().await, 700);
+
+    mirror.fetch(10).await.unwrap();
+    assert_eq!(mirror.held().await, 10);
+}
+
+/// Every part of a ref's name is a directory on disk until refs are packed.
+#[tokio::test]
+async fn a_ref_with_a_very_deep_name_counts_as_several() {
+    let mirror = CappedMirror::new(&format!("refs/heads/{}", "d/".repeat(98))).await;
+
+    let err = mirror.fetch(50).await.unwrap_err();
+    assert!(is_flood(&err), "{err:#}");
+
+    mirror.fetch(30).await.unwrap();
+    assert_eq!(mirror.held().await, 30);
+    assert_eq!(unpacked(&mirror.path), 0, "the directories were left");
+}
+
+/// `a` can't be a file and a directory at once, so the order counts.
+#[tokio::test]
+async fn a_branch_that_became_a_folder_of_branches_is_followed() {
+    let work = Work::new().await;
+    work.commit(&[("a.txt", "a")], "init").await;
+    git(work.path(), &["branch", "a"]).await;
+    git(work.path(), &["tag", "-a", "-m", "one", "v1"]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mirror = bare(dir.path()).await;
+    for step in ["before", "after"] {
+        if step == "after" {
+            git(work.path(), &["branch", "-D", "a"]).await;
+            git(work.path(), &["branch", "a/b"]).await;
+            work.commit(&[("a.txt", "b")], "more").await;
+        }
+        let url = serve(&dir.path().join(step), &work).await;
+        let peer = check(&url, PeerTransport::AllowInsecure).await.unwrap();
+
+        fetch_remote_url(&mirror, &peer, &PeerFetchLimits::default())
+            .await
+            .unwrap();
+
+        let refs = ["for-each-ref", "--format=%(refname) %(objectname)"];
+        assert_eq!(git(&mirror, &refs).await, git(work.path(), &refs).await, "{step}");
+    }
+}
+
+/// Kept, the mirror would be served as if it still followed the peer.
+#[tokio::test]
+async fn a_mirror_whose_peer_goes_over_the_ref_limit_is_removed() {
+    let max = usize::try_from(PeerFetchLimits::default().max_refs).unwrap();
+    let refs = Arc::new(ManyRefs {
+        count: 2.into(),
+        prefix: "refs/heads/b".to_string(),
+    });
+    let base = many_refs_remote(Arc::clone(&refs)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::lab_peers(dir.path());
+    let mirror = ctx.open_remote_mirror_at("grower", &base, "acme/demo").await.unwrap();
+    let path = mirror.path.clone();
+    drop(mirror);
+    // As if the last fetch were long ago.
+    std::fs::remove_file(path.join("gitquarry-peer-fetch")).unwrap();
+    refs.count.store(max + 1, Ordering::SeqCst);
+
+    let err = ctx.open_remote_mirror_at("grower", &base, "acme/demo").await.map(drop);
+    let err = err.unwrap_err();
+
+    assert!(is_flood(&err), "{err:#}");
+    assert!(!path.exists());
+    let kept = ctx.open_existing_remote_mirror("grower", "acme/demo").await.unwrap();
+    assert!(kept.is_none());
+
+    // Before the first fetch of another repo, from the list alone.
+    let err = ctx.open_remote_mirror_at("other", &base, "acme/demo").await.map(drop);
+    let err = err.unwrap_err();
+    assert!(format!("{err:#}").contains(&format!("{max} refs")), "{err:#}");
+    assert!(!ctx.mirrors_root.join("_remote/other/acme/demo").exists());
 }

@@ -1,5 +1,8 @@
 //! A git smart-HTTP remote that sends far more than a repository needs.
 
+use crate::git::Work;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -34,6 +37,55 @@ pub async fn flooding_remote(flood: Flood) -> String {
     format!("http://{addr}")
 }
 
+/// A remote whose refs all name one commit, which it does send, so that
+/// nothing but their number is wrong with it.
+pub struct ManyRefs {
+    /// Read at every request.
+    pub count: AtomicUsize,
+    /// What every ref's name starts with.
+    pub prefix: String,
+}
+
+/// Serves `refs` for every repository, and returns the base URL.
+pub async fn many_refs_remote(refs: Arc<ManyRefs>) -> String {
+    let work = Work::new().await;
+    let oid = work.commit(&[("a.txt", "a")], "init").await;
+    let packs = tempfile::tempdir().unwrap();
+    let pack = gitquarry_core::git::pack_all_objects(&work.git_dir(), packs.path())
+        .await
+        .unwrap()
+        .unwrap();
+    let pack: Arc<[u8]> = std::fs::read(pack.pack_path).unwrap().into();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let (refs, oid, pack) = (Arc::clone(&refs), oid.clone(), Arc::clone(&pack));
+            tokio::spawn(async move { answer_many_refs(socket, &refs, &oid, &pack).await.ok() });
+        }
+    });
+    format!("http://{addr}")
+}
+
+async fn answer_many_refs(mut socket: TcpStream, refs: &ManyRefs, oid: &str, pack: &[u8]) -> std::io::Result<()> {
+    let mut answer = Vec::new();
+    if start_answer(&mut socket).await? {
+        for part in pack.chunks(60_000) {
+            answer.extend(packet(&[b"\x01", part].concat()));
+        }
+    } else {
+        for n in 0..refs.count.load(Ordering::SeqCst) {
+            let capabilities = if n == 0 { "\0side-band-64k ofs-delta" } else { "" };
+            answer.extend(packet(
+                format!("{oid} {}{n:07}{capabilities}\n", refs.prefix).as_bytes(),
+            ));
+        }
+    }
+    answer.extend(b"0000");
+    socket.write_all(&answer).await?;
+    socket.shutdown().await
+}
+
 fn packet(payload: &[u8]) -> Vec<u8> {
     let mut packet = format!("{:04x}", payload.len() + 4).into_bytes();
     packet.extend_from_slice(payload);
@@ -44,18 +96,29 @@ fn ref_packet(name: &str) -> Vec<u8> {
     packet(format!("{} refs/heads/{name}\n", "1".repeat(40)).as_bytes())
 }
 
-async fn answer(mut socket: TcpStream, flood: Flood) -> std::io::Result<()> {
-    let pack_asked = read_request(&mut socket).await?;
+/// Reads a request and starts to answer it, up to where the refs, or the
+/// pack's packets, go: `true` if it is the pack.
+async fn start_answer(socket: &mut TcpStream) -> std::io::Result<bool> {
+    let pack_asked = read_request(socket).await?;
     let kind = if pack_asked { "result" } else { "advertisement" };
     let head =
         format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/x-git-upload-pack-{kind}\r\n\r\n");
     socket.write_all(head.as_bytes()).await?;
     if pack_asked {
+        // Also what answers the empty request git tries the server with
+        // before a chunked one: it reads nothing but the status of that.
         socket.write_all(&packet(b"NAK\n")).await?;
+    } else {
+        socket.write_all(&packet(b"# service=git-upload-pack\n")).await?;
+        socket.write_all(b"0000").await?;
+    }
+    Ok(pack_asked)
+}
+
+async fn answer(mut socket: TcpStream, flood: Flood) -> std::io::Result<()> {
+    if start_answer(&mut socket).await? {
         return send_messages(&mut socket, flood).await;
     }
-    socket.write_all(&packet(b"# service=git-upload-pack\n")).await?;
-    socket.write_all(b"0000").await?;
     let first = format!("{} refs/heads/a\0side-band-64k ofs-delta\n", "1".repeat(40));
     socket.write_all(&packet(first.as_bytes())).await?;
     let count = match flood {
@@ -112,7 +175,10 @@ async fn read_request(socket: &mut TcpStream) -> std::io::Result<bool> {
         .lines()
         .find_map(|line| line.strip_prefix("content-length: "))
         .map_or(0, |length| length.trim().parse().unwrap());
-    while request.len() < head_end + body {
+    // git announces no length for a request over `http.postBuffer`, which a
+    // want for each of many refs makes.
+    let chunked = head.contains("transfer-encoding: chunked");
+    while request.len() < head_end + body || (chunked && !request.ends_with(b"0\r\n\r\n")) {
         if socket.read_buf(&mut request).await? == 0 {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
         }

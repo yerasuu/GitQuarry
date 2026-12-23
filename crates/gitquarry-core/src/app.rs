@@ -871,7 +871,9 @@ impl AppContext {
     /// The URL refused by [`crate::peer_guard::check`], a new mirror past
     /// [`crate::mirror::peer::MAX_MIRRORS_PER_PEER`] for this peer,
     /// [`crate::mirror::peer::PeerFetchBusy`], or a failed fetch. A mirror
-    /// left without a complete fetch is removed. One whose caller went away
+    /// left without a complete fetch is removed, and so is any whose peer sent
+    /// more than a repository needs
+    /// ([`crate::git::remote_output::RemoteFlood`]). One whose caller went away
     /// mid-fetch stays, but no call returns it before a fetch completes.
     pub async fn open_remote_mirror_at(
         &self,

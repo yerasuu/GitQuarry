@@ -3,8 +3,8 @@
 //! here is bounded in time, in memory and in the size of the pack it writes.
 
 use super::peer_watch::{note_progress, stalled, without_progress};
-use super::remote_output::{RemoteFlood, read_stderr, read_stdout};
-use super::{describe, list_refs, set_head};
+use super::remote_output::{MAX_STDOUT, RemoteFlood, read_stderr, read_stdout_up_to};
+use super::{apply_ref_changes, describe, list_refs, run, set_head};
 use crate::peer_guard::CheckedPeerUrl;
 use anyhow::{Context, Result, anyhow, bail};
 use rustix::io::Errno;
@@ -31,6 +31,33 @@ pub struct PeerFetchLimits {
     /// count. git holds a peer's whole list of refs before it does anything
     /// with it, and nothing else limits how long that list is.
     pub max_memory_bytes: u64,
+    /// Refs the mirror may hold, one with a very deep name counting as
+    /// several: git writes each new one as a file of its own, with the
+    /// directories in its name, before they can be packed into one, and a
+    /// file system runs out of those long before the disk is full.
+    pub max_refs: u64,
+}
+
+impl PeerFetchLimits {
+    /// # Errors
+    ///
+    /// [`RemoteFlood`] if `weight`, as [`weigh_refs`] gives it, is over the
+    /// limit.
+    pub(super) fn check_refs(&self, weight: u64) -> Result<(), RemoteFlood> {
+        if weight > self.max_refs {
+            return Err(RemoteFlood::too_many_refs(self.max_refs));
+        }
+        Ok(())
+    }
+}
+
+/// What refs count for against [`PeerFetchLimits::max_refs`]: one for every
+/// four parts of a name, or fewer, so that a name of a thousand directories is
+/// not taken for one file.
+pub(super) fn weigh_refs(names: impl Iterator<Item = impl AsRef<str>>) -> u64 {
+    names
+        .map(|name| name.as_ref().split('/').count().div_ceil(4) as u64)
+        .sum()
 }
 
 impl Default for PeerFetchLimits {
@@ -40,6 +67,9 @@ impl Default for PeerFetchLimits {
             max_pack_bytes: 1024 * 1024 * 1024,
             // Over two million refs.
             max_memory_bytes: 1024 * 1024 * 1024,
+            // Far more than ordinary repos have, though writing this many for
+            // the first time takes minutes.
+            max_refs: 512 * 1024,
         }
     }
 }
@@ -50,9 +80,14 @@ impl Default for PeerFetchLimits {
 /// is left to [`stalled`].
 const STALL_ARGS: [&str; 4] = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60"];
 
+/// How much a fetch may print about the refs it would change. Each line holds
+/// two ids where [`MAX_STDOUT`] allows for one, so this leaves room for every
+/// ref a first fetch can list.
+const MAX_UPDATES: usize = 2 * MAX_STDOUT;
+
 /// Mirrors a linked peer's entire ref set into `bare_repo` via a real `git
 /// fetch` against its own URL — federation layer 2's remote-content sync
-/// (`docs/federation-concept.md`). `--prune --prune-tags` makes local refs
+/// (`docs/federation-concept.md`). `--prune` makes local refs
 /// match the peer's exactly (added, moved, or removed), same "sync = full
 /// reconciliation, not just fast-forward" semantics
 /// `mirror::sync_bare_repo_from_s3` gets for free from its own
@@ -65,7 +100,8 @@ const STALL_ARGS: [&str; 4] = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowS
 ///
 /// git failing, or a run going past `limits`, its peer stalling or sending more
 /// than any repository needs ([`RemoteFlood`]): then git is killed and the
-/// partial pack it left is removed, so a refused fetch changes nothing.
+/// partial pack it left is removed. A refused fetch changes no ref, but one
+/// refused for the refs it brought leaves its whole pack, which nothing uses.
 pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> Result<()> {
     // An earlier fetch whose request went away was killed with nobody left
     // to do this. The caller holds the mirror, so none of them is in use.
@@ -76,31 +112,78 @@ pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl, limits: &
         OsStr::new("-c"),
         OsStr::new("fetch.unpackLimit=1"),
         OsStr::new("fetch"),
+        // Receives and checks the pack, but only prints what it would do to
+        // the refs: git has no limit on how many it writes, and says nothing
+        // about them until it has.
+        OsStr::new("--dry-run"),
+        OsStr::new("--porcelain"),
         // Not a terminal, so git would print none, and `stalled` has to see
         // the end of the transfer.
         OsStr::new("--progress"),
         OsStr::new("--prune"),
-        OsStr::new("--prune-tags"),
+        // The refspec has the tags already; following them too lists each one
+        // twice.
+        OsStr::new("--no-tags"),
         OsStr::new("--end-of-options"),
         OsStr::new(peer.url()),
         OsStr::new("+refs/*:refs/*"),
     ];
-    if let Err(e) = run_peer(Some(bare_repo), peer, &args, limits).await {
-        if remove_partial_packs(bare_repo).await >= limits.max_pack_bytes {
-            bail!(
-                "fetching {} was stopped: the peer sent more than {} bytes",
-                peer.url(),
-                limits.max_pack_bytes
-            );
+    let updates = match run_peer(Some(bare_repo), peer, &args, limits, MAX_UPDATES).await {
+        Ok(updates) => updates,
+        Err(e) => {
+            if remove_partial_packs(bare_repo).await >= limits.max_pack_bytes {
+                bail!(
+                    "fetching {} was stopped: the peer sent more than {} bytes",
+                    peer.url(),
+                    limits.max_pack_bytes
+                );
+            }
+            return Err(e);
         }
-        return Err(e);
-    }
+    };
+    apply_updates(bare_repo, &String::from_utf8_lossy(&updates), limits).await?;
 
     if let Some(target) = remote_head_symref(peer, limits).await?
         && list_refs(bare_repo).await?.iter().any(|r| r == &target)
     {
         set_head(bare_repo, &target).await?;
     }
+    Ok(())
+}
+
+/// Makes the changes `git fetch --porcelain` printed (`<flag> <old id> <new
+/// id> <ref>`, with an id of zeros for no ref), if the mirror stays within
+/// `limits.max_refs` with them.
+async fn apply_updates(bare_repo: &Path, printed: &str, limits: &PeerFetchLimits) -> Result<()> {
+    let is_none = |oid: &str| oid.bytes().all(|b| b == b'0');
+    let mut updates = Vec::new();
+    let mut deletes = Vec::new();
+    let mut added = 0;
+    for line in printed.lines() {
+        // The flag of a fast-forward is a space.
+        let mut fields = line.get(2..).unwrap_or_default().splitn(3, ' ');
+        let (Some(old), Some(new), Some(name)) = (fields.next(), fields.next(), fields.next()) else {
+            bail!("git fetch printed an update that can't be read: {line:?}");
+        };
+        if is_none(new) {
+            deletes.push(name.to_owned());
+            continue;
+        }
+        if is_none(old) {
+            added += weigh_refs(std::iter::once(name));
+        }
+        updates.push((name.to_owned(), new.to_owned()));
+    }
+    let held = weigh_refs(list_refs(bare_repo).await?.iter());
+    let deleted = weigh_refs(deletes.iter());
+    limits.check_refs((held + added).saturating_sub(deleted))?;
+
+    // First and on their own: a new `a/b` can't be written while `a` exists.
+    apply_ref_changes(bare_repo, &[], &deletes).await?;
+    apply_ref_changes(bare_repo, &updates, &[]).await?;
+    // Otherwise every ref stays a file, in every mirror. Without looking at
+    // `updates`, because an earlier fetch may have been dropped before this.
+    run(Some(bare_repo), &[OsStr::new("pack-refs"), OsStr::new("--all")]).await?;
     Ok(())
 }
 
@@ -117,7 +200,7 @@ async fn remote_head_symref(peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> 
         OsStr::new(peer.url()),
         OsStr::new("HEAD"),
     ];
-    let out = run_peer(None, peer, &args, limits).await?;
+    let out = run_peer(None, peer, &args, limits, MAX_STDOUT).await?;
     Ok(String::from_utf8_lossy(&out).lines().find_map(|line| {
         line.strip_prefix("ref: ")
             .and_then(|rest| rest.split('\t').next())
@@ -129,8 +212,8 @@ async fn remote_head_symref(peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> 
 /// [`CheckedPeerUrl::git_args`] and [`STALL_ARGS`], and killed once the peer
 /// has [`stalled`], it runs past `limits.timeout`, it writes a file larger
 /// than `limits.max_pack_bytes`, it allocates more than
-/// `limits.max_memory_bytes` or it prints more than
-/// [`super::remote_output`] reads. The size and memory limits are the
+/// `limits.max_memory_bytes`, it prints more than `max_stdout`, or more messages
+/// than [`super::remote_output`] reads. The size and memory limits are the
 /// process's `RLIMIT_FSIZE` and `RLIMIT_DATA`, set by `sh`'s `ulimit` right
 /// before it `exec`s git (this crate forbids the `unsafe` a `pre_exec` would
 /// need): git and every helper it starts inherit them, and the kernel stops
@@ -143,6 +226,7 @@ pub(super) async fn run_peer(
     peer: &CheckedPeerUrl,
     args: &[&OsStr],
     limits: &PeerFetchLimits,
+    max_stdout: usize,
 ) -> Result<Vec<u8>> {
     // POSIX `ulimit -f` counts 512-byte blocks.
     let blocks = limits.max_pack_bytes.div_ceil(512).max(1).to_string();
@@ -185,7 +269,7 @@ pub(super) async fn run_peer(
     let resolving = AtomicBool::new(false);
     let output = async {
         let (out, err) = tokio::try_join!(
-            read_stdout(stdout),
+            read_stdout_up_to(stdout, max_stdout),
             read_stderr(stderr, |line| note_progress(line, &resolving))
         )?;
         // Only now: a git reaped while a helper still holds the pipes would
