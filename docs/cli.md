@@ -44,7 +44,7 @@ gq auth status
 | `gq api <METHOD> <PATH> [-F k=v] [-f k=v] [--input FILE]` | Any `/_api/v1` endpoint, raw JSON out |
 | `gq api spec` | The OpenAPI document of every endpoint (`GET /_api/v1/openapi.json`); `gq api GET /` prints the index |
 | `gq api batch ID=PATH... [--input FILE]` | Up to 20 `GET`s in one request (`POST /_api/v1/batch`), raw JSON out; exits 0 when the batch ran, whatever each read answered |
-| `gq mcp` | An MCP server over stdio with read-only tools for code, merge requests and issues, for an AI client (see [below](#mcp-server-gq-mcp)) |
+| `gq mcp` | An MCP server over stdio with tools for code, merge requests and issues, for an AI client; read-only unless `--allow-write` (see [below](#mcp-server-gq-mcp)) |
 | `gq completion <shell>` | Shell completion script |
 
 The repo is `-R/--repo namespace/name` (nested groups allowed), or `GQ_REPO`;
@@ -166,7 +166,8 @@ A large file comes back cut on a line boundary with `"truncated": true` and
 ## MCP server (gq mcp)
 
 `gq mcp` lets an MCP client (Claude Code, an editor, any agent) read and search
-code, merge requests and issues on a GitQuarry server. The client starts it as
+code, merge requests and issues on a GitQuarry server and, only with
+[`--allow-write`](#writing---allow-write), propose changes. The client starts it as
 a subprocess and speaks JSON-RPC with it over stdin and stdout; it opens no
 port, needs nothing on the server beyond `/_api/v1`, and exits when the client
 closes stdin. It answers clients of MCP revision `2026-07-28` (no handshake,
@@ -177,17 +178,17 @@ own:
 
 | Setting | Recommended |
 | --- | --- |
-| Scopes | `repo:read`, and `tracker:read` if the agent should read issues |
+| Scopes | `repo:read`, and `tracker:read` if the agent should read issues. For `--allow-write`, `repo:write` and `tracker:write` instead, only the one it needs |
 | Repos | Only the ones the agent needs, with the lowest ceiling that reads them |
 | Paths | A path list, if part of a repo is enough. Reading the root, whole-repo history and diffs, merge requests, and `search` by commit or merge request then answer `forbidden` or nothing. Issues are not files: a path list doesn't limit them |
 | Expiry | Short; `gq token renew` extends it |
 
 At startup `gq mcp` asks the server what the token holds and refuses one with
-`repo:admin`, `account:*` or `admin:*` (exit 1). `repo:write` and
-`tracker:write` are accepted but no tool writes with them, and an agent that
-also has a shell could: leave them out. Only the tools the token can use are
-offered: the issue ones need a `tracker:*` scope, and all the others but
-`whoami` a `repo:*` one.
+`repo:admin`, `repo:merge`, `account:*` or `admin:*` (exit 1), with or without
+`--allow-write`. `repo:write` and `tracker:write` are accepted without that flag
+but no tool writes with them, and an agent that also has a shell could: leave
+them out. Only the tools the token can use are offered: the issue ones need a
+`tracker:*` scope, and all the others but `whoami` a `repo:*` one.
 
 **Client configuration.** The common form:
 
@@ -260,10 +261,60 @@ Answers are kept small, and say so when something is missing:
   most 64 KiB. Past that the longest comments and reviews end in `[truncated]`;
   a smaller `limit` shows more of each.
 
+### Writing (--allow-write)
+
+With `"args": ["mcp", "--allow-write"]` the server also offers these tools, as
+far as the token's scopes go. Without the flag they are neither listed nor
+callable, whatever the token holds.
+
+| Tool | Arguments (optional in brackets) | Scope | Writes |
+| --- | --- | --- | --- |
+| `create_commit` | `repo, branch, base_sha, message, changes, [create_branch, dry_run]` | `repo:write` | One commit on a branch |
+| `create_merge_request` | `repo, source_branch, target_branch, [source_repo, title, description, dry_run]` | `repo:write` | A merge request; `source_repo` is the fork the source branch is in |
+| `comment_merge_request` | `repo, number, body, [dry_run]` | `repo:write` | A comment on its thread |
+| `create_issue` | `repo, title, [body, dry_run]` | `tracker:write` | An issue |
+| `comment_issue` | `repo, number, body, [dry_run]` | `tracker:write` | A comment |
+
+There is no tool to merge, review, close, edit or delete, nor for releases,
+settings or tokens. They act as the token's owner, and each write is audited
+and fires the repo's webhooks as any other. All of them need a ceiling of
+developer or higher on the repo; `create_commit` and the issue tools need its
+owner to be a developer there too.
+
+- `changes` is a list of `{"op": "put", "path", "content"}` (or
+  `content_base64`, and `executable`), `{"op": "delete", "path"}` and
+  `{"op": "move", "from", "path"}`, with the limits of
+  [the API](api.md#committing-through-the-api).
+- The default branch and protected ones are refused (`forbidden`), and the hint
+  points to `create_merge_request`. `base_sha` is the head the agent based its
+  change on, the `revision` of its reads; if the branch has moved since, the
+  answer is `stale_head` and nothing is written.
+- `dry_run` checks a call and answers what it would do. Every answer has
+  `dry_run`, so a check can't pass for a write.
+- Each write carries an `Idempotency-Key` that `gq mcp` sets. When the answer is
+  lost, it repeats the request up to twice under the same key; if that isn't
+  enough the call fails with `network`, and the agent calling again with the same
+  arguments, in the same session, still gets the first answer instead of a second
+  write. After a server error (5xx) that isn't certain, and the hint says to look
+  first. Once a call has succeeded, the same call is a new write.
+
+The tools are marked with MCP annotations (`readOnlyHint` false, and
+`destructiveHint` on `create_commit`, which can replace and delete files on its
+branch), which clients use to decide what to confirm. They are hints, not a
+barrier: keep the confirmation of these tools on, and read what is about to be
+published.
+
+On a server where `repo:write` alone can merge (one with no `repo:merge` scope),
+an agent with a shell could take the token from its environment and merge through
+the API, though no tool here does.
+
 **What to watch for.** Files, commit messages, descriptions, issues and
 comments are written by other people (whoever can open an issue on a repo can
 put text in front of the agent), and a model may follow instructions hidden in
-them. `gq mcp` can't write, but the client's other tools can: don't give one agent both
-private repos and a way to publish, and keep the client's confirmation prompts
-on. Every call counts against the token's rate limit; most make two requests,
+them. The worst case is an agent that reads a private repo and is told to publish
+it in an issue or a commit somewhere others can read. Without `--allow-write`
+`gq mcp` can't write, but the client's other tools can; with it, name in the
+token only repos whose readers may see each other's contents. Don't give one
+agent both private repos and a way to publish, and keep the client's
+confirmation prompts on. Every call counts against the token's rate limit; most make two requests,
 since the repo's name is looked up first.
