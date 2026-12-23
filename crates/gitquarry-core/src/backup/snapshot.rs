@@ -696,6 +696,7 @@ pub async fn restore(
             }
         }
     }
+    blobs.settle(&mut report.blobs, &mut report.failures).await;
     Ok(report)
 }
 

@@ -19,13 +19,24 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tempfile::TempPath;
 use tokio::io::AsyncReadExt;
+use tokio::time::Instant;
 
 /// `gitquarry_artifacts::storage::blob`'s own prefix. Core doesn't depend on
 /// that crate; `tests/backup_restore_blobs.rs` uses it to check that this and
 /// [`VersionFiles`] still match.
 const BLOBS_PREFIX: &str = "artifacts/blobs";
+
+/// `gitquarry_artifacts::storage::reclaim`'s marks: one stands while a delete is
+/// deciding whether the blob goes.
+const MARKS_PREFIX: &str = "artifacts/quota/reclaiming";
+
+/// Past the 120 s a delete acts on a mark for, so an older one is of a process
+/// that died, or came with the snapshot.
+const MARK_WAIT: Duration = Duration::from_secs(150);
+const MARK_POLL: Duration = Duration::from_millis(500);
 
 /// Up to this size a blob is written create-only, which needs it in memory.
 const INLINE_MAX_BYTES: u64 = 1 << 20;
@@ -43,6 +54,13 @@ struct VersionFiles {
 #[derive(Deserialize)]
 struct VersionFile {
     sha256: String,
+}
+
+#[derive(Default, Deserialize)]
+struct ReclaimMark {
+    /// Unix seconds.
+    #[serde(default)]
+    taken_at: u64,
 }
 
 /// What became of the blobs the restored package versions name and the live
@@ -111,6 +129,52 @@ impl BlobRestore<'_> {
             self.seen.insert(sha256);
         }
         Ok(())
+    }
+
+    /// Looks again at every blob the restored versions name. To be called once
+    /// their records are live: a registry left running may have been deleting
+    /// the last other version of one, and removes the blob without having seen
+    /// the record. As a publish does, this waits for such a delete and puts the
+    /// blob back. Adds to `report` and `failures` as [`Self::bring_back`] does.
+    pub(crate) async fn settle(&self, report: &mut BlobReport, failures: &mut Vec<String>) {
+        if self.dry_run {
+            return;
+        }
+        for sha256 in &self.seen {
+            let key = format!("{BLOBS_PREFIX}/{sha256}");
+            let settled = async {
+                self.wait_unmarked(sha256).await?;
+                self.copy_if_missing(&key, sha256).await
+            };
+            let known = |lines: &[String]| lines.iter().any(|line| line.starts_with(&key));
+            match settled.await {
+                Ok(Outcome::Present) => {}
+                Ok(Outcome::Copied(bytes)) => {
+                    report.copied += 1;
+                    report.bytes += bytes;
+                }
+                Ok(Outcome::Missing) if known(&report.missing) => {}
+                Ok(Outcome::Missing) => report.missing.push(format!("{key} (deleted during the restore)")),
+                Err(_) if known(failures) => {}
+                Err(e) => failures.push(format!("{key}: {e:#}")),
+            }
+        }
+    }
+
+    async fn wait_unmarked(&self, sha256: &str) -> Result<()> {
+        let key = format!("{MARKS_PREFIX}/{sha256}.json");
+        let give_up = Instant::now() + MARK_WAIT;
+        loop {
+            let (mark, etag) = get_json::<ReclaimMark>(self.live, &key, self.live_cipher)
+                .await
+                .context("reading whether the blob is being deleted")?;
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            let age = now.saturating_sub(Duration::from_secs(mark.taken_at));
+            if etag.is_none() || age >= MARK_WAIT || Instant::now() >= give_up {
+                return Ok(());
+            }
+            tokio::time::sleep(MARK_POLL).await;
+        }
     }
 
     async fn copy_if_missing(&self, key: &str, sha256: &str) -> Result<Outcome> {

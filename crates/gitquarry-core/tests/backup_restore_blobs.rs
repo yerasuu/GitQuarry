@@ -15,7 +15,10 @@ use gitquarry_core::storage::Backend;
 use gitquarry_test_support::{backend, cipher};
 use gitquarry_wire::Uid;
 use gitquarry_wire::artifacts::NamespaceOwner;
+use s3db::{Cas, Collection};
+use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const LIMITS: Limits = Limits {
     max_blob_bytes: 8 << 20,
@@ -127,7 +130,11 @@ impl Instance {
     }
 
     async fn restore(&self, dry_run: bool) -> RestoreReport {
-        snapshot::restore(&self.backup, &cipher(), self.live.as_ref(), &cipher(), "snap1", dry_run)
+        self.restore_to(self.live.as_ref(), dry_run).await
+    }
+
+    async fn restore_to(&self, live: &dyn Backend, dry_run: bool) -> RestoreReport {
+        snapshot::restore(&self.backup, &cipher(), live, &cipher(), "snap1", dry_run)
             .await
             .unwrap()
     }
@@ -136,6 +143,75 @@ impl Instance {
         let dest = self.dirs[2].path().join("downloaded");
         blob::download_blob(self.live.as_ref(), &cipher(), sha, &dest).await?;
         Ok(std::fs::read(&dest)?)
+    }
+}
+
+/// `gitquarry_artifacts::storage::reclaim`'s mark on a blob.
+#[derive(serde::Serialize)]
+struct Mark {
+    holder: u64,
+    taken_at: u64,
+}
+const MARKS: Collection = Collection::new("artifacts/quota/reclaiming");
+
+/// A live bucket whose registry is deleting another version of the same files:
+/// it has read which versions exist just before [`RECORD`] is restored, and
+/// removes the blobs a moment after.
+#[derive(Debug)]
+struct Deleting {
+    inner: Arc<dyn Backend>,
+    blobs: Vec<String>,
+}
+
+#[async_trait::async_trait]
+impl Backend for Deleting {
+    async fn put_cas(&self, at: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        if at == RECORD {
+            let taken_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+            for sha in &self.blobs {
+                let mark = Mark { holder: 7, taken_at };
+                MARKS.put(self.inner.as_ref(), &cipher(), sha, &mark, None).await?;
+            }
+            let (inner, blobs) = (Arc::clone(&self.inner), self.blobs.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                for sha in &blobs {
+                    inner.delete(&key(sha)).await.unwrap();
+                    inner.delete(&MARKS.key(sha).unwrap()).await.unwrap();
+                }
+            });
+        }
+        self.inner.put_cas(at, body, expected_etag).await
+    }
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.inner.get(key).await
+    }
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete(key).await
+    }
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete_many(keys).await
+    }
+    async fn delete_cas(&self, key: &str, expected_etag: &str) -> anyhow::Result<Cas> {
+        self.inner.delete_cas(key, expected_etag).await
+    }
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.inner.list_prefix(prefix).await
+    }
+    async fn list_page(&self, prefix: &str, after: Option<&str>, limit: usize) -> anyhow::Result<s3db::ListPage> {
+        self.inner.list_page(prefix, after, limit).await
+    }
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.get_range(key, offset, len).await
+    }
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        self.inner.put_stream(key, source).await
+    }
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.inner.get_stream(key, dest).await
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 }
 
@@ -205,6 +281,24 @@ async fn a_blob_that_is_already_live_is_never_overwritten() {
     assert_eq!(report.blobs.copied, 0);
     for ((sha, _), before) in instance.files.iter().zip(before) {
         assert!(raw(&instance.live, &key(sha)).await == before, "{sha}");
+    }
+}
+
+#[tokio::test]
+async fn a_restore_puts_back_what_a_delete_under_way_removes() {
+    let instance = Instance::backed_up().await;
+    instance.live.delete(RECORD).await.unwrap();
+    let live = Deleting {
+        inner: Arc::clone(&instance.live),
+        blobs: instance.files.iter().map(|(sha, _)| sha.clone()).collect(),
+    };
+
+    let report = instance.restore_to(&live, false).await;
+
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!((report.blobs.copied, report.blobs.missing.len()), (2, 0));
+    for (sha, body) in &instance.files {
+        assert!(instance.download(sha).await.unwrap() == *body, "{sha}");
     }
 }
 

@@ -156,7 +156,10 @@ its sha256. A file that is already live is never overwritten. Files the
 destination doesn't hold either (always the case with `self`, which has no
 replica) are listed as a warning and don't fail the restore: downloading one
 answers 404 until the same bytes are published again. `restore --repo` restores
-no packages, which belong to a user or group and not to a repo.
+no packages, which belong to a user or group and not to a repo. Stop
+`gitquarry-artifacts` before `restore <snapshot-id>`: the restore writes the
+package records, tags and quota under it. A package file that a delete under way
+removes meanwhile is put back at the end.
 
 An external mirror's release links (`mirrors/<id>/release-links/*`) are backed
 up with the rest of the mirror's state. They are the memory that tells a release

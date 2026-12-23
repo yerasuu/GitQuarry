@@ -213,6 +213,9 @@ serves for the running version.
   that the restored packages need and the live bucket lacks, after verifying
   them, and lists the ones the backup doesn't hold. It used to bring back
   packages that could not be downloaded. A live file is never overwritten.
+- `gitquarry restore <snapshot-id>` puts back a package file that a running
+  `gitquarry-artifacts` deletes during the restore. Stopping it first is still
+  the way to restore packages.
 - A backup taken during a push, a repack or a package publish no longer ends up
   with a `refs.json` or a package version whose pack or file it lacks. If a pack
   of a repo can't be copied, the replica keeps that repo's previous `refs.json`,
