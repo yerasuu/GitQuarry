@@ -1192,7 +1192,8 @@ impl std::error::Error for TagHasRelease {}
 ///
 /// [`TagHasRelease`] while the tag has a release; the pre-receive hook
 /// refuses `git push :refs/tags/<tag>` for the same reason. A release
-/// created between that check and the manifest write isn't seen.
+/// created between that check and the manifest write makes the write
+/// conflict, and the next round sees it.
 pub async fn delete_tag(resolved: &ResolvedRepo, tag: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     let (config, _etag) = resolved.remote.get_repo_config().await?;
     if config.protected_tags.contains(tag) {
@@ -1207,12 +1208,13 @@ pub async fn delete_tag(resolved: &ResolvedRepo, tag: &str, locale: gitquarry_i1
         if manifest.refs.remove(&target).is_none() {
             bail!("{}", gitquarry_i18n::shared::repo::not_a_tag(locale, tag));
         }
-        let (_release, release_etag) = resolved
+        // After the manifest read, never before: see `RepoStore::fence_tag`.
+        let released = resolved
             .remote
-            .get_release(tag)
+            .release_is_stored(tag)
             .await
-            .with_context(|| format!("reading the release of tag {tag} before deleting the tag"))?;
-        if release_etag.is_some() {
+            .with_context(|| format!("looking for a release of tag {tag} before deleting the tag"))?;
+        if released {
             return Err(TagHasRelease {
                 tag: tag.to_string(),
                 locale,

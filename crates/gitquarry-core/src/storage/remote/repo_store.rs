@@ -128,13 +128,33 @@ impl<'a> RepoStore<'a> {
     ///
     /// The repo has no manifest, or other writers won every attempt.
     pub(crate) async fn fence_writers(&self) -> Result<()> {
+        self.fence_writers_if(|_| true).await.map(|_| ())
+    }
+
+    /// [`Self::fence_writers`] while the repo has `tag`; `false`, writing nothing, once it doesn't.
+    /// For whoever has just stored something that a delete of the tag looks for: a delete that
+    /// looked too early conflicts with this write and looks again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fence_writers`].
+    pub(crate) async fn fence_tag(&self, tag: &str) -> Result<bool> {
+        let name = format!("refs/tags/{tag}");
+        self.fence_writers_if(|manifest| manifest.refs.contains_key(&name))
+            .await
+    }
+
+    async fn fence_writers_if(&self, wanted: impl Fn(&Manifest) -> bool) -> Result<bool> {
         for attempt in 1..=FENCE_MAX_ATTEMPTS {
             let (manifest, etag) = self.get_manifest().await?;
             let Some(etag) = etag else {
                 bail!("the repo has no {MANIFEST_SUFFIX}: it is damaged or still being created");
             };
+            if !wanted(&manifest) {
+                return Ok(false);
+            }
             if self.put_manifest(&manifest, Some(&etag)).await? == Cas::Ok {
-                return Ok(());
+                return Ok(true);
             }
             cas_retry_backoff(attempt).await;
         }

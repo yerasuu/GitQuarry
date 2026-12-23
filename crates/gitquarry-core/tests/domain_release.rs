@@ -1,9 +1,12 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::release::*;
-use gitquarry_core::storage::Cas;
-use gitquarry_core::storage::remote::{Manifest, Remote};
+use gitquarry_core::domain::repo::{TagHasRelease, delete_tag};
+use gitquarry_core::storage::remote::{Manifest, ReleaseMeta, Remote};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_test_support::ctx;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
+use s3db::{CacheConfig, CachedBackend};
 use std::sync::Arc;
 
 async fn test_resolved(ctx: &AppContext) -> ResolvedRepo {
@@ -608,4 +611,88 @@ async fn create_rejects_a_title_or_notes_over_the_cap() {
         assert_eq!(Rejection::of(&err).map(Rejection::kind), Some(RejectionKind::TooLarge));
     }
     assert!(resolved.remote.get_release("v1").await.unwrap().1.is_none());
+}
+
+const MANIFEST_KEY: &str = "repos/team/proj/refs.json";
+
+fn over(backend: Arc<dyn Backend>) -> ResolvedRepo {
+    ResolvedRepo {
+        uid: Uid::from("team/proj".to_string()),
+        remote: Remote::new(backend, "repos/team/proj".to_string(), gitquarry_test_support::cipher()),
+    }
+}
+
+async fn create_plain(ctx: &AppContext, resolved: &ResolvedRepo) -> anyhow::Result<Cas> {
+    let en = gitquarry_i18n::Locale::En;
+    create(ctx, resolved, "v1.0", "First", "", false, false, "alice", en).await
+}
+
+async fn has_tag_and_release(resolved: &ResolvedRepo) -> (bool, bool) {
+    let (manifest, _) = resolved.remote.get_manifest().await.unwrap();
+    let (_, release) = resolved.remote.get_release("v1.0").await.unwrap();
+    (manifest.refs.contains_key("refs/tags/v1.0"), release.is_some())
+}
+
+#[tokio::test]
+async fn a_tag_deleted_while_its_release_is_created_leaves_no_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let resolved = test_resolved(&ctx).await;
+    put_tag(&resolved, "v1.0").await;
+    let other = over(ctx.backend());
+    // A delete that looked for the release before it was stored.
+    let delete = async move {
+        let (mut manifest, etag) = other.remote.get_manifest().await.unwrap();
+        manifest.refs.clear();
+        let cas = other.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        assert_eq!(cas, Cas::Ok);
+    };
+    let release_key = "repos/team/proj/releases/v1.0/meta.json";
+    let racing = Arc::new(Interrupted::new(ctx.backend(), Before::Put, release_key, delete));
+
+    assert!(create_plain(&ctx, &over(racing.clone())).await.is_err());
+
+    assert!(racing.happened().await);
+    assert_eq!(has_tag_and_release(&resolved).await, (false, false));
+}
+
+#[tokio::test]
+async fn a_release_created_while_its_tag_is_deleted_keeps_the_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    let resolved = test_resolved(&ctx).await;
+    put_tag(&resolved, "v1.0").await;
+    let (other, plain) = (Arc::clone(&ctx), over(ctx.backend()));
+    let release = async move {
+        assert_eq!(create_plain(&other, &plain).await.unwrap(), Cas::Ok);
+    };
+    let racing = Arc::new(Interrupted::new(ctx.backend(), Before::Put, MANIFEST_KEY, release));
+
+    let deleted = delete_tag(&over(racing.clone()), "v1.0", gitquarry_i18n::Locale::En).await;
+
+    assert!(racing.happened().await);
+    assert!(deleted.unwrap_err().is::<TagHasRelease>());
+    assert_eq!(has_tag_and_release(&resolved).await, (true, true));
+}
+
+/// Another instance created the release while this one still remembers that
+/// the tag had none.
+#[tokio::test]
+async fn a_tag_is_not_deleted_on_a_cached_lack_of_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let resolved = test_resolved(&ctx).await;
+    put_tag(&resolved, "v1.0").await;
+    let stale = over(Arc::new(CachedBackend::new(ctx.backend(), CacheConfig::default())));
+    let release = ReleaseMeta {
+        tag: "v1.0".to_string(),
+        ..ReleaseMeta::default()
+    };
+    assert_eq!(has_tag_and_release(&stale).await, (true, false));
+    resolved.remote.put_release(&release, None).await.unwrap();
+
+    let deleted = delete_tag(&stale, "v1.0", gitquarry_i18n::Locale::En).await;
+
+    assert!(deleted.unwrap_err().is::<TagHasRelease>());
+    assert_eq!(has_tag_and_release(&resolved).await, (true, true));
 }

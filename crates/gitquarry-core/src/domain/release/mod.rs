@@ -24,7 +24,7 @@ use crate::auth::entities::Permission;
 use crate::git;
 use crate::storage::remote::{Manifest, ReleaseMeta};
 use crate::storage::{Cas, cas_retry_backoff};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use gitquarry_i18n::shared::release as msg;
 use gitquarry_wire::time::now_stamp;
 use rejection::reject;
@@ -286,8 +286,9 @@ pub async fn plan_tag(
     }
 }
 
-/// [`RejectionKind::Invalid`] if `tag` isn't an actual tag on this repo;
-/// `Cas::Conflict` if a release already exists for it.
+/// [`RejectionKind::Invalid`] if `tag` isn't an actual tag on this repo, or
+/// stops being one meanwhile; `Cas::Conflict` if a release already exists for
+/// it.
 #[allow(clippy::too_many_arguments)]
 pub async fn create(
     ctx: &AppContext,
@@ -317,6 +318,20 @@ pub async fn create(
     };
     release.mark_edited();
     let cas = resolved.remote.put_release(&release, None).await?;
+    if cas == Cas::Ok {
+        // A delete of the tag checks for a release before it writes the
+        // manifest, so one that checked before the write above has to lose.
+        let fenced = resolved.remote.store().fence_tag(tag).await;
+        if !matches!(fenced, Ok(true)) {
+            resolved
+                .remote
+                .delete_release(tag)
+                .await
+                .with_context(|| format!("removing the release of {tag}, whose tag couldn't be confirmed"))?;
+            fenced?;
+            return Err(not_a_tag(tag, locale));
+        }
+    }
     if cas == Cas::Ok && !is_draft {
         crate::events::emit(
             ctx,

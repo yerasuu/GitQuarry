@@ -344,6 +344,27 @@ fn deleted_head<'a>(manifest: &'a Manifest, updates: &[RefUpdate]) -> Option<&'a
         .filter(|head| updates.iter().any(|u| u.refname == *head && is_zero_sha(&u.new)))
 }
 
+/// The refusal of `updates` when they delete a tag that has a release. Only a
+/// manifest write on an etag read before this call may rely on `None`: see
+/// `RepoStore::fence_tag`.
+async fn deletes_released_tag(remote: &Remote, updates: &[RefUpdate]) -> Result<Option<String>> {
+    for update in updates.iter().filter(|u| is_zero_sha(&u.new)) {
+        let Some(tag) = update.refname.strip_prefix("refs/tags/") else {
+            continue;
+        };
+        let released = remote
+            .release_is_stored(tag)
+            .await
+            .with_context(|| format!("looking for a release of tag {tag} before deleting the tag"))?;
+        if released {
+            return Ok(Some(format!(
+                "push rejected: tag '{tag}' has a release, delete the release first"
+            )));
+        }
+    }
+    Ok(None)
+}
+
 fn apply_updates(manifest: &mut Manifest, updates: &[RefUpdate]) {
     for update in updates {
         if is_zero_sha(&update.new) {
@@ -474,19 +495,8 @@ pub(crate) async fn receive(
     }
 
     // Decision #278, same rule `domain::repo::delete_tag` applies to the web UI.
-    for update in updates.iter().filter(|u| is_zero_sha(&u.new)) {
-        let Some(tag) = update.refname.strip_prefix("refs/tags/") else {
-            continue;
-        };
-        let (_release, release_etag) = remote
-            .get_release(tag)
-            .await
-            .with_context(|| format!("reading the release of tag {tag} before deleting the tag"))?;
-        if release_etag.is_some() {
-            return refuse(format!(
-                "push rejected: tag '{tag}' has a release, delete the release first"
-            ));
-        }
+    if let Some(message) = deletes_released_tag(remote, updates).await? {
+        return refuse(message);
     }
 
     let signed_required_touched = touched_refs(updates, "refs/heads/", &repo_config.require_signed_commits);
@@ -605,6 +615,11 @@ pub(crate) async fn receive(
         landed = landed_already(&new_manifest, updates);
         if landed || !merges_cleanly(&new_manifest, updates) {
             break;
+        }
+        // The one gate the winner can have changed the answer of without
+        // moving a ref: a release's create rewrites the manifest for this.
+        if let Some(message) = deletes_released_tag(remote, updates).await? {
+            return refuse(message);
         }
     }
     if !landed {
