@@ -1820,13 +1820,18 @@ pub async fn toggle_star(ctx: &AppContext, username: &str, repo_uid: &Uid) -> Re
 /// Best-effort ±1 on the repo's own `star_count` — same pattern as
 /// [`bump_fork_count`]. A lost race under concurrent star/unstar just
 /// drifts by one (see the field's own doc comment); not worth a retry loop
-/// for a display counter.
+/// for a display counter. A soft-deleted repo's config is left alone: only
+/// removing a star reaches one, and the count comes back one too high if the
+/// repo is restored.
 async fn bump_star_count(ctx: &AppContext, repo_uid: &Uid, now_starred: bool) {
     let Ok((mut config, etag)) =
         storage::settings::get_repo_config(ctx.backend().as_ref(), repo_uid.as_str(), &ctx.cipher).await
     else {
         return;
     };
+    if config.deleted_at.is_some() {
+        return;
+    }
     if now_starred {
         config.star_count = config.star_count.saturating_add(1);
     } else {
@@ -1976,13 +1981,16 @@ pub async fn toggle_watch(ctx: &AppContext, username: &str, repo_uid: &Uid) -> R
 }
 
 /// Best-effort ±1 on the repo's own `watcher_count` — exact mirror of
-/// [`bump_star_count`].
+/// [`bump_star_count`], a deleted repo included.
 async fn bump_watcher_count(ctx: &AppContext, repo_uid: &Uid, now_watched: bool) {
     let Ok((mut config, etag)) =
         storage::settings::get_repo_config(ctx.backend().as_ref(), repo_uid.as_str(), &ctx.cipher).await
     else {
         return;
     };
+    if config.deleted_at.is_some() {
+        return;
+    }
     if now_watched {
         config.watcher_count = config.watcher_count.saturating_add(1);
     } else {

@@ -142,6 +142,7 @@ serves for the running version.
 
 ### Fixed
 
+- Removing your star or watch from a deleted repository no longer changes that repository. If it is restored, its star or watcher count still includes the one removed.
 - A merge refused because `CODEOWNERS` asks for someone with no access granted on the repo, or with no account, now names them (the first 20 people it asks for are checked) and says to grant them access or change the file. It only said their approval was missing.
 - Merging a merge request no longer undoes pushes that landed just before it:
   branches and tags created, moved or deleted meanwhile are kept, and if the

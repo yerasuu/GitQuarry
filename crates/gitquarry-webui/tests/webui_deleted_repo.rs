@@ -428,3 +428,31 @@ async fn an_admin_still_purges_a_deleted_repo() {
     assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
     assert!(gq.ctx.resolve_repo("alice/proj").await.unwrap().is_none());
 }
+
+/// The list is the user's own, but the repo has to come back as it was.
+#[tokio::test]
+async fn dropping_a_star_or_a_watch_leaves_a_deleted_repo_untouched() {
+    let gq = Instance::new().await;
+    let alice = Session::login(&gq.app, "alice").await;
+    let star = [("star_action", "toggle_star"), ("repo", "alice/proj")];
+    let toggle = async || {
+        let starred = alice.post(&gq.app, "/_account/favorites", &star).await;
+        assert!(!starred.status.is_client_error(), "{}", starred.body);
+        let watched = alice.post(&gq.app, "/_watch/alice/proj", &[]).await;
+        assert!(!watched.status.is_client_error(), "{}", watched.body);
+        let (user, _etag) = access::get_user(gq.ctx.backend().as_ref(), &gq.ctx.cipher, "alice")
+            .await
+            .unwrap();
+        let user = user.unwrap();
+        (user.starred.len(), user.watched.len())
+    };
+    assert_eq!(toggle().await, (1, 1));
+    gq.delete().await;
+    let (before, etag) = gq.repo.remote.get_repo_config().await.unwrap();
+    assert_eq!((before.star_count, before.watcher_count), (1, 1));
+
+    assert_eq!(toggle().await, (0, 0));
+    let (after, etag_after) = gq.repo.remote.get_repo_config().await.unwrap();
+    assert_eq!((after.star_count, after.watcher_count), (1, 1));
+    assert_eq!(etag_after, etag);
+}
