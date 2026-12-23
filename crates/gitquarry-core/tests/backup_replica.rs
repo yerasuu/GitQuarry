@@ -8,10 +8,9 @@ use std::sync::Arc;
 
 const ENCRYPTION_KEY: &str = ".conf/encryption.json";
 
-/// A first copy is never opened, so most of these tests write raw bytes
-/// straight through the backend — a `Cipher` would only obscure what's being
-/// asserted. A head, or an object that replaces the replica's copy, needs
-/// [`put_sealed`].
+/// Raw bytes, for what a run stores without opening it: the encryption config,
+/// keys of no known class and whatever is only at the destination. The rest
+/// needs [`put_sealed`].
 async fn put(b: &Arc<dyn Backend>, key: &str, body: &[u8]) {
     let (_, etag) = b.get(key).await.unwrap();
     b.put_cas(key, body.to_vec(), etag.as_deref()).await.unwrap();
@@ -108,15 +107,15 @@ async fn every_selected_object_lands_at_the_same_key() {
     let dest = backend(dest_dir.path());
 
     put_sealed(&src, "repos/r1/refs.json", b"refs").await;
-    put(&src, "repos/r1/objects/pack/pack-aa.pack", b"packdata").await;
-    put(&src, "repos/r1/lfs/oid1", b"lfsdata").await;
-    put(&src, "repos/r1/.conf/config.json", b"{}").await;
-    put(&src, ".conf/users/alice.json", b"alice").await;
-    put(&src, "avatars/alice", b"png").await;
-    put(&src, "artifacts/blobs/0123abcd", b"tarball").await;
+    put_sealed(&src, "repos/r1/objects/pack/pack-aa.pack", b"packdata").await;
+    put_sealed(&src, "repos/r1/lfs/oid1", b"lfsdata").await;
+    put_sealed(&src, "repos/r1/.conf/config.json", b"{}").await;
+    put_sealed(&src, ".conf/users/alice.json", b"alice").await;
+    put_sealed(&src, "avatars/alice", b"png").await;
+    put_sealed(&src, "artifacts/blobs/0123abcd", b"tarball").await;
     put_sealed(&src, "artifacts/pkg/npm/left-pad/versions/1.0.0", b"{}").await;
-    put(&src, "artifacts/quota/usage/user-1.json", b"{}").await;
-    put(&src, "artifacts/quota/charges/abcd/user-1.json", b"{}").await;
+    put_sealed(&src, "artifacts/quota/usage/user-1.json", b"{}").await;
+    put_sealed(&src, "artifacts/quota/charges/abcd/user-1.json", b"{}").await;
 
     let mut run = fresh_run();
     replica::sync(&src, &cipher(), &dest, Selection::default(), 4, &mut run)
@@ -156,7 +155,7 @@ async fn derived_data_is_left_out_by_default_and_included_on_request() {
     let dest_dir = tempfile::tempdir().unwrap();
     let src = seeded_source(src_dir.path()).await;
     let dest = backend(dest_dir.path());
-    put(&src, "repos/r1/search-index/term.json", b"idx").await;
+    put_sealed(&src, "repos/r1/search-index/term.json", b"idx").await;
 
     let mut run = fresh_run();
     replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut run)
@@ -201,7 +200,7 @@ async fn an_unchanged_immutable_object_is_skipped_on_the_second_run() {
     let dest_dir = tempfile::tempdir().unwrap();
     let src = seeded_source(src_dir.path()).await;
     let dest = backend(dest_dir.path());
-    put(&src, "repos/r1/objects/pack/pack-aa.pack", b"packdata").await;
+    put_sealed(&src, "repos/r1/objects/pack/pack-aa.pack", b"packdata").await;
 
     let mut first = fresh_run();
     replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut first)
@@ -255,7 +254,7 @@ async fn an_unchanged_mutable_object_is_read_but_not_rewritten() {
     let dest_dir = tempfile::tempdir().unwrap();
     let src = seeded_source(src_dir.path()).await;
     let dest = backend(dest_dir.path());
-    put(&src, ".conf/users/alice.json", b"alice").await;
+    put_sealed(&src, ".conf/users/alice.json", b"alice").await;
 
     let mut first = fresh_run();
     replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut first)
@@ -284,7 +283,7 @@ async fn destination_only_keys_are_never_deleted() {
     // was purged: both must survive at the replica.
     put(&dest, "repos/r1/objects/pack/pack-old.pack", b"superseded").await;
     put(&dest, "repos/gone/refs.json", b"purged repo").await;
-    put(&src, "repos/r1/objects/pack/pack-new.pack", b"current").await;
+    put_sealed(&src, "repos/r1/objects/pack/pack-new.pack", b"current").await;
 
     let mut run = fresh_run();
     replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut run)
@@ -322,13 +321,13 @@ async fn a_large_object_streams_through_and_is_size_checked() {
     let dest = backend(dest_dir.path());
     // Over the inline threshold, so it takes the streaming path.
     let big = vec![7u8; (1 << 20) + 1];
-    put(&src, "repos/r1/lfs/bigoid", &big).await;
+    put_sealed(&src, "repos/r1/lfs/bigoid", &big).await;
 
     let mut run = fresh_run();
     replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut run)
         .await
         .unwrap();
-    assert_eq!(read(&dest, "repos/r1/lfs/bigoid").await.unwrap().len(), big.len());
+    assert!(read(&dest, "repos/r1/lfs/bigoid").await == read(&src, "repos/r1/lfs/bigoid").await);
     assert_eq!(run.classes["lfs"].copied, 1);
 
     // Second run: present, same size, immutable -> skipped without a read.
@@ -350,7 +349,7 @@ async fn a_run_spanning_more_than_one_listing_page_copies_everything() {
     // Enough objects that the merge walks several batches, with keys whose
     // lexicographic order is deliberately not their insertion order.
     for i in 0..40 {
-        put(&src, &format!("repos/r1/lfs/oid{:03}", (i * 7) % 40), b"x").await;
+        put_sealed(&src, &format!("repos/r1/lfs/oid{:03}", (i * 7) % 40), b"x").await;
     }
 
     let mut run = fresh_run();

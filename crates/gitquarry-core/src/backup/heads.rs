@@ -177,8 +177,9 @@ async fn read_changed(src: &Arc<dyn Backend>, replica: Option<&dyn Backend>, key
         return Ok(None);
     }
     if let Some(replica) = replica {
-        let (held, _) = replica.get(key).await.context("reading the destination object")?;
-        if held == sealed {
+        let (held, held_etag) = replica.get(key).await.context("reading the destination object")?;
+        // A missing object reads as empty, like one truncated to nothing.
+        if held_etag.is_some() && held == sealed {
             return Ok(None);
         }
     }

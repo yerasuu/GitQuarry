@@ -264,6 +264,13 @@ serves for the running version.
   the replica's copy if it doesn't decrypt, and ends as partial naming it. The
   same check applies to a repo's `refs.json`, `packs.json` and release metadata
   every time they are stored. Before, the run replaced the copy and ended as ok.
+- A damaged pack, LFS object or release file is no longer stored as the first
+  copy in the backup replica, where it passed for a good one and stayed even
+  after the live object was repaired: every object has to decrypt before it is
+  stored. The run ends as partial naming it, and the next one tries again. A
+  repo's new `refs.json` waits for its packs, so a repo with a damaged pack and
+  no earlier backup has none at the replica. Damaged copies that a replica
+  already holds at the right size are not detected: see docs/operations.md.
 - Backup retention (days to keep deleted objects, snapshots to keep, audit
   months) only runs after a backup with no failures. It used to delete packs
   that the replica's own `refs.json` still needed because their replacement had

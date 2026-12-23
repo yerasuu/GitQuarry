@@ -8,6 +8,11 @@ use anyhow::{Context, Result};
 use std::path::Path;
 use tempfile::TempPath;
 use tokio::io::AsyncReadExt;
+use tokio::sync::Semaphore;
+
+/// One plaintext on disk at a time: a first backup checks every pack of the
+/// bucket, dozens at once, and would otherwise need twice the scratch space.
+static PLAINTEXT_ON_DISK: Semaphore = Semaphore::const_new(1);
 
 /// # Errors
 ///
@@ -63,6 +68,10 @@ fn single_shot(cipher: &Cipher, key: &str, sealed: &[u8]) -> Result<()> {
 /// landed there, so the plaintext goes through a scratch file, dropped (and
 /// deleted) as soon as the check is done. Memory stays at one chunk.
 async fn stream_sealed(cipher: &Cipher, key: &str, sealed: &Path) -> Result<()> {
+    let _permit = PLAINTEXT_ON_DISK
+        .acquire()
+        .await
+        .context("waiting to check the object")?;
     let plain = scratch_file()?;
     cipher
         .open_stream(key, sealed, &plain)

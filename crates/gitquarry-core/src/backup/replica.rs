@@ -39,12 +39,17 @@
 //! ## What is opened first
 //!
 //! A live object that got truncated or corrupted must not take the place of the
-//! good copy a previous run made, which is what the replica is for. So a source
-//! object is opened under its own key before it overwrites one, and so is every
-//! head: refs that don't open would leave a repo with none. One that doesn't
-//! open is a failure and the destination stays as it was. This is the only thing
-//! decrypted, and rare for packs: an immutable object is only overwritten when
-//! its size differs. A first copy has nothing to lose and isn't opened.
+//! good copy a previous run made, which is what the replica is for. Nor may it
+//! become the first copy of an immutable object: later runs skip that one by its
+//! size, so it would count as backed up for good, even once the source is
+//! repaired. So every object is opened under its own key before it is stored,
+//! except one the destination already holds byte for byte. One that doesn't open
+//! is a failure, the destination stays as it was and the next run tries again.
+//! For packs that is one decryption each, of bytes the copy reads anyway.
+//!
+//! The copies the destination already holds are not opened again: that would
+//! download the whole replica every run. One of the right size that got damaged
+//! there, or that a version before this check copied damaged, is not noticed.
 //!
 //! ## What is never deleted
 //!
@@ -305,8 +310,8 @@ async fn copy_object(src: &dyn Backend, cipher: &Cipher, dest: &dyn Backend, wor
 /// Whether `key` has to open before it is stored; see the module doc. An
 /// object of unknown class is exempt, since nothing says that whoever wrote it
 /// sealed it.
-fn must_open(key: &str, overwrites: bool) -> bool {
-    (overwrites && inventory::classify(key) != Class::Unknown) || inventory::names_other_objects(key)
+fn must_open(key: &str) -> bool {
+    inventory::classify(key) != Class::Unknown
 }
 
 /// Small objects go through memory, which buys an exact byte comparison: a
@@ -328,14 +333,15 @@ async fn copy_small(src: &dyn Backend, cipher: &Cipher, dest: &dyn Backend, work
 async fn put_small(dest: &dyn Backend, cipher: &Cipher, key: &str, bytes: Vec<u8>, at_dest: bool) -> Result<Copied> {
     let dest_etag = if at_dest {
         let (dest_bytes, dest_etag) = dest.get(key).await.context("reading the destination object")?;
-        if dest_bytes == bytes {
+        // A missing object reads as empty, like one truncated to nothing.
+        if dest_etag.is_some() && dest_bytes == bytes {
             return Ok(Copied::Unchanged);
         }
         dest_etag
     } else {
         None
     };
-    if must_open(key, dest_etag.is_some()) {
+    if must_open(key) {
         authenticate::bytes(cipher, key, &bytes).await?;
     }
     let written = bytes.len() as u64;
@@ -368,7 +374,7 @@ async fn copy_streaming(src: &dyn Backend, cipher: &Cipher, dest: &dyn Backend, 
     src.get_stream(&work.key, &tmp)
         .await
         .context("reading the source object")?;
-    if must_open(&work.key, work.dest_size.is_some()) {
+    if must_open(&work.key) {
         authenticate::file(cipher, &work.key, &tmp).await?;
     }
     dest.put_stream(&work.key, &tmp)

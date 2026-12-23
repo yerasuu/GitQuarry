@@ -40,8 +40,8 @@ async fn synced_pair(
     let dest = backend(dest_root);
     let c = cipher();
     put(&src, ENCRYPTION_KEY, b"{\"salt\":\"abc\"}").await;
-    put(&src, "repos/r1/objects/pack/pack-keep.pack", b"kept").await;
-    put(&src, "repos/r1/objects/pack/pack-gone.pack", b"doomed").await;
+    put_sealed(&src, &c, "repos/r1/objects/pack/pack-keep.pack", b"kept").await;
+    put_sealed(&src, &c, "repos/r1/objects/pack/pack-gone.pack", b"doomed").await;
 
     let mut run = BackupRun::starting("path:dest", Trigger::Cli);
     replica::sync(&src, &c, &dest, Selection::default(), 2, &mut run)

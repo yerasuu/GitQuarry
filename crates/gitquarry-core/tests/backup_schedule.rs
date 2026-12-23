@@ -637,3 +637,78 @@ async fn a_replica_copy_cut_short_is_replaced_by_the_good_live_object() {
     assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
     assert!(stored_at(&replica, &[SMALL_PACK]).await == good);
 }
+
+#[tokio::test]
+async fn a_damaged_pack_never_becomes_the_first_copy_and_is_copied_once_repaired() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, replica) = replicated(
+        dir.path(),
+        ServerSettings {
+            backup_snapshot: Some(false),
+            ..Default::default()
+        },
+    )
+    .await;
+    // One goes through memory and the other through a scratch file.
+    let packs = [SMALL_PACK, BIG_PACK];
+    put_stream_sealed(&ctx.backend(), &ctx.cipher, SMALL_PACK, &patterned(200)).await;
+    put_stream_sealed(&ctx.backend(), &ctx.cipher, BIG_PACK, &patterned(3 << 20)).await;
+    put_sealed(&ctx, USER, b"alice").await;
+    // The damage keeps the size, which is all a later run compares.
+    let flip_last_byte = async || {
+        for key in packs {
+            let (mut sealed, etag) = ctx.backend().get(key).await.unwrap();
+            *sealed.last_mut().unwrap() ^= 0x01;
+            ctx.backend().put_cas(key, sealed, etag.as_deref()).await.unwrap();
+        }
+    };
+    flip_last_byte().await;
+
+    // Reported every time, not only by the run that first met it.
+    for _ in 0..2 {
+        let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+        assert_eq!(run.outcome, Outcome::Partial);
+        for key in packs {
+            assert!(
+                run.failures.iter().any(|line| line.starts_with(key)),
+                "{key}: {:?}",
+                run.failures
+            );
+        }
+        let stored = stored_at(&replica, &[SMALL_PACK, BIG_PACK, USER]).await;
+        let held: Vec<_> = stored.iter().map(Option::is_some).collect();
+        assert_eq!(held, [false, false, true]);
+    }
+
+    flip_last_byte().await;
+    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+    for (key, stored) in packs.into_iter().zip(stored_at(&replica, &packs).await) {
+        let live = ctx.backend().get(key).await.unwrap().0;
+        assert!(stored == Some(live), "{key} differs at the replica");
+    }
+}
+
+#[tokio::test]
+async fn refs_truncated_to_nothing_are_not_taken_for_backed_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, replica) = replicated(
+        dir.path(),
+        ServerSettings {
+            backup_snapshot: Some(false),
+            ..Default::default()
+        },
+    )
+    .await;
+    ctx.backend().put_cas(REFS, Vec::new(), None).await.unwrap();
+
+    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+
+    assert_eq!(run.outcome, Outcome::Partial);
+    assert!(
+        run.failures.iter().any(|line| line.starts_with(REFS)),
+        "{:?}",
+        run.failures
+    );
+    assert_eq!(stored_at(&replica, &[REFS]).await, [None]);
+}

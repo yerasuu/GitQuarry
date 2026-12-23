@@ -138,6 +138,13 @@ neither the live bucket nor the replica holds are listed as a warning and don't
 fail the restore; finding them rebuilds the repo in the temporary directory
 (`TMPDIR`), which needs room for its packs.
 
+The replica never stores an object that doesn't decrypt: the run ends as partial
+naming it, and copies it once the live one is good again. While a pack is
+damaged, the replica keeps the repo's previous `refs.json`, or none if it never
+had one. Packs, LFS objects and release files that the replica already holds at
+the right size are not read again, so damage there goes unnoticed; delete such an
+object at the replica and the next backup copies it again.
+
 A repo that was deleted when the snapshot was taken stays live if it is live
 when restoring; otherwise it comes back deleted, with its 30-day window starting
 again, so the sweep doesn't purge it at the next start. The dry run lists them.
