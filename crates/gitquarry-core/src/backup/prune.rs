@@ -21,7 +21,7 @@
 //! Orphans are rare by nature (a repack, a purge), so the ledger stays small
 //! and cleans itself up.
 
-use crate::backup::inventory::{self, Class};
+use crate::backup::inventory::{self, Class, Selection};
 use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::snapshot;
 use crate::crypto::Cipher;
@@ -81,10 +81,16 @@ pub struct PruneOutcome {
 /// pass that sees an orphan — that's what the ledger is for. `grace_secs`
 /// of 0 still requires two passes: the note has to exist before it can be
 /// old enough.
+///
+/// `selection` is what the run that just ended copied; a key it doesn't let go
+/// of ([`Selection::may_prune`]) is no orphan. Call this only after a run with
+/// no failures: otherwise the destination may still need a key the source has
+/// already replaced.
 pub async fn prune_replica(
     src: &Arc<dyn Backend>,
     dest: &Arc<dyn Backend>,
     dest_cipher: &Cipher,
+    selection: Selection,
     grace_secs: u64,
     now: u64,
 ) -> Result<PruneOutcome> {
@@ -102,6 +108,9 @@ pub async fn prune_replica(
         // records are not copies of anything at the source, so they'd look
         // orphaned to every pass. They have their own retention.
         if matches!(inventory::classify(&dest_key), Class::Never) || dest_key.starts_with(ORPHAN_ROOT) {
+            continue;
+        }
+        if !selection.may_prune(&dest_key) {
             continue;
         }
         while let Some((src_key, _)) = &src_next {

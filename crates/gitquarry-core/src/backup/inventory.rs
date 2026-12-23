@@ -472,6 +472,22 @@ impl Selection {
         }
     }
 
+    /// Whether a replica kept up to date with this selection can lose `key`
+    /// once the source has: only if everything that may name it is copied too.
+    /// The destination's copy of a class left out stays as it was when it was
+    /// last copied, still naming what the source has deleted since.
+    pub fn may_prune(&self, key: &str) -> bool {
+        let class = classify(key);
+        self.includes(class)
+            && match class {
+                // LFS objects are named from a repo's history, package blobs
+                // from the package records, and the packs of a publish mirror
+                // from its own refs, which are entities.
+                Class::Git | Class::Lfs => self.git && self.entities,
+                _ => true,
+            }
+    }
+
     pub fn includes(&self, class: Class) -> bool {
         match class {
             // Never optional: without it the destination can't be opened at

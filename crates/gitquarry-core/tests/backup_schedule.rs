@@ -434,3 +434,122 @@ async fn a_corrupted_blob_at_the_source_fails_the_run_and_is_never_captured() {
     let manifests = snapshot::list(&ctx.backend(), &ctx.cipher).await.unwrap();
     assert!(!manifests[0].complete);
 }
+
+async fn put_sealed(ctx: &AppContext, key: &str, body: &[u8]) {
+    let sealed = ctx.cipher.seal(key, body, CompressionStrategy::None).unwrap();
+    let (_, etag) = ctx.backend().get(key).await.unwrap();
+    ctx.backend().put_cas(key, sealed, etag.as_deref()).await.unwrap();
+}
+
+/// A live bucket that replicates to the returned directory, `settings` applied.
+async fn replicated(root: &std::path::Path, settings: ServerSettings) -> (AppContext, std::path::PathBuf) {
+    let ctx = ctx(&root.join("live"));
+    gitquarry_core::crypto::bootstrap::get_or_create_cipher(ctx.backend().as_ref(), "test passphrase")
+        .await
+        .unwrap();
+    let replica = root.join("replica");
+    std::fs::create_dir(&replica).unwrap();
+    save_settings(
+        &ctx,
+        &ServerSettings {
+            backup_dest: Some(format!("path:{}", replica.display())),
+            ..settings
+        },
+    )
+    .await;
+    (ctx, replica)
+}
+
+/// Every object of `keys` at the replica. Its own function so that the
+/// backend, which locks the directory, is closed before the next run.
+async fn stored_at(replica: &std::path::Path, keys: &[&str]) -> Vec<Option<Vec<u8>>> {
+    let replica = gitquarry_test_support::backend(replica);
+    let mut stored = Vec::with_capacity(keys.len());
+    for key in keys {
+        let (bytes, etag) = replica.get(key).await.unwrap();
+        stored.push(etag.map(|_| bytes));
+    }
+    stored
+}
+
+const SMALL_PACK: &str = "repos/r1/objects/pack/pack-aa.pack";
+const REFS: &str = "repos/r1/refs.json";
+const USER: &str = ".conf/users/alice.json";
+
+#[tokio::test]
+async fn replica_retention_keeps_what_an_unselected_class_still_names() {
+    const LFS: &str = "repos/r1/lfs/oid1";
+    const BLOB: &str = "artifacts/blobs/aaaa";
+    const AVATAR: &str = "avatars/alice";
+    let dir = tempfile::tempdir().unwrap();
+    let settings = ServerSettings {
+        backup_snapshot: Some(false),
+        backup_delete_grace_days: Some(0),
+        ..Default::default()
+    };
+    let (ctx, replica) = replicated(dir.path(), settings.clone()).await;
+    for key in [SMALL_PACK, LFS, BLOB] {
+        put_stream_sealed(&ctx.backend(), &ctx.cipher, key, &patterned(200)).await;
+    }
+    put_sealed(&ctx, AVATAR, b"png").await;
+    put_sealed(&ctx, REFS, b"names aa").await;
+    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+
+    // The live refs move on, but with git unticked the replica's own still
+    // name what is deleted here.
+    put_sealed(&ctx, REFS, b"names bb").await;
+    for key in [SMALL_PACK, LFS, BLOB, AVATAR] {
+        ctx.backend().delete(key).await.unwrap();
+    }
+    save_settings(
+        &ctx,
+        &ServerSettings {
+            backup_dest: Some(format!("path:{}", replica.display())),
+            backup_include_git: Some(false),
+            ..settings
+        },
+    )
+    .await;
+    for _ in 0..2 {
+        let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+        assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+    }
+
+    let stored = stored_at(&replica, &[SMALL_PACK, LFS, BLOB, AVATAR]).await;
+    let held: Vec<_> = stored.iter().map(Option::is_some).collect();
+    assert_eq!(held, [true, true, true, false]);
+}
+
+#[tokio::test]
+async fn a_run_with_failures_keeps_the_last_complete_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    save_settings(
+        &ctx,
+        &ServerSettings {
+            backup_dest: Some("self".to_string()),
+            backup_keep: Some(1),
+            ..Default::default()
+        },
+    )
+    .await;
+    put_sealed(&ctx, USER, b"alice").await;
+    let complete = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    assert_eq!(complete.outcome, Outcome::Ok, "{:?}", complete.failures);
+
+    let (_, etag) = ctx.backend().get(USER).await.unwrap();
+    ctx.backend()
+        .put_cas(USER, b"damaged".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(2));
+    let partial = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    assert_eq!(partial.outcome, Outcome::Partial);
+
+    let kept = snapshot::list(&ctx.backend(), &ctx.cipher).await.unwrap();
+    assert!(
+        kept.iter().any(|m| m.complete && m.id == complete.id),
+        "the only complete snapshot was pruned"
+    );
+}

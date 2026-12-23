@@ -213,6 +213,15 @@ serves for the running version.
   restored repo needs and that neither the live bucket nor the replica holds,
   dry run included. It used to say nothing. The check downloads the repo's packs
   once more, into the temporary directory.
+- Backup retention (days to keep deleted objects, snapshots to keep, audit
+  months) only runs after a backup with no failures. It used to delete packs
+  that the replica's own `refs.json` still needed because their replacement had
+  failed to copy, and the last complete snapshot. While backups end as partial,
+  nothing is deleted at the destination and it keeps growing.
+- With a class unticked, that retention no longer deletes at the replica the
+  objects of that class, nor packs, LFS objects and package files when git or
+  the configuration is what is unticked, since the replica's older copy of it
+  still names them.
 - A fork from a peer never ends as an empty public repo. A fetch that was cut
   or failed no longer counts as fetched, for a fork or for browsing the peer's
   repo; an empty repo can't be forked; and a fork that fails removes what it

@@ -58,7 +58,9 @@ async fn the_first_pass_only_notes_an_orphan() {
     let dest_dir = tempfile::tempdir().unwrap();
     let (src, dest, c) = synced_pair(src_dir.path(), dest_dir.path()).await;
 
-    let outcome = prune::prune_replica(&src, &dest, &c, 7 * DAY, 1_000_000).await.unwrap();
+    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000)
+        .await
+        .unwrap();
     assert_eq!(outcome.noted, 1);
     assert_eq!(outcome.deleted, 0);
     // Still there, which is the entire point of the grace period.
@@ -72,8 +74,10 @@ async fn a_second_pass_inside_the_grace_period_still_deletes_nothing() {
     let dest_dir = tempfile::tempdir().unwrap();
     let (src, dest, c) = synced_pair(src_dir.path(), dest_dir.path()).await;
 
-    prune::prune_replica(&src, &dest, &c, 7 * DAY, 1_000_000).await.unwrap();
-    let outcome = prune::prune_replica(&src, &dest, &c, 7 * DAY, 1_000_000 + DAY)
+    prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000)
+        .await
+        .unwrap();
+    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000 + DAY)
         .await
         .unwrap();
     assert_eq!(outcome.deleted, 0);
@@ -87,8 +91,10 @@ async fn a_pass_past_the_grace_period_deletes_the_orphan_only() {
     let dest_dir = tempfile::tempdir().unwrap();
     let (src, dest, c) = synced_pair(src_dir.path(), dest_dir.path()).await;
 
-    prune::prune_replica(&src, &dest, &c, 7 * DAY, 1_000_000).await.unwrap();
-    let outcome = prune::prune_replica(&src, &dest, &c, 7 * DAY, 1_000_000 + 8 * DAY)
+    prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000)
+        .await
+        .unwrap();
+    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000 + 8 * DAY)
         .await
         .unwrap();
 
@@ -105,11 +111,13 @@ async fn an_orphan_that_comes_back_loses_its_note_and_survives() {
     let dest_dir = tempfile::tempdir().unwrap();
     let (src, dest, c) = synced_pair(src_dir.path(), dest_dir.path()).await;
 
-    prune::prune_replica(&src, &dest, &c, 7 * DAY, 1_000_000).await.unwrap();
+    prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000)
+        .await
+        .unwrap();
     // Restored at the source (the repo was un-purged, the pack re-pushed).
     put(&src, "repos/r1/objects/pack/pack-gone.pack", b"doomed").await;
 
-    let outcome = prune::prune_replica(&src, &dest, &c, 7 * DAY, 1_000_000 + DAY)
+    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000 + DAY)
         .await
         .unwrap();
     assert_eq!(outcome.cleared, 1);
@@ -118,7 +126,7 @@ async fn an_orphan_that_comes_back_loses_its_note_and_survives() {
     // And because the note is gone, a later pass has to start the clock over
     // rather than delete on the strength of the old note.
     delete(&src, "repos/r1/objects/pack/pack-gone.pack").await;
-    let outcome = prune::prune_replica(&src, &dest, &c, 7 * DAY, 1_000_000 + 20 * DAY)
+    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000 + 20 * DAY)
         .await
         .unwrap();
     assert_eq!(outcome.deleted, 0, "the grace period must measure continuous absence");
@@ -132,9 +140,13 @@ async fn a_zero_grace_still_takes_two_passes() {
     let dest_dir = tempfile::tempdir().unwrap();
     let (src, dest, c) = synced_pair(src_dir.path(), dest_dir.path()).await;
 
-    let first = prune::prune_replica(&src, &dest, &c, 0, 1_000_000).await.unwrap();
+    let first = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 1_000_000)
+        .await
+        .unwrap();
     assert_eq!(first.deleted, 0, "nothing is deleted the first time it's seen");
-    let second = prune::prune_replica(&src, &dest, &c, 0, 1_000_000).await.unwrap();
+    let second = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 1_000_000)
+        .await
+        .unwrap();
     assert_eq!(second.deleted, 1);
 }
 
@@ -151,9 +163,13 @@ async fn the_ledger_and_previous_snapshots_are_never_treated_as_orphans() {
     put_sealed(&dest, &c, ".conf/backups/snap1/.conf/users/alice.json", b"alice").await;
     put_sealed(&dest, &c, ".conf/backup-runs/00001-aaaa.json", b"report").await;
 
-    let outcome = prune::prune_replica(&src, &dest, &c, 0, 1_000_000).await.unwrap();
+    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 1_000_000)
+        .await
+        .unwrap();
     assert_eq!(outcome.noted, 0);
-    let outcome = prune::prune_replica(&src, &dest, &c, 0, 1_000_000).await.unwrap();
+    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 1_000_000)
+        .await
+        .unwrap();
     assert_eq!(outcome.deleted, 0);
     assert!(exists(&dest, ".conf/backups/snap1/.conf/users/alice.json").await);
     assert!(exists(&dest, ".conf/backup-runs/00001-aaaa.json").await);
@@ -344,7 +360,9 @@ async fn replica_retention_never_takes_blob_snapshot_copies_for_orphans() {
 
     // Grace 0 still needs two passes: the second is the one that would delete.
     for _ in 0..2 {
-        let outcome = prune::prune_replica(&src, &dest, &c, 0, 10 * DAY).await.unwrap();
+        let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 10 * DAY)
+            .await
+            .unwrap();
         assert_eq!(outcome.deleted, 0);
     }
     assert!(exists(&dest, &format!(".conf/backups/snap1/{key}")).await);

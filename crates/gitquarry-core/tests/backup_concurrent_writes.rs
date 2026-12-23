@@ -2,10 +2,13 @@
 //! `packs.json`, a release's metadata and the package records must never reach
 //! the backup without the packs, assets and blobs they name.
 
+use gitquarry_core::backup::dest::Source;
 use gitquarry_core::backup::inventory::{Class, Selection};
 use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
-use gitquarry_core::backup::{replica, snapshot};
+use gitquarry_core::backup::{replica, schedule, snapshot};
 use gitquarry_core::crypto::{Cipher, CompressionStrategy};
+use gitquarry_core::storage::entities::ServerSettings;
+use gitquarry_core::storage::settings::put_settings;
 use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_test_support::{backend, cipher};
 use std::path::Path;
@@ -433,4 +436,56 @@ async fn an_asset_deleted_before_the_run_reaches_it_withholds_only_its_release()
         read(backup.as_ref(), &cipher(), RELEASE).await.unwrap(),
         "names nothing"
     );
+}
+
+#[tokio::test]
+async fn retention_never_deletes_a_pack_while_its_replacement_fails_to_copy() {
+    let Buckets { live, _dirs, .. } = buckets().await;
+    let settings = ServerSettings {
+        backup_snapshot: Some(false),
+        backup_delete_grace_days: Some(0),
+        ..Default::default()
+    };
+    put_settings(live.as_ref(), &settings, None, &cipher()).await.unwrap();
+    let replica = tempfile::tempdir().unwrap();
+    let dest = format!("path:{}", replica.path().display());
+    let back_up = async |live: &Arc<dyn Backend>| {
+        let source = Source {
+            bucket_name: "live",
+            backend: live,
+            cipher: &cipher(),
+            config_path: Path::new("/nonexistent/gitquarry.toml"),
+        };
+        schedule::run_for(&source, Trigger::Cli, Some(&dest), None, None)
+            .await
+            .unwrap()
+    };
+    let run = back_up(&live).await;
+    assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+
+    for (key, body) in [(NEW_PACK, "repacked"), (CATALOG, "names bb"), (REFS, "names bb")] {
+        put(live.as_ref(), &cipher(), key, body.as_bytes()).await;
+    }
+    live.delete(OLD_PACK).await.unwrap();
+    // The first pass over an orphan only notes it; the second would delete it.
+    for _ in 0..2 {
+        let run = back_up(&Busy::over(&live, When::Reading(NEW_PACK), Event::Unreadable)).await;
+        assert_eq!(run.outcome, Outcome::Partial, "{:?} {:?}", run.failures, run.error);
+    }
+    {
+        let backup = backend(replica.path());
+        assert_eq!(read(backup.as_ref(), &cipher(), REFS).await.unwrap(), "names aa");
+        assert!(
+            read(backup.as_ref(), &cipher(), OLD_PACK).await.is_some(),
+            "the replica's refs name a pack that retention deleted"
+        );
+    }
+
+    for _ in 0..2 {
+        let run = back_up(&live).await;
+        assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+    }
+    let backup = backend(replica.path());
+    assert_eq!(read(backup.as_ref(), &cipher(), REFS).await.unwrap(), "names bb");
+    assert_eq!(read(backup.as_ref(), &cipher(), OLD_PACK).await, None);
 }

@@ -137,6 +137,12 @@ neither the live bucket nor the replica holds are listed as a warning and don't
 fail the restore; finding them rebuilds the repo in the temporary directory
 (`TMPDIR`), which needs room for its packs.
 
+Retention at the destination (days to keep objects deleted here, snapshots to
+keep, audit months) runs only after a backup with no failures, so a run that
+keeps ending as partial also keeps everything it should have pruned: fix what
+its report names. It never deletes objects of a class that isn't ticked, nor
+packs, LFS objects and package files unless both git and configuration are.
+
 A default snapshot holds package records but not the files they name, so
 `restore <snapshot-id>` copies from the replica at the same destination each
 package file the live bucket lacks, after checking that it decrypts and matches

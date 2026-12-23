@@ -181,6 +181,17 @@ async fn execute(
     // here deletes real data at the destination, which is why none of them
     // has a default: an unset field means "keep it", not "keep some
     // reasonable amount".
+    //
+    // None of it after a failure: what the source no longer has may be what
+    // the destination still needs in place of the object that didn't copy,
+    // and the snapshots past `backup_keep` may be the last complete ones.
+    if run.failures_total > 0 {
+        warn!(
+            failures = run.failures_total,
+            "backup retention skipped: it only runs after a backup with no failures"
+        );
+        return Ok(());
+    }
     if let Some(days) = settings.backup_delete_grace_days.filter(|_| resolved.replica) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -190,6 +201,7 @@ async fn execute(
             backend,
             &resolved.backend,
             &resolved.cipher,
+            selection,
             u64::from(days) * 86400,
             now,
         )
