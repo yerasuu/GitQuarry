@@ -42,7 +42,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_i18n::shared::merge_request as msg;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::time::now_stamp;
-use rejection::reject;
+use rejection::{reject, reject_naming};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1455,7 +1455,11 @@ async fn ready(
                 &approved_without_grant.join(", "),
             ));
         }
-        return Err(reject(RejectionKind::Blocked, message));
+        return Err(reject_naming(
+            RejectionKind::Blocked,
+            message,
+            msg::merge_request_missing_required_approvals(locale),
+        ));
     }
     if *strategy == MergeStrategy::FastForward && !git::is_ancestor(git_dir, &target_sha, &head_sha).await? {
         return Err(reject(

@@ -33,11 +33,20 @@ pub enum RejectionKind {
 pub struct Rejection {
     kind: RejectionKind,
     message: String,
+    /// `message` without the accounts it names, if it names any.
+    unnamed: Option<String>,
 }
 
 impl Rejection {
     pub fn kind(&self) -> RejectionKind {
         self.kind
+    }
+
+    /// The sentence for someone on another instance, who has no business
+    /// knowing which accounts of this one a repo depends on or who has access
+    /// to it: `Display`'s, less any such names.
+    pub fn peer_message(&self) -> &str {
+        self.unnamed.as_deref().unwrap_or(&self.message)
     }
 
     /// The [`Rejection`] `err` carries, if it is one.
@@ -58,5 +67,16 @@ pub(super) fn reject(kind: RejectionKind, message: impl Into<String>) -> anyhow:
     anyhow::Error::new(Rejection {
         kind,
         message: message.into(),
+        unnamed: None,
+    })
+}
+
+/// [`reject`] with a `message` that names accounts; `unnamed` is what a peer
+/// gets instead ([`Rejection::peer_message`]).
+pub(super) fn reject_naming(kind: RejectionKind, message: String, unnamed: String) -> anyhow::Error {
+    anyhow::Error::new(Rejection {
+        kind,
+        message,
+        unnamed: Some(unnamed),
     })
 }

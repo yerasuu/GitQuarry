@@ -95,6 +95,15 @@ msg!(
 );
 
 msg!(
+    /// `merge_request_missing_required_reviewers` and all that can follow it,
+    /// for a federation peer: names nobody.
+    merge_request_missing_required_approvals() {
+        Locale::Es => "faltan aprobaciones obligatorias en este merge request",
+        Locale::En => "this merge request is missing required approvals",
+    }
+);
+
+msg!(
     /// Follows `merge_request_missing_required_reviewers` when some of those
     /// names lost their grant on the repo after being required: on a private
     /// repo they can't open the merge request to approve it, so waiting for

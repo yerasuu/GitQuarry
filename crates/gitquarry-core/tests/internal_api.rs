@@ -238,6 +238,61 @@ async fn a_refused_merge_request_is_told_apart_from_a_failure() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// What this repo's own members read names who must approve and who lost
+/// access; whoever merges from another instance gets neither.
+#[tokio::test]
+async fn a_peer_is_not_told_whose_approval_a_merge_is_missing() {
+    use gitquarry_core::auth::entities::Permission;
+    use gitquarry_core::domain::{merge_request, repo};
+    use gitquarry_i18n::Locale;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let target = gitquarry_test_support::repo(&ctx, "acme/demo").await;
+    for name in ["carol", "erin", "dave"] {
+        gitquarry_test_support::account(&ctx, name, None).await;
+    }
+    let grant = async |name: &str, permission| {
+        repo::set_permission(&ctx, &target.uid, name, permission, Locale::En)
+            .await
+            .unwrap()
+    };
+    grant("carol", Some(Permission::Reporter)).await;
+    grant("erin", Some(Permission::Reporter)).await;
+    repo::set_required_reviewers(&ctx, &target, "carol, erin", Locale::En)
+        .await
+        .unwrap();
+    grant("carol", None).await;
+
+    let work = gitquarry_test_support::Work::new().await;
+    work.commit(&[("CODEOWNERS", "key.txt @dave\n")], "first").await;
+    gitquarry_test_support::git(work.path(), &["switch", "-q", "-c", "feature"]).await;
+    work.commit(&[("key.txt", "new\n")], "second").await;
+    work.push(&target, "refs/heads/main").await;
+    let new = merge_request::NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "t",
+        description: "d",
+        author: "alice",
+    };
+    merge_request::create(&ctx, &target, new, Locale::En).await.unwrap();
+
+    let local = merge_request::merge(&ctx, &target, 1, "bob", Default::default(), Locale::En).await;
+    let local = local.err().expect("the merge is refused").to_string();
+    let merge = serde_json::json!({ "repo": "acme/demo", "number": 1, "merged_by": "bob" });
+    let body = Bytes::from(serde_json::to_vec(&merge).unwrap());
+    let (status, json) = body_status(handler_mr_merge(State(Arc::clone(&ctx)), body).await).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{json}");
+    let expected = gitquarry_i18n::shared::merge_request::merge_request_missing_required_approvals(Locale::DEFAULT);
+    assert_eq!(json["error"], expected);
+    for name in ["carol", "erin", "dave"] {
+        assert!(local.contains(name), "{local}");
+        assert!(!json.to_string().contains(name), "{json}");
+    }
+}
+
 /// The reason is shown to the user who asked for the fork; git's own failure
 /// names its command line, the peer's address and this server's paths.
 #[tokio::test]

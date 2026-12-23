@@ -96,9 +96,9 @@ fn json_error(status: StatusCode, message: &str) -> Response {
 fn merge_request_error(what: &'static str, error: &anyhow::Error) -> Response {
     match merge_request::Rejection::of(error) {
         Some(refused) if refused.kind() == merge_request::RejectionKind::NotFound => {
-            json_error(StatusCode::NOT_FOUND, &refused.to_string())
+            json_error(StatusCode::NOT_FOUND, refused.peer_message())
         }
-        Some(refused) => json_error(StatusCode::UNPROCESSABLE_ENTITY, &refused.to_string()),
+        Some(refused) => json_error(StatusCode::UNPROCESSABLE_ENTITY, refused.peer_message()),
         None => internal_failure(what, error),
     }
 }
