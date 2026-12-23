@@ -1,6 +1,9 @@
 use gitquarry_core::storage::remote::*;
 use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_test_support::interrupted::{Before, Interrupted};
+use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{backend, cipher};
+use s3db::{CacheConfig, CachedBackend};
 use std::sync::Arc;
 
 /// A `Remote` over `backend`, scoped to `prefix` — end-to-end exercise of
@@ -232,6 +235,83 @@ async fn delete_release_twice_or_of_a_missing_release_succeeds() {
     remote.delete_release("v1").await.unwrap();
     remote.delete_release("never-released").await.unwrap();
     assert_eq!(remote.list_release_tags().await.unwrap(), Vec::<String>::new());
+}
+
+/// The S3 driver answers a delete the bucket refused with `Ok`.
+#[tokio::test]
+async fn delete_release_fails_when_the_bucket_keeps_its_metadata() {
+    let bucket_dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket_dir.path());
+    let dir = tempfile::tempdir().unwrap();
+    release_with_asset(&test_remote(&backend, "repos/team/proj"), "v1", dir.path()).await;
+
+    let refusing = Undeletable::over(backend, "repos/team/proj/releases/v1/meta.json");
+    assert!(
+        test_remote(&refusing, "repos/team/proj")
+            .delete_release("v1")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn delete_release_takes_the_asset_added_meanwhile_too() {
+    let bucket_dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket_dir.path());
+    let remote = test_remote(&backend, "repos/team/proj");
+    let dir = tempfile::tempdir().unwrap();
+    release_with_asset(&remote, "v1", dir.path()).await;
+    let source = dir.path().join("late.bin");
+    tokio::fs::write(&source, b"late").await.unwrap();
+    let upload = async move {
+        remote.upload_asset("v1", "late-object", &source).await.unwrap();
+        let (mut release, etag) = remote.get_release("v1").await.unwrap();
+        let late = AssetMeta {
+            object: Some("late-object".to_string()),
+            filename: "late.bin".to_string(),
+            size: 4,
+            sha256: String::new(),
+            uploaded_at: String::new(),
+            uploaded_by: "bob".to_string(),
+            signature: None,
+            signature_verified: false,
+        };
+        release.assets.push(late);
+        assert_eq!(remote.put_release(&release, etag.as_deref()).await.unwrap(), Cas::Ok);
+    };
+    let racing = Arc::new(Interrupted::new(
+        Arc::clone(&backend),
+        Before::Delete,
+        "repos/team/proj/releases/v1/meta.json",
+        upload,
+    ));
+
+    let deleting: Arc<dyn Backend> = Arc::clone(&racing) as _;
+    test_remote(&deleting, "repos/team/proj")
+        .delete_release("v1")
+        .await
+        .unwrap();
+
+    assert!(racing.happened().await);
+    assert_eq!(backend.list_prefix("repos/team/proj/releases/").await.unwrap(), []);
+}
+
+/// Another instance created the release while this one still remembers that
+/// there was none.
+#[tokio::test]
+async fn delete_release_spares_the_assets_of_one_it_cannot_see_yet() {
+    let bucket_dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket_dir.path());
+    let dir = tempfile::tempdir().unwrap();
+    let cached: Arc<dyn Backend> = Arc::new(CachedBackend::new(Arc::clone(&backend), CacheConfig::default()));
+    let stale = test_remote(&cached, "repos/team/proj");
+    assert_eq!(stale.get_release("v1").await.unwrap().1, None);
+    let remote = test_remote(&backend, "repos/team/proj");
+    let object = release_with_asset(&remote, "v1", dir.path()).await;
+    assert_eq!(stale.get_release("v1").await.unwrap().1, None);
+
+    assert!(stale.delete_release("v1").await.is_err());
+    assert_release_intact(&remote, "v1", &object, dir.path()).await;
 }
 
 #[tokio::test]

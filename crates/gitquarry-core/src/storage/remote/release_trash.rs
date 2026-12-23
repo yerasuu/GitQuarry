@@ -35,10 +35,10 @@ use tracing::warn;
 const TRASH_PREFIX: &str = "release-trash";
 const RECORD_SUFFIX: &str = ".json";
 
-/// How many read-modify-CAS rounds a trash or an asset restore makes before
+/// How many read-modify-CAS rounds a trash, an asset restore or a delete makes before
 /// giving up, the same budget `domain::release::WRITE_ATTEMPTS` gives a
 /// release write that shares the record with the source-archive task.
-const WRITE_ATTEMPTS: u32 = 5;
+pub(super) const WRITE_ATTEMPTS: u32 = 5;
 
 /// How many later seconds a new record id tries when the one for the current
 /// second is taken: trashing two assets of one tag within a second is
@@ -292,9 +292,17 @@ impl Remote {
         )
     }
 
-    /// Drops a record this call wrote and that never took effect.
+    /// Deletes a record that holds nothing any more.
+    ///
+    /// # Errors
+    ///
+    /// The bucket didn't confirm it. A record left behind would offer a
+    /// restore of what was purged, or of what was never trashed.
     async fn drop_record(&self, id: &TrashId) -> Result<()> {
-        self.backend.delete(&self.trash_key(id)).await?;
+        let outcome = self.backend.delete(&self.trash_key(id)).await?;
+        if outcome.confirmed < outcome.attempted {
+            anyhow::bail!("the bucket refused to delete the trash record {id}");
+        }
         Ok(())
     }
 

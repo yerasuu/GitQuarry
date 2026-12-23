@@ -17,6 +17,7 @@ pub use pack_catalog::{
     CatalogPack, PACK_CATALOG_FORMAT, PACK_CATALOG_SUFFIX, PackCatalog, PackKind, PackTier, RetiredPack,
     UnsupportedPackCatalog,
 };
+use release_trash::WRITE_ATTEMPTS;
 pub(crate) use release_trash::release_bytes;
 pub use release_trash::{TrashCause, TrashEntry, TrashId, TrashKind, TrashRefusal, TrashStatus, TrashedRelease};
 pub(crate) use repo_store::RepoStore;
@@ -618,8 +619,9 @@ impl Remote {
 
     /// Deletes a release's metadata and its asset objects: the ones its
     /// metadata lists plus any unlisted one directly under its `assets/`
-    /// (left by an upload whose CAS failed). Irreversible, no CAS: same
-    /// "caller already decided this for sure" contract as [`Self::delete_all`].
+    /// (left by an upload whose CAS failed). Irreversible. An edit or an
+    /// upload that lands meanwhile doesn't save the release: it is read again
+    /// and deleted with what it lists now, up to [`WRITE_ATTEMPTS`] times.
     ///
     /// Never a bare prefix delete of `releases/<tag>/`: tags may contain `/`,
     /// so that prefix also holds the releases of `<tag>/rc1` and of
@@ -633,20 +635,49 @@ impl Remote {
     /// [`Self::trash_release`]), so a later release of the same tag shares
     /// this `assets/` with them.
     ///
-    /// Idempotent: a missing release deletes only stray assets and succeeds.
-    /// The metadata goes last, so a failed batch leaves the release visible
+    /// Idempotent: a missing release succeeds and deletes nothing, not even
+    /// stray assets, since a cache can still answer "missing" for a release
+    /// another instance has just created. The metadata goes last, so a failed batch leaves the release visible
     /// and the delete can be retried.
     ///
     /// # Errors
     ///
     /// If the metadata or a trash record of `tag` exists but can't be read or
-    /// decrypted, nothing is deleted. If the backend doesn't confirm every
+    /// decrypted, or the release is in the bucket but this instance can't see
+    /// it yet, nothing is deleted. If the backend doesn't confirm every
     /// asset delete, the metadata is kept.
     pub async fn delete_release(&self, tag: &str) -> Result<()> {
+        for attempt in 1..=WRITE_ATTEMPTS {
+            if self.delete_release_once(tag).await? == Cas::Ok {
+                return Ok(());
+            }
+            if attempt < WRITE_ATTEMPTS {
+                super::cas_retry_backoff(attempt).await;
+            }
+        }
+        anyhow::bail!("release {tag} kept changing while it was being deleted")
+    }
+
+    /// Whether the bucket holds a release of `tag` at this moment. Asked with
+    /// a listing, which no cache answers.
+    pub(crate) async fn release_is_stored(&self, tag: &str) -> Result<bool> {
+        let key = self.release_key(tag);
+        Ok(self.backend.list_prefix(&key).await?.iter().any(|(k, _)| *k == key))
+    }
+
+    /// `Conflict` when the metadata changed after it was read, with the assets
+    /// it listed then already deleted.
+    async fn delete_release_once(&self, tag: &str) -> Result<Cas> {
         let (release, etag) = self
             .get_release(tag)
             .await
             .with_context(|| format!("reading release {tag} before deleting it"))?;
+        let Some(etag) = etag else {
+            if self.release_is_stored(tag).await? {
+                anyhow::bail!("release {tag} was created a moment ago, try to delete it again");
+            }
+            return Ok(Cas::Ok);
+        };
         let trashed = self
             .trashed_objects(tag, None)
             .await
@@ -689,10 +720,7 @@ impl Remote {
                 );
             }
         }
-        if etag.is_some() {
-            self.backend.delete(&self.release_key(tag)).await?;
-        }
-        Ok(())
+        self.backend.delete_cas(&self.release_key(tag), &etag).await
     }
 
     /// Every tag that currently has a release — a `list_prefix` scan and

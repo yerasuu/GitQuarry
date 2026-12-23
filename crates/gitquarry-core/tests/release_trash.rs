@@ -1,5 +1,6 @@
 use gitquarry_core::storage::remote::*;
 use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{backend, cipher};
 use std::path::Path;
 use std::sync::Arc;
@@ -292,6 +293,29 @@ async fn purge_deletes_the_trashed_objects_and_the_record() {
     assert!(keys.is_empty(), "left behind: {keys:?}");
     let gone = remote.purge_trashed(&id).await.unwrap_err();
     assert!(matches!(refusal(&gone), TrashRefusal::NoRecord(_)));
+}
+
+#[tokio::test]
+async fn a_purge_whose_record_the_bucket_keeps_is_an_error() {
+    let bucket_dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket_dir.path());
+    let dir = tempfile::tempdir().unwrap();
+    add_asset(&remote(&backend), "v1", "app.bin", b"bytes", dir.path()).await;
+    let id = remote(&backend).trash_release("v1", CAUSE).await.unwrap();
+    let records = backend
+        .list_prefix("")
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|(key, _)| key.contains("/release-trash/"))
+        .unwrap()
+        .0;
+
+    let refusing = Undeletable::over(Arc::clone(&backend), &records);
+    assert!(remote(&refusing).purge_trashed(&id).await.is_err());
+
+    remote(&backend).purge_trashed(&id).await.unwrap();
+    assert_eq!(remote(&backend).list_release_trash(None).await.unwrap().len(), 0);
 }
 
 #[tokio::test]
