@@ -195,6 +195,8 @@ serves for the running version.
   written to them for 10 seconds.
 - Views of the same peer repo, and searches in it, no longer wait for one
   another: only a refresh of its local mirror makes them wait.
+- The first view or clone of a repo after a push no longer makes every other
+  one wait until it ends, only until the local mirror is up to date.
 - A merge request from a fork shows its changes again after its branch is force
   pushed. Before, its page failed until the next push to the target repo.
 - A purge of the release trash, automatic or by hand, that stops before

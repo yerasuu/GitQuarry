@@ -322,3 +322,42 @@ async fn a_branch_replaced_by_a_folder_of_branches_is_synced_from_the_bucket() {
 
     assert_eq!(git(&mirror.path, &REFS).await, git(work.path(), &REFS).await);
 }
+
+/// A read that had to bring the mirror up to date is still a read afterwards:
+/// the next one doesn't wait for it, a writer does, and that writer queued
+/// behind it goes on as soon as it ends.
+#[tokio::test]
+async fn a_read_that_synced_the_mirror_lets_other_reads_in_but_no_writer() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let repo = ctx.create_repo("alice/repo").await.unwrap().unwrap();
+    let work = gitquarry_test_support::Work::new().await;
+    for round in ["missing", "stale"] {
+        let sha = work.commit(&[("f.txt", round)], round).await;
+        work.push(&repo, "refs/heads/main").await;
+
+        let synced = ctx.open_mirror_read(&repo).await.unwrap();
+        let tip = gitquarry_test_support::git(&synced.path, &["rev-parse", "refs/heads/main"]).await;
+        assert_eq!(tip.trim(), sha, "{round}");
+        let other = tokio::time::timeout(Duration::from_secs(8), ctx.open_mirror_read(&repo))
+            .await
+            .unwrap_or_else(|_| panic!("{round}: a read waited for the one that synced"))
+            .unwrap();
+        drop(other);
+
+        let writer = ctx.locks.lock(repo.uid.as_str());
+        tokio::pin!(writer);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut writer)
+                .await
+                .is_err(),
+            "{round}: a writer got in during a read"
+        );
+        drop(synced);
+        tokio::time::timeout(Duration::from_secs(8), writer)
+            .await
+            .unwrap_or_else(|_| panic!("{round}: the writer never got in"));
+    }
+}

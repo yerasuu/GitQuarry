@@ -233,9 +233,8 @@ pub struct VisibleRepoUidsCache {
 
 const VISIBLE_REPO_UIDS_TTL: Duration = Duration::from_secs(10);
 
-/// Local mirror ready to use, with the repo's lock held — exclusively when
-/// the mirror had to be created or synced, shared when it was already at
-/// the manifest the bucket holds (see [`AppContext::open_mirror_read`]).
+/// Local mirror ready to use, with the repo's lock held: exclusively from
+/// [`AppContext::open_mirror`], shared from [`AppContext::open_mirror_read`].
 #[derive(Debug)]
 pub struct Mirror {
     pub remote: Remote,
@@ -981,10 +980,13 @@ impl AppContext {
     ///
     /// Falls back to the exclusive path when the mirror is missing or
     /// stale, because bringing it up to date *is* a write (`git init`, pack
-    /// downloads, `update-ref`). That guard is then kept for the rest of
-    /// the request rather than downgraded: `RwLock` can't downgrade
-    /// atomically, and re-checking freshness a second time just to widen a
-    /// single already-slow render isn't worth another round trip.
+    /// downloads, `update-ref`). Once it has, the lock goes back to shared
+    /// in one step, so no writer gets in before this caller has read what
+    /// it synced.
+    ///
+    /// The holder must not change the mirror's refs or HEAD, nor remove
+    /// anything from it: others may be reading. Adding objects is fine, git
+    /// never overwrites one.
     pub async fn open_mirror_read(&self, resolved: &ResolvedRepo) -> Result<Mirror> {
         let key = resolved.uid.as_str();
         let path = self.mirror_path(key)?;
@@ -1007,7 +1009,15 @@ impl AppContext {
             });
         }
         drop(shared);
-        self.open_mirror(resolved).await
+        let sync = crate::mirror::FromBucket {
+            remote: &resolved.remote,
+        };
+        let (path, guard) = self.open_mirror_common(key, sync, Access::Query).await?;
+        Ok(Mirror {
+            remote: resolved.remote.clone(),
+            path,
+            _guard: MirrorGuard::Shared(guard.downgrade()),
+        })
     }
 }
 
