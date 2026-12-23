@@ -389,6 +389,19 @@ serves for the running version.
 - A request that an S3 or R2 bucket accepts and never answers now fails instead of blocking what asked for it until a restart. A read, write or delete gets 2 minutes per attempt and is retried; an upload gets longer the bigger it is, and a download fails after 2 minutes without data.
 - One external mirror whose sync never ends no longer stops every later sync until a restart: a repo's part of a sweep is cut after 4 hours.
 
+- Switching snapshots off with `backup_keep` set no longer prunes the last complete snapshot when the newer ones are incomplete.
+- A snapshot whose deletion stops half-way is listed as incomplete, and so is one restored with fewer objects than it had.
+- `gitquarry restore --repo` prefers a complete snapshot to a newer incomplete one and says which it passed over, lists the live refs it would undo, and no longer overwrites a push that lands while it runs.
+- `gitquarry fsck` reports repositories that lost their `refs.json`, and packs with only one of their two files.
+- `migrate`, `record-deploy`, `repack`, `repos`, `backup`, `fsck --git` and the mirror commands stop with an error on a bucket that no server has initialized. They created its encryption key.
+- Migrating teams to group members no longer lowers a group owner's access or loses a scoped grant, and a migration stays pending while a record can't be read or an index entry can't be written.
+- A Git LFS object that the bucket holds cut short is asked for again on the next push and replaced; an object stored whole is never overwritten.
+- An LFS unlock or a release deletion that the bucket refuses is an error instead of a success. Deleting a release that another instance has just created no longer removes its files and leaves it listed.
+- Removing a file from a release keeps its bytes while a record in the release trash can still restore it.
+- A fork made while a release of its source changes no longer lists a file it didn't get.
+- A tag can't be deleted while a release of it is being created on another instance, and a release isn't created for a tag that is being deleted.
+- A push or a new tag that overlaps the purge of its repository leaves nothing in the bucket. The tag brought back a repository without settings.
+
 ### Security
 
 - `gitquarry-tracker` keeps a repo's issue list in memory for up to 10 seconds
