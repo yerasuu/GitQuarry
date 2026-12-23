@@ -12,6 +12,7 @@
 //! silently no extra repos.
 
 use crate::access;
+use crate::entities::AccessToken;
 use crate::state::{FederationState, State_};
 use anyhow::Context;
 use axum::extract::{Path, State};
@@ -137,14 +138,32 @@ pub(crate) async fn handler_repos_get(State(state): State_, headers: HeaderMap) 
 }
 
 pub(crate) async fn handler_repo_get(State(state): State_, Path(name): Path<String>, headers: HeaderMap) -> Response {
-    let repos = match visible_repos(&state, &headers).await {
-        Ok(repos) => repos,
-        Err(e) => return listing_unavailable(&e),
-    };
-    match repos.into_iter().find(|r| r.name == name) {
-        Some(repo) => json_response(StatusCode::OK, &repo),
-        None => json_error(StatusCode::NOT_FOUND, "no such repo, or no access"),
+    match visible_repo(&state, &headers, &name).await {
+        Ok(Some(repo)) => json_response(StatusCode::OK, &repo),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such repo, or no access"),
+        Err(e) => listing_unavailable(&e),
     }
+}
+
+/// The repo [`visible_repos`] would list under `name`, without asking core
+/// about every other repo of the token.
+async fn visible_repo(state: &FederationState, headers: &HeaderMap, name: &str) -> anyhow::Result<Option<RepoSummary>> {
+    let public = state.core.public_repos().await?;
+    if let Some(repo) = public.into_iter().find(|r| r.name == name) {
+        return Ok(Some(repo));
+    }
+    let Some((owner, token)) = caller_token(state, headers).await? else {
+        return Ok(None);
+    };
+    let Some(uid) = state.core.uid_for_name(name).await? else {
+        return Ok(None);
+    };
+    if !token.repos.contains(&uid) {
+        return Ok(None);
+    }
+    let repo = state.core.authorize_and_summarize(&owner, &uid, "reporter").await?;
+    // A moved repo's old name may still lead to its uid.
+    Ok(repo.filter(|r| r.name == name))
 }
 
 /// A peer reads an empty listing as "nothing public here" and may drop what
@@ -173,13 +192,7 @@ fn listing_unavailable(error: &anyhow::Error) -> Response {
 /// read+write token both clear it, so `token.write` never matters here
 /// (only for the higher-tier PR-proxy write actions — see `web::api_pulls`).
 async fn token_repos(state: &FederationState, headers: &HeaderMap) -> anyhow::Result<Vec<RepoSummary>> {
-    let Some(secret) = bearer_token(headers) else {
-        return Ok(Vec::new());
-    };
-    let resolved = access::resolve_by_token(state.backend.as_ref(), &state.cipher, &secret)
-        .await
-        .context("looking the token up")?;
-    let Some((owner, token)) = resolved else {
+    let Some((owner, token)) = caller_token(state, headers).await? else {
         return Ok(Vec::new());
     };
     let mut out = Vec::with_capacity(token.repos.len());
@@ -187,4 +200,14 @@ async fn token_repos(state: &FederationState, headers: &HeaderMap) -> anyhow::Re
         out.extend(state.core.authorize_and_summarize(&owner, uid, "reporter").await?);
     }
     Ok(out)
+}
+
+/// The request's token and its owner; `None` without one that resolves.
+async fn caller_token(state: &FederationState, headers: &HeaderMap) -> anyhow::Result<Option<(String, AccessToken)>> {
+    let Some(secret) = bearer_token(headers) else {
+        return Ok(None);
+    };
+    access::resolve_by_token(state.backend.as_ref(), &state.cipher, &secret)
+        .await
+        .context("looking the token up")
 }

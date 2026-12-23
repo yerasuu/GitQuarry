@@ -36,18 +36,40 @@ fn client_ip(req: &Request) -> String {
 struct CoreCalls {
     public: u32,
     token: u32,
+    /// On top of `token`, for each repo the token names.
+    per_token_repo: u32,
 }
 
-/// Only the merge request routes make several, and a token's more than an
-/// anonymous caller's: without one a write is refused before asking core, and
-/// a read stops at finding the repo public. Must follow what
-/// [`super::api_pulls`] does.
+impl CoreCalls {
+    const fn new(public: u32, token: u32) -> Self {
+        Self {
+            public,
+            token,
+            per_token_repo: 0,
+        }
+    }
+
+    fn with_token(self, repos: usize) -> u32 {
+        let repos = u32::try_from(repos).unwrap_or(u32::MAX);
+        self.token.saturating_add(self.per_token_repo.saturating_mul(repos))
+    }
+}
+
+/// Only the merge request and repo routes make several, and a token's more
+/// than an anonymous caller's: without one a write is refused before asking
+/// core, and a read stops at what is public. Must follow what
+/// [`super::api_pulls`] and [`super::api`] do.
 fn core_calls(method: &Method, path: &str) -> CoreCalls {
     match (method.as_str(), path) {
-        ("POST", "/_api/pulls") => CoreCalls { public: 1, token: 6 },
-        ("POST", "/_api/pulls/comment" | "/_api/pulls/merge") => CoreCalls { public: 1, token: 3 },
-        (_, "/_api/pulls" | "/_api/pulls/detail") => CoreCalls { public: 2, token: 4 },
-        _ => CoreCalls { public: 1, token: 1 },
+        ("POST", "/_api/pulls") => CoreCalls::new(1, 6),
+        ("POST", "/_api/pulls/comment" | "/_api/pulls/merge") => CoreCalls::new(1, 3),
+        (_, "/_api/pulls" | "/_api/pulls/detail") => CoreCalls::new(2, 4),
+        (_, "/_api/repos") => CoreCalls {
+            per_token_repo: 1,
+            ..CoreCalls::new(1, 1)
+        },
+        (_, path) if path.starts_with("/_api/repos/") => CoreCalls::new(1, 3),
+        _ => CoreCalls::new(1, 1),
     }
 }
 
@@ -60,12 +82,11 @@ async fn check(state: &FederationState, bearer: Option<String>, ip: String, cost
     if let Some(secret) = bearer
         && state.rate_limiter.may_look_up_token(&ip, public_max, public_window)
     {
-        if let Ok(Some((owner, _token))) =
-            access::resolve_by_token(state.backend.as_ref(), &state.cipher, &secret).await
+        if let Ok(Some((owner, token))) = access::resolve_by_token(state.backend.as_ref(), &state.cipher, &secret).await
         {
             return state.rate_limiter.check_token(
                 &owner,
-                cost.token,
+                cost.with_token(token.repos.len()),
                 state.rate_limit_token_max,
                 state.rate_limit_token_window,
             );

@@ -545,6 +545,9 @@ serves for the running version.
   reaches `rate_limit_token_max` or `rate_limit_public_max` sooner there.
   Creating tokens on `/_account/tokens` is limited per user in the same way, and a
   token names at most 256 repos.
+- `/_api/repos` with a token counts against `rate_limit_token_max` as 1 plus 1 per
+  repo the token names, instead of as one request, since core is asked about each.
+  `/_api/repos/{name}` no longer asks about the token's other repos, and counts as 3.
 - An account that names 10 accounts that don't exist within a minute (granting
   a repo permission, adding a group member, `GET /_api/v1/users?username=`,
   `/_packages/<namespace>/…`) is then refused with the same answer for every

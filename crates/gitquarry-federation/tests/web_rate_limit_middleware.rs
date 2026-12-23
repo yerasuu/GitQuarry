@@ -2,13 +2,18 @@
 //! `web::router`, keyed on the `X-Forwarded-For` core's proxy sets.
 
 use axum::body::Body;
+use axum::extract::Query;
 use axum::http::{Request, StatusCode, header};
+use axum::{Json, routing};
 use gitquarry_federation::access;
 use gitquarry_federation::entities::Peer;
 use gitquarry_federation::state::FederationState;
 use gitquarry_federation::web::router;
 use gitquarry_test_support::{federation_state, send};
+use serde_json::json;
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn test_state(root: &std::path::Path, peer_override_by_ip: bool) -> Arc<FederationState> {
     Arc::new(FederationState {
@@ -229,4 +234,86 @@ async fn a_merge_request_call_counts_for_the_core_calls_it_makes() {
     }
     // A ceiling under the cost of one call still lets one through per window.
     assert_eq!(passed(&with(1, 1), || Request::get("/_api/pulls?repo=a/b")).await, 1);
+}
+
+/// Core as the repo routes see it, counting the calls it gets: `acme/open` is
+/// public and each `acme/<uid>` is readable by whoever asks.
+async fn spawn_counting_core() -> (String, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let app = axum::Router::new()
+        .route(
+            "/_internal/repos/public",
+            routing::get(|| async { Json(json!([{ "name": "acme/open", "description": null }])) }),
+        )
+        .route(
+            "/_internal/repos/uid-for-name",
+            routing::get(|Query(query): Query<HashMap<String, String>>| async move {
+                Json(json!({ "uid": query["name"].trim_start_matches("acme/") }))
+            }),
+        )
+        .route(
+            "/_internal/repos/authorize-and-summarize",
+            routing::post(|Json(req): Json<serde_json::Value>| async move {
+                let name = format!("acme/{}", req["uid"].as_str().unwrap());
+                Json(json!({ "ok": true, "repo": { "name": name, "description": null } }))
+            }),
+        )
+        .layer(axum::middleware::map_request(move |req: Request<Body>| {
+            counted.fetch_add(1, Ordering::Relaxed);
+            async move { req }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/_internal", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, calls)
+}
+
+/// A listing asks core about every repo of the token, so a token of many
+/// can't multiply its owner's allowance; one repo by name doesn't pay for the
+/// token's others.
+#[tokio::test]
+async fn a_token_s_repo_listing_counts_for_each_repo_core_is_asked_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, calls) = spawn_counting_core().await;
+    let base = federation_state(dir.path(), &core);
+    let (_, secret) = gitquarry_federation::domain::token::create(
+        base.backend.as_ref(),
+        &base.cipher,
+        "alice",
+        "listing",
+        (0..9).map(|n| gitquarry_wire::Uid::from(format!("r{n}"))).collect(),
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let bearer = format!("Bearer {secret}");
+    for (path, allowed) in [
+        ("/_api/repos", 3),
+        ("/_api/repos/acme/r4", 10),
+        ("/_api/repos/acme/open", 10),
+        ("/_api/repos/acme/elsewhere", 10),
+    ] {
+        let state = Arc::new(FederationState {
+            rate_limit_token_max: 30,
+            rate_limiter: Default::default(),
+            ..base.as_ref().clone()
+        });
+        let before = calls.load(Ordering::Relaxed);
+        let req = || Request::get(path).header(header::AUTHORIZATION, &bearer);
+        assert_eq!(passed(&state, req).await, allowed, "{path}");
+        let made = calls.load(Ordering::Relaxed) - before;
+        assert!(made <= 30, "{path}: {made} calls to core for an allowance of 30");
+    }
+    let one = async |path: &str| {
+        let req = Request::get(path).header(header::AUTHORIZATION, &bearer);
+        send(&router(Arc::clone(&base)), req.body(Body::empty()).unwrap()).await
+    };
+    let page = one("/_api/repos/acme/r4").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("acme/r4"), "{}", page.body);
+    assert_eq!(one("/_api/repos/acme/open").await.status, StatusCode::OK);
+    assert_eq!(one("/_api/repos/acme/elsewhere").await.status, StatusCode::NOT_FOUND);
 }

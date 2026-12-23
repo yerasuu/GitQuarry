@@ -448,8 +448,10 @@ tokens, as a sliding window kept in memory (it resets on restart):
   (`rate_limit_token_max` per window).
 - **Cost**: a merge request call (`/_api/pulls*`) makes core do several calls'
   work, so it counts as that many requests: with a token, 6 to open one, 4 to
-  list or read, 3 to comment or merge; without one, 2 to read. Everything else
-  counts as 1. A call that costs more than the whole limit takes all of it.
+  list or read, 3 to comment or merge; without one, 2 to read. With a token,
+  `/_api/repos` counts 1 plus 1 per repo the token names, and
+  `/_api/repos/{name}` counts 3. Everything else counts as 1. A call that
+  costs more than the whole limit takes all of it.
 - **Token form**: creating a token on `/_account/tokens` counts 1 plus 2 per repo
   named against a limit of its own per user, with the token bucket's numbers.
 - An unknown bearer token falls into the public bucket. A client that sent as
