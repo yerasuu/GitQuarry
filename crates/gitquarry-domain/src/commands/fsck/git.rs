@@ -84,6 +84,18 @@ async fn check(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: &Uid, limi
     }
     .context("creating temp directory")?;
     git::init_bare(tmp.path(), mirror::stored_object_format(&remote).await?).await?;
-    mirror::sync_bare_repo_from_s3(&remote, tmp.path()).await?;
-    git::fsck_connectivity(tmp.path(), limits.timeout).await
+    let refused = mirror::sync_bare_repo_from_s3(&remote, tmp.path()).await?;
+    let mut problems = git::fsck_connectivity(tmp.path(), limits.timeout).await?;
+    for ref_ in &refused {
+        // The rebuilt copy has no such ref, so git's own check didn't look.
+        let objects = match git::objects_complete(tmp.path(), &ref_.sha).await? {
+            true => "its objects are in the bucket",
+            false => "and some of its objects are missing",
+        };
+        problems.push(format!(
+            "git refuses to write {} at {}, so no clone gets it; {objects}",
+            ref_.name, ref_.sha
+        ));
+    }
+    Ok(problems)
 }

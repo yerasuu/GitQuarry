@@ -280,6 +280,7 @@ serves for the running version.
 - A peer's repo can no longer use up the file system's inodes with refs: a mirror holds at most 524,288 (names with more than four parts count for more) and keeps them in one file instead of one each. The mirror of a repo that goes over, or that floods a fetch, is removed.
 - One ref that git refuses to write (a branch that isn't a commit, say) no longer keeps a repo, or a peer's mirror, from being synced: it is left out, with a warning in the log. A branch replaced by a folder of branches (`a` by `a/b`) no longer fails either.
 - `gitquarry repack` keeps the objects of a ref that git refuses to write. It deleted them, and the repo could then not be opened.
+- `gitquarry fsck --git` reports a ref that git refuses to write, which no clone gets.
 - A sync cut short while it writes refs no longer leaves a mirror with part of them, and a peer's mirror is not shown until a fetch completes.
 - A forge that floods an external mirror's sync with refs or messages can no longer use up the server's memory: the sync fails and says why.
 - The front page no longer lists the users and the audit log on every visit:

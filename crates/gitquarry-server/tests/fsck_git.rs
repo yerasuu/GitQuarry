@@ -77,6 +77,28 @@ async fn reports_a_repo_that_lost_a_pack_and_passes_a_whole_one() {
     assert!(String::from_utf8_lossy(&all.stderr).contains("1 of 2 repo(s)"));
 }
 
+/// The bucket holds the ref and its object, but no clone gets either.
+#[tokio::test]
+async fn reports_a_ref_git_refuses_to_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    {
+        let ctx = instance(dir.path()).await;
+        let repo = ctx.create_repo("alice/odd").await.unwrap().unwrap();
+        let work = Work::new().await;
+        work.commit(&[("f.txt", "one\n")], "one").await;
+        let blob = gitquarry_test_support::git(work.path(), &["rev-parse", "HEAD:f.txt"]).await;
+        std::fs::write(work.git_dir().join("refs/heads/a-blob"), format!("{blob}\n")).unwrap();
+        work.push(&repo, "refs/heads/main").await;
+    }
+
+    let out = fsck(&config, &["--repo", "alice/odd"]);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("refs/heads/a-blob"), "{stderr}");
+}
+
 #[tokio::test]
 async fn refuses_apply_and_an_unknown_repo() {
     let dir = tempfile::tempdir().unwrap();
