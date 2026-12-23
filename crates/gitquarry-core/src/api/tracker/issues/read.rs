@@ -81,7 +81,7 @@ fn filter(uri: &Uri, me: &str) -> Result<Filter, ApiError> {
 }
 
 /// Whether `issue` passes every filter of `q` but its state and sort,
-/// as the web UI's issue list decides it.
+/// as the web UI's issue list (tracker's `/_internal/issues/view`) does.
 fn keeps(q: &IssueQuery, issue: &IssueSummary, milestones: &[MilestoneSummaryDto]) -> bool {
     let assigned = |name: &str| issue.assignees.iter().any(|a| a == name);
     q.labels.iter().all(|l| issue.labels.contains(l))

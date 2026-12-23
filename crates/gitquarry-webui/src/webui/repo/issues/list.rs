@@ -7,12 +7,13 @@ use crate::webui::{AppError, csrf_field, repo_link, tracker_client, url_encode};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::access;
+use gitquarry_core::storage::entities::IssueChoice;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{
-    AssigneeFilter, IssueQuery, IssueStatus, IssueSummary, MAX_PINNED_ISSUES, MAX_QUERY_BYTES, MAX_QUERY_TERMS,
-    MilestoneFilter as QueryMilestone, MilestoneStatus, MilestoneSummaryDto, QueryError, QueryErrorKind, QuerySort,
-    StateFilter,
+    AssigneeFilter, IssueQuery, IssueStatus, IssueValueFilter, IssueViewRequest, IssueViewSort, MAX_QUERY_BYTES,
+    MAX_QUERY_TERMS, MilestoneFilter as QueryMilestone, MilestoneStatus, MilestoneSummaryDto, QueryError,
+    QueryErrorKind, QuerySort, StateFilter,
 };
 use maud::{Markup, PreEscaped, html};
 use std::collections::HashMap;
@@ -24,15 +25,14 @@ const PAGE_SIZE: usize = 25;
 /// filters, as on priority and kind.
 const NONE: &str = "none";
 
-/// The list's order. Every sort is stable over the newest-first listing, so
-/// ties keep that order.
+/// The list's order. Ties keep newest first.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IssueSort {
     Newest,
     Oldest,
     /// Latest `updated_at` first.
     Updated,
-    /// The repo's priority order, first highest (`fields::narrow_and_sort`).
+    /// The repo's priority order, first highest.
     Priority,
 }
 
@@ -294,32 +294,60 @@ impl IssueListQuery {
         shown.to_string()
     }
 
-    /// Whether `issue` passes every filter but the state, which the tab
-    /// counts need left out.
-    fn keeps(&self, issue: &IssueSummary, milestones: &[MilestoneSummaryDto]) -> bool {
+    /// What tracker is asked for. `milestones` turns a milestone named by
+    /// title into numbers; `priorities` is the repo's order, highest first.
+    fn request(&self, milestones: &[MilestoneSummaryDto], priorities: &[IssueChoice]) -> IssueViewRequest {
         let q = &self.effective;
-        let assigned = |name: &str| issue.assignees.iter().any(|a| a == name);
-        q.labels.iter().all(|l| issue.labels.contains(l))
-            && (!q.no_label || issue.labels.is_empty())
-            && match &q.assignee {
-                None => true,
-                Some(AssigneeFilter::None) => issue.assignees.is_empty(),
-                Some(AssigneeFilter::Me) => self.me.as_deref().is_some_and(assigned),
-                Some(AssigneeFilter::User(name)) => assigned(name),
+        let mut matches_nothing = self.q_error.is_some();
+        let assignee = match &q.assignee {
+            None => None,
+            Some(AssigneeFilter::None) => Some(IssueValueFilter::Unset),
+            Some(AssigneeFilter::User(name)) => Some(IssueValueFilter::Is(name.clone())),
+            Some(AssigneeFilter::Me) => {
+                matches_nothing |= self.me.is_none();
+                self.me.clone().map(IssueValueFilter::Is)
             }
-            && match (&q.milestone, issue.milestone) {
-                (None, _) => true,
-                (Some(QueryMilestone::None), milestone) => milestone.is_none(),
-                (Some(QueryMilestone::Named(_)), None) => false,
-                (Some(QueryMilestone::Named(name)), Some(number)) => {
-                    name.parse() == Ok(number) || milestones.iter().any(|m| m.number == number && m.title == *name)
-                }
-            }
-            && q.author.as_ref().is_none_or(|author| issue.author == *author)
-            && q.text.iter().all(|word| {
-                let word = word.to_ascii_lowercase();
-                issue.title.to_ascii_lowercase().contains(&word) || issue.body.to_ascii_lowercase().contains(&word)
+        };
+        let milestone = q.milestone.as_ref().map(|filter| match filter {
+            QueryMilestone::None => IssueValueFilter::Unset,
+            QueryMilestone::Named(name) => IssueValueFilter::Is(
+                name.parse()
+                    .ok()
+                    .into_iter()
+                    .chain(milestones.iter().filter(|m| m.title == *name).map(|m| m.number))
+                    .collect(),
+            ),
+        });
+        let choice = |value: &Option<String>| {
+            value.as_ref().map(|id| match id.as_str() {
+                fields::NONE => IssueValueFilter::Unset,
+                _ => IssueValueFilter::Is(id.clone()),
             })
+        };
+        IssueViewRequest {
+            status: match self.status {
+                "open" => Some(IssueStatus::Open),
+                "closed" => Some(IssueStatus::Closed),
+                _ => None,
+            },
+            matches_nothing,
+            labels: q.labels.clone(),
+            no_label: q.no_label,
+            assignee,
+            milestone,
+            author: q.author.clone(),
+            priority: choice(&self.priority),
+            kind: choice(&self.kind),
+            text: q.text.clone(),
+            sort: match self.sort {
+                IssueSort::Newest => IssueViewSort::Newest,
+                IssueSort::Oldest => IssueViewSort::Oldest,
+                IssueSort::Updated => IssueViewSort::Updated,
+                IssueSort::Priority => IssueViewSort::Priority(priorities.iter().map(|c| c.id.clone()).collect()),
+            },
+            page: self.page,
+            page_size: PAGE_SIZE,
+        }
     }
 }
 
@@ -375,12 +403,9 @@ fn status_tabs(repo_name: &str, query: &IssueListQuery, counts: [usize; 3], loca
 }
 
 /// `query.status` narrows to `"open"`/`"closed"`, anything else (including
-/// `"all"`) shows every issue. `query.q`, when given, further keeps only
-/// issues whose title or body contains it (case-insensitive). Every filter,
-/// the sort and the page cut are applied here to the one full listing
-/// tracker returns, rather than as loopback query parameters: tracker reads
-/// every issue for a listing anyway, so filtering there would save only the
-/// transfer. Only the shown page's authors are looked up for avatars.
+/// `"all"`) shows every issue. Tracker filters, sorts and cuts the page, so
+/// only the shown rows cross loopback; their authors alone are looked up for
+/// avatars.
 pub async fn render_issues_list(
     ctx: &AppContext,
     target: &ResolvedRepo,
@@ -393,41 +418,21 @@ pub async fn render_issues_list(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let mut issues = tracker_client::list_issues(tracker, &target.uid, None).await?;
     let milestones = tracker_client::list_milestones(tracker, &target.uid).await?;
     let (config, _etag) = target.remote.get_repo_config().await?;
-    // From the whole listing, ahead of every filter: pins are the repo's
-    // own picks, shown whatever the reader narrowed the list to.
-    let pinned: Vec<(u64, String)> = issues
-        .iter()
-        .filter(|issue| issue.pinned && issue.status == IssueStatus::Open)
-        .take(MAX_PINNED_ISSUES)
-        .map(|issue| (issue.number, issue.title.clone()))
-        .collect();
-    if query.q_error.is_some() {
-        issues.clear();
-    }
-    issues.retain(|issue| query.keeps(issue, &milestones));
     let choices = FieldChoices::new(&config);
-    fields::narrow_and_sort(&mut issues, query, &choices);
-    // Counted before the status cut so each tab shows what it would list.
-    let open_count = issues.iter().filter(|i| i.status == IssueStatus::Open).count();
-    let counts = [open_count, issues.len() - open_count, issues.len()];
-    match status {
-        "open" => issues.retain(|issue| issue.status == IssueStatus::Open),
-        "closed" => issues.retain(|issue| issue.status == IssueStatus::Closed),
-        _ => {}
-    }
-    match query.sort {
-        IssueSort::Oldest => issues.reverse(),
-        IssueSort::Updated => issues.sort_by(|a, b| b.updated_at.cmp(&a.updated_at)),
-        IssueSort::Newest | IssueSort::Priority => {}
-    }
-
-    let total = issues.len();
+    let request = query.request(&milestones, choices.list(IssueField::Priority));
+    let view = tracker_client::issue_view(tracker, &target.uid, &request).await?;
+    let counts = [view.open, view.closed, view.open + view.closed];
+    let total = match request.status {
+        Some(IssueStatus::Open) => view.open,
+        Some(IssueStatus::Closed) => view.closed,
+        None => view.open + view.closed,
+    };
     let last_page = total.div_ceil(PAGE_SIZE).max(1);
-    let page = query.page.clamp(1, last_page);
-    let shown = &issues[(page - 1) * PAGE_SIZE..(page * PAGE_SIZE).min(total)];
+    let page = view.page;
+    let pinned = &view.pinned;
+    let shown = &view.issues;
 
     let avatars = gitquarry_core::auth::access::avatar_content_types(
         &ctx.backend(),
@@ -567,9 +572,9 @@ pub async fn render_issues_list(
             section id="issue-pinned" {
                 h4 { (t::pinned_heading(locale)) }
                 ul {
-                    @for (number, title) in &pinned {
-                        li id=(format!("issue-pinned-{number}")) {
-                            a href=(repo_link(repo_name, "issue", "").number(*number).to_string()) { "#" (number) " " (title) }
+                    @for pin in pinned {
+                        li id=(format!("issue-pinned-{}", pin.number)) {
+                            a href=(repo_link(repo_name, "issue", "").number(pin.number).to_string()) { "#" (pin.number) " " (pin.title) }
                         }
                     }
                 }

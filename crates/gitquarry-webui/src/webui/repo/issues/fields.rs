@@ -1,7 +1,6 @@
 //! An issue's priority and kind as the issue views show, pick and filter
 //! them, against the repo's effective lists.
 
-use super::{IssueListQuery, IssueSort};
 use gitquarry_core::storage::entities::{IssueChoice, RepoConfig};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
@@ -156,33 +155,4 @@ pub(super) fn submitted(raw: &str) -> Option<&str> {
 
 /// The filter value for "no priority/kind"; `validate_issue_choice_id`
 /// keeps it from ever being a real id.
-const NONE: &str = "none";
-
-fn matches(value: Option<&String>, filter: Option<&str>) -> bool {
-    match filter {
-        None => true,
-        Some(NONE) => value.is_none(),
-        Some(id) => value.is_some_and(|v| v == id),
-    }
-}
-
-/// Keeps the issues `query`'s priority and kind filters match and, with
-/// [`IssueSort::Priority`], orders them by the repo's priority list (first is
-/// highest). Unset priorities and ids no longer in the list sort last; the
-/// sort is stable, so ties keep the listing's newest-first order.
-pub(super) fn narrow_and_sort(issues: &mut Vec<IssueSummary>, query: &IssueListQuery, choices: &FieldChoices<'_>) {
-    issues.retain(|issue| {
-        matches(issue.priority.as_ref(), query.priority.as_deref())
-            && matches(issue.kind.as_ref(), query.kind.as_deref())
-    });
-    if query.sort == IssueSort::Priority {
-        let priorities = choices.list(IssueField::Priority);
-        issues.sort_by_key(|issue| {
-            issue
-                .priority
-                .as_ref()
-                .and_then(|id| priorities.iter().position(|c| &c.id == id))
-                .unwrap_or(usize::MAX)
-        });
-    }
-}
+pub(super) const NONE: &str = "none";

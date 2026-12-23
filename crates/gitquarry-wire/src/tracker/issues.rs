@@ -104,6 +104,65 @@ pub struct IssueSummary {
     pub version: Option<String>,
 }
 
+/// What an [`IssueViewRequest`] asks of a value an issue may not have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueValueFilter<T> {
+    Unset,
+    Is(T),
+}
+
+/// The order of an [`IssueViewRequest`]. Ties keep newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueViewSort {
+    #[default]
+    Newest,
+    Oldest,
+    /// Latest `updated_at` first.
+    Updated,
+    /// Priority ids, highest first; unset and unlisted ones go last.
+    Priority(Vec<String>),
+}
+
+/// `GET /_internal/issues/view?view=<json>` (webui → tracker): one page of
+/// the filtered listing, so the rest of the repo's issues stay in tracker.
+/// Every filter set must match.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IssueViewRequest {
+    /// `None` lists open and closed alike; the counts ignore it.
+    pub status: Option<IssueStatus>,
+    /// Set for a query the page refused: nothing matches, pins still come.
+    pub matches_nothing: bool,
+    pub labels: Vec<String>,
+    pub no_label: bool,
+    pub assignee: Option<IssueValueFilter<String>>,
+    /// Any of these numbers.
+    pub milestone: Option<IssueValueFilter<Vec<u64>>>,
+    pub author: Option<String>,
+    pub priority: Option<IssueValueFilter<String>>,
+    pub kind: Option<IssueValueFilter<String>>,
+    /// Words the title or body must contain, ignoring ASCII case.
+    pub text: Vec<String>,
+    pub sort: IssueViewSort,
+    /// 1-based; a page past the last one reads as the last one.
+    pub page: usize,
+    pub page_size: usize,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct IssueViewPage {
+    /// Matches by status, whichever one the request lists.
+    pub open: usize,
+    pub closed: usize,
+    /// The page served.
+    pub page: usize,
+    /// The rows of that page, the only ones sent with their bodies.
+    pub issues: Vec<IssueSummary>,
+    /// The repo's open pinned issues, whatever the filters.
+    pub pinned: Vec<IssueRefDto>,
+}
+
 /// Variants are only ever added; one this build doesn't know reads as
 /// [`Self::Unknown`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

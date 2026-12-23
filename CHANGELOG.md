@@ -129,6 +129,8 @@ serves for the running version.
 - A mirror sweep writes all the branches and tags it pulls with one pack and
   one manifest update instead of one of each per ref, so pulling many new tags
   uploads far less. If that write fails, none of them is pulled in that run.
+- The issue list only asks the tracker for the rows it shows, so a visit to
+  a repo with many issues no longer transfers all of them.
 
 ### Fixed
 

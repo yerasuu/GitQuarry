@@ -182,6 +182,18 @@ pub async fn search_issues(tracker: &TrackerLink, uid: &Uid, q: &str, limit: usi
     Ok(get(tracker, url).await?.unwrap_or_default())
 }
 
+/// One page of the issues `request` matches, with the counts and pins
+/// that go around it. A tracker without the route is an error, never an
+/// empty page.
+pub async fn issue_view(tracker: &TrackerLink, uid: &Uid, request: &IssueViewRequest) -> Result<IssueViewPage> {
+    let mut url = endpoint(tracker, uid, &["issues", "view"])?;
+    let view = serde_json::to_string(request).context("encoding the issue view request")?;
+    url.query_pairs_mut().append_pair("view", &view);
+    get(tracker, url)
+        .await?
+        .ok_or_else(|| anyhow!("gitquarry-tracker has no issue view route"))
+}
+
 /// The issues among `numbers` that exist, in one call. Tracker reads each
 /// by number, so the cost follows `numbers`, not the size of the repo.
 pub async fn issues_by_number(tracker: &TrackerLink, uid: &Uid, numbers: &[u64]) -> Result<Vec<IssueSummary>> {

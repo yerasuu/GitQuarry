@@ -11,6 +11,7 @@ mod board;
 mod comments;
 mod dto;
 mod events;
+mod issue_view;
 mod issues;
 mod listing;
 mod milestones;
@@ -107,6 +108,7 @@ pub fn router(state: Arc<TrackerState>) -> Router {
             "/_internal/issues",
             get(issues::handler_issue_list).post(issues::handler_issue_create),
         )
+        .route("/_internal/issues/view", get(issue_view::handler_issue_view))
         .route("/_internal/issues/state-ids", get(issues::handler_issue_state_ids))
         .route("/_internal/issues/field-ids", get(issues::handler_issue_field_ids))
         .route("/_internal/issues/{number}", get(issues::handler_issue_get))

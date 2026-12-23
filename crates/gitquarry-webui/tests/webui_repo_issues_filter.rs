@@ -160,3 +160,26 @@ async fn tab_links_keep_q_without_its_state() {
     let page = get(&f, "&q=is:closed+label:bug", None).await;
     assert!(page.body.contains("status=open&amp;q=label%3Abug"), "{}", page.body);
 }
+
+#[tokio::test]
+async fn q_names_a_milestone_by_its_title_or_number() {
+    let f = tracker_fixture(&[]).await;
+    let milestone = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1.0", "", "", "")
+        .await
+        .unwrap();
+    let issue = IssueMeta {
+        number: 4,
+        title: "planned".to_string(),
+        author: "alice".to_string(),
+        milestone: Some(milestone.number),
+        ..IssueMeta::default()
+    };
+    put_issue(f.tracker.backend.as_ref(), &f.tracker.cipher, &f.repo.uid, &issue, None)
+        .await
+        .unwrap();
+    three(&f).await;
+    assert_eq!(list(&f, "&q=milestone:v1.0").await, [4]);
+    assert_eq!(list(&f, &format!("&q=milestone:{}", milestone.number)).await, [4]);
+    assert_eq!(list(&f, "&q=no:milestone").await, [3, 2, 1]);
+    assert!(list(&f, "&q=milestone:v2.0").await.is_empty());
+}
