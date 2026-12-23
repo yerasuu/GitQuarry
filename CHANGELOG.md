@@ -48,7 +48,7 @@ serves for the running version.
   `docker build --build-context vendor=DIR`). The release workflow builds from
   it, pins its base images by digest and checks that a second build of the
   binaries gives the same sha256.
-- `gq mcp`: an MCP server over stdio that lets an AI client read and search code on a server (nine read-only tools). It takes `GQ_HOST` and `GQ_TOKEN` from the environment only and refuses tokens with `repo:admin`, `account:*` or `admin:*`. See `docs/cli.md`.
+- `gq mcp`: an MCP server over stdio that lets an AI client read and search code, merge requests and issues on a server (14 read-only tools; the issue ones need `tracker:read`). It takes `GQ_HOST` and `GQ_TOKEN` from the environment only and refuses tokens with `repo:admin`, `account:*` or `admin:*`. See `docs/cli.md`.
 - `tracker:read` and `tracker:write` tokens now reach the issue tracker area of
   `/_api/v1` (`GET /_api/v1/repos/{uid}/tracker` reports the permission); the
   issue routes follow. A missing or unreachable tracker answers
