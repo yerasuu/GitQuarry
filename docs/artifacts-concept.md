@@ -88,6 +88,9 @@ formats with `DELETE /_api/v1/packages/<namespace>/<format>/<name>` and
 - **Blobs**: one is deleted once no version of any package uses it, after
   reading every version record in the bucket (kept in memory between deletes,
   and read again once another process has published: `artifacts/quota/claim`).
+  A delete lists those records once, or twice when it has to read them all, so
+  its cost grows with the versions in the registry; a listing that takes over
+  two minutes leaves the blobs stored and charged.
   In any doubt it stays, and stays charged: a version record that doesn't
   decrypt, another owner still charged for it, or another reclaim of it that
   doesn't finish.

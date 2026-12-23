@@ -16,6 +16,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const LIMITS: Limits = Limits {
@@ -324,6 +325,8 @@ struct Interleaved {
     op: Op,
     at: &'static str,
     action: Mutex<Option<Action>>,
+    /// How often every package record was listed.
+    registry_listings: AtomicUsize,
 }
 
 impl std::fmt::Debug for Interleaved {
@@ -392,6 +395,9 @@ impl Backend for Interleaved {
         self.inner.list_prefix(prefix).await
     }
     async fn list_page(&self, prefix: &str, after: Option<&str>, limit: usize) -> anyhow::Result<ListPage> {
+        if prefix == "artifacts/pkg/" {
+            self.registry_listings.fetch_add(1, Ordering::Relaxed);
+        }
         self.inner.list_page(prefix, after, limit).await
     }
     async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
@@ -415,6 +421,7 @@ fn interleaved(bucket: &Bucket, op: Op, at: &'static str, action: impl Future<Ou
             op,
             at,
             action: Mutex::new(Some(Box::pin(action))),
+            registry_listings: AtomicUsize::new(0),
         }),
         ..bucket.clone()
     }
@@ -588,6 +595,47 @@ async fn a_publish_whose_version_is_deleted_before_it_ends_does_not_succeed() {
         assert!(!bucket.has_blob(b"bytes").await, "{whole_package}");
         assert_eq!(bucket.used(&alice).await, 0, "{whole_package}");
     }
+}
+
+/// The first delete of a process has to read every version before it takes a
+/// mark; the ones after it only look for what changed.
+#[tokio::test]
+async fn a_process_that_knows_the_versions_lists_the_registry_once_per_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = Bucket::new(dir.path());
+    let counted = Arc::new(Interleaved {
+        inner: Arc::clone(&plain.backend),
+        op: Op::Get,
+        at: "",
+        action: Mutex::new(None),
+        registry_listings: AtomicUsize::new(0),
+    });
+    let bucket = Bucket {
+        backend: Arc::clone(&counted) as Arc<dyn Backend>,
+        ..plain
+    };
+    let listings = || counted.registry_listings.swap(0, Ordering::Relaxed);
+    let alice = user('a');
+    for version in ["1.0.0", "1.1.0", "1.2.0", "1.3.0"] {
+        bucket
+            .publish(&alice, "pkg", version, version.as_bytes())
+            .await
+            .unwrap();
+    }
+    bucket.delete_version(&alice, "pkg", "1.0.0").await.unwrap();
+    assert_eq!(listings(), 2);
+    bucket.delete_version(&alice, "pkg", "1.1.0").await.unwrap();
+    assert_eq!(listings(), 1);
+
+    let other = Bucket {
+        removals: Arc::default(),
+        ..bucket.clone()
+    };
+    other.publish(&alice, "copy", "1.0.0", b"1.2.0").await.unwrap();
+    bucket.delete_version(&alice, "pkg", "1.2.0").await.unwrap();
+    assert_eq!(listings(), 2, "another process published since");
+    bucket.download(b"1.2.0").await;
+    assert!(!bucket.has_blob(b"1.1.0").await);
 }
 
 /// Publishes and deletes of the same bytes, by two owners and through two

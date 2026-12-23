@@ -207,6 +207,8 @@ serves for the running version.
 - Publishing a version that is deleted before the publish ends answers 409
   `package_deleting` instead of 201, and its files are no longer left stored and
   charged.
+- Deleting packages or versions lists the registry's records half as often, and
+  a long delete no longer makes every other one wait until it ends.
 - `gitquarry restore <snapshot-id>` copies from the replica the package files
   that the restored packages need and the live bucket lacks, after verifying
   them, and lists the ones the backup doesn't hold. It used to bring back

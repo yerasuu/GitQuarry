@@ -71,6 +71,9 @@ const POLL: Duration = Duration::from_millis(100);
 
 const LIST_PAGE: usize = 1000;
 const CONCURRENT_READS: usize = 16;
+/// How many records a pass under the marks may have to read: seconds of
+/// [`HOLD`], not minutes.
+const WARM_UNREAD: usize = 1000;
 
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -215,9 +218,21 @@ pub(crate) struct StoredVersions {
     pass: u64,
     /// The claim `records` was read under; `None` before the first pass.
     claim: Option<Claim>,
+    /// Whether the last pass got to its end.
+    complete: bool,
 }
 
 impl StoredVersions {
+    /// Whether a [`Self::refresh`] would only list, with few records or none to
+    /// read. It proves nothing about what is stored.
+    async fn is_warm(&self, backend: &dyn Backend, cipher: &Cipher) -> Result<bool> {
+        if !self.complete || self.process.unread() > WARM_UNREAD {
+            return Ok(false);
+        }
+        let (current, _) = CLAIMS.get_or_default::<Claim>(backend, cipher, CLAIM_NAME).await?;
+        Ok(self.claim == Some(current))
+    }
+
     /// # Errors
     ///
     /// The claim can't be read or made, a failed listing, or a record that
@@ -225,6 +240,7 @@ impl StoredVersions {
     /// may be reclaimed.
     async fn refresh(&mut self, backend: &dyn Backend, cipher: &Cipher) -> Result<()> {
         self.pass += 1;
+        self.complete = false;
         // Both before the listing, and dropping what they rule out at once, so
         // that a pass that stops part-way leaves nothing stale behind.
         for key in self.process.take_published() {
@@ -274,6 +290,7 @@ impl StoredVersions {
         }
         let pass = self.pass;
         self.records.retain(|_, stored| stored.seen == pass);
+        self.complete = true;
         Ok(())
     }
 
@@ -289,6 +306,10 @@ impl StoredVersions {
 }
 
 impl Process {
+    fn unread(&self) -> usize {
+        self.published.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
     fn take_published(&self) -> HashSet<String> {
         std::mem::take(&mut *self.published.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -333,6 +354,7 @@ impl Default for Removals {
                 records: HashMap::new(),
                 pass: 0,
                 claim: None,
+                complete: false,
             }),
             process,
         }
@@ -384,9 +406,16 @@ pub(crate) async fn reclaim(
         return 0;
     }
     let stored = &mut *removals.stored.lock().await;
-    // The first pass of a process reads every record there is. It runs before
-    // any mark is taken, so the one that counts, under the marks, is short.
-    if let Err(err) = stored.refresh(backend, cipher).await {
+    // The first pass of a process, or one after another process published,
+    // reads every record there is. That one runs before any mark is taken, so
+    // the one that counts, under the marks, is short. Otherwise that one is
+    // enough: each pass lists the whole registry.
+    let ready = match stored.is_warm(backend, cipher).await {
+        Ok(true) => Ok(()),
+        Ok(false) => stored.refresh(backend, cipher).await,
+        Err(err) => Err(err),
+    };
+    if let Err(err) = ready {
         kept(&err, blobs.len());
         return 0;
     }
