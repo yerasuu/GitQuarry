@@ -106,6 +106,21 @@ impl NoSuchPath {
             found: None,
         }
     }
+
+    /// `found` is the type git gives what is at `path`, `None` for nothing.
+    fn entry(rev: &str, path: &str, found: Option<&str>) -> Self {
+        Self {
+            rev: rev.to_string(),
+            path: path.to_string(),
+            found: found.map(str::to_string),
+        }
+    }
+
+    /// The root, asked for as anything but a folder. It is shown as `/`, since
+    /// an empty path here means that `rev` is what names nothing.
+    fn root_folder(rev: &str) -> Self {
+        Self::entry(rev, "/", Some("tree"))
+    }
 }
 
 impl std::fmt::Display for NoSuchPath {

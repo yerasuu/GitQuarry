@@ -5,30 +5,35 @@ use anyhow::{Context, Result};
 use std::ffi::OsStr;
 use std::path::Path;
 
-/// Blob size at `rev:path`, without pulling it into memory.
+/// Blob size at `rev:path`, without pulling it into memory. The empty `path`
+/// is the root folder.
 ///
 /// # Errors
 ///
-/// [`super::NoSuchPath`] when nothing is there or it is a submodule, or git
-/// failing.
+/// [`super::NoSuchPath`] when nothing is there or it is a folder or a
+/// submodule, or git failing.
 pub async fn blob_size(git_dir: &Path, rev: &str, path: &str) -> Result<u64> {
-    let spec = format!("{rev}:{path}");
-    let out = match run_text(
-        Some(git_dir),
-        &[
-            OsStr::new("cat-file"),
-            OsStr::new("-s"),
-            OsStr::new("--end-of-options"),
-            OsStr::new(&spec),
-        ],
-    )
-    .await
-    {
+    if path.is_empty() {
+        let folder = super::NoSuchPath::root_folder(rev);
+        return Err(super::unless_unknown_rev(git_dir, rev, folder.into()).await);
+    }
+    // Not `cat-file -s`: it sizes a folder as readily as a file.
+    let pathspec = format!(":(literal){path}");
+    let args = ["ls-tree", "-l", "-z", "--end-of-options", rev, "--", &pathspec].map(OsStr::new);
+    let out = match run_text(Some(git_dir), &args).await {
         Ok(out) => out,
         Err(e) => return Err(super::unless_missing(git_dir, rev, path, "blob", e).await),
     };
-    out.parse()
-        .with_context(|| format!("size of {spec} isn't a number: {out}"))
+    // "<mode> <type> <sha> <size>\t<path>\0", nothing for a path not there.
+    let mut fields = out.split_whitespace().skip(1);
+    let kind = fields.next();
+    if kind != Some("blob") {
+        return Err(super::NoSuchPath::entry(rev, path, kind).into());
+    }
+    fields
+        .nth(1)
+        .and_then(|size| size.parse().ok())
+        .with_context(|| format!("size of {rev}:{path} isn't a number: {out}"))
 }
 
 /// `(blob sha, size in bytes)` for `rev:path` — one `ls-tree -l`, the same

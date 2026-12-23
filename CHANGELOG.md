@@ -183,6 +183,7 @@ serves for the running version.
 - `gitquarry healthcheck` ignores the proxy settings Docker can put in a container's environment, which made a healthy server look down.
 - A branch, tag or commit that doesn't exist answers 404 in every view and download, and a submodule opened as a file or folder says what it is, instead of a 500.
 - The file list shows the last commit of files and folders whose name has quotes, tabs or non-ASCII letters; it was blank.
+- A folder opened as a file (`view=blob`, `/_raw/plain`) answers 404 instead of showing git's raw listing with a 200.
 - An `ssh://` peer that never finishes connecting, or whose host goes away, is given up on after about a minute instead of ten.
 
 ### Security

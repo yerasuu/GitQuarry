@@ -210,6 +210,42 @@ async fn an_entry_of_another_kind_is_a_404_that_says_what_it_is() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
+/// git answers for a folder's size and content with its raw listing, so the
+/// views of one file have to tell a folder apart themselves. A folder named
+/// like an image would otherwise be drawn as one.
+#[tokio::test]
+async fn a_folder_read_as_a_file_is_a_404() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(root.path()));
+    let resolved = gitquarry_core::domain::repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let work = Work::new().await;
+    work.commit(&[("src/lib.rs", ""), ("shots.png/a.txt", "")], "initial commit")
+        .await;
+    work.push(&resolved, "refs/heads/main").await;
+    let app = gitquarry_webui::webui::router(ctx);
+
+    for url in [
+        "/team/proj?view=blob&path=src",
+        "/team/proj?view=blob&path=shots.png",
+        "/team/proj?view=blob",
+        "/team/proj/blob/main/src",
+        "/_raw/plain/team/proj?path=src",
+        "/_raw/plain/team/proj?path=shots.png",
+        "/_raw/plain/team/proj",
+        "/_raw/plain/team/proj/refs/heads/main/src",
+    ] {
+        let Page { status, body, .. } = Session::get_as(&app, url, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{url}: {body}");
+        assert!(body.contains("is a folder"), "{url}: {body}");
+    }
+    let Page { status, body, .. } = Session::get_as(&app, "/team/proj?view=blob&ref=gone", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(body.contains("is not a branch"), "{body}");
+}
+
 /// The tree page names the last commit of each row, whatever its name.
 #[tokio::test]
 async fn the_tree_page_shows_the_last_commit_of_a_name_git_quotes() {
