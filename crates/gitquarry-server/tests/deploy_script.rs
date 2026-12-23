@@ -65,6 +65,11 @@ fn deploy(mode: u32, env: &[(&str, &str)]) -> (Option<i32>, String, String) {
     (out.status.code(), text, docker)
 }
 
+fn user_name() -> String {
+    let out = Command::new("id").arg("-un").output().unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
 #[test]
 fn a_config_readable_by_everyone_is_refused() {
     let (code, text, docker) = deploy(0o644, &[]);
@@ -74,5 +79,24 @@ fn a_config_readable_by_everyone_is_refused() {
     for mode in [0o600, 0o640] {
         let (code, text, _) = deploy(mode, &[]);
         assert_eq!(code, Some(1), "{mode:o}: {text}");
+    }
+}
+
+#[test]
+fn the_record_in_the_container_names_who_ran_the_deploy() {
+    let user = user_name();
+    let cases: [(&[(&str, &str)], &str); 3] = [
+        (&[], &user),
+        (&[("SUDO_USER", "carol")], "carol"),
+        (&[("SUDO_USER", "carol"), ("GITQUARRY_ACTOR", "nightly")], "nightly"),
+    ];
+    for (env, actor) in cases {
+        let (code, text, docker) = deploy(0o600, env);
+        assert_eq!(code, Some(1), "{text}");
+        assert!(docker.contains("\nrecord-deploy\n"), "{text}\n{docker}");
+        assert!(
+            docker.contains(&format!("\n-e\nGITQUARRY_ACTOR={actor}\n")),
+            "{env:?}:\n{docker}"
+        );
     }
 }

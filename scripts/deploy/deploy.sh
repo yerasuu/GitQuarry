@@ -427,10 +427,11 @@ hook_audit() {
 # only a warning, as for the hooks: the deploy's outcome is already decided.
 # Runs the serving release until the new one has proven it reads the bucket.
 record_deploy() {
+    rd_actor=${GITQUARRY_ACTOR:-${SUDO_USER:-$(id -un 2>/dev/null)}}
     rd_action=$1
     shift
     [ -z "$APPROVED_BY" ] || set -- "$@" --approved-by "$APPROVED_BY"
-    NO_COLOR=1 DEPLOY_STATE_DIR=$STATE_DIR bounded 60 "$RUNTIME" run "$RECORD_COLOUR" "$RECORD_TAG" \
+    NO_COLOR=1 DEPLOY_STATE_DIR=$STATE_DIR GITQUARRY_ACTOR=$rd_actor bounded 60 "$RUNTIME" run "$RECORD_COLOUR" "$RECORD_TAG" \
         record-deploy --action "$rd_action" "$@" </dev/null >/dev/null 2>&1 ||
         say "warning: $RECORD_TAG could not record the $rd_action in the audit trail"
     return 0

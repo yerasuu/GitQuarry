@@ -143,7 +143,10 @@ run)
     colour "$1"
     c=$1 tag=$2
     shift 2
-    GITQUARRY_IMAGE=$(image_of "$tag") compose --profile "$c" run --rm -T --no-deps "gitquarry-$c" "$@"
+    set -- "gitquarry-$c" "$@"
+    # The container gets none of this shell's environment by itself.
+    [ -z "${GITQUARRY_ACTOR:-}" ] || set -- -e "GITQUARRY_ACTOR=$GITQUARRY_ACTOR" "$@"
+    GITQUARRY_IMAGE=$(image_of "$tag") compose --profile "$c" run --rm -T --no-deps "$@"
     ;;
 *)
     echo "runtime-compose: unknown verb" >&2

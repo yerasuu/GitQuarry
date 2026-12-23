@@ -223,8 +223,10 @@ refused by the lock leave none. The entry is written by the serving
 release until the new one has read the bucket's data version, and by the new
 one from then on; a release older than `record-deploy`, or a bucket that is
 down, gives a `warning:` line and never changes the outcome. The actor is
-`GITQUARRY_ACTOR` in the environment `run` gives the process, else
-`operator`. `gitquarry record-deploy` takes only release tags, a digest, a
+who ran `deploy.sh`: its `GITQUARRY_ACTOR`, else `SUDO_USER`, else its user
+name (the deploy user under `--from-ssh`, where `approved_by` names the
+person). `deploy.sh` sets `GITQUARRY_ACTOR` for `run`, and an adapter that
+starts a container must pass it in. `gitquarry record-deploy` takes only release tags, a digest, a
 fixed set of results and a name, so no credential fits in an entry.
 `gitquarry migrate --contract --apply` records `instance.migrate` itself.
 

@@ -536,6 +536,8 @@ serves for the running version.
 - A `CODEOWNERS` pattern, or a publish mirror's path pattern, with many `**` no longer hangs the server or, when very long, crashes it: matching no longer retries every combination, and a merge does it without holding up other requests. Which paths a pattern names doesn't change.
 - `deploy.sh` refuses a `deploy.conf` that everyone can read, since it may
   hold the canary password: `chmod 0600` it before the next deploy.
+- A deploy's audit entry names who ran it instead of `operator`, also with the
+  compose adapter.
 
 ### Upgrade notes
 
