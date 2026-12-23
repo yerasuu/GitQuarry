@@ -1233,6 +1233,17 @@ async fn codeowners_rules(
     Ok(rules)
 }
 
+/// How many of the people `CODEOWNERS` asks for are looked up to explain a
+/// refused merge: the file can name any number, and each one reads the bucket.
+const MAX_CODEOWNERS_LOOKUPS: usize = 20;
+
+struct RequiredReviewers {
+    names: BTreeSet<String>,
+    /// Those of `names` that `CODEOWNERS` asks for, whether or not the repo's
+    /// settings do too.
+    codeowners: BTreeSet<String>,
+}
+
 /// Everyone who has to approve `mr` before it merges: the repo's own
 /// `RepoConfig::required_reviewers` plus whoever `CODEOWNERS` names for a
 /// path it touches. The MR's own author is left out even if named:
@@ -1248,22 +1259,50 @@ async fn required_reviewers(
     target_sha: &str,
     head_sha: &str,
     locale: gitquarry_i18n::Locale,
-) -> Result<BTreeSet<String>> {
-    let mut required = repo_config.required_reviewers.clone();
+) -> Result<RequiredReviewers> {
+    let mut names = repo_config.required_reviewers.clone();
+    let mut codeowners = BTreeSet::new();
 
     let rules = codeowners_rules(git_dir, &mr.target_branch, target_sha, locale).await?;
     if !rules.is_empty() {
         let paths = git::browse::diff_range_name_only(git_dir, target_sha, head_sha).await?;
         // Every rule against every path: a large file and a large merge
         // request keep a thread busy for long enough to stall other requests.
-        let owners = tokio::task::spawn_blocking(move || git::codeowners::owners_for_paths(&rules, &paths))
+        codeowners = tokio::task::spawn_blocking(move || git::codeowners::owners_for_paths(&rules, &paths))
             .await
             .context("matching CODEOWNERS against the changed paths")?;
-        required.extend(owners);
+        codeowners.remove(&mr.author);
+        names.extend(codeowners.iter().cloned());
     }
 
-    required.remove(&mr.author);
-    Ok(required)
+    names.remove(&mr.author);
+    Ok(RequiredReviewers { names, codeowners })
+}
+
+/// Which of `owners`, asked for by `CODEOWNERS`, hold no grant on the repo, so
+/// that waiting for their approval never ends; only the first
+/// [`MAX_CODEOWNERS_LOOKUPS`] are looked at.
+///
+/// # Errors
+///
+/// When an account or the repo's group chain can't be read.
+async fn codeowners_without_grant(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    repo_config: &RepoConfig,
+    owners: impl Iterator<Item = &String>,
+) -> Result<Vec<String>> {
+    let mut without = Vec::new();
+    for name in owners.take(MAX_CODEOWNERS_LOOKUPS) {
+        // A team or an email, as GitHub's file allows, is no username, and must
+        // not reach the storage key an account is read from.
+        if access::validate_username(name).is_err()
+            || !crate::domain::repo::holds_grant(ctx, &repo_config.full_name, &target.uid, name).await?
+        {
+            without.push(name.clone());
+        }
+    }
+    Ok(without)
 }
 
 /// Both sorted.
@@ -1377,7 +1416,10 @@ async fn ready(
     }
 
     let (repo_config, _etag) = target.remote.get_repo_config().await?;
-    let required = required_reviewers(&repo_config, git_dir, &mr, &target_sha, &head_sha, locale).await?;
+    let RequiredReviewers {
+        names: required,
+        codeowners,
+    } = required_reviewers(&repo_config, git_dir, &mr, &target_sha, &head_sha, locale).await?;
     let MissingReviewers {
         names: missing,
         mut approved_without_grant,
@@ -1392,6 +1434,19 @@ async fn ready(
             let names = without_grant.into_iter().collect::<Vec<_>>().join(", ");
             message.push_str("; ");
             message.push_str(&msg::required_reviewers_without_grant(locale, &names));
+        }
+        // One who did approve is explained below instead.
+        let waited_for = codeowners
+            .iter()
+            .filter(|name| missing.contains(name) && summary.approved_by.binary_search(name).is_err());
+        let owners_without_grant = codeowners_without_grant(ctx, target, &repo_config, waited_for).await?;
+        if !owners_without_grant.is_empty() {
+            message.push_str("; ");
+            message.push_str(&msg::merge_request_codeowners_without_grant(
+                locale,
+                &mr.target_branch,
+                &owners_without_grant.join(", "),
+            ));
         }
         if !approved_without_grant.is_empty() {
             message.push_str("; ");

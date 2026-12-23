@@ -2012,6 +2012,35 @@ async fn a_configured_reviewer_who_lost_the_grant_no_longer_satisfies_the_requir
     assert!(!refusal.contains("don't count"), "carol is named twice: {refusal}");
 }
 
+/// Nobody can wait those approvals out, so the refusal says which they are,
+/// and that the way out is the file, not the repo's settings.
+#[tokio::test]
+async fn a_code_owner_without_a_grant_is_pointed_out_until_granted() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx).await;
+    reviewer(&ctx, &target, "carol").await;
+    gitquarry_test_support::account(&ctx, "dave", None).await;
+    let content = "100644 @carol @dave @nobody @acme/team @alice\n";
+    open_mr_against_codeowners(&ctx, &target, "100644 blob", content).await;
+
+    let refusal = merge_refusal(&ctx, &target).await;
+    assert!(
+        refusal.contains("missing approval from: acme/team, carol, dave, nobody"),
+        "{refusal}"
+    );
+    // The same for an account without a grant and for no account at all.
+    assert!(
+        refusal.contains("CODEOWNERS on 'main'") && refusal.contains("on this repo: acme/team, dave, nobody ("),
+        "{refusal}"
+    );
+    assert!(!refusal.contains("repo's settings"), "{refusal}");
+
+    set_grant(&ctx, &target, "dave", Some(Permission::Reporter)).await;
+    let refusal = merge_refusal(&ctx, &target).await;
+    assert!(refusal.contains("on this repo: acme/team, nobody ("), "{refusal}");
+}
+
 /// The review only stores a username, and a freed one can be taken again.
 #[tokio::test]
 async fn an_approval_does_not_count_for_a_new_account_under_a_deleted_ones_name() {

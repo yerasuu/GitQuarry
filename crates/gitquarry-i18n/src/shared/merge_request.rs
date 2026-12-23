@@ -116,6 +116,16 @@ msg!(
 );
 
 msg!(
+    /// Follows `merge_request_missing_required_reviewers` when `CODEOWNERS`
+    /// asks for people whose approval wouldn't count. Says the same for a name
+    /// with no account, so writing one there can't probe usernames.
+    merge_request_codeowners_without_grant(branch: &str, names: &str) {
+        Locale::Es => "el CODEOWNERS de '{branch}' pide la aprobación de quien no tiene acceso concedido en este repo: {names} (dales acceso o cambia ese archivo)",
+        Locale::En => "CODEOWNERS on '{branch}' asks for approval from people without access granted on this repo: {names} (grant them access or change that file)",
+    }
+);
+
+msg!(
     /// `domain::merge_request::merge`: the fork a cross-fork merge request
     /// comes from is deleted (it can still be restored until it is purged) or
     /// lost its `config.json`.
