@@ -12,13 +12,9 @@
 //! session/audit concerns.
 
 use crate::app::{AppContext, ResolvedRepo};
-use crate::git::PackFiles;
-use crate::storage;
-use crate::storage::Cas;
 use crate::storage::entities::{OwnerRef, PeerOrigin, RepoConfig, Visibility};
 use crate::storage::remote::Manifest;
-use anyhow::{Context, Result, bail};
-use tracing::warn;
+use anyhow::{Context, Result};
 
 pub struct SeedFromRemote<'a> {
     pub source_git_base_url: &'a str,
@@ -42,7 +38,8 @@ impl std::fmt::Display for EmptySource {
 
 impl std::error::Error for EmptySource {}
 
-/// `None` if `dest_full_name` is already claimed by a live repo.
+/// `None` if `dest_full_name` is already claimed by a live repo, or another
+/// create took it over before this one finished.
 /// `description` is whatever the caller already had cached — best-effort,
 /// never re-fetched here; this function only touches git content plus this
 /// bucket's own storage, never the peer's HTTP API again. Always
@@ -132,53 +129,9 @@ pub async fn seed_from_remote(
         issue_priorities: Vec::new(),
         issue_kinds: Vec::new(),
     };
-    if let Err(e) = store_seed(ctx, &dest, &pack, &new_config, &manifest, locale).await {
-        discard_failed_seed(ctx, &dest, dest_full_name).await;
-        return Err(e);
-    }
-    if let Some(owner) = &new_config.owner {
-        storage::settings::add_owner_index(ctx.backend().as_ref(), &ctx.cipher, owner, &dest.uid).await;
-    }
-    storage::settings::set_visible_index(ctx.backend().as_ref(), &ctx.cipher, &dest.uid, true).await;
-
-    Ok(Some(dest))
-}
-
-/// The manifest goes last: it is what makes a repo exist, and one without its
-/// config reads as a live repo with default settings and no owner.
-async fn store_seed(
-    ctx: &AppContext,
-    dest: &ResolvedRepo,
-    pack: &PackFiles,
-    config: &RepoConfig,
-    manifest: &Manifest,
-    locale: gitquarry_i18n::Locale,
-) -> Result<()> {
-    dest.remote
-        .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
-        .await?;
-    // Both create-only: `dest` was minted by this call, so anything already
-    // there isn't this fork's.
-    let backend = ctx.backend();
-    if storage::settings::put_repo_config(backend.as_ref(), dest.uid.as_str(), config, None, &ctx.cipher).await?
-        == Cas::Conflict
-        || dest.remote.put_manifest(manifest, None).await? == Cas::Conflict
-    {
-        bail!("{}", gitquarry_i18n::shared::repo::copy_seems_to_have_failed(locale));
-    }
-    Ok(())
-}
-
-/// Best-effort: the caller reports what made the seed fail, not this.
-async fn discard_failed_seed(ctx: &AppContext, dest: &ResolvedRepo, dest_full_name: &str) {
-    if let Err(e) = dest.remote.delete_all().await {
-        warn!(repo = %dest.uid, error = %format!("{e:#}"), "couldn't remove what a failed fork uploaded");
-        return;
-    }
-    // Without a manifest the name was free for another create to take over.
-    if let Ok(Some(claimed)) = ctx.resolve_repo(dest_full_name).await
-        && claimed.uid == dest.uid
-    {
-        storage::settings::release_repo_name(ctx.backend().as_ref(), dest_full_name).await;
-    }
+    let upload = dest
+        .remote
+        .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path);
+    let stored = super::new_repo::store(ctx, &dest, &new_config, &manifest, locale, upload).await?;
+    Ok(stored.then_some(dest))
 }

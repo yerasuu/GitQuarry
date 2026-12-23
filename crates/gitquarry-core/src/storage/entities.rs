@@ -388,7 +388,7 @@ pub struct RepoConfig {
     /// Marks this repo as available to create new repos *from* — offered
     /// at `/_new` as a "start from this template" option to anyone who can
     /// view it. Unlike `domain::repo::fork`, `domain::repo::create_from_template`
-    /// (the same underlying `Remote::copy_all_to` duplication) sets no
+    /// (the same underlying `Remote::copy_contents_to` duplication) sets no
     /// `forked_from` link and doesn't bump `fork_count`: the new repo is
     /// its own independent history from the start, same "generated from
     /// template" distinction GitHub itself draws from a real fork. `false`

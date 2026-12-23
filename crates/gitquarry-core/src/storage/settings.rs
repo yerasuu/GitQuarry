@@ -128,6 +128,67 @@ pub async fn release_repo_name(backend: &dyn Backend, full_name: &str) {
     let _ = REPO_NAME_INDEX.release(backend, full_name).await;
 }
 
+/// [`release_repo_name`] only while `uid` still holds the claim, so a repo
+/// that never came to exist can't free a name another one took over since.
+///
+/// # Errors
+///
+/// The claim couldn't be read or deleted.
+pub(crate) async fn release_repo_name_of(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    full_name: &str,
+    uid: &Uid,
+) -> Result<()> {
+    let (pointer, etag) = REPO_NAME_INDEX
+        .resolve::<RepoUidPointer>(backend, cipher, full_name)
+        .await?;
+    if let Some(etag) = etag
+        && pointer.is_some_and(|p| p.uid == *uid)
+    {
+        // `Conflict`: someone else holds the name by now.
+        backend.delete_cas(&REPO_NAME_INDEX.key(full_name)?, &etag).await?;
+    }
+    Ok(())
+}
+
+/// Settles `uid`'s claim on `full_name` once its repo exists: `false` if
+/// another create took the name over while it didn't
+/// ([`claim_repo_name_self_healing`] with a `still_live` that said no).
+///
+/// Rewrites the claim rather than only reading it: a create that found this
+/// repo missing just before it existed is about to write over the etag it
+/// read, and only a new etag stops it.
+///
+/// # Errors
+///
+/// The claim couldn't be read or written, or kept changing.
+pub(crate) async fn confirm_repo_name(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    full_name: &str,
+    uid: &Uid,
+) -> Result<bool> {
+    const MAX_ATTEMPTS: u32 = 5;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let (pointer, etag) = REPO_NAME_INDEX
+            .resolve::<RepoUidPointer>(backend, cipher, full_name)
+            .await?;
+        if pointer.is_some_and(|p| p.uid != *uid) {
+            return Ok(false);
+        }
+        let claim = RepoUidPointer { uid: uid.clone() };
+        match REPO_NAME_INDEX
+            .put_raw(backend, cipher, full_name, &claim, etag.as_deref())
+            .await?
+        {
+            Cas::Ok => return Ok(true),
+            Cas::Conflict => super::cas_retry_backoff(attempt).await,
+        }
+    }
+    anyhow::bail!("the claim on {full_name} kept changing concurrently")
+}
+
 /// Self-healing repo-name claim: attempts a fresh CAS-create for `uid`; on
 /// conflict, asks `still_live` whether the uid currently holding the claim
 /// still has a real repo behind it before either refusing (genuine claim —

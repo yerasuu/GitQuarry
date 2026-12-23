@@ -18,6 +18,7 @@
 //! [`crate::app::AppContext::resolve_repo`]/`create_repo` already use, not
 //! a new one invented here.
 
+use super::new_repo;
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::entities::{Permission, User};
@@ -169,8 +170,9 @@ pub fn new_repo_name(namespace: &str, name: &str, locale: gitquarry_i18n::Locale
 }
 
 /// Creates a brand-new repo: mints a uid, claims `full_name` in the
-/// repo-name index, writes an empty manifest, writes the initial
-/// `RepoConfig`. `None` if `full_name` is already claimed by a live repo.
+/// repo-name index, writes the initial `RepoConfig`, then an empty
+/// manifest. `None` if `full_name` is already claimed by a live repo, or
+/// another create took it over before this one finished.
 ///
 /// **The single place a repo is ever created** — used by `/_new` (full
 /// `description`/`visibility` from the form) and by `git::ssh`'s
@@ -185,6 +187,12 @@ pub fn new_repo_name(namespace: &str, name: &str, locale: gitquarry_i18n::Locale
 /// row on `/` and `/_profile/<user>` (both list by `RepoConfig::full_name`
 /// now). Routing every creation path through here closes that structurally
 /// — there is no second place left to forget the config write.
+///
+/// # Errors
+///
+/// A write failed, the config's included: without it a private repo would be
+/// a public one with no owner. Nothing of the repo is left then, and its name
+/// is free.
 pub async fn create(
     ctx: &AppContext,
     full_name: &str,
@@ -196,12 +204,6 @@ pub async fn create(
     let Some(resolved) = ctx.create_repo(full_name).await? else {
         return Ok(None);
     };
-    match resolved.remote.store().put_manifest(&Manifest::default(), None).await? {
-        Cas::Ok => {}
-        // Identity claim landed but someone else's identical create raced
-        // the manifest write — treat it the same as "name taken".
-        Cas::Conflict => return Ok(None),
-    }
     let config = RepoConfig {
         uid: resolved.uid.clone(),
         full_name: full_name.to_string(),
@@ -212,29 +214,16 @@ pub async fn create(
         created_at: Some(now_secs()),
         ..Default::default()
     };
-    // Best-effort: the repo already exists (manifest just created) even if
-    // this fails — worst case it starts with a still-mostly-empty config,
-    // still editable from its own settings tab afterward. Matches the
-    // tolerance every other config write in this module already accepts.
-    let _ = storage::settings::put_repo_config(
-        ctx.backend().as_ref(),
-        resolved.uid.as_str(),
+    let stored = new_repo::store(
+        ctx,
+        &resolved,
         &config,
-        None,
-        &ctx.cipher,
+        &Manifest::default(),
+        gitquarry_i18n::Locale::DEFAULT,
+        std::future::ready(Ok(())),
     )
-    .await;
-    if let Some(owner) = &config.owner {
-        storage::settings::add_owner_index(ctx.backend().as_ref(), &ctx.cipher, owner, &resolved.uid).await;
-    }
-    storage::settings::set_visible_index(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        &resolved.uid,
-        config.visibility.is_listed(),
-    )
-    .await;
-    Ok(Some(resolved))
+    .await?;
+    Ok(stored.then_some(resolved))
 }
 
 /// Relocates the repo — since physical storage is keyed by `resolved.uid`,
@@ -242,7 +231,7 @@ pub async fn create(
 /// `new_full_name` in the repo-name index for the *same* uid, rewrite
 /// `full_name`/`owner` on the *same* `RepoConfig` object, release the old
 /// name claim. No git data moves, nothing gets re-encrypted — unlike
-/// [`fork`]'s `copy_all_to` (a genuine duplication), a rename has no reason
+/// [`fork`]'s `copy_contents_to` (a genuine duplication), a rename has no reason
 /// to touch a single pack. `None` if `new_full_name` is already claimed by
 /// a live repo; `Err` if a concurrent edit to this repo's own config lost
 /// the race (the name claim is rolled back in that case, so nothing is left
@@ -657,8 +646,7 @@ async fn purge_at(
 }
 
 /// Collections a repo duplication (`fork`/`create_from_template`, both
-/// built on `Remote::copy_all_to`, which copies every key it finds) must
-/// strip from the destination.
+/// built on `Remote::copy_contents_to`) must leave out of the destination.
 ///
 /// `mirrors/` is the security-relevant one: an `ExternalMirror` holds a
 /// *usable* forge credential (reversible by necessity — the sync loop
@@ -694,29 +682,46 @@ const NOT_INHERITED_BY_A_COPY: [&str; 10] = [
     "webhook-queue/",
 ];
 
-/// Strips [`NOT_INHERITED_BY_A_COPY`] from a freshly copied repo. Runs
-/// *after* the copy rather than filtering inside `copy_all_to`: that
-/// primitive's contract is "every object, re-encrypted under the
-/// destination's key", and which collections a *duplication* should carry
-/// is a domain decision, not a storage one.
-async fn strip_uninheritable(dest: &ResolvedRepo) -> Result<()> {
-    for sub_prefix in NOT_INHERITED_BY_A_COPY {
-        dest.remote.delete_under(sub_prefix).await?;
+/// The rest of [`fork`]/[`create_from_template`] once `new_config` is decided:
+/// `false` if another create took the destination's name over meanwhile.
+async fn store_copy(
+    ctx: &AppContext,
+    source: &ResolvedRepo,
+    source_manifest: &Manifest,
+    dest: &ResolvedRepo,
+    new_config: &RepoConfig,
+    locale: gitquarry_i18n::Locale,
+) -> Result<bool> {
+    let copy = source.remote.copy_contents_to(&dest.remote, &NOT_INHERITED_BY_A_COPY);
+    new_repo::store(ctx, dest, new_config, source_manifest, locale, copy).await
+}
+
+/// The manifest a copy of `source` gets, read before its objects are listed
+/// (see `Remote::copy_contents_to`).
+async fn manifest_to_copy(source: &ResolvedRepo, locale: gitquarry_i18n::Locale) -> Result<Manifest> {
+    if !source.remote.exists().await? {
+        bail!("{}", gitquarry_i18n::shared::repo::copy_seems_to_have_failed(locale));
     }
-    Ok(())
+    source.remote.store().get_manifest_uncached().await
 }
 
 /// Duplicates `source` into a brand-new repo under `dest_owner`, uid and
-/// all — `copy_all_to` (a genuine duplication, unlike [`rename`]'s
+/// all — `copy_contents_to` (a genuine duplication, unlike [`rename`]'s
 /// metadata-only move) plus a fresh `RepoConfig` (`forked_from` set to the
 /// source's uid, counters reset, `archived`/protections *not* inherited —
 /// a fork of an archived repo isn't itself read-only, and branch/tag
 /// protection is the new owner's own call to make). Bumps the source's own
 /// `fork_count`. `None` if `dest_full_name` is already claimed by a live
-/// repo. Same-bucket only — federation layer 2's cross-instance equivalent
-/// is [`crate::domain::remote_fork::seed_from_remote`], kept in its own
+/// repo, or another create took it over during the copy. Same-bucket only —
+/// federation layer 2's cross-instance equivalent is
+/// [`crate::domain::remote_fork::seed_from_remote`], kept in its own
 /// module rather than here since it seeds from a peer-synced mirror instead
-/// of this bucket's own `Remote::copy_all_to`.
+/// of this bucket's own `Remote::copy_contents_to`.
+///
+/// # Errors
+///
+/// The source can't be read or a write failed; nothing of the fork is left
+/// then, and its name is free.
 pub async fn fork(
     ctx: &AppContext,
     source: &ResolvedRepo,
@@ -726,18 +731,10 @@ pub async fn fork(
     locale: gitquarry_i18n::Locale,
 ) -> Result<Option<ResolvedRepo>> {
     let (source_config, _etag) = source.remote.get_repo_config().await?;
+    let manifest = manifest_to_copy(source, locale).await?;
     let Some(dest) = ctx.create_repo(dest_full_name).await? else {
         return Ok(None);
     };
-
-    source.remote.copy_all_to(&dest.remote).await?;
-    // Only proceed once the destination is confirmed to actually be there —
-    // a copy that silently did nothing must never end with a fork that
-    // looks created but isn't.
-    if !dest.remote.store().exists().await? {
-        bail!("{}", gitquarry_i18n::shared::repo::copy_seems_to_have_failed(locale));
-    }
-    strip_uninheritable(&dest).await?;
 
     let new_config = RepoConfig {
         uid: dest.uid.clone(),
@@ -756,7 +753,7 @@ pub async fn fork(
         last_push: Some(now_secs()),
         last_push_commits: None,
         last_push_branch: None,
-        // A real byte-for-byte copy (`copy_all_to` just above), unlike
+        // A real byte-for-byte copy (`copy_contents_to`), unlike
         // `domain::remote_fork`'s peer-sync case — the new owner's quota
         // accounting should reflect what they actually just received, not
         // start at zero and undercount until the next push.
@@ -790,31 +787,9 @@ pub async fn fork(
         issue_priorities: source_config.issue_priorities.clone(),
         issue_kinds: source_config.issue_kinds.clone(),
     };
-    // `copy_all_to` just copied the source's own `config.json` to `dest`
-    // too, so the CAS etag to write against is whatever that copy landed
-    // with — not "must not exist", which would wrongly conflict. Best-
-    // effort: the fork already succeeded either way; worst case it starts
-    // with the copied-over (now stale) config, still editable afterward.
-    let (_copied_config, copied_etag) = dest.remote.get_repo_config().await?;
-    let _ = storage::settings::put_repo_config(
-        ctx.backend().as_ref(),
-        new_config.uid.as_str(),
-        &new_config,
-        copied_etag.as_deref(),
-        &ctx.cipher,
-    )
-    .await;
-    if let Some(owner) = &new_config.owner {
-        storage::settings::add_owner_index(ctx.backend().as_ref(), &ctx.cipher, owner, &dest.uid).await;
+    if !store_copy(ctx, source, &manifest, &dest, &new_config, locale).await? {
+        return Ok(None);
     }
-    storage::settings::set_visible_index(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        &dest.uid,
-        new_config.visibility.is_listed(),
-    )
-    .await;
-
     bump_fork_count(ctx, &source.uid).await;
     Ok(Some(dest))
 }
@@ -841,13 +816,14 @@ async fn bump_fork_count(ctx: &AppContext, source_uid: &Uid) {
 }
 
 /// Duplicates `source` into a brand-new, fully independent repo — same
-/// `Remote::copy_all_to` mechanism [`fork`] uses, but with no `forked_from`
+/// `Remote::copy_contents_to` mechanism [`fork`] uses, but with no `forked_from`
 /// link and no `fork_count` bump: this repo's history starts here, it was
 /// never "forked from" `source` in any sense a reader would expect that
 /// label to mean. `Err` if `source` isn't marked [`RepoConfig::is_template`]
 /// — creating from an arbitrary repo nobody opted into offering as a
 /// starting point isn't what this is for (use [`fork`] instead). `None` if
-/// `dest_full_name` is already claimed by a live repo.
+/// `dest_full_name` is already claimed by a live repo, or another create took
+/// it over during the copy. A failure leaves nothing behind, as in [`fork`].
 pub async fn create_from_template(
     ctx: &AppContext,
     source: &ResolvedRepo,
@@ -860,18 +836,10 @@ pub async fn create_from_template(
     if !source_config.is_template {
         bail!("{}", gitquarry_i18n::shared::repo::repo_not_a_template(locale));
     }
+    let manifest = manifest_to_copy(source, locale).await?;
     let Some(dest) = ctx.create_repo(dest_full_name).await? else {
         return Ok(None);
     };
-
-    source.remote.copy_all_to(&dest.remote).await?;
-    if !dest.remote.store().exists().await? {
-        bail!("{}", gitquarry_i18n::shared::repo::copy_seems_to_have_failed(locale));
-    }
-    // A template is *published* to be copied by other people, so inheriting
-    // the template author's mirror credential here would be worse than in
-    // `fork`, not better.
-    strip_uninheritable(&dest).await?;
 
     let new_config = RepoConfig {
         uid: dest.uid.clone(),
@@ -914,26 +882,9 @@ pub async fn create_from_template(
         issue_priorities: source_config.issue_priorities.clone(),
         issue_kinds: source_config.issue_kinds.clone(),
     };
-    let (_copied_config, copied_etag) = dest.remote.get_repo_config().await?;
-    let _ = storage::settings::put_repo_config(
-        ctx.backend().as_ref(),
-        new_config.uid.as_str(),
-        &new_config,
-        copied_etag.as_deref(),
-        &ctx.cipher,
-    )
-    .await;
-    if let Some(owner) = &new_config.owner {
-        storage::settings::add_owner_index(ctx.backend().as_ref(), &ctx.cipher, owner, &dest.uid).await;
+    if !store_copy(ctx, source, &manifest, &dest, &new_config, locale).await? {
+        return Ok(None);
     }
-    storage::settings::set_visible_index(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        &dest.uid,
-        new_config.visibility.is_listed(),
-    )
-    .await;
-
     Ok(Some(dest))
 }
 

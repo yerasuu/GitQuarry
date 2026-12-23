@@ -3,7 +3,7 @@
 //!
 //! Every read and write of them goes through [`RepoStore`]; [`Remote`]'s methods of the same names
 //! are its public face. The exceptions work on whole prefixes, not on packs or the manifest as such:
-//! [`Remote::copy_all_to`], [`Remote::delete_all`], and the key classifiers of backup, fsck and
+//! [`Remote::copy_contents_to`], [`Remote::delete_all`], and the key classifiers of backup, fsck and
 //! `maintenance::repack::pack_stats`, which must follow any layout change made here.
 //! Invariants other code relies on (decision #588):
 //!
@@ -64,6 +64,33 @@ impl<'a> RepoStore<'a> {
     pub(crate) async fn get_manifest(&self) -> Result<(Manifest, Option<String>)> {
         let remote = self.remote;
         get_json(remote.backend.as_ref(), &remote.key(MANIFEST_SUFFIX), &remote.cipher).await
+    }
+
+    /// The manifest as the bucket holds it now, past the backend's read cache,
+    /// which can still answer with the one from before a push: that push's
+    /// hook wrote it from another process.
+    ///
+    /// # Errors
+    ///
+    /// The repo has no manifest, or it can't be read.
+    pub(crate) async fn get_manifest_uncached(&self) -> Result<Manifest> {
+        let key = self.remote.key(MANIFEST_SUFFIX);
+        let sealed = tempfile::Builder::new()
+            .prefix(".gitquarry-tmp-")
+            .tempfile()
+            .context("creating a temp file for the manifest")?
+            .into_temp_path();
+        // The only read of a whole object that no cache answers.
+        self.remote.backend.get_stream(&key, &sealed).await?;
+        let sealed = tokio::fs::read(&sealed)
+            .await
+            .with_context(|| format!("reading downloaded {key}"))?;
+        let plain = self
+            .remote
+            .cipher
+            .open(&key, &sealed)
+            .with_context(|| format!("decrypting {key}"))?;
+        rmp_serde::from_slice(&plain).with_context(|| format!("{key} is invalid"))
     }
 
     /// The manifest's etag alone, without decrypting or decoding it: one raw

@@ -129,7 +129,7 @@ pub fn classify(key: &str) -> Class {
     // A zero-byte "folder" placeholder some S3 consoles create when
     // browsing a path. gitquarry never writes one, at least one provider
     // rejects a `PutObject` whose key ends in `/`, and it holds nothing —
-    // same reasoning `storage::remote::Remote::copy_all_to` already drops
+    // same reasoning `storage::remote::Remote::copy_contents_to` already drops
     // them on.
     if key.is_empty() || key.ends_with('/') {
         return Class::Never;

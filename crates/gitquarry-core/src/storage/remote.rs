@@ -156,7 +156,7 @@ impl ReleaseMeta {
         self.updated_at = Some(now);
     }
 }
-/// How many objects [`Remote::copy_all_to`] re-encrypts at once. Bounded,
+/// How many objects [`Remote::copy_contents_to`] re-encrypts at once. Bounded,
 /// not all-at-once: a repo with thousands of small objects (many old packs)
 /// shouldn't open that many simultaneous connections to the backend.
 const COPY_CONCURRENCY: usize = 8;
@@ -248,7 +248,7 @@ impl Remote {
         self.store().exists().await
     }
 
-    /// Copies every object under this repo's prefix to `dest`'s prefix,
+    /// Copies the objects under this repo's prefix to `dest`'s prefix,
     /// preserving each object's suffix (`refs.json` stays `refs.json`,
     /// `objects/pack/x.pack` stays `objects/pack/x.pack`, just under the new
     /// prefix). Downloads, decrypts, re-encrypts, and re-uploads each one —
@@ -259,22 +259,22 @@ impl Remote {
     /// same-bytes copy under a new prefix would leave every object
     /// undecryptable at its new key forever — `open` failing with "data
     /// was modified/moved from a different key" is that mismatch, not a
-    /// corrupt bucket. Doesn't touch the source: pair with
-    /// [`Self::delete_all`] on `self` once the caller has actually
-    /// confirmed the copy succeeded (see `webui::repo_settings`'s move
-    /// action and `webui::fork`), so a failure partway through never loses
-    /// data — worst case leaves a partial duplicate under `dest`, not a
-    /// missing repo.
+    /// corrupt bucket. Doesn't touch the source.
     ///
-    /// Writes in the order a repo's git data needs (decision #588): every
-    /// other object first, then `packs.json`, then `refs.json`, so `dest`
-    /// never holds a catalog or a manifest naming a pack it lacks, and a
-    /// copy that stops half-way has no manifest for [`list_repo_paths`] to
-    /// find it by.
-    pub async fn copy_all_to(&self, dest: &Remote) -> Result<()> {
+    /// `refs.json` and `config.json` are left to the caller: they are what
+    /// makes `dest` a repo and whose it is, and the source's own would make it
+    /// a live second copy of the source until they were rewritten. So is
+    /// everything under the sub-prefixes in `skip` (`"mirrors/"`), which never
+    /// reaches `dest`. A caller that will store the source's manifest must
+    /// have read it before this call, or a push in between leaves it naming a
+    /// pack that wasn't copied.
+    ///
+    /// Writes `packs.json` last (decision #588), so `dest` never holds a
+    /// catalog without the packs it had when the copy started.
+    pub async fn copy_contents_to(&self, dest: &Remote, skip: &[&str]) -> Result<()> {
         let src_prefix = self.key("");
         let keys = list_all_keys(self.backend.as_ref(), &src_prefix).await?;
-        let mut stages = [Vec::new(), Vec::new(), Vec::new()];
+        let mut stages = [Vec::new(), Vec::new()];
         for src_key in &keys {
             let Some(suffix) = src_key.strip_prefix(&src_prefix) else {
                 continue;
@@ -286,15 +286,15 @@ impl Remote {
                 // never writes one of these, and at least one provider
                 // rejects a `PutObject` whose key ends in `/` outright. Not
                 // real repo data either way, so it's dropped rather than
-                // carried over; `delete_all` still cleans it up from the
-                // source once the rest of the copy succeeds.
+                // carried over.
                 continue;
             }
-            let stage = match suffix {
-                PACK_CATALOG_SUFFIX => 1,
-                MANIFEST_SUFFIX => 2,
-                _ => 0,
-            };
+            if matches!(suffix, MANIFEST_SUFFIX | REPO_CONFIG_SUFFIX)
+                || skip.iter().any(|prefix| suffix.starts_with(prefix))
+            {
+                continue;
+            }
+            let stage = usize::from(suffix == PACK_CATALOG_SUFFIX);
             stages[stage].push((src_key.as_str(), dest.key(suffix)));
         }
         for pairs in &stages {
@@ -324,7 +324,7 @@ impl Remote {
     /// silently produce garbage. [`Cipher::is_stream_sealed`] picks the
     /// matching pair per-object from its own first few bytes, so this one
     /// method still handles anything under the prefix without the caller
-    /// (`copy_all_to`/`delete_all` — this is the only one that actually
+    /// (`copy_contents_to`/`delete_all` — this is the only one that actually
     /// decrypts) needing to know each key's format ahead of time. The
     /// initial download still goes through a scratch tempfile either way
     /// (via `Backend::get_stream`), so a multi-gigabyte pack never gets
@@ -421,23 +421,6 @@ impl Remote {
             }
         }
         Ok(())
-    }
-
-    /// Deletes every object under one *sub*-prefix of this repo
-    /// (`"mirrors/"`, `"merges/"`, ...) — [`Self::delete_all`] scoped down.
-    ///
-    /// Exists for the duplication paths: [`Self::copy_all_to`] copies every
-    /// key it finds, by design, so anything a copy must NOT inherit has to
-    /// be removed from the destination afterwards — and the caller that
-    /// knows which collections those are (`domain::repo`) has no business
-    /// hand-rolling prefix listing and batch deletes.
-    pub async fn delete_under(&self, sub_prefix: &str) -> Result<()> {
-        let prefix = self.key(sub_prefix);
-        let keys = list_all_keys(self.backend.as_ref(), &prefix).await?;
-        if keys.is_empty() {
-            return Ok(());
-        }
-        self.backend.delete_many(&keys).await.map(|_| ())
     }
 
     /// Base names (`pack-<sha>`) of the packs stored on the remote.

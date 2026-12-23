@@ -13,6 +13,7 @@
 pub mod commit_signature;
 pub mod issue_fields;
 pub mod merge_request;
+mod new_repo;
 pub mod release;
 pub mod remote_fork;
 pub mod repo;

@@ -704,9 +704,10 @@ impl AppContext {
     /// (see `auth::access::namespace_reserved`).
     ///
     /// Only the identity: no `RepoConfig` is written, so until the caller
-    /// writes one the repo has no `full_name` and renders unlinked. Go
-    /// through `domain::repo::create` unless the caller builds its own
-    /// config (fork, template, remote fork).
+    /// writes one the repo has no `full_name` and renders unlinked. The claim
+    /// isn't safe either before the repo has a manifest: another call may take
+    /// it for a dead one. Go through `domain::repo::create`, or `fork` and the
+    /// others in `domain`, which settle both.
     pub async fn create_repo(&self, full_name: &str) -> Result<Option<ResolvedRepo>> {
         if crate::auth::access::namespace_reserved(self.backend().as_ref(), &self.cipher, full_name).await? {
             return Ok(None);

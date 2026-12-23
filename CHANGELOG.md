@@ -156,6 +156,13 @@ serves for the running version.
   wrote and frees the name.
 - A fork from a peer is no longer cut after 15 seconds: it is waited for up to
   15 minutes, and goes on in the background if the browser leaves first.
+- Creating a repo, forking one or using a template either finishes or leaves
+  nothing. When storing the new repo's settings failed, it was reported as
+  created: a private repo was then public with no owner, and a fork kept the
+  source's name and owner. A copy that failed half-way also kept the name.
+- Two creations of the same name at once no longer both succeed: one of them
+  is told that the name is taken, instead of getting a repo its name doesn't
+  lead to.
 - A purge of the release trash, automatic or by hand, that stops before
   deleting anything (the release kept changing, or a record couldn't be read)
   leaves the record restorable. Before, it stayed marked as being purged and

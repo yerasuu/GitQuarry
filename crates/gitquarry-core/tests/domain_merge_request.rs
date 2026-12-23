@@ -737,7 +737,7 @@ async fn diff_supports_a_cross_fork_mr() {
     let fork_git_dir = ctx.mirrors_root.join(fork_uid.as_str());
     init_bare(&fork_git_dir).await;
     // Seed the fork with the target's history first — a real fork
-    // starts as a full copy of its upstream (`Remote::copy_all_to`), so
+    // starts as a full copy of its upstream (`Remote::copy_contents_to`), so
     // its new commit always has a common ancestor with the target;
     // without this, `git diff base...head` has no merge base at all.
     git(

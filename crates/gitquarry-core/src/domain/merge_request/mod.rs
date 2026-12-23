@@ -10,7 +10,7 @@
 //! a GitHub MR belongs to the upstream repo, not the fork.
 //!
 //! Forks are fully independent S3 prefixes and bare mirrors (`domain::repo::fork`,
-//! `storage::remote::Remote::copy_all_to` — a one-time full re-encrypt copy,
+//! `storage::remote::Remote::copy_contents_to` — a one-time full re-encrypt copy,
 //! nothing shared afterward) — there's no other path for the target's mirror
 //! to see a fork's objects, so [`diff`]/[`merge`] fetch them on demand via
 //! [`crate::git::fetch_local`] into a scratch ref, never persisted to the

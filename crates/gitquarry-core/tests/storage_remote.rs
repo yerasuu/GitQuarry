@@ -262,7 +262,7 @@ async fn delete_release_with_unreadable_meta_fails_and_deletes_nothing() {
 }
 
 #[tokio::test]
-async fn copy_all_to_reencrypts_a_pack_into_a_new_prefix() {
+async fn copy_contents_to_reencrypts_a_pack_into_a_new_prefix() {
     let bucket_dir = tempfile::tempdir().unwrap();
     let backend = backend(bucket_dir.path());
     let src_remote = test_remote(&backend, "repos/alice/proj");
@@ -276,7 +276,7 @@ async fn copy_all_to_reencrypts_a_pack_into_a_new_prefix() {
     tokio::fs::write(&idx_path, b"idx").await.unwrap();
     src_remote.upload_pack("pack-xyz", &pack_path, &idx_path).await.unwrap();
 
-    src_remote.copy_all_to(&dest_remote).await.unwrap();
+    src_remote.copy_contents_to(&dest_remote, &[]).await.unwrap();
 
     let dest_dir = tempfile::tempdir().unwrap();
     dest_remote.download_pack("pack-xyz", dest_dir.path()).await.unwrap();
@@ -286,46 +286,25 @@ async fn copy_all_to_reencrypts_a_pack_into_a_new_prefix() {
     );
 }
 
-/// `copy_all_to` has to re-encrypt every object under a repo's prefix,
-/// not just packs (sealed with `Cipher::seal_stream`) — `refs.json`,
-/// `config.json`, and every other small JSON entity are sealed with the
-/// plain, single-shot `Cipher::seal` instead, a genuinely different
-/// on-disk format `open_stream` can't read (fails "not a gitquarry
-/// stream"). This is exactly what a real fork/move copies alongside a
-/// repo's packs, so this test fails loudly if that regresses.
+/// The packs are sealed with `Cipher::seal_stream` and every small JSON entity
+/// with the plain `Cipher::seal`, which `open_stream` can't read, so each has
+/// to come out of one copy re-encrypted its own way. The manifest and the
+/// config stay behind, and so does what the caller skips.
 #[tokio::test]
-async fn copy_all_to_reencrypts_a_plain_sealed_manifest_too() {
+async fn copy_contents_to_reencrypts_both_formats_and_leaves_the_identity_behind() {
     let bucket_dir = tempfile::tempdir().unwrap();
     let backend = backend(bucket_dir.path());
     let src_remote = test_remote(&backend, "repos/alice/proj");
     let dest_remote = test_remote(&backend, "repos/bob/proj");
-
-    let mut manifest = Manifest::default();
-    manifest.refs.insert("refs/heads/main".to_string(), "a".repeat(40));
-    manifest.head = Some("refs/heads/main".to_string());
-    src_remote.put_manifest(&manifest, None).await.unwrap();
-
-    src_remote.copy_all_to(&dest_remote).await.unwrap();
-
-    let (copied, etag) = dest_remote.get_manifest().await.unwrap();
-    assert!(etag.is_some());
-    assert_eq!(copied, manifest);
-}
-
-/// Both formats can coexist under the same repo prefix in one
-/// `copy_all_to` call — a pack (stream-sealed) alongside a manifest
-/// (plain-sealed) — and each has to come out re-encrypted correctly on
-/// its own, not just whichever format happens to run first.
-#[tokio::test]
-async fn copy_all_to_handles_mixed_stream_and_plain_sealed_objects_together() {
-    let bucket_dir = tempfile::tempdir().unwrap();
-    let backend = backend(bucket_dir.path());
-    let src_remote = test_remote(&backend, "repos/alice/proj");
-    let dest_remote = test_remote(&backend, "repos/bob/proj");
-
-    let mut manifest = Manifest::default();
-    manifest.refs.insert("refs/heads/main".to_string(), "b".repeat(40));
-    src_remote.put_manifest(&manifest, None).await.unwrap();
+    src_remote.put_manifest(&Manifest::default(), None).await.unwrap();
+    let small = |remote: &str, name: &str| format!("repos/{remote}/proj/{name}");
+    for name in [".conf/config.json", "issues/1/meta.json", "mirrors/m1.json"] {
+        let key = small("alice", name);
+        let sealed = cipher()
+            .seal(&key, b"{}", gitquarry_core::crypto::CompressionStrategy::None)
+            .unwrap();
+        backend.put_cas(&key, sealed, None).await.unwrap();
+    }
 
     let src_dir = tempfile::tempdir().unwrap();
     let pack_path = src_dir.path().join("pack-abc.pack");
@@ -334,11 +313,26 @@ async fn copy_all_to_handles_mixed_stream_and_plain_sealed_objects_together() {
     tokio::fs::write(&idx_path, b"pretend idx bytes").await.unwrap();
     src_remote.upload_pack("pack-abc", &pack_path, &idx_path).await.unwrap();
 
-    src_remote.copy_all_to(&dest_remote).await.unwrap();
+    src_remote.copy_contents_to(&dest_remote, &["mirrors/"]).await.unwrap();
 
-    let (copied_manifest, _etag) = dest_remote.get_manifest().await.unwrap();
-    assert_eq!(copied_manifest, manifest);
-
+    let mut copied: Vec<String> = backend
+        .list_prefix("repos/bob/proj/")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    copied.sort();
+    assert_eq!(
+        copied,
+        [
+            small("bob", "issues/1/meta.json"),
+            small("bob", "objects/pack/pack-abc.idx"),
+            small("bob", "objects/pack/pack-abc.pack"),
+        ]
+    );
+    let (sealed, _) = backend.get(&copied[0]).await.unwrap();
+    assert_eq!(cipher().open(&copied[0], &sealed).unwrap(), b"{}");
     let dest_dir = tempfile::tempdir().unwrap();
     dest_remote.download_pack("pack-abc", dest_dir.path()).await.unwrap();
     assert_eq!(
