@@ -368,17 +368,43 @@ pub(crate) fn is_package_version(key: &str) -> bool {
         .is_some_and(|(collection, _version)| collection.ends_with("/versions"))
 }
 
+/// `key` without its `meta.json` when it is a release's metadata,
+/// `repos/<uid>/releases/<tag>/meta.json`.
+///
+/// `releases/<tag>/assets/meta.json` is left out: it may be an asset of
+/// `<tag>`, of any size, stored under its own filename before assets had unique
+/// object names (`storage::remote::Remote::list_release_tags`), and only
+/// `<tag>`'s own metadata tells. A release of a tag ending in `/assets` is
+/// taken for one.
+pub(crate) fn release_dir(key: &str) -> Option<&str> {
+    let (_uid, tail) = key.strip_prefix("repos/")?.split_once('/')?;
+    let tag = tail.strip_prefix("releases/")?.strip_suffix("/meta.json")?;
+    if tag.ends_with("/assets") {
+        return None;
+    }
+    key.strip_suffix("meta.json")
+}
+
+/// The directory of the objects that the one at `key` names, with its trailing
+/// `/`: the packs for a repo's `refs.json` and `packs.json`, the assets for a
+/// release's metadata. A package version has none, since its blobs are shared
+/// by the whole bucket.
+pub(crate) fn named_dir(key: &str) -> Option<String> {
+    if let Some(release) = release_dir(key) {
+        return Some(format!("{release}assets/"));
+    }
+    let (uid, tail) = key.strip_prefix("repos/")?.split_once('/')?;
+    matches!(
+        tail,
+        crate::storage::remote::MANIFEST_SUFFIX | crate::storage::remote::PACK_CATALOG_SUFFIX
+    )
+    .then(|| format!("repos/{uid}/objects/pack/"))
+}
+
 /// Whether the object at `key` is useless without others it names, and so has
 /// to be read before them and written after them; see [`super::heads`].
 pub(crate) fn names_other_objects(key: &str) -> bool {
-    let repo_tail = key
-        .strip_prefix("repos/")
-        .and_then(|rest| rest.split_once('/'))
-        .map(|(_uid, tail)| tail);
-    matches!(
-        repo_tail,
-        Some(crate::storage::remote::MANIFEST_SUFFIX | crate::storage::remote::PACK_CATALOG_SUFFIX)
-    ) || is_package_version(key)
+    named_dir(key).is_some() || is_package_version(key)
 }
 
 /// Which classes a run copies, derived from `ServerSettings`' own

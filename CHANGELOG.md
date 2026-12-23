@@ -158,6 +158,10 @@ serves for the running version.
   with a `refs.json` or a package version whose pack or file it lacks. If a pack
   of a repo can't be copied, the replica keeps that repo's previous `refs.json`,
   a snapshot leaves it out, and the run ends as partial and names it.
+- The same now holds for releases: a backup taken while an asset is uploaded or
+  deleted no longer ends up with a release that lists an asset it lacks. A
+  repack or a deletion that falls between two pages of the bucket listing, which
+  the run could not see, is caught too.
 - A fork from a peer never ends as an empty public repo. A fetch that was cut
   or failed no longer counts as fetched, for a fork or for browsing the peer's
   repo; an empty repo can't be forked; and a fork that fails removes what it

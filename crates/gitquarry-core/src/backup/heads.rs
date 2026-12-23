@@ -1,6 +1,7 @@
 //! The objects of a bucket that name others: a repo's `refs.json` and
-//! `packs.json`, which need the packs, and a package's version records, which
-//! need the blobs ([`inventory::names_other_objects`]).
+//! `packs.json`, which need the packs, a release's metadata, which needs the
+//! assets, and a package's version records, which need the blobs
+//! ([`inventory::names_other_objects`]).
 //!
 //! A backup runs while the instance is written to, and a listing sees a
 //! repo's packs before its `refs.json`. Copied in that order, a push landing
@@ -10,6 +11,13 @@
 //! anything else is listed, which makes every later listing hold what they
 //! name, and [`write`] stores them after everything else.
 //!
+//! What a head names can also go away before it is copied: a repack replaces a
+//! pack, an asset is deleted. When that falls between two pages of the listing,
+//! the run sees neither the old object nor the new one. So [`read`] also takes
+//! down what sits beside each head (packs and assets, not package blobs, which
+//! no directory ties to a version) and [`write`] withholds a head unless the
+//! backup holds all of it.
+//!
 //! In between they wait, still sealed, in an unlinked scratch file: a run's
 //! memory must not grow with the number of repos.
 
@@ -18,7 +26,7 @@ use crate::backup::pager::KeyPages;
 use crate::backup::report::BackupRun;
 use crate::storage::Backend;
 use crate::storage::remote::MANIFEST_SUFFIX;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use futures::stream::{self, StreamExt};
 use std::collections::HashSet;
 use std::future::Future;
@@ -39,31 +47,37 @@ pub(crate) enum Copied {
     Vanished,
 }
 
-/// Repos (by uid) with a pack that didn't make it into the backup, whose
-/// heads [`write`] withholds.
+/// Directories ([`inventory::named_dir`]) with a pack or an asset that didn't
+/// make it into the backup, whose heads [`write`] withholds.
 #[derive(Default)]
-pub(crate) struct BrokenRepos(HashSet<String>);
+pub(crate) struct BrokenDirs(HashSet<String>);
 
-impl BrokenRepos {
-    /// Notes that `key` isn't in the backup; only a pack makes its repo
-    /// broken. A pack that vanished counts, since a repack replaces it with
+impl BrokenDirs {
+    /// Notes that `key` isn't in the backup; anything but a pack or an asset is
+    /// ignored. One that vanished counts, since a repack replaces a pack with
     /// one this run may not have listed.
     pub(crate) fn lost(&mut self, key: &str) {
-        if let Some((uid, tail)) = split_repo_key(key)
-            && tail.starts_with("objects/pack/")
+        if let Some((parent, _name)) = key.rsplit_once('/')
+            && (parent.ends_with("/objects/pack") || parent.ends_with("/assets"))
         {
-            self.0.insert(uid.to_string());
+            self.0.insert(format!("{parent}/"));
         }
     }
 
     fn withholds(&self, key: &str) -> bool {
-        split_repo_key(key).is_some_and(|(uid, _)| self.0.contains(uid))
+        inventory::named_dir(key).is_some_and(|dir| self.0.contains(&dir))
     }
 }
 
-fn split_repo_key(key: &str) -> Option<(&str, &str)> {
-    key.strip_prefix("repos/")?.split_once('/')
+/// One head as [`read`] found it.
+struct Head {
+    sealed: Vec<u8>,
+    /// Every key in its [`inventory::named_dir`], so at least all it names.
+    beside: Vec<String>,
 }
+
+/// How often [`read_changed`] reads a head that is rewritten under it.
+const READ_ATTEMPTS: usize = 5;
 
 /// The heads [`read`] took, in listing order.
 pub(crate) struct Heads {
@@ -108,7 +122,7 @@ pub(crate) async fn read(
                 let src = Arc::clone(src);
                 let replica = replica.map(Arc::clone);
                 async move {
-                    let changed = read_changed(src.as_ref(), replica.as_deref(), &key).await;
+                    let changed = read_changed(&src, replica.as_deref(), &key).await;
                     (key, changed)
                 }
             }))
@@ -117,9 +131,13 @@ pub(crate) async fn read(
             while let Some((key, changed)) = reads.next().await {
                 let class = inventory::classify(&key);
                 match changed {
-                    Ok(Some(sealed)) => {
+                    Ok(Some(Head { sealed, beside })) => {
                         append(&mut spool, key.as_bytes()).await?;
                         append(&mut spool, &sealed).await?;
+                        append_len(&mut spool, beside.len()).await?;
+                        for named in &beside {
+                            append(&mut spool, named.as_bytes()).await?;
+                        }
                         left += 1;
                     }
                     Ok(None) => run.count(class, None),
@@ -142,8 +160,12 @@ pub(crate) async fn read(
 
 /// `None` when there is nothing to back up: the object is gone, or `replica`
 /// already holds these bytes.
-async fn read_changed(src: &dyn Backend, replica: Option<&dyn Backend>, key: &str) -> Result<Option<Vec<u8>>> {
-    let (sealed, etag) = src.get(key).await.context("reading the source object")?;
+///
+/// What is beside a head is listed while the head stands: it reads the same
+/// after the listing as before. Writers remove an object only once no head
+/// needs it, so the listing holds all that this one names.
+async fn read_changed(src: &Arc<dyn Backend>, replica: Option<&dyn Backend>, key: &str) -> Result<Option<Head>> {
+    let (mut sealed, etag) = src.get(key).await.context("reading the source object")?;
     if etag.is_none() {
         return Ok(None);
     }
@@ -153,21 +175,74 @@ async fn read_changed(src: &dyn Backend, replica: Option<&dyn Backend>, key: &st
             return Ok(None);
         }
     }
-    Ok(Some(sealed))
+    let Some(dir) = inventory::named_dir(key) else {
+        return Ok(Some(Head {
+            sealed,
+            beside: Vec::new(),
+        }));
+    };
+    for _ in 0..READ_ATTEMPTS {
+        let mut beside = Vec::new();
+        let mut keys = KeyPages::new(Arc::clone(src), &dir);
+        while let Some((named, _size)) = keys.next().await? {
+            // A tag may contain `/`, so the assets of `v1` can share their
+            // directory with the whole release of a tag like `v1/assets/x`.
+            if named.strip_prefix(&dir).is_some_and(|name| !name.contains('/')) {
+                beside.push(named);
+            }
+        }
+        let (current, etag) = src.get(key).await.context("reading the source object again")?;
+        if etag.is_none() {
+            return Ok(None);
+        }
+        if current == sealed {
+            return Ok(Some(Head { sealed, beside }));
+        }
+        sealed = current;
+    }
+    bail!("it kept changing while it was being read; the next run tries again")
+}
+
+/// Where a run stores what it copies: each object of the source at its own key
+/// behind `prefix`.
+pub(crate) struct Destination<'a> {
+    pub(crate) backend: &'a Arc<dyn Backend>,
+    pub(crate) prefix: &'a str,
+}
+
+impl Destination<'_> {
+    /// One of `keys`, all in the same directory, that isn't stored here.
+    async fn lacks(&self, keys: Vec<String>) -> Result<Option<String>> {
+        let Some((dir, _name)) = keys.first().and_then(|key| key.rsplit_once('/')) else {
+            return Ok(None);
+        };
+        let mut pages = KeyPages::new(Arc::clone(self.backend), &format!("{}{dir}/", self.prefix));
+        let mut lacking: HashSet<String> = keys.into_iter().collect();
+        while !lacking.is_empty()
+            && let Some((stored, _size)) = pages.next().await?
+        {
+            if let Some(key) = stored.strip_prefix(self.prefix) {
+                lacking.remove(key);
+            }
+        }
+        Ok(lacking.into_iter().next())
+    }
 }
 
 /// Stores `heads` through `copy`, `concurrency` at a time, a repo's
-/// `packs.json` before its `refs.json` (decision #588). Those of a repo in
-/// `broken` are withheld and counted as failures, so the backup keeps its
-/// previous ones, whose packs it has. Call it only once everything else is
-/// copied. Returns how many objects and bytes were written.
+/// `packs.json` before its `refs.json` (decision #588). One whose packs or
+/// assets are in `broken`, or aren't all at `dest`, is withheld and counted as
+/// a failure, so the backup keeps its previous one, whose packs or assets it
+/// has. Call it only once everything else is copied. Returns how many objects
+/// and bytes were written.
 ///
 /// # Errors
 ///
 /// The scratch file can't be read back. A failed `copy` is counted in `run`.
 pub(crate) async fn write<F, Fut>(
     mut heads: Heads,
-    mut broken: BrokenRepos,
+    mut broken: BrokenDirs,
+    dest: Destination<'_>,
     concurrency: usize,
     run: &mut BackupRun,
     copy: F,
@@ -181,23 +256,37 @@ where
         let mut refs = Vec::with_capacity(concurrency);
         let mut others = Vec::with_capacity(concurrency);
         while heads.left > 0 && refs.len() + others.len() < concurrency {
-            let (key, sealed) = heads.next().await?;
-            let is_refs = split_repo_key(&key).is_some_and(|(_, tail)| tail == MANIFEST_SUFFIX);
-            if is_refs { &mut refs } else { &mut others }.push((key, sealed));
+            let (key, head) = heads.next().await?;
+            let is_refs = key.ends_with(MANIFEST_SUFFIX) && inventory::named_dir(&key).is_some();
+            if is_refs { &mut refs } else { &mut others }.push((key, head));
         }
         for stage in [others, refs] {
             let mut copies = Vec::with_capacity(stage.len());
-            for (key, sealed) in stage {
+            for (key, Head { sealed, beside }) in stage {
                 if broken.withholds(&key) {
                     run.count_failure(
                         inventory::classify(&key),
                         &key,
-                        "withheld, a pack or the catalog of this repo failed to copy, or a repack replaced the pack \
+                        "withheld, a pack, asset or catalog it needs failed to copy, or was replaced or deleted \
                          meanwhile; the next run tries again",
                     );
-                } else {
-                    copies.push(copy(key, sealed));
+                    continue;
                 }
+                let store = copy(key.clone(), sealed);
+                let dest = &dest;
+                copies.push(async move {
+                    match dest.lacks(beside).await {
+                        Ok(None) => store.await,
+                        Ok(Some(named)) => {
+                            let withheld = anyhow!(
+                                "withheld, {named} was replaced or deleted before it was copied; the next run tries \
+                                 again"
+                            );
+                            (key, Err(withheld))
+                        }
+                        Err(e) => (key, Err(e.context("checking that the backup holds what it names"))),
+                    }
+                });
             }
             let mut copies = stream::iter(copies).buffer_unordered(concurrency).boxed();
             while let Some((key, outcome)) = copies.next().await {
@@ -211,8 +300,8 @@ where
                     Ok(Copied::Unchanged | Copied::Vanished) => run.count(class, None),
                     Err(e) => {
                         // A repo whose catalog wasn't stored keeps its old refs too.
-                        if let Some((uid, _)) = split_repo_key(&key) {
-                            broken.0.insert(uid.to_string());
+                        if let Some(dir) = inventory::named_dir(&key) {
+                            broken.0.insert(dir);
                         }
                         run.count_failure(class, &key, &format!("{e:#}"));
                     }
@@ -224,15 +313,29 @@ where
 }
 
 impl Heads {
-    async fn next(&mut self) -> Result<(String, Vec<u8>)> {
+    async fn next(&mut self) -> Result<(String, Head)> {
         self.left -= 1;
-        let key = String::from_utf8(self.chunk().await?).context("reading a key back from the scratch file")?;
-        Ok((key, self.chunk().await?))
+        let key = self.key().await?;
+        let sealed = self.chunk().await?;
+        let count = self.count().await?;
+        let mut beside = Vec::with_capacity(count);
+        for _ in 0..count {
+            beside.push(self.key().await?);
+        }
+        Ok((key, Head { sealed, beside }))
+    }
+
+    async fn key(&mut self) -> Result<String> {
+        String::from_utf8(self.chunk().await?).context("reading a key back from the scratch file")
+    }
+
+    async fn count(&mut self) -> Result<usize> {
+        let count = self.spool.read_u64().await.context("reading the scratch file")?;
+        usize::try_from(count).context("reading the scratch file")
     }
 
     async fn chunk(&mut self) -> Result<Vec<u8>> {
-        let len = self.spool.read_u64().await.context("reading the scratch file")?;
-        let mut chunk = vec![0; usize::try_from(len).context("reading the scratch file")?];
+        let mut chunk = vec![0; self.count().await?];
         self.spool
             .read_exact(&mut chunk)
             .await
@@ -241,11 +344,15 @@ impl Heads {
     }
 }
 
-async fn append(spool: &mut BufWriter<File>, chunk: &[u8]) -> Result<()> {
+async fn append_len(spool: &mut BufWriter<File>, len: usize) -> Result<()> {
     spool
-        .write_u64(chunk.len() as u64)
+        .write_u64(len as u64)
         .await
-        .context("writing the scratch file for refs")?;
+        .context("writing the scratch file for refs")
+}
+
+async fn append(spool: &mut BufWriter<File>, chunk: &[u8]) -> Result<()> {
+    append_len(spool, chunk.len()).await?;
     spool
         .write_all(chunk)
         .await

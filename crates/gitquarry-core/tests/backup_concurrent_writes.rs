@@ -1,6 +1,6 @@
 //! Backups taken while the instance is being written to: `refs.json`,
-//! `packs.json` and the package records must never reach the backup without
-//! the packs and blobs they name.
+//! `packs.json`, a release's metadata and the package records must never reach
+//! the backup without the packs, assets and blobs they name.
 
 use gitquarry_core::backup::inventory::{Class, Selection};
 use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
@@ -18,6 +18,9 @@ const CATALOG: &str = "repos/r1/packs.json";
 const REFS: &str = "repos/r1/refs.json";
 const OLD_BLOB: &str = "artifacts/blobs/aaaa";
 const NEW_BLOB: &str = "artifacts/blobs/bbbb";
+const OLD_ASSET: &str = "repos/r1/releases/v1/assets/aa-tool.tgz";
+const NEW_ASSET: &str = "repos/r1/releases/v1/assets/bb-tool.tgz";
+const RELEASE: &str = "repos/r1/releases/v1/meta.json";
 const VERSION: &str = "artifacts/pkg/raw/tool/versions/1.0.0";
 
 async fn put(b: &dyn Backend, c: &Cipher, key: &str, body: &[u8]) {
@@ -33,55 +36,68 @@ async fn read(b: &dyn Backend, c: &Cipher, key: &str) -> Option<String> {
     Some(String::from_utf8(c.open(key, &sealed).unwrap()).unwrap())
 }
 
-/// What happens to the live bucket the first time the backup reads `at`.
+/// What happens to the live bucket while a backup runs.
 #[derive(Debug, Clone, Copy)]
 enum Event {
-    /// Objects written in the order a real writer does: what is named first,
-    /// then what names it.
-    Written(&'static [(&'static str, &'static str)]),
-    /// A repack: the new pack lands, then the old one goes.
-    Repacked,
-    /// Every read of `at` fails.
+    /// `written` in order, then `deleted`, as a real writer does: what is
+    /// named goes first when it is added and last when it is removed.
+    Changed {
+        written: &'static [(&'static str, &'static str)],
+        deleted: &'static [&'static str],
+    },
+    /// Every read of the object fails.
     Unreadable,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum When {
+    /// The first time the backup reads this key.
+    Reading(&'static str),
+    /// When the walk over the whole bucket asks for what follows this key.
+    /// Listings come one key a page.
+    ListingPast(&'static str),
 }
 
 /// The real backend with an [`Event`] in the middle of whoever reads it.
 #[derive(Debug)]
 struct Busy {
     inner: Arc<dyn Backend>,
-    at: &'static str,
+    when: When,
     event: Event,
     armed: AtomicBool,
 }
 
 impl Busy {
-    fn over(inner: &Arc<dyn Backend>, at: &'static str, event: Event) -> Arc<dyn Backend> {
+    fn over(inner: &Arc<dyn Backend>, when: When, event: Event) -> Arc<dyn Backend> {
         Arc::new(Busy {
             inner: Arc::clone(inner),
-            at,
+            when,
             event,
             armed: AtomicBool::new(true),
         })
     }
 
-    async fn reading(&self, key: &str) -> anyhow::Result<()> {
-        if key != self.at {
-            return Ok(());
-        }
+    async fn happen(&self) -> anyhow::Result<()> {
         match self.event {
             Event::Unreadable => anyhow::bail!("the store is having a bad day"),
-            Event::Written(objects) if self.armed.swap(false, Ordering::SeqCst) => {
-                for (key, body) in objects {
+            Event::Changed { written, deleted } if self.armed.swap(false, Ordering::SeqCst) => {
+                for (key, body) in written {
                     put(self.inner.as_ref(), &cipher(), key, body.as_bytes()).await;
                 }
+                for key in deleted {
+                    self.inner.delete(key).await?;
+                }
             }
-            Event::Repacked if self.armed.swap(false, Ordering::SeqCst) => {
-                put(self.inner.as_ref(), &cipher(), NEW_PACK, b"repacked").await;
-                self.inner.delete(OLD_PACK).await?;
-            }
-            Event::Written(_) | Event::Repacked => {}
+            Event::Changed { .. } => {}
         }
         Ok(())
+    }
+
+    async fn reading(&self, key: &str) -> anyhow::Result<()> {
+        match self.when {
+            When::Reading(at) if at == key => self.happen().await,
+            _ => Ok(()),
+        }
     }
 }
 
@@ -112,6 +128,16 @@ impl Backend for Busy {
         self.inner.list_prefix(prefix).await
     }
 
+    async fn list_page(&self, prefix: &str, after: Option<&str>, limit: usize) -> anyhow::Result<s3db::ListPage> {
+        let When::ListingPast(at) = self.when else {
+            return self.inner.list_page(prefix, after, limit).await;
+        };
+        if prefix.is_empty() && after == Some(at) {
+            self.happen().await?;
+        }
+        self.inner.list_page(prefix, after, 1).await
+    }
+
     async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
         self.inner.get_range(key, offset, len).await
     }
@@ -140,7 +166,8 @@ struct Buckets {
 ///
 /// The spare blobs and packs put `VERSION`, and then `CATALOG` and `REFS`, in
 /// a later batch of four copies ([`replicate`]) than the object whose read
-/// sets off the [`Event`]; in the same batch they could be read before it.
+/// sets off the [`Event`], and the walk
+/// puts `RELEASE` there after `OLD_ASSET`; in the same batch they could be read before it.
 async fn buckets() -> Buckets {
     let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let live = backend(dirs[0].path());
@@ -153,6 +180,8 @@ async fn buckets() -> Buckets {
         ("repos/r1/objects/pack/pack-ac.pack", "spare"),
         (CATALOG, "names aa"),
         (REFS, "names aa"),
+        (OLD_ASSET, "old asset"),
+        (RELEASE, "names aa"),
         (OLD_BLOB, "old blob"),
         ("artifacts/blobs/abbb", "spare"),
         ("artifacts/blobs/accc", "spare"),
@@ -176,13 +205,55 @@ async fn replicate(from: &Arc<dyn Backend>, to: &Arc<dyn Backend>) -> BackupRun 
     run
 }
 
-const PUSH: Event = Event::Written(&[(NEW_PACK, "new pack"), (CATALOG, "names bb"), (REFS, "names bb")]);
+const PUSH: Event = Event::Changed {
+    written: &[(NEW_PACK, "new pack"), (CATALOG, "names bb"), (REFS, "names bb")],
+    deleted: &[],
+};
+const REPACK: Event = Event::Changed {
+    written: &[(NEW_PACK, "repacked")],
+    deleted: &[OLD_PACK],
+};
+
+/// A repack that a walk standing between the two packs sees nothing of: the
+/// new pack sorts before the page it asks for next, and the old one is gone
+/// from it.
+const UNSEEN_REPACK: (When, Event) = (
+    When::ListingPast(OLD_PACK),
+    Event::Changed {
+        written: &[("repos/r1/objects/pack/pack-a0.pack", "repacked")],
+        deleted: &["repos/r1/objects/pack/pack-ac.pack"],
+    },
+);
+
+/// A bucket whose backup holds the refs of an earlier run.
+async fn buckets_backed_up_before() -> Buckets {
+    let buckets = buckets().await;
+    for key in [CATALOG, REFS, RELEASE] {
+        put(buckets.backup.as_ref(), &cipher(), key, b"previous run").await;
+    }
+    buckets
+        .backup
+        .put_cas(".conf/encryption.json", b"{\"salt\":\"abc\"}".to_vec(), None)
+        .await
+        .unwrap();
+    buckets
+}
+
+fn assert_withheld(run: &BackupRun, key: &str) {
+    assert!(
+        run.failures
+            .iter()
+            .any(|line| line.starts_with(&format!("{key}: withheld"))),
+        "{key}: {:?}",
+        run.failures
+    );
+}
 
 #[tokio::test]
 async fn a_push_during_a_replica_run_leaves_no_refs_without_their_pack() {
     let Buckets { live, backup, _dirs } = buckets().await;
 
-    let run = replicate(&Busy::over(&live, OLD_PACK, PUSH), &backup).await;
+    let run = replicate(&Busy::over(&live, When::Reading(OLD_PACK), PUSH), &backup).await;
     assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
     for key in [CATALOG, REFS] {
         assert_eq!(read(backup.as_ref(), &cipher(), key).await.unwrap(), "names aa");
@@ -199,9 +270,12 @@ async fn a_push_during_a_replica_run_leaves_no_refs_without_their_pack() {
 #[tokio::test]
 async fn a_publish_during_a_replica_run_leaves_no_version_without_its_blob() {
     let Buckets { live, backup, _dirs } = buckets().await;
-    let publish = Event::Written(&[(NEW_BLOB, "new blob"), (VERSION, "names bbbb")]);
+    let publish = Event::Changed {
+        written: &[(NEW_BLOB, "new blob"), (VERSION, "names bbbb")],
+        deleted: &[],
+    };
 
-    replicate(&Busy::over(&live, OLD_BLOB, publish), &backup).await;
+    replicate(&Busy::over(&live, When::Reading(OLD_BLOB), publish), &backup).await;
 
     assert_eq!(read(backup.as_ref(), &cipher(), VERSION).await.unwrap(), "names aaaa");
 }
@@ -212,7 +286,7 @@ async fn a_push_during_a_snapshot_leaves_no_refs_without_their_pack() {
     let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
 
     let manifest = snapshot::capture(
-        &Busy::over(&live, OLD_PACK, PUSH),
+        &Busy::over(&live, When::Reading(OLD_PACK), PUSH),
         &cipher(),
         &backup,
         &cipher(),
@@ -234,45 +308,47 @@ async fn a_push_during_a_snapshot_leaves_no_refs_without_their_pack() {
 
 #[tokio::test]
 async fn a_pack_the_replica_could_not_copy_withholds_the_new_catalog_and_refs() {
-    for event in [Event::Unreadable, Event::Repacked] {
-        let Buckets { live, backup, _dirs } = buckets().await;
-        for key in [CATALOG, REFS] {
-            put(backup.as_ref(), &cipher(), key, b"previous run").await;
-        }
-        backup
-            .put_cas(".conf/encryption.json", b"{\"salt\":\"abc\"}".to_vec(), None)
-            .await
-            .unwrap();
+    for (when, event) in [
+        (When::Reading(OLD_PACK), Event::Unreadable),
+        (When::Reading(OLD_PACK), REPACK),
+        UNSEEN_REPACK,
+    ] {
+        let Buckets { live, backup, _dirs } = buckets_backed_up_before().await;
 
-        let run = replicate(&Busy::over(&live, OLD_PACK, event), &backup).await;
+        let run = replicate(&Busy::over(&live, when, event), &backup).await;
 
-        assert_eq!(run.outcome, Outcome::Partial, "{event:?}");
+        assert_eq!(run.outcome, Outcome::Partial, "{when:?} {event:?}");
         for key in [CATALOG, REFS] {
-            assert!(
-                run.failures
-                    .iter()
-                    .any(|line| line.starts_with(&format!("{key}: withheld"))),
-                "{event:?}: {:?}",
-                run.failures
-            );
+            assert_withheld(&run, key);
             assert_eq!(read(backup.as_ref(), &cipher(), key).await.unwrap(), "previous run");
         }
-        assert!(read(backup.as_ref(), &cipher(), VERSION).await.is_some());
+        for key in [VERSION, RELEASE] {
+            assert!(
+                read(backup.as_ref(), &cipher(), key)
+                    .await
+                    .unwrap()
+                    .starts_with("names")
+            );
+        }
 
         let run = replicate(&live, &backup).await;
-        assert_eq!(run.outcome, Outcome::Ok, "{event:?}: {:?}", run.failures);
+        assert_eq!(run.outcome, Outcome::Ok, "{when:?} {event:?}: {:?}", run.failures);
         assert_eq!(read(backup.as_ref(), &cipher(), REFS).await.unwrap(), "names aa");
     }
 }
 
 #[tokio::test]
 async fn a_pack_the_snapshot_could_not_capture_withholds_its_catalog_and_refs() {
-    for event in [Event::Unreadable, Event::Repacked] {
+    for (when, event) in [
+        (When::Reading(OLD_PACK), Event::Unreadable),
+        (When::Reading(OLD_PACK), REPACK),
+        UNSEEN_REPACK,
+    ] {
         let Buckets { live, backup, _dirs } = buckets().await;
         let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
 
         let manifest = snapshot::capture(
-            &Busy::over(&live, OLD_PACK, event),
+            &Busy::over(&live, when, event),
             &cipher(),
             &backup,
             &cipher(),
@@ -284,10 +360,77 @@ async fn a_pack_the_snapshot_could_not_capture_withholds_its_catalog_and_refs() 
         .await
         .unwrap();
 
-        assert!(!manifest.complete, "{event:?}");
+        assert!(!manifest.complete, "{when:?} {event:?}");
         for key in [CATALOG, REFS] {
             let captured = read(backup.as_ref(), &cipher(), &format!(".conf/backups/snap1/{key}")).await;
-            assert_eq!(captured, None, "{event:?}: {:?}", run.failures);
+            assert_eq!(captured, None, "{when:?} {event:?}: {:?}", run.failures);
         }
     }
+}
+
+const UPLOAD: Event = Event::Changed {
+    written: &[(NEW_ASSET, "new asset"), (RELEASE, "names aa and bb")],
+    deleted: &[],
+};
+
+#[tokio::test]
+async fn an_upload_during_a_replica_run_leaves_no_release_without_its_asset() {
+    let Buckets { live, backup, _dirs } = buckets().await;
+
+    let run = replicate(&Busy::over(&live, When::Reading(OLD_ASSET), UPLOAD), &backup).await;
+    assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+    assert_eq!(read(backup.as_ref(), &cipher(), RELEASE).await.unwrap(), "names aa");
+
+    let run = replicate(&live, &backup).await;
+    assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+    assert_eq!(
+        read(backup.as_ref(), &cipher(), RELEASE).await.unwrap(),
+        "names aa and bb"
+    );
+    assert!(read(backup.as_ref(), &cipher(), NEW_ASSET).await.is_some());
+}
+
+#[tokio::test]
+async fn an_upload_during_a_snapshot_leaves_no_release_without_its_asset() {
+    let Buckets { live, backup, _dirs } = buckets().await;
+    let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
+
+    let manifest = snapshot::capture(
+        &Busy::over(&live, When::Reading(OLD_ASSET), UPLOAD),
+        &cipher(),
+        &backup,
+        &cipher(),
+        "snap1",
+        &[Class::Releases],
+        1,
+        &mut run,
+    )
+    .await
+    .unwrap();
+
+    assert!(manifest.complete, "{:?}", run.failures);
+    let captured = read(backup.as_ref(), &cipher(), &format!(".conf/backups/snap1/{RELEASE}")).await;
+    assert_eq!(captured.unwrap(), "names aa");
+}
+
+#[tokio::test]
+async fn an_asset_deleted_before_the_run_reaches_it_withholds_only_its_release() {
+    let Buckets { live, backup, _dirs } = buckets_backed_up_before().await;
+    let deletion = Event::Changed {
+        written: &[(RELEASE, "names nothing")],
+        deleted: &[OLD_ASSET],
+    };
+
+    let run = replicate(&Busy::over(&live, When::ListingPast(REFS), deletion), &backup).await;
+    assert_eq!(run.outcome, Outcome::Partial);
+    assert_withheld(&run, RELEASE);
+    assert_eq!(read(backup.as_ref(), &cipher(), RELEASE).await.unwrap(), "previous run");
+    assert_eq!(read(backup.as_ref(), &cipher(), REFS).await.unwrap(), "names aa");
+
+    let run = replicate(&live, &backup).await;
+    assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+    assert_eq!(
+        read(backup.as_ref(), &cipher(), RELEASE).await.unwrap(),
+        "names nothing"
+    );
 }

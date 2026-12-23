@@ -32,7 +32,7 @@
 //! the cost of history, and it's why this is pointed at the small mutable set
 //! rather than at everything.
 
-use crate::backup::heads::{self, BrokenRepos, Copied};
+use crate::backup::heads::{self, BrokenDirs, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection, is_package_version};
 use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
@@ -162,10 +162,11 @@ fn manifest_key(id: &str) -> Result<String> {
 /// counted in `run` and don't stop the pass — the manifest just comes back
 /// `complete: false`.
 ///
-/// With packs or blobs among the `classes`, what names them is read first and
-/// written last (see [`super::heads`]), and a repo with a pack that couldn't
-/// be captured is left without its `packs.json` and `refs.json`: restoring
-/// the snapshot then keeps the live ones.
+/// With packs, assets or blobs among the `classes`, what names them is read
+/// first and written last (see [`super::heads`]). A repo with a pack that
+/// couldn't be captured is left without its `packs.json` and `refs.json`, and a
+/// release with such an asset without its metadata: restoring the snapshot then
+/// keeps the live ones.
 #[allow(clippy::too_many_arguments)] // Two (backend, cipher) pairs plus the id, classes and run: every one of them is a genuinely independent input, and bundling them into a struct would only move the same list somewhere less obvious.
 pub async fn capture(
     src: &Arc<dyn Backend>,
@@ -201,13 +202,15 @@ pub async fn capture(
 
     let failures_before = run.failures_total;
     let batch_size = concurrency.max(1);
-    let captures_named = classes.contains(&Class::Git) || classes.contains(&Class::Lfs);
+    let captures_named = [Class::Git, Class::Lfs, Class::Releases]
+        .iter()
+        .any(|class| classes.contains(class));
     let heads = if captures_named {
         Some(heads::read(src, None, |class| classes.contains(&class), batch_size, run).await?)
     } else {
         None
     };
-    let mut broken = BrokenRepos::default();
+    let mut broken = BrokenDirs::default();
 
     // Paged, not one flat listing: the entity set is small on a small
     // instance and millions of objects on a large one, and this pass has to
@@ -278,7 +281,12 @@ pub async fn capture(
     }
 
     if let Some(heads) = heads {
-        let (objects, bytes) = heads::write(heads, broken, batch_size, run, |key, sealed| {
+        let dest_prefix = format!("{prefix}/");
+        let at_dest = Destination {
+            backend: dest,
+            prefix: &dest_prefix,
+        };
+        let (objects, bytes) = heads::write(heads, broken, at_dest, batch_size, run, |key, sealed| {
             let src_cipher = Arc::clone(src_cipher);
             let dest = Arc::clone(dest);
             let dest_cipher = Arc::clone(dest_cipher);

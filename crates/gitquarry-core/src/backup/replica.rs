@@ -21,11 +21,12 @@
 //!
 //! ## What is copied out of order
 //!
-//! `refs.json`, `packs.json` and the package version records are read before
-//! the walk and written after it, so a push or a publish during the run never
-//! leaves the replica naming a pack or a blob it lacks; see [`super::heads`].
-//! When a pack of a repo fails to copy, the replica keeps that repo's
-//! previous `refs.json`.
+//! `refs.json`, `packs.json`, the releases' metadata and the package version
+//! records are read before the walk and written after it, so a push, an upload
+//! or a publish during the run never leaves the replica naming a pack, an asset
+//! or a blob it lacks; see [`super::heads`]. When a pack of a repo fails to copy
+//! or a repack replaces it first, the replica keeps that repo's previous
+//! `refs.json`; the same goes for a release and its assets.
 //!
 //! ## What gets skipped
 //!
@@ -43,7 +44,7 @@
 //! replica instead of instantly mirrored into it. Removing them is a
 //! separate, opt-in, grace-guarded prune.
 
-use crate::backup::heads::{self, BrokenRepos, Copied};
+use crate::backup::heads::{self, BrokenDirs, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection};
 use crate::backup::pager::KeyPages;
 use crate::backup::report::BackupRun;
@@ -138,7 +139,7 @@ pub async fn sync(
 
     let batch = concurrency.max(1) * 4;
     let heads = heads::read(src, Some(dest), |class| selection.includes(class), batch, run).await?;
-    let mut broken = BrokenRepos::default();
+    let mut broken = BrokenDirs::default();
 
     // The whole bucket, not a list of known prefixes: a prefix nobody
     // taught this module about is exactly the data `Class::Unknown` exists
@@ -181,7 +182,11 @@ pub async fn sync(
         run_batch(src, dest, pending, &mut broken, run).await;
     }
 
-    heads::write(heads, broken, batch, run, |key, sealed| {
+    let at_dest = Destination {
+        backend: dest,
+        prefix: "",
+    };
+    heads::write(heads, broken, at_dest, batch, run, |key, sealed| {
         let dest = Arc::clone(dest);
         async move {
             let outcome = put_small(dest.as_ref(), &key, sealed, true).await;
@@ -230,7 +235,7 @@ async fn run_batch(
     src: &Arc<dyn Backend>,
     dest: &Arc<dyn Backend>,
     batch: Vec<Work>,
-    broken: &mut BrokenRepos,
+    broken: &mut BrokenDirs,
     run: &mut BackupRun,
 ) {
     let concurrent = batch.len();
