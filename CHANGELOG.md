@@ -369,6 +369,7 @@ serves for the running version.
 - A tag made from the web UI or with a release in the API always has its commits in the bucket: one made while its branch was deleted and `gitquarry repack` ran could name a commit that was gone, and the repo no longer synced.
 - A forced sync that overwrites this repo's branch or tag keeps the overwritten commits restorable when the bucket's answer was lost: it was reported as not done, and the next `gitquarry repack` could delete them.
 - Creating a release and its tag through the API no longer stops at "the tag already exists", with the tag made and no release, when the bucket's answer to the tag was lost. The same goes for a tag made in the web UI.
+- A push that reached the bucket is accepted even if storing it ended in an error; one that didn't is still a server error.
 
 ### Security
 

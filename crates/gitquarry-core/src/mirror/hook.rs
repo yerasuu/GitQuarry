@@ -328,6 +328,7 @@ fn merges_cleanly(fresh: &Manifest, updates: &[RefUpdate]) -> bool {
 /// Whether `manifest` already holds what `updates` ask for. After a
 /// `Conflict` that means the push landed: the S3 client resends a request
 /// whose response was lost, and the resend conflicts with the first one.
+/// After an error too, when no resend got an answer either.
 fn landed_already(manifest: &Manifest, updates: &[RefUpdate]) -> bool {
     updates.iter().all(|u| match manifest.refs.get(&u.refname) {
         Some(sha) => *sha == u.new,
@@ -589,11 +590,18 @@ pub(crate) async fn receive(
         let new_tips = updates.iter().filter(|u| !is_zero_sha(&u.new)).map(|u| u.new.as_str());
         uploaded_bytes = upload_new_objects(&store, git_dir, &new_manifest, new_tips).await?;
         apply_updates(&mut new_manifest, updates);
-        if store.put_manifest(&new_manifest, etag.as_deref()).await? == Cas::Ok {
+        let stored = store.put_manifest(&new_manifest, etag.as_deref()).await;
+        if matches!(stored, Ok(Cas::Ok)) {
             landed = true;
             break;
         }
-        (new_manifest, etag) = store.get_manifest().await?;
+        let now = store.get_manifest().await;
+        if let Err(e) = stored
+            && !now.as_ref().is_ok_and(|(now, _)| landed_already(now, updates))
+        {
+            return Err(e);
+        }
+        (new_manifest, etag) = now?;
         landed = landed_already(&new_manifest, updates);
         if landed || !merges_cleanly(&new_manifest, updates) {
             break;

@@ -38,6 +38,8 @@ enum Race {
     /// The armed write lands but answers `Conflict`, as one does when the S3
     /// client resends a request whose response was lost.
     LandsAsConflict,
+    /// The armed write lands, and then reports a failure.
+    LandsThenFails,
     /// The armed write waits: whoever makes it has its pack in the bucket
     /// and its refs not yet.
     Held { reached: Arc<Notify>, go: Arc<Notify> },
@@ -97,6 +99,10 @@ impl Backend for Racing {
             Some(Race::LandsAsConflict) => {
                 assert_eq!(self.inner.put_cas(key, body, expected_etag).await?, Cas::Ok);
                 Ok(Cas::Conflict)
+            }
+            Some(Race::LandsThenFails) => {
+                assert_eq!(self.inner.put_cas(key, body, expected_etag).await?, Cas::Ok);
+                anyhow::bail!("no answer to the write of {key}")
             }
             Some(Race::Held { reached, go }) => {
                 reached.notify_one();
@@ -501,16 +507,18 @@ async fn a_merge_survives_a_repack_that_saw_its_pack_but_not_its_ref() {
 }
 
 #[tokio::test]
-async fn a_pushed_commit_whose_write_landed_but_answered_conflict_is_accepted() {
-    let fx = Fixture::new().await;
-    fx.racing.arm(Race::LandsAsConflict);
+async fn a_pushed_commit_whose_write_landed_unanswered_is_accepted() {
+    for race in [Race::LandsAsConflict, Race::LandsThenFails] {
+        let fx = Fixture::new().await;
+        fx.racing.arm(race);
 
-    let page = fx.commit_to_feature().await;
+        let page = fx.commit_to_feature().await;
 
-    assert!(fx.racing.fired());
-    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
-    assert_ne!(fx.manifest().await.refs[FEATURE], fx.feature);
-    fx.assert_sound().await;
+        assert!(fx.racing.fired());
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+        assert_ne!(fx.manifest().await.refs[FEATURE], fx.feature);
+        fx.assert_sound().await;
+    }
 }
 
 #[tokio::test]
