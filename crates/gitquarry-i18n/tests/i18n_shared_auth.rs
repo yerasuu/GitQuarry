@@ -20,7 +20,7 @@ fn user_deleted_differs_by_locale() {
 fn key_already_associated_differs_by_locale() {
     assert_eq!(
         key_already_associated(Locale::Es),
-        "esa clave ya esta asociada a otro usuario"
+        "esa clave no se puede añadir: comprueba que sea tuya y que no esté ya en uso"
     );
     assert_ne!(key_already_associated(Locale::Es), key_already_associated(Locale::En));
 }

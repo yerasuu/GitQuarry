@@ -35,31 +35,33 @@ msg!(
 );
 
 msg!(
-    /// A pubkey fingerprint already claimed by a different user — confirmed
-    /// duplicated verbatim across `auth::domain::user::{create,add_pubkey}`.
+    /// `auth::domain::user::add_pubkey`: the fingerprint is already claimed.
+    /// Never says by whom, not even that it is someone else, since whoever
+    /// tries another person's key would learn that they have an account here.
     key_already_associated() {
-        Locale::Es => "esa clave ya esta asociada a otro usuario",
-        Locale::En => "that key is already associated with another user",
+        Locale::Es => "esa clave no se puede añadir: comprueba que sea tuya y que no esté ya en uso",
+        Locale::En => "that key can't be added: check that it is yours and not already in use",
     }
 );
 
 msg!(
     /// `auth::domain::user::reject_if_claimed_as_secondary`: the address is
-    /// already somebody's additional email, so claiming it as a primary
-    /// would put the same address in two indexes at once.
+    /// already this same account's additional email, so claiming it as its
+    /// primary would put it in two indexes at once. Another account's gets
+    /// [`email_already_associated`] instead.
     email_claimed_as_secondary() {
-        Locale::Es => "esa direccion ya figura como correo adicional de una cuenta; quitala de alli primero",
-        Locale::En => "that address is already an account's additional email; remove it there first",
+        Locale::Es => "esa dirección ya figura como correo adicional de esta cuenta; quítala de ahí primero",
+        Locale::En => "that address is already this account's additional email; remove it there first",
     }
 );
 
 msg!(
-    /// `auth::domain::user::add_secondary_email`: the email is already
-    /// claimed by a different user, either as their primary `email` or one
-    /// of their own `secondary_emails`.
+    /// `auth::domain::user::{set_email,add_secondary_email}`: the email is
+    /// already claimed, as a primary or an additional one. Never says by
+    /// whom, for the reason [`key_already_associated`] gives.
     email_already_associated() {
-        Locale::Es => "ese email ya esta asociado a otro usuario",
-        Locale::En => "that email is already associated with another user",
+        Locale::Es => "ese email no se puede usar: comprueba que sea tuyo y que no esté ya en uso",
+        Locale::En => "that email can't be used: check that it is yours and not already in use",
     }
 );
 

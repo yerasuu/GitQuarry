@@ -727,6 +727,7 @@ serves for the running version.
   compose adapter.
 - The token form at `/_account/pat` answers the same for a repo you can't open as for one that doesn't exist; before, it created the token and so told any account which private repos there are. That page and `GET /_api/v1/whoami` no longer give the name of a repo the token's owner can't read, for example after losing access to it: the page shows `?` and `whoami` a `null` `repo`.
 - `/_avatar/<user>` answers the 404 of an unknown user, and logs the error, when the stored image is missing or unreadable; the 500 it gave told that the account exists. `/_profile/<name>` reads as much from the bucket for a name nobody has as for an account with nothing public, which used to take longer.
+- Adding an SSH key or an email address that is already in use no longer says that it belongs to another user.
 
 ### Upgrade notes
 

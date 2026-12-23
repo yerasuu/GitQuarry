@@ -82,3 +82,28 @@ async fn a_secondary_removal_leaves_the_address_free_for_another_account() {
         .map(|u| u.username);
     assert_eq!(resolved.as_deref(), Some("bob"));
 }
+
+/// Which index refused the address would tell an account whether it is
+/// somebody's primary or additional one, so only its own is told apart.
+#[tokio::test]
+async fn a_refusal_says_the_same_of_any_address_another_account_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    account(&ctx, "bob", Some("bob@example.com")).await;
+    account(&ctx, "alice", None).await;
+    for (username, email) in [("bob", "bob-alt@example.com"), ("alice", "alice-alt@example.com")] {
+        user::add_secondary_email(&ctx, username, email, Locale::En)
+            .await
+            .unwrap();
+    }
+
+    let refusal = async |email: &str| {
+        user::set_email(&ctx, "alice", Some(email), Locale::En)
+            .await
+            .unwrap_err()
+            .to_string()
+    };
+    let primary = refusal("bob@example.com").await;
+    assert_eq!(refusal("bob-alt@example.com").await, primary);
+    assert_ne!(refusal("alice-alt@example.com").await, primary);
+}

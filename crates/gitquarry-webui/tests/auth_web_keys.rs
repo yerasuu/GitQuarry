@@ -149,3 +149,20 @@ async fn a_keys_post_without_the_session_csrf_token_is_refused() {
     assert_eq!(response.status, StatusCode::SEE_OTHER);
     assert_eq!(response.location(), "/_login?return_to=/_account/keys");
 }
+
+#[tokio::test]
+async fn a_key_in_use_is_refused_without_saying_it_is_another_users() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, session) = app_with_alice(dir.path()).await;
+    gitquarry_test_support::account(&ctx, "bob", None).await;
+    gitquarry_core::auth::domain::user::add_pubkey(&ctx, "bob", PUBKEY, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+
+    let fields = [("keys_action", "add_pubkey"), ("pubkey", PUBKEY), ("reauth", PASSWORD)];
+    let html = session.post(&app, "/_account/keys", &fields).await.body;
+    assert!(html.contains("flash-err"), "{html}");
+    assert!(html.contains("check that it is yours"), "{html}");
+    assert!(!html.contains("another user"), "{html}");
+    assert!(stored_pubkeys(&ctx).await.is_empty());
+}

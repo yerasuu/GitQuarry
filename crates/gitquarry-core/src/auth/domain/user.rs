@@ -112,7 +112,7 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
         secondary_emails: Default::default(),
         saved_filters: Default::default(),
     };
-    reject_if_claimed_as_secondary(ctx, user.email.as_deref(), locale).await?;
+    reject_if_claimed_as_secondary(ctx, username, user.email.as_deref(), locale).await?;
     if let Some(op) = user.email_claim_op()? {
         ops.push(op);
     }
@@ -221,24 +221,26 @@ async fn invalidate_cached_signatures(ctx: &AppContext) {
 /// commit-author matching (avatars, GPG-verified-signer attribution) for
 /// the account that had it all along.
 ///
-/// Rejected even when it is the caller's own secondary: promoting one
-/// would have to release the secondary claim in the same breath, and a
-/// half-done promotion leaves exactly the split-brain this guards against.
-/// Removing it from the additional addresses first is one extra step and
-/// leaves nothing to get wrong.
+/// Rejected even when it is `username`'s own secondary, the only case the
+/// message says so, since whose address it is otherwise isn't theirs to know:
+/// promoting one would have to release the secondary claim in the same
+/// breath, and a half-done promotion leaves exactly the split-brain this
+/// guards against. Removing it from the additional addresses first is one
+/// extra step and leaves nothing to get wrong.
 async fn reject_if_claimed_as_secondary(
     ctx: &AppContext,
+    username: &str,
     email: Option<&str>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<()> {
     let Some(email) = email else { return Ok(()) };
-    if access::resolve_by_secondary_email(ctx.backend().as_ref(), &ctx.cipher, email)
-        .await?
-        .is_some()
-    {
-        bail!("{}", gitquarry_i18n::shared::auth::email_claimed_as_secondary(locale));
+    match access::resolve_by_secondary_email(ctx.backend().as_ref(), &ctx.cipher, email).await? {
+        None => Ok(()),
+        Some(holder) if holder.username == username => {
+            bail!("{}", gitquarry_i18n::shared::auth::email_claimed_as_secondary(locale))
+        }
+        Some(_) => bail!("{}", gitquarry_i18n::shared::auth::email_already_associated(locale)),
     }
-    Ok(())
 }
 
 /// Sets (or, with `None`, clears) `username`'s primary `email`.
@@ -272,7 +274,7 @@ pub async fn set_email(
     if user.email == email {
         return Ok(Cas::Ok);
     }
-    reject_if_claimed_as_secondary(ctx, email.as_deref(), locale).await?;
+    reject_if_claimed_as_secondary(ctx, username, email.as_deref(), locale).await?;
 
     let previous = user.clone();
     let mut user = user;

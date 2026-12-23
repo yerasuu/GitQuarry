@@ -192,3 +192,27 @@ async fn an_unreadable_avatar_answers_exactly_like_an_unknown_user() {
         assert_eq!(page.body, unknown.body);
     }
 }
+
+/// Saying so would let anyone test whose address has an account here.
+#[tokio::test]
+async fn an_email_in_use_is_refused_without_saying_it_is_another_users() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    user(&ctx, "alice", false).await;
+    gitquarry_test_support::account(&ctx, "bob", Some("bob@example.com")).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let session = Session::login(&app, "alice").await;
+
+    for fields in [
+        [("email_action", "set_email"), ("email", "bob@example.com")],
+        [
+            ("email_action", "add_secondary_email"),
+            ("secondary_email", "bob@example.com"),
+        ],
+    ] {
+        let html = session.post(&app, "/_account/profile/emails", &fields).await.body;
+        assert!(html.contains("flash-err"), "{html}");
+        assert!(html.contains("check that it is yours"), "{html}");
+        assert!(!html.contains("another user"), "{html}");
+    }
+}
