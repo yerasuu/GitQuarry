@@ -61,33 +61,59 @@ pub fn owners_for_path<'a>(rules: &'a [Rule], path: &str) -> &'a [String] {
 /// behavior a caller matching whole names (e.g. branch names, not file
 /// paths) wants, rather than CODEOWNERS' own path conventions.
 pub fn segments_match(pattern: &str, candidate: &str) -> bool {
-    let pattern_segs: Vec<&str> = pattern.split('/').collect();
-    let candidate_segs: Vec<&str> = candidate.split('/').collect();
-    match_segments(&pattern_segs, &candidate_segs)
+    match_segments(pattern.split('/'), candidate.split('/'), segment_glob)
 }
 
 fn matches(pattern: &str, path: &str) -> bool {
     let pattern = pattern.strip_prefix('/').unwrap_or(pattern);
     if let Some(dir) = pattern.strip_suffix('/') {
-        return path == dir || path.starts_with(&format!("{dir}/"));
+        return path
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
     }
     if !pattern.contains('/') {
         let basename = path.rsplit('/').next().unwrap_or(path);
         return segment_glob(pattern, basename);
     }
-    let pattern_segs: Vec<&str> = pattern.split('/').collect();
-    let path_segs: Vec<&str> = path.split('/').collect();
-    match_segments(&pattern_segs, &path_segs)
+    segments_match(pattern, path)
 }
 
-/// Segment-by-segment match, `**` (its own path segment) allowed to
-/// consume zero or more path segments — the standard recursive shape a
-/// small gitignore-style matcher uses.
-fn match_segments(pattern: &[&str], path: &[&str]) -> bool {
-    match pattern.first() {
-        None => path.is_empty(),
-        Some(&"**") => match_segments(&pattern[1..], path) || (!path.is_empty() && match_segments(pattern, &path[1..])),
-        Some(seg) => !path.is_empty() && segment_glob(seg, path[0]) && match_segments(&pattern[1..], &path[1..]),
+/// Whether the segments of `pattern` match all of `path`'s, in order: `**` (a
+/// segment of its own) takes zero or more of them, and any other takes one
+/// that `segment` accepts.
+///
+/// Patterns come from whoever can push, so this neither recurses nor
+/// allocates, and calls `segment` at most once per pair of segments. On a
+/// mismatch only the last `**` takes one more segment: an earlier one taking
+/// more would leave less of `path` for the same rest of the pattern.
+pub fn match_segments<'p, 't>(
+    mut pattern: impl Iterator<Item = &'p str> + Clone,
+    mut path: impl Iterator<Item = &'t str> + Clone,
+    segment: impl Fn(&str, &str) -> bool,
+) -> bool {
+    let mut last_double_star = None;
+    loop {
+        let wanted = pattern.next();
+        if wanted == Some("**") {
+            last_double_star = Some((pattern.clone(), path.clone()));
+            continue;
+        }
+        let matched = match (wanted, path.next()) {
+            (None, None) => return true,
+            // No `**` can make up for a path that is already too short.
+            (Some(_), None) => return false,
+            (None, Some(_)) => false,
+            (Some(wanted), Some(name)) => segment(wanted, name),
+        };
+        if matched {
+            continue;
+        }
+        let Some((after, rest)) = &mut last_double_star else {
+            return false;
+        };
+        rest.next();
+        pattern = after.clone();
+        path = rest.clone();
     }
 }
 

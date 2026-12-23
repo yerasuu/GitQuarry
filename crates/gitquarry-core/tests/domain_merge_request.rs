@@ -1403,6 +1403,14 @@ async fn an_oversize_codeowners_stops_the_merge() {
     assert_codeowners_blocks_merge("100644 blob", &content, "is over 3 MiB").await;
 }
 
+/// The longest pattern that fits: whoever can push it must not be able to
+/// take the server down with the next merge.
+#[tokio::test]
+async fn a_codeowners_of_nothing_but_double_stars_does_not_stop_the_server() {
+    let content = format!("{}100644 @dave\n", "**/".repeat(1_000_000));
+    assert_codeowners_blocks_merge("100644 blob", &content, "dave").await;
+}
+
 /// Merges `feature` into `main` with a stand-in tracker configured and
 /// returns the merged notification it received, if any. `default_branch` is
 /// the manifest's `head`; the push is fire-and-forget (`tokio::spawn`), so
