@@ -273,6 +273,22 @@ async fn a_branch_and_a_tag_deleted_here_are_restored_here() {
 /// synced: the next run sees a tag new to the forge, which a bidirectional
 /// mirror pushes, and no run deletes it again.
 #[tokio::test]
+async fn a_tag_restored_into_a_repo_without_head_does_not_become_it() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::Bidirectional).await;
+    f.deleted_on_the_forge(&[TAG]).await;
+    let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
+    manifest.head = None;
+    f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+
+    f.restore(DeletionSide::Local, TAG).await.unwrap();
+
+    let (manifest, _) = f.repo.remote.get_manifest().await.unwrap();
+    assert_eq!(manifest.refs.get(TAG), Some(&h.c));
+    assert_eq!(manifest.head, None);
+}
+
+#[tokio::test]
 async fn a_bidirectional_mirror_pushes_a_tag_restored_here_and_never_deletes_it() {
     let h = history().await;
     let f = Fixture::new(&h, SyncDirection::Bidirectional).await;

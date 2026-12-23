@@ -191,7 +191,8 @@ redundant `Record` next tick.
   Each attempt re-reads the manifest and leaves out, as an `Error` of that ref
   alone, one that no longer holds the sha the run planned against, one whose
   name can't coexist with another (`a` and `a/b`), and one whose history is
-  incomplete here. A failed upload or manifest write fails every ref of the
+  incomplete here. A pulled branch becomes `HEAD` when it names no
+  branch; a tag never does. A failed upload or manifest write fails every ref of the
   batch and moves none.
   The manifest goes before the bare repo: a ref moved only in the bare repo
   would look in sync to the next run, which would record it and never write it.

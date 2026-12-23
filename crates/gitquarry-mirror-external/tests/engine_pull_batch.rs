@@ -197,6 +197,13 @@ impl World {
         std::mem::take(&mut self.watched.writes.lock().unwrap())
     }
 
+    async fn edit_manifest(&self, change: impl FnOnce(&mut Manifest)) {
+        let (mut manifest, etag) = self.repo.remote.get_manifest().await.unwrap();
+        change(&mut manifest);
+        let cas = self.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        assert_eq!(cas, Cas::Ok);
+    }
+
     /// Makes another host push `name` at `sha`, objects and all, right before
     /// the sweep's next manifest write.
     async fn race(&self, name: &str, sha: &str) {
@@ -413,4 +420,36 @@ async fn a_served_mirror_ahead_of_the_manifest_recovers_on_the_next_sweep() {
     assert_eq!(report.failure_summary(), None);
     assert_eq!(w.holds("refs/heads/stray").await, Some(pulled));
     w.assert_bucket_is_whole().await;
+}
+
+#[tokio::test]
+async fn a_pulled_tag_never_becomes_head() {
+    let w = World::new().await;
+    git(&w.target, &["update-ref", "-d", "refs/heads/main"]).await;
+    git(&w.target, &["update-ref", "refs/tags/v1", &w.base]).await;
+    w.edit_manifest(|m| *m = Manifest::default()).await;
+
+    assert_eq!(w.sync().await.pulled, 1);
+    assert_eq!(w.manifest().await.head, None);
+
+    w.forge_gets(&["refs/heads/dev"], "dev\n").await;
+    assert_eq!(w.sync().await.pulled, 1);
+    assert_eq!(w.manifest().await.head.as_deref(), Some("refs/heads/dev"));
+}
+
+#[tokio::test]
+async fn a_head_left_on_a_tag_moves_to_the_next_branch_pulled() {
+    let w = World::new().await;
+    let base = w.base.clone();
+    w.edit_manifest(|m| {
+        m.refs = [("refs/tags/v1".to_string(), base)].into();
+        m.head = Some("refs/tags/v1".to_string());
+    })
+    .await;
+    git(&w.target, &["update-ref", "-d", "refs/heads/main"]).await;
+    w.forge_gets(&["refs/heads/dev"], "dev\n").await;
+
+    assert_eq!(w.sync().await.pulled, 1);
+
+    assert_eq!(w.manifest().await.head.as_deref(), Some("refs/heads/dev"));
 }

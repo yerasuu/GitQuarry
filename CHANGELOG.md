@@ -199,6 +199,9 @@ serves for the running version.
   run compares it again. A push to another ref no longer makes the pull fail.
 - A pull whose write to the bucket failed is retried by the next sweep; it
   could be recorded as in sync without ever having been stored.
+- A mirror pull or a restore into a repo without a default branch no longer
+  makes a tag the default "branch", which left clones on a detached `HEAD`. One
+  already left that way moves to the next branch the mirror pulls.
 - `gitquarry healthcheck` ignores the proxy settings Docker can put in a container's environment, which made a healthy server look down.
 - A branch, tag or commit that doesn't exist answers 404 in every view and download, and a submodule opened as a file or folder says what it is, instead of a 500.
 - The file list shows the last commit of files and folders whose name has quotes, tabs or non-ASCII letters; it was blank.

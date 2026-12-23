@@ -258,9 +258,7 @@ async fn recreate_local(resolved: &ResolvedRepo, bare_repo: &std::path::Path, re
             None => {}
         }
         manifest.refs.insert(ref_name.clone(), sha.clone());
-        if manifest.head.is_none() {
-            manifest.head = Some(ref_name.clone());
-        }
+        crate::pulled_refs::give_head(&mut manifest, ref_name);
         match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => {
                 // Best-effort: the manifest is what every reader goes by,

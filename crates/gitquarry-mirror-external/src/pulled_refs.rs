@@ -6,6 +6,7 @@
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::remote::Manifest;
 use std::collections::BTreeMap;
 use std::path::Path;
 use tracing::warn;
@@ -81,9 +82,6 @@ async fn write_unsettled(
             *outcome = settle_against(&manifest.refs, pull);
             if outcome.is_none() {
                 manifest.refs.insert(pull.ref_name.clone(), pull.sha.clone());
-                if manifest.head.is_none() {
-                    manifest.head = Some(pull.ref_name.clone());
-                }
             }
         }
         let unsettled: Vec<&PulledRef> = pulled
@@ -93,6 +91,9 @@ async fn write_unsettled(
             .collect();
         if unsettled.is_empty() {
             return Ok(());
+        }
+        for pull in &unsettled {
+            give_head(&mut manifest, &pull.ref_name);
         }
 
         // A tip another host pushed since this mirror was synced has no
@@ -148,6 +149,16 @@ async fn write_unsettled(
         }
     }
     bail!("too many CAS conflicts persisting pulled refs to S3 (giving up after {MANIFEST_CAS_MAX_RETRIES} attempts)")
+}
+
+/// Points a `HEAD` that names no branch at `ref_name`, if that is one. Never at
+/// a tag: a clone would check it out detached, and nothing moves `HEAD` off it
+/// but the owner. Earlier versions did leave it on one.
+pub(crate) fn give_head(manifest: &mut Manifest, ref_name: &str) {
+    let is_branch = |name: &str| name.starts_with("refs/heads/");
+    if is_branch(ref_name) && !manifest.head.as_deref().is_some_and(is_branch) {
+        manifest.head = Some(ref_name.to_string());
+    }
 }
 
 /// `None` when `pull` can be written over `refs`, its outcome otherwise.
