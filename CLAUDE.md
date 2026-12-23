@@ -122,6 +122,9 @@ Development doesn't wait for the heavy tests.
    branch, forward on `develop`, never rewriting it; validate again.
 5. `master` and release tags only from a commit tagged `rtx-ok/`. Stress runs: `scripts/rtx.sh stress`.
 
+Any number of branches can queue for validation. What they leave behind doesn't pile up: once a branch is
+integrated, its remote directory goes (`scripts/rtx.sh clean <name>`).
+
 ## Commits
 
 - One logical change each. Message is one line, imperative, no body.
