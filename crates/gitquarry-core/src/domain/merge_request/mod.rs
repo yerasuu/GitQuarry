@@ -13,7 +13,7 @@
 //! `storage::remote::Remote::copy_contents_to` — a one-time full re-encrypt copy,
 //! nothing shared afterward) — there's no other path for the target's mirror
 //! to see a fork's objects, so [`diff`]/[`merge`] fetch them on demand via
-//! [`crate::git::fetch_local`] into a scratch ref, never persisted to the
+//! [`crate::git::fetch_local`], under no ref and never persisted to the
 //! target's own manifest (see [`fetch_source_ref`]'s own doc comment).
 //!
 //! Every refusal made on purpose is a [`Rejection`], so a caller can tell
@@ -821,22 +821,15 @@ pub struct MrDiff {
     pub head_sha: Option<String>,
 }
 
-/// Scratch ref a cross-fork MR's source objects land under, in the
-/// *target*'s mirror — namespaced under `refs/quarry/` so it can never
-/// collide with a real branch/tag the target repo's own manifest tracks.
-fn shadow_ref(number: u64) -> String {
-    format!("refs/quarry/mr/{number}")
-}
-
 /// For a same-repo MR, `mr.source_branch` is already a local ref in
 /// `git_dir` — no fetch needed. For a cross-fork one, opens the fork's own
-/// mirror (a different repo uid, so this can't deadlock against the
-/// target's mirror lock the caller already holds — see [`diff`]'s own doc
-/// comment on that) and [`crate::git::fetch_local`]s `source_branch` into
-/// `git_dir` under [`shadow_ref`], returning that ref's name to diff/merge
-/// against instead. Never written to the target's own manifest — it's
-/// scratch, fine that the next `mirror::sync_bare_repo_from_s3` deletes it;
-/// re-fetching is idempotent (already-present objects are skipped).
+/// mirror and [`crate::git::fetch_local`]s `source_branch` into `git_dir`,
+/// returning the commit to diff/merge against instead. Only adds objects, so
+/// holding the target's lock shared is enough.
+///
+/// Waiting for the fork's lock with the target's held can't deadlock: it is
+/// always taken after its parent's ([`create`] only accepts a fork of the
+/// target), and a repo is never a fork of one of its own forks.
 async fn fetch_source_ref(
     ctx: &AppContext,
     target: &ResolvedRepo,
@@ -850,10 +843,13 @@ async fn fetch_source_ref(
         uid: mr.source_repo.clone(),
         remote: ctx.remote_for_uid(&mr.source_repo),
     };
-    let source_mirror = ctx.open_mirror(&source).await?;
-    let local_ref = shadow_ref(mr.number);
-    git::fetch_local(git_dir, &source_mirror.path, &mr.source_branch, &local_ref).await?;
-    Ok(local_ref)
+    let source_mirror = ctx.open_mirror_read(&source).await?;
+    git::fetch_local(
+        git_dir,
+        &source_mirror.path,
+        &format!("refs/heads/{}", mr.source_branch),
+    )
+    .await
 }
 
 /// The diff/commit-list an MR proposes: `target_branch` (base) vs

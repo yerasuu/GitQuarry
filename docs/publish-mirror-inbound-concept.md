@@ -277,8 +277,8 @@ Landing as a private MR:
   `publish_branches`: add it to the never-published check beside
   `NEVER_PUBLISHED_REF_PREFIXES` (as a heads-prefix rule, since it is under
   `refs/heads/`). Alternative considered: a fork-style holding repo as MR
-  source (`source_repo != target`, `fetch_source_ref` into
-  `refs/quarry/mr/<n>`, `[V]` `shadow_ref`). Cleaner isolation, but the
+  source (`source_repo != target`, `[V]` `fetch_source_ref`). Cleaner
+  isolation, but the
   fork must itself be a registered fork (`forked_from` check in
   `merge_request::create`) and public-origin objects would need a
   persistent second repo. Rejected for phase 1, listed in §9.

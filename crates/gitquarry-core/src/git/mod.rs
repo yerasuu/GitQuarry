@@ -297,36 +297,44 @@ pub async fn objects_complete(git_dir: &Path, sha: &str) -> Result<bool> {
     Ok(status.success())
 }
 
-/// Fetches `src_rev` from the local bare repo at `src_git_dir` into
-/// `dest_git_dir` under `local_ref` — a cross-fork merge request's target
-/// mirror pulling in the fork's objects, without the two repos sharing any
-/// storage (see `domain::merge_request`'s own doc comment: forks are fully
+/// Copies the objects of `src_ref` from the local bare repo at `src_git_dir`
+/// into `dest_git_dir` and returns the commit it points at — a cross-fork
+/// merge request's target mirror pulling in the fork's objects, without the
+/// two repos sharing any storage (see `domain::merge_request`'s own doc comment: forks are fully
 /// independent S3 prefixes and bare mirrors, there's no other path for one
-/// mirror to see another's objects). `local_ref` is never written back to
-/// `dest_git_dir`'s own manifest/CAS state — it's scratch, fine that the
-/// next `mirror::sync_bare_repo_from_s3` deletes it; the next `diff`/`merge`
-/// just re-fetches (idempotent, already-present objects are skipped).
+/// mirror to see another's objects). Already-present objects are skipped, so
+/// repeating it is cheap.
+///
+/// Writes no ref nor `FETCH_HEAD`: callers may hold the lock of `dest_git_dir`
+/// shared, which allows neither, and a ref left behind would refuse the next
+/// fetch after a force push. The caller must hold the lock of `src_git_dir`
+/// too, or the commit returned may not be the one fetched.
 ///
 /// `src_git_dir` is always a server-built path (`mirrors_root.join(uid)`),
-/// never client-controlled text; `src_rev` is a branch name the caller
-/// already ran through `validate::validate_rev` (no `:` in its accepted
-/// charset, so the `{src_rev}:{local_ref}` refspec below can't be
-/// ambiguous).
-pub async fn fetch_local(dest_git_dir: &Path, src_git_dir: &Path, src_rev: &str, local_ref: &str) -> Result<()> {
-    let refspec = format!("{src_rev}:{local_ref}");
-    stale_locks::clear_one(&dest_git_dir.join(format!("{local_ref}.lock"))).await;
+/// never client-controlled text; `src_ref` is the full name of a branch the
+/// caller already ran through `validate::validate_rev` (no `:` in its accepted
+/// charset, so it can't be read as a refspec with a destination).
+///
+/// # Errors
+///
+/// `src_ref` doesn't exist, or git fails.
+pub async fn fetch_local(dest_git_dir: &Path, src_git_dir: &Path, src_ref: &str) -> Result<String> {
+    let sha = browse::resolve_commit(src_git_dir, src_ref)
+        .await?
+        .with_context(|| format!("{src_ref} doesn't exist in {}", src_git_dir.display()))?;
     run(
         Some(dest_git_dir),
         &[
             OsStr::new("fetch"),
             OsStr::new("--no-tags"),
+            OsStr::new("--no-write-fetch-head"),
             OsStr::new("--end-of-options"),
             src_git_dir.as_os_str(),
-            OsStr::new(&refspec),
+            OsStr::new(src_ref),
         ],
     )
     .await?;
-    Ok(())
+    Ok(sha)
 }
 
 #[derive(Debug, PartialEq, Eq)]

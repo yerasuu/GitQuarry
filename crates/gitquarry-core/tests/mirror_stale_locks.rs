@@ -108,8 +108,8 @@ async fn a_mirror_left_half_configured_is_finished() {
     assert_eq!(git(&mirror, &["config", "--local", "gpg.format"]).await.trim(), "ssh");
 }
 
-/// The scratch ref of a merge request from a fork is written into a mirror
-/// that needs no sync.
+/// The objects of a merge request from a fork go into a mirror that needs no
+/// sync, so nothing clears its locks first.
 #[tokio::test]
 async fn an_abandoned_lock_does_not_stop_a_local_fetch() {
     let lab = Lab::new().await;
@@ -118,9 +118,11 @@ async fn an_abandoned_lock_does_not_stop_a_local_fetch() {
     let dest = lab.ctx.mirrors_root.join("dest");
     std::fs::create_dir_all(&dest).unwrap();
     git(&dest, &["init", "--bare", "--quiet", "."]).await;
-    abandon(dest.join("refs/quarry/mr/1.lock"));
+    for lock in ["packed-refs.lock", "HEAD.lock", "FETCH_HEAD.lock"] {
+        abandon(dest.join(lock));
+    }
 
-    fetch_local(&dest, &mirror, "main", "refs/quarry/mr/1").await.unwrap();
+    assert_eq!(fetch_local(&dest, &mirror, "refs/heads/main").await.unwrap(), sha);
 
-    assert_eq!(rev(&dest, "refs/quarry/mr/1").await, sha);
+    assert_eq!(rev(&dest, &format!("{sha}^{{commit}}")).await, sha);
 }

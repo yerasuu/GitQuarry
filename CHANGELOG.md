@@ -195,6 +195,8 @@ serves for the running version.
   written to them for 10 seconds.
 - Views of the same peer repo, and searches in it, no longer wait for one
   another: only a refresh of its local mirror makes them wait.
+- A merge request from a fork shows its changes again after its branch is force
+  pushed. Before, its page failed until the next push to the target repo.
 - A purge of the release trash, automatic or by hand, that stops before
   deleting anything (the release kept changing, or a record couldn't be read)
   leaves the record restorable. Before, it stayed marked as being purged and

@@ -11,7 +11,9 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
+use gitquarry_core::domain::merge_request as mrs;
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::merge_requests::MergeRequestMeta;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Work, account, git, send};
@@ -1119,4 +1121,53 @@ async fn a_source_fork_is_named_only_to_a_token_that_may_see_it() {
     for bearer in [&bob_both, &bob_target_only, &carol_both] {
         assert_eq!(named(bearer).await, Value::Null);
     }
+}
+
+/// `topic-merge` of `bob/proj`, a fork of the fixture's repo, into `main`.
+async fn open_from_fork(fx: &Fixture) -> (ResolvedRepo, MergeRequestMeta) {
+    let (bob, _) = gitquarry_core::auth::access::get_user(fx.ctx.backend().as_ref(), &fx.ctx.cipher, "bob")
+        .await
+        .unwrap();
+    let owner = gitquarry_core::storage::entities::OwnerRef::User(bob.unwrap().uid);
+    let fork = gitquarry_core::domain::repo::fork(&fx.ctx, &fx.resolved, "bob/proj", None, owner, Locale::En)
+        .await
+        .unwrap()
+        .unwrap();
+    let new = mrs::NewMergeRequest {
+        source_repo: &fork.uid,
+        source_branch: "topic-merge",
+        target_branch: "main",
+        title: "From a fork",
+        description: "d",
+        author: "bob",
+    };
+    let mr = mrs::create(&fx.ctx, &fx.resolved, new, Locale::En).await.unwrap();
+    (fork, mr)
+}
+
+/// Every view of a merge request from a fork runs under a shared lock, so
+/// several at once must neither fail one another nor leave a ref behind.
+#[tokio::test]
+async fn a_merge_request_from_a_fork_follows_a_rewritten_branch_without_writing_refs() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let (fork, mr) = open_from_fork(&fx).await;
+    let mirror = fx.ctx.open_mirror_read(&fx.resolved).await.unwrap();
+    let refs = git(&mirror.path, &["for-each-ref"]).await;
+    let probe = || mrs::diff(&fx.ctx, &fx.resolved, &mirror.path, &mr, u64::MAX);
+    assert_eq!(probe().await.unwrap().head_sha.as_ref(), Some(&fx.tips["topic-merge"]));
+
+    git(fx.work.path(), &["checkout", "-q", "topic-merge"]).await;
+    git(fx.work.path(), &["reset", "-q", "--hard", "main~1"]).await;
+    let rewritten = fx.work.commit(&[("shared.txt", "rewritten\n")], "rewritten").await;
+    fx.work.push(&fork, "refs/heads/main").await;
+
+    for diff in futures::future::join_all((0..8).map(|_| probe())).await {
+        let diff = diff.unwrap();
+        assert_eq!(diff.head_sha.as_ref(), Some(&rewritten));
+        assert!(diff.diff.contains("rewritten"), "{}", diff.diff);
+    }
+    let conflicts = mrs::conflicts(&fx.ctx, &fx.resolved, &mirror.path, &mr).await.unwrap();
+    assert_eq!(conflicts, Some(vec!["shared.txt".to_string()]));
+    assert_eq!(git(&mirror.path, &["for-each-ref"]).await, refs);
 }
