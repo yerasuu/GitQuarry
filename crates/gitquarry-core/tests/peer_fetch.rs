@@ -15,8 +15,9 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// Held by every test that keeps a peer hanging: the fetch slots are shared by
-/// the whole process, so two of these at once would starve each other.
+/// Held by every test that keeps a peer hanging, or that opens a mirror for
+/// long: the fetch slots are shared by the whole process, so two of these at
+/// once would starve each other.
 static HANGING_PEERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Another instance serving a public `acme/demo` whose one commit holds
@@ -882,6 +883,7 @@ async fn a_branch_that_became_a_folder_of_branches_is_followed() {
 /// Kept, the mirror would be served as if it still followed the peer.
 #[tokio::test]
 async fn a_mirror_whose_peer_goes_over_the_ref_limit_is_removed() {
+    let _turn = HANGING_PEERS.lock().await;
     let max = usize::try_from(PeerFetchLimits::default().max_refs).unwrap();
     let refs = ManyRefs::new(2, "refs/heads/b");
     let base = many_refs_remote(Arc::clone(&refs)).await;
@@ -891,7 +893,9 @@ async fn a_mirror_whose_peer_goes_over_the_ref_limit_is_removed() {
     let path = mirror.path.clone();
     drop(mirror);
     // As if the last fetch were long ago.
-    std::fs::remove_file(path.join("gitquarry-peer-fetch")).unwrap();
+    std::fs::File::open(path.join("gitquarry-peer-fetched"))
+        .and_then(|marker| marker.set_modified(std::time::UNIX_EPOCH))
+        .unwrap();
     refs.count.store(max + 1, Ordering::SeqCst);
 
     let err = ctx.open_remote_mirror_at("grower", &base, "acme/demo").await.map(drop);
@@ -956,6 +960,7 @@ async fn freeze_ref_writer(mirror: &Path) -> Frozen {
 /// with a whole one, and git can't tell that more was to come.
 #[tokio::test]
 async fn an_abandoned_fetch_leaves_no_mirror_with_part_of_the_refs() {
+    let _turn = HANGING_PEERS.lock().await;
     let count = 40_000;
     let refs = ManyRefs::new(count, &format!("refs/heads/{}", "b".repeat(61)));
     let base = many_refs_remote(refs).await;
