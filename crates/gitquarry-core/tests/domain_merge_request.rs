@@ -1365,6 +1365,44 @@ async fn an_unreadable_codeowners_stops_the_merge() {
     assert_eq!(get(&ctx, &target, 1).await.unwrap().unwrap().status, MrStatus::Open);
 }
 
+/// Merging `feature` into a `main` with the given `CODEOWNERS` is refused with
+/// a message that has `reason`, and leaves the merge request open.
+async fn assert_codeowners_blocks_merge(entry: &str, content: &str, reason: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    open_mr_against_codeowners(&ctx, &target, entry, content).await;
+
+    let merged = merge(
+        &ctx,
+        &target,
+        1,
+        "bob",
+        MergeStrategy::Merge,
+        gitquarry_i18n::Locale::En,
+    )
+    .await;
+    let Err(error) = merged else {
+        panic!("merged past a CODEOWNERS that wasn't read");
+    };
+    assert_eq!(Rejection::of(&error).map(Rejection::kind), Some(RejectionKind::Blocked));
+    assert!(error.to_string().contains(reason), "{error}");
+    assert_eq!(get(&ctx, &target, 1).await.unwrap().unwrap().status, MrStatus::Open);
+}
+
+/// git stores the target's path as the symlink's content, which parses as a
+/// rule with no owners.
+#[tokio::test]
+async fn a_symlinked_codeowners_stops_the_merge() {
+    assert_codeowners_blocks_merge("120000 blob", "docs/OWNERS", "is a symlink").await;
+}
+
+#[tokio::test]
+async fn an_oversize_codeowners_stops_the_merge() {
+    let content = "# filler\n".repeat(400 * 1024);
+    assert_codeowners_blocks_merge("100644 blob", &content, "is over 3 MiB").await;
+}
+
 /// Merges `feature` into `main` with a stand-in tracker configured and
 /// returns the merged notification it received, if any. `default_branch` is
 /// the manifest's `head`; the push is fire-and-forget (`tokio::spawn`), so

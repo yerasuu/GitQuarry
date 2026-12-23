@@ -38,7 +38,7 @@ use crate::storage::merge_requests::{
 };
 use crate::storage::remote::Remote;
 use crate::storage::uid::Uid;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use gitquarry_i18n::shared::merge_request as msg;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::time::now_stamp;
@@ -1156,6 +1156,51 @@ async fn merge_commit(
 /// to cover.
 const CODEOWNERS_PATH: &str = "CODEOWNERS";
 
+/// GitHub's own ceiling for the file, so one that works there works here.
+const MAX_CODEOWNERS_BYTES: u64 = 3 * 1024 * 1024;
+
+/// The rules of the `CODEOWNERS` at `target_sha`, the tip of `target_branch`;
+/// none when there is no such file (nothing, a folder, a submodule).
+///
+/// # Errors
+///
+/// A [`RejectionKind::Blocked`] when it is a symlink or over
+/// [`MAX_CODEOWNERS_BYTES`], or git failing to read it: taking any of those
+/// for no file would drop the reviewers it names without anyone noticing.
+async fn codeowners_rules(
+    git_dir: &Path,
+    target_branch: &str,
+    target_sha: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Vec<git::codeowners::Rule>> {
+    let root = git::browse::ls_tree(git_dir, target_sha, "")
+        .await
+        .context("looking for CODEOWNERS in the target branch")?;
+    let Some(entry) = root
+        .into_iter()
+        .find(|entry| entry.name == CODEOWNERS_PATH && entry.kind == "blob")
+    else {
+        return Ok(Vec::new());
+    };
+    // Not followed: its target can be a path outside the repo.
+    if entry.mode == "120000" {
+        return Err(reject(
+            RejectionKind::Blocked,
+            msg::merge_request_codeowners_is_symlink(locale, target_branch),
+        ));
+    }
+    let (bytes, cut_short) = git::browse::read_blob_capped(git_dir, &entry.sha, MAX_CODEOWNERS_BYTES)
+        .await
+        .context("reading CODEOWNERS of the target branch")?;
+    if cut_short {
+        return Err(reject(
+            RejectionKind::Blocked,
+            msg::merge_request_codeowners_too_large(locale, target_branch, MAX_CODEOWNERS_BYTES >> 20),
+        ));
+    }
+    Ok(git::codeowners::parse(&String::from_utf8_lossy(&bytes)))
+}
+
 /// `None` if every required approver (the repo's own `RepoConfig::required_reviewers`
 /// plus whoever `CODEOWNERS` names for a path this MR actually touches) has
 /// approved; `Some(missing)` — sorted, deduped — otherwise. The MR's own
@@ -1164,8 +1209,7 @@ const CODEOWNERS_PATH: &str = "CODEOWNERS";
 /// make such an MR permanently unmergeable. `CODEOWNERS` is read from the
 /// *target* branch's tree at `target_sha` (the state this MR would land
 /// against), same "target's rules apply" convention GitHub's own feature
-/// uses — no file there (nothing, a folder, a submodule) just means no
-/// path-based requirements, while one git fails to read is an error.
+/// uses; [`codeowners_rules`] says which files it refuses.
 async fn missing_required_reviewers(
     repo_config: &RepoConfig,
     git_dir: &Path,
@@ -1173,20 +1217,15 @@ async fn missing_required_reviewers(
     target_sha: &str,
     head_sha: &str,
     summary: &ReviewSummary,
+    locale: gitquarry_i18n::Locale,
 ) -> Result<Option<Vec<String>>> {
     let mut required: BTreeSet<String> = repo_config.required_reviewers.clone();
 
-    match git::browse::read_blob(git_dir, target_sha, CODEOWNERS_PATH).await {
-        Ok(bytes) => {
-            let content = String::from_utf8_lossy(&bytes);
-            let rules = git::codeowners::parse(&content);
-            for path in git::browse::diff_range_name_only(git_dir, target_sha, head_sha).await? {
-                required.extend(git::codeowners::owners_for_path(&rules, &path).iter().cloned());
-            }
+    let rules = codeowners_rules(git_dir, &mr.target_branch, target_sha, locale).await?;
+    if !rules.is_empty() {
+        for path in git::browse::diff_range_name_only(git_dir, target_sha, head_sha).await? {
+            required.extend(git::codeowners::owners_for_path(&rules, &path).iter().cloned());
         }
-        Err(e) if e.is::<git::browse::NoSuchPath>() => {}
-        // Taking a file that can't be read for no file would drop its reviewers.
-        Err(e) => return Err(e.context("reading CODEOWNERS of the target branch")),
     }
 
     required.remove(&mr.author);
@@ -1266,7 +1305,7 @@ async fn ready(
 
     let (repo_config, _etag) = target.remote.get_repo_config().await?;
     if let Some(missing) =
-        missing_required_reviewers(&repo_config, git_dir, &mr, &target_sha, &head_sha, &summary).await?
+        missing_required_reviewers(&repo_config, git_dir, &mr, &target_sha, &head_sha, &summary, locale).await?
     {
         let mut message = msg::merge_request_missing_required_reviewers(locale, &missing.join(", "));
         let mut without_grant =

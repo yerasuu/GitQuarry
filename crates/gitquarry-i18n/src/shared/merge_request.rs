@@ -106,6 +106,24 @@ msg!(
 );
 
 msg!(
+    /// `domain::merge_request::merge`, via `codeowners_rules`: the target
+    /// branch's `CODEOWNERS` is a symlink, which is never followed.
+    merge_request_codeowners_is_symlink(branch: &str) {
+        Locale::Es => "el CODEOWNERS de '{branch}' es un enlace simbolico, asi que no se sabe quien debe aprobar: reemplazalo por un archivo normal con un push a esa rama",
+        Locale::En => "CODEOWNERS on '{branch}' is a symlink, so its required reviewers can't be known: replace it with a regular file by pushing to that branch",
+    }
+);
+
+msg!(
+    /// `domain::merge_request::merge`, via `codeowners_rules`: the target
+    /// branch's `CODEOWNERS` is over the size that is read.
+    merge_request_codeowners_too_large(branch: &str, max_mib: u64) {
+        Locale::Es => "el CODEOWNERS de '{branch}' supera los {max_mib} MiB, asi que no se sabe quien debe aprobar: achicalo con un push a esa rama",
+        Locale::En => "CODEOWNERS on '{branch}' is over {max_mib} MiB, so its required reviewers can't be known: shorten it by pushing to that branch",
+    }
+);
+
+msg!(
     /// `domain::merge_request::edit_metadata`: a submitted reviewer username
     /// isn't an account with a grant on the repo. Says the same for a missing
     /// account and an ungranted one, so the field can't probe usernames; same
