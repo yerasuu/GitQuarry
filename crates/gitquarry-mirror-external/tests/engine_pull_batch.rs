@@ -884,3 +884,44 @@ async fn unsaved_commits_the_forge_force_pushed_away_are_reported_not_discarded(
     let served = w.ctx.open_mirror(&w.repo).await.unwrap();
     assert_eq!(ref_of(&served.path, LOST).await, Some(unsaved));
 }
+
+/// The hook of a push stores it from a process of its own, so for a while
+/// this one's cache still answers with the manifest from before.
+#[tokio::test]
+async fn a_push_the_cache_does_not_know_of_yet_is_not_rolled_back() {
+    let w = World::new().await;
+    w.configure(|m| m.direction = access::SyncDirection::Bidirectional)
+        .await;
+    let cached = AppContext {
+        backend: Arc::new(s3db::CachedBackend::new(
+            Arc::clone(&w.watched) as Arc<dyn Backend>,
+            s3db::CacheConfig::default(),
+        )),
+        mirrors_root: w.ctx.mirrors_root.clone(),
+        ..ctx_over(&w.other_host, w.root.path())
+    };
+    let repo = cached.resolve_repo("alice/source").await.unwrap().unwrap();
+    let served = cached.open_mirror(&repo).await.unwrap().path.clone();
+    let pushed = w.commit("pushed\n").await;
+    git(w.work.path(), &["branch", "-f", "main"]).await;
+    w.work.push(&w.repo, "refs/heads/main").await;
+    git(
+        &served,
+        &["fetch", "-q", &w.work.path().to_string_lossy(), "+HEAD:refs/heads/main"],
+    )
+    .await;
+    assert_eq!(
+        repo.remote.get_manifest().await.unwrap().0.refs["refs/heads/main"],
+        w.base
+    );
+    let mut mirror = w.stored().await;
+    mirror.remote_url = w.target.to_string_lossy().to_string();
+
+    let report = sync_mirror_once(&cached, &repo, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+
+    assert_eq!(report.failure_summary(), None);
+    assert_eq!(ref_of(&served, "refs/heads/main").await, Some(pushed.clone()));
+    assert_eq!(w.forge_holds("refs/heads/main").await, Some(pushed));
+}

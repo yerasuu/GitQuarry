@@ -204,10 +204,17 @@ saved.
   The manifest goes before the bare repo: a ref moved only in the bare repo
   would look in sync to the next run, which would record it and never write it.
   Refs left in that state by an earlier version are found before the ref loop
-  (`unsaved::take_back_unsaved_refs`: the bare repo differs from the manifest it
-  was last synced to), put back at the manifest's sha, and pulled again; every
-  mirror's `last_synced` that named the unsaved sha is corrected first, or the
-  ref would read as deleted here.
+  (`unsaved::take_back_unsaved_refs`: the bare repo differs both from the
+  manifest it was last synced to and from the one the bucket holds, read past
+  the cache, which doesn't know of a push for up to its TTL). First the
+  `last_synced` of every mirror of the repo is corrected for all of them,
+  whatever the mirror being synced tracks, or a ref would read as deleted here
+  once a manifest write drops it: removed for a ref the bucket doesn't have, set
+  to the manifest's sha when it named the unsaved one. Then the refs this mirror
+  can pull again without losing a commit (the remote is at the same sha or, for
+  a branch, ahead of it) are put back at the manifest's sha and pulled. The
+  others are neither pushed nor recorded by the run; one the remote holds at
+  another sha is reported `Diverged`.
 - **Push.** `git push --end-of-options <url> <ref>:<ref>` with no force. The
   crate also has `push_atomic_to_remote_url` and `push_atomic_with_leases`
   (`--atomic` plus `--force-with-lease=<ref>:<expected>`, an empty expected

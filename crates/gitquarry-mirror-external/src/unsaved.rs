@@ -62,7 +62,14 @@ pub(crate) async fn take_back_unsaved_refs(
     if unsaved.is_empty() {
         return Ok(Unsaved::default());
     }
-    let saved = synced_to.refs;
+    // A push is stored by the hook's process, which this one's cache doesn't
+    // see until it expires: the refs it moved are ahead of the manifest read
+    // above and saved all the same.
+    let saved = resolved.remote.get_manifest_uncached().await?.refs;
+    unsaved.retain(|name, sha| saved.get(name) != Some(sha));
+    if unsaved.is_empty() {
+        return Ok(Unsaved::default());
+    }
 
     for other in crate::domain::list(ctx, &resolved.uid).await? {
         let mut changes = RefChanges::default();

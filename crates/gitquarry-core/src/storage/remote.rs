@@ -199,6 +199,20 @@ impl Remote {
         self.store().get_manifest().await
     }
 
+    /// The manifest as the bucket holds it at this moment, past the backend's
+    /// caches. [`Self::get_manifest`] can answer with one that another process,
+    /// a push's hook included, replaced up to a cache TTL ago.
+    ///
+    /// Without an etag, so it can't be the base of a [`Self::put_manifest`].
+    ///
+    /// # Errors
+    ///
+    /// The repo has no manifest in the bucket, or it can't be read, doesn't
+    /// open under its own key or isn't a manifest.
+    pub async fn get_manifest_uncached(&self) -> Result<Manifest> {
+        self.store().get_manifest_uncached().await
+    }
+
     /// The manifest's etag alone, without decrypting or decoding the
     /// manifest itself — for callers that only compare the etag (the
     /// mirror's sync-marker fast path).
