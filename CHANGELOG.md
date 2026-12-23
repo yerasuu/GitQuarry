@@ -134,6 +134,9 @@ serves for the running version.
 
 ### Fixed
 
+- Merging a merge request no longer undoes pushes that landed just before it:
+  branches and tags created, moved or deleted meanwhile are kept, and if the
+  target branch itself moved the merge is refused as a race.
 - A repository listing that filled in a missing slug no longer shows the update
   time from before the write.
 - An assignee, reviewer or required reviewer who no longer holds a grant on

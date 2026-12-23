@@ -1,0 +1,249 @@
+//! A merge whose `refs.json` write loses its
+//! compare-and-swap: what the winner wrote must survive the retry. The race
+//! is run on demand by a backend, inside the loser's window, not by timing.
+
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::domain::merge_request::{
+    self, MergeOutcome, NewMergeRequest, Rejection, RejectionKind, create, merge,
+};
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::merge_requests::{MergeStrategy, MrStatus};
+use gitquarry_core::storage::remote::{MANIFEST_SUFFIX, Manifest, Remote};
+use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::{Work, account, cipher, git};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+const MAIN: &str = "refs/heads/main";
+const OTHER: &str = "refs/heads/other";
+const OLD_TAG: &str = "refs/tags/old";
+
+enum Race {
+    /// Another writer's change lands just before the armed write.
+    Before(Box<dyn FnOnce(&mut Manifest) + Send>),
+    /// The armed write lands but answers `Conflict`, as one does when the S3
+    /// client resends a request whose response was lost.
+    LandsAsConflict,
+}
+
+/// The real backend, except that the first `refs.json` write after
+/// [`Self::arm`] loses the given race.
+struct Racing {
+    inner: Arc<dyn Backend>,
+    armed: Mutex<Option<Race>>,
+}
+
+impl std::fmt::Debug for Racing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Racing").field("inner", &self.inner).finish()
+    }
+}
+
+impl Racing {
+    fn arm(&self, race: Race) {
+        *self.armed.lock().unwrap() = Some(race);
+    }
+
+    fn arm_change(&self, change: impl FnOnce(&mut Manifest) + Send + 'static) {
+        self.arm(Race::Before(Box::new(change)));
+    }
+
+    fn fired(&self) -> bool {
+        self.armed.lock().unwrap().is_none()
+    }
+}
+
+#[async_trait::async_trait]
+impl Backend for Racing {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.inner.get(key).await
+    }
+
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        let Some(prefix) = key.strip_suffix(MANIFEST_SUFFIX) else {
+            return self.inner.put_cas(key, body, expected_etag).await;
+        };
+        let race = self.armed.lock().unwrap().take();
+        match race {
+            None => self.inner.put_cas(key, body, expected_etag).await,
+            Some(Race::Before(change)) => {
+                let winner = Remote::new(self.inner.clone(), prefix.trim_end_matches('/').to_string(), cipher());
+                let (mut manifest, etag) = winner.get_manifest().await?;
+                change(&mut manifest);
+                assert_eq!(winner.put_manifest(&manifest, etag.as_deref()).await?, Cas::Ok);
+                self.inner.put_cas(key, body, expected_etag).await
+            }
+            Some(Race::LandsAsConflict) => {
+                assert_eq!(self.inner.put_cas(key, body, expected_etag).await?, Cas::Ok);
+                Ok(Cas::Conflict)
+            }
+        }
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete(key).await
+    }
+
+    async fn delete_cas(&self, key: &str, expected_etag: &str) -> anyhow::Result<Cas> {
+        self.inner.delete_cas(key, expected_etag).await
+    }
+
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete_many(keys).await
+    }
+
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.inner.list_prefix(prefix).await
+    }
+
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.get_range(key, offset, len).await
+    }
+
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        self.inner.put_stream(key, source).await
+    }
+
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.inner.get_stream(key, dest).await
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+struct Fixture {
+    ctx: Arc<AppContext>,
+    racing: Arc<Racing>,
+    repo: ResolvedRepo,
+    feature: String,
+    _dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    /// `alice/proj`: `main` (the default branch), `other` and the tag `old`
+    /// at one commit, `feature` one commit ahead with a merge request open
+    /// into `main`.
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = gitquarry_test_support::ctx(dir.path());
+        let racing = Arc::new(Racing {
+            inner: plain.backend(),
+            armed: Mutex::new(None),
+        });
+        let ctx = Arc::new(AppContext {
+            backend: racing.clone(),
+            ..plain
+        });
+        account(&ctx, "alice", Some("alice@example.com")).await;
+        let repo = gitquarry_core::domain::repo::create(&ctx, "alice/proj", None, None, None, Visibility::Private)
+            .await
+            .unwrap()
+            .unwrap();
+        let work = Work::new().await;
+        work.commit(&[("README.md", "# proj\n")], "base").await;
+        git(work.path(), &["branch", "other"]).await;
+        git(work.path(), &["tag", "old"]).await;
+        git(work.path(), &["checkout", "-q", "-b", "feature"]).await;
+        let feature = work.commit(&[("feature.txt", "1\n")], "feature").await;
+        work.push(&repo, MAIN).await;
+        let new = NewMergeRequest {
+            source_repo: &repo.uid,
+            source_branch: "feature",
+            target_branch: "main",
+            title: "Add feature",
+            description: "",
+            author: "alice",
+        };
+        create(&ctx, &repo, new, Locale::En).await.unwrap();
+        Fixture {
+            ctx,
+            racing,
+            repo,
+            feature,
+            _dir: dir,
+        }
+    }
+
+    async fn manifest(&self) -> Manifest {
+        self.repo.remote.get_manifest().await.unwrap().0
+    }
+
+    async fn merge(&self, strategy: MergeStrategy) -> anyhow::Result<String> {
+        match merge(&self.ctx, &self.repo, 1, "alice", strategy, Locale::En).await? {
+            MergeOutcome::Merged(sha) => Ok(sha),
+            MergeOutcome::Conflict(paths) => panic!("unexpected merge conflict in {paths:?}"),
+        }
+    }
+
+    async fn mr_status(&self) -> MrStatus {
+        let mr = merge_request::get(&self.ctx, &self.repo, 1).await.unwrap().unwrap();
+        mr.status
+    }
+}
+
+/// What a concurrent writer can do to the refs a merge or push doesn't touch.
+fn change_everything_else(manifest: &mut Manifest, sha: &str) {
+    manifest.refs.insert("refs/heads/pushed".to_string(), sha.to_string());
+    manifest.refs.insert("refs/tags/v1".to_string(), sha.to_string());
+    manifest.refs.insert(OTHER.to_string(), sha.to_string());
+    manifest.refs.remove(OLD_TAG);
+    manifest.head = Some(OTHER.to_string());
+}
+
+#[tokio::test]
+async fn a_merge_that_loses_the_cas_keeps_every_concurrent_ref_change() {
+    for strategy in [MergeStrategy::Merge, MergeStrategy::FastForward] {
+        let fx = Fixture::new().await;
+        let mut expected = fx.manifest().await;
+        change_everything_else(&mut expected, &fx.feature);
+        let sha = fx.feature.clone();
+        fx.racing.arm_change(move |m| change_everything_else(m, &sha));
+
+        let merged = fx.merge(strategy).await.unwrap();
+
+        assert!(fx.racing.fired());
+        expected.refs.insert(MAIN.to_string(), merged);
+        assert_eq!(fx.manifest().await, expected);
+        assert_eq!(fx.mr_status().await, MrStatus::Merged);
+    }
+}
+
+#[tokio::test]
+async fn a_merge_whose_target_moved_meanwhile_reports_the_race_and_writes_nothing() {
+    for deleted in [false, true] {
+        let fx = Fixture::new().await;
+        let moved_to = (!deleted).then(|| fx.feature.clone());
+        let mut expected = fx.manifest().await;
+        let change = move |m: &mut Manifest| {
+            match &moved_to {
+                Some(sha) => m.refs.insert(MAIN.to_string(), sha.clone()),
+                None => m.refs.remove(MAIN),
+            };
+        };
+        change(&mut expected);
+        fx.racing.arm_change(change);
+
+        let err = fx.merge(MergeStrategy::Merge).await.unwrap_err();
+
+        assert!(fx.racing.fired());
+        let rejection = err.downcast_ref::<Rejection>().expect("a rejection, not a failure");
+        assert_eq!(rejection.kind(), RejectionKind::Raced);
+        assert_eq!(fx.manifest().await, expected);
+        assert_eq!(fx.mr_status().await, MrStatus::Open);
+    }
+}
+
+#[tokio::test]
+async fn a_merge_whose_write_landed_but_answered_conflict_is_merged() {
+    let fx = Fixture::new().await;
+    fx.racing.arm(Race::LandsAsConflict);
+
+    let merged = fx.merge(MergeStrategy::Merge).await.unwrap();
+
+    assert!(fx.racing.fired());
+    assert_eq!(fx.manifest().await.refs[MAIN], merged);
+    assert_eq!(fx.mr_status().await, MrStatus::Merged);
+}

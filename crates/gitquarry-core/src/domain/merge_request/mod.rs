@@ -36,7 +36,7 @@ use crate::storage::entities::RepoConfig;
 use crate::storage::merge_requests::{
     self, CommentAnchor, MergeRequestMeta, MergeStrategy, MrComment, MrReview, MrStatus, ReviewVerdict,
 };
-use crate::storage::remote::Remote;
+use crate::storage::remote::{Manifest, Remote};
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::shared::merge_request as msg;
@@ -1242,7 +1242,7 @@ async fn missing_required_reviewers(
 struct Ready {
     mr: MergeRequestMeta,
     mr_etag: Option<String>,
-    manifest: crate::storage::remote::Manifest,
+    manifest: Manifest,
     manifest_etag: Option<String>,
     target_ref: String,
     target_sha: String,
@@ -1403,17 +1403,39 @@ pub async fn merge_and_delete_source(
     Ok((outcome, deleted))
 }
 
-/// How many times `merge` re-reads and re-puts the manifest after a CAS
-/// conflict before reporting Raced — usually one retry clears the 30 s
+/// How many times `merge` tries to write the manifest, each retry over a
+/// fresh read, before reporting Raced — usually one retry clears the 30 s
 /// settings cache (kb #213).
 const MERGE_MAX_ATTEMPTS: u32 = 4;
 
-/// Whether the fresh manifest the retry just read still contains the target
-/// ref the merge is about to move — a concurrently deleted branch means the
-/// gates' answer is stale and the merge must report Raced, not re-put onto
-/// a ref that no longer exists.
-fn fresh_manifest_still_has_target(target_ref: &str, staged: &crate::storage::remote::Manifest) -> bool {
-    staged.refs.contains_key(target_ref)
+/// Points `target_ref` at `merge_sha` in the bucket, only while it is still at
+/// `target_sha`, the tip the gates and the merge were computed against. Each
+/// retry starts from the manifest it just read: writing any earlier ref list
+/// under the fresh etag would undo every push that landed in between.
+async fn move_target_ref(
+    remote: &Remote,
+    (mut manifest, mut etag): (Manifest, Option<String>),
+    target_ref: &str,
+    target_sha: &str,
+    merge_sha: &str,
+) -> Result<Cas> {
+    for attempt in 1..=MERGE_MAX_ATTEMPTS {
+        match manifest.refs.get_mut(target_ref) {
+            Some(sha) if sha == target_sha => *sha = merge_sha.to_string(),
+            // The S3 client resends a request whose response was lost, so a
+            // write that landed can still answer `Conflict`.
+            Some(sha) if attempt > 1 && sha == merge_sha => return Ok(Cas::Ok),
+            Some(_) | None => return Ok(Cas::Conflict),
+        }
+        if remote.put_manifest(&manifest, etag.as_deref()).await? == Cas::Ok {
+            return Ok(Cas::Ok);
+        }
+        if attempt < MERGE_MAX_ATTEMPTS {
+            crate::storage::cas_retry_backoff(attempt).await;
+            (manifest, etag) = remote.get_manifest().await?;
+        }
+    }
+    Ok(Cas::Conflict)
 }
 
 /// Merges `number` into its target branch per `strategy` (or `Conflict`
@@ -1501,32 +1523,14 @@ pub async fn merge(
     let closes_issues = repo_config
         .close_issues_on
         .closes_on(&target_ref, manifest.head.as_deref());
-    let mut new_manifest = manifest;
-    new_manifest.refs.insert(target_ref.clone(), merge_sha.clone());
-    // The pack is already uploaded, so a CAS loss here only needs a fresh
-    // manifest read (kb #213: often just the 30 s settings cache evicting)
-    // and a re-put of the same ref move; the branch sha the gates checked
-    // may have moved, but the merge commit itself is unaffected — a parent
-    // moving under a merge commit only matters to the conflict computation
-    // `merge_commit` already did against its own read.
-    let mut cas = target
-        .remote
-        .put_manifest(&new_manifest, manifest_etag.as_deref())
-        .await?;
-    for attempt in 1..MERGE_MAX_ATTEMPTS {
-        if cas == Cas::Ok {
-            break;
-        }
-        crate::storage::cas_retry_backoff(attempt).await;
-        let (fresh, fresh_etag) = target.remote.get_manifest().await?;
-        if !fresh_manifest_still_has_target(&target_ref, &fresh) {
-            return Err(reject(
-                RejectionKind::Raced,
-                gitquarry_i18n::shared::cas_conflict(locale),
-            ));
-        }
-        cas = target.remote.put_manifest(&new_manifest, fresh_etag.as_deref()).await?;
-    }
+    let cas = move_target_ref(
+        &target.remote,
+        (manifest, manifest_etag),
+        &target_ref,
+        &target_sha,
+        &merge_sha,
+    )
+    .await?;
     if cas != Cas::Ok {
         return Err(reject(
             RejectionKind::Raced,
