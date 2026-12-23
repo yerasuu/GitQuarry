@@ -119,18 +119,26 @@ pub async fn put_peer(backend: &dyn Backend, cipher: &Cipher, peer: &Peer, expec
 /// isn't stored, and the caller must not act as if it were.
 pub async fn update_peer(backend: &dyn Backend, cipher: &Cipher, peer: &Peer, etag: Option<&str>) -> Result<()> {
     if peer.put(backend, cipher, etag).await? == Cas::Conflict {
-        return Err(UserError::new(format!("'{}' changed at the same time, try again", peer.name)).into());
+        return Err(changed_meanwhile(&peer.name).into());
     }
     Ok(())
 }
 
-/// Deletes a peer's own object.
+/// What whoever changes `name` is told when another change overtook theirs.
+pub(crate) fn changed_meanwhile(name: &str) -> UserError {
+    UserError::new(format!("'{name}' changed at the same time, try again"))
+}
+
+/// Deletes a peer's own object if it is still at `etag`. `Conflict` means it
+/// changed since, a ban put on it included, and nothing was deleted.
+///
+/// Leaves no archived copy, unlike `Peer::delete`.
 ///
 /// # Errors
 ///
-/// A bucket error, or the peer still being there afterwards.
-pub async fn delete_peer_object(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<()> {
-    super::removal::delete_confirmed(backend, cipher, &Peer::COLLECTION, name).await
+/// The bucket refused or failed: the peer may still be there.
+pub async fn delete_peer_object(backend: &dyn Backend, name: &str, etag: &str) -> Result<Cas> {
+    backend.delete_cas(&Peer::COLLECTION.key(name)?, etag).await
 }
 
 /// Every linked or banned peer: what all but the `/_peers` page work from, so

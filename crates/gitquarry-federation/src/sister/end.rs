@@ -118,12 +118,15 @@ pub(super) async fn lift_ban_of(
 }
 
 /// Clears a sister's ban from `peer`, or removes the record if the ban was
-/// all there was to it.
+/// all there was to it. `Conflict` if the peer is no longer at `etag`, with
+/// nothing changed: the ban there now may be this instance's own.
 pub(super) async fn lift(backend: &dyn Backend, cipher: &Cipher, mut peer: Peer, etag: Option<&str>) -> Result<Cas> {
     let sister_name = peer.synced_from_sister.take();
     let stored = if peer.is_stub() {
-        access::delete_peer_object(backend, cipher, &peer.name).await?;
-        Cas::Ok
+        match etag {
+            Some(etag) => access::delete_peer_object(backend, &peer.name, etag).await?,
+            None => Cas::Conflict,
+        }
     } else {
         clear_ban(&mut peer);
         peer.put(backend, cipher, etag).await?

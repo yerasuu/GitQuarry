@@ -10,7 +10,7 @@ use gitquarry_federation::user_error::UserError;
 use gitquarry_federation::validate::PeerTransport::AllowInsecure;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{backend, cipher};
-use s3db::{Backend, Cipher};
+use s3db::{Backend, Cas, Cipher};
 use std::sync::Arc;
 
 /// `acme` linked in a bucket where its rate limit changes right before the
@@ -152,4 +152,96 @@ async fn a_ban_arriving_as_its_sister_is_deleted_does_not_stay() {
     assert!(busy.happened().await);
     let left = access::list_all_peers(bucket.as_ref(), &cipher).await.unwrap();
     assert!(left.is_empty(), "{left:?}");
+}
+
+async fn store(bucket: &dyn Backend, cipher: &Cipher, peer: Peer) {
+    let stored = access::put_peer(bucket, cipher, &peer, None).await.unwrap();
+    assert_eq!(stored, Cas::Ok);
+}
+
+/// `bucket`, where an admin bans `name` right before its record is deleted.
+fn banned_before_the_delete(bucket: &Arc<dyn Backend>, cipher: &Arc<Cipher>, name: &'static str) -> Interrupted {
+    let (admins, cipher) = (Arc::clone(bucket), Arc::clone(cipher));
+    let key = format!(".conf/peers/{name}.json");
+    Interrupted::new(Arc::clone(bucket), Before::Delete, key, async move {
+        assert!(
+            peer::ban(admins.as_ref(), &cipher, name, "again", "admin", AllowInsecure)
+                .await
+                .unwrap()
+        );
+    })
+}
+
+async fn assert_banned_by_admin(bucket: &dyn Backend, cipher: &Cipher, name: &str) {
+    let kept = access::get_peer(bucket, cipher, name).await.unwrap();
+    assert!(
+        kept.as_ref()
+            .is_some_and(|p| p.banned && p.banned_by == "admin" && p.synced_from_sister.is_none()),
+        "{kept:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_peer_banned_as_it_is_deleted_stays_banned() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bucket, cipher) = (backend(dir.path()), cipher());
+    let acme = Peer {
+        name: "acme".to_string(),
+        web_base_url: "https://acme.example".to_string(),
+        git_base_url: "https://acme.example".to_string(),
+        ..Default::default()
+    };
+    store(bucket.as_ref(), &cipher, acme).await;
+    let busy = banned_before_the_delete(&bucket, &cipher, "acme");
+
+    let deleted = peer::delete(&busy, &cipher, "acme").await;
+
+    assert!(busy.happened().await);
+    assert_banned_by_admin(bucket.as_ref(), &cipher, "acme").await;
+    let shown = deleted.unwrap_err().downcast::<UserError>().unwrap().to_string();
+    assert!(shown.contains("try again"), "{shown}");
+}
+
+/// A name nobody linked: its record is only the ban, so lifting one deletes it.
+#[tokio::test]
+async fn a_name_banned_again_as_its_ban_is_lifted_stays_banned() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bucket, cipher) = (backend(dir.path()), cipher());
+    let stub = Peer {
+        name: "acme".to_string(),
+        banned: true,
+        ..Default::default()
+    };
+    store(bucket.as_ref(), &cipher, stub).await;
+    let busy = banned_before_the_delete(&bucket, &cipher, "acme");
+
+    let unbanned = peer::unban(&busy, &cipher, "acme", AllowInsecure).await;
+
+    assert!(busy.happened().await);
+    assert_banned_by_admin(bucket.as_ref(), &cipher, "acme").await;
+    assert!(unbanned.is_err());
+}
+
+#[tokio::test]
+async fn a_sisters_ban_taken_over_as_it_is_lifted_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bucket, cipher) = (backend(dir.path()), cipher());
+    spawn_sister(bucket.as_ref(), &cipher).await;
+    let stub = Peer {
+        name: "victim".to_string(),
+        banned: true,
+        synced_from_sister: Some("sis".to_string()),
+        ..Default::default()
+    };
+    store(bucket.as_ref(), &cipher, stub).await;
+    let busy = banned_before_the_delete(&bucket, &cipher, "victim");
+
+    let ended = sister::end(&busy, &cipher, "sis").await;
+
+    assert!(busy.happened().await);
+    assert_banned_by_admin(bucket.as_ref(), &cipher, "victim").await;
+    assert!(ended.is_err());
+    // What it asks for finishes the ending.
+    sister::end(bucket.as_ref(), &cipher, "sis").await.unwrap();
+    assert_banned_by_admin(bucket.as_ref(), &cipher, "victim").await;
 }

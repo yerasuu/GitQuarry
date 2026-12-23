@@ -220,29 +220,51 @@ pub async fn set_rate_limit_override(
 /// A banned peer: deleting its record would erase the ban, and the peer
 /// could be linked again as if never banned. Unban it first.
 ///
+/// A peer that changed at the same time, with the purge above done and the
+/// peer still linked.
+///
 /// A credential that couldn't be purged or a ban that couldn't be lifted, with the peer still linked so the
 /// unlink can be retried. Even then a later link under the same name never
 /// receives it: credentials are bound to [`Peer::link_id`].
 pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<()> {
     access::validate_peer_name(name).map_err(UserError::from_check)?;
-    if let Some(peer) = access::get_peer(backend, cipher, name).await?.filter(|p| p.banned) {
+    if let Some(peer) = access::get_peer(backend, cipher, name).await? {
+        refuse_banned(&peer)?;
+    }
+    // First, so the sister can't bring back a ban lifted next.
+    sister::deactivate(backend, cipher, name).await?;
+    access::purge_peer_credentials(backend, cipher, name).await?;
+    sister::lift_bans_from(backend, cipher, name).await?;
+    // Again, on the very record the delete below is conditional on: it may
+    // have been banned since.
+    let (Some(peer), Some(etag)) = Peer::get(backend, cipher, name).await? else {
+        return Ok(());
+    };
+    refuse_banned(&peer)?;
+    let deleted = access::delete_peer_object(backend, name, &etag)
+        .await
+        .context(UserError::new(format!("couldn't delete '{name}', it is still linked")))?;
+    if deleted == Cas::Conflict {
+        return Err(access::changed_meanwhile(name).into());
+    }
+    Ok(())
+}
+
+/// Deleting the record of a banned peer would erase the ban.
+fn refuse_banned(peer: &Peer) -> Result<()> {
+    if peer.banned {
         let how = if peer.sister_confirmed {
             "end its sister status, so that the ban sync doesn't resume, and unban it"
         } else {
             "unban it"
         };
         return Err(UserError::new(format!(
-            "'{name}' is banned: {how} before deleting it, or the ban is lost"
+            "'{}' is banned: {how} before deleting it, or the ban is lost",
+            peer.name
         ))
         .into());
     }
-    // First, so the sister can't bring back a ban lifted next.
-    sister::deactivate(backend, cipher, name).await?;
-    access::purge_peer_credentials(backend, cipher, name).await?;
-    sister::lift_bans_from(backend, cipher, name).await?;
-    access::delete_peer_object(backend, cipher, name)
-        .await
-        .context(UserError::new(format!("couldn't delete '{name}', it is still linked")))
+    Ok(())
 }
 
 /// `Err` if `reason` fails [`validate_ban_reason`] — a ban's reason is always
@@ -329,10 +351,13 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport
     peer.sister_ban_overridden |= lifted_from.is_some();
     let git_base_url = shown_url(&peer.git_base_url);
     let peer_name = peer.name.clone();
-    if peer.is_stub() && !peer.sister_ban_overridden {
-        access::delete_peer_object(backend, cipher, name).await?;
-    } else {
-        access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
+    match etag {
+        Some(etag) if peer.is_stub() && !peer.sister_ban_overridden => {
+            if access::delete_peer_object(backend, name, &etag).await? == Cas::Conflict {
+                return Err(access::changed_meanwhile(name).into());
+            }
+        }
+        etag => access::update_peer(backend, cipher, &peer, etag.as_deref()).await?,
     }
     if let Some(sister_name) = lifted_from {
         sister_index::remove_sister_ban(backend, &sister_name, name).await;

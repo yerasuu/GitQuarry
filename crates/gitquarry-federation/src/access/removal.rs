@@ -5,8 +5,8 @@
 use anyhow::{Context, Result, bail};
 use s3db::{Backend, Cipher, Collection};
 
-/// [`Collection::delete`] for a record whose survival matters: a token, a
-/// credential, a peer.
+/// [`Collection::delete`] for a record whose survival matters: a token or a
+/// credential.
 /// `Collection::delete` answers `Ok` when the bucket refused, or when it
 /// never got as far as asking, so this asks once more and reads the result.
 ///

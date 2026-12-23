@@ -169,13 +169,19 @@ pub async fn create_lock(
 /// free while the record is still listed. The claim is only removed while
 /// it still names this lock: a claim pointing elsewhere belongs to a lock
 /// that took the path over after this one's claim went stale.
+///
+/// # Errors
+///
+/// The bucket failed or refused a delete; the unlock can be retried.
 pub async fn delete_lock(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, lock: &LfsLock) -> Result<()> {
     let claims = lock_paths_collection(uid);
     let claim_name = path_claim_name(&lock.path);
-    if let (Some(claim), _etag) = claims.get::<PathClaim>(backend, cipher, &claim_name).await?
+    if let (Some(claim), Some(etag)) = claims.get::<PathClaim>(backend, cipher, &claim_name).await?
         && claim.id == lock.id
     {
-        claims.delete(backend, cipher, &claim_name).await?;
+        // `Conflict`: another unlock of this lock freed the path first, and
+        // whoever holds it by now keeps it.
+        backend.delete_cas(&claims.key(&claim_name)?, &etag).await?;
     }
     delete_lock_record(backend, cipher, uid, lock.id).await
 }

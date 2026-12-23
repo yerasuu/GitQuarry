@@ -7,14 +7,14 @@
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::routing::{get, post};
-use gitquarry_federation::entities::PeerAccessLevel;
+use gitquarry_federation::entities::{Peer, PeerAccessLevel};
 use gitquarry_federation::state::FederationState;
 use gitquarry_federation::validate::PeerTransport::AllowInsecure;
 use gitquarry_federation::web::router;
 use gitquarry_federation::{access, domain, sister};
 use gitquarry_test_support::{federation_state, send};
 use gitquarry_wire::Uid;
-use s3db::{Backend, Cipher, Collection, list_all_keys};
+use s3db::{Backend, Cas, Cipher, Collection, list_all_keys};
 use std::sync::{Arc, Mutex};
 
 const SECRET: &str = "token_issued_by_the_first_acme";
@@ -110,6 +110,12 @@ async fn keys_holding(backend: &dyn Backend, cipher: &Cipher, needle: &str) -> V
     found
 }
 
+async fn delete_record(state: &FederationState, name: &str) {
+    let (_, etag) = Peer::get(state.backend.as_ref(), &state.cipher, name).await.unwrap();
+    let deleted = access::delete_peer_object(state.backend.as_ref(), name, &etag.unwrap()).await;
+    assert_eq!(deleted.unwrap(), Cas::Ok);
+}
+
 #[tokio::test]
 async fn deleting_a_peer_purges_every_users_credential_and_its_sister_secret() {
     let dir = tempfile::tempdir().unwrap();
@@ -155,9 +161,7 @@ async fn a_peer_linked_again_under_the_same_name_never_receives_the_old_credenti
 
     // Only the peer object goes, the way an unlink by a binary that didn't
     // purge credentials left the bucket; the same URL is linked again.
-    access::delete_peer_object(state.backend.as_ref(), &state.cipher, "acme")
-        .await
-        .unwrap();
+    delete_record(&state, "acme").await;
     link(&state, &first.url).await;
 
     assert_eq!(comment_as(&state, &uid).await, StatusCode::FORBIDDEN);
@@ -221,9 +225,7 @@ async fn an_unbound_credential_works_for_an_unbound_peer_and_for_no_newer_link()
     assert_eq!(comment_as(&state, &uid).await, StatusCode::OK);
     assert_eq!(first.bearers(), vec![format!("Bearer {SECRET}")]);
 
-    access::delete_peer_object(state.backend.as_ref(), &state.cipher, "acme")
-        .await
-        .unwrap();
+    delete_record(&state, "acme").await;
     link(&state, &first.url).await;
 
     assert_eq!(comment_as(&state, &uid).await, StatusCode::FORBIDDEN);

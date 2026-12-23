@@ -781,6 +781,7 @@ serves for the running version.
 - Calls between core and its modules ignore `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`. Before, with one set and no `NO_PROXY` for loopback, they went through the proxy with `internal_token` in clear: if that applied to you, rotate it (`gitquarry rotate internal-token`). A module URL on another host must now be reachable without a proxy. `gq` does the same for a server on loopback, whose token was exposed the same way.
 - Calls between core and its modules fail on a redirect. Before, they followed it and sent `internal_token` to whatever address it named. A module URL that answers with a redirect (`http://` to `https://`, for example) must be changed to the final address.
 - The new merge request form ignores a `MERGE_REQUEST_TEMPLATE.md` over 64 KiB.
+- Unlinking a peer or lifting its ban no longer erases a ban put on it at that very moment: the action fails and asks to try again. In the same way, an LFS unlock no longer frees a path that somebody else has locked since.
 - `/_search` answers 429 past 30 searches a minute per anonymous address or 120 per account, and lists at most 100 repos of linked peers.
 - Issue, milestone and board changes made through the web answer 429 past 120 a minute per account.
 - A `CODEOWNERS` with more than 10,000 rules stops the merge with the reason, whatever the merge request touches, instead of every rule being tried against every changed file. No rule is skipped silently: shorten the file with a push to the target branch.
