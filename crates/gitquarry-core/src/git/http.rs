@@ -21,7 +21,7 @@
 use crate::app::{AppContext, Attempt, Mirror, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::entities::{Permission, User};
-use crate::mirror;
+use crate::mirror::{self, Commands, PushCommands};
 use crate::storage::entities::{RepoConfig, Visibility};
 use crate::storage::uid::Uid;
 use crate::validate;
@@ -1012,7 +1012,7 @@ async fn receive_pack_response(
     name: &str,
     repo_uid: &Uid,
     mirror: &Mirror,
-    pack: tokio::fs::File,
+    mut pack: tokio::fs::File,
     actor: Option<&str>,
 ) -> Result<Response> {
     let child = mirror::spawn_git_subcommand_http(
@@ -1023,6 +1023,7 @@ async fn receive_pack_response(
         false,
         actor,
     )?;
+    observe_commands(mirror, &mut pack).await?;
     let stdout = run_stateless_rpc(child, Some(pack)).await?;
     Ok((
         StatusCode::OK,
@@ -1030,6 +1031,24 @@ async fn receive_pack_response(
         stdout,
     )
         .into_response())
+}
+
+/// Shows the commands at the start of `pack` to [`PushCommands`] and rewinds
+/// it. After the spawn, which clears what the last push left, and before git
+/// gets its first byte.
+async fn observe_commands(mirror: &Mirror, pack: &mut tokio::fs::File) -> Result<()> {
+    let mut commands = PushCommands::new(&mirror.path);
+    let mut buf = vec![0; 16 * 1024];
+    loop {
+        let n = pack.read(&mut buf).await.context("reading the push spool file")?;
+        match commands.observe(buf.get(..n).unwrap_or_default()).await? {
+            Commands::Reading if n > 0 => {}
+            Commands::Reading | Commands::Seen => break,
+            Commands::Malformed => return Err(ClientError::BadRequest("line break inside a push command").into()),
+        }
+    }
+    pack.rewind().await.context("rewinding the push spool file")?;
+    Ok(())
 }
 
 /// A pack request body with its `Content-Encoding` undone as it streams in:

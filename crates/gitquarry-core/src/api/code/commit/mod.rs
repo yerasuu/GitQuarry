@@ -25,7 +25,7 @@ use crate::app::AppContext;
 use crate::domain::merge_request::{git_date_now, merger_identity};
 use crate::events::{self, RepoEvent};
 use crate::git::{self, browse, tree_edit};
-use crate::mirror::{self, PushTarget, RefUpdate, Refusal};
+use crate::mirror::{self, Landing, PushTarget, RefUpdate, Refusal, Repository};
 use crate::storage::remote::Manifest;
 use axum::Json;
 use axum::extract::State;
@@ -236,7 +236,11 @@ pub(in crate::api) async fn commit(
             };
             mirror::receive(
                 &push,
-                work,
+                Repository {
+                    mirror: git_dir,
+                    objects: work,
+                    landing: Landing::Atomic,
+                },
                 resolved.uid.as_str(),
                 Some(username),
                 std::slice::from_ref(&update),

@@ -413,6 +413,12 @@ async fn create_branch_makes_a_new_branch_at_base_sha() {
     assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
     assert_eq!(code(&again), "already_exists");
 
+    let mut nested = body("main/nested", &base, json!([put("t.txt", "t\n")]));
+    nested["create_branch"] = json!(true);
+    let page = fx.commit(&bob, nested).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert_eq!(fx.branch("main/nested").await, None);
+
     let mut unknown = body("other", &"0123456789abcdef".repeat(2), json!([put("t.txt", "t\n")]));
     unknown["base_sha"] = json!(format!("{}deadbeef", "0".repeat(32)));
     unknown["create_branch"] = json!(true);

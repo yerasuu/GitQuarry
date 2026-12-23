@@ -29,6 +29,7 @@ mod object_format;
 mod peer_fetch;
 mod peer_watch;
 mod ref_changes;
+pub(crate) mod ref_dry_run;
 pub mod remote_output;
 pub mod signing;
 pub mod ssh;

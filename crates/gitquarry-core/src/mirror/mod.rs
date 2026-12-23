@@ -10,14 +10,18 @@
 
 pub mod deleted_repo_sweep;
 pub mod gc;
+mod git_refusal;
 mod hook;
 mod hygiene;
 pub mod peer;
 pub mod policy;
+mod push_commands;
 pub mod recent;
 
+pub(crate) use git_refusal::Landing;
 pub use hook::{HOOK_CLIENT_TARGET, run_pre_receive_hook};
-pub(crate) use hook::{PushTarget, RefUpdate, Refusal, receive};
+pub(crate) use hook::{PushTarget, RefUpdate, Refusal, Repository, receive};
+pub(crate) use push_commands::{Commands, PushCommands};
 
 use crate::app::{AppContext, Mirror, ResolvedRepo};
 use crate::git;
@@ -575,6 +579,9 @@ fn add_hook_env(cmd: &mut Command, git_subcmd: &str) {
 /// push directly to a protected branch; git itself hands its own env down
 /// to hooks unchanged, so setting it here is enough for the hook process to
 /// see it later.
+///
+/// A `receive-pack` caller passes the client's bytes through
+/// [`PushCommands`] on their way to its stdin.
 pub(crate) fn spawn_git_subcommand(
     ctx: &AppContext,
     git_subcmd: &str,
@@ -584,6 +591,9 @@ pub(crate) fn spawn_git_subcommand(
     stderr: Stdio,
     actor: Option<&str>,
 ) -> Result<Child> {
+    if git_subcmd == "receive-pack" {
+        push_commands::forget(&mirror.path)?;
+    }
     // No `--end-of-options`: upload-pack/receive-pack don't accept it. Not
     // needed anyway, `mirror.path` is absolute and we build it ourselves
     // from an already-sanitized name, it never starts with '-'.
@@ -635,6 +645,9 @@ pub(crate) fn spawn_git_subcommand_http(
     advertise_refs: bool,
     actor: Option<&str>,
 ) -> Result<Child> {
+    if git_subcmd == "receive-pack" && !advertise_refs {
+        push_commands::forget(&mirror.path)?;
+    }
     let mut cmd = Command::from(gitquarry_config::child_command("git"));
     cmd.arg(git_subcmd).arg("--stateless-rpc");
     if advertise_refs {

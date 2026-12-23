@@ -162,6 +162,7 @@ serves for the running version.
   packages or versions, which nothing could do; it now says how.
 - `/_search` says it shows only the first 100 commit matches when a single repository has more.
 - `gitquarry-webui` builds again with `--no-default-features`.
+- A push git refuses after the server accepted it (a branch that isn't a commit, `a/b` next to `a`, a name too long or malformed, a locked ref) is no longer stored. The client saw it fail, the bucket kept the ref, and one no clone could hold left the repository unreadable. One such ref now refuses the whole push, with the reason.
 - `POST /_api/pulls` with a branch that doesn't exist answers 422 with the
   reason instead of 200 with an empty merge request, and a comment or merge on
   a merge request that doesn't exist answers 404 instead of 502. Any other

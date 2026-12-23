@@ -5,10 +5,12 @@
 //! no protected branch/tag is force-pushed, moved, or deleted by a
 //! non-owner, that no tag with a release is deleted, that no ref moved in S3
 //! since the last sync (avoids stomping a concurrent push from another
-//! host), uploads new packs, and updates `refs.json` with CAS. That part,
+//! host), that git itself will take every ref (`git_refusal`), uploads new packs, and updates `refs.json` with CAS. That part,
 //! [`receive`], also runs in the server's own process for a commit made
 //! through the API, so both land a ref the same way.
 
+use super::git_refusal::{self, Landing};
+use super::push_commands;
 use crate::auth::access;
 use crate::crypto::Cipher;
 use crate::storage::remote::{Manifest, Remote, RepoStore};
@@ -34,7 +36,7 @@ fn tell_client(message: std::fmt::Arguments<'_>) {
 /// or "doesn't exist anymore" (deletion).
 const ZERO_SHA_LEN: [usize; 2] = [40, 64];
 
-fn is_zero_sha(s: &str) -> bool {
+pub(super) fn is_zero_sha(s: &str) -> bool {
     ZERO_SHA_LEN.contains(&s.len()) && s.bytes().all(|b| b == b'0')
 }
 
@@ -71,7 +73,9 @@ fn parse_hook_input(input: &str) -> Vec<RefUpdate> {
     input
         .lines()
         .filter_map(|line| {
-            let mut it = line.split_whitespace();
+            // git runs the hook before it refuses a name with a space, which
+            // must not be taken for the shorter name in front of it.
+            let mut it = line.splitn(3, ' ');
             Some(RefUpdate {
                 old: it.next()?.to_string(),
                 new: it.next()?.to_string(),
@@ -89,6 +93,17 @@ pub(crate) struct PushTarget {
     pub(crate) remote: Remote,
     pub(crate) backend: Arc<dyn Backend>,
     pub(crate) cipher: Arc<Cipher>,
+}
+
+/// Where on disk a push is being received.
+pub(crate) struct Repository<'a> {
+    /// The local mirror whose refs git moves once the push is accepted. Its
+    /// exclusive lock is held.
+    pub(crate) mirror: &'a Path,
+    /// A git dir that has the objects of every `new`: the mirror itself, or
+    /// a [`git::tree_edit::quarantine`] of it.
+    pub(crate) objects: &'a Path,
+    pub(crate) landing: Landing,
 }
 
 async fn build_remote(bucket: &str, repo_prefix: String, config_path: &Path) -> Result<PushTarget> {
@@ -268,7 +283,13 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
         .context("reading pre-receive hook stdin")?;
     let updates = parse_hook_input(&input);
     let actor = std::env::var("GITQUARRY_ACTOR").ok();
-    match receive(&target, Path::new(&git_dir), &repo_uid, actor.as_deref(), &updates).await? {
+    let git_dir = Path::new(&git_dir);
+    let repository = Repository {
+        mirror: git_dir,
+        objects: git_dir,
+        landing: push_commands::landing(git_dir).await?,
+    };
+    match receive(&target, repository, &repo_uid, actor.as_deref(), &updates).await? {
         Ok(()) => Ok(true),
         Err(refusal) => {
             for line in refusal.message().lines() {
@@ -359,11 +380,11 @@ async fn upload_new_objects(
 /// has a config and isn't deleted, archived or over its owner's quota, that no protected
 /// branch/tag is force-pushed, moved, or deleted by a non-owner, that no
 /// tag with a release is deleted, that `require_signed_commits` holds and
-/// no blob is over `lfs_max_blob_size`, and that no ref moved in S3 since
-/// `old` was read (avoids stomping a concurrent push from another host);
+/// no blob is over `lfs_max_blob_size`, that no ref moved in S3 since
+/// `old` was read (avoids stomping a concurrent push from another host),
+/// and that git will take every ref once this returns ([`git_refusal`]);
 /// then uploads new packs, updates `refs.json` with CAS and does the size
-/// and "last push" accounting. The objects of every `new` must already be
-/// in `git_dir`. `actor` is who pushes, `None` for an anonymous caller.
+/// and "last push" accounting. `actor` is who pushes, `None` for an anonymous caller.
 ///
 /// The one way a ref of a repo moves on behalf of a client: the
 /// `pre-receive` hook calls it for every git push, and the API's commit
@@ -374,11 +395,12 @@ async fn upload_new_objects(
 /// Storage and git failures; a refusal is `Ok(Err(_))`.
 pub(crate) async fn receive(
     target: &PushTarget,
-    git_dir: &Path,
+    repository: Repository<'_>,
     repo_uid: &str,
     actor: Option<&str>,
     updates: &[RefUpdate],
 ) -> Result<Result<(), Refusal>> {
+    let git_dir = repository.objects;
     let remote = &target.remote;
     let refuse = |message: String| Ok(Err(Refusal::Policy(message)));
 
@@ -484,6 +506,18 @@ pub(crate) async fn receive(
         }
     }
 
+    let mut projection = manifest.clone();
+    apply_updates(&mut projection, updates);
+    if let Some(message) = git_refusal::conflict(&projection.refs, updates) {
+        return refuse(message);
+    }
+    let elsewhere = (repository.objects != repository.mirror).then(|| repository.objects.join("objects"));
+    if let Some(message) =
+        git_refusal::refusal(repository.mirror, elsewhere.as_deref(), updates, repository.landing).await?
+    {
+        return refuse(message);
+    }
+
     // Checked against every ref update before any pack gets uploaded: doing
     // this mid-upload-loop could leave earlier refs' packs already written
     // to S3 by the time a later ref fails the check.
@@ -509,15 +543,8 @@ pub(crate) async fn receive(
 
     // Reject before any pack lands: a manifest this push would push past
     // s3db's object-size ceiling can never be written, so the packs it
-    // drags along would be garbage the GC has to sweep. Checked on a
-    // projection with every non-delete applied — deletes only shrink the
-    // map — and serialized exactly as `put_manifest` will seal it (kb #211).
-    let mut projection = manifest.clone();
-    for update in updates {
-        if !is_zero_sha(&update.new) {
-            projection.refs.insert(update.refname.clone(), update.new.clone());
-        }
-    }
+    // drags along would be garbage the GC has to sweep. Serialized exactly
+    // as `put_manifest` will seal it (kb #211).
     let projected =
         rmp_serde::to_vec_named(&projection).context("serializing the pushed manifest for the size check")?;
     if projected.len() > s3db::payload::MAX_OBJECT_BYTES {

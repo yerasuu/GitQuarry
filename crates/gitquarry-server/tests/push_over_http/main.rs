@@ -3,6 +3,8 @@
 //! pre-receive-hook` writing the bucket from its own process — the only
 //! setup where this process's cached `refs.json` and the bucket's disagree.
 
+mod refused_refs;
+
 use gitquarry_core::app::AppContext;
 use gitquarry_core::config::Config;
 use gitquarry_core::crypto::bootstrap;
@@ -66,7 +68,10 @@ async fn serve(ctx: Arc<AppContext>) -> String {
 
 /// A repo made the way `/_new` makes one, owned by alice, and its HTTP URL.
 async fn new_repo(root: &Path) -> (Arc<AppContext>, String) {
-    let ctx = server_ctx(root).await;
+    new_repo_in(server_ctx(root).await).await
+}
+
+async fn new_repo_in(ctx: AppContext) -> (Arc<AppContext>, String) {
     gitquarry_test_support::user(&ctx, "alice", false).await;
     let owner = gitquarry_core::domain::repo::resolve_owner_ref(&ctx, "alice")
         .await
@@ -104,13 +109,18 @@ async fn the_only_branch_pushed_into_a_new_repo_is_its_head_whatever_its_name() 
 /// A repo with `trunk` (HEAD) and `side` pushed, and a work tree holding both.
 async fn repo_with_trunk_and_side(dir: &Path) -> (Arc<AppContext>, String, Work) {
     let (ctx, url) = new_repo(dir).await;
+    let work = push_trunk_and_side(&url).await;
+    (ctx, url, work)
+}
+
+async fn push_trunk_and_side(url: &str) -> Work {
     let work = Work::new().await;
     work.commit(&[("a.txt", "one\n")], "first").await;
     git(work.path(), &["branch", "-q", "-m", "trunk"]).await;
-    git(work.path(), &["push", "-q", &url, "trunk"]).await;
+    git(work.path(), &["push", "-q", url, "trunk"]).await;
     git(work.path(), &["branch", "-q", "side", "trunk"]).await;
-    git(work.path(), &["push", "-q", &url, "side"]).await;
-    (ctx, url, work)
+    git(work.path(), &["push", "-q", url, "side"]).await;
+    work
 }
 
 /// Read off the mirror a fresh sync builds from the bucket's manifest.

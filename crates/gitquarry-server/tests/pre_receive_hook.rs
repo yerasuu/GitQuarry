@@ -178,6 +178,9 @@ impl Fixture {
                     .collect(),
                 head: Some("refs/heads/main".to_string()),
             };
+            for (name, sha) in &manifest.refs {
+                git(&git_dir, &["update-ref", name, sha], "");
+            }
             Remote::new(backend, format!("repos/{repo_uid}"), cipher)
                 .put_manifest(&manifest, None)
                 .await
@@ -209,13 +212,30 @@ impl Fixture {
         }
     }
 
-    /// Runs the hook the way `receive-pack` would; `Err` carries its stderr
+    /// Runs the hook the way `receive-pack` would, and moves the mirror's
+    /// refs as it does once the hook accepts; `Err` carries the hook's stderr
     /// (where the rejection reason is logged) when it refuses the push.
     fn push(&self, actor: Option<&str>, input: &str) -> Result<(), String> {
         let child = self.spawn_hook(actor, input);
         let out = child.wait_with_output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        if out.status.success() { Ok(()) } else { Err(stderr) }
+        if !out.status.success() {
+            return Err(stderr);
+        }
+        let moves: String = input
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split(' ');
+                let (old, new, name) = (fields.next()?, fields.next()?, fields.next()?);
+                Some(if new == self.zero() {
+                    format!("delete {name} {old}\n")
+                } else {
+                    format!("update {name} {new} {old}\n")
+                })
+            })
+            .collect();
+        git(&self.git_dir, &["update-ref", "--stdin"], &moves);
+        Ok(())
     }
 
     /// Spawns the hook without waiting, for tests that race two pushes.
@@ -770,6 +790,7 @@ async fn a_push_of_several_refs_uploads_a_single_pack() {
         let (mut manifest, etag) = remote.get_manifest().await.unwrap();
         manifest.refs.insert("refs/tags/v1-old".to_string(), f.base.clone());
         remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        git(&f.git_dir, &["update-ref", "refs/tags/v1-old", &f.base], "");
     }
 
     f.push(Some("alice"), &input).unwrap();

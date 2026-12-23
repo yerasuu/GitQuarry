@@ -12,7 +12,7 @@ use crate::auth::access;
 use crate::auth::entities::{Permission, User};
 use crate::crypto::Cipher;
 use crate::domain;
-use crate::mirror::{resync_after_push, spawn_git_subcommand};
+use crate::mirror::{Commands, PushCommands, resync_after_push, spawn_git_subcommand};
 use crate::storage::entities::Visibility;
 use crate::storage::{Backend, Cas};
 use crate::validate;
@@ -233,6 +233,8 @@ struct ConnHandler {
     /// Stdin of the running `git upload-pack`/`git receive-pack`, so
     /// `data()` (client input) can write to it.
     stdin: Option<ChildStdin>,
+    /// Set while a `receive-pack` runs: sees the client's input before git.
+    push_commands: Option<PushCommands>,
     active_channel: Option<ChannelId>,
 }
 
@@ -244,6 +246,7 @@ impl ConnHandler {
             authorized_user: None,
             exec_channel: Arc::default(),
             stdin: None,
+            push_commands: None,
             active_channel: None,
         }
     }
@@ -299,6 +302,23 @@ impl server::Handler for ConnHandler {
     }
 
     async fn data(&mut self, channel: ChannelId, data: &[u8], _session: &mut Session) -> Result<(), Self::Error> {
+        if self.active_channel == Some(channel)
+            && let Some(commands) = self.push_commands.as_mut()
+        {
+            match commands.observe(data).await {
+                Ok(Commands::Reading) => {}
+                Ok(Commands::Seen) => self.push_commands = None,
+                // Without its input git ends the push before the hook runs.
+                Ok(Commands::Malformed) => {
+                    warn!("ssh: refused a push with a line break inside a command");
+                    self.stdin = None;
+                }
+                Err(e) => {
+                    warn!(error = %e, "ssh: couldn't read the commands of a push");
+                    self.stdin = None;
+                }
+            }
+        }
         if self.active_channel == Some(channel)
             && let Some(stdin) = self.stdin.as_mut()
         {
@@ -429,6 +449,7 @@ impl ConnHandler {
         let stderr = child.stderr.take().context("git stderr")?;
 
         self.stdin = Some(stdin);
+        self.push_commands = (git_subcmd == "receive-pack").then(|| PushCommands::new(&mirror.path));
         self.active_channel = Some(channel);
         // A git client runs one command per connection, so the first one is
         // the one a forced disconnect has to write to.
