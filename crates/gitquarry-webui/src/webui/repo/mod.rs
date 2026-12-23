@@ -813,11 +813,13 @@ pub(crate) async fn handler_repo(
         // Private -> Public is reversible from, and (once logged in, if a
         // login method is configured — see the admin gate right below) this
         // is the trusted operator surface, not the anonymous-facing one.
-        // Webhooks are the one section a repo's own `Maintainer` may open:
+        // Webhooks and required reviewers are the sections a repo's own
+        // `Maintainer` may open, the latter because a refused merge sends
+        // them there to take off a reviewer who can't approve any more:
         // every other section's GET stays admin-only. A repo the caller
         // can't see answers a refusal as if it didn't exist, like any other
         // view: the login redirect or 403 would confirm it does.
-        let refused = if view == "settings_webhooks" {
+        let refused = if matches!(view, "settings_webhooks" | "settings_reviewers") {
             repo_settings::require_repo_authority(&ctx, &headers, &name, None).await?
         } else {
             require_admin(&ctx, &headers, &format!("/{raw_repo}?view={view}")).await

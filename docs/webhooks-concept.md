@@ -280,8 +280,8 @@ Refusals: webhook or delivery not found, pending, rate limited (with
 
 - Opening the webhooks tab (`?view=settings_webhooks`) and every webhook action
   need `can_manage_repo_settings`: Maintainer or above on the repo, or an
-  instance admin. It is the only settings section a Maintainer may open
-  (`require_repo_authority`); a private repo this refuses answers as if it didn't
+  instance admin. It and the required reviewers are the only settings sections
+  a Maintainer may open (`require_repo_authority`); a private repo this refuses answers as if it didn't
   exist. Without a configured login, only the first-boot bootstrap grant.
 - Actions (form `action`): `add_webhook`, `edit_webhook`, `rotate_webhook_secret`,
   `delete_webhook`, `redeliver_webhook`. The deliveries page is
