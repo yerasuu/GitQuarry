@@ -367,3 +367,38 @@ async fn replica_retention_never_takes_blob_snapshot_copies_for_orphans() {
     }
     assert!(exists(&dest, &format!(".conf/backups/snap1/{key}")).await);
 }
+
+#[tokio::test]
+async fn pruning_keeps_the_newest_complete_snapshot_behind_incomplete_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = backend(dir.path());
+    let c = cipher();
+    put_sealed(&live, &c, ".conf/users/alice.json", b"alice").await;
+    for id in ["snap1", "snap2"] {
+        let mut run = BackupRun::starting("self", Trigger::Cli);
+        let manifest = snapshot::capture(&live, &c, &live, &c, id, &DEFAULT_CLASSES, 2, &mut run)
+            .await
+            .unwrap();
+        assert!(manifest.complete, "{:?}", run.failures);
+    }
+    live.put_cas(".conf/users/bob.json", b"damaged".to_vec(), None)
+        .await
+        .unwrap();
+    for id in ["snap3", "snap4"] {
+        let mut run = BackupRun::starting("self", Trigger::Cli);
+        let manifest = snapshot::capture(&live, &c, &live, &c, id, &DEFAULT_CLASSES, 2, &mut run)
+            .await
+            .unwrap();
+        assert!(!manifest.complete);
+    }
+
+    assert_eq!(prune::prune_snapshots(&live, &c, 1).await.unwrap(), 2);
+
+    let kept: Vec<_> = snapshot::list(&live, &c)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|manifest| manifest.id)
+        .collect();
+    assert_eq!(kept, ["snap4", "snap2"]);
+}

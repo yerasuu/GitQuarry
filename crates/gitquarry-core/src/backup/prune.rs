@@ -210,7 +210,8 @@ async fn forget(dest: &Arc<dyn Backend>, dest_cipher: &Cipher, name: &str) -> Re
 
 /// Deletes every snapshot past the newest `keep`. `keep` of 0 is treated as
 /// "keep one": a retention setting should never be able to leave an instance
-/// with no snapshot at all in one pass.
+/// with no snapshot at all in one pass. The newest complete snapshot stays
+/// too, however many incomplete ones came after it.
 ///
 /// Only ever deletes under `.conf/backups/<id>/` and that id's manifest.
 /// Snapshots share no objects (each copy is sealed under its own snapshot
@@ -223,8 +224,12 @@ pub async fn prune_snapshots(dest: &Arc<dyn Backend>, dest_cipher: &Cipher, keep
     if manifests.len() <= keep {
         return Ok(0);
     }
+    let newest_complete = manifests.iter().position(|manifest| manifest.complete);
     let mut deleted = 0;
-    for manifest in &manifests[keep..] {
+    for (position, manifest) in manifests.iter().enumerate().skip(keep) {
+        if Some(position) == newest_complete {
+            continue;
+        }
         snapshot::delete(dest, &manifest.id)
             .await
             .with_context(|| format!("deleting snapshot {}", manifest.id))?;
