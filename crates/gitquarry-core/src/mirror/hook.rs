@@ -358,14 +358,14 @@ fn apply_updates(manifest: &mut Manifest, updates: &[RefUpdate]) {
     }
 }
 
-/// Uploads what `updates` need and the refs of `manifest` don't reach, and
+/// Uploads what `new_tips` need and the refs of `manifest` don't reach, and
 /// returns the pack's size, 0 when nothing is missing. Only a manifest write
 /// on the etag `manifest` was read with may rely on that pack.
-async fn upload_new_objects(
+pub(crate) async fn upload_new_objects<'a>(
     store: &RepoStore<'_>,
     git_dir: &Path,
     manifest: &Manifest,
-    updates: &[RefUpdate],
+    new_tips: impl IntoIterator<Item = &'a str>,
 ) -> Result<u64> {
     let mut have_tips: Vec<String> = manifest.refs.values().cloned().collect();
     // A tip another host pushed since this mirror was synced has no object
@@ -377,7 +377,6 @@ async fn upload_new_objects(
     // One pack for the whole push, not one per ref: each walk runs against
     // every existing tip, so a walk per ref is quadratic in a push of many
     // tags (kb #215).
-    let new_tips = updates.iter().filter(|u| !is_zero_sha(&u.new)).map(|u| u.new.as_str());
     let Some(pack) = git::pack_objects_for_tips(git_dir, new_tips, &have_tips, tmp_dir.path()).await? else {
         return Ok(0);
     };
@@ -587,7 +586,8 @@ pub(crate) async fn receive(
     let mut uploaded_bytes = 0;
     let mut landed = false;
     for _ in 1..=MANIFEST_PUT_MAX_ATTEMPTS {
-        uploaded_bytes = upload_new_objects(&store, git_dir, &new_manifest, updates).await?;
+        let new_tips = updates.iter().filter(|u| !is_zero_sha(&u.new)).map(|u| u.new.as_str());
+        uploaded_bytes = upload_new_objects(&store, git_dir, &new_manifest, new_tips).await?;
         apply_updates(&mut new_manifest, updates);
         if store.put_manifest(&new_manifest, etag.as_deref()).await? == Cas::Ok {
             landed = true;

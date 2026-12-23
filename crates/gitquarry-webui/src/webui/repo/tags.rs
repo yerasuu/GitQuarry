@@ -159,12 +159,14 @@ pub(crate) async fn handler_create_post(
     // the manifest.
     let mirror = ctx.open_mirror_read(&resolved).await?;
     let resolved_sha = git::browse::resolve_commit(&mirror.path, source).await?;
-    drop(mirror);
     let Some(sha) = resolved_sha else {
+        drop(mirror);
         fail!(t::invalid_tag_source(locale, source));
     };
 
-    let cas = match domain::repo::create_tag(&resolved, tag, &sha, locale).await {
+    let created = domain::repo::create_tag(&resolved, &mirror.path, tag, &sha, locale).await;
+    drop(mirror);
+    let cas = match created {
         Ok(cas) => cas,
         Err(e) => fail!(e.to_string()),
     };

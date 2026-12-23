@@ -1,4 +1,4 @@
-//! A merge and a pushed commit whose `refs.json` write loses its
+//! A merge, a pushed commit and a new tag whose `refs.json` write loses its
 //! compare-and-swap: what the winner wrote must survive the retry. And any of
 //! them against a repack, which must never delete a pack they still need. The
 //! race is run on demand by a backend, inside the loser's window, not by timing.
@@ -510,6 +510,39 @@ async fn a_pushed_commit_whose_write_landed_but_answered_conflict_is_accepted() 
     assert!(fx.racing.fired());
     assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
     assert_ne!(fx.manifest().await.refs[FEATURE], fx.feature);
+    fx.assert_sound().await;
+}
+
+/// The branch the tag is made from is deleted, and a repack drops its
+/// commits, between the tag's read of the refs and its write.
+#[tokio::test]
+async fn a_tag_survives_the_loss_of_its_source_branch_and_a_repack() {
+    let fx = Fixture::new().await;
+    // A second pack, without which there is nothing to repack, and a commit
+    // no other ref reaches.
+    let page = fx.commit_to_feature().await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let tagged = fx.manifest().await.refs[FEATURE].clone();
+    let (reached, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    fx.racing.arm(Race::Held {
+        reached: Arc::clone(&reached),
+        go: Arc::clone(&go),
+    });
+
+    let (page, ()) = tokio::join!(fx.post("releases", json!({"tag": "v1", "target": "feature"})), async {
+        reached.notified().await;
+        let other_host = Remote::new(fx.racing.inner.clone(), format!("repos/{}", fx.repo.uid), cipher());
+        let (mut manifest, etag) = other_host.get_manifest().await.unwrap();
+        manifest.refs.remove(FEATURE);
+        let deleted = other_host.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        assert_eq!(deleted, Cas::Ok);
+        let outcome = fx.repack(async || {}).await;
+        assert!(matches!(outcome, RepackOutcome::Repacked { .. }), "{outcome:?}");
+        go.notify_one();
+    });
+
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(fx.manifest().await.refs["refs/tags/v1"], tagged);
     fx.assert_sound().await;
 }
 

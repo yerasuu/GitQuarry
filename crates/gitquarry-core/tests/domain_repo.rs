@@ -3,6 +3,7 @@ use gitquarry_core::domain::repo::*;
 use gitquarry_core::storage::remote::{Manifest, Remote};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{self, Cas};
+use gitquarry_test_support::Work;
 use std::sync::Arc;
 
 async fn test_resolved(root: &std::path::Path) -> ResolvedRepo {
@@ -45,6 +46,8 @@ async fn two_browsers_on_one_bucket(root: &std::path::Path) -> (ResolvedRepo, Re
 #[tokio::test]
 async fn manifest_writers_retry_once_past_a_push_that_raced_their_cached_etag() {
     let dir = tempfile::tempdir().unwrap();
+    let work = Work::new().await;
+    let tagged = work.commit(&[("f.txt", "1\n")], "tagged").await;
     let (ui, pusher) = two_browsers_on_one_bucket(dir.path()).await;
     let (_empty, etag0) = ui.remote.get_manifest().await.unwrap();
     assert_eq!(
@@ -106,7 +109,7 @@ async fn manifest_writers_retry_once_past_a_push_that_raced_their_cached_etag() 
         Cas::Conflict
     );
     assert_eq!(
-        create_tag(&ui, "v1.0", &"4".repeat(40), gitquarry_i18n::Locale::Es)
+        create_tag(&ui, &work.git_dir(), "v1.0", &tagged, gitquarry_i18n::Locale::Es)
             .await
             .unwrap(),
         Cas::Ok
@@ -135,27 +138,31 @@ async fn manifest_writers_retry_once_past_a_push_that_raced_their_cached_etag() 
 #[tokio::test]
 async fn create_tag_writes_the_ref_into_the_manifest() {
     let dir = tempfile::tempdir().unwrap();
+    let work = Work::new().await;
+    let tagged = work.commit(&[("f.txt", "1\n")], "tagged").await;
     let resolved = test_resolved(dir.path()).await;
     assert_eq!(
-        create_tag(&resolved, "v1.0", &"a".repeat(40), gitquarry_i18n::Locale::Es)
+        create_tag(&resolved, &work.git_dir(), "v1.0", &tagged, gitquarry_i18n::Locale::Es)
             .await
             .unwrap(),
         Cas::Ok
     );
     let (manifest, _etag) = resolved.remote.get_manifest().await.unwrap();
-    assert_eq!(manifest.refs.get("refs/tags/v1.0"), Some(&"a".repeat(40)));
+    assert_eq!(manifest.refs.get("refs/tags/v1.0"), Some(&tagged));
 }
 
 #[tokio::test]
 async fn create_tag_rejects_a_name_that_already_names_a_ref() {
     let dir = tempfile::tempdir().unwrap();
+    let work = Work::new().await;
+    let tagged = work.commit(&[("f.txt", "1\n")], "tagged").await;
     let resolved = test_resolved(dir.path()).await;
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/tags/v1.0".to_string(), "a".repeat(40));
     resolved.remote.put_manifest(&manifest, None).await.unwrap();
 
     assert!(
-        create_tag(&resolved, "v1.0", &"b".repeat(40), gitquarry_i18n::Locale::Es)
+        create_tag(&resolved, &work.git_dir(), "v1.0", &tagged, gitquarry_i18n::Locale::Es)
             .await
             .is_err()
     );
@@ -166,6 +173,8 @@ async fn create_tag_rejects_a_name_that_already_names_a_ref() {
 #[tokio::test]
 async fn create_tag_rejects_a_name_nested_in_another_tags_or_around_it() {
     let dir = tempfile::tempdir().unwrap();
+    let work = Work::new().await;
+    let tagged = work.commit(&[("f.txt", "1\n")], "tagged").await;
     let resolved = test_resolved(dir.path()).await;
     let mut manifest = Manifest::default();
     for tag in ["v1", "v2/rc1"] {
@@ -174,14 +183,14 @@ async fn create_tag_rejects_a_name_nested_in_another_tags_or_around_it() {
     resolved.remote.put_manifest(&manifest, None).await.unwrap();
 
     for (tag, other) in [("v1/rc1", "v1"), ("v2", "v2/rc1")] {
-        let err = create_tag(&resolved, tag, &"b".repeat(40), gitquarry_i18n::Locale::En)
+        let err = create_tag(&resolved, &work.git_dir(), tag, &tagged, gitquarry_i18n::Locale::En)
             .await
             .unwrap_err();
         assert!(err.to_string().contains(&format!("'{other}'")), "{err}");
     }
     assert_eq!(resolved.remote.get_manifest().await.unwrap().0.refs, manifest.refs);
     for tag in ["v1.1", "v2/rc2"] {
-        create_tag(&resolved, tag, &"b".repeat(40), gitquarry_i18n::Locale::En)
+        create_tag(&resolved, &work.git_dir(), tag, &tagged, gitquarry_i18n::Locale::En)
             .await
             .unwrap();
     }

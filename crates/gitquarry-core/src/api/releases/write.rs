@@ -136,10 +136,10 @@ pub(in crate::api) async fn create(
             }
 
             if let TagPlan::Create(sha) = &plan {
-                match repo::create_tag(resolved, tag, sha, Locale::DEFAULT)
-                    .await
-                    .map_err(|e| domain_error(&e))?
-                {
+                let mirror = ctx.open_mirror_read(resolved).await.map_err(|e| domain_error(&e))?;
+                let created = repo::create_tag(resolved, &mirror.path, tag, sha, Locale::DEFAULT).await;
+                drop(mirror);
+                match created.map_err(|e| domain_error(&e))? {
                     Cas::Ok => gate.record(ctx, principal, "tag.create", tag, None).await,
                     Cas::Conflict => return Err(edit_conflict()),
                 }

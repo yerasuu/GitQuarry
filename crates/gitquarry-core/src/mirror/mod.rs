@@ -20,7 +20,7 @@ pub mod recent;
 
 pub(crate) use git_refusal::{Landing, nested_ref};
 pub use hook::{HOOK_CLIENT_TARGET, run_pre_receive_hook};
-pub(crate) use hook::{PushTarget, RefUpdate, Refusal, Repository, receive};
+pub(crate) use hook::{PushTarget, RefUpdate, Refusal, Repository, receive, upload_new_objects};
 pub(crate) use push_commands::{Commands, PushCommands};
 
 use crate::app::{AppContext, Mirror, ResolvedRepo};

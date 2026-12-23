@@ -89,6 +89,11 @@ pub(crate) fn check_tag_fits(manifest: &Manifest, tag: &str, locale: gitquarry_i
     ))
 }
 
+/// [`RejectionKind::Invalid`] for a `target` a tag can't be created at.
+pub(crate) fn not_a_commit(target: &str, locale: gitquarry_i18n::Locale) -> anyhow::Error {
+    reject(RejectionKind::Invalid, msg::release_target_not_a_commit(locale, target))
+}
+
 async fn tag_exists(resolved: &ResolvedRepo, tag: &str) -> Result<bool> {
     let (manifest, _etag) = resolved.remote.get_manifest().await?;
     Ok(manifest.refs.contains_key(&format!("refs/tags/{tag}")))
@@ -264,7 +269,7 @@ pub async fn plan_tag(
     let mirror = ctx.open_mirror_read(resolved).await?;
     let wanted = git::browse::resolve_commit(&mirror.path, target)
         .await?
-        .ok_or_else(|| reject(RejectionKind::Invalid, msg::release_target_not_a_commit(locale, target)))?;
+        .ok_or_else(|| not_a_commit(target, locale))?;
     if !exists {
         let (manifest, _etag) = resolved.remote.get_manifest().await?;
         check_tag_fits(&manifest, tag, locale)?;
