@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 const READ: &[ApiScope] = &[ApiScope::RepoRead];
 const WRITE: &[ApiScope] = &[ApiScope::RepoWrite];
@@ -1143,6 +1144,31 @@ async fn open_from_fork(fx: &Fixture) -> (ResolvedRepo, MergeRequestMeta) {
     };
     let mr = mrs::create(&fx.ctx, &fx.resolved, new, Locale::En).await.unwrap();
     (fork, mr)
+}
+
+#[tokio::test]
+async fn viewing_a_merge_request_does_not_wait_for_other_reads_of_the_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let clash = fx.open(&bob, "clash").await;
+    let (_fork, forked) = open_from_fork(&fx).await;
+
+    let _slow_read = fx.ctx.open_mirror_read(&fx.resolved).await.unwrap();
+    let (clash, first, second) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(
+            fx.view(clash, &bob),
+            fx.view(forked.number, &bob),
+            fx.view(forked.number, &bob)
+        )
+    })
+    .await
+    .expect("a view waited for another read");
+    assert_eq!(clash["mergeability"]["conflicts"], json!(["shared.txt"]));
+    for view in [first, second] {
+        assert_eq!(view["mergeability"]["conflicts"], json!([]));
+        assert_eq!(view["head_sha"], fx.tips["topic-merge"].as_str());
+    }
 }
 
 /// Every view of a merge request from a fork runs under a shared lock, so

@@ -197,6 +197,8 @@ serves for the running version.
   another: only a refresh of its local mirror makes them wait.
 - The first view or clone of a repo after a push no longer makes every other
   one wait until it ends, only until the local mirror is up to date.
+- `GET /_api/v1/repos/{uid}/merges/{number}` no longer waits for the clones and
+  views of the repo that are under way, nor makes them wait.
 - A merge request from a fork shows its changes again after its branch is force
   pushed. Before, its page failed until the next push to the target repo.
 - A purge of the release trash, automatic or by hand, that stops before

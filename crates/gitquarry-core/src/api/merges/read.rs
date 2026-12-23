@@ -255,7 +255,7 @@ pub(super) async fn view_resource(
         visible.then_some(config.full_name)
     };
     let mergeability = if mr.status == MrStatus::Open && head_sha.is_some() {
-        let mirror = ctx.open_mirror(target).await.map_err(internal)?;
+        let mirror = ctx.open_mirror_read(target).await.map_err(internal)?;
         let conflicts = mrs::conflicts(ctx, target, &mirror.path, &mr)
             .await
             .map_err(internal)?
