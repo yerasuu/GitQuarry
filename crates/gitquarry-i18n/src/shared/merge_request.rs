@@ -144,6 +144,15 @@ msg!(
 );
 
 msg!(
+    /// `domain::merge_request::merge`, via `codeowners_rules`: the target
+    /// branch's `CODEOWNERS` has more rules than are matched.
+    merge_request_codeowners_too_many_rules(branch: &str, max_rules: usize) {
+        Locale::Es => "el CODEOWNERS de '{branch}' tiene más de {max_rules} reglas, así que no se comprueba quién debe aprobar: redúcelo con un push a esa rama",
+        Locale::En => "CODEOWNERS on '{branch}' has over {max_rules} rules, so its required reviewers aren't checked: shorten it by pushing to that branch",
+    }
+);
+
+msg!(
     /// `domain::merge_request::edit_metadata`: a submitted reviewer username
     /// isn't an account with a grant on the repo. Says the same for a missing
     /// account and an ungranted one, so the field can't probe usernames; same

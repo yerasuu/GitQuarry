@@ -1179,14 +1179,19 @@ const CODEOWNERS_PATH: &str = "CODEOWNERS";
 /// GitHub's own ceiling for the file, so one that works there works here.
 const MAX_CODEOWNERS_BYTES: u64 = 3 * 1024 * 1024;
 
+/// Every rule can be tried against every changed path, and
+/// [`MAX_CODEOWNERS_BYTES`] alone leaves room for hundreds of thousands.
+const MAX_CODEOWNERS_RULES: usize = 10_000;
+
 /// The rules of the `CODEOWNERS` at `target_sha`, the tip of `target_branch`;
 /// none when there is no such file (nothing, a folder, a submodule).
 ///
 /// # Errors
 ///
 /// A [`RejectionKind::Blocked`] when it is a symlink or over
-/// [`MAX_CODEOWNERS_BYTES`], or git failing to read it: taking any of those
-/// for no file would drop the reviewers it names without anyone noticing.
+/// [`MAX_CODEOWNERS_BYTES`] or [`MAX_CODEOWNERS_RULES`], or git failing to
+/// read it: taking any of those for no file, or keeping only the rules that
+/// fit, would drop reviewers it names without anyone noticing.
 async fn codeowners_rules(
     git_dir: &Path,
     target_branch: &str,
@@ -1218,7 +1223,14 @@ async fn codeowners_rules(
             msg::merge_request_codeowners_too_large(locale, target_branch, MAX_CODEOWNERS_BYTES >> 20),
         ));
     }
-    Ok(git::codeowners::parse(&String::from_utf8_lossy(&bytes)))
+    let rules = git::codeowners::parse(&String::from_utf8_lossy(&bytes));
+    if rules.len() > MAX_CODEOWNERS_RULES {
+        return Err(reject(
+            RejectionKind::Blocked,
+            msg::merge_request_codeowners_too_many_rules(locale, target_branch, MAX_CODEOWNERS_RULES),
+        ));
+    }
+    Ok(rules)
 }
 
 /// Everyone who has to approve `mr` before it merges: the repo's own

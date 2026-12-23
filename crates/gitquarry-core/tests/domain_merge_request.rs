@@ -1416,6 +1416,22 @@ async fn an_oversize_codeowners_stops_the_merge() {
     assert_codeowners_blocks_merge("100644 blob", &content, "is over 3 MiB").await;
 }
 
+/// None of the rules is for a path the merge request touches: over the limit
+/// they aren't matched at all, so nothing can say nobody is required.
+#[tokio::test]
+async fn a_codeowners_over_ten_thousand_rules_stops_the_merge() {
+    let content = "docs/ @dave\n".repeat(10_001);
+    assert_codeowners_blocks_merge("100644 blob", &content, "has over 10000 rules").await;
+}
+
+/// Comments and lines naming nobody are no rules. The first rule is the one
+/// that decides, so all of them were looked at.
+#[tokio::test]
+async fn a_codeowners_of_exactly_ten_thousand_rules_is_honoured() {
+    let content = format!("# owners\nvendor/\n100644 @dave\n{}", "docs/ @carol\n".repeat(9_999));
+    assert_codeowners_blocks_merge("100644 blob", &content, "missing approval from: dave").await;
+}
+
 /// The longest pattern that fits: whoever can push it must not be able to
 /// take the server down with the next merge.
 #[tokio::test]
