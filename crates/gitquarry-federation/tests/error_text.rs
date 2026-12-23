@@ -279,3 +279,61 @@ async fn a_token_that_cannot_be_looked_up_is_not_reported_invalid() {
     assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE, "{}", page.body);
     assert!(!page.body.contains(BUCKET_PATH), "{}", page.body);
 }
+
+/// The bucket it wraps, where nothing can be deleted.
+#[derive(Debug)]
+struct Undeletable(Arc<dyn Backend>);
+
+#[async_trait::async_trait]
+impl Backend for Undeletable {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.0.get(key).await
+    }
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        self.0.put_cas(key, body, expected_etag).await
+    }
+    async fn delete(&self, key: &str) -> anyhow::Result<DeleteOutcome> {
+        anyhow::bail!("deleting {BUCKET_PATH}/{key}")
+    }
+    async fn delete_many(&self, _keys: &[String]) -> anyhow::Result<DeleteOutcome> {
+        anyhow::bail!("deleting under {BUCKET_PATH}")
+    }
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.0.list_prefix(prefix).await
+    }
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        self.0.put_stream(key, source).await
+    }
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.0.get_stream(key, dest).await
+    }
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.0.get_range(key, offset, len).await
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+#[tokio::test]
+async fn unlinking_a_peer_the_bucket_keeps_is_not_reported_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1/_internal");
+    let peer = Peer {
+        name: "acme".to_string(),
+        web_base_url: DEAD_PEER.to_string(),
+        git_base_url: DEAD_PEER.to_string(),
+        ..Default::default()
+    };
+    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+        .await
+        .unwrap();
+    let state = Arc::new(FederationState {
+        backend: Arc::new(Undeletable(Arc::clone(&state.backend))),
+        ..state.as_ref().clone()
+    });
+    let form = "action=delete_peer&name=acme";
+    let page = post(&state, "/_peers", "application/x-www-form-urlencoded", form).await;
+    assert!(page.body.contains("it is still linked"), "{}", page.body);
+    assert!(!page.body.contains(BUCKET_PATH), "{}", page.body);
+}

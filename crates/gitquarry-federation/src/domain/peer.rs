@@ -11,7 +11,7 @@ use crate::user_error::UserError;
 use crate::validate::{
     PeerTransport, require_same_host, validate_ban_reason, validate_git_base_url, validate_web_base_url,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cas, Cipher};
@@ -237,8 +237,9 @@ pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resul
     sister::deactivate(backend, cipher, name).await?;
     access::purge_peer_credentials(backend, cipher, name).await?;
     sister::lift_bans_from(backend, cipher, name).await?;
-    access::delete_peer_object(backend, cipher, name).await;
-    Ok(())
+    access::delete_peer_object(backend, cipher, name)
+        .await
+        .context(UserError::new(format!("couldn't delete '{name}', it is still linked")))
 }
 
 /// `Err` if `reason` fails [`validate_ban_reason`] — a ban's reason is always

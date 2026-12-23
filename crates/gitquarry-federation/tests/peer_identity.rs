@@ -155,7 +155,9 @@ async fn a_peer_linked_again_under_the_same_name_never_receives_the_old_credenti
 
     // Only the peer object goes, the way an unlink by a binary that didn't
     // purge credentials left the bucket; the same URL is linked again.
-    access::delete_peer_object(state.backend.as_ref(), &state.cipher, "acme").await;
+    access::delete_peer_object(state.backend.as_ref(), &state.cipher, "acme")
+        .await
+        .unwrap();
     link(&state, &first.url).await;
 
     assert_eq!(comment_as(&state, &uid).await, StatusCode::FORBIDDEN);
@@ -219,7 +221,9 @@ async fn an_unbound_credential_works_for_an_unbound_peer_and_for_no_newer_link()
     assert_eq!(comment_as(&state, &uid).await, StatusCode::OK);
     assert_eq!(first.bearers(), vec![format!("Bearer {SECRET}")]);
 
-    access::delete_peer_object(state.backend.as_ref(), &state.cipher, "acme").await;
+    access::delete_peer_object(state.backend.as_ref(), &state.cipher, "acme")
+        .await
+        .unwrap();
     link(&state, &first.url).await;
 
     assert_eq!(comment_as(&state, &uid).await, StatusCode::FORBIDDEN);
