@@ -495,3 +495,95 @@ async fn an_absent_maximum_offers_a_year_and_no_token_without_an_expiry() {
     assert!(html.contains("flash-ok"), "{html}");
     assert_eq!(expiries(&ctx).await[0].as_deref().unwrap()[..10], day_in(365));
 }
+
+/// bob's repos next to alice's session, for tests about what the form tells
+/// her of repos she has no grant on.
+async fn app_with_bobs_repos(root: &std::path::Path) -> (axum::Router, Session, Arc<gitquarry_core::app::AppContext>) {
+    use gitquarry_core::storage::entities::Visibility;
+    let ctx = Arc::new(ctx(root));
+    user(&ctx, "alice", false).await;
+    user(&ctx, "bob", false).await;
+    for (name, visibility) in [
+        ("alice/proj", Visibility::Public),
+        ("bob/secret", Visibility::Private),
+        ("bob/open", Visibility::Public),
+        ("bob/by-link", Visibility::Unlisted),
+    ] {
+        gitquarry_core::domain::repo::create(&ctx, name, None, None, None, visibility)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let session = Session::login(&app, "alice").await;
+    (app, session, ctx)
+}
+
+/// Any difference between the two would tell which private repos exist.
+#[tokio::test]
+async fn a_repo_the_session_cannot_open_answers_exactly_like_a_missing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, ctx) = app_with_bobs_repos(dir.path()).await;
+
+    let answer = async |repo: &str, kind: &str, scopes: String, paths: String| {
+        let fields = [
+            ("pat_action", "create"),
+            ("label", "probe"),
+            ("kind", kind),
+            ("repo:read", "1"),
+            ("scopes", scopes.as_str()),
+            ("paths", paths.as_str()),
+        ];
+        let page = session.post(&app, "/_account/pat", &fields).await;
+        assert!(page.body.contains("flash-err"), "{repo}: {}", page.body);
+        (page.status, page.body.replace(repo, "REPO"))
+    };
+    for kind in ["git", "api"] {
+        let scoped = async |repo: &str| answer(repo, kind, format!("{repo}:reporter"), String::new()).await;
+        assert_eq!(scoped("bob/secret").await, scoped("bob/nothing").await, "{kind}");
+    }
+    let confined =
+        async |repo: &str| answer(repo, "api", "alice/proj:reporter".to_string(), format!("{repo}:src")).await;
+    assert_eq!(confined("bob/secret").await, confined("bob/nothing").await);
+    assert!(expiries(&ctx).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_repo_anyone_can_open_is_still_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, _ctx) = app_with_bobs_repos(dir.path()).await;
+
+    for repo in ["bob/open", "bob/by-link"] {
+        let scopes = format!("{repo}:reporter");
+        let fields = [("pat_action", "create"), ("label", "ci"), ("scopes", scopes.as_str())];
+        let html = session.post(&app, "/_account/pat", &fields).await.body;
+        assert!(html.contains("flash-ok"), "{repo}: {html}");
+    }
+}
+
+#[tokio::test]
+async fn the_page_stops_naming_a_repo_once_its_owner_revokes_the_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, ctx) = app_with_bobs_repos(dir.path()).await;
+    let secret = ctx.resolve_repo("bob/secret").await.unwrap().unwrap().uid;
+    let grant = async |perm| {
+        gitquarry_core::domain::repo::set_permission(&ctx, &secret, "alice", perm, gitquarry_i18n::Locale::En)
+            .await
+            .unwrap();
+    };
+
+    grant(Some(gitquarry_core::auth::entities::Permission::Reporter)).await;
+    let fields = [
+        ("pat_action", "create"),
+        ("label", "ci"),
+        ("scopes", "bob/secret:reporter"),
+    ];
+    session.post(&app, "/_account/pat", &fields).await;
+    let html = pat_page(&app, &session).await;
+    assert!(html.contains("<code>bob/secret:reporter</code>"), "{html}");
+
+    grant(None).await;
+    let html = pat_page(&app, &session).await;
+    assert!(html.contains("<td>ci</td>"), "{html}");
+    assert!(!html.contains("bob/secret"), "{html}");
+}

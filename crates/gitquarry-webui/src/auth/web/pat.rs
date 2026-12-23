@@ -10,6 +10,7 @@
 //! `crate::webui::account_settings_page`'s own doc comment.
 
 use super::login;
+use crate::webui::repo::{can_list_repo, can_view_repo};
 use crate::webui::{
     AppError, Flash, State_, account_settings_page, copy_button, csrf_field, effective_density, effective_locale,
     effective_theme, federation_ui_active, field, layout, render_flash, require_csrf, require_login, settings_section,
@@ -23,6 +24,7 @@ use gitquarry_core::auth::domain::pat::{DEFAULT_LIFETIME_DAYS, Lifetime, MAX_LIF
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
 use maud::{Markup, PreEscaped, html};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -32,7 +34,7 @@ pub(crate) async fn handler_pat_get(State(ctx): State_, headers: HeaderMap) -> R
         Err(resp) => return Ok(*resp),
     };
     let tokens = access::list_tokens_for_owner(ctx.backend().as_ref(), &ctx.cipher, &user.uid).await?;
-    let repo_names = repo_uid_to_name_map(&ctx, &tokens).await;
+    let repo_names = repo_uid_to_name_map(&ctx, &headers, &tokens).await;
     let topnav = login::topnav(&ctx, &headers).await;
     let locale = effective_locale(&ctx, &headers).await;
     let content = render_pat_page(
@@ -63,14 +65,20 @@ pub(crate) async fn handler_pat_get(State(ctx): State_, headers: HeaderMap) -> R
 /// `repo_uid_to_name_map`, just scoped to one user's own tokens (expected
 /// to stay small, so a plain sequential resolve is fine, no `JoinSet`
 /// needed) and display-only: nothing here is submitted back.
+///
+/// A repo this session may not see listed is left out: a token outlives its
+/// owner's access to a repo, and the name may have changed since.
 async fn repo_uid_to_name_map(
     ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
     tokens: &[PersonalAccessToken],
 ) -> HashMap<Uid, String> {
     let uids: BTreeSet<Uid> = tokens.iter().flat_map(|t| t.scopes.keys().cloned()).collect();
     let mut map = HashMap::new();
     for uid in uids {
-        if let Ok((config, _etag)) = settings::get_repo_config(ctx.backend().as_ref(), uid.as_str(), &ctx.cipher).await
+        if let Ok(Some((config, _etag))) =
+            settings::find_repo_config(ctx.backend().as_ref(), uid.as_str(), &ctx.cipher).await
+            && matches!(can_list_repo(ctx, headers, &config.full_name, &config).await, Ok(true))
         {
             map.insert(
                 uid,
@@ -84,9 +92,9 @@ async fn repo_uid_to_name_map(
 /// Parses the create form's `repo:permission, repo2:permission2` text —
 /// same syntax `/_users`' bulk per-repo grants already use
 /// (`auth::domain::user::parse_repos_field`) — into a scope map. `"*"` is
-/// rejected explicitly rather than silently failing "repo not found": a
-/// PAT can never scope to "every repo", same rule federation's own
-/// fine-grained tokens follow.
+/// rejected explicitly rather than failing as a repo that doesn't exist: a PAT
+/// can never scope to "every repo", same rule federation's own fine-grained
+/// tokens follow.
 fn parse_scopes_field(entry_list: &str) -> Result<Vec<(String, Permission)>, String> {
     let mut entries = Vec::new();
     for entry in entry_list.split(',') {
@@ -112,18 +120,49 @@ fn parse_scopes_field(entry_list: &str) -> Result<Vec<(String, Permission)>, Str
     Ok(entries)
 }
 
+/// The uid of the repo the form calls `name`. One this session can't open
+/// gets the very answer of one that doesn't exist: the form would otherwise
+/// tell any account which private repos there are.
+///
+/// # Errors
+///
+/// The message to show, for a repo that isn't there or can't be opened, and
+/// for a storage failure.
+async fn resolve_repo(
+    ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
+    name: &str,
+    locale: Locale,
+) -> Result<Uid, String> {
+    let backend = ctx.backend();
+    if let Some(uid) = settings::resolve_repo_name(backend.as_ref(), &ctx.cipher, name)
+        .await
+        .map_err(|e| e.to_string())?
+        && let Some((config, _etag)) = settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher)
+            .await
+            .map_err(|e| e.to_string())?
+    {
+        let viewable = can_view_repo(ctx, headers, name, &config).await.map_err(|error| {
+            tracing::error!(target: "gitquarry_webui::pat", ?error, "couldn't check access to a token's repo");
+            gitquarry_i18n::shared::internal_error(locale)
+        })?;
+        if viewable {
+            return Ok(uid);
+        }
+    }
+    Err(gitquarry_i18n::shared::repo::repo_not_found(locale, name))
+}
+
 async fn resolve_scopes(
     ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
     entry_list: &str,
+    locale: Locale,
 ) -> Result<BTreeMap<Uid, Permission>, String> {
     let entries = parse_scopes_field(entry_list)?;
     let mut scopes = BTreeMap::new();
     for (repo, perm) in entries {
-        let uid = settings::resolve_repo_name(ctx.backend().as_ref(), &ctx.cipher, &repo)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("repo not found: {repo}"))?;
-        scopes.insert(uid, perm);
+        scopes.insert(resolve_repo(ctx, headers, &repo, locale).await?, perm);
     }
     Ok(scopes)
 }
@@ -135,17 +174,16 @@ async fn resolve_scopes(
 /// name.
 async fn resolve_paths(
     ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
     lines: &str,
+    locale: Locale,
 ) -> Result<BTreeMap<Uid, BTreeSet<String>>, String> {
     let mut paths = BTreeMap::<Uid, BTreeSet<String>>::new();
     for line in lines.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let (repo, path) = line
             .split_once(':')
             .ok_or_else(|| format!("invalid path entry: {line}"))?;
-        let uid = settings::resolve_repo_name(ctx.backend().as_ref(), &ctx.cipher, repo.trim())
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("repo not found: {}", repo.trim()))?;
+        let uid = resolve_repo(ctx, headers, repo.trim(), locale).await?;
         paths.entry(uid).or_default().insert(path.trim().to_string());
     }
     Ok(paths)
@@ -242,7 +280,7 @@ pub(crate) async fn handler_pat_post(
 
     let mut pending_secret = None;
     let outcome = match form.action.as_str() {
-        "create" => create_token(&ctx, &me, &form).await.map(|secret| {
+        "create" => create_token(&ctx, &headers, &me, &form, locale).await.map(|secret| {
             pending_secret = Some(secret);
             "token created.".to_string()
         }),
@@ -254,7 +292,7 @@ pub(crate) async fn handler_pat_post(
     };
 
     let tokens = access::list_tokens_for_owner(ctx.backend().as_ref(), &ctx.cipher, &me.uid).await?;
-    let repo_names = repo_uid_to_name_map(&ctx, &tokens).await;
+    let repo_names = repo_uid_to_name_map(&ctx, &headers, &tokens).await;
     let content = render_pat_page(
         &tokens,
         &repo_names,
@@ -288,13 +326,19 @@ pub(crate) async fn handler_pat_post(
     .into_response())
 }
 
-async fn create_token(ctx: &gitquarry_core::app::AppContext, me: &User, form: &PatForm) -> Result<String, String> {
-    let scopes = resolve_scopes(ctx, &form.scopes).await?;
+async fn create_token(
+    ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
+    me: &User,
+    form: &PatForm,
+    locale: Locale,
+) -> Result<String, String> {
+    let scopes = resolve_scopes(ctx, headers, &form.scopes, locale).await?;
     let lifetime = requested_lifetime(form, ctx.api_limits.max_token_lifetime_days())?;
     let created = if form.kind == "api" {
         let grant = ApiGrant {
             scopes: form.api_scopes(),
-            paths: resolve_paths(ctx, &form.paths).await?,
+            paths: resolve_paths(ctx, headers, &form.paths, locale).await?,
         };
         domain::pat::create_api(ctx, &me.uid, form.label.trim(), scopes, grant, lifetime).await
     } else {
@@ -334,7 +378,7 @@ fn requested_lifetime(form: &PatForm, max: Option<u32>) -> Result<Lifetime, Stri
 /// The create form's lifetime choice: 30 and 90 days where the maximum
 /// allows them, then the maximum itself or, with none, no expiry, then a
 /// custom number of days. The default lifetime is preselected.
-fn lifetime_field(max: Option<u32>, locale: gitquarry_i18n::Locale) -> Markup {
+fn lifetime_field(max: Option<u32>, locale: Locale) -> Markup {
     use gitquarry_i18n::web::auth::pat as t;
     let default = max.map_or(DEFAULT_LIFETIME_DAYS, |max| max.min(DEFAULT_LIFETIME_DAYS));
     let presets = [30, DEFAULT_LIFETIME_DAYS];
@@ -377,7 +421,7 @@ fn render_pat_page(
     message: Option<Flash>,
     pending_secret: Option<&str>,
     max_lifetime_days: Option<u32>,
-    locale: gitquarry_i18n::Locale,
+    locale: Locale,
 ) -> Markup {
     use gitquarry_i18n::web::auth::pat as t;
     let action_url = "/_account/pat";

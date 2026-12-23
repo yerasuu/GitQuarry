@@ -998,3 +998,45 @@ async fn a_fork_over_the_owners_quota_is_forbidden_in_a_dry_run_too() {
     }
     assert!(!env.exists("alice/copy").await);
 }
+
+#[tokio::test]
+async fn whoami_names_only_the_repos_the_owner_can_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = account(&env.ctx, "alice", None).await;
+    account(&env.ctx, "bob", None).await;
+    let secret = env.repo("bob/secret", Visibility::Private).await;
+    let by_link = env.repo("bob/by-link", Visibility::Unlisted).await;
+    let open = env.repo("bob/open", Visibility::Public).await;
+    let bearer = env
+        .token(
+            &alice.uid,
+            &[ApiScope::RepoRead],
+            [&secret, &by_link, &open]
+                .into_iter()
+                .map(|uid| (uid.clone(), Permission::Owner))
+                .collect(),
+        )
+        .await;
+    let name = async |uid: &Uid| {
+        let page = env.get("/_api/v1/whoami", &bearer).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        let body = json(&page);
+        let items = body["scopes"]["items"].as_array().unwrap();
+        items.iter().find(|item| item["repo_uid"] == uid.as_str()).unwrap()["repo"].clone()
+    };
+    let grant = async |perm| {
+        gitquarry_core::domain::repo::set_permission(&env.ctx, &secret, "alice", perm, Locale::En)
+            .await
+            .unwrap();
+    };
+
+    assert_eq!(name(&open).await, "bob/open");
+    assert_eq!(name(&by_link).await, Value::Null);
+    assert_eq!(name(&secret).await, Value::Null);
+
+    grant(Some(Permission::Reporter)).await;
+    assert_eq!(name(&secret).await, "bob/secret");
+    grant(None).await;
+    assert_eq!(name(&secret).await, Value::Null);
+}

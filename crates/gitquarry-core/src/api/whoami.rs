@@ -1,8 +1,10 @@
-use super::auth::{ApiPrincipal, Area};
+use super::auth::{ApiPrincipal, Area, Level};
 use super::cursor::{self, Page, PageRequest};
 use super::error::ApiError;
 use crate::app::AppContext;
+use crate::auth::access;
 use crate::auth::entities::{ApiScope, Permission};
+use crate::storage::entities::RepoConfig;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
 use axum::Json;
@@ -38,7 +40,8 @@ struct TokenInfo<'a> {
 }
 
 /// `repo` and the permissions are `null` while the repo is soft-deleted and
-/// once it is gone; the token keeps naming its uid until revoked. `ceiling` is the token's per-repo
+/// once it is gone; the token keeps naming its uid until revoked. `repo` is
+/// also `null` when [`may_name`] says no. `ceiling` is the token's per-repo
 /// ceiling before its scopes apply; `paths` is `null` when the whole repo is
 /// open to the token.
 #[derive(Serialize)]
@@ -49,6 +52,20 @@ struct ScopeInfo<'a> {
     permission: Option<Permission>,
     tracker_permission: Option<Permission>,
     paths: Option<&'a BTreeSet<String>>,
+}
+
+/// Whether the token's owner may learn what the repo of `config` is called: a
+/// token can outlive its owner's access, or name a repo they never had access
+/// to, and the repo may have been renamed since. An unlisted repo needs a
+/// grant too, because its name is the only thing that keeps it from strangers.
+async fn may_name(ctx: &AppContext, principal: &ApiPrincipal, config: &RepoConfig) -> anyhow::Result<bool> {
+    if config.visibility.is_listed() || principal.instance_admin(Level::Read) {
+        return Ok(true);
+    }
+    let owner =
+        access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, principal.user(), &config.full_name)
+            .await?;
+    Ok(owner >= Some(Permission::Reporter))
 }
 
 /// `GET /_api/v1/whoami`: the token's owner, the token, and one page of the
@@ -69,21 +86,24 @@ pub(super) async fn handler(
     let backend = ctx.backend();
     let mut items = Vec::with_capacity(page.limit().min(token.scopes.len()));
     for (repo_uid, &ceiling) in remaining.by_ref().take(page.limit()) {
-        let full_name = settings::find_repo_config(backend.as_ref(), repo_uid.as_str(), &ctx.cipher)
+        let config = settings::find_repo_config(backend.as_ref(), repo_uid.as_str(), &ctx.cipher)
             .await
             .map_err(|e| ApiError::internal(&e))?
             .filter(|(config, _etag)| config.deleted_at.is_none() && !config.full_name.is_empty())
-            .map(|(config, _etag)| config.full_name);
-        let (repo, permission, tracker_permission) = if let Some(full_name) = full_name {
+            .map(|(config, _etag)| config);
+        let (repo, permission, tracker_permission) = if let Some(config) = config {
             let permission = principal
-                .permission_on(&ctx, Area::Repo, repo_uid, &full_name)
+                .permission_on(&ctx, Area::Repo, repo_uid, &config.full_name)
                 .await
                 .map_err(|e| ApiError::internal(&e))?;
             let tracker_permission = principal
-                .permission_on(&ctx, Area::Tracker, repo_uid, &full_name)
+                .permission_on(&ctx, Area::Tracker, repo_uid, &config.full_name)
                 .await
                 .map_err(|e| ApiError::internal(&e))?;
-            (Some(full_name), permission, tracker_permission)
+            let named = may_name(&ctx, &principal, &config)
+                .await
+                .map_err(|e| ApiError::internal(&e))?;
+            (named.then_some(config.full_name), permission, tracker_permission)
         } else {
             (None, None, None)
         };

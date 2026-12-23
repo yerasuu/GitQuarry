@@ -725,6 +725,7 @@ serves for the running version.
   hold the canary password: `chmod 0600` it before the next deploy.
 - A deploy's audit entry names who ran it instead of `operator`, also with the
   compose adapter.
+- The token form at `/_account/pat` answers the same for a repo you can't open as for one that doesn't exist; before, it created the token and so told any account which private repos there are. That page and `GET /_api/v1/whoami` no longer give the name of a repo the token's owner can't read, for example after losing access to it: the page shows `?` and `whoami` a `null` `repo`.
 
 ### Upgrade notes
 
