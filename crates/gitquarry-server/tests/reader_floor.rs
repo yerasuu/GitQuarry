@@ -18,6 +18,10 @@ use std::time::{Duration, Instant};
 
 const PASSPHRASE: &str = "hunter2";
 
+/// The server derives its key before it reads the floor or listens: seconds of
+/// CPU in a debug build, minutes on a machine running many at once.
+const STARTUP: Duration = Duration::from_secs(300);
+
 async fn contents(backend: &Arc<dyn Backend>) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     for key in list_all_keys(backend.as_ref(), "").await.unwrap() {
@@ -108,7 +112,7 @@ async fn comes_up(dir: &Path, config: &Path) -> bool {
     for _ in 0..4 {
         let (web, ssh) = (free_port(), free_port());
         let mut server = serve(dir, config, (web, ssh), Stdio::null());
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + STARTUP;
         let pid = server.id();
         loop {
             let listening = listens(pid, web) && listens(pid, ssh);
@@ -156,7 +160,7 @@ async fn a_floor_above_the_binary_stops_startup_and_migrate_without_writing() {
     }
 
     let mut server = serve(dir.path(), &config, (free_port(), free_port()), Stdio::piped());
-    let status = exit_within(&mut server, Duration::from_secs(30))
+    let status = exit_within(&mut server, STARTUP)
         .await
         .expect("the server kept running over a bucket it can't read");
     assert!(!status.success());
