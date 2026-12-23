@@ -16,7 +16,9 @@
 //!
 //! It also reports a repo with no `.conf/config.json`. The server treats one
 //! as if it didn't exist, because its visibility, protections and deletion
-//! went with that object, so nothing else tells an operator why it vanished.
+//! went with that object, so nothing else tells an operator why it vanished. A
+//! repo that lost its `refs.json` is reported for the same reason, and so is a
+//! `.pack` without its `.idx` or the reverse, which git can't read.
 //!
 //! `--archived-credentials` runs a different check instead, see
 //! [`archived_credentials`]. `--unfinished-repos` is another one, see
@@ -30,9 +32,11 @@ mod inherited_data;
 mod unfinished_repos;
 
 use anyhow::{Context, Result, bail};
+use gitquarry_core::domain::unfinished_creation;
 use gitquarry_core::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{config, storage};
+use std::collections::HashSet;
 use tracing::{info, warn};
 
 const REPO_CONFIG_SUFFIX: &str = ".conf/config.json";
@@ -55,7 +59,10 @@ without its .conf/config.json is reported too, never repaired: the server
 answers that it doesn't exist until that object is put back. 'gitquarry
 restore --repo UID' does it from a backup, and puts the repo's refs back to
 that backup too; 'gitquarry recreate-repo-config UID' writes a new private
-one and leaves the refs alone.
+one and leaves the refs alone. A repo that lost its refs.json is reported as
+well ('gitquarry restore --repo UID' brings it back), and so is half a pack: a
+.pack without its .idx or the reverse, normal only while a push or a repack
+is under way.
 
 With --archived-credentials it scans nothing of the above and instead counts,
 per collection, the sealed copies the storage archived of deleted users,
@@ -201,6 +208,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let mut markers = Vec::new();
     let mut unexpected = Vec::new();
     let mut without_config: Vec<&Uid> = Vec::new();
+    let mut half_packs = Vec::new();
     for repo in &repos {
         let prefix = format!("{}/{repo}/", storage::REPOS_PREFIX);
         let keys = storage::list_all_keys(backend.as_ref(), &prefix).await?;
@@ -210,6 +218,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         {
             without_config.push(repo);
         }
+        half_packs.extend(unpaired_packs(&keys));
         for (key, finding) in scan_repo(keys, &prefix) {
             match finding {
                 Finding::EmptyFolderMarker => markers.push(key),
@@ -218,7 +227,14 @@ pub async fn run(rest: &[String]) -> Result<()> {
         }
     }
 
-    if markers.is_empty() && unexpected.is_empty() && without_config.is_empty() {
+    let without_refs = unfinished_creation::repos_without_manifest(&backend).await?;
+
+    if markers.is_empty()
+        && unexpected.is_empty()
+        && without_config.is_empty()
+        && without_refs.is_empty()
+        && half_packs.is_empty()
+    {
         info!("gitquarry: fsck clean -- {} repo(s) checked, nothing odd.", repos.len());
         return Ok(());
     }
@@ -227,6 +243,18 @@ pub async fn run(rest: &[String]) -> Result<()> {
         warn!("repos without a config.json (served to nobody, see 'gitquarry fsck --help'):");
         for repo in &without_config {
             warn!("  - {}/{repo}", storage::REPOS_PREFIX);
+        }
+    }
+    if !without_refs.is_empty() {
+        warn!("repos without a refs.json ('gitquarry restore --repo UID' brings one back from a backup):");
+        for repo in &without_refs {
+            warn!("  - {}/{repo}", storage::REPOS_PREFIX);
+        }
+    }
+    if !half_packs.is_empty() {
+        warn!("packs without their other half, .pack or .idx (check again once no push or repack is under way):");
+        for key in &half_packs {
+            warn!("  - {key}");
         }
     }
     if !markers.is_empty() {
@@ -254,6 +282,24 @@ pub async fn run(rest: &[String]) -> Result<()> {
     backend.delete_many(&markers).await.context("deleting placeholders")?;
     info!("gitquarry: {} placeholder(s) deleted.", markers.len());
     Ok(())
+}
+
+/// The `.pack` and `.idx` keys among `keys` whose other half isn't there.
+fn unpaired_packs(keys: &[String]) -> Vec<String> {
+    let present: HashSet<&str> = keys.iter().map(String::as_str).collect();
+    keys.iter()
+        .filter(|key| {
+            let other = match key.strip_suffix(".pack") {
+                Some(base) => format!("{base}.idx"),
+                None => match key.strip_suffix(".idx") {
+                    Some(base) => format!("{base}.pack"),
+                    None => return false,
+                },
+            };
+            key.contains("/objects/pack/pack-") && !present.contains(other.as_str())
+        })
+        .cloned()
+        .collect()
 }
 
 /// Classifies whichever of `keys`, all under `prefix` (one repo's own

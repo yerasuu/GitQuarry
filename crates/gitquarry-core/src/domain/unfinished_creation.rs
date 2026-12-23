@@ -145,6 +145,21 @@ pub async fn sweep(backend: &Arc<dyn Backend>, cipher: &Cipher, action: Action, 
     Ok(leftovers)
 }
 
+/// The repos that lost their `refs.json` ([`State::WasARepo`]), which
+/// [`crate::storage::remote::list_repo_paths`] can't see. Writes nothing.
+///
+/// # Errors
+///
+/// The bucket couldn't be listed.
+pub async fn repos_without_manifest(backend: &Arc<dyn Backend>) -> Result<Vec<Uid>> {
+    Ok(without_manifest(backend)
+        .await?
+        .into_iter()
+        .filter(|prefix| prefix.was_a_repo)
+        .map(|prefix| prefix.uid)
+        .collect())
+}
+
 /// The objects under one `repos/<uid>/`.
 struct Prefix {
     uid: Uid,

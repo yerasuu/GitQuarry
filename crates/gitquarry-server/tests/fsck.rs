@@ -2,6 +2,7 @@
 //! checked is what an operator gets: which objects `--apply` deletes and
 //! which it must leave alone.
 
+use gitquarry_core::storage::list_all_keys;
 use gitquarry_test_support::backend;
 use std::path::Path;
 use std::process::Command;
@@ -131,4 +132,64 @@ async fn a_repo_without_its_config_is_reported_and_left_alone() {
         assert!(out.contains("repos/a"), "{out}");
     }
     assert_eq!(present(&bucket).await, kept);
+}
+
+/// [`present`] knows only its own keys, so the bucket is listed instead.
+async fn listed(bucket: &Path) -> Vec<String> {
+    list_all_keys(backend(bucket).as_ref(), "").await.unwrap()
+}
+
+#[tokio::test]
+async fn a_repo_that_lost_its_refs_is_reported_and_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let uid = "0123456789abcdef0123456789abcdef";
+    let kept = [
+        format!("repos/{uid}/.conf/config.json"),
+        format!("repos/{uid}/objects/pack/pack-abc123.idx"),
+        format!("repos/{uid}/objects/pack/pack-abc123.pack"),
+    ];
+    {
+        let b = backend(&bucket);
+        for key in &kept {
+            b.put_cas(key, b"data".to_vec(), None).await.unwrap();
+        }
+    }
+    let config = write_config(dir.path(), &bucket);
+
+    for args in [&[][..], &["--apply"]] {
+        let out = fsck(&config, args);
+        assert!(!out.contains("fsck clean"), "{out}");
+        assert!(out.contains("without a refs.json"), "{out}");
+        assert!(out.contains(uid), "{out}");
+    }
+    assert_eq!(listed(&bucket).await, kept);
+}
+
+#[tokio::test]
+async fn half_a_pack_is_reported_and_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let halves = [
+        "repos/a/objects/pack/pack-noidx.pack",
+        "repos/a/objects/pack/pack-nopack.idx",
+    ];
+    {
+        let b = backend(&bucket);
+        for key in KNOWN.iter().chain(&halves) {
+            b.put_cas(key, b"data".to_vec(), None).await.unwrap();
+        }
+    }
+    let config = write_config(dir.path(), &bucket);
+
+    for args in [&[][..], &["--apply"]] {
+        let out = fsck(&config, args);
+        for key in halves {
+            assert!(out.contains(key), "{out}");
+        }
+        assert!(!out.contains("pack-abc123"), "{out}");
+    }
+    assert_eq!(listed(&bucket).await.len(), KNOWN.len() + halves.len());
 }
