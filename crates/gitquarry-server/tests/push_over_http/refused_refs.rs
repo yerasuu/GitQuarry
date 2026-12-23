@@ -359,3 +359,24 @@ async fn an_atomic_push_over_ssh_is_told_apart_too() {
     git(work.path(), &["push", "-q", &ssh_url, back[0], back[1]]).await;
     assert!(manifest(dir.path(), &ctx).await.refs.contains_key("refs/heads/side"));
 }
+
+/// Two hosts over one bucket: the second one's mirror still has the branch
+/// the first one replaced.
+#[tokio::test]
+async fn a_mirror_that_is_behind_follows_a_branch_replaced_by_a_nested_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, url, work) = repo_with_trunk_and_side(dir.path()).await;
+    let behind = AppContext {
+        mirrors_root: dir.path().join("other-host"),
+        backend: gitquarry_test_support::files_backend(&dir.path().join("bucket")),
+        cipher: Arc::clone(&ctx.cipher),
+        ..gitquarry_test_support::ctx(&dir.path().join("unused"))
+    };
+    mirror_path(&behind).await;
+
+    git(work.path(), &["push", "-q", &url, ":side", "HEAD:refs/heads/side/x"]).await;
+
+    let mirror = mirror_path(&behind).await;
+    let refs = git(&mirror, &["for-each-ref", "--format=%(refname)"]).await;
+    assert_eq!(refs, "refs/heads/side/x\nrefs/heads/trunk");
+}
