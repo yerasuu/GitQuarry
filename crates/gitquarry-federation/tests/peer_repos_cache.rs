@@ -7,10 +7,13 @@
 //! and fetched again behind the list they gave before.
 
 mod common;
+#[path = "common/frozen_clock.rs"]
+mod frozen_clock;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::CountingBackend;
+use frozen_clock::{freeze, pause_for, soon};
 use gitquarry_federation::access;
 use gitquarry_federation::entities::Peer;
 use gitquarry_federation::sister;
@@ -18,9 +21,30 @@ use gitquarry_federation::state::FederationState;
 use gitquarry_federation::web::router;
 use gitquarry_test_support::{federation_state, send};
 use s3db::Backend;
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
+use tokio::time::advance;
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::{Context, SubscriberExt};
+
+/// Even a sleep of nothing waits for the clock's next millisecond, which
+/// never comes while it is frozen.
+async fn hold(delay: Duration) {
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
+}
+
+async fn wait_for_hits(hits: &AtomicUsize, count: usize) {
+    soon(async {
+        while hits.load(Ordering::SeqCst) < count {
+            pause_for(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
 
 /// A peer answering `/_api/repos` with one repo after `delay`, counting the hits.
 async fn spawn_peer(delay: Duration) -> (String, Arc<AtomicUsize>) {
@@ -33,7 +57,7 @@ async fn spawn_peer(delay: Duration) -> (String, Arc<AtomicUsize>) {
         axum::routing::get(move || {
             counter.fetch_add(1, Ordering::SeqCst);
             async move {
-                tokio::time::sleep(delay).await;
+                hold(delay).await;
                 (
                     [("content-type", "application/json")],
                     r#"[{"name":"acme/demo","description":null}]"#,
@@ -57,9 +81,11 @@ async fn link(state: &FederationState, name: &str, url: &str) {
         .unwrap();
 }
 
+/// Under the frozen clock of every test here, so it fails rather than hangs if
+/// the view waits for a time the test doesn't bring.
 async fn view(state: &Arc<FederationState>) -> String {
     let req = Request::get("/_internal-out/peer-repos").body(Body::empty()).unwrap();
-    let page = send(&router(Arc::clone(state)), req).await;
+    let page = soon(send(&router(Arc::clone(state)), req)).await;
     assert_eq!(page.status, StatusCode::OK);
     page.body
 }
@@ -76,6 +102,7 @@ async fn peers_action(state: &Arc<FederationState>, form: &str) {
 
 #[tokio::test]
 async fn repeated_views_do_not_read_the_peers_again() {
+    let _clock = freeze();
     let dir = tempfile::tempdir().unwrap();
     let base = federation_state(dir.path(), "http://127.0.0.1:1");
     let (url, _) = spawn_peer(Duration::ZERO).await;
@@ -96,6 +123,7 @@ async fn repeated_views_do_not_read_the_peers_again() {
 
 #[tokio::test]
 async fn a_burst_of_views_on_a_cold_cache_dials_each_peer_once() {
+    let _clock = freeze();
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
     let (url, hits) = spawn_peer(Duration::from_millis(500)).await;
@@ -106,6 +134,8 @@ async fn a_burst_of_views_on_a_cold_cache_dials_each_peer_once() {
         let state = Arc::clone(&state);
         views.spawn(async move { view(&state).await });
     }
+    wait_for_hits(&hits, 1).await;
+    advance(Duration::from_secs(1)).await;
     while let Some(body) = views.join_next().await {
         assert!(body.unwrap().contains("acme/demo"));
     }
@@ -114,6 +144,7 @@ async fn a_burst_of_views_on_a_cold_cache_dials_each_peer_once() {
 
 #[tokio::test]
 async fn a_ban_on_the_peers_page_shows_at_the_next_view() {
+    let _clock = freeze();
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
     let (url, _) = spawn_peer(Duration::ZERO).await;
@@ -127,6 +158,7 @@ async fn a_ban_on_the_peers_page_shows_at_the_next_view() {
 
 #[tokio::test]
 async fn a_sisters_ban_shows_at_the_next_view() {
+    let _clock = freeze();
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
     let (url, _) = spawn_peer(Duration::ZERO).await;
@@ -183,34 +215,85 @@ async fn spawn_failing_peer() -> (String, Arc<AtomicUsize>, Arc<AtomicBool>) {
 
 /// Views until the answer contains `text`, for what a background fetch brings.
 async fn view_until(state: &Arc<FederationState>, text: &str) {
-    for _ in 0..100 {
-        if view(state).await.contains(text) {
-            return;
+    soon(async {
+        while !view(state).await.contains(text) {
+            pause_for(Duration::from_millis(5)).await;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("'{text}' never showed");
+    })
+    .await;
 }
 
-/// Long enough for a background fetch from a loopback peer to end.
-const SETTLE: Duration = Duration::from_millis(300);
+/// Lets the runtime go round enough times for a dial that must not happen to
+/// show, or for an answer already sent to be read.
+async fn settle() {
+    for _ in 0..60 {
+        pause_for(Duration::from_millis(5)).await;
+    }
+}
+
+thread_local! {
+    static FAILED_FETCHES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Counts the failed fetches the cache logs, per thread: the whole runtime of
+/// a `#[tokio::test]` is one.
+struct CountFailedFetches;
+
+impl<S: tracing::Subscriber> Layer<S> for CountFailedFetches {
+    fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+        let of = event.metadata();
+        if of.target() == "gitquarry_federation::peer_repos" && *of.level() == tracing::Level::WARN {
+            FAILED_FETCHES.set(FAILED_FETCHES.get() + 1);
+        }
+    }
+}
+
+/// The failed fetches of one test. The peer's hit count moves before the
+/// cache has seen the answer, and a retry delay runs from the latter.
+struct FailedFetches {
+    before: usize,
+}
+
+impl FailedFetches {
+    fn watch() -> Self {
+        static LISTEN: Once = Once::new();
+        LISTEN.call_once(|| {
+            tracing::subscriber::set_global_default(tracing_subscriber::registry().with(CountFailedFetches)).unwrap();
+        });
+        Self {
+            before: FAILED_FETCHES.get(),
+        }
+    }
+
+    async fn wait_for(&self, count: usize) {
+        soon(async {
+            while FAILED_FETCHES.get() - self.before < count {
+                pause_for(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    }
+}
 
 /// `forget` drops the whole answer before each view, so only what is
 /// remembered of the peer itself decides whether it is dialed.
 #[tokio::test]
 async fn a_peer_that_failed_once_is_back_soon_after_it_recovers() {
+    let _clock = freeze();
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
     let (url, hits, up) = spawn_failing_peer().await;
+    let failed = FailedFetches::watch();
     link(&state, "acme", &url).await;
     assert!(!view(&state).await.contains("acme/demo"));
+    failed.wait_for(1).await;
     up.store(true, Ordering::SeqCst);
 
     for _ in 0..20 {
         state.peer_repos.forget();
         view(&state).await;
     }
-    tokio::time::sleep(SETTLE).await;
+    settle().await;
     assert_eq!(hits.load(Ordering::SeqCst), 1, "dials right after a failure");
 
     advance(Duration::from_secs(6)).await;
@@ -221,25 +304,25 @@ async fn a_peer_that_failed_once_is_back_soon_after_it_recovers() {
 
 #[tokio::test]
 async fn a_peer_that_keeps_failing_is_dialed_less_and_less() {
+    let _clock = freeze();
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
     let (url, hits, _) = spawn_failing_peer().await;
+    let failed = FailedFetches::watch();
     link(&state, "acme", &url).await;
+    let mut before = 0;
     for dials in [1, 2, 2, 3] {
         state.peer_repos.forget();
         view(&state).await;
-        tokio::time::sleep(SETTLE).await;
+        if dials == before {
+            settle().await;
+        } else {
+            failed.wait_for(dials).await;
+        }
         assert_eq!(hits.load(Ordering::SeqCst), dials);
+        before = dials;
         advance(Duration::from_secs(6)).await;
     }
-}
-
-/// Moves the clock the cache goes by, without letting it run ahead on its
-/// own while the test waits for the network.
-async fn advance(by: Duration) {
-    tokio::time::pause();
-    tokio::time::advance(by).await;
-    tokio::time::resume();
 }
 
 /// A peer whose list is `repo` as of now, answered after `delay`; both can
@@ -247,19 +330,22 @@ async fn advance(by: Duration) {
 struct Peerlike {
     url: String,
     now: Arc<Mutex<(&'static str, Duration)>>,
+    hits: Arc<AtomicUsize>,
 }
 
 async fn spawn_changing_peer(repo: &'static str) -> Peerlike {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let now = Arc::new(Mutex::new((repo, Duration::ZERO)));
-    let served = Arc::clone(&now);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let (served, counter) = (Arc::clone(&now), Arc::clone(&hits));
     let app = axum::Router::new().route(
         "/_api/repos",
         axum::routing::get(move || {
             let (repo, delay) = *served.lock().unwrap();
+            counter.fetch_add(1, Ordering::SeqCst);
             async move {
-                tokio::time::sleep(delay).await;
+                hold(delay).await;
                 (
                     [("content-type", "application/json")],
                     format!(r#"[{{"name":"{repo}","description":null}}]"#),
@@ -268,11 +354,12 @@ async fn spawn_changing_peer(repo: &'static str) -> Peerlike {
         }),
     );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Peerlike { url, now }
+    Peerlike { url, now, hits }
 }
 
 #[tokio::test]
 async fn a_cold_cache_dials_a_few_peers_at_a_time() {
+    let _clock = freeze();
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
     let (open, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -283,7 +370,7 @@ async fn a_cold_cache_dials_a_few_peers_at_a_time() {
         let (open, most) = (Arc::clone(&now_open), Arc::clone(&seen));
         async move {
             most.fetch_max(open.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            pause_for(Duration::from_millis(100)).await;
             open.fetch_sub(1, Ordering::SeqCst);
             ([("content-type", "application/json")], "[]")
         }
@@ -302,36 +389,35 @@ async fn a_cold_cache_dials_a_few_peers_at_a_time() {
 
 #[tokio::test]
 async fn a_peer_that_hangs_holds_the_first_view_only_briefly() {
+    let _clock = freeze();
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
-    let (up, _) = spawn_peer(Duration::ZERO).await;
-    let (hung, _) = spawn_peer(Duration::from_secs(60)).await;
+    let (up, up_hits) = spawn_peer(Duration::ZERO).await;
+    let (hung, hung_hits) = spawn_peer(Duration::from_secs(60)).await;
     link(&state, "acme", &up).await;
     link(&state, "hung", &hung).await;
 
-    let started = std::time::Instant::now();
-    let page = view(&state).await;
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "took {:?}",
-        started.elapsed()
-    );
+    let first = tokio::spawn({
+        let state = Arc::clone(&state);
+        async move { view(&state).await }
+    });
+    wait_for_hits(&up_hits, 1).await;
+    wait_for_hits(&hung_hits, 1).await;
+    settle().await;
+    assert!(!first.is_finished(), "didn't wait for the peer");
+    advance(Duration::from_secs(5)).await;
+    let page = first.await.unwrap();
     assert!(page.contains("acme/demo"), "{page}");
     assert!(page.contains("hung"), "{page}");
 
     // Still being asked, and not waited for again.
     state.peer_repos.forget();
-    let started = std::time::Instant::now();
     view(&state).await;
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "took {:?}",
-        started.elapsed()
-    );
 }
 
 #[tokio::test]
 async fn a_list_that_ran_out_is_served_while_a_slow_peer_is_asked_again() {
+    let _clock = freeze();
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
     let peer = spawn_changing_peer("acme/old").await;
@@ -340,21 +426,17 @@ async fn a_list_that_ran_out_is_served_while_a_slow_peer_is_asked_again() {
 
     *peer.now.lock().unwrap() = ("acme/new", Duration::from_millis(1500));
     advance(Duration::from_secs(61)).await;
-    let started = std::time::Instant::now();
     let page = view(&state).await;
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "took {:?}",
-        started.elapsed()
-    );
     assert!(page.contains("acme/old"), "{page}");
 
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    wait_for_hits(&peer.hits, 2).await;
+    advance(Duration::from_secs(2)).await;
     view_until(&state, "acme/new").await;
 }
 
 #[tokio::test]
 async fn a_list_too_old_to_show_is_waited_for() {
+    let _clock = freeze();
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
     let peer = spawn_changing_peer("acme/since-private").await;
@@ -363,13 +445,20 @@ async fn a_list_too_old_to_show_is_waited_for() {
 
     *peer.now.lock().unwrap() = ("acme/public", Duration::from_millis(200));
     advance(Duration::from_secs(301)).await;
-    let page = view(&state).await;
+    let waiting = tokio::spawn({
+        let state = Arc::clone(&state);
+        async move { view(&state).await }
+    });
+    wait_for_hits(&peer.hits, 2).await;
+    advance(Duration::from_secs(1)).await;
+    let page = waiting.await.unwrap();
     assert!(!page.contains("acme/since-private"), "{page}");
     assert!(page.contains("acme/public"), "{page}");
 }
 
 #[tokio::test]
 async fn a_ban_made_while_a_view_waits_for_a_slow_peer_is_not_missed_by_it() {
+    let _clock = freeze();
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
     let (up, hits) = spawn_peer(Duration::ZERO).await;
@@ -381,11 +470,10 @@ async fn a_ban_made_while_a_view_waits_for_a_slow_peer_is_not_missed_by_it() {
         let state = Arc::clone(&state);
         async move { view(&state).await }
     });
-    while hits.load(Ordering::SeqCst) == 0 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_for_hits(&hits, 1).await;
     peers_action(&state, "action=ban_peer&name=acme&reason=spam").await;
 
+    advance(Duration::from_secs(5)).await;
     let page = waiting.await.unwrap();
     assert!(!page.contains("acme"), "{page}");
 }
@@ -394,6 +482,7 @@ async fn a_ban_made_while_a_view_waits_for_a_slow_peer_is_not_missed_by_it() {
 /// kept list would be shown for it without asking.
 #[tokio::test]
 async fn an_unlinked_peers_list_is_not_kept() {
+    let _clock = freeze();
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
     let (url, hits) = spawn_peer(Duration::ZERO).await;
