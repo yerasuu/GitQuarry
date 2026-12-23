@@ -275,10 +275,17 @@ pub(crate) async fn handler_tokens_resolve_post(State(state): State_, body: Byte
     let Ok(req) = serde_json::from_slice::<TokenResolveRequest>(&body) else {
         return (StatusCode::BAD_REQUEST, "invalid JSON body").into_response();
     };
-    let Ok(Some((username, token))) =
-        access::resolve_by_token(state.backend.as_ref(), &state.cipher, &req.secret).await
-    else {
-        return json_response(StatusCode::OK, &NOT_RESOLVED);
+    let (username, token) = match access::resolve_by_token(state.backend.as_ref(), &state.cipher, &req.secret).await {
+        Ok(Some(resolved)) => resolved,
+        Ok(None) => return json_response(StatusCode::OK, &NOT_RESOLVED),
+        Err(e) => {
+            tracing::error!(target: "gitquarry_federation::internal_out", error = %format!("{e:#}"), "couldn't look a token up");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the token can't be read, try again later",
+            )
+                .into_response();
+        }
     };
     if !token.repos.contains(&req.repo_uid) {
         return json_response(StatusCode::OK, &NOT_RESOLVED);

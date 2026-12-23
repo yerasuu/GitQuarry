@@ -265,3 +265,17 @@ async fn a_failed_handshake_tells_the_caller_nothing_internal() {
     assert_eq!(page.status, StatusCode::BAD_REQUEST);
     assert!(page.body.contains("invalid peer name"), "{}", page.body);
 }
+
+/// Core would tell the user a valid token is wrong.
+#[tokio::test]
+async fn a_token_that_cannot_be_looked_up_is_not_reported_invalid() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(FederationState {
+        backend: Arc::new(Down),
+        ..Arc::unwrap_or_clone(federation_state(dir.path(), "http://127.0.0.1:1/_internal"))
+    });
+    let ask = r#"{"secret":"token_x","repo_uid":"uid"}"#;
+    let page = post(&state, "/_internal-out/tokens/resolve", "application/json", ask).await;
+    assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE, "{}", page.body);
+    assert!(!page.body.contains(BUCKET_PATH), "{}", page.body);
+}
