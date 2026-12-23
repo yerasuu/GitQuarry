@@ -106,6 +106,16 @@ msg!(
 );
 
 msg!(
+    /// `domain::merge_request::merge`: the fork a cross-fork merge request
+    /// comes from is deleted (it can still be restored until it is purged) or
+    /// lost its `config.json`.
+    merge_request_source_repo_gone() {
+        Locale::Es => "el repo de origen de este merge request ya no existe, así que no se puede fusionar",
+        Locale::En => "the source repo of this merge request no longer exists, so it can't be merged",
+    }
+);
+
+msg!(
     /// `domain::merge_request::merge`, via `codeowners_rules`: the target
     /// branch's `CODEOWNERS` is a symlink, which is never followed.
     merge_request_codeowners_is_symlink(branch: &str) {

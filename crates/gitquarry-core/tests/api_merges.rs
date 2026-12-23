@@ -1158,6 +1158,48 @@ async fn open_from_fork(fx: &Fixture) -> (ResolvedRepo, MergeRequestMeta) {
     (fork, mr)
 }
 
+/// A deleted fork keeps its objects until it is purged, so it takes a check
+/// to stop a merge request from reading or landing them meanwhile.
+#[tokio::test]
+async fn a_merge_request_from_a_deleted_fork_shows_no_diff_and_cannot_be_merged_until_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let (fork, mr) = open_from_fork(&fx).await;
+    let bob = fx.token("bob", MERGE).await;
+    let merge = format!("/_api/v1/repos/:uid/merges/{}/merge", mr.number);
+    let main = fx.branch("main").await;
+
+    gitquarry_core::domain::repo::delete(&fx.ctx, &fork, "bob/proj")
+        .await
+        .unwrap();
+    {
+        let mirror = fx.ctx.open_mirror_read(&fx.resolved).await.unwrap();
+        let shown = mrs::diff(&fx.ctx, &fx.resolved, &mirror.path, &mr, u64::MAX)
+            .await
+            .unwrap();
+        assert_eq!((shown.diff.as_str(), shown.stat.as_str()), ("", ""));
+        assert!(shown.commits.is_empty());
+        assert_eq!(shown.head_sha, None);
+        let conflicts = mrs::conflicts(&fx.ctx, &fx.resolved, &mirror.path, &mr).await;
+        assert_eq!(conflicts.unwrap(), None);
+        let fast_forwardable = mrs::fast_forwardable(&fx.ctx, &fx.resolved, &mirror.path, &mr).await;
+        assert!(!fast_forwardable.unwrap());
+    }
+    let view = fx.view(mr.number, &bob).await;
+    assert_eq!(view["head_sha"], Value::Null);
+    assert_eq!(view["mergeability"], Value::Null);
+    for uri in [format!("{merge}?dry_run=true"), merge.clone()] {
+        let page = fx.post(&uri, &bob, json!({})).await;
+        assert_eq!(code(&page), "merge_blocked", "{uri}: {}", page.body);
+        assert!(page.body.contains("no longer exists"), "{uri}: {}", page.body);
+    }
+    assert_eq!(fx.branch("main").await, main);
+
+    gitquarry_core::domain::repo::restore(&fx.ctx, &fork).await.unwrap();
+    let page = fx.post(&merge, &bob, json!({})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+}
+
 #[tokio::test]
 async fn viewing_a_merge_request_does_not_wait_for_other_reads_of_the_repo() {
     let dir = tempfile::tempdir().unwrap();

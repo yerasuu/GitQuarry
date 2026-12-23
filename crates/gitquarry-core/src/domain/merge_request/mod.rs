@@ -658,8 +658,7 @@ pub async fn delete_comment(
 /// The commit `mr.source_branch` points at now, read from the source repo's
 /// manifest (the fork's, for a cross-fork MR) rather than a mirror, so it
 /// needs no mirror lock and is safe to call from any handler. `None` when
-/// the branch, or the fork holding it, is gone; a fork with no `config.json`
-/// is gone ([`source_fork`]).
+/// the branch, or the fork holding it, is gone ([`source_fork`]).
 pub async fn source_head(ctx: &AppContext, target: &ResolvedRepo, mr: &MergeRequestMeta) -> Result<Option<String>> {
     let fork;
     let remote = if mr.source_repo == target.uid {
@@ -675,15 +674,19 @@ pub async fn source_head(ctx: &AppContext, target: &ResolvedRepo, mr: &MergeRequ
     Ok(manifest.refs.remove(&format!("refs/heads/{}", mr.source_branch)))
 }
 
-/// The fork a cross-fork `mr` comes from, `None` if it has no `config.json`:
-/// every other path answers that such a repo doesn't exist, and a merge
-/// request must not be the way to read or land what it holds.
+/// The fork a cross-fork `mr` comes from; `None` if it is deleted, purged yet
+/// or not, or has no `config.json`. Every other path answers that such a repo
+/// doesn't exist, and a merge request must not be the way to read or land
+/// what it holds. Restoring the fork brings it back.
 async fn source_fork(ctx: &AppContext, mr: &MergeRequestMeta) -> Result<Option<ResolvedRepo>> {
     let remote = ctx.remote_for_uid(&mr.source_repo);
-    Ok(remote.find_repo_config().await?.map(|_| ResolvedRepo {
-        uid: mr.source_repo.clone(),
-        remote,
-    }))
+    let found = remote.find_repo_config().await?;
+    Ok(found
+        .filter(|(config, _etag)| config.deleted_at.is_none())
+        .map(|_| ResolvedRepo {
+            uid: mr.source_repo.clone(),
+            remote,
+        }))
 }
 
 /// [`source_head`] for an event's `head_sha`: a failed read leaves it out
@@ -1305,7 +1308,8 @@ async fn ready(
         .get(&target_ref)
         .cloned()
         .ok_or_else(|| gone(&mr.target_branch))?;
-    let head_ref = head_ref.ok_or_else(|| gone(&mr.source_branch))?;
+    let head_ref =
+        head_ref.ok_or_else(|| reject(RejectionKind::Blocked, msg::merge_request_source_repo_gone(locale)))?;
     let head_sha = git::browse::resolve_commit(git_dir, &head_ref)
         .await?
         .ok_or_else(|| gone(&mr.source_branch))?;
@@ -1482,7 +1486,7 @@ async fn move_target_ref(
 ///
 /// `Err` if `number` doesn't exist, isn't `Open`, is still a draft, has a
 /// reviewer's latest verdict at [`ReviewVerdict::ChangesRequested`], or the
-/// target branch has since been deleted; a merge race (the target branch
+/// target branch or the source fork has since been deleted; a merge race (the target branch
 /// moved between reading its manifest and the CAS write below) surfaces as
 /// [`gitquarry_i18n::shared::cas_conflict`] — same "reload and retry" contract
 /// every other CAS writer in this codebase already gives. The review-state
