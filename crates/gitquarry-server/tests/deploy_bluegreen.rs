@@ -433,7 +433,9 @@ impl Fixture {
             self.modules(),
             root = root.display(),
         );
-        std::fs::write(root.join("deploy.conf"), text).unwrap();
+        let conf = root.join("deploy.conf");
+        std::fs::write(&conf, text).unwrap();
+        std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
     /// The proxy stand-in: every new connection to a front port goes to

@@ -13,10 +13,6 @@ serves for the running version.
 
 ## [Unreleased]
 
-### Upgrade notes
-
-- Before the first external mirror sweep after upgrading, set `deletions` to `Confirm` on two-way mirrors that have it at `Auto`: a branch or tag pulled earlier but never saved, whose local copy has since been rebuilt, looks deleted here, and `Auto` would delete it on the forge.
-
 ### Breaking
 
 - Merging through the API needs the new `repo:merge` scope (or `repo:admin`); `repo:write` no longer merges. Existing `repo:write` tokens keep everything else but get a 403 on merge: create a new token with `repo:merge` where merging is wanted. An older server can't read a token that has the new scope, so revoke those before downgrading.
@@ -538,6 +534,12 @@ serves for the running version.
 - `/_search` answers 429 past 30 searches a minute per anonymous address or 120 per account, and lists at most 100 repos of linked peers.
 - Issue, milestone and board changes made through the web answer 429 past 120 a minute per account.
 - A `CODEOWNERS` pattern, or a publish mirror's path pattern, with many `**` no longer hangs the server or, when very long, crashes it: matching no longer retries every combination, and a merge does it without holding up other requests. Which paths a pattern names doesn't change.
+- `deploy.sh` refuses a `deploy.conf` that everyone can read, since it may
+  hold the canary password: `chmod 0600` it before the next deploy.
+
+### Upgrade notes
+
+- Before the first external mirror sweep after upgrading, set `deletions` to `Confirm` on two-way mirrors that have it at `Auto`: a branch or tag pulled earlier but never saved, whose local copy has since been rebuilt, looks deleted here, and `Auto` would delete it on the forge.
 
 ## [0.7.0] — 2026-12-19
 

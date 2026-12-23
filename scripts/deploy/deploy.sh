@@ -187,6 +187,8 @@ unset GIT_TRACE GIT_TRACE_CURL GIT_TRACE_PACKET GIT_TRACE_SETUP GIT_CURL_VERBOSE
 
 [ -f "$CONFIG" ] && [ -r "$CONFIG" ] || die_usage "config file is not readable"
 [ -z "$(find "$CONFIG" -prune -perm -0002 2>/dev/null)" ] || die_usage "config file is world-writable"
+# It may hold the canary credentials.
+[ -z "$(find "$CONFIG" -prune -perm -0004 2>/dev/null)" ] || die_usage "config file is readable by everyone"
 
 # KEY=value per line, the value taken literally to the end of the line (no
 # quotes, no expansion: nothing in it is ever evaluated). RUNTIME_* keys are

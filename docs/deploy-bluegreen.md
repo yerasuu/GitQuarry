@@ -135,8 +135,9 @@ that. Contract migrations stay the operator's step
 
 `deploy.conf`: one `KEY=value` per line, `#` comments, the value literal to
 the end of the line (no quotes, no expansion). Unknown keys are refused. The
-file must not be world-writable; it may hold the smoke credentials, so keep
-it `0600` and owned by the deploy user.
+file must not be readable or writable by everyone, or `deploy.sh` refuses it
+(exit 2); it may hold the smoke credentials, so keep it `0600` and owned by
+the deploy user.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

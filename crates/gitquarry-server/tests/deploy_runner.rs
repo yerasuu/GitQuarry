@@ -78,7 +78,9 @@ impl Host {
             "STATE_DIR=/var/lib/gitquarry-deploy\n",
             &format!("STATE_DIR={}\n", state.display()),
         );
-        std::fs::write(root.join("deploy.conf"), conf).unwrap();
+        let conf_path = root.join("deploy.conf");
+        std::fs::write(&conf_path, conf).unwrap();
+        std::fs::set_permissions(&conf_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let forced = format!(
             "{ROOT}/scripts/deploy/deploy.sh --config {}/deploy.conf --from-ssh",
             root.display()
