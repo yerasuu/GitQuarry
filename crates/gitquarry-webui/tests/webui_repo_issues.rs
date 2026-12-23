@@ -183,6 +183,13 @@ async fn new_issue_form_prefills_the_body_from_a_template() {
 }
 
 #[tokio::test]
+async fn new_issue_form_ignores_a_folder_named_like_the_template() {
+    let f = tracker_fixture(&[("ISSUE_TEMPLATE.md/inside.txt", "x")]).await;
+    let html = view(&f, "view=new_issue").await;
+    assert!(!html.contains("inside.txt"), "{html}");
+}
+
+#[tokio::test]
 async fn new_issue_form_body_is_empty_without_a_template() {
     let f = tracker_fixture(&[]).await;
     let html = view(&f, "view=new_issue").await;

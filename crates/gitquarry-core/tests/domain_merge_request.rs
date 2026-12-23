@@ -1289,6 +1289,82 @@ async fn merge_succeeds_cleanly_and_updates_the_manifest_and_mr_status() {
     );
 }
 
+/// An MR from `feature`, which adds a file named `100644`, into a `main`
+/// whose `CODEOWNERS` entry is the `mode type` given, naming `object`.
+async fn open_mr_against_codeowners(ctx: &AppContext, target: &ResolvedRepo, entry: &str, object: &str) -> PathBuf {
+    let git_dir = ctx.mirrors_root.join(target.uid.as_str());
+    init_bare(&git_dir).await;
+    let inner = plumb(&git_dir, &["hash-object", "-w", "--stdin"], object, TEST).await;
+    let object = match entry {
+        "040000 tree" => plumb(&git_dir, &["mktree"], &format!("100644 blob {inner}\tx\n"), TEST).await,
+        _ => inner.clone(),
+    };
+    let codeowners = format!("{entry} {object}\tCODEOWNERS\n");
+    let main_sha = commit_file(&git_dir, "hello\n", &codeowners, None, "initial", TEST).await;
+    let added = format!("{codeowners}100644 blob {inner}\t100644\n");
+    let feature_sha = commit_file(&git_dir, "hello\n", &added, Some(&main_sha), "add file", TEST).await;
+    put_branch(target, "main", &main_sha).await;
+    put_branch(target, "feature", &feature_sha).await;
+    git(&git_dir, &["update-ref", "refs/heads/main", &main_sha]).await;
+    git(&git_dir, &["update-ref", "refs/heads/feature", &feature_sha]).await;
+    let new = NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Add widget",
+        description: "d",
+        author: "alice",
+    };
+    create(ctx, target, new, gitquarry_i18n::Locale::Es).await.unwrap();
+    git_dir
+}
+
+/// A folder's listing reads as rules of its own: its entry's mode as the
+/// pattern, everything after it as owners.
+#[tokio::test]
+async fn a_folder_named_codeowners_asks_for_no_reviewers() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    open_mr_against_codeowners(&ctx, &target, "040000 tree", "x").await;
+
+    let outcome = merge(
+        &ctx,
+        &target,
+        1,
+        "bob",
+        MergeStrategy::Merge,
+        gitquarry_i18n::Locale::Es,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, MergeOutcome::Merged(_)));
+}
+
+#[tokio::test]
+async fn an_unreadable_codeowners_stops_the_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx);
+    let git_dir = open_mr_against_codeowners(&ctx, &target, "100644 blob", "100644 dave\n").await;
+    let blob = plumb(&git_dir, &["rev-parse", "main:CODEOWNERS"], "", TEST).await;
+    let object = git_dir.join("objects").join(&blob[..2]).join(&blob[2..]);
+    std::fs::remove_file(&object).unwrap();
+    std::fs::write(&object, b"damaged").unwrap();
+
+    let merged = merge(
+        &ctx,
+        &target,
+        1,
+        "bob",
+        MergeStrategy::Merge,
+        gitquarry_i18n::Locale::Es,
+    )
+    .await;
+    assert!(merged.is_err());
+    assert_eq!(get(&ctx, &target, 1).await.unwrap().unwrap().status, MrStatus::Open);
+}
+
 /// Merges `feature` into `main` with a stand-in tracker configured and
 /// returns the merged notification it received, if any. `default_branch` is
 /// the manifest's `head`; the push is fire-and-forget (`tokio::spawn`), so

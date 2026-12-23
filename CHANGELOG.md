@@ -203,6 +203,7 @@ serves for the running version.
 - A branch, tag or commit that doesn't exist answers 404 in every view and download, and a submodule opened as a file or folder says what it is, instead of a 500.
 - The file list shows the last commit of files and folders whose name has quotes, tabs or non-ASCII letters; it was blank.
 - A folder opened as a file (`view=blob`, `/_raw/plain`) answers 404 instead of showing git's raw listing with a 200.
+- A folder named like an issue or merge request template no longer pre-fills the form with git's listing, and one named `CODEOWNERS` no longer asks for made-up reviewers. A merge stops with an error when `CODEOWNERS` can't be read, instead of going through without its reviewers.
 - An `ssh://` peer that never finishes connecting, or whose host goes away, is given up on after about a minute instead of ten.
 
 ### Security

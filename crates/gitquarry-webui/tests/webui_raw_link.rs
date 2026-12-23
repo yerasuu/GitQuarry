@@ -246,6 +246,25 @@ async fn a_folder_read_as_a_file_is_a_404() {
     assert!(body.contains("is not a branch"), "{body}");
 }
 
+#[tokio::test]
+async fn a_folder_named_like_the_merge_request_template_prefills_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(root.path()));
+    let resolved = gitquarry_core::domain::repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let work = Work::new().await;
+    work.commit(&[("MERGE_REQUEST_TEMPLATE.md/inside.txt", "")], "initial commit")
+        .await;
+    work.push(&resolved, "refs/heads/main").await;
+    let app = gitquarry_webui::webui::router(ctx);
+
+    let Page { status, body, .. } = Session::get_as(&app, "/team/proj?view=new_merge", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains("inside.txt"), "{body}");
+}
+
 /// The tree page names the last commit of each row, whatever its name.
 #[tokio::test]
 async fn the_tree_page_shows_the_last_commit_of_a_name_git_quotes() {

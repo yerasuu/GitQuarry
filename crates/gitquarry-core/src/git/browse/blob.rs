@@ -73,19 +73,21 @@ pub async fn blob_id(git_dir: &Path, rev: &str, path: &str) -> Result<(String, u
     Ok((sha, size))
 }
 
-/// Raw bytes of a blob at `rev:path`.
+/// Raw bytes of a blob at `rev:path`. A symlink is a blob too: its bytes are
+/// the target's path.
+///
+/// # Errors
+///
+/// [`super::NoSuchPath`] when nothing is there or it is a folder or a
+/// submodule, or git failing.
 pub async fn read_blob(git_dir: &Path, rev: &str, path: &str) -> Result<Vec<u8>> {
     let spec = format!("{rev}:{path}");
-    run(
-        Some(git_dir),
-        &[
-            OsStr::new("cat-file"),
-            OsStr::new("-p"),
-            OsStr::new("--end-of-options"),
-            OsStr::new(&spec),
-        ],
-    )
-    .await
+    // Not `cat-file -p`: it prints a folder's listing as readily as a file.
+    let args = ["cat-file", "blob", "--end-of-options", &spec].map(OsStr::new);
+    match run(Some(git_dir), &args).await {
+        Ok(bytes) => Ok(bytes),
+        Err(e) => Err(super::unless_missing(git_dir, rev, path, "blob", e).await),
+    }
 }
 
 /// At most `max_bytes` of the blob `sha`, and whether it was cut short. By

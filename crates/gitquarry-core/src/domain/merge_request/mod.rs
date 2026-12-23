@@ -1164,8 +1164,8 @@ const CODEOWNERS_PATH: &str = "CODEOWNERS";
 /// make such an MR permanently unmergeable. `CODEOWNERS` is read from the
 /// *target* branch's tree at `target_sha` (the state this MR would land
 /// against), same "target's rules apply" convention GitHub's own feature
-/// uses — a missing file just means no path-based requirements, not an
-/// error.
+/// uses — no file there (nothing, a folder, a submodule) just means no
+/// path-based requirements, while one git fails to read is an error.
 async fn missing_required_reviewers(
     repo_config: &RepoConfig,
     git_dir: &Path,
@@ -1176,12 +1176,17 @@ async fn missing_required_reviewers(
 ) -> Result<Option<Vec<String>>> {
     let mut required: BTreeSet<String> = repo_config.required_reviewers.clone();
 
-    if let Ok(bytes) = git::browse::read_blob(git_dir, target_sha, CODEOWNERS_PATH).await {
-        let content = String::from_utf8_lossy(&bytes);
-        let rules = git::codeowners::parse(&content);
-        for path in git::browse::diff_range_name_only(git_dir, target_sha, head_sha).await? {
-            required.extend(git::codeowners::owners_for_path(&rules, &path).iter().cloned());
+    match git::browse::read_blob(git_dir, target_sha, CODEOWNERS_PATH).await {
+        Ok(bytes) => {
+            let content = String::from_utf8_lossy(&bytes);
+            let rules = git::codeowners::parse(&content);
+            for path in git::browse::diff_range_name_only(git_dir, target_sha, head_sha).await? {
+                required.extend(git::codeowners::owners_for_path(&rules, &path).iter().cloned());
+            }
         }
+        Err(e) if e.is::<git::browse::NoSuchPath>() => {}
+        // Taking a file that can't be read for no file would drop its reviewers.
+        Err(e) => return Err(e.context("reading CODEOWNERS of the target branch")),
     }
 
     required.remove(&mr.author);
