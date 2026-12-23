@@ -284,7 +284,8 @@ impl Fixture {
         assert!(problems.is_empty(), "{problems:?}");
     }
 
-    async fn commit_to_feature(&self) -> Page {
+    /// `POST`s `body` to `path` under the repo's API, as its owner.
+    async fn post(&self, path: &str, body: serde_json::Value) -> Page {
         let (user, _) = gitquarry_core::auth::access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, "alice")
             .await
             .unwrap();
@@ -300,20 +301,24 @@ impl Fixture {
         let app = axum::Router::new()
             .merge(api::router(&self.ctx))
             .with_state(Arc::clone(&self.ctx));
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/_api/v1/repos/{}/{path}", self.repo.uid))
+            .header(header::HOST, "gq.example:8080")
+            .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        send(&app, request).await
+    }
+
+    async fn commit_to_feature(&self) -> Page {
         let body = json!({
             "branch": "feature",
             "base_sha": self.feature,
             "message": "Change things",
             "changes": [{"op": "put", "path": "new.txt", "content": "new\n"}],
         });
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri(format!("/_api/v1/repos/{}/commits", self.repo.uid))
-            .header(header::HOST, "gq.example:8080")
-            .header(header::AUTHORIZATION, format!("Bearer {secret}"))
-            .body(Body::from(body.to_string()))
-            .unwrap();
-        send(&app, request).await
+        self.post("commits", body).await
     }
 }
 
@@ -493,6 +498,19 @@ async fn a_merge_survives_a_repack_that_saw_its_pack_but_not_its_ref() {
         assert_eq!(fx.manifest().await.refs[MAIN], merged);
         fx.assert_sound().await;
     }
+}
+
+#[tokio::test]
+async fn a_pushed_commit_whose_write_landed_but_answered_conflict_is_accepted() {
+    let fx = Fixture::new().await;
+    fx.racing.arm(Race::LandsAsConflict);
+
+    let page = fx.commit_to_feature().await;
+
+    assert!(fx.racing.fired());
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_ne!(fx.manifest().await.refs[FEATURE], fx.feature);
+    fx.assert_sound().await;
 }
 
 /// A push whose `refs.json` write failed stays in the spool, and the server
